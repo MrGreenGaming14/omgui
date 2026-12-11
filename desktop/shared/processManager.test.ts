@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {
+  parseStopTicket,
+  parseWorkloadGroupId,
+  parseWorkloadSnapshot,
+  parseWorkloadStopTicket,
+  processManagerRequests,
+} from './processManager';
+
+const validTicket = '0123456789abcdef0123456789abcdef';
+
+const baseUsage = {
+  tasks: 2,
+  memory: 4096,
+  resident: 2048,
+  cpuUsec: 150_000,
+  taskLimitHits: 0,
+  memoryThrottles: 1,
+  oomKills: 0,
+};
+
+const baseSnapshot = {
+  sampledMs: 1_200,
+  sampledAtUnixMs: 1_700_000_000_000,
+  protection: {
+    kind: 'active',
+    limits: {tasks: 8192, memoryHigh: 100_000, memoryMax: 200_000, cpuPercent: 400},
+  },
+  pressure: {
+    available: true,
+    state: 'watch',
+    enforce: false,
+    sampleSeq: 4,
+    sampledAtUnixMs: 1_700_000_000_000,
+    hostHeadroomPct: 24.5,
+    cgroupHeadroomPct: 50.0,
+    memorySomeAvg10Pct: 5.5,
+    memoryFullAvg10Pct: 0.25,
+    lastReason: 'sustained_memory_stalls',
+  },
+  total: baseUsage,
+  groups: [
+    {
+      id: '12',
+      owner: {kind: 'session', sessionId: 'omgui-1', title: 'Fix bug'},
+      label: 'Session: Fix bug (omgui-1)',
+      state: 'working',
+      stateDetail: 'cargo test…',
+      paused: false,
+      canInterrupt: true,
+      canPause: false,
+      canResume: false,
+      canStop: true,
+      usage: baseUsage,
+    },
+  ],
+};
+
+test('validates workload group IDs, stop tickets, and IPC request arity', () => {
+  assert.equal(parseWorkloadGroupId('1'), '1');
+  assert.equal(parseWorkloadGroupId('18446744073709551615'), '18446744073709551615');
+  for (const bad of [null, 1, '', '0', '01', '-1', '1\n', '1a', '18446744073709551616', '../1']) {
+    assert.throws(() => parseWorkloadGroupId(bad), /Invalid workload group ID/);
+    assert.throws(() => processManagerRequests.processManagerInterrupt.parse([bad]), /Invalid workload group ID/);
+    assert.throws(() => processManagerRequests.processManagerPause.parse([bad]), /Invalid workload group ID/);
+    assert.throws(() => processManagerRequests.processManagerResume.parse([bad]), /Invalid workload group ID/);
+    assert.throws(() => processManagerRequests.processManagerRequestStop.parse([bad]), /Invalid workload group ID/);
+    assert.throws(() => processManagerRequests.processManagerConfirmStop.parse([bad, validTicket]), /Invalid workload group ID/);
+  }
+
+  assert.equal(parseStopTicket(validTicket), validTicket);
+  for (const bad of [null, '', 'short', '0123456789ABCDEF0123456789ABCDEF', 'g'.repeat(32)]) {
+    assert.throws(() => parseStopTicket(bad), /Invalid workload stop confirmation/);
+    assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12', bad]), /Invalid workload stop confirmation/);
+  }
+
+  assert.deepEqual(processManagerRequests.processManagerSnapshot.parse([]), []);
+  assert.throws(() => processManagerRequests.processManagerSnapshot.parse(['/tmp/other']), /expects 0 arguments/);
+  assert.throws(() => processManagerRequests.processManagerInterrupt.parse(['12', '/tmp/other']), /expects 1 arguments/);
+  assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12']), /expects 2 arguments/);
+  assert.deepEqual(
+    processManagerRequests.processManagerConfirmStop.parse(['12', validTicket]),
+    ['12', validTicket],
+  );
+});
+
+test('parses workload snapshots and strips unexpected fields', () => {
+  const withExtras = {
+    ...baseSnapshot,
+    secretPath: '/proc/1/environ',
+    pressure: {...baseSnapshot.pressure, raw: 'ignore'},
+    groups: [
+      {
+        ...baseSnapshot.groups[0],
+        pidList: [1234],
+        owner: {...baseSnapshot.groups[0].owner, secret: true},
+        usage: {...baseUsage, extra: 99},
+      },
+      {
+        id: '13',
+        owner: {kind: 'terminal', terminalId: '3', label: 'repo'},
+        label: 'Terminal 3: repo',
+        state: 'paused',
+        stateDetail: 'Paused',
+        paused: true,
+        canInterrupt: false,
+        canPause: false,
+        canResume: true,
+        canStop: true,
+        usage: baseUsage,
+      },
+    ],
+  };
+
+  const parsed = parseWorkloadSnapshot(JSON.stringify(withExtras));
+  assert.equal(parsed.groups.length, 2);
+  assert.equal('secretPath' in parsed, false);
+  assert.equal('raw' in parsed.pressure, false);
+  assert.equal('pidList' in parsed.groups[0], false);
+  assert.equal('secret' in parsed.groups[0].owner, false);
+  assert.equal('extra' in parsed.groups[0].usage, false);
+  assert.equal(parsed.groups[1].owner.kind, 'terminal');
+  assert.equal(parsed.groups[1].paused, true);
+
+  const unavailable = parseWorkloadSnapshot(
+    JSON.stringify({
+      ...baseSnapshot,
+      protection: {kind: 'unavailable', reason: 'Windows host'},
+      pressure: {
+        available: false,
+        state: 'normal',
+        enforce: false,
+        sampleSeq: 0,
+        sampledAtUnixMs: null,
+        hostHeadroomPct: null,
+        cgroupHeadroomPct: null,
+        memorySomeAvg10Pct: null,
+        memoryFullAvg10Pct: null,
+        lastReason: null,
+      },
+      groups: [],
+    }),
+  );
+  assert.equal(unavailable.protection.kind, 'unavailable');
+  assert.equal(unavailable.pressure.available, false);
+});
+
+test('rejects malformed workload snapshots and stop tickets', () => {
+  for (const invalid of [
+    null,
+    [],
+    {...baseSnapshot, sampledMs: -1},
+    {...baseSnapshot, sampledAtUnixMs: 1.5},
+    {...baseSnapshot, protection: {kind: 'unknown'}},
+    {...baseSnapshot, protection: {kind: 'active', limits: {...baseSnapshot.protection.limits, tasks: -1}}},
+    {...baseSnapshot, pressure: {...baseSnapshot.pressure, state: 'panic'}},
+    {...baseSnapshot, pressure: {...baseSnapshot.pressure, hostHeadroomPct: 101}},
+    {...baseSnapshot, pressure: {...baseSnapshot.pressure, lastReason: 'other'}},
+    {...baseSnapshot, total: {...baseUsage, oomKills: -1}},
+    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], id: '0'}]},
+    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], state: 'killed'}]},
+    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], owner: {kind: 'pid', pid: 42}}]},
+    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], canStop: 'yes'}]},
+  ]) {
+    assert.throws(() => parseWorkloadSnapshot(JSON.stringify(invalid)));
+  }
+
+  assert.deepEqual(
+    parseWorkloadStopTicket(JSON.stringify({ticket: validTicket, groupId: '9', label: 'Job: build', extra: 1})),
+    {ticket: validTicket, groupId: '9', label: 'Job: build'},
+  );
+  assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: 'bad', groupId: '9', label: 'Job'})), /confirmation/);
+  assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: validTicket, groupId: '0', label: 'Job'})), /group ID/);
+});

@@ -17,10 +17,14 @@ import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
 import {JamPanel} from './JamPanel';
+import {BackgroundJobsPanel, LiveAgentsPanel} from './AgentsJobsPanels';
+import {SideQuestionsPanel} from './BtwPanel';
+import {HarnessesPanel} from './HarnessesPanel';
+import {SessionTreePanel} from './SessionTreePanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {useConversationTiles, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
-import {sendDraft as deliverDraft, type Draft} from './promptDraft';
+import {emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchShortcut} from './keymap';
@@ -32,6 +36,9 @@ import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
+import {ProcessManagerTile} from './ProcessManagerTile';
+import {SessionsScreen} from './SessionsScreen';
+import {ProjectsScreen} from './ProjectsScreen';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
@@ -50,7 +57,7 @@ interface OperationState {
   deliveryFailure?: SendFeedback;
   revision?: number;
 }
-type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
+type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
 const tileRefreshMs = 1_000;
 const noRows: SessionRow[] = [];
 const newSessionIcon = <Icon icon={PlusIcon} size="sm" />;
@@ -141,7 +148,8 @@ function Workspace() {
     }
   }, []);
   const [created, setCreated] = useState<SessionRow>();
-  const [id, setId] = useState<SessionKey>(null);
+  const [selectedId, setId] = useState<SessionKey>();
+  const id = selectedId ?? null;
   const [newProject, setNewProject] = useState<string>();
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
@@ -157,13 +165,14 @@ function Workspace() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [harnessRequest, requestHarnesses] = useState(0);
   const [starting, setStarting] = useState(false);
-  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], notices: []});
+  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], unavailable: [], notices: []});
   const tileRequest = useRef(0);
   const tileRevision = useRef<string | null>(null);
   const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [revealSidebarRequest, setRevealSidebarRequest] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const [projectsRevision, setProjectsRevision] = useState(0);
 
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
@@ -171,12 +180,13 @@ function Workspace() {
       const catalog = await window.omgui.userTiles(tileRevision.current);
       if (catalog && request === tileRequest.current) {
         tileRevision.current = catalog.revision;
-        setTileCatalog({status: 'ready', definitions: catalog.definitions, notices: catalog.notices});
+        const {definitions, unavailable, notices} = catalog;
+        setTileCatalog({status: 'ready', definitions, unavailable, notices});
       }
     } catch (error) {
       if (request === tileRequest.current) {
         tileRevision.current = null;
-        setTileCatalog(current => current.status === 'error' ? current : {status: 'error', definitions: [], notices: []});
+        setTileCatalog(current => current.status === 'error' ? current : {status: 'error', definitions: [], unavailable: [], notices: []});
       }
       throw error;
     }
@@ -211,15 +221,19 @@ function Workspace() {
     setFocusRequest(request => request + 1);
   }, []);
 
-  const select = useCallback((session: SessionKey, project?: string) => {
+  const activateSession = useCallback((session: SessionKey, project?: string) => {
     didSelectInitial.current = true;
     navigation.current++;
     markSeen(session);
     setId(session);
     setNewProject(project);
     setPicker(false);
+  }, [markSeen]);
+
+  const select = useCallback((session: SessionKey, project?: string) => {
+    activateSession(session, project);
     focusEditor();
-  }, [focusEditor, markSeen]);
+  }, [activateSession, focusEditor]);
 
   const refreshHistory = useCallback(() => { void refresh({background: true}); }, [refresh]);
   const selectFromRail = useCallback((session: SessionKey) => {
@@ -243,9 +257,9 @@ function Workspace() {
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
     didSelectInitial.current = true;
-    if (history.rows[0]) select(history.rows[0].id);
-    else focusEditor();
-  }, [history, select, focusEditor]);
+    if (history.rows[0]) activateSession(history.rows[0].id);
+    else setId(null);
+  }, [history, activateSession]);
 
   useEffect(() => {
     const reload = () => { setHarness(''); requestHarnesses(value => value + 1); };
@@ -473,7 +487,7 @@ function Workspace() {
   }
 
   async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
-    if (sendingSessions.has(session) || !submitted.text.trim()) return;
+    if (sendingSessions.has(session) || !hasDraftContent(submitted)) return;
     sendingSessions.add(session);
     patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined}));
     drafts.take(session, submitted);
@@ -505,7 +519,7 @@ function Workspace() {
   async function start(sendDraft: boolean) {
     if (!harness || launching.current) return;
     const {draft} = drafts.getSnapshot(null);
-    if (sendDraft && !draft.text.trim()) return;
+    if (sendDraft && !hasDraftContent(draft)) return;
     launching.current = true;
     didSelectInitial.current = true;
     const request = navigation.current;
@@ -569,6 +583,7 @@ function Workspace() {
       refreshHistory();
       void loadPins();
       void loadProjects();
+      setProjectsRevision(value => value + 1);
     },
     onSessionChanged: (kind: 'rename' | 'move' | 'delete', session: string) => {
       if (kind === 'delete') {
@@ -585,7 +600,10 @@ function Workspace() {
         drafts.clear(session);
         if (id === session) select(null);
       }
-      if (kind !== 'rename') void loadProjects();
+      if (kind !== 'rename') {
+        void loadProjects();
+      }
+      setProjectsRevision(value => value + 1);
       refreshHistory();
     },
     onSelect: selectFromRail,
@@ -646,29 +664,98 @@ function Workspace() {
 
   return (
     <div className="workspace">
-      <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
+      <TileWorkbench compact={compact} definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable}
+        initialSessionReady={selectedId !== undefined || history.status === 'error'}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
           : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
+          : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
+          : tile === 'screen.sessions' ? (
+            <SessionsScreen
+              history={history}
+              rows={rows}
+              pins={pins}
+              activeSessionId={id}
+              onSelectSession={selectFromRail}
+              onNewSession={() => select(null)}
+              onPinSession={(session, pinned) => changePin('session', session, pinned)}
+              onSessionChanged={sidebarProps.onSessionChanged}
+              onRefresh={refreshHistory}
+            />
+          )
+          : tile === 'screen.projects' ? (
+            <ProjectsScreen
+              projectPins={projectPins}
+              revision={projectsRevision}
+              onPinProject={(project, pinned) => changePin('project', project, pinned)}
+              onSelectSession={selectFromRail}
+              onNewInProject={project => select(null, project)}
+              onProjectChanged={sidebarProps.onProjectChanged}
+            />
+          )
           : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
             ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
+          : tile === 'agents'
+            ? <LiveAgentsPanel sessionId={id} shown={visible.has(tile)} onSelectSession={selectFromRail} />
+          : tile === 'jobs'
+            ? <BackgroundJobsPanel sessionId={id} shown={visible.has(tile)} />
+          : tile === 'session'
+            ? (
+              <SessionTreePanel
+                sessionId={id}
+                shown={visible.has(tile)}
+                onSelectSession={selectFromRail}
+                onForked={newSessionId => {
+                  select(newSessionId);
+                  refreshHistory();
+                }}
+                onRewound={(rewoundSessionId, result) => {
+                  if (result.draft) {
+                    if (result.status === 'recovery') {
+                      updateDraft(null, {...emptyDraft, text: result.draft});
+                      select(null, active?.project ?? undefined);
+                    } else {
+                      updateDraft(rewoundSessionId, {...emptyDraft, text: result.draft});
+                      invalidate(rewoundSessionId);
+                      focusEditor();
+                    }
+                  } else {
+                    invalidate(rewoundSessionId);
+                  }
+                  refreshHistory();
+                }}
+              />
+            )
+          : tile === 'btw'
+            ? <SideQuestionsPanel sessionId={id} shown={visible.has(tile)} />
+          : tile === 'harnesses'
+            ? <HarnessesPanel shown={visible.has(tile)} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
-      {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
-        onOpenChange={open => { if (!open) setPage(null); }}>
-        <div className="page-dialog-body">
-          {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel />
-            : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} initialSettings={page.accounts ? 'Accounts' : undefined} />}
-        </div>
-        <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
-      </Dialog>}
+      {page && (page.name === 'Settings' || page.name === 'Configs' ? (
+        <Dialog aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
+            onOpenChange={open => { if (!open) setPage(null); }} />
+          <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined}
+            initialSettings={page.accounts ? 'Accounts' : undefined} />
+        </Dialog>
+      ) : (
+        <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <div className="page-dialog-body">
+            {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : <UpdatesPanel />}
+          </div>
+          <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
+        </Dialog>
+      ))}
       {shortcutsOpen && <Dialog aria-label="Keyboard shortcuts" isOpen width="min(90vw, 34rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setShortcutsOpen(false); }}>
         <DialogHeader title="Keyboard shortcuts" onOpenChange={setShortcutsOpen} />
@@ -684,7 +771,7 @@ function Workspace() {
           <Button label="Close" size="sm" variant="secondary" onClick={() => setShortcutsOpen(false)} />
         </HStack>
       </Dialog>}
-      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} catalogNotices={tileCatalog.notices}
+      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable} catalogNotices={tileCatalog.notices}
         initial={tileAuthor.initial} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
       {conversation.portals}
     </div>

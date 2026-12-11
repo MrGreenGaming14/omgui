@@ -22,6 +22,9 @@ if (process.versions.electron) {
     const run = source => window.webContents.executeJavaScript(source);
     const composer = JSON.stringify('.astryx-chat-composer > :has(textarea)');
     await run('ready');
+    assert.equal(await run(`paint('.updates-count').color`), 'rgb(16, 16, 16)');
+    assert.equal(await run(`paint('.updates-count').backgroundColor`), 'rgb(238, 196, 72)');
+    assert.equal(await run(`paint('.plain-badge').color`), 'rgb(158, 158, 158)');
     assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)');
     assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(33, 43, 53)');
     assert.equal(await run(`paint('.composer-keyword-field').backgroundColor`), 'rgba(0, 0, 0, 0)');
@@ -70,6 +73,9 @@ if (process.versions.electron) {
     assert.equal(await run(`paint('.astryx-chat-message-list').width`), '300px', 'explicit profile width wins over theme default');
 
     await run('update()');
+    assert.equal(await run(`paint('.updates-count').color`), 'rgb(255, 255, 255)');
+    assert.equal(await run(`paint('.updates-count').backgroundColor`), 'rgb(131, 103, 0)');
+    assert.equal(await run(`paint('.plain-badge').color`), 'rgb(106, 106, 106)');
     assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(86, 52, 18)');
     assert.equal(await run(`getComputedStyle(document.documentElement).colorScheme`), 'light');
     assert.equal(await run(`paint('.workspace', '::before').backgroundImage`), 'none');
@@ -95,6 +101,7 @@ if (process.versions.electron) {
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j014AAAAASUVORK5CYII=';
     await build({
       absWorkingDir: workingDir, bundle: true, target: 'es2022', platform: 'browser', jsx: 'automatic',
+      loader: {'.woff2': 'file'},
       define: {'process.env.NODE_ENV': '"production"'}, outfile: join(dir, 'fixture.js'),
       stdin: {resolveDir: workingDir, loader: 'tsx', contents: `
         import '@astryxdesign/core/reset.css';
@@ -102,6 +109,7 @@ if (process.versions.electron) {
         import '@astryxdesign/theme-neutral/theme.css';
         import {createRoot} from 'react-dom/client';
         import {flushSync} from 'react-dom';
+        import {Badge} from '@astryxdesign/core/Badge';
         import {Button} from '@astryxdesign/core/Button';
         import {ChatComposer, ChatMessageList} from '@astryxdesign/core/Chat';
         import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
@@ -128,6 +136,8 @@ if (process.versions.electron) {
           </section>
           <section className="chat-layout"><ChatMessageList>Message</ChatMessageList></section>
           <Button label="Go" variant="primary" icon={<Icon icon="search" />} />
+          <Button label="Updates" endContent={<Badge label={4} variant="warning" className="updates-count" />} />
+          <Badge label="Neutral" className="plain-badge" />
           <TextInput label="Search" />
           <CheckboxInput label="Option" value />
           <Slider label="Effort" value={50} />
@@ -138,7 +148,7 @@ if (process.versions.electron) {
         const snapshot = {revision: 'test', active: 't', variant: 'dark', choices: [], notices: [], overrides: {},
           sources: {'style.input.field.base.bg': 'Built-in (dark)', 'style.input.field.base.border': 'Built-in (dark)', 'style.input.field.focused.border': 'Profile override'},
           values: {
-            'color.ground': '#101010', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
+            'color.ground': '#10101040', 'color.warn': '#eec448', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
             'color.mention': '#1869bb', 'style.container.ground.base.bg': '#00000000',
             'text.label': '21', 'font.label.family': 'Theme Test Font', 'layout.composer.width': '420',
             'icon.set': 'custom', 'motion.shimmer.cycle': '1300', 'motion.spinner.turns': '3',
@@ -153,6 +163,7 @@ if (process.versions.electron) {
             'style.input.field.base.bg': '#222222', 'style.input.field.base.border': '#464646',
             'style.input.field.base.padding_x': '13', 'style.input.field.focused.border': '#ca7134',
             'style.check.box.selected.bg': '#287777', 'style.slider.handle.base.bg': '#445566',
+            'style.container.badge.base.fg': '#9e9e9e',
             'style.meter.danger.base.bg': '#d0647f',
           },
           assets: [{kind: 'image', name: 'test.png', url: ${JSON.stringify(png)}},
@@ -167,9 +178,10 @@ if (process.versions.electron) {
             .map(animation => animation.finished.catch(() => {})));
           return true;
         };
-        window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true'},
+        window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true',
+          'color.ground': '#ffffff', 'color.warn': '#836700'},
           assets: [{kind: 'icon', name: 'search', url: 'https://invalid.test/glyph.png'}],
-          recipeSlots: {'style.container.composer.base.bg': '#563412', 'style.container.side.base.bg': 'url(https://invalid.test/leak)'}}, root);
+          recipeSlots: {'style.container.badge.base.fg': '#6a6a6a', 'style.container.composer.base.bg': '#563412', 'style.container.side.base.bg': 'url(https://invalid.test/leak)'}}, root);
         window.restore = () => applyTheme(null, root);
         window.ready = document.fonts.load('21px "Theme Test Font"').then(() => true);
       `},

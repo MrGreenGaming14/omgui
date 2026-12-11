@@ -1,11 +1,15 @@
 import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
-  type TranscriptActivity, type TranscriptActivityPreview, type UserTileCatalog, type UserTileDef, type UserTileInput,
+  type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type TranscriptActivity, type TranscriptActivityPreview, type UnavailableUserTile, type UserTileCatalog,
+  type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
+import {
+  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, validatePromptFileName,
+} from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 import {isNoteRevision, parseNoteProject} from './notes';
 import {localPngPath} from './localPng';
@@ -69,16 +73,13 @@ function parseHarnessId(value: unknown): string {
   return value;
 }
 
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-
 function parsePromptImages(value: unknown): Uint8Array[] {
   if (!Array.isArray(value) || value.length > MAX_PROMPT_IMAGES) {
     throw new TypeError(`Invalid prompt images: expected an array of at most ${MAX_PROMPT_IMAGES} PNG images`);
   }
   let totalBytes = 0;
   for (const image of value) {
-    if (!(image instanceof Uint8Array) || !ArrayBuffer.isView(image) ||
-        !PNG_SIGNATURE.every((byte, i) => image[i] === byte)) {
+    if (!(image instanceof Uint8Array) || !ArrayBuffer.isView(image) || !hasPngSignature(image)) {
       throw new TypeError('Invalid prompt image: expected PNG bytes');
     }
     totalBytes += image.byteLength;
@@ -89,16 +90,44 @@ function parsePromptImages(value: unknown): Uint8Array[] {
   return value;
 }
 
-export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?] {
-  if (args.length < 2 || args.length > 4) throw new TypeError('send expects 2 to 4 arguments');
-  const [id, text, images, mode] = args;
+function parsePromptFiles(value: unknown): PromptFile[] {
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILES) {
+    throw new TypeError(`Invalid prompt files: expected an array of at most ${MAX_PROMPT_FILES} files`);
+  }
+  let totalBytes = 0;
+  const parsed: PromptFile[] = [];
+  for (const entry of value) {
+    if (!hasExactKeys(entry, ['name', 'bytes'])) {
+      throw new TypeError('Invalid prompt file: expected { name, bytes }');
+    }
+    const { name, bytes } = entry;
+    const nameError = typeof name === 'string' ? validatePromptFileName(name) : 'Attached file name must be a string.';
+    if (nameError) throw new TypeError(`Invalid prompt file name: ${nameError}`);
+    if (!(bytes instanceof Uint8Array) || !ArrayBuffer.isView(bytes)) {
+      throw new TypeError('Invalid prompt file: expected Uint8Array bytes');
+    }
+    if (hasPngSignature(bytes)) throw new TypeError('Send PNG attachments as images');
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_PROMPT_FILE_BYTES) {
+      throw new TypeError(`Invalid prompt files: total size exceeds ${MAX_PROMPT_FILE_BYTES} bytes`);
+    }
+    parsed.push({ name: name as string, bytes });
+  }
+  return parsed;
+}
+
+export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?, PromptFile[]?] {
+  if (args.length < 2 || args.length > 5) throw new TypeError('send expects 2 to 5 arguments');
+  const [id, text, images, mode, files] = args;
   if (mode !== undefined && mode !== 'queue' && mode !== 'steer') throw new TypeError('Invalid busy send mode');
   const session = parseSessionId(id);
   const attachments = images === undefined ? undefined : parsePromptImages(images);
+  const attachedFiles = files === undefined ? undefined : parsePromptFiles(files);
   if (typeof text !== 'string' || text.length > MAX_MESSAGE_LENGTH || text.includes('\0') ||
-      (!attachments?.length && !/\S/.test(text))) {
-    throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one image`);
+      (!attachments?.length && !attachedFiles?.length && !/\S/.test(text))) {
+    throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one attachment`);
   }
+  if (attachedFiles !== undefined) return [session, text, attachments, mode, attachedFiles];
   if (mode !== undefined) return [session, text, attachments, mode];
   return attachments === undefined ? [session, text] : [session, text, attachments];
 }
@@ -180,14 +209,21 @@ function isDefinitionRevision(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/.test(value);
 }
 
-function parseUserTileInput(value: Record<string, unknown>): UserTileInput {
-  const { id, title, source, sessionRead } = value;
-  if (typeof title !== 'string' || title.length > MAX_USER_TILE_TITLE_BYTES || !title.trim() ||
-      !fitsUtf8(title.trim(), MAX_USER_TILE_TITLE_BYTES) || /[\uD800-\uDFFF]/u.test(title) ||
-      !isUserTileSource(source) || typeof sessionRead !== 'boolean') {
+function parseUserTileTitle(title: unknown): string {
+  if (typeof title !== 'string' || title.length > MAX_USER_TILE_TITLE_BYTES || /[\uD800-\uDFFF]/u.test(title)) {
     throw new TypeError('Invalid user tile definition');
   }
-  return { id: parseUserTileId(id), title: title.trim(), source, sessionRead };
+  const trimmed = title.trim();
+  if (!trimmed || !fitsUtf8(trimmed, MAX_USER_TILE_TITLE_BYTES)) throw new TypeError('Invalid user tile definition');
+  return trimmed;
+}
+
+function parseUserTileInput(value: Record<string, unknown>): UserTileInput {
+  const { id, title, source, sessionRead } = value;
+  if (!isUserTileSource(source) || typeof sessionRead !== 'boolean') {
+    throw new TypeError('Invalid user tile definition');
+  }
+  return { id: parseUserTileId(id), title: parseUserTileTitle(title), source, sessionRead };
 }
 
 function parseSaveUserTile(value: unknown): UserTileInput {
@@ -219,13 +255,18 @@ function isTileEventValue(kind: unknown, value: unknown): kind is TileEvent['kin
   }
 }
 
+export function fitsTileEventBudget(event: TileEvent): boolean {
+  return (typeof event.value !== 'string' || event.value.length <= MAX_TILE_EVENT_BYTES) &&
+    fitsUtf8(JSON.stringify(event), MAX_TILE_EVENT_BYTES);
+}
+
 function parseTileEvent(event: unknown): TileEvent | null {
   if (event === null) return null;
   if (hasExactKeys(event, ['kind', 'id', 'value'])) {
     const { kind, id, value } = event;
     if (isEventText(id) && isTileEventValue(kind, value)) {
       const parsed = { kind, id, value };
-      if (fitsUtf8(JSON.stringify(parsed), MAX_TILE_EVENT_BYTES)) return parsed;
+      if (fitsTileEventBudget(parsed)) return parsed;
     }
   }
   throw new TypeError('Invalid user tile event');
@@ -369,16 +410,28 @@ function parseUserTileDefinition(value: unknown): UserTileDef {
   return { ...parseUserTileInput(definition), multiple, granted, revision };
 }
 
+function parseUnavailableUserTile(value: unknown): UnavailableUserTile {
+  const invalid = 'Invalid unavailable user tile';
+  if (!hasExactKeys(value, ['id', 'title', 'scriptPath'])) throw new TypeError(invalid);
+  const {id, title, scriptPath} = value;
+  const prefix = 'scripts/';
+  if (typeof scriptPath !== 'string' || !fitsUtf8(scriptPath, prefix.length + 1_024) ||
+      !scriptPath.startsWith(prefix) || !/\.rhai$/i.test(scriptPath) || /[<>:\\|?*"\p{Cc}\p{Cs}]/u.test(scriptPath) ||
+      scriptPath.slice(prefix.length).split('/').some(part => !part || /[. ]$/.test(part))) throw new TypeError(invalid);
+  return {id: parseUserTileId(id), title: parseUserTileTitle(title), scriptPath};
+}
+
 export function parseUserTiles(json: string): UserTileCatalog {
   const invalid = () => new TypeError('Invalid native user tile catalog');
   if (json.length > MAX_USER_TILE_DEFINITIONS * (MAX_USER_TILE_DEFINITION_JSON + 6_200)) throw invalid();
   const catalog: unknown = JSON.parse(json);
-  if (!hasExactKeys(catalog, ['revision', 'definitions', 'notices'])) throw invalid();
-  const { revision, definitions, notices } = catalog;
-  if (!isCatalogRevision(revision) || !Array.isArray(definitions) || definitions.length > MAX_USER_TILE_DEFINITIONS ||
+  if (!hasExactKeys(catalog, ['revision', 'definitions', 'unavailable', 'notices'])) throw invalid();
+  const { revision, definitions, unavailable, notices } = catalog;
+  if (!isCatalogRevision(revision) || !Array.isArray(definitions) || !Array.isArray(unavailable) ||
+      definitions.length + unavailable.length > MAX_USER_TILE_DEFINITIONS ||
       !Array.isArray(notices) || notices.length > MAX_USER_TILE_DEFINITIONS ||
       !notices.every(notice => typeof notice === 'string' && fitsUtf8(notice, 1_024))) throw invalid();
-  return {revision, definitions: definitions.map(parseUserTileDefinition), notices};
+  return {revision, definitions: definitions.map(parseUserTileDefinition), unavailable: unavailable.map(parseUnavailableUserTile), notices};
 }
 
 export function parseUserTileReview(json: string): UserTileDef {
@@ -481,6 +534,24 @@ function parseSentImages(value: unknown): SentImage[] {
   });
 }
 
+function parseSentFiles(value: unknown): SentFile[] {
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILES) {
+    throw new TypeError('Invalid transcript files');
+  }
+  return value.map((file: unknown) => {
+    if (typeof file !== 'object' || file === null || Array.isArray(file)) {
+      throw new TypeError('Invalid transcript file');
+    }
+    const { name, kind, bytes } = file as Record<string, unknown>;
+    if (typeof name !== 'string' || validatePromptFileName(name) !== undefined ||
+        typeof kind !== 'string' || !kind || kind.length > 128 ||
+        typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > MAX_PROMPT_FILE_BYTES) {
+      throw new TypeError('Invalid transcript file');
+    }
+    return { name, kind, bytes };
+  });
+}
+
 function parseTranscriptActivityPreview(value: unknown): TranscriptActivityPreview {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Invalid transcript activity preview');
@@ -559,12 +630,13 @@ export function parseTranscript(json: string): Transcript {
       if (typeof message !== 'object' || message === null || Array.isArray(message)) {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      const { id, role, text, images, activity } = message as Record<string, unknown>;
+      const { id, role, text, images, files, activity } = message as Record<string, unknown>;
       if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
       const projected: Transcript['messages'][number] = {id, role, text};
       if (images !== undefined) projected.images = parseSentImages(images);
+      if (files !== undefined) projected.files = parseSentFiles(files);
       if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
       return projected;
     }),

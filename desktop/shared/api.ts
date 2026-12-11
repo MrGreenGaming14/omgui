@@ -42,6 +42,17 @@ export interface SentImage {
   label: string;
 }
 
+export interface PromptFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
+export interface SentFile {
+  name: string;
+  kind: string;
+  bytes: number;
+}
+
 export interface TranscriptActivityPreview {
   kind: 'command' | 'edit' | 'write';
   input: string;
@@ -74,7 +85,7 @@ export interface Transcript {
   cwd?: string;
   branch?: string;
   mode?: string;
-  messages: { id: string; role: string; text: string; images?: SentImage[]; activity?: TranscriptActivity }[];
+  messages: { id: string; role: string; text: string; images?: SentImage[]; files?: SentFile[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;
   disconnect?: string;
@@ -118,9 +129,16 @@ export interface UserTileDef extends UserTileInput {
   revision: string;
 }
 
+export interface UnavailableUserTile {
+  id: string;
+  title: string;
+  scriptPath: string;
+}
+
 export interface UserTileCatalog {
   revision: string;
   definitions: UserTileDef[];
+  unavailable: UnavailableUserTile[];
   notices: string[];
 }
 
@@ -160,7 +178,7 @@ export interface OmguiApi extends FeatureApi {
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
   reconnectSession(id: string): Promise<void>;
-  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode): Promise<SendOutcome>;
+  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode, files?: PromptFile[]): Promise<SendOutcome>;
   awaitDelivery(id: string, receipt: string): Promise<DeliveryOutcome>;
   withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;

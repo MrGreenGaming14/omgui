@@ -38,3 +38,4 @@ await copyFile(new URL('node_modules/@fontsource/jetbrains-mono/LICENSE', deskto
   new URL('dist/renderer/assets/JetBrains-Mono-LICENSE.txt', desktop));
 await copyFile(new URL('node_modules/@fontsource/noto-color-emoji/LICENSE', desktop),
   new URL('dist/renderer/assets/Noto-Color-Emoji-LICENSE.txt', desktop));
+await copyFile(new URL('renderer/LICENSE-LobeHub', desktop), new URL('dist/renderer/assets/LobeHub-LICENSE.txt', desktop));

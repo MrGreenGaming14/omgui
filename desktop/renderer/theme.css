@@ -177,13 +177,13 @@
   max-block-size: min(calc(100dvh - 2 * var(--spacing-2)), var(--omgui-layout-tall-height, 100dvh));
 }
 [data-omgui-theme] .astryx-dialog[data-variant='standard'] { max-inline-size: min(100dvw, var(--omgui-layout-dialog-width, 100dvw)); }
-[data-omgui-theme] .astryx-dialog:has(.preferences-panel) {
-  inline-size: min(100dvw, var(--omgui-layout-window-width, 100dvw));
-  max-inline-size: 100dvw;
-  max-block-size: min(100dvh, var(--omgui-layout-window-height, 100dvh));
+[data-omgui-theme] .astryx-dialog.preferences-dialog {
+  inline-size: min(92dvw, var(--omgui-layout-window-width, 64rem));
+  max-inline-size: calc(100dvw - 2 * var(--spacing-4));
+  max-block-size: min(85dvh, var(--omgui-layout-window-height, 85dvh));
 }
 [data-omgui-theme] .preferences-fields { max-inline-size: var(--omgui-layout-content-width, 100%); }
-[data-omgui-theme] .preferences-fields label:not(.preferences-checkbox) { min-inline-size: min(100%, var(--omgui-layout-label-column, 0px)); }
+[data-omgui-theme] .preferences-fields label { min-inline-size: min(100%, var(--omgui-layout-label-column, 0px)); }
 [data-omgui-theme] .preferences-code { max-block-size: var(--omgui-layout-list-width, unset); }
 [data-omgui-theme] .astryx-chat-composer-drawer { max-block-size: var(--omgui-layout-todos-height, none); }
 [data-omgui-theme] .astryx-chat-message-list { scroll-padding-block-end: var(--omgui-layout-composer-inset, 0px); }

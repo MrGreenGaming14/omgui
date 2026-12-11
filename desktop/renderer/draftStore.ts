@@ -22,7 +22,7 @@ export function createDraftStore(): DraftStore {
   const getSnapshot = (session: SessionKey) => drafts.get(session) ?? emptySnapshot;
 
   function replace(session: SessionKey, draft: Draft, error?: string) {
-    if (!draft.text && !draft.images.length) draft = emptyDraft;
+    if (!draft.text && !draft.images.length && !draft.files.length) draft = emptyDraft;
     const previous = getSnapshot(session);
     if (previous.draft === draft && previous.error === error) return false;
     if (draft === emptyDraft && error === undefined) drafts.delete(session);
