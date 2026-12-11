@@ -29,6 +29,7 @@ const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
+const usageOnly = process.argv.includes('--usage-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -91,6 +92,7 @@ async function launch() {
       XDG_DATA_HOME: join(root, 'data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
+      ...(usageOnly ? {OMGUI_SMOKE_USAGE: '1'} : {}),
       XDG_RUNTIME_DIR: join(root, 'runtime'),
       // Exercise offline usage and update states without contacting release feeds.
       HTTPS_PROXY: 'http://127.0.0.1:1',
@@ -144,6 +146,20 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (usageOnly) {
+      const at = Date.now();
+      const live = JSON.stringify({generatedAt: at, reports: [{
+        provider: 'anthropic', fetchedAt: at, metadata: {credentialId: 'invalid-id'},
+        resetCredits: {availableCount: 2, redeemableCount: 1},
+      }]});
+      await writeFile(join(env.PATH, 'omp'), `#!/bin/sh
+case "$*" in
+  'usage --json') printf '%s\\n' ${shellQuote(live)} ;;
+  'usage --history --days 1 --json') printf '%s\\n' '{"entries":[]}' ;;
+  *) exit 127 ;;
+esac
+`, {mode: 0o700});
+    }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
       [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
@@ -164,7 +180,7 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
-        '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--local-images-only', '--approval-keys-only', '--dark'].includes(flag))];
+        '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--local-images-only', '--approval-keys-only', '--usage-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -201,6 +217,11 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     if (localImagesOnly) {
       assert.deepEqual(frames, [], 'Inspecting saved local images must not launch or contact a harness');
       console.log('Desktop local image smoke passed in Light and Dark');
+      return;
+    }
+    if (usageOnly) {
+      assert.deepEqual(frames, [], 'Reading saved Usage must not launch or contact a harness');
+      console.log('Desktop Usage smoke passed: saved session tokens after restart without a harness; unreported spend is not zero');
       return;
     }
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
@@ -1513,6 +1534,29 @@ function runInElectron() {
         await selectSession(contents, orchard, station, {expected: localImageTurn.heading});
         return exerciseLocalImages(contents, join(root, 'orchard'), theme => { nativeTheme.themeSource = theme; },
           {clickButton, chooseByKeyboard, expectPage, pressKey, screenshot});
+      }
+      if (usageOnly) {
+        const contents = window.webContents;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.focus();
+        contents.focus();
+        window.setContentSize(1280, 800);
+        await selectSession(contents, orchard, station);
+        await clickButton(contents, 'Details', 'nav');
+        await expectPage(contents, 'saved session tokens and unknown spend in Usage without a model turn',
+          ({visible}, tokens) => {
+            const panel = document.querySelector('dialog[open][aria-label="Usage"]');
+            return visible(panel) && panel.innerText.includes(`Session · Not reported · ${tokens} tokens`);
+          }, '17');
+        await expectPage(contents, 'usable reset explains the invalid credential rather than offering a spend action',
+          ({visible}, reason) => {
+            const panel = document.querySelector('dialog[open][aria-label="Usage"]');
+            return visible(panel) && panel.innerText.includes('2 saved resets, 1 usable now') &&
+              panel.innerText.includes(reason) &&
+              ![...panel.querySelectorAll('button')].some(button => button.textContent.includes('Use a reset'));
+          }, 'no valid credential ID');
+        return;
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
       if (steerOnly) return exerciseSteer(window);

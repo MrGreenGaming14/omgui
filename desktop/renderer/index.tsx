@@ -880,7 +880,7 @@ function Workspace() {
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
-          : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
+          : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>
           : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'surfaces' ? <SurfacesTile sessionId={id} isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
@@ -994,7 +994,7 @@ function Workspace() {
         <Dialog ref={workspacePage} aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
           onOpenChange={open => { if (!open) setPage(null); }}>
           <div className="page-dialog-body">
-            {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : <UpdatesPanel />}
+            {page.name === 'Usage' ? <UsagePanel selection={page.selection} session={id} revision={operation?.revision} /> : <UpdatesPanel />}
           </div>
           <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
         </Dialog>

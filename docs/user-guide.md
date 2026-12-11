@@ -38,6 +38,10 @@ Use **Add tile → Harnesses** in Electron to inspect registered harnesses, avai
 
 In the desktop sidebar, select **Usage** for an overview, or expand a provider and select an account to focus its quota details. Each window shows the highest reported usage independently. **0%** means a measured zero; **<1%** means positive usage that would round to zero. **Not reported** means there is no reading for that window. After a failed refresh, cached readings are marked **last reported**.
 
+Opening **Usage** for a saved conversation also reads its **Session** spend and token totals directly from the local journal, including after restarting the app; it does not resume the model. **Not reported** is different from a measured **$0.0000** or **0 tokens**. **Partial** means some turns have no comparable reading, so the displayed number is only the known amount. Provider quota windows remain separate from the session totals.
+
+When a provider reports saved resets that are usable now, **Use a reset** is available only while the report and its account identifier remain valid. The account row explains when a refresh is needed or the report lacks a valid credential ID; the app never guesses an account to redeem. Clicking the action consumes a saved reset, so refresh the report before using it if the account details have changed.
+
 ## Process Manager
 
 Choose **Open Process Manager tab** in the command palette or **Add tile → Process Manager** from a pane’s **+** menu (or **Arrange layout**). The tile shows CPU, memory and process/thread counts by managed session, terminal or job, and reports task-limit hits, memory throttling and OOM kills. In the desktop workbench, the tile refreshes while visible (including when detached into its own window) and supports filtering by workload kind and sorting by CPU, memory, tasks, group or name.

@@ -87,6 +87,9 @@ async function serve() {
     if (text !== undefined) {
       notify('item/completed', {turnId: active.id, item: {id: active.itemId, type: 'agentMessage', text}});
     }
+    if (process.env.OMGUI_SMOKE_USAGE === '1' && process.cwd() === join(root, 'orchard') && active.prompt === orchard.prompt) {
+      notify('thread/tokenUsage/updated', {tokenUsage: {last: {inputTokens: 12, outputTokens: 5, cachedInputTokens: 0, cacheWriteInputTokens: 0}}});
+    }
     notify('turn/completed', {turn: {id: active.id, status}});
     active = undefined;
   }

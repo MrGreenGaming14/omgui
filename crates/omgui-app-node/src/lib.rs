@@ -15,6 +15,7 @@ mod user_tiles;
 mod session_controls;
 mod session_activity;
 mod session_changes;
+mod session_usage;
 mod voice;
 mod accounts;
 mod preferences;
