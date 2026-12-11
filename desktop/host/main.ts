@@ -304,7 +304,7 @@ async function start(): Promise<void> {
   handle(requests.copyFullOutput, async (_window, id, callId) => {
     const text = await native.readFullOutput(dataDir, id, callId);
     if (text == null) return {status: 'unavailable'};
-    clipboard.writeText(text);
+    await clipboard.writeText(text);
     return {status: 'copied'};
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
