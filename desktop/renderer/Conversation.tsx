@@ -340,6 +340,7 @@ interface ConversationOptions extends QueuedControls {
   drafts: DraftStore;
   updateDraft: (session: string | null, draft: Draft) => void;
   focusRequest: number;
+  editor: RefObject<HTMLTextAreaElement | null>;
   revision: number;
   sending: boolean;
   interrupting: boolean;
@@ -854,7 +855,7 @@ function usePaneSlot(onAttach?: () => void) {
 }
 
 export function useConversationTiles(options: ConversationOptions) {
-  const {id, revision, sending, waiting, newSession, focusRequest, answer, onSettled} = options;
+  const {id, revision, sending, waiting, newSession, focusRequest, editor, answer, onSettled} = options;
   const read = useTranscript(id, revision, sending);
   // Per-workspace and in memory only; no transcript data is retained here.
   const [positions] = useState(() => new Map<string, number>());
@@ -889,7 +890,6 @@ export function useConversationTiles(options: ConversationOptions) {
     : readFailed || data?.disconnect ? undefined : needsInput ? 'waiting' : working ? 'working' : undefined;
   const status = readFailed ? 'Unavailable' : data?.disconnect ? 'Disconnected' : needsInput ? 'Needs you'
     : phase || sending ? undefined : data?.status.trim();
-  const editor = useRef<HTMLTextAreaElement>(null);
   const requestedFocus = useRef(0);
   const focusedRequest = useRef(0);
   const requestEditorFocus = useCallback(() => {
@@ -901,7 +901,7 @@ export function useConversationTiles(options: ConversationOptions) {
       focusedRequest.current = request;
       input.focus({preventScroll: true});
     });
-  }, []);
+  }, [editor]);
   useLayoutEffect(() => {
     requestedFocus.current = focusRequest;
     requestEditorFocus();
