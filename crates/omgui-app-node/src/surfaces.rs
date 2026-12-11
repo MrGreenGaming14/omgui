@@ -302,6 +302,9 @@ pub(crate) async fn contribute_config(
 /// Closes the surfaces a deleted session owned, so no browser or VNC desktop outlives it.
 pub(crate) async fn close_owned(data_dir: &Path, session: &str) {
     let Some(surfaces) = WORKSPACES.locked().get(data_dir).and_then(|cell| cell.get().cloned()) else { return };
+    // Fence admission first: a handshake that is still connecting settles before the sweep,
+    // and a late one is refused rather than resurrecting the deleted owner.
+    surfaces.hub.retire_owner(session).await;
     let owned: Vec<_> = surfaces.hub.open_surfaces().into_iter()
         .filter(|opened| opened.owner.as_deref() == Some(session))
         .collect();
@@ -321,6 +324,8 @@ pub(crate) async fn shutdown(data_dir: &Path) {
     for task in [surfaces.pump.get(), surfaces.mcp.get()].into_iter().flatten() {
         task.abort();
     }
+    // Waits for admitted opens and refuses later ones (tools included), so the sweep is final.
+    surfaces.hub.close_admission().await;
     surfaces.viewers.locked().clear();
     for opened in surfaces.hub.open_surfaces() {
         // Quitting continues past a surface that fails to close.
@@ -393,6 +398,22 @@ impl Surfaces {
                 }
             }
         }).await.clone()
+    }
+
+    /// An agent of a desktop session asked to show a local file: open it as the tile's dialog
+    /// would. Only documents the tile can render become surfaces; the desktop has no editor
+    /// tab, so other formats are left for the caller's own preview.
+    async fn show_agent_file(&self, path: PathBuf, owner: Option<String>) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        // Sessions here are launched by this app, so their ids are the ones our endpoint minted.
+        if owner.as_deref().is_some_and(|owner| validate_session_id(owner).is_err()) {
+            return;
+        }
+        if let Err(error) = open_file_surface(self, owner.as_deref(), &path).await {
+            eprintln!("Could not show {}: {error}", path.display());
+        }
     }
 
     fn bump(&self) {
@@ -595,6 +616,8 @@ async fn pump(surfaces: Weak<Surfaces>, mut events: broadcast::Receiver<HubEvent
                 let Some(surfaces) = surfaces.upgrade() else { return };
                 match event {
                     Ok(HubEvent::Closed { .. }) | Err(RecvError::Lagged(_)) => surfaces.prune(),
+                    // An agent asked to show the user a file: the same dispatch as the Open file action.
+                    Ok(HubEvent::Show { path, owner }) => surfaces.show_agent_file(path, owner).await,
                     Ok(_) => {}
                     Err(RecvError::Closed) => return,
                 }
@@ -921,27 +944,35 @@ pub(crate) async fn surfaces_open_file(data_dir: String, session: Option<String>
     }
     let surfaces = surfaces(data_dir).await?;
     surfaces.ensure_running()?;
-    let html = is_html(&path);
+    open_file_surface(&surfaces, session.as_deref(), &path).await
+}
+
+/// Opens a file for a session exactly as the Open file action does; an agent's Show reuses it.
+async fn open_file_surface(surfaces: &Surfaces, session: Option<&str>, path: &Path) -> Result<String> {
+    if !path.is_absolute() || !path.is_file() {
+        return Err(invalid(format!("{} isn't an absolute path to a file", path.display())));
+    }
+    let html = is_html(path);
     if html && surfaces.hub.config().browser.is_none() {
         return Err(Error::from_reason("HTML pages open in the browser, and no Chrome or Chromium is installed"));
     }
-    if !html && Format::from_path(&path).is_none() {
+    if !html && Format::from_path(path).is_none() {
         return Err(invalid(format!("{} isn't a PDF, Office, image or HTML file", path.display())));
     }
     let showing = surfaces.files.locked().iter().find(|(_, file)| file.path == path).map(|(uri, _)| uri.clone());
-    if let Some(opened) = showing.and_then(|uri| surfaces.visible(&uri, session.as_deref()).ok()) {
+    if let Some(opened) = showing.and_then(|uri| surfaces.visible(&uri, session).ok()) {
         return surfaces.entry_json(&opened);
     }
     let opened = if html {
-        surfaces.hub.open_browser(&file_url(&path), session.clone()).await
+        surfaces.hub.open_browser(&file_url(path), session.map(str::to_owned)).await
     } else {
-        surfaces.hub.open_document(&path, session.clone()).await
+        surfaces.hub.open_document(path, session.map(str::to_owned)).await
     }.map_err(surface_error("Open the file"))?;
     // Refuse a file another session already has open before recording it as watched here.
-    let entry = surfaces.opened_entry(opened.clone(), session.as_deref())?;
-    let watched = path.clone();
+    let entry = surfaces.opened_entry(opened.clone(), session)?;
+    let watched = path.to_owned();
     let stamp = blocking(move || Ok(stamp(&watched))).await?;
-    surfaces.files.locked().insert(opened.info.uri.clone(), File { path, stamp, version: 0, problem: None });
+    surfaces.files.locked().insert(opened.info.uri.clone(), File { path: path.to_owned(), stamp, version: 0, problem: None });
     surfaces.bump();
     Ok(entry)
 }

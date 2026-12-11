@@ -44,7 +44,31 @@ async fn a_deleted_session_takes_its_surfaces_with_it() {
     close_owned(dir.path(), "gone").await;
     assert!(surfaces.hub.opened(&opened.info.uri).is_none(), "a deleted session leaves no surface open");
     assert!(surfaces.hub.open_surfaces().is_empty());
+    // An open that lands after the sweep is refused instead of resurrecting the deleted owner.
+    assert!(surfaces.hub.open_document(&image, Some("gone".into())).await.is_err());
+    assert!(surfaces.hub.open_surfaces().is_empty());
     shutdown(dir.path()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_show_opens_the_document_for_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("picture.png");
+    std::fs::write(&image, RgbaImage::filled(2, 2, [9, 9, 9, 255]).to_png().unwrap()).unwrap();
+    let surfaces = Surfaces::new(test_hub(dir.path()), dir.path().to_owned(), None);
+
+    surfaces.show_agent_file(image.clone(), Some("a".into())).await;
+    let opened = surfaces.hub.open_surfaces();
+    assert_eq!(opened.len(), 1, "the shown document opens as a surface");
+    assert_eq!(opened[0].owner.as_deref(), Some("a"));
+    assert_eq!(opened[0].origin.server(), "docs");
+    assert!(surfaces.files.locked().contains_key(&opened[0].info.uri), "the shown file is watched for changes");
+
+    // The desktop has no editor tab: a format it can't render is not opened as a surface.
+    let text = dir.path().join("notes.txt");
+    std::fs::write(&text, "hello").unwrap();
+    surfaces.show_agent_file(text, Some("a".into())).await;
+    assert_eq!(surfaces.hub.open_surfaces().len(), 1);
 }
 
 #[test]
