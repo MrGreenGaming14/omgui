@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -92,7 +92,11 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if session.delegated_access == Some(AccessLevel::Full) {
+        if session.sandbox_only {
+            // A worker's own tool calls are pre-approved individually; everything else asks and
+            // the sandbox runner refuses it.
+            arg("--approval-mode", "always-ask".into());
+        } else if session.delegated_access == Some(AccessLevel::Full) {
             // The board and lead granted Full. OMP still honors per-tool policies in yolo.
             arg("--approval-mode", "yolo".into());
         } else if let Some(mode) = self.ordinary_approval(session) {
@@ -104,7 +108,12 @@ impl OmpAdapterConfig {
         if let Some(file) = resume {
             arg("--resume", file.into());
         }
-        if session.delegated_access == Some(AccessLevel::ReadOnly) {
+        if session.sandbox_only {
+            // The worker harness runs on this host, so it must not reach any host tool source:
+            // no native tools, extensions, LSP, skills, rules, project context or memory. Its
+            // only tools are the host tools the app registers explicitly below.
+            opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
+        } else if session.delegated_access == Some(AccessLevel::ReadOnly) {
             opts.args.extend(["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
         } else if !session.disabled_tools.is_empty() {
             opts.args.push(tools_arg(&enabled_builtins(&session.disabled_tools)));
@@ -175,6 +184,8 @@ impl OmpAdapterConfig {
 
 const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob", "find", "eval", "task", "wait", "todo", "ask", "web_search", "lsp", "ast_edit", "debug"];
 const READ_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
+/// Every source of host-side tools and startup configuration a sandbox-only worker must not load.
+const SANDBOX_FLAGS: [&str; 8] = ["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"];
 const ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // OMP does not alias built-ins; its native task tool is the only wire spelling.
@@ -235,6 +246,33 @@ fn flag_help<'a>(help: &'a str, flag: &str) -> Option<&'a str> {
 
 fn no_tools_help(help: &str) -> Option<String> {
     Some(flag_help(help, "--no-tools")?.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Whether this installed OMP can launch a sandbox-only session. `--no-tools` must promise that it
+/// loads no MCP, extensions or custom tools, every disabling flag must exist, and the session must
+/// be able to force ask-before-run so no unknown tool executes unattended.
+fn sandbox_support(help: &str) -> bool {
+    let strict_no_tools = no_tools_help(help).is_some_and(|description| {
+        ["load no MCP", "extensions", "custom tools"].iter().all(|word| description.contains(word))
+    });
+    let flags = SANDBOX_FLAGS[1..].iter().all(|flag| flag_help(help, flag).is_some());
+    let approval = flag_help(help, "--approval-mode").is_some_and(|approval| approval.contains("always-ask"));
+    strict_no_tools && flags && approval
+}
+
+/// The sandbox-only launch overlay: no extension roots, no project MCP startup, and no tool that
+/// isn't an explicitly registered host tool.
+fn sandbox_policy(host_tools: &[ToolSpec]) -> Json {
+    let approvals: serde_json::Map<String, Json> =
+        host_tools.iter().map(|tool| (tool.name.clone(), json!("allow"))).collect();
+    json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}})
+}
+
+/// The first active tool in OMP's reported roster that isn't an explicitly registered host tool.
+fn unexpected_tool<'a>(dumped: &'a [Json], host_tools: &[ToolSpec]) -> Option<&'a str> {
+    let registered: BTreeSet<&str> = host_tools.iter().map(|tool| tool.name.as_str()).collect();
+    dumped.iter().filter_map(|tool| tool.get("name").and_then(Json::as_str))
+        .find(|name| !registered.contains(name))
 }
 
 const READ_ONLY: u8 = 1;
@@ -486,8 +524,25 @@ impl OmpAdapter {
             LaunchSource::Reopen { file, .. } => (Some(file), None),
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
+        if config.sandbox_only {
+            if config.delegated_access.is_some() {
+                return fail(Errc::PermissionDenied, "a sandbox worker can't also be a delegated session");
+            }
+            if !config.mcp_servers.is_empty() {
+                return fail(Errc::PermissionDenied, "a sandbox worker can't load MCP servers");
+            }
+            let probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            let help = access_probe(probe, "--help", &[]).await?;
+            if !sandbox_support(&String::from_utf8_lossy(&help)) {
+                return fail(Errc::Unsupported, "OMP lacks the flags to run a sandbox-only session without native tools, extensions or MCP; update OMP");
+            }
+        }
         let (mut options, mcp_plugin) = self.config.spawn_options_with_mcp(&config, resume)?;
-        let policy_file = if let Some(access) = config.delegated_access {
+        let policy_file = if config.sandbox_only {
+            // Explicit host-tool registration is the worker's whole tool surface. Everything else
+            // asks, and the sandbox runner answers that request with a denial.
+            Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&config.host_tools))?)
+        } else if let Some(access) = config.delegated_access {
             if !config.mcp_servers.is_empty() {
                 return fail(Errc::Unsupported, "target_access_unsupported");
             }
@@ -566,7 +621,7 @@ impl OmpAdapter {
         self.config.add_goal_default(&config, &mut options).await?;
         #[cfg(unix)]
         if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
-            config.delegated_access.is_none() && config.disabled_tools.is_empty() {
+            config.delegated_access.is_none() && !config.sandbox_only && config.disabled_tools.is_empty() {
             let probe = crate::kit::proc::session_command(&config, &self.config.executable);
             // The launcher uses the native worker executor of this stock release.
             // An unknown release must not be trusted to enforce its tool policy.
@@ -620,6 +675,22 @@ impl OmpAdapter {
                 return Err(error);
             }
         };
+        if config.sandbox_only {
+            // The launch flags are the policy; the reported roster proves the installed OMP applied
+            // it. An unverifiable or wider roster fails the run before a prompt is sent.
+            let Some(dumped) = state.extra.get("dumpTools").and_then(Json::as_array) else {
+                drop(events);
+                client.kill();
+                client.shutdown(self.config.shutdown_grace).await;
+                return fail(Errc::Unsupported, "OMP didn't report its active tools, so a sandbox worker's tool isolation can't be verified");
+            };
+            if let Some(name) = unexpected_tool(dumped, &config.host_tools).map(str::to_owned) {
+                drop(events);
+                client.kill();
+                client.shutdown(self.config.shutdown_grace).await;
+                return fail(Errc::PermissionDenied, format!("OMP offered `{name}` to a sandbox-only worker"));
+            }
+        }
         let live_voice = audio::probe(&client).await;
         let reopened = match source {
             LaunchSource::Reopen { file, dom } => {
@@ -730,7 +801,7 @@ impl Adapter for OmpAdapter {
         if self.plugin_dirs.load(Ordering::Relaxed) { features.push(Feature::McpPluginDirs); }
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
-        builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
+        builder.context(&[ContextDelivery::SystemPrompt]).host_tools().sandbox_only().queue_mid_turn().effort().import().export().build()
     }
 
     fn delegation_access(&self) -> &'static [AccessLevel] {

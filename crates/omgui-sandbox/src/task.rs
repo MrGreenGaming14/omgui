@@ -22,11 +22,6 @@ pub const TOOL: &str = "sandbox_task";
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
 
-const HOST_TOOLS_TO_DISABLE: &[&str] = &[
-    "bash", "read", "write", "edit", "grep", "find", "glob", "ast_grep", "ast_edit", "eval", "lsp", "debug", "browser",
-    "computer", "task", "fetch", "notebook", "ssh", "ask",
-];
-
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
 const PREAMBLE: &str = "You are working inside a sandbox. Use sandbox_bash, sandbox_read, sandbox_write and \
@@ -214,6 +209,12 @@ impl SandboxService {
     }
 
     fn host_tool_with(&self, adapter: Arc<dyn Adapter>, template: &SessionConfig, admission: Option<Admission>) -> Option<ToolSpec> {
+        // A worker's outer harness runs on this host, so only an adapter that can launch it with
+        // no native tools, extensions, MCP servers or tool configuration may offer this tool.
+        let capabilities = adapter.capabilities();
+        if !capabilities.host_tools || !capabilities.sandbox_only {
+            return None;
+        }
         let offered: Vec<(SandboxKind, String)> = provider::offered(&self.machine).into_iter()
             .filter(|(kind, _)| admission.as_ref().is_none_or(|admission| admission.kinds.as_ref().is_none_or(|kinds| kinds.contains(kind))))
             .collect();
@@ -295,6 +296,10 @@ impl Task {
         if let Some(check) = &self.check {
             check(&ctx)?;
         }
+        // Rechecked here so no caller can reach a provider through a tool built for another launch.
+        if !self.adapter.capabilities().sandbox_only {
+            return fail(Errc::Unsupported, "this harness can't launch a sandbox-only worker");
+        }
         if !self.kinds.contains(&args.kind) {
             return fail(Errc::NotFound, format!("no provider for sandbox kind `{}`", args.kind));
         }
@@ -352,6 +357,10 @@ impl Task {
             None => PREAMBLE.to_owned(),
         });
         config.mcp_servers.clear();
+        // The worker's harness must not run ordinary host tools or load host extensions/MCP/tool
+        // configuration, whatever the caller's own launch allowed. Adapters that can't enforce
+        // this refuse the launch instead of falling back to the caller's policy.
+        config.sandbox_only = true;
         if self.admitted {
             // A worker admitted by a frontend gets no approval exemptions, event sinks or
             // private state from the caller's launch.
@@ -361,11 +370,6 @@ impl Task {
             config.private_dir = None;
             config.usage_parent = None;
             config.session_events = None;
-        }
-        for tool in HOST_TOOLS_TO_DISABLE {
-            if !config.disabled_tools.iter().any(|t| t == tool) {
-                config.disabled_tools.push((*tool).to_owned());
-            }
         }
         let (approvals, mut waiting) = mpsc::unbounded_channel();
         let writer = (self.journal)(session_id)?;

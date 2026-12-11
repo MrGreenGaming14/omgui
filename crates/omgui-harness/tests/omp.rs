@@ -1,5 +1,7 @@
+use futures::FutureExt;
 use omgui_contracts_base::agent_run::{Activity, RunDetails};
 use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
@@ -618,6 +620,46 @@ const DELEGATION_HELP: &str = r#"
   --no-extensions    Disable extension discovery
 "#;
 
+/// A stock OMP help page with every flag a sandbox-only launch needs.
+const SANDBOX_HELP: &str = r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --no-extensions    Disable extension discovery
+  --no-lsp    Disable language servers
+  --no-skills    Disable skills
+  --no-prewalk    Disable prewalk
+  --no-rules    Disable rules
+  --no-context-files    Disable context files
+  --no-title    Disable session titles
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+"#;
+
+fn sandbox_tool(name: &str) -> ToolSpec {
+    ToolSpec {
+        name: name.into(), description: "A sandbox tool".into(), input_schema: json!({"type": "object"}),
+        read_only: false, destructive: false,
+        run: Arc::new(|_: CallCtx, _: Value| async { Ok(ToolOutput::text("")) }.boxed()),
+    }
+}
+
+fn sandbox_script(state: &str) -> String {
+    let mut script = handshake_v2();
+    for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog", "set_host_tools"] {
+        script.push_str(&reply(command, "{}"));
+    }
+    script.push_str(&reply("get_state", state));
+    script.push_str(&failure("live_stop", "Unknown command: live_stop"));
+    script
+}
+
+fn sandbox_config(dir: &Path) -> SessionConfig {
+    SessionConfig {
+        session_id: "worker".into(), cwd: dir.to_owned(), sandbox_only: true, approval_mode: Some("yolo".into()),
+        host_tools: ["sandbox_bash", "sandbox_read", "sandbox_write", "sandbox_list"].map(sandbox_tool).to_vec(),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn goal_continuation_defaults_to_rpc_without_overriding_explicit_omp_config() {
     let dir = tempfile::tempdir().unwrap();
@@ -817,6 +859,61 @@ async fn delegated_omp_can_fall_back_to_a_verified_no_native_tools_session() {
     session.shutdown().await.unwrap();
     assert!(fake.args().iter().any(|arg| arg == "--no-tools"));
     assert!(!fake.args().iter().any(|arg| arg.starts_with("--tools=")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sandbox_only_omp_launch_offers_only_the_explicit_host_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let dumped = json!([
+        {"name": "sandbox_bash"}, {"name": "sandbox_read"}, {"name": "sandbox_write"}, {"name": "sandbox_list"},
+    ]);
+    let state = json!({"sessionId": "native-1", "isStreaming": false, "dumpTools": dumped}).to_string();
+    let (adapter, fake) = delegated_fake_with_help(dir.path(), &sandbox_script(&state), SANDBOX_HELP);
+    assert!(adapter.capabilities().sandbox_only, "OMP implements the sandbox-only launch");
+    let session = adapter.start(sandbox_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
+    let args = fake.args();
+    for flag in ["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"] {
+        assert!(args.iter().any(|arg| arg == flag), "missing {flag}: {args:?}");
+    }
+    assert!(!args.iter().any(|arg| arg.starts_with("--tools=")), "a worker gets no built-in tools: {args:?}");
+    assert!(args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "the parent's yolo must not carry over: {args:?}");
+    let policy = args.windows(2).filter(|pair| pair[0] == "--config").last().map(|pair| pair[1].clone()).unwrap();
+    let overlay: Value = serde_json::from_slice(&std::fs::read(policy).unwrap()).unwrap();
+    assert_eq!((overlay["extensions"].clone(), overlay["mcp"]["enableProjectConfig"].clone()), (json!([]), json!(false)), "{overlay}");
+    let approvals = overlay["tools"]["approval"].as_object().unwrap();
+    let mut names: Vec<_> = approvals.keys().cloned().collect();
+    names.sort();
+    assert_eq!(names, ["sandbox_bash", "sandbox_list", "sandbox_read", "sandbox_write"], "only registered host tools are pre-approved");
+    assert!(approvals.values().all(|value| value == "allow"));
+    session.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sandbox_only_omp_launch_refuses_an_unverified_help_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, fake) = delegated_fake_with_help(dir.path(), "", DELEGATION_HELP);
+    let error = adapter.start(sandbox_config(dir.path()), Arc::new(WatchSink::default())).await.err().unwrap();
+    assert_eq!(error.code, Errc::Unsupported);
+    assert!(error.msg.contains("sandbox-only"), "{}", error.msg);
+    assert!(fake.args().is_empty(), "an unverified OMP must not be spawned");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sandbox_only_omp_launch_refuses_an_unverifiable_or_wider_tool_roster() {
+    for (state, code, needle) in [
+        (json!({"sessionId": "native-1", "isStreaming": false}), Errc::Unsupported, "active tools"),
+        (json!({"sessionId": "native-1", "isStreaming": false, "dumpTools": [{"name": "sandbox_read"}, {"name": "bash"}]}), Errc::PermissionDenied, "bash"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (adapter, fake) = delegated_fake_with_help(dir.path(), &sandbox_script(&state.to_string()), SANDBOX_HELP);
+        let error = adapter.start(sandbox_config(dir.path()), Arc::new(WatchSink::default())).await.err().unwrap();
+        assert_eq!(error.code, code, "{}", error.msg);
+        assert!(error.msg.contains(needle), "{}", error.msg);
+        assert!(!fake.args().is_empty(), "the roster is checked on the running session");
+    }
 }
 
 #[tokio::test]

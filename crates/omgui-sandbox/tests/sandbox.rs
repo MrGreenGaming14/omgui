@@ -102,6 +102,8 @@ struct Scripted {
     asks: bool,
     check: Option<fn(&SessionConfig)>,
     log: Arc<Mutex<Vec<String>>>,
+    /// Report no sandbox-only launch support, for the adapters that must be refused.
+    without_sandbox: bool,
 }
 
 struct Session {
@@ -127,8 +129,12 @@ impl Session {
 #[async_trait]
 impl Adapter for Scripted {
     fn harness(&self) -> &'static str { "scripted" }
-    fn capabilities(&self) -> Capabilities { Capabilities::default() }
+    fn capabilities(&self) -> Capabilities {
+        let caps = Capabilities::builder();
+        if self.without_sandbox { caps.build() } else { caps.host_tools().sandbox_only().build() }
+    }
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        assert!(config.sandbox_only, "the worker's harness must launch sandbox-only");
         assert!(!config.host_tools.is_empty() && config.host_tools.iter().all(|tool| tool.name.starts_with("sandbox_") && tool.name != "sandbox_task"));
         self.check.inspect(|check| check(&config));
         let (calls, asks, log) = (self.calls, self.asks, Arc::clone(&self.log));
@@ -229,7 +235,7 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
         asks: true,
         check: Some(|config| {
             assert_eq!(config.env.get("HOST_API_KEY").map(String::as_str), Some("host-only-value"));
-            assert!(config.mcp_servers.is_empty() && config.disabled_tools.iter().any(|name| name == "bash"));
+            assert!(config.mcp_servers.is_empty() && config.sandbox_only, "the worker's harness may load no host configuration");
             assert!(!config.cwd.join("tracked.txt").exists(), "the harness cwd shows the workspace");
         }),
         ..Scripted::default()
@@ -335,6 +341,17 @@ async fn denied_worker_approvals_are_refused_and_observed_natively() {
     let _: SandboxTaskResult = serde_json::from_str(&result.joined_text()).unwrap();
     assert_eq!(log.lock().unwrap().clone(), ["deny by host"], "a worker approval is refused, never blanket-allowed");
     assert_eq!(seen.lock().unwrap().clone(), ["started", "finished"], "a native observer sees the run without a subscriber");
+}
+
+#[test]
+fn an_adapter_without_verified_sandbox_launch_is_not_offered_a_worker() {
+    let workspace = tempfile::tempdir().unwrap();
+    let service = service();
+    let template = SessionConfig { session_id: "parent".into(), cwd: workspace.path().into(), ..SessionConfig::default() };
+    let admission = || Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None };
+    let unsupported = || Arc::new(Scripted { without_sandbox: true, ..Scripted::default() });
+    assert!(service.host_tool(unsupported(), &template).is_none(), "a harness that can't launch sandbox-only must not be offered a worker");
+    assert!(service.host_tool_admitted(unsupported(), &template, admission()).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

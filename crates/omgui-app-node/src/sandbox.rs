@@ -2,7 +2,8 @@
 //! workspace started, and applying a run's patch to the workspace that produced it.
 //!
 //! Desktop sessions reach the sandbox only through [`contribute`], which attaches a native
-//! `sandbox_task` tool to a launch the user's own approval policy already covers. The renderer
+//! `sandbox_task` tool to an OMP launch the user's own Full access already covers; no other
+//! harness implements the sandbox-only worker launch. The renderer
 //! never chooses a provider, command or path: it reads runs by opaque id and asks the host to
 //! apply a retained patch after a native confirmation.
 use std::collections::HashMap;
@@ -327,9 +328,10 @@ fn service(app: &Application, board: Arc<Board>, settings: SandboxSettings) -> S
 
 /// Modes in which the harness runs a worker's host tools without asking. The desktop cannot host
 /// a worker's own approval cards, so any other mode would leave its approvals unhonored; harnesses
-/// that cannot carry host tools never reach this check.
+/// that cannot carry host tools never reach this check. Only OMP implements the sandbox-only launch
+/// that keeps a worker's outer harness away from host tools, extensions, MCP and tool settings.
 fn full_access(harness: &str, mode: Option<&str>) -> bool {
-    matches!((harness, mode), ("omp", Some("yolo")) | ("claude-code", Some("bypassPermissions")))
+    matches!((harness, mode), ("omp", Some("yolo")))
 }
 
 /// Whether a journal root belongs to something the user runs directly: not a delegation, not a
@@ -408,7 +410,10 @@ pub(crate) fn contribute(app: &Application, harness: &str, session: Option<&str>
     config.session_id.clone_from(&session_id);
     if config.delegated_access.is_some() { return }
     let Some(adapter) = app.adapter(harness) else { return };
-    if !adapter.capabilities().host_tools { return }
+    // Only a harness whose worker launch is sandbox-only may carry this tool; anything else
+    // would run the worker's outer harness with the parent's full access.
+    let capabilities = adapter.capabilities();
+    if !capabilities.host_tools || !capabilities.sandbox_only { return }
     let dom = app.snapshot(&session_id).ok();
     if dom.as_deref().and_then(Dom::root).is_some_and(blocked_root) { return }
     let resolved = app.session_config(harness, config.clone(), dom.as_deref());
@@ -570,14 +575,13 @@ mod tests {
 
     #[test]
     fn only_explicit_full_access_modes_may_run_a_worker() {
-        for (harness, mode) in [("omp", "yolo"), ("claude-code", "bypassPermissions")] {
-            assert!(full_access(harness, Some(mode)), "{harness} {mode}");
-        }
+        assert!(full_access("omp", Some("yolo")));
         for (harness, mode) in [
             ("omp", "always-ask"), ("omp", "write"), ("antigravity", "auto"), ("antigravity", "accept-edits"),
-            ("claude-code", "acceptEdits"), ("claude-code", "default"), ("codex", "yolo"), ("omp", ""),
+            ("claude-code", "bypassPermissions"), ("claude-code", "acceptEdits"), ("claude-code", "default"),
+            ("codex", "yolo"), ("omp", ""),
         ] {
-            assert!(!full_access(harness, Some(mode)), "{harness} {mode}");
+            assert!(!full_access(harness, Some(mode)), "{harness} {mode} must not run a worker");
         }
         assert!(!full_access("omp", None));
     }
