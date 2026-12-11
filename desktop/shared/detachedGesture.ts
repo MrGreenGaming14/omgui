@@ -27,6 +27,11 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   'remote-shell': [
     'remoteShellOpen', 'remoteShellSubmit', 'remoteShellKey', 'remoteShellAnswerHostKey',
   ],
+  tools: [
+    'toolsAddServer', 'toolsImportSubmit', 'toolsServerAction', 'toolsPluginRun',
+    'toolsOpenAgyMarketplace', 'toolsSaveLimits', 'sandboxSave',
+  ],
+  sandbox: ['sandboxSave'],
   profiles: [
     'profilesExport', 'profilesImport', 'profilesOpenFolder', 'profilesDelete',
   ],
