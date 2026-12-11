@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import type {AgentItem, BackgroundJobItem, BtwRecord, SessionTreeRow} from '../shared/sessionActivity';
+import {
+  agentCountsByPresence,
+  btwUnavailableMessage,
+  canAskBtw,
+  chooseInitialAgentPresence,
+  filterAgentsByPresence,
+  formatDurationMs,
+  harnessStatusPresentation,
+  isBtwBusy,
+  isExecutableDirty,
+  runningJobCount,
+  syncExecutableDrafts,
+  tailLines,
+  toggleSessionCollapsed,
+  upsertBtwRecord,
+  visibleTreeRows,
+} from './sessionActivityModel';
+
+function makeAgent(nodeId: number, presence: AgentItem['presence'], overrides: Partial<AgentItem> = {}): AgentItem {
+  return {
+    nodeId,
+    presence,
+    title: `agent-${nodeId}`,
+    statusLabel: presence === 'live' ? 'Running' : presence === 'idle' ? 'Done' : 'Stopped',
+    tone: presence === 'live' ? 'accent' : 'muted',
+    running: presence === 'live',
+    pending: false,
+    waitingForInput: false,
+    waitingOn: false,
+    detached: false,
+    output: '',
+    canOpen: false,
+    canOpenSession: false,
+    hasTranscript: false,
+    canDetach: false,
+    canStop: presence === 'live',
+    ...overrides,
+  };
+}
+
+test('agent presence grouping and initial tab selection follow live -> idle -> asleep', () => {
+  const agents = [
+    makeAgent(1, 'live'),
+    makeAgent(2, 'live'),
+    makeAgent(3, 'idle'),
+    makeAgent(4, 'asleep'),
+  ];
+  assert.deepEqual(agentCountsByPresence(agents), {live: 2, idle: 1, asleep: 1});
+  assert.deepEqual(filterAgentsByPresence(agents, 'idle').map(a => a.nodeId), [3]);
+  assert.equal(chooseInitialAgentPresence(agents), 'live');
+  assert.equal(chooseInitialAgentPresence([makeAgent(3, 'idle'), makeAgent(4, 'asleep')]), 'idle');
+  assert.equal(chooseInitialAgentPresence([makeAgent(4, 'asleep')]), 'asleep');
+  assert.equal(chooseInitialAgentPresence([]), 'live');
+});
+
+test('tailLines truncates to the requested tail lines and formatDurationMs formats concisely', () => {
+  const fourLines = 'one\ntwo\nthree\nfour';
+  assert.deepEqual(tailLines(fourLines, 10), {
+    shown: fourLines,
+    totalLines: 4,
+    truncated: false,
+  });
+  assert.deepEqual(tailLines(fourLines, 2), {
+    shown: 'three\nfour',
+    totalLines: 4,
+    truncated: true,
+  });
+  assert.equal(formatDurationMs(450), '450ms');
+  assert.equal(formatDurationMs(14_200), '14s');
+  assert.equal(formatDurationMs(125_000), '2m 5s');
+  assert.equal(formatDurationMs(3_900_000), '1h 05m');
+});
+
+test('runningJobCount counts only running background jobs', () => {
+  const jobs: BackgroundJobItem[] = [
+    {
+      nodeId: 1, title: 'watch', statusLabel: 'Running', tone: 'accent', running: true,
+      detached: false, waitingOn: false, canStop: true, output: '',
+    },
+    {
+      nodeId: 2, title: 'build', statusLabel: 'Done', tone: 'ok', running: false,
+      exitCode: 0, detached: false, waitingOn: false, canStop: false, output: '',
+    },
+  ];
+  assert.equal(runningJobCount(jobs), 1);
+});
+
+test('visibleTreeRows collapses entire session subtrees including fork points and child sessions', () => {
+  const rows: SessionTreeRow[] = [
+    {
+      rowId: 'session:root', kind: 'session', depth: 0, sessionId: 'root', label: 'Root',
+      delegated: false, isCurrent: false, onPath: true, hasChildren: true,
+    },
+    {
+      rowId: 'session:child', kind: 'session', depth: 1, sessionId: 'child', label: 'Delegated child',
+      delegated: true, isCurrent: false, onPath: true, hasChildren: true,
+    },
+    {
+      rowId: 'fork:child:1', kind: 'forkPoint', depth: 2, sessionId: 'child', label: 'Fork at turn 1',
+      delegated: false, isCurrent: false, onPath: false, hasChildren: true,
+    },
+    {
+      rowId: 'session:grandchild', kind: 'session', depth: 3, sessionId: 'grandchild', label: 'Fork branch',
+      delegated: false, isCurrent: false, onPath: false, hasChildren: false,
+    },
+    {
+      rowId: 'session:sibling', kind: 'session', depth: 0, sessionId: 'sibling', label: 'Sibling root',
+      delegated: false, isCurrent: true, onPath: true, hasChildren: false,
+    },
+  ];
+
+  let collapsed = toggleSessionCollapsed(new Set(), 'child');
+  assert.deepEqual(
+    visibleTreeRows(rows, collapsed).map(row => row.rowId),
+    ['session:root', 'session:child', 'session:sibling'],
+  );
+
+  collapsed = toggleSessionCollapsed(collapsed, 'child');
+  assert.equal(visibleTreeRows(rows, collapsed).length, 5);
+});
+
+test('btw state helpers detect busy records, unavailability copy, and record upserts', () => {
+  const doneRecord: BtwRecord = {
+    id: 'r1',
+    question: 'Q1',
+    answer: 'A1',
+    status: 'done',
+    error: null,
+    followUps: [{question: 'Q2', answer: '', status: 'running', error: null}],
+    updatedAt: 10,
+  };
+  assert.equal(isBtwBusy({running: false, records: [doneRecord]}), true);
+  assert.equal(canAskBtw({available: true, bound: false}, 'hi'), false);
+  assert.equal(canAskBtw({available: true, bound: true}, '   '), false);
+  assert.equal(canAskBtw({available: true, bound: true}, 'hi'), true);
+  assert.equal(btwUnavailableMessage({available: false, bound: false, reason: null}), 'Side questions need an omp session');
+  assert.equal(btwUnavailableMessage({available: true, bound: false, reason: null}), 'Send a message first to start this session');
+
+  const updated = upsertBtwRecord([doneRecord], {...doneRecord, status: 'done', followUps: []});
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0]?.followUps.length, 0);
+
+  const prepended = upsertBtwRecord(updated, {...doneRecord, id: 'r2'});
+  assert.deepEqual(prepended.map(r => r.id), ['r2', 'r1']);
+});
+
+test('harness presentation and executable draft synchronization preserve dirty edits', () => {
+  assert.deepEqual(harnessStatusPresentation('ready'), {label: 'Ready', tone: 'ok'});
+  assert.deepEqual(harnessStatusPresentation('notInstalled'), {label: 'Not installed', tone: 'danger'});
+
+  const harnesses = [
+    {id: 'omp', configured: '/usr/bin/omp'},
+    {id: 'claude-code', configured: null},
+  ];
+  const synced = syncExecutableDrafts(
+    {omp: '/custom/omp', 'claude-code': 'old'},
+    harnesses,
+    new Set(['omp']),
+  );
+  assert.deepEqual(synced, {omp: '/custom/omp', 'claude-code': ''});
+  assert.equal(isExecutableDirty({configured: '/usr/bin/omp'}, ' /usr/bin/omp '), false);
+  assert.equal(isExecutableDirty({configured: '/usr/bin/omp'}, '/other/omp'), true);
+});

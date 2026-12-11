@@ -14,6 +14,7 @@ mod session_branch;
 pub mod session_rewind;
 
 mod services;
+pub mod session_activity;
 mod turn_policy;
 pub use api::{AppEvent, Command, SessionRow, keeps_history};
 pub use policy::{ACCESS_DEFAULT, effective_access, launch_session, plan_access_block};

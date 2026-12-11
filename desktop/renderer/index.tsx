@@ -17,6 +17,10 @@ import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
 import {JamPanel} from './JamPanel';
+import {BackgroundJobsPanel, LiveAgentsPanel} from './AgentsJobsPanels';
+import {SideQuestionsPanel} from './BtwPanel';
+import {HarnessesPanel} from './HarnessesPanel';
+import {SessionTreePanel} from './SessionTreePanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {useConversationTiles, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
@@ -688,6 +692,41 @@ function Workspace() {
           )
           : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
             ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
+          : tile === 'agents'
+            ? <LiveAgentsPanel sessionId={id} shown={visible.has(tile)} onSelectSession={selectFromRail} />
+          : tile === 'jobs'
+            ? <BackgroundJobsPanel sessionId={id} shown={visible.has(tile)} />
+          : tile === 'session'
+            ? (
+              <SessionTreePanel
+                sessionId={id}
+                shown={visible.has(tile)}
+                onSelectSession={selectFromRail}
+                onForked={newSessionId => {
+                  select(newSessionId);
+                  refreshHistory();
+                }}
+                onRewound={(rewoundSessionId, result) => {
+                  if (result.draft) {
+                    if (result.status === 'recovery') {
+                      updateDraft(null, {text: result.draft, images: [], lastImage: 0});
+                      select(null, active?.project ?? undefined);
+                    } else {
+                      updateDraft(rewoundSessionId, {text: result.draft, images: [], lastImage: 0});
+                      invalidate(rewoundSessionId);
+                      focusEditor();
+                    }
+                  } else {
+                    invalidate(rewoundSessionId);
+                  }
+                  refreshHistory();
+                }}
+              />
+            )
+          : tile === 'btw'
+            ? <SideQuestionsPanel sessionId={id} shown={visible.has(tile)} />
+          : tile === 'harnesses'
+            ? <HarnessesPanel shown={visible.has(tile)} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}

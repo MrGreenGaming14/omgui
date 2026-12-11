@@ -6,7 +6,7 @@ use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared};
 use omgui_bus::{Event, Policy, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionState};
+use omgui_contracts_harness::{BtwRecord, DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, PatchSink, SessionMode, TurnStatus, answer, attr};
 use omgui_session::{library::{Closing, Creating, Live}, plan, rewind};
 use omgui_util::LockExt;
@@ -16,6 +16,7 @@ use tokio::task::AbortHandle;
 
 use crate::policy::{effective_access, missing_resume_folder, plan_access_block};
 use crate::decision::DecisionWatch;
+use crate::session_activity::spawn_btw_observer;
 use crate::session_controls;
 use crate::turn_policy::TurnPolicy;
 use crate::{AppEvent, Application, RegisteredAdapter};
@@ -45,6 +46,7 @@ struct SlotState {
     bound: Option<Bound>,
     retiring: Option<Retirement>,
     starting_hooks: Option<omgui_session::hooks::TurnHooks>,
+    starting_btw: Option<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>,
     disconnect: Option<String>,
     closing: bool,
 }
@@ -56,6 +58,8 @@ struct Bound {
     turn_policy: Arc<Mutex<TurnPolicy>>,
     answer: Arc<AsyncMutex<()>>,
     prompts: PromptQueue,
+    btw: Arc<Mutex<Vec<BtwRecord>>>,
+    btw_observer: Option<AbortHandle>,
     observer: AbortHandle,
     exit_observer: AbortHandle,
 }
@@ -70,6 +74,7 @@ impl Bound {
 
 impl Drop for Bound {
     fn drop(&mut self) {
+        if let Some(observer) = &self.btw_observer { observer.abort(); }
         self.observer.abort();
         self.exit_observer.abort();
     }
@@ -268,6 +273,7 @@ impl Application {
             };
             self.add_project_context(&mut config).await;
             self.stage_turn_hooks(harness, &mut config);
+            self.stage_btw_events(harness, &mut config);
             let ceiling = config.delegated_access;
             let running = reg.adapter.start(config, writer.clone()).await?;
             let admission = persist_ceiling(self, &id, &writer, ceiling, creation.as_ref())
@@ -324,6 +330,7 @@ impl Application {
                 config.mode = reg.adapter.launch_session_mode(None);
             }
             self.stage_turn_hooks(&harness, &mut config);
+            self.stage_btw_events(&harness, &mut config);
             let selected_role = pending_model.then(|| config.model_role.clone()).flatten();
             let running = reg.adapter.resume(config, &dom, live.writer.clone()).await?;
             if pending_model && let Err(error) = session_controls::finish_pending_model(&live.writer, selected_role.as_deref()) {
@@ -368,6 +375,7 @@ impl Application {
             let mut state = slot.state.locked();
             state.retiring = None;
             state.starting_hooks = None;
+            state.starting_btw = None;
         }
         let (running, creation) = match start.await {
             Ok(launch) => launch,
@@ -436,8 +444,12 @@ impl Application {
         };
         let mut policy = TurnPolicy::default();
         if let Some(hooks) = state.starting_hooks.take() { policy.hooks = hooks; }
+        let btw = Arc::new(Mutex::new(Vec::new()));
+        let btw_observer = state.starting_btw.take().map(|rx| {
+            spawn_btw_observer(Arc::clone(&running), Arc::clone(&btw), rx)
+        });
         state.disconnect = None;
-        state.bound = Some(Bound { running: running.clone(), writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts: PromptQueue::default() });
+        state.bound = Some(Bound { running: running.clone(), writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts: PromptQueue::default(), btw, btw_observer });
         drop(state);
         self.publish(AppEvent::Bound { session: id.to_owned() });
         let _ = begin.send(());
@@ -478,6 +490,28 @@ impl Application {
             let hooks = self.create_turn_hooks(harness, config);
             slot.state.locked().starting_hooks = Some(hooks);
         }
+    }
+
+    pub(super) fn stage_btw_events(&self, harness: &str, config: &mut SessionConfig) {
+        if config.session_events.is_some()
+            || config.delegated_access.is_some()
+            || !self.registered(harness).is_some_and(|reg| reg.adapter.capabilities().has(Feature::SessionExtras))
+        {
+            return;
+        }
+        if let Some(slot) = self.existing_slot(&config.session_id) {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            config.session_events = Some(tx);
+            slot.state.locked().starting_btw = Some(rx);
+        }
+    }
+
+    pub(crate) fn bound_btw_handle(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, Arc<Mutex<Vec<BtwRecord>>>)> {
+        let slot = self.existing_slot(id)?;
+        let state = slot.state.locked();
+        if state.closing { return None; }
+        let bound = state.bound.as_ref().filter(|b| b.running.state() != SessionState::Closed)?;
+        Some((Arc::clone(&bound.running), Arc::clone(&bound.btw)))
     }
 
     pub(super) fn turn_policy(&self, id: &str, expected: &Arc<dyn HarnessSession>) -> Option<Arc<Mutex<TurnPolicy>>> {
