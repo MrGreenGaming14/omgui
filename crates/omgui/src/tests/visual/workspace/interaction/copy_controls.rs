@@ -123,7 +123,7 @@ fn workspace_chat_copy_controls_support_tab_enter_and_space() {
     let mut test = workspace();
     test.app.profiles_mut().profile.transcript_style = omgui_settings::app::TilePresentation::Detailed;
     let session = omgui_bus::SessionId::from(test.session(PROMPT));
-    let reply = format!("The **release note** uses this sample.\n\n```rust\n{CODE}```");
+    let reply = format!("The **release note** uses this sample.\n\n```math\nx+1\n```\n\n```rust\n{CODE}```");
     let s = test.app.sessions().active().unwrap();
     let turn = sessions::turns(&s.dom).last().unwrap().id;
     let assistant = s.dom.children_of_kind(turn, K::Message).last().unwrap().id;

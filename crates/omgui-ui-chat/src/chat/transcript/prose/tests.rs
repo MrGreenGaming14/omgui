@@ -26,12 +26,16 @@ fn code_selection_and_copy_exclude_line_numbers() {
     for (language, source, raw) in [
         ("rust", format!("```rust\n{raw}"), raw),
         ("rust", format!("```rust\n{raw}```"), raw),
+        ("rust", format!("$$x+1$$\n\n```rust\n{raw}```"), raw),
         ("unknown", format!("```unknown\n{raw}```"), raw),
         ("", format!("```\n{raw}```"), raw),
         ("go", "- x\n  ```go\n  func main() {\n\té()\n  }\n  ```".into(), "func main() {\n  é()\n}\n"),
     ] {
         let mut streamed = Streamed::default();
-        for (index, ch) in source.char_indices() { streamed.push(&source[index..index + ch.len_utf8()]); }
+        for (index, ch) in source.char_indices() {
+            let end = index + ch.len_utf8();
+            streamed.append(&source[..end], &source[index..end]);
+        }
         for target in ["gutter", "code", "last line"] {
             let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(&streamed, &source, look, None));
             ui.find(if language.is_empty() { "text" } else { language }).unwrap();

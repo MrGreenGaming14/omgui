@@ -111,10 +111,14 @@ struct Prose<'a> {
     cell_cap: Option<Rc<Cell<f32>>>,
 }
 
+fn is_display_math(language: Option<&str>) -> bool {
+    language == Some("math")
+}
+
 fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option<String> {
     for item in items {
         match item {
-            Item::CodeBlock { code, .. } => {
+            Item::CodeBlock { language, code, .. } if !is_display_math(language.as_deref()) => {
                 if *index == 0 { return Some(code); }
                 *index -= 1;
             }
@@ -218,7 +222,7 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
     }
 
     fn code_block(&self, settings: Settings, language: Option<&'a str>, code: &'a str, lines: &'a [Text]) -> NativeElement<'a, Message> {
-        if language == Some("math") {
+        if is_display_math(language) {
             return math::view_display(code_text(code).trim(), settings.text_size.0, self.text_color);
         }
         let plain = code_text(code);
