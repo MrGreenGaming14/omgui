@@ -36,9 +36,10 @@ struct Note {
     content: markdown::Content,
 }
 
-fn parse(text: &str) -> (markdown::Content, bool) {
+fn parse(text: &str, reference_preamble: &str) -> (markdown::Content, bool) {
     let transformed = math::preprocess(text);
-    let content = markdown::Content::parse(&hard_breaks(transformed.as_deref().unwrap_or(text)));
+    let input = with_hard_breaks(reference_preamble, transformed.as_deref().unwrap_or(text));
+    let content = markdown::Content::parse(&input);
     (content, transformed.is_some())
 }
 
@@ -51,11 +52,14 @@ fn has_definition_marker(text: &str) -> bool {
 impl Streamed {
     pub fn new(text: &str) -> Self {
         let footnotes = if has_definition_marker(text) { footnotes::rewrite(text) } else { None };
-        let (content, math) = parse(footnotes.as_ref().map_or(text, |notes| &notes.body));
+        let (content, math) = match &footnotes {
+            Some(notes) => parse(&notes.body, &notes.reference_preamble),
+            None => parse(text, ""),
+        };
         let footnotes = footnotes.map(|footnotes| Footnotes {
             body: footnotes.body,
             notes: footnotes.notes.into_iter().map(|source| Note {
-                id: Id::unique(), content: parse(&source).0, source,
+                id: Id::unique(), content: parse(&source, &footnotes.reference_preamble).0, source,
             }).collect(),
         });
         Self {
@@ -87,7 +91,12 @@ impl Streamed {
 }
 
 pub fn hard_breaks(text: &str) -> String {
-    let mut result = String::with_capacity(text.len() + 2 * text.bytes().filter(|&b| b == b'\n').count());
+    with_hard_breaks("", text)
+}
+
+fn with_hard_breaks(prefix: &str, text: &str) -> String {
+    let mut result = String::with_capacity(prefix.len() + text.len() + 2 * text.bytes().filter(|&b| b == b'\n').count());
+    result.push_str(prefix);
     for line in text.split_inclusive('\n') {
         if let Some(content) = line.strip_suffix('\n') {
             result.push_str(content.strip_suffix('\r').unwrap_or(content));

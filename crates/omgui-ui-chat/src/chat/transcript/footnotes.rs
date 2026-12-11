@@ -1,13 +1,15 @@
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Options, Parser, RefDefs, Tag, TagEnd};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
+use unicase::UniCase;
 
 pub(super) const LINK_PREFIX: &str = "omgui-footnote:";
 
 pub(super) struct Footnotes {
     pub body: String,
     pub notes: Vec<String>,
+    pub reference_preamble: String,
 }
 
 const OPTIONS: Options = Options::ENABLE_FOOTNOTES
@@ -29,7 +31,8 @@ pub(super) fn rewrite(source: &str) -> Option<Footnotes> {
     let mut body = Vec::new();
     let mut scopes: Vec<Option<usize>> = Vec::new();
     let mut containers = Vec::new();
-    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+    let mut events = Parser::new_ext(source, OPTIONS).into_offset_iter();
+    for (event, range) in events.by_ref() {
         let owner = scopes.last().copied().flatten();
         let floor = owner.map_or(0, |index| definitions[index].content.start);
         let edits = if let Some(index) = owner {
@@ -45,7 +48,7 @@ pub(super) fn rewrite(source: &str) -> Option<Footnotes> {
                     edits.push(removal(source, &range, &containers, floor));
                 }
                 let index = definitions.len();
-                let slot = labels.entry(label_key(label)).or_insert(index);
+                let slot = labels.entry(UniCase::new(label)).or_insert(index);
                 let scope = (*slot == index).then_some(index);
                 scopes.push(scope);
                 if scope.is_some() {
@@ -88,7 +91,7 @@ pub(super) fn rewrite(source: &str) -> Option<Footnotes> {
 
     let mut order = Vec::with_capacity(definitions.len());
     let numbers: Vec<_> = references.into_iter().map(|label| {
-        let &index = labels.get(&label_key(label))?;
+        let &index = labels.get(&UniCase::new(label))?;
         let number = &mut definitions[index].number;
         if *number == 0 {
             order.push(index);
@@ -103,15 +106,44 @@ pub(super) fn rewrite(source: &str) -> Option<Footnotes> {
     let mut output = Output::new(source, &body, &numbers, source.len());
     output.append(0..source.len(), 0);
     let notes = order.into_iter().map(|index| definitions[index].render(source, &numbers)).collect();
-    Some(Footnotes { body: output.text, notes })
+    let reference_preamble = reference_preamble(events.reference_definitions());
+    Some(Footnotes { body: output.text, notes, reference_preamble })
 }
 
-// The parser has already normalized internal whitespace in labels.
-fn label_key(label: CowStr<'_>) -> CowStr<'_> {
-    if label.chars().any(char::is_uppercase) {
-        label.chars().flat_map(char::to_lowercase).collect::<String>().into()
-    } else {
-        label
+// Iced parses each section separately. Give each parser the original reply's
+// winning definitions before the section, where even an open fence can't hide them.
+fn reference_preamble(definitions: &RefDefs<'_>) -> String {
+    let mut preamble = String::new();
+    for (label, definition) in definitions.iter() {
+        let _ = write!(preamble, "[{label}]: <");
+        write_reference_value(&mut preamble, &definition.dest);
+        preamble.push('>');
+        if let Some(title) = &definition.title {
+            preamble.push_str(" \"");
+            write_reference_value(&mut preamble, title);
+            preamble.push('"');
+        }
+        preamble.push('\n');
+    }
+    if !preamble.is_empty() {
+        preamble.push('\n');
+    }
+    preamble
+}
+
+fn write_reference_value(output: &mut String, value: &str) {
+    // pulldown-cmark has already decoded escapes and entities in these values.
+    for ch in value.chars() {
+        match ch {
+            '&' => output.push_str("&amp;"),
+            '\r' => output.push_str("&#13;"),
+            '\n' => output.push_str("&#10;"),
+            '\\' | '<' | '>' | '"' => {
+                output.push('\\');
+                output.push(ch);
+            }
+            _ => output.push(ch),
+        }
     }
 }
 

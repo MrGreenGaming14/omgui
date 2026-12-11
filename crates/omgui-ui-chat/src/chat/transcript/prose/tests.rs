@@ -96,6 +96,53 @@ fn late_footnote_definition_resolves_across_split_stream_chunks() {
 }
 
 #[test]
+fn footnote_reference_links_use_the_reply_wide_definitions() {
+    for (source, url) in [
+        ("Read[^n].\n\n[^n]: See [the manual][manual].\n\n[manual]: https://example.com/manual",
+         "https://example.com/manual"),
+        (concat!(
+            "Read[^n].\n\n",
+            "[^other]: Definitions.\n\n",
+            "    [straße]: <https://example.com/a(b)?q=x&amp;amp;y> \"Reference title\"\n\n",
+            "[^n]: See [the manual][STRASSE].\n\n",
+            "    ```text\n    Open code fence\n\n",
+            "[STRASSE]: https://wrong.example/",
+        ), "https://example.com/a(b)?q=x&amp;y"),
+    ] {
+        let streamed = Streamed::new(source);
+        let target = Cell::default();
+        let mut ui = iced_test::simulator(view(&streamed, source, Look::new(&tokens()), None, &target));
+        ui.click("the manual").unwrap();
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Link(url.into())]);
+    }
+}
+
+#[test]
+fn unicode_equivalent_footnote_references_open_the_same_note() {
+    use iced_test::selector::{Candidate, Target};
+
+    let source = "First\n\n[^STRASSE]\n\nSecond\n\n[^straße]\n\n[^straße]: A note.\n\n[^STRASSE]: Duplicate note.";
+    let streamed = Streamed::new(source);
+    let target = Cell::default();
+    let mut ui = iced_test::simulator(view(&streamed, source, Look::new(&tokens()), None, &target));
+    let first = ui.find("First").unwrap().bounds().y;
+    let second = ui.find("Second").unwrap().bounds().y;
+    let note = ui.find("A note.").unwrap().bounds().y;
+    let click = |ui: &mut iced_test::Simulator<_>, top, bottom| {
+        ui.click(move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { bounds, content, .. }
+                if bounds.y > top && bounds.y < bottom
+                    && matches!(content, "[1]" | "[" | "[1" | "1" | "1]" | "]") =>
+                Some(Target::from(candidate)),
+            _ => None,
+        }).unwrap();
+        target.take().expect("the numbered link opens a note")
+    };
+    assert_eq!(click(&mut ui, first, second), click(&mut ui, second, note));
+    assert!(ui.find("Duplicate note.").is_err());
+}
+
+#[test]
 fn footnote_code_copy_uses_the_exact_dedented_note_source() {
     use iced_test::selector::{Candidate, Target};
     let source = "[^note]\n\n```text\nbody code\n```\n\n[^note]: See [the manual](https://example.com).\n\n    ```text\n    café [^literal]  \n    \n      indented\n    ```";
