@@ -5,10 +5,12 @@ import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
+import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensionNode} from '@astryxdesign/core/Markdown/plugins';
 import {Text} from '@astryxdesign/core/Text';
 import type {TranscriptActivity} from '../shared/api';
 import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../shared/localImage';
 import {ImageInspector} from './ImageInspector';
+import {MermaidPreview} from './MermaidPreview';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
 
@@ -100,6 +102,27 @@ const markdownComponents: MarkdownComponents = {
       : <Text type="inherit">{alt ? `[Image: ${alt}]` : '[Image]'}</Text>;
   },
 };
+
+type MermaidFence = MarkdownExtensionNode<'mermaid', 'diagram', string, 'block'>;
+
+const mermaidFenceTransform = createMarkdownFenceTransform<readonly ['mermaid'], MermaidFence>({
+  languages: ['mermaid'],
+  createNode: ({code}) => ({type: 'extension', plugin: 'mermaid', name: 'diagram', display: 'block', data: code}),
+});
+
+const markdownPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
+  name: 'mermaid',
+  apiVersion: 1,
+  // Astryx's transform fast path looks for a language immediately after the
+  // fence marker. The Markdown parser also accepts whitespace before it.
+  transform: (document, context) => mermaidFenceTransform(document, context),
+  renderers: {
+    diagram: {
+      render: ({node}) => <MermaidPreview key={node.data} source={node.data} />,
+      toText: node => node.data,
+    },
+  },
+})];
 
 const plainStyle = {whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'} as const;
 const outputStyle = {...plainStyle, maxHeight: '18rem', overflow: 'auto'} as const;
@@ -251,8 +274,13 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
   if (role === 'assistant') {
+    // Only opt into the transform for potential Mermaid fences. The transform
+    // itself checks the parsed language and never acts on ordinary prose.
+    const plugins = /(?:```|~~~)\s*mermaid(?=\s|$)/.test(text) ? markdownPlugins : undefined;
     return <SessionContext.Provider value={sessionId}>
-      <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="">{text}</Markdown>
+      <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="" plugins={plugins}>
+        {text}
+      </Markdown>
     </SessionContext.Provider>;
   }
   if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;

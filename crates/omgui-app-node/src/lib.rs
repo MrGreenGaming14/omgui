@@ -2,6 +2,7 @@
 mod chrome;
 mod decisions;
 mod local_image;
+mod mermaid;
 #[cfg(windows)]
 mod windows_image_file;
 mod runtime;
@@ -655,6 +656,11 @@ async fn save_user_tile(data_dir: String, input: String) -> Result<()> {
 #[napi]
 async fn user_tile_preview(source: String, session_read: bool) -> Result<String> {
     user_tiles::preview(source, session_read).await
+}
+
+#[napi]
+async fn render_mermaid_preview(source: String) -> mermaid::MermaidPreview {
+    mermaid::preview(source).await
 }
 
 // Native host only: bind the confirmation dialog to the exact reviewed profile and source.

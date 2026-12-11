@@ -13,6 +13,7 @@ import {
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 import {isNoteRevision, parseNoteProject} from './notes';
 import {localImagePath} from './localImage';
+import {isMermaidPreviewSource} from './mermaid';
 
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
@@ -326,6 +327,10 @@ export const requests = {
     [parseSessionId(id), project === null ? null : parseNoteProject(project)]),
   deleteSession: request<[string]>('deleteSession', 1, ([id]) => [parseSessionId(id)]),
   transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
+  renderMermaidPreview: request<[string]>('renderMermaidPreview', 1, ([source]) => {
+    if (typeof source !== 'string' || !isMermaidPreviewSource(source)) throw new TypeError('Invalid Mermaid preview source');
+    return [source];
+  }),
   sentImage: request<[string, string]>('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
   harnesses: request<[]>('harnesses', 0, () => []),
   startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {

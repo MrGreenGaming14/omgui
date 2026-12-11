@@ -9,6 +9,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
 import type {DeliveryOutcome, SendOutcome} from '../shared/api';
+import type {MermaidPreview} from '../shared/mermaid';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
@@ -43,6 +44,7 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCo
   moveSession(dataDir: string, id: string, project?: string): Promise<void>;
   deleteSession(dataDir: string, id: string): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
+  renderMermaidPreview(source: string): Promise<MermaidPreview>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
   startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
@@ -154,6 +156,7 @@ async function start(): Promise<void> {
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
@@ -296,6 +299,7 @@ async function start(): Promise<void> {
     if (view.cwd) view.branch = await workspaceBranch(view.cwd);
     return view;
   });
+  handle(requests.renderMermaidPreview, (_window, source) => native.renderMermaidPreview(source));
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));

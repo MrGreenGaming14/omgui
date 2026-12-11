@@ -3,6 +3,7 @@ export type {
   AccountProviderEntry, AccountProviderKey, AccountRemovalKind, AccountSignOutResult,
 } from './accounts';
 import type {BusySendMode} from './preferences';
+import type {MermaidPreview} from './mermaid';
 import type {FeatureApi} from './features';
 import type {InspectedImage, LocalImageStatus} from './localImage';
 import type {ProjectNote} from './notes';
@@ -175,6 +176,7 @@ export interface OmguiApi extends FeatureApi {
   moveSession(id: string, project: string | null): Promise<void>;
   deleteSession(id: string): Promise<void>;
   transcript(id: string): Promise<Transcript>;
+  renderMermaidPreview(source: string): Promise<MermaidPreview>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
