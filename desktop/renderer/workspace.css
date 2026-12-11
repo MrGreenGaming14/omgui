@@ -442,8 +442,8 @@ body,
 
 @font-face {
   font-family: 'JetBrains Mono';
-  src: url('@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2') format('woff2');
-  font-weight: 400;
+  src: url('@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2') format('woff2');
+  font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
@@ -452,6 +452,7 @@ body,
   --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 6%);
   --preview-add: var(--color-text-success);
   --preview-remove: var(--color-text-error);
+  --preview-ink-shift: -0.035;
   position: relative;
   padding: var(--spacing-2) 0;
   border: 0;
@@ -459,12 +460,14 @@ body,
   background: var(--preview-fill);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: var(--text-code-size);
+  font-weight: 500;
   line-height: 1.4;
   font-variant-ligatures: none;
 }
 
 [data-theme='dark'] .transcript-activity-detail:has(.transcript-activity-preview) {
   --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 16%);
+  --preview-ink-shift: 0.045;
 }
 
 .transcript-file-header {
@@ -525,7 +528,7 @@ body,
   overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
-  filter: saturate(1.65);
+  color: var(--color-text-primary);
 }
 
 [data-omgui-theme] .transcript-activity-detail .transcript-activity-preview {
@@ -556,6 +559,11 @@ body,
   font: inherit;
 }
 
+/* Adjust glyph paint only. Token hues still come from the active theme. */
+.transcript-activity-preview :is(code, [class^='astryx-token-']) {
+  -webkit-text-fill-color: oklch(from currentColor calc(l + var(--preview-ink-shift)) calc(c * 1.45) h);
+}
+
 .transcript-activity-preview > pre > code {
   display: block;
   padding-inline: var(--spacing-2);
@@ -575,9 +583,9 @@ body,
 
 .transcript-activity-preview [data-diff] {
   color: var(--diff-ink);
-  background: color-mix(in srgb, var(--diff-ink) 32%, transparent);
+  background: color-mix(in srgb, var(--diff-ink) 12%, transparent);
 }
 
 .transcript-activity-preview [data-diff-fragment] {
-  background: color-mix(in srgb, var(--diff-ink) 38%, transparent);
+  background: color-mix(in srgb, var(--diff-ink) 20%, transparent);
 }
