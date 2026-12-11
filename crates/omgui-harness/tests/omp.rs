@@ -1,6 +1,6 @@
 use omgui_contracts_base::agent_run::{Activity, RunDetails};
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, Feature, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
 use omgui_harness::kit::NativeCodec;
@@ -1609,6 +1609,232 @@ await-file complete-detached
         assert!(rows.next().is_none());
         assert_eq!(other.str_attr(attr::STATUS), Some("done"));
         assert_eq!(actual.str_attr(attr::STATUS), Some("done"));
+    });
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    session.shutdown().await.unwrap();
+}
+
+async fn detach_omp_prompt(session: &dyn HarnessSession, fake: &FakeProcess, prompt: Prompt, count: usize) {
+    let mut waiter = Box::pin(session.send(prompt));
+    tokio::select! {
+        result = &mut waiter => panic!("prompt returned before detachment: {result:?}"),
+        () = wait_for_omp_command(fake, "prompt", count) => {}
+    }
+}
+
+#[tokio::test]
+async fn cancelled_prompt_keeps_running_after_prior_turns_late_result() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< prompt prior
+> {"type":"response","id":"{{prior}}","command":"prompt","success":true,"data":{"agentInvoked":true}}
+> {"type":"agent_start"}
+> {"type":"session_settled"}
+< prompt detached
+await-file start-detached
+> {"type":"agent_start"}
+> {"type":"message_update","messageId":"detached-reply","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"detached-reply","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Detached reply"}}
+await-file complete-prior
+> {"type":"prompt_result","id":"{{prior}}","agentInvoked":true,"status":"completed"}
+> {"type":"thinking_level_changed","thinkingLevel":"low"}
+await-file complete-detached
+> {"type":"prompt_result","id":"{{detached}}","agentInvoked":true,"status":"completed"}
+> {"type":"thinking_level_changed","thinkingLevel":"high"}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "Prior prompt".into(), ..Default::default() }).await.unwrap();
+    sink.until("the prior turn to settle", |dom| dom.iter().any(|n| n.kind == ElementKind::Turn && n.str_attr(attr::STATUS) == Some("done"))).await;
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+
+    let editor_files = DraftAttachments { files: vec!["detached.txt".into()], ..Default::default() };
+    detach_omp_prompt(session.as_ref(), &fake, Prompt {
+        text: "Detached prompt".into(), by: "detached author".into(), editor_files: editor_files.clone(), ..Default::default()
+    }, 2).await;
+    let frames = fake.received();
+    let ids: Vec<_> = frames.iter().filter(|frame| frame["type"] == "prompt").map(|frame| frame["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+
+    std::fs::write(dir.path().join("start-detached"), "").unwrap();
+    sink.until("the detached reply", |dom| dom.iter().any(|n| n.text == "Detached reply")).await;
+    let actual = sink.inner.with_dom(|dom| dom.iter().find(|n| n.text == "Detached reply").unwrap().parent);
+    std::fs::write(dir.path().join("complete-prior"), "").unwrap();
+    sink.until("the frame after the prior result", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("low")).await;
+    assert_eq!(session.state(), SessionState::Running);
+    sink.inner.with_dom(|dom| assert_eq!(dom.get(actual).unwrap().str_attr(attr::STATUS), Some("running")));
+
+    std::fs::write(dir.path().join("complete-detached"), "").unwrap();
+    sink.until("the frame after the detached result", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("high")).await;
+    sink.inner.with_dom(|dom| {
+        let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+        let [prior, detached] = turns.as_slice() else { panic!("expected exactly two turns") };
+        assert_eq!(detached.id, actual);
+        assert_eq!(prior.str_attr(attr::STATUS), Some("done"));
+        assert_eq!(detached.str_attr(attr::STATUS), Some("done"));
+        let prior_rows: Vec<_> = dom.children_of_kind(prior.id, ElementKind::Message).map(|n| n.text.as_str()).collect();
+        assert_eq!(prior_rows, ["Prior prompt"]);
+        let rows: Vec<_> = dom.children_of_kind(detached.id, ElementKind::Message).collect();
+        let [prompt, reply] = rows.as_slice() else { panic!("expected the detached prompt and reply together") };
+        assert!(prompt.is_user_message());
+        assert_eq!((prompt.text.as_str(), prompt.str_attr(attr::BY)), ("Detached prompt", Some("detached author")));
+        assert_eq!(DraftAttachments::from_message(prompt).unwrap(), editor_files);
+        assert_eq!((reply.str_attr(attr::ROLE), reply.text.as_str()), (Some("assistant"), "Detached reply"));
+    });
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_steer_keeps_its_echo_position_when_ack_precedes_result() {
+    check_cancelled_steer_echo_position(true).await;
+}
+
+#[tokio::test]
+async fn cancelled_steer_keeps_its_echo_position_when_result_precedes_ack() {
+    check_cancelled_steer_echo_position(false).await;
+}
+
+async fn check_cancelled_steer_echo_position(ack_first: bool) {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    let steer_ack = "> {\"type\":\"response\",\"id\":\"{{steer}}\",\"command\":\"prompt\",\"success\":true,\"data\":{\"agentInvoked\":true}}\n";
+    let steer_result = "> {\"type\":\"prompt_result\",\"id\":\"{{steer}}\",\"agentInvoked\":true,\"status\":\"completed\"}\n";
+    script.push_str(r#"< prompt primary
+> {"type":"response","id":"{{primary}}","command":"prompt","success":true,"data":{"agentInvoked":true}}
+> {"type":"agent_start"}
+> {"type":"message_start","messageId":"primary-echo","message":{"role":"user","content":"Inspect the project"}}
+> {"type":"message_update","messageId":"before-steer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"before-steer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Before steering"}}
+< prompt steer
+await-file echo-steer
+> {"type":"message_start","messageId":"steer-echo","message":{"role":"user","content":"Use the parser\n\n@parser.rs"}}
+> {"type":"message_update","messageId":"after-steer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"after-steer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"After steering"}}
+await-file complete-primary
+> {"type":"prompt_result","id":"{{primary}}","agentInvoked":true,"status":"completed"}
+> {"type":"thinking_level_changed","thinkingLevel":"low"}
+await-file settle-steer
+"#);
+    script.push_str(if ack_first { steer_ack } else { steer_result });
+    script.push_str(r#"> {"type":"thinking_level_changed","thinkingLevel":"medium"}
+< prompt following
+> {"type":"response","id":"{{following}}","command":"prompt","success":true,"data":{"agentInvoked":true}}
+> {"type":"agent_start"}
+> {"type":"message_update","messageId":"following-reply","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"following-reply","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Next reply"}}
+await-file send-late-steer-frame
+"#);
+    script.push_str(if ack_first { steer_result } else { steer_ack });
+    script.push_str(r#"> {"type":"thinking_level_changed","thinkingLevel":"high"}
+await-file complete-following
+> {"type":"prompt_result","id":"{{following}}","agentInvoked":true,"status":"completed"}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "Inspect the project".into(), ..Default::default() }).await.unwrap();
+    sink.until("the reply before the steer", |dom| dom.iter().any(|n| n.text == "Before steering")).await;
+
+    let editor_files = DraftAttachments { files: vec!["parser.rs".into()], ..Default::default() };
+    detach_omp_prompt(session.as_ref(), &fake, Prompt {
+        text: "Use the parser".into(), by: "steering author".into(), editor_files: editor_files.clone(), ..Default::default()
+    }, 2).await;
+    std::fs::write(dir.path().join("echo-steer"), "").unwrap();
+    sink.until("the reply after the steer echo", |dom| dom.iter().any(|n| n.text == "After steering")).await;
+    std::fs::write(dir.path().join("complete-primary"), "").unwrap();
+    sink.until("the frame after the primary result", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("low")).await;
+    std::fs::write(dir.path().join("settle-steer"), "").unwrap();
+    sink.until("the frame after the first steer outcome", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("medium")).await;
+    let primary = sink.inner.with_dom(|dom| {
+        let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+        let [turn] = turns.as_slice() else { panic!("the steer must share the primary turn") };
+        assert_eq!(turn.str_attr(attr::STATUS), Some("done"));
+        let rows: Vec<_> = dom.children_of_kind(turn.id, ElementKind::Message).collect();
+        assert_eq!(rows.iter().map(|n| (n.str_attr(attr::ROLE), n.text.as_str())).collect::<Vec<_>>(),
+            [(Some("user"), "Inspect the project"), (Some("assistant"), "Before steering"),
+             (Some("user"), "Use the parser"), (Some("assistant"), "After steering")]);
+        assert_eq!(rows[2].str_attr(attr::BY), Some("steering author"));
+        assert_eq!(DraftAttachments::from_message(rows[2]).unwrap(), editor_files);
+        turn.id
+    });
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+
+    session.send(Prompt { text: "Next prompt".into(), ..Default::default() }).await.unwrap();
+    sink.until("the reply in the next turn", |dom| dom.iter().any(|n| n.text == "Next reply")).await;
+    let frames = fake.received();
+    let prompts: Vec<_> = frames.iter().filter(|frame| frame["type"] == "prompt").collect();
+    let [first, steer, following] = prompts.as_slice() else { panic!("expected exactly three prompt requests") };
+    let [first_id, steer_id, following_id] = [first, steer, following].map(|frame| frame["id"].as_str().unwrap());
+    assert!(first_id != steer_id && first_id != following_id && steer_id != following_id);
+    assert_eq!(steer["streamingBehavior"], "steer");
+    std::fs::write(dir.path().join("send-late-steer-frame"), "").unwrap();
+    sink.until("the frame after the late steer outcome", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("high")).await;
+    assert_eq!(session.state(), SessionState::Running);
+    let following = sink.inner.with_dom(|dom| {
+        let following = dom.iter().find(|n| n.text == "Next reply").unwrap().parent;
+        assert_ne!(following, primary);
+        assert_eq!(dom.get(following).unwrap().str_attr(attr::STATUS), Some("running"));
+        following
+    });
+
+    std::fs::write(dir.path().join("complete-following"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    sink.inner.with_dom(|dom| {
+        assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 2);
+        assert_eq!(dom.iter().filter(|n| n.is_user_message() && n.text == "Use the parser").map(|n| n.parent).collect::<Vec<_>>(), [primary]);
+        let rows: Vec<_> = dom.children_of_kind(following, ElementKind::Message).map(|n| (n.str_attr(attr::ROLE), n.text.as_str())).collect();
+        assert_eq!(rows, [(Some("user"), "Next prompt"), (Some("assistant"), "Next reply")]);
+        assert_eq!(dom.get(following).unwrap().str_attr(attr::STATUS), Some("done"));
+    });
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_prompt_records_aborted_result_after_anonymous_settlement() {
+    check_cancelled_prompt_result_after_settlement("aborted", "cancelled").await;
+}
+
+#[tokio::test]
+async fn cancelled_prompt_records_error_result_after_anonymous_settlement() {
+    check_cancelled_prompt_result_after_settlement("error", "error").await;
+}
+
+async fn check_cancelled_prompt_result_after_settlement(wire_status: &str, journal_status: &str) {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< prompt detached
+await-file run-detached
+> {"type":"agent_start"}
+> {"type":"message_update","messageId":"partial","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"partial","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Partial reply"}}
+> {"type":"session_settled"}
+await-file send-result
+"#);
+    script.push_str(&format!("> {}\n", json!({"type": "prompt_result", "id": "{{detached}}", "agentInvoked": true, "status": wire_status})));
+    script.push_str("> {\"type\":\"thinking_level_changed\",\"thinkingLevel\":\"low\"}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    detach_omp_prompt(session.as_ref(), &fake, Prompt { text: "Detached prompt".into(), ..Default::default() }, 1).await;
+    std::fs::write(dir.path().join("run-detached"), "").unwrap();
+    sink.until("the anonymous settlement", |dom| dom.iter().any(|n| n.kind == ElementKind::Turn && n.str_attr(attr::STATUS) == Some("done"))).await;
+    let settled = sink.inner.with_dom(|dom| dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id);
+
+    std::fs::write(dir.path().join("send-result"), "").unwrap();
+    sink.until("the frame after the named result", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("low")).await;
+    sink.inner.with_dom(|dom| {
+        let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+        let [turn] = turns.as_slice() else { panic!("the named result must update the already settled turn") };
+        assert_eq!(turn.id, settled);
+        assert_eq!(turn.str_attr(attr::STATUS), Some(journal_status));
+        let rows: Vec<_> = dom.children_of_kind(turn.id, ElementKind::Message).map(|n| (n.str_attr(attr::ROLE), n.text.as_str())).collect();
+        assert_eq!(rows, [(Some("user"), "Detached prompt"), (Some("assistant"), "Partial reply")]);
     });
     tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
     session.shutdown().await.unwrap();
