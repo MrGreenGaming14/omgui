@@ -41,10 +41,10 @@ test('a session grants access only to its registered local project, never its re
       await symlink(station, orchard, 'dir');
       await assert.rejects(native.sessionProjectRoot(data, a), /unavailable/);
       await rm(orchard);
-      await native.registerNoteFolder(data, root);
-      const broad = await native.startSession(data, 'codex', root);
-      assert.equal(await native.sessionProjectRoot(data, broad), root);
-      await assert.rejects(native.sessionProjectRoot(data, broad, true), /unavailable/);
+      const broad = await native.createProject(data, 'Broad workspace', root, '');
+      await native.moveSession(data, b, broad);
+      assert.equal(await native.sessionProjectRoot(data, b), root);
+      await assert.rejects(native.sessionProjectRoot(data, b, true), /unavailable/);
       await rename(orchard + '.moved', orchard);
       await native.send(data, a, 'Plan the orchard pilot');
       await native.shutdown(data);
