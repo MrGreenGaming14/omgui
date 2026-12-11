@@ -91,7 +91,6 @@ export function TerminalPanel({session, project}: {session: string; project: str
     if (active.current) return;
     const request: Request = {handle: crypto.randomUUID()};
     active.current = request;
-    followsOutput.current = true;
     setOutput(emptyOutput);
     setCommand('');
     setError('');
