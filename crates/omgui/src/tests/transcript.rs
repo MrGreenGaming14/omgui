@@ -76,18 +76,26 @@ fn transcript_find_shortcut_and_palette_search_the_focused_conversation() {
     use iced::futures::StreamExt;
     use iced::{Renderer, Size, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
+    use omgui_bus::SessionId;
     use omgui_settings::app::{Layout, Tile};
-    use omgui_ui_core::shell::{Msg as ShellMsg, palette, tiles::{SESSION_CHAT_PREFIX, Tiles}};
+    use omgui_ui_core::app::App;
+    use omgui_ui_core::shell::{Msg as ShellMsg, palette, tiles::{SESSION_CHAT_PREFIX, Tiles}, windows::Detached};
+    use omgui_ui_panels::panels::subagents::Msg as ChildMsg;
+    use omgui_ui_session::sessions::{self, subagents::{Child, synthetic_id}};
     use omgui_ui_shell::shell;
 
     const SIZE: Size = Size::new(1280.0, 800.0);
+    fn focused_view(app: &App) -> iced::Element<'_, AppMsg> {
+        if let Some(window) = app.shell.windows.focused { shell::windows::view(app, window) } else { shell::view(app) }
+    }
+
     fn type_into_focused_find(test: &mut TestApp, open: AppMsg, query: &str) {
         let task = test.app.update(open);
         let messages = test.runtime.block_on(async {
             let settings = iced::Settings::default();
             let mut renderer = <Renderer as Headless>::new(settings.default_font, settings.default_text_size, Some("tiny-skia"))
                 .await.expect("a headless renderer");
-            let mut ui = UserInterface::build(shell::view(&test.app), SIZE, Cache::new(), &mut renderer);
+            let mut ui = UserInterface::build(focused_view(&test.app), SIZE, Cache::new(), &mut renderer);
             let mut stream = iced_runtime::task::into_stream(task).expect("opening search focuses the input");
             while let Some(action) = stream.next().await {
                 if let iced_runtime::Action::Widget(mut operation) = action {
@@ -110,6 +118,8 @@ fn transcript_find_shortcut_and_palette_search_the_focused_conversation() {
 
     let mut test = TestApp::test("fake");
     let pinned = test.session("An orchid grows here.");
+    let cached_child = test.session("A violet grows here.");
+    let delegated = test.session("A bluebell grows here.");
     let active = test.session("A sunflower grows here.");
     let pinned_tab = format!("{SESSION_CHAT_PREFIX}{pinned}");
     test.app.shell.tiles = Tiles::from_layout(&Layout {
@@ -117,8 +127,8 @@ fn transcript_find_shortcut_and_palette_search_the_focused_conversation() {
         hidden: vec![],
         windows: vec![],
     });
-    fn render(app: &omgui_ui_core::app::App) -> iced_test::Simulator<'_, AppMsg> {
-        iced_test::Simulator::with_size(iced::Settings::default(), SIZE, shell::view(app))
+    fn render(app: &App) -> iced_test::Simulator<'_, AppMsg> {
+        iced_test::Simulator::with_size(iced::Settings::default(), SIZE, focused_view(app))
     }
     let pane = test.app.shell.tiles.find("chat").unwrap().0;
     let find_key = AppMsg::Key(keyboard::Event::KeyPressed {
@@ -131,16 +141,20 @@ fn transcript_find_shortcut_and_palette_search_the_focused_conversation() {
         text: None,
     });
     test.app.shell.tiles.select(pane, 0);
-    type_into_focused_find(&mut test, find_key, "ORCHID");
+    type_into_focused_find(&mut test, find_key.clone(), "ORCHID");
     assert!(render(&test.app).find("No matches").is_ok(), "search must not include other conversations");
 
     let (pane, index) = test.app.shell.tiles.find(&pinned_tab).unwrap();
     test.app.shell.tiles.select(pane, index);
     let palette = |message| AppMsg::Shell(ShellMsg::Palette(message));
-    test.send(palette(palette::Message::Open));
-    test.send(palette(palette::Message::QueryChanged("Search transcript".into())));
-    assert!(test.app.shell.palette.commands().iter().any(|command| command.title == "Search transcript" && command.enabled));
-    type_into_focused_find(&mut test, palette(palette::Message::Submit), "ORCHID");
+    let palette_find = |test: &mut TestApp| {
+        test.send(palette(palette::Message::Open));
+        test.send(palette(palette::Message::QueryChanged("Search transcript".into())));
+        assert!(test.app.shell.palette.commands().iter().any(|command| command.title == "Search transcript" && command.enabled));
+        palette(palette::Message::Submit)
+    };
+    let open = palette_find(&mut test);
+    type_into_focused_find(&mut test, open, "ORCHID");
     assert!(render(&test.app).find("1 of 1").is_ok(), "the pinned transcript finds its user message");
     assert!(test.app.sessions().is_active(&active), "search does not change the active session");
 
@@ -152,4 +166,39 @@ fn transcript_find_shortcut_and_palette_search_the_focused_conversation() {
     test.send(palette(palette::Message::Close));
     test.app.shell.tiles.select(pane, 0);
     assert!(render(&test.app).find("No matches").is_ok(), "the active transcript keeps its own query");
+    test.send(AppMsg::from(chat::Msg::Transcript(Some(SessionId::from(active.as_str())), Message::Find(FindMessage::Close))));
+
+    let mut child = Child::new(delegated.clone(), None);
+    child.delegated = true;
+    let mut unloaded = Child::new("unloaded".into(), None);
+    unloaded.delegated = true;
+    test.app.sessions_mut().get_mut(&active).unwrap().subagents.tabs.extend([child, unloaded]);
+    let cached_dom = test.app.sessions().get(&cached_child).unwrap().dom.clone();
+    let key = SessionId::from(synthetic_id(&active, &delegated));
+    let cached = sessions::load_child(&mut test.app, &key, &SessionId::from(active.as_str()), cached_dom);
+    test.run(cached);
+    let select = |id| AppMsg::from(ChildMsg::Select(id));
+    test.send(select(Some(delegated.clone())));
+    let open = palette_find(&mut test);
+    type_into_focused_find(&mut test, open, "BLUEBELL");
+    assert!(render(&test.app).find("1 of 1").is_ok(), "the visible delegated session takes precedence over its cached transcript");
+
+    let close = sessions::close(&mut test.app, &delegated, false);
+    test.run(close);
+    let detached = Detached::Tab("chat".into());
+    let _ = shell::windows::detach(&mut test.app, detached.clone());
+    test.app.shell.windows.focused = Some(test.app.shell.windows.find(&detached).unwrap());
+    type_into_focused_find(&mut test, find_key.clone(), "VIOLET");
+    assert!(render(&test.app).find("1 of 1").is_ok(), "the detached chat can find text in the selected child's cached transcript");
+
+    test.send(select(Some("unloaded".into())));
+    assert!(render(&test.app).find("No transcript loaded").is_ok(), "the selected child shows its placeholder");
+    test.send(find_key);
+    test.send(palette(palette::Message::Open));
+    assert!(!test.app.shell.palette.commands().iter().any(|command| command.title == "Search transcript"),
+        "the palette does not offer search for an unloaded child");
+    test.send(palette(palette::Message::Close));
+    test.send(select(None));
+    test.send(AppMsg::from(chat::Msg::Transcript(Some(SessionId::from(active.as_str())), Message::Find(FindMessage::QueryChanged("ORCHID".into())))));
+    assert!(render(&test.app).find("No matches").is_err(), "the unloaded child's shortcut did not open find in the hidden parent");
 }

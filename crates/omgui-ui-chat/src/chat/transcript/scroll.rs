@@ -1,7 +1,8 @@
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
-use iced::widget::Scrollable;
-use iced::{Event, Length, Rectangle, Renderer, Size, Theme, Vector, keyboard, mouse};
+use iced::advanced::widget::{self, operation::{self, Outcome}};
+use iced::widget::{Id, Scrollable};
+use iced::{Event, Length, Rectangle, Renderer, Size, Task, Theme, Vector, keyboard, mouse};
 use std::cell::Cell;
 
 #[derive(Clone, Copy, Default)]
@@ -56,5 +57,44 @@ impl<M> Widget<M, Theme, Renderer> for InputSource<'_, M> {
     }
     fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
         self.scrollable.overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
+/// Locate the first rendered line of the occurrence in the materialized row.
+pub(super) fn locate(scroll: Id, row: Id, marker: Id) -> Task<super::Message> {
+    widget::operate(Locate { scroll, row, marker, viewport: None, row_y: None, hit: None })
+}
+
+struct Locate {
+    scroll: Id,
+    row: Id,
+    marker: Id,
+    viewport: Option<f32>,
+    row_y: Option<f32>,
+    hit: Option<Rectangle>,
+}
+
+impl Operation<super::Message> for Locate {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<super::Message>)) { operate(self); }
+
+    fn scrollable(&mut self, id: Option<&Id>, bounds: Rectangle, _: Rectangle, _: Vector, _: &mut dyn operation::Scrollable) {
+        if id == Some(&self.scroll) { self.viewport = Some(bounds.height); }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.row) { self.row_y = Some(bounds.y); }
+    }
+
+    fn text(&mut self, id: Option<&Id>, bounds: Rectangle, _: &str) {
+        if id == Some(&self.marker) { self.hit = Some(bounds); }
+    }
+
+    fn finish(&self) -> Outcome<super::Message> {
+        match (self.viewport, self.row_y, self.hit) {
+            (Some(viewport), Some(row_y), Some(hit)) => Outcome::Some(super::Message::FindLocated {
+                marker: self.marker.clone(), within: (hit.center_y() - row_y - viewport / 2.0).max(0.0),
+            }),
+            _ => Outcome::None,
+        }
     }
 }

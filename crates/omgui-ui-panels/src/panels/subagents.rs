@@ -30,8 +30,7 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
-use omgui_ui_session::sessions::subagents::Tabs;
-use omgui_ui_session::sessions::subagents::{Child, is_delegation, selected};
+use omgui_ui_session::sessions::subagents::{Child, Tabs, is_delegation, open_transcript, selected, split_key, synthetic_id};
 
 #[derive(Default)]
 pub struct State { next_generation: u64 }
@@ -52,20 +51,9 @@ fn own(msg: Msg) -> Message { Message::from(msg) }
 
 fn active(app: &App) -> Option<String> { app.sessions().active.as_ref().map(ToString::to_string) }
 
-fn key(parent: &str, child: &str) -> SessionId { SessionId::from(format!("subagent:{parent}:{child}")) }
-
 fn tabs_mut<'a>(app: &'a mut App, parent: &str) -> Option<&'a mut Tabs> { app.sessions_mut().get_mut(parent).map(|s| &mut s.subagents) }
 
 fn child<'a>(app: &'a mut App, parent: &str, child: &str) -> Option<&'a mut Child> { tabs_mut(app, parent)?.tabs.iter_mut().find(|t| t.id == child) }
-
-fn transcript<'a>(app: &'a App, parent: &str, child: &str) -> Option<&'a Session> {
-    if app.sessions().get(parent).is_some_and(|s| s.subagents.tabs.iter().any(|tab| tab.id == child && tab.delegated))
-        && let Some(session) = app.sessions().get(child)
-    {
-        return Some(session);
-    }
-    app.sessions().get(key(parent, child).as_str())
-}
 
 fn capability(app: &App, parent: &str, feature: Feature) -> Option<Arc<dyn HarnessSession>> {
     let harness = app.sessions().get(parent)?.harness.clone()?;
@@ -78,9 +66,9 @@ fn transcript_harness(app: &App, parent: &str) -> Option<Arc<dyn HarnessSession>
 
 fn fetch(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     if child(app, parent, id).is_some_and(|tab| tab.delegated) {
-        if transcript(app, parent, id).is_some() { return Task::none(); }
+        if open_transcript(app, parent, id, true).is_some() { return Task::none(); }
         return match app.services.library.load(id) {
-            Ok(dom) => sessions::load_child(app, &key(parent, id), &SessionId::from(parent), Arc::unwrap_or_clone(dom)),
+            Ok(dom) => sessions::load_child(app, &SessionId::from(synthetic_id(parent, id)), &SessionId::from(parent), Arc::unwrap_or_clone(dom)),
             Err(_) => Task::none(),
         };
     }
@@ -99,7 +87,7 @@ fn fetch(app: &mut App, parent: &str, id: &str) -> Task<Message> {
 
 fn refresh_selected(app: &mut App, poll: bool) -> Task<Message> {
     let Some(parent) = active(app) else { return Task::none() };
-    let due = selected(app, &parent).filter(|t| t.live() || (!poll && transcript(app, &parent, &t.id).is_none())).map(|t| t.id.clone());
+    let due = selected(app, &parent).filter(|t| t.live() || (!poll && open_transcript(app, &parent, &t.id, t.delegated).is_none())).map(|t| t.id.clone());
     due.map_or_else(Task::none, |id| fetch(app, &parent, &id))
 }
 
@@ -158,7 +146,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 tabs.tabs.retain(|t| t.id != id);
                 tabs.selected = tabs.selected.take().filter(|s| *s != id);
             }
-            sessions::close(app, key(&parent, &id).as_str(), false)
+            sessions::close(app, &synthetic_id(&parent, &id), false)
         }
         Msg::Cancel(id) => {
             let Some(parent) = active(app) else { return Task::none() };
@@ -192,8 +180,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 Ok(read) => {
                     tab.fetch_error = None;
                     if !std::mem::take(&mut tab.addressable_stale) { tab.addressable = read.addressable }
-                    let key = key(&parent, &id);
-                    let loaded = if transcript(app, &parent, &id).is_none_or(|s| s.dom != read.dom) { sessions::load_child(app, &key, &SessionId::from(parent.as_str()), read.dom) } else { Task::none() };
+                    let delegated = tab.delegated;
+                    let loaded = if open_transcript(app, &parent, &id, delegated).is_none_or(|(_, s)| s.dom != read.dom) {
+                        sessions::load_child(app, &SessionId::from(synthetic_id(&parent, &id)), &SessionId::from(parent.as_str()), read.dom)
+                    } else { Task::none() };
                     return Task::batch([loaded, if refetch { fetch(app, &parent, &id) } else { Task::none() }]);
                 }
                 Err(error) => tab.fetch_error = Some(error),
@@ -201,7 +191,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if refetch { fetch(app, &parent, &id) } else { Task::none() }
         }
         Msg::Sent { parent, child: id, generation, text, result } => {
-            let key = key(&parent, &id);
+            let key = SessionId::from(synthetic_id(&parent, &id));
             if let Some(session) = app.sessions_mut().get_mut(key.as_str()) { session.sent = false }
             let Some(tab) = child(app, &parent, &id).filter(|t| t.generation == generation) else { return Task::none() };
             tab.addressable_stale = tab.loading;
@@ -218,14 +208,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
 }
 
-fn split(app: &App, key: &SessionId) -> Option<(String, String)> {
-    let sessions::Source::Child { parent } = &app.sessions().get(key.as_str())?.source else { return None };
-    let id = key.as_str().strip_prefix(&format!("subagent:{parent}:"))?;
-    Some((parent.to_string(), id.to_owned()))
-}
-
 pub fn can_send(app: &App, key: &SessionId) -> Result<(), String> {
-    let Some((parent, id)) = split(app, key) else { return Err(String::new()) };
+    let Some((parent, id)) = split_key(app, key) else { return Err(String::new()) };
     let parent_session = app.sessions().get(&parent).ok_or_else(String::new)?;
     if let Some(reason) = parent_session.binding_send_block() { return Err(reason.to_owned()); }
     let tab = parent_session.subagents.tabs.iter().find(|tab| tab.id == id);
@@ -241,7 +225,7 @@ pub fn can_send(app: &App, key: &SessionId) -> Result<(), String> {
 }
 
 pub fn send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> {
-    let Some((parent, id)) = split(app, key) else { return Task::none() };
+    let Some((parent, id)) = split_key(app, key) else { return Task::none() };
     let ready = can_send(app, key);
     let Some(harness) = capability(app, &parent, Feature::SubagentMessages).filter(|_| ready.is_ok()) else {
         if let Err(reason) = ready && !reason.is_empty() { app.notify(reason) }
@@ -383,10 +367,8 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     };
     let error_box = |error: &'a str| container(plain(error, T::Caption)).padding(style::surface_padding(Surface::ErrorBox, [sp(Sp::Xs), sp(Sp::S)])).style(style::container(Surface::ErrorBox)).width(Fill);
     let empty = |text: &'a str| -> Element<'a, Message> { container(label(text, T::Label, Tone::Muted)).center(Fill).into() };
-    let key = c.delegated.then(|| app.sessions().open.get_key_value(c.id.as_str())).flatten()
-        .or_else(|| app.sessions().open.get_key_value(key(parent_id, &c.id).as_str())).map(|(key, _)| key);
-    let transcript: Element<'a, Message> = match key {
-        Some(key) => (omgui_ui_session::hooks::chat(app).view)(app, Some(key)),
+    let transcript: Element<'a, Message> = match open_transcript(app, parent_id, &c.id, c.delegated) {
+        Some((key, _)) => (omgui_ui_session::hooks::chat(app).view)(app, Some(key)),
         None if readable || c.delegated => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
         None => space().height(Fill).into(),
     };

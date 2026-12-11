@@ -311,7 +311,7 @@ fn find_preview<'a>(state: &'a State, dom: &'a Dom) -> iced_test::Simulator<'a, 
 }
 
 #[test]
-fn transcript_find_matches_literal_bodies_and_wraps_by_message() {
+fn transcript_find_matches_literal_bodies_and_wraps_by_occurrence() {
     use omgui_core::{Draft, MessageKind};
     let mut dom = transcript_dom("Écho [x] and écho [x]", "[X]", Some("A third [x]"));
     let mut state = State::default();
@@ -328,8 +328,9 @@ fn transcript_find_matches_literal_bodies_and_wraps_by_message() {
     assert_eq!(state.find.selected(), Some(first));
     let _ = state.update_find(FindMessage::QueryChanged("[x]".into()), &dom);
     assert_eq!(state.find.selected(), Some(first));
-    assert!(find_preview(&state, &dom).find("1 of 3").is_ok());
+    assert!(find_preview(&state, &dom).find("1 of 4").is_ok());
     for (action, key) in [
+        (FindMessage::Next, first),
         (FindMessage::Next, second),
         (FindMessage::Next, third),
         (FindMessage::Next, first),
@@ -340,7 +341,7 @@ fn transcript_find_matches_literal_bodies_and_wraps_by_message() {
         assert_eq!(state.find.selected(), Some(key));
     }
     let _ = state.update_find(FindMessage::Open, &dom);
-    assert!(find_preview(&state, &dom).find("2 of 3").is_ok(), "reopening does not reset selection or query");
+    assert!(find_preview(&state, &dom).find("3 of 4").is_ok(), "reopening does not reset selection or query");
 
     let scroll = state.saved_scroll();
     let _ = state.update_find(FindMessage::QueryChanged("x.*".into()), &dom);
@@ -416,4 +417,83 @@ fn transcript_find_materializes_a_far_match_and_accounts_for_row_measurement() {
     let report = Message::Scrolled { metrics: ScrollMetrics { offset: old_offset, ..metrics }, direct: false };
     assert!(iced_runtime::task::into_stream(state.update(report)).is_some(), "the stale offset is corrected");
     assert_eq!(state.saved_scroll(), Some(old_offset + 21.0), "the hit stays at the measured row position");
+}
+
+#[test]
+fn transcript_find_reveals_each_occurrence_inside_a_tall_message() {
+    use futures::{StreamExt, executor::block_on};
+    use iced::advanced::{clipboard, renderer::Headless, widget::operation::{Operation, Outcome, Scrollable}};
+    use iced::{Event, Rectangle, Renderer, Size, Vector, mouse, window};
+    use iced_runtime::{Action, task, user_interface::{Cache, UserInterface}};
+
+    struct ViewportProbe<'a> {
+        scroll_id: &'a widget::Id,
+        marker: &'a widget::Id,
+        viewport: Option<Rectangle>,
+        hit: Option<Rectangle>,
+    }
+    impl Operation for ViewportProbe<'_> {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) { operate(self); }
+        fn scrollable(&mut self, id: Option<&widget::Id>, bounds: Rectangle, _: Rectangle, translation: Vector, _: &mut dyn Scrollable) {
+            if id == Some(self.scroll_id) { self.viewport = Some(bounds + translation); }
+        }
+        fn text(&mut self, id: Option<&widget::Id>, bounds: Rectangle, _: &str) {
+            if id == Some(self.marker) { self.hit = Some(bounds); }
+        }
+    }
+
+    let settings = iced::Settings::default();
+    let mut renderer = block_on(<Renderer as Headless>::new(settings.default_font, settings.default_text_size, Some("tiny-skia"))).unwrap();
+    let size = Size::new(480.0, 300.0);
+    let filler = "Words that wrap within the transcript viewport. ".repeat(120);
+    let tall = format!("{filler}\n\n**NEEDLE** first\n\n{filler}\n\n`needle` second\n\n{filler}");
+    for dom in [transcript_dom(&tall, "", None), transcript_dom("Question", &tall, None), transcript_dom("Question", "", Some(&tall))] {
+        let mut state = State::default();
+        state.load(&dom);
+        let _ = state.update_find(FindMessage::Open, &dom);
+        let mut cache = Cache::new();
+        let mut offsets = Vec::new();
+        for action in [FindMessage::QueryChanged("needle".into()), FindMessage::Next, FindMessage::Previous] {
+            let mut tasks = vec![state.update_find(action, &dom)];
+            let mut settled = false;
+            for _ in 0..16 {
+                let element = state.view(&dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into());
+                let mut ui = UserInterface::build(element, size, cache, &mut renderer);
+                let mut messages = Vec::new();
+                for task in std::mem::take(&mut tasks) {
+                    let Some(mut stream) = task::into_stream(task) else { continue };
+                    while let Some(action) = block_on(stream.next()) {
+                        match action {
+                            Action::Widget(mut operation) => loop {
+                                ui.operate(&renderer, operation.as_mut());
+                                match operation.finish() {
+                                    Outcome::Chain(next) => operation = next,
+                                    _ => break,
+                                }
+                            },
+                            Action::Output(message) => messages.push(message),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+                ui.update(&[Event::Window(window::Event::RedrawRequested(std::time::Instant::now()))], mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+                if messages.is_empty() {
+                    let mut probe = ViewportProbe { scroll_id: &state.scroll_id, marker: &state.find_marker, viewport: None, hit: None };
+                    ui.operate(&renderer, &mut probe);
+                    let (viewport, hit) = (probe.viewport.unwrap(), probe.hit.expect("rendered occurrence"));
+                    assert!(hit.x >= viewport.x && hit.y >= viewport.y
+                        && hit.x + hit.width <= viewport.x + viewport.width && hit.y + hit.height <= viewport.y + viewport.height,
+                        "{hit:?} must be inside {viewport:?}");
+                    offsets.push(viewport.y);
+                    settled = true;
+                }
+                cache = ui.into_cache();
+                if settled { break }
+                tasks.extend(messages.into_iter().map(|message| state.update(message)));
+            }
+            assert!(settled, "find scroll must settle");
+        }
+        assert!(offsets[1] > offsets[0] + size.height, "Next must reach the second occurrence");
+        assert!((offsets[2] - offsets[0]).abs() < HEIGHT_EPSILON, "Previous must return to the first occurrence");
+    }
 }

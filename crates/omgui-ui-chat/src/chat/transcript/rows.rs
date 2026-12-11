@@ -34,6 +34,7 @@ pub struct RowCtx<'a> {
     pub(super) expand_activity: bool,
     /// The session's folder; file references inside it become links.
     pub root: Option<&'a std::path::Path>,
+    pub(super) hit: Option<(super::find::Occurrence, &'a iced::widget::Id)>,
 }
 
 impl RowCtx<'_> {
@@ -51,10 +52,10 @@ pub(super) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: 
     match item.kind {
         ItemKind::User => user(cx, quiet),
         ItemKind::Assistant => assistant(cx, quiet),
-        ItemKind::System if is_irc(node) => note(node, irc_label(&node.text), false, Message::Toggle(node.id), cx.expanded, started_at(node)),
+        ItemKind::System if is_irc(node) => note(node, irc_label(&node.text), false, Message::Toggle(node.id), cx.expanded, started_at(node), cx.hit),
         ItemKind::System => {
             if quiet && let Some(summary) = routine_notice(node) {
-                return note(node, summary.to_owned(), false, Message::Toggle(node.id), cx.expanded, None);
+                return note(node, summary.to_owned(), false, Message::Toggle(node.id), cx.expanded, None, cx.hit);
             }
             let tone = if node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Error) {
                 Tone::Danger
@@ -63,6 +64,9 @@ pub(super) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: 
             } else {
                 Tone::Muted
             };
+            if let Some((hit, marker)) = cx.hit {
+                return super::selection::marked(&node.text, hit, marker, ts(T::Label).into(), line(LineRole::Prose).into(), tokens().font(T::Label), Some(tokens().color(tone.role())));
+            }
             label(node.text.as_str(), T::Label, tone).into()
         }
         ItemKind::Compaction => {
@@ -81,7 +85,7 @@ pub(super) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: 
                     n => format!("Compacted {n} turns"),
                 },
             };
-            note(node, label, false, Message::Toggle(node.id), cx.expanded, None)
+            note(node, label, false, Message::Toggle(node.id), cx.expanded, None, None)
         }
         ItemKind::Activity => activity(item, cx, apps, quiet),
         ItemKind::Todo => todos(item, cx, quiet),
@@ -439,7 +443,10 @@ fn author<'a>(name: &'static str, cx: &RowCtx<'_>) -> Element<'a, Message> {
 
 pub(super) fn user<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
-    let body = selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body));
+    let body = match cx.hit {
+        Some((hit, marker)) => super::selection::marked(value, hit, marker, ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body), None),
+        None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
+    };
     let bubble = container(body).padding(kit::surface_padding(Surface::Raised, [sp(Sp::S), sp(Sp::M)])).style(kit::container(Surface::Raised));
     let actions = (!quiet || cx.expanded).then(|| row![
         cx.rewind.then(|| button(plain("Rewind", T::Caption)).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
@@ -456,25 +463,34 @@ pub(super) fn user<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message> {
 pub(super) fn assistant<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
-    let body = match cx.streamed {
-        Some(streamed) => prose::view(streamed, value, cx.look, cx.root),
-        None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
+    let body = match (cx.hit, cx.streamed) {
+        // Find searches the literal body. Markdown can hide source text (for
+        // example link destinations), so show source for the selected result.
+        (Some((hit, marker)), _) => super::selection::marked(value, hit, marker, ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body), None),
+        (None, Some(streamed)) => prose::view(streamed, value, cx.look, cx.root),
+        (None, None) => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
-    let col = column![quiet.then(|| author("Assistant", cx)), body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
+    let col = column![quiet.then(|| author("Assistant", cx)),
+        cx.hit.map(|_| label("Message source", T::Caption, Tone::Muted)),
+        body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
     let actions = (!quiet || cx.expanded).then(|| row![clock(started_at(cx.node)), (!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned()))]
         .spacing(sp(Sp::S)).align_y(Vertical::Center));
     col.push(actions).push((status == Some(MessageStatus::Error)).then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
-fn note<'a>(node: &'a Node, label: String, italic: bool, toggle: Message, expanded: bool, at: Option<i64>) -> Element<'a, Message> {
+fn note<'a>(node: &'a Node, label: String, italic: bool, toggle: Message, expanded: bool, at: Option<i64>, hit: Option<(super::find::Occurrence, &iced::widget::Id)>) -> Element<'a, Message> {
     let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..tokens().font(T::Label) };
-    let body = expanded.then(|| muted(node.text.as_str()).size(ts(T::Label)).line_height(line(LineRole::Prose)).font(font).into());
+    let body = if let Some((hit, marker)) = hit {
+        Some(super::selection::marked(&node.text, hit, marker, ts(T::Label).into(), line(LineRole::Prose).into(), font, Some(tokens().color(Tone::Muted.role()))))
+    } else {
+        expanded.then(|| muted(node.text.as_str()).size(ts(T::Label)).line_height(line(LineRole::Prose)).font(font).into())
+    };
     foldable(clock(at).into_iter().chain([muted(label).font(font).into()]).collect(), toggle, body)
 }
 
 fn thought<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool) -> Element<'a, Message> {
     let streaming = node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming);
-    note(node, if streaming { "Thinking…" } else { "Thought" }.to_owned(), true, toggle, expanded, started_at(node).filter(|_| !hide_timing))
+    note(node, if streaming { "Thinking…" } else { "Thought" }.to_owned(), true, toggle, expanded, started_at(node).filter(|_| !hide_timing), None)
 }
 
 pub(super) struct ActivitySummary {

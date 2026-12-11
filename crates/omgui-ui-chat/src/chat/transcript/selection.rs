@@ -3,18 +3,26 @@ mod group;
 pub(super) use group::Group;
 use group::{Endpoint, Gesture, Press};
 use super::Message;
+use super::find::Occurrence;
 use iced::advanced::graphics::text::{Paragraph, cosmic_text::{BidiParagraphs, Cursor}};
 use iced::advanced::text::{self, Difference, Paragraph as _, Renderer as _};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, renderer};
-use iced::widget::{markdown::Uri, text::Span};
-use iced::{Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Vector, mouse};
+use iced::widget::{Id, markdown::Uri, span, text::Span};
+use iced::{Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Vector, mouse};
+use std::ops::ControlFlow;
 
 pub(super) fn selectable<'a>(
     spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: text::LineHeight, font: Font,
 ) -> Element<'a, Message> {
     let group = Group::default();
     let body = group.text(spans, size, line_height, font, false);
+    group.wrap(body)
+}
+
+pub(super) fn marked<'a>(body: &'a str, hit: Occurrence, id: &Id, size: Pixels, line_height: text::LineHeight, font: Font, color: Option<Color>) -> Element<'a, Message> {
+    let group = Group::default();
+    let body = group.marked(vec![span(body).color_maybe(color)], size, line_height, font, (id.clone(), hit));
     group.wrap(body)
 }
 
@@ -26,6 +34,7 @@ struct Selectable<'a> {
     block: usize,
     table_cell: bool,
     group: Group,
+    marker: Option<(Id, Occurrence)>,
 }
 
 #[derive(Default)]
@@ -46,6 +55,39 @@ impl State {
     fn slice(&self, start: Cursor, end: Cursor) -> Option<&str> {
         let offset = |c: Cursor| self.lines.get(c.line).copied().unwrap_or(self.source.len()) + c.index;
         self.source.get(offset(start)..offset(end))
+    }
+
+    fn source_cursor(&self, byte: usize) -> Cursor {
+        let line = self.lines.partition_point(|&offset| offset <= byte).saturating_sub(1);
+        Cursor::new(line, byte - self.lines[line])
+    }
+
+    fn regions(&self, start: Cursor, end: Cursor, mut region: impl FnMut(Rectangle) -> ControlFlow<Rectangle>) -> ControlFlow<Rectangle> {
+        for run in self.paragraph.buffer().layout_runs().filter(|r| (start.line..=end.line).contains(&r.line_i)) {
+            let from = if run.line_i == start.line { start.index } else { 0 };
+            let to = if run.line_i == end.line { end.index } else { run.text.len() };
+            let mut extent: Option<(f32, f32)> = None;
+            let mut paint = |left, right| region(Rectangle::new(Point::new(left, run.line_top), Size::new(right - left, run.line_height)));
+            for glyph in run.glyphs {
+                let (lo, hi) = (from.max(glyph.start), to.min(glyph.end));
+                if lo >= hi || glyph.w <= 0.0 { continue; }
+                let (mut left, mut right) = (0.0, 1.0);
+                if (lo, hi) != (glyph.start, glyph.end) {
+                    let count = run.text[glyph.start..glyph.end].chars().count() as f32;
+                    left = run.text[glyph.start..lo].chars().count() as f32 / count;
+                    right = 1.0 - run.text[hi..glyph.end].chars().count() as f32 / count;
+                }
+                if glyph.level.is_rtl() { (left, right) = (1.0 - right, 1.0 - left); }
+                let (left, right) = (glyph.x + glyph.w * left, glyph.x + glyph.w * right);
+                extent = match extent {
+                    Some((a, b)) if left <= b + 0.1 && right >= a - 0.1 => Some((a.min(left), b.max(right))),
+                    Some((a, b)) => { paint(a, b)?; Some((left, right)) }
+                    None => Some((left, right)),
+                };
+            }
+            if let Some((left, right)) = extent { paint(left, right)?; }
+        }
+        ControlFlow::Continue(())
     }
 }
 
@@ -100,9 +142,17 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
         layout::Node::new(limits.resolve(Length::Shrink, Length::Shrink, state.paragraph.min_bounds()))
     }
 
-    fn operate(&mut self, _: &mut Tree, layout: Layout<'_>, _: &Renderer, operation: &mut dyn Operation) {
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _: &Renderer, operation: &mut dyn Operation) {
+        let bounds = layout.bounds();
+        if let Some((id, hit)) = &self.marker {
+            let state = tree.state.downcast_ref::<State>();
+            let (start, end) = (state.source_cursor(hit.start), state.source_cursor(hit.end));
+            if let ControlFlow::Break(region) = state.regions(start, end, ControlFlow::Break) {
+                operation.text(Some(id), region + (bounds.position() - Point::ORIGIN), &state.source[hit.start..hit.end]);
+            }
+        }
         for span in &self.spans {
-            operation.text(None, layout.bounds(), &span.text);
+            operation.text(None, bounds, &span.text);
         }
     }
 
@@ -186,34 +236,18 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
                 if span.strikethrough { line(baseline - size / 2.5); }
             }
         }
-        if let Some((start, end)) = self.group.gesture().range(self.block, state.end()) {
+        let selected = self.group.gesture().range(self.block, state.end());
+        if self.marker.is_some() || selected.is_some() {
             let color = omgui_ui_kit::style::selection(&omgui_ui_kit::theme::tokens());
-            for run in state.paragraph.buffer().layout_runs().filter(|r| (start.line..=end.line).contains(&r.line_i)) {
-                let from = if run.line_i == start.line { start.index } else { 0 };
-                let to = if run.line_i == end.line { end.index } else { run.text.len() };
-                let mut extent: Option<(f32, f32)> = None;
-                let mut paint = |left: f32, right: f32| {
-                    let quad = Rectangle::new(Point::new(bounds.x + left, bounds.y + run.line_top), Size::new(right - left, run.line_height));
-                    renderer.fill_quad(renderer::Quad { bounds: quad, ..Default::default() }, color);
-                };
-                for glyph in run.glyphs {
-                    let (lo, hi) = (from.max(glyph.start), to.min(glyph.end));
-                    if lo >= hi || glyph.w <= 0.0 { continue; }
-                    let (mut left, mut right) = (0.0, 1.0);
-                    if (lo, hi) != (glyph.start, glyph.end) {
-                        let count = run.text[glyph.start..glyph.end].chars().count() as f32;
-                        left = run.text[glyph.start..lo].chars().count() as f32 / count;
-                        right = 1.0 - run.text[hi..glyph.end].chars().count() as f32 / count;
-                    }
-                    if glyph.level.is_rtl() { (left, right) = (1.0 - right, 1.0 - left); }
-                    let (left, right) = (glyph.x + glyph.w * left, glyph.x + glyph.w * right);
-                    extent = match extent {
-                        Some((a, b)) if left <= b + 0.1 && right >= a - 0.1 => Some((a.min(left), b.max(right))),
-                        Some((a, b)) => { paint(a, b); Some((left, right)) }
-                        None => Some((left, right)),
-                    };
-                }
-                if let Some((left, right)) = extent { paint(left, right); }
+            let mut paint = |region| {
+                renderer.fill_quad(renderer::Quad { bounds: region + origin, ..Default::default() }, color);
+                ControlFlow::Continue(())
+            };
+            if let Some((_, hit)) = &self.marker {
+                let _ = state.regions(state.source_cursor(hit.start), state.source_cursor(hit.end), &mut paint);
+            }
+            if let Some((start, end)) = selected {
+                let _ = state.regions(start, end, paint);
             }
         }
         renderer.fill_paragraph(&state.paragraph, bounds.position(), style.text_color, *viewport);

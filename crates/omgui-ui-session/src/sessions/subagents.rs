@@ -3,9 +3,11 @@
 use std::collections::HashSet;
 
 use iced::Element;
+use omgui_bus::SessionId;
 use omgui_core::{ElementKind, JobKind, JobStatus, Node, NodeId, attr};
 
 use super::jobs::{job_label, job_status};
+use super::{Session, Source};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::style::Tone;
 use omgui_ui_kit::widgets::badge;
@@ -56,6 +58,25 @@ pub struct Tabs { pub tabs: Vec<Child>, pub selected: Option<String>, pub dismis
 
 pub fn is_delegation(job: &Node) -> bool {
     job.kind == ElementKind::Job && job.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && job.attr(attr::DELEGATED_ACCESS).is_some()
+}
+
+const CHILD_PREFIX: &str = "subagent:";
+
+pub fn synthetic_id(parent: &str, child: &str) -> String { format!("{CHILD_PREFIX}{parent}:{child}") }
+
+pub fn split_key(app: &App, key: &SessionId) -> Option<(String, String)> {
+    let Source::Child { parent } = &app.sessions().get(key.as_str())?.source else { return None };
+    let child = key.as_str().strip_prefix(CHILD_PREFIX)?.strip_prefix(parent.as_str())?.strip_prefix(':')?;
+    Some((parent.to_string(), child.to_owned()))
+}
+
+/// A delegated child uses its live session when open, otherwise the loaded child transcript.
+pub fn open_transcript<'a>(app: &'a App, parent: &str, child: &str, delegated: bool) -> Option<(&'a SessionId, &'a Session)> {
+    let open = &app.sessions().open;
+    if delegated && let Some(transcript) = open.get_key_value(child) {
+        return Some(transcript);
+    }
+    open.get_key_value(synthetic_id(parent, child).as_str())
 }
 
 pub fn selected<'a>(app: &'a App, parent: &str) -> Option<&'a Child> {

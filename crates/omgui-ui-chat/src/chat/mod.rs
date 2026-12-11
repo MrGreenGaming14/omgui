@@ -511,27 +511,34 @@ pub fn focus_editor(app: &App, key: Option<&SessionId>) -> Option<Task<Message>>
     Some(operation::focus(editor.clone()))
 }
 
-fn find_target(app: &App) -> Option<&str> {
+fn find_target(app: &App) -> Option<&SessionId> {
     use omgui_ui_core::shell::windows::Detached;
 
     let shell = &app.shell;
     if shell.windows.overlay.is_some() { return None }
-    let active = app.sessions().active().zip(app.sessions().active.as_ref()).map(|(_, id)| id.as_str());
-    let primary_visible = || shell.screen.is_none() && !sessions::subagents::showing_child(app);
+    let primary_target = || {
+        if shell.screen.is_some() { return None }
+        let parent = app.sessions().active.as_ref()?;
+        app.sessions().active()?;
+        match sessions::subagents::selected(app, parent.as_str()) {
+            Some(child) => sessions::subagents::open_transcript(app, parent.as_str(), &child.id, child.delegated).map(|(key, _)| key),
+            None => Some(parent),
+        }
+    };
     let primary = |tab| shell.tiles.rendered(tab) || shell.windows.is_detached(tab);
     let detached = shell.windows.focused.and_then(|focused| {
         shell.windows.detached.iter().find(|(window, _)| *window == focused).map(|(_, what)| what)
     });
     if let Some(Detached::Transcript(id)) = detached {
-        return app.sessions().get(id.as_str()).map(|_| id.as_str());
+        return app.sessions().get(id.as_str()).map(|_| id);
     }
     if let Some(id) = sessions::focused_chat(app) {
         // Pinned tabs for the active session show a placeholder when the primary UI owns it.
         if app.sessions().is_active(id) && (primary("chat") || primary("composer")) { return None }
-        return app.sessions().get(id).map(|_| id);
+        return app.sessions().open.get_key_value(id).map(|(key, _)| key);
     }
     if let Some(Detached::Tab(tab)) = detached {
-        return active.filter(|_| tab == "chat" && primary_visible());
+        return if tab == "chat" { primary_target() } else { None };
     }
     let tiles = &shell.tiles;
     let focused_tab = tiles.grid.maximized().or(tiles.focus)
@@ -540,17 +547,17 @@ fn find_target(app: &App) -> Option<&str> {
         .map(String::as_str);
     if !matches!(focused_tab, None | Some("chat" | "composer"))
         || focused_tab.is_some_and(|tab| shell.windows.is_detached(tab))
-        || shell.windows.is_detached("chat") || !tiles.rendered("chat") || !primary_visible()
+        || shell.windows.is_detached("chat") || !tiles.rendered("chat")
     {
         return None;
     }
-    active
+    primary_target()
 }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
     Command::new("transcript.find", "Search transcript", "Commands", |app, _| {
-        let Some(id) = find_target(app).map(SessionId::from) else { return Task::none() };
+        let Some(id) = find_target(app).cloned() else { return Task::none() };
         update(app, Msg::Transcript(Some(id), transcript::Message::Find(transcript::FindMessage::Open)))
     })
     .shown(|app| find_target(app).is_some())

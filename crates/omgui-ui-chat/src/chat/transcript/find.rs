@@ -21,12 +21,20 @@ pub enum FindMessage {
     Close,
 }
 
+/// A half-open UTF-8 byte range in the source body of `key`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Occurrence {
+    pub key: NodeId,
+    pub start: usize,
+    pub end: usize,
+}
+
 pub(super) struct Find {
     pub open: bool,
     input_id: widget::Id,
     query: String,
     needle: String,
-    matches: Vec<NodeId>,
+    matches: Vec<Occurrence>,
     current: Option<usize>,
 }
 
@@ -51,25 +59,26 @@ impl Find {
         self.query = query;
         self.clear_matches();
         if self.searching() {
-            self.matches.extend(matching_rows(items, dom, &self.needle));
+            self.matches.extend(matching_occurrences(items, dom, &self.needle));
             self.select(0);
         }
     }
 
     pub fn searching(&self) -> bool { !self.needle.is_empty() }
-    pub fn selected(&self) -> Option<NodeId> { self.current.map(|i| self.matches[i]) }
+    pub fn selected(&self) -> Option<NodeId> { self.selected_occurrence().map(|occurrence| occurrence.key) }
+    pub fn selected_occurrence(&self) -> Option<Occurrence> { self.current.map(|i| self.matches[i]) }
 
-    // Preserve both the stable key and a fallback ordinal across a full reload.
-    pub fn clear_matches(&mut self) -> Option<(usize, NodeId)> {
-        let selection = self.current.zip(self.selected());
+    // Preserve both the body span and a fallback ordinal across a full reload.
+    pub fn clear_matches(&mut self) -> Option<(usize, Occurrence)> {
+        let selection = self.current.zip(self.selected_occurrence());
         self.matches.clear();
         self.current = None;
         selection
     }
 
-    pub fn reselect(&mut self, selection: Option<(usize, NodeId)>) {
-        if let Some((ordinal, key)) = selection {
-            self.select(self.matches.iter().position(|&id| id == key).unwrap_or(ordinal));
+    pub fn reselect(&mut self, selection: Option<(usize, Occurrence)>) {
+        if let Some((ordinal, occurrence)) = selection {
+            self.select(self.matches.iter().position(|&matched| matched == occurrence).unwrap_or(ordinal));
         }
     }
 
@@ -88,15 +97,15 @@ impl Find {
     /// and `replacement` is already ordered as it will appear in the transcript.
     pub fn replace_rows(&mut self, range: Range<usize>, replacement: &[Item], pos: &HashMap<NodeId, usize>, dom: &Dom) {
         if !self.searching() { return }
-        let start = self.matches.partition_point(|key| pos[key] < range.start);
-        let end = start + self.matches[start..].partition_point(|key| pos[key] < range.end);
+        let start = self.matches.partition_point(|occurrence| pos[&occurrence.key] < range.start);
+        let end = start + self.matches[start..].partition_point(|occurrence| pos[&occurrence.key] < range.end);
         let count = self.matches.len() - (end - start);
         if start == end && replacement.is_empty() { return }
-        let selected = self.selected();
+        let selected = self.selected_occurrence();
         let mut ordinal_in_replacement = None;
-        drop(self.matches.splice(start..end, matching_rows(replacement, dom, &self.needle).enumerate().map(|(i, key)| {
-            if Some(key) == selected { ordinal_in_replacement = Some(start + i); }
-            key
+        drop(self.matches.splice(start..end, matching_occurrences(replacement, dom, &self.needle).enumerate().map(|(i, occurrence)| {
+            if Some(occurrence) == selected { ordinal_in_replacement = Some(start + i); }
+            occurrence
         })));
         let ordinal = match self.current {
             Some(i) if i < start => i,
@@ -131,20 +140,44 @@ impl Find {
     }
 }
 
-fn matching_rows<'a>(items: &'a [Item], dom: &'a Dom, needle: &'a str) -> impl Iterator<Item = NodeId> + 'a {
+fn matching_occurrences<'a>(items: &'a [Item], dom: &'a Dom, needle: &'a str) -> impl Iterator<Item = Occurrence> + 'a {
     items.iter()
         .filter(|item| matches!(item.kind, ItemKind::User | ItemKind::Assistant | ItemKind::System))
         .filter_map(|item| dom.get(item.key))
-        .filter(move |node| {
-            let body = &node.text;
-            if body.is_ascii() && needle.is_ascii() {
-                body.as_bytes().windows(needle.len()).any(|word| word.eq_ignore_ascii_case(needle.as_bytes()))
-            } else {
-                body.to_lowercase().contains(needle)
-            }
-        })
-        .map(|node| node.id)
+        .flat_map(move |node| matching_ranges(&node.text, needle).map(move |Range { start, end }| Occurrence { key: node.id, start, end }))
 }
+
+fn matching_ranges<'a>(body: &'a str, needle: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    let lowered = (!body.is_ascii()).then(|| body.to_lowercase());
+    let ascii = lowered.is_none() && needle.is_ascii();
+    let mut source = body.char_indices();
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        if ascii {
+            let start = offset + body.as_bytes()[offset..].windows(needle.len())
+                .position(|word| word.eq_ignore_ascii_case(needle.as_bytes()))?;
+            offset = start + needle.len();
+            return Some(start..offset);
+        }
+
+        let lowered = lowered.as_deref()?;
+        let start = offset + lowered[offset..].find(needle)?;
+        let end = start + needle.len();
+        // Project to whole source characters. Contextual final sigma has the
+        // same lowercase width as ordinary sigma, so offsets still align.
+        let source_start = source.by_ref().find_map(|(index, ch)| {
+            offset += lowercase_width(ch);
+            (offset > start).then_some(index)
+        })?;
+        while offset < end {
+            offset += lowercase_width(source.next()?.1);
+        }
+        // Resume after the whole source span even if it ended in an expansion.
+        Some(source_start..source.offset())
+    })
+}
+
+fn lowercase_width(ch: char) -> usize { ch.to_lowercase().map(char::len_utf8).sum() }
 
 pub(super) fn selected_row(theme: &Theme) -> container::Style {
     container::Style { border: iced::Border { color: Tone::Accent.color(theme), width: 1.0, radius: 4.0.into() }, ..Default::default() }
@@ -189,5 +222,22 @@ impl Widget<Message, Theme, Renderer> for Keys<'_> {
     }
     fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         Widget::draw(&self.0, tree, renderer, theme, style, layout, cursor, viewport);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matching_ranges;
+
+    #[test]
+    fn finds_repeated_non_overlapping_ascii_occurrences() {
+        assert_eq!(matching_ranges("aAaAa aAaA", "aa").collect::<Vec<_>>(), [0..2, 2..4, 6..8, 8..10]);
+    }
+
+    #[test]
+    fn projects_unicode_occurrences_to_non_overlapping_source_ranges() {
+        assert_eq!(matching_ranges("aİİ", "i").collect::<Vec<_>>(), [1..3, 3..5]);
+        assert_eq!(matching_ranges("İİİ", "\u{307}i").collect::<Vec<_>>(), [0..4]);
+        assert_eq!(matching_ranges("ΟΣ οσ", "ος").collect::<Vec<_>>(), [0..4]);
     }
 }
