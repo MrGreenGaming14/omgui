@@ -5,9 +5,10 @@ use omgui_bus::{Authorize, NodeKey, Persist, SessionId, SessionWriter, WriterCon
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode, Value, attr};
 use omgui_sandbox::isolation::{apply_patch, patch_files};
 use omgui_sandbox::proto::ExecRequest;
-use omgui_sandbox::{Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
+use omgui_sandbox::{Admission, Approvals, Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
 use omgui_util::error::{Errc, Error, Result};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 
@@ -265,6 +266,75 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
     apply_patch(repo.path(), patch.as_bytes()).unwrap();
     assert_eq!(std::fs::read_to_string(repo.path().join("notes/hello.txt")).unwrap().replace("\r\n", "\n"), "from the sandbox\n");
     assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap().replace("\r\n", "\n"), "changed\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
+    let repo = repository();
+    // Reaching this provider would report a spawn error; the admission must answer first.
+    let seen = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&seen);
+    let service = service().with_stub(Some(std::env::temp_dir().join("omgui-missing-sandbox-stub")))
+        .with_observer(Arc::new(move |_| { observed.fetch_add(1, Ordering::Relaxed); }));
+    let mut events = service.subscribe();
+    let template = SessionConfig { session_id: "parent".into(), cwd: repo.path().into(), ..SessionConfig::default() };
+    let admission = Admission {
+        kinds: Some(vec![SandboxKind::Local]),
+        lock_options: true,
+        approvals: Approvals::Deny,
+        check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
+            if ctx.session_id == "parent" { Ok(()) } else { Err(Error::new(Errc::PermissionDenied, "the caller is not admitted")) }
+        })),
+    };
+    let spec = service.host_tool_admitted(Arc::new(Scripted::default()), &template, admission).expect("the local provider is offered");
+    assert!(spec.input_schema["properties"].get("options").is_none(), "a locked tool advertises no options");
+
+    let denied = (spec.run)(CallCtx { session_id: "delegate".into(), ..Default::default() }, serde_json::json!({"task": "x", "kind": "local"}))
+        .await.unwrap_err();
+    assert_eq!((denied.code, denied.msg.as_str()), (Errc::PermissionDenied, "the caller is not admitted"));
+    assert!(events.try_recv().is_err(), "a denied caller starts nothing and emits no run");
+    assert_eq!(seen.load(Ordering::Relaxed), 0, "a denied caller never reaches the run lifecycle");
+
+    // Options are refused, never narrowed into a privilege override.
+    let refused = (spec.run)(CallCtx { session_id: "parent".into(), ..Default::default() },
+        serde_json::json!({"task": "x", "kind": "local", "options": {"network": true}})).await.unwrap_err();
+    assert_eq!(refused.code, Errc::PermissionDenied);
+    assert!(events.try_recv().is_err(), "a refused option emits no run");
+    assert_eq!(seen.load(Ordering::Relaxed), 0, "a refused option never reaches the run lifecycle");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn denied_worker_approvals_are_refused_and_observed_natively() {
+    let workspace = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&seen);
+    let service = service().with_observer(Arc::new(move |event: SandboxEvent| {
+        observed.lock().unwrap().push(match event {
+            SandboxEvent::Started(_) => "started",
+            SandboxEvent::Finished { .. } => "finished",
+            SandboxEvent::Failed { .. } => "failed",
+        });
+    }));
+    let adapter = Arc::new(Scripted {
+        asks: true,
+        check: Some(|config| assert!(config.allowed_tools.is_empty() && config.session_events.is_none(), "an admitted worker inherits no exemptions or event sinks")),
+        ..Scripted::default()
+    });
+    let log = Arc::clone(&adapter.log);
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let template = SessionConfig {
+        session_id: "parent".into(), node: "host".into(), cwd: workspace.path().into(),
+        allowed_tools: vec!["Bash".into()], session_events: Some(events), ..SessionConfig::default()
+    };
+    let admission = Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None };
+    let spec = service.host_tool_admitted(adapter, &template, admission).unwrap();
+    let args = serde_json::json!({"task": "Write the notes", "kind": "local"});
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30),
+        call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task", args))
+        .await.expect("the worker doesn't wait on nobody").unwrap();
+    let _: SandboxTaskResult = serde_json::from_str(&result.joined_text()).unwrap();
+    assert_eq!(log.lock().unwrap().clone(), ["deny by host"], "a worker approval is refused, never blanket-allowed");
+    assert_eq!(seen.lock().unwrap().clone(), ["started", "finished"], "a native observer sees the run without a subscriber");
 }
 
 #[tokio::test(flavor = "multi_thread")]

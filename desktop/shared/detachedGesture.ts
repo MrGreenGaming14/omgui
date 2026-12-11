@@ -29,9 +29,9 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   ],
   tools: [
     'toolsAddServer', 'toolsImportSubmit', 'toolsServerAction', 'toolsPluginRun',
-    'toolsOpenAgyMarketplace', 'toolsSaveLimits', 'sandboxSave',
+    'toolsOpenAgyMarketplace', 'toolsAnswerHostPrompt', 'toolsSaveLimits', 'sandboxSave', 'sandboxRunApply',
   ],
-  sandbox: ['sandboxSave'],
+  sandbox: ['sandboxSave', 'sandboxRunApply'],
   profiles: [
     'profilesExport', 'profilesImport', 'profilesOpenFolder', 'profilesDelete',
   ],

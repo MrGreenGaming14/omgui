@@ -35,6 +35,33 @@ report of what you did.";
 
 pub type OpenJournal = Arc<dyn Fn(&str) -> Result<Arc<SessionWriter>> + Send + Sync>;
 
+/// A native sink for run lifecycle. It sees every event, whether or not a frontend subscribed.
+pub type Observer = Arc<dyn Fn(SandboxEvent) + Send + Sync>;
+
+/// How a worker's own approval requests are answered.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Approvals {
+    /// Answer every approval with allow once, deciding for the worker's options.
+    AllowOnce,
+    /// Refuse every approval, so a run that needs one fails instead of widening access.
+    Deny,
+}
+
+/// Limits a frontend places on a sandbox tool it admitted.
+///
+/// The gate runs on the tool call, before any checkout or provider starts, so a frontend can
+/// recheck that the caller is still the live session it admitted.
+pub struct Admission {
+    /// Providers this caller may use; `None` allows every offered provider.
+    pub kinds: Option<Vec<SandboxKind>>,
+    /// Refuse request options, so saved settings alone decide the sandbox's reach.
+    pub lock_options: bool,
+    /// How the worker's approval requests are answered.
+    pub approvals: Approvals,
+    /// Rechecked before a provider starts; it must fail closed.
+    pub check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SandboxTaskResult {
     pub session_id: String,
@@ -123,18 +150,36 @@ impl RunLog {
             *applied = true;
         }
     }
+
+    /// Drop the oldest finished runs beyond `keep`; a running run is never dropped.
+    pub fn prune(&mut self, keep: usize) {
+        let mut removable = self.entries.len().saturating_sub(keep);
+        if removable == 0 { return }
+        self.entries.retain(|entry| {
+            if removable == 0 || entry.state == RunState::Running { return true }
+            removable -= 1;
+            false
+        });
+    }
 }
 
 pub struct SandboxService {
     machine: Machine,
     journal: OpenJournal,
     events: broadcast::Sender<SandboxEvent>,
+    observer: Option<Observer>,
 }
 
 impl SandboxService {
     pub fn new(config: SandboxSettings, journal: OpenJournal) -> Self {
         let machine = Machine { config, stub: provider::find_stub(), peers: None };
-        Self { machine, journal, events: broadcast::channel(256).0 }
+        Self { machine, journal, events: broadcast::channel(256).0, observer: None }
+    }
+
+    /// Observe every run event in process, so a native frontend owns the result without a subscriber.
+    pub fn with_observer(mut self, observer: Observer) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     pub fn with_stub(mut self, stub: Option<PathBuf>) -> Self {
@@ -160,7 +205,18 @@ impl SandboxService {
     }
 
     pub fn host_tool(&self, adapter: Arc<dyn Adapter>, template: &SessionConfig) -> Option<ToolSpec> {
-        let offered = provider::offered(&self.machine);
+        self.host_tool_with(adapter, template, None)
+    }
+
+    /// A sandbox tool for a caller a frontend admitted, with only the providers it may use.
+    pub fn host_tool_admitted(&self, adapter: Arc<dyn Adapter>, template: &SessionConfig, admission: Admission) -> Option<ToolSpec> {
+        self.host_tool_with(adapter, template, Some(admission))
+    }
+
+    fn host_tool_with(&self, adapter: Arc<dyn Adapter>, template: &SessionConfig, admission: Option<Admission>) -> Option<ToolSpec> {
+        let offered: Vec<(SandboxKind, String)> = provider::offered(&self.machine).into_iter()
+            .filter(|(kind, _)| admission.as_ref().is_none_or(|admission| admission.kinds.as_ref().is_none_or(|kinds| kinds.contains(kind))))
+            .collect();
         if offered.is_empty() {
             return None;
         }
@@ -174,17 +230,24 @@ impl SandboxService {
             available.join("\n")
         );
         let kinds: Vec<SandboxKind> = offered.into_iter().map(|(kind, _)| kind).collect();
+        let admitted = admission.is_some();
+        let (lock_options, approvals, check) = admission.as_ref().map_or((false, Approvals::AllowOnce, None), |admission| {
+            (admission.lock_options, admission.approvals, admission.check.as_ref().map(Arc::clone))
+        });
         let template = SessionConfig { host_tools: Vec::new(), ..template.clone() };
         let (journal, machine, events) = (Arc::clone(&self.journal), self.machine.clone(), self.events.clone());
-        let task = Arc::new(Task { adapter, template, journal, machine, kinds: kinds.clone(), events });
-        let mut spec = ToolSpec::typed(TOOL, description, move |_: CallCtx, args: SandboxTaskArgs| {
+        let task = Arc::new(Task { adapter, template, journal, machine, kinds: kinds.clone(), events, observer: self.observer.clone(), approvals, check, lock_options, admitted });
+        let mut spec = ToolSpec::typed(TOOL, description, move |ctx: CallCtx, args: SandboxTaskArgs| {
             let task = Arc::clone(&task);
             async move {
-                let result = task.execute(args).await?;
+                let result = task.execute(ctx, args).await?;
                 Ok::<_, Error>(ToolOutput::text(serde_json::to_string(&result)?))
             }
         });
         spec.input_schema["properties"]["kind"]["enum"] = serde_json::json!(kinds);
+        if lock_options && let Some(properties) = spec.input_schema.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
+            properties.remove("options");
+        }
         Some(spec)
     }
 }
@@ -209,19 +272,34 @@ struct Task {
     machine: Machine,
     kinds: Vec<SandboxKind>,
     events: broadcast::Sender<SandboxEvent>,
+    observer: Option<Observer>,
+    approvals: Approvals,
+    check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
+    lock_options: bool,
+    /// An admitted run keeps nothing from the caller it does not own.
+    admitted: bool,
 }
 
 impl Task {
     fn emit(&self, event: SandboxEvent) {
+        if let Some(observer) = &self.observer { observer(event.clone()) }
         let _ = self.events.send(event);
     }
 
-    async fn execute(&self, args: SandboxTaskArgs) -> Result<SandboxTaskResult> {
+    async fn execute(&self, ctx: CallCtx, args: SandboxTaskArgs) -> Result<SandboxTaskResult> {
         if args.task.trim().is_empty() {
             return fail(Errc::InvalidArgument, "invalid arguments: task must not be empty");
         }
+        // Authority is rechecked before anything starts, so a stale, delegated or changed
+        // caller can never reach a provider.
+        if let Some(check) = &self.check {
+            check(&ctx)?;
+        }
         if !self.kinds.contains(&args.kind) {
             return fail(Errc::NotFound, format!("no provider for sandbox kind `{}`", args.kind));
+        }
+        if self.lock_options && args.options != SandboxOptions::default() {
+            return fail(Errc::PermissionDenied, "sandbox_task options aren't available in this session; the saved sandbox settings decide its access");
         }
         let run = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
         let started = omgui_util::time::now_ms();
@@ -229,8 +307,10 @@ impl Task {
         let (parent, workspace) = (self.template.session_id.clone(), self.template.cwd.clone());
         let (kind, task, isolated) = (args.kind, args.task.clone(), args.isolation);
         self.emit(SandboxEvent::Started(SandboxRun { run, parent, worker: worker.clone(), kind, task, isolated, workspace }));
+        let mut outcome = Outcome { task: self, run, done: false };
         let name = format!("omgui-sbx-{}-{started:x}-{run}", std::process::id());
         let result = self.work(name, worker, args).await;
+        outcome.done = true;
         self.emit(match &result {
             Ok(result) => SandboxEvent::Finished { run, final_message: result.final_message.clone(), patch: result.patch.clone() },
             Err(error) => SandboxEvent::Failed { run, error: error.to_string() },
@@ -272,6 +352,16 @@ impl Task {
             None => PREAMBLE.to_owned(),
         });
         config.mcp_servers.clear();
+        if self.admitted {
+            // A worker admitted by a frontend gets no approval exemptions, event sinks or
+            // private state from the caller's launch.
+            config.allowed_tools.clear();
+            config.delegated_commands = None;
+            config.delegation_source_cwd = None;
+            config.private_dir = None;
+            config.usage_parent = None;
+            config.session_events = None;
+        }
         for tool in HOST_TOOLS_TO_DISABLE {
             if !config.disabled_tools.iter().any(|t| t == tool) {
                 config.disabled_tools.push((*tool).to_owned());
@@ -279,16 +369,20 @@ impl Task {
         }
         let (approvals, mut waiting) = mpsc::unbounded_channel();
         let writer = (self.journal)(session_id)?;
-        let sink = Arc::new(Approvals { writer: Arc::clone(&writer), approvals });
+        let sink = Arc::new(ApprovalsSink { writer: Arc::clone(&writer), approvals });
         let session = self.adapter.start(config, sink).await?;
         let by = template.node.clone();
         let run = async {
             session.send(Prompt { text: args.task, by: by.clone(), ..Default::default() }).await?;
             session.wait_idle().await
         };
+        let decided = match self.approvals {
+            Approvals::AllowOnce => answer::ALLOW_ONCE,
+            Approvals::Deny => answer::DENY,
+        };
         let allow = async {
             while let Some(decision) = waiting.recv().await {
-                session.answer(decision, Answer { values: vec![answer::ALLOW_ONCE.to_owned()], reason: None, by: by.clone() }).await?;
+                session.answer(decision, Answer { values: vec![decided.to_owned()], reason: None, by: by.clone() }).await?;
             }
             Ok::<_, Error>(())
         };
@@ -303,12 +397,28 @@ impl Task {
     }
 }
 
-struct Approvals {
+/// Ends a run that is dropped before its terminal event, so a cancelled call cannot leave a
+/// permanently running row or an unreleased worker journal.
+struct Outcome<'a> {
+    task: &'a Task,
+    run: u64,
+    done: bool,
+}
+
+impl Drop for Outcome<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.task.emit(SandboxEvent::Failed { run: self.run, error: "the sandbox run was cancelled".into() });
+        }
+    }
+}
+
+struct ApprovalsSink {
     writer: Arc<SessionWriter>,
     approvals: mpsc::UnboundedSender<NodeId>,
 }
 
-impl PatchSink for Approvals {
+impl PatchSink for ApprovalsSink {
     fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
         let patch = self.writer.commit_at(draft, ts)?;
         let touches_status = matches!(&patch.op, Op::Insert { kind: ElementKind::Decision, .. })

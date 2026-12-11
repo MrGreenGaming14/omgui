@@ -1,6 +1,6 @@
 import type {
   Availability, Capability, PeerRow, PluginAction, PluginActionKind, PluginDetails, PluginHarness, PluginRow, ProviderStatus,
-  RemoteHostRow, ServerRow, ToolGroup, ToolRow,
+  RemoteHostRow, SandboxRun, ServerRow, ToolGroup, ToolRow,
 } from '../shared/tools';
 
 export type ToolsSection = 'builtin' | 'plugins' | 'servers' | 'hosts' | 'peers';
@@ -184,8 +184,18 @@ export function sandboxEmptyText(statuses: ProviderStatus[] | null): string {
   if (!statuses) return 'Checking which sandboxes this machine can run…';
   const ready = statuses.filter(status => status.availability === 'ready').map(status => status.label);
   return ready.length
-    ? `No sandbox_task runs from desktop sessions yet. Ready here: ${ready.join(', ')}.`
+    ? `No sandbox_task runs yet. Sessions get it while their harness runs with full access (omp Full access or Claude Code Bypass permissions); ready here: ${ready.join(', ')}.`
     : "No sandbox provider can run on this machine, so sessions don't get sandbox_task. The settings say what each one needs.";
+}
+
+/** A run's state and size as its list row shows them. */
+export function sandboxRunSummary(run: SandboxRun): string {
+  if (run.state === 'running') return 'Running…';
+  if (run.state === 'failed') return run.error ? `Failed: ${run.error}` : 'Failed';
+  if (!run.isolated) return 'Done in the workspace';
+  if (run.files === 0) return 'Done, no changes';
+  const counts = `${run.files} ${run.files === 1 ? 'file' : 'files'} +${run.added} −${run.removed}`;
+  return run.applied ? `${counts} · applied` : run.pending ? `${counts} · patch` : counts;
 }
 
 export function parseSshHosts(text: string): string[] {

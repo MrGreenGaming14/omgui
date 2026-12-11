@@ -1,8 +1,8 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {
   toolsRequests as requests, type AuditRow, type FormResult, type HostLimits, type HostPrompt, type ImportResult, type ImportScan,
-  type PluginDetails, type PluginListing, type PluginOutcome, type PluginPreview, type SandboxSettings, type SandboxSnapshot,
-  type ToolsSnapshot,
+  type PluginDetails, type PluginListing, type PluginOutcome, type PluginPreview, type SandboxRunDetail, type SandboxSettings,
+  type SandboxSnapshot, type ToolsSnapshot,
 } from '../shared/tools';
 import type {DesktopHandle} from './feature-host';
 import {addPlan, cancelPlan, claimPlan, prunePlans, type PendingPlan} from './toolsPlans';
@@ -30,6 +30,8 @@ export interface ToolsNative {
   toolsPluginRun(dataDir: string, id: number): Promise<string>;
   sandboxSnapshot(dataDir: string, recheck: boolean): Promise<string>;
   sandboxSave(dataDir: string, settings: string): Promise<string | null>;
+  sandboxRunDetail(dataDir: string, run: number): Promise<string>;
+  sandboxRunApply(dataDir: string, run: number): Promise<void>;
 }
 
 export const TOOLS_NATIVE_EXPORTS = [
@@ -37,6 +39,7 @@ export const TOOLS_NATIVE_EXPORTS = [
   'toolsAddHost', 'toolsImportSshHosts', 'toolsRemoveHost', 'toolsSaveLimits', 'toolsAudit', 'toolsHostPrompts',
   'toolsAnswerHostPrompt', 'toolsPlugins',
   'toolsPluginDetails', 'toolsPluginPreview', 'toolsPluginCancel', 'toolsPluginRun', 'sandboxSnapshot', 'sandboxSave',
+  'sandboxRunDetail', 'sandboxRunApply',
 ] as const satisfies readonly (keyof ToolsNative)[];
 
 /** The parts of a confirmation the host shows before a command it did not plan itself runs. */
@@ -103,6 +106,18 @@ export function sandboxConfirmation(settings: SandboxSettings): Confirmation {
     message: 'Save these sandbox permissions?',
     detail: `Image: ${dialogText(settings.dockerImage || 'the default image')}\nNetwork access: ${settings.dockerNetwork ? 'yes' : 'no'}\nSSH hosts: ${dialogText(hosts)}`,
     button: 'Save settings',
+  };
+}
+
+/** Applying a sandbox result mutates the original workspace, so the review names every file. */
+export function sandboxApplyConfirmation(detail: SandboxRunDetail): Confirmation {
+  const shown = detail.files.slice(0, 12).map(file => file.path.length > 200 ? `${file.path.slice(0, 200)}…` : file.path);
+  const more = detail.filesTotal > shown.length ? ` and ${detail.filesTotal - shown.length} more` : '';
+  return {
+    title: 'Apply the sandbox patch?',
+    message: `Apply ${detail.filesTotal} changed ${detail.filesTotal === 1 ? 'file' : 'files'} to ${dialogText(detail.workspace)}?`,
+    detail: `The sandbox run “${dialogText(detail.task)}” produced this patch, and Oh My GUI applies it to the workspace that started the run.\n\n${dialogText(shown.join(', '))}${more}`,
+    button: 'Apply patch',
   };
 }
 
@@ -228,5 +243,14 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
     if ((settings.dockerNetwork || settings.sshHosts.length > 0) && !await confirm(window, sandboxConfirmation(settings))) return null;
     const saved = await native.sandboxSave(dataDir, JSON.stringify(settings));
     return saved === null || saved === undefined ? null : json<SandboxSnapshot>(saved);
+  });
+  handle(requests.sandboxRunDetail, async (_window, run) => json<SandboxRunDetail>(await native.sandboxRunDetail(dataDir, run)));
+  handle(requests.sandboxRunApply, async (window, run) => {
+    // The native board is the authority; a run applied elsewhere has nothing left to review.
+    const detail = json<SandboxRunDetail>(await native.sandboxRunDetail(dataDir, run));
+    if (!detail.pending) throw new Error('This run has no patch left to apply');
+    if (!await confirm(window, sandboxApplyConfirmation(detail))) return null;
+    await native.sandboxRunApply(dataDir, run);
+    return json<SandboxRunDetail>(await native.sandboxRunDetail(dataDir, run));
   });
 }

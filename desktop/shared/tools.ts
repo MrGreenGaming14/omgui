@@ -95,7 +95,46 @@ export interface PluginPreview {
 export interface PluginOutcome {harness: PluginHarness; ok: boolean; summary: string; code: number | null; stderr: string; reload: string | null}
 
 export interface SandboxSettings {dockerImage: string; dockerNetwork: boolean; sshHosts: string[]}
-export interface SandboxSnapshot {settings: SandboxSettings; defaultImage: string; statuses: ProviderStatus[]}
+export type SandboxRunState = 'running' | 'finished' | 'failed';
+/** One sandbox run as the tile lists it; the patch and transcript load on demand. */
+export interface SandboxRun {
+  run: number;
+  parent: string;
+  worker: string;
+  kind: string;
+  label: string;
+  task: string;
+  isolated: boolean;
+  workspace: string;
+  state: SandboxRunState;
+  error: string | null;
+  files: number;
+  added: number;
+  removed: number;
+  pending: boolean;
+  applied: boolean;
+}
+export interface SandboxFile {path: string; added: number; removed: number; binary: boolean}
+export interface SandboxRunDetail {
+  run: number;
+  parent: string;
+  worker: string;
+  kind: string;
+  label: string;
+  task: string;
+  isolated: boolean;
+  workspace: string;
+  state: SandboxRunState;
+  error: string | null;
+  finalMessage: string | null;
+  files: SandboxFile[];
+  filesTotal: number;
+  patch: string | null;
+  patchTruncated: boolean;
+  pending: boolean;
+  applied: boolean;
+}
+export interface SandboxSnapshot {settings: SandboxSettings; defaultImage: string; statuses: ProviderStatus[]; runs: SandboxRun[]}
 
 export interface ToolsApi {
   toolsSnapshot(project: string, harness: string | null): Promise<ToolsSnapshot>;
@@ -125,6 +164,10 @@ export interface ToolsApi {
   sandboxSnapshot(recheck: boolean): Promise<SandboxSnapshot>;
   /** Resolves to null when the host asks about an expanded permission and the user declines. */
   sandboxSave(settings: SandboxSettings): Promise<SandboxSnapshot | null>;
+  /** The selected run's final message, changed files and retained patch. */
+  sandboxRunDetail(run: number): Promise<SandboxRunDetail>;
+  /** Resolves to null when the user declines the host's review of the retained patch. */
+  sandboxRunApply(run: number): Promise<SandboxRunDetail | null>;
 }
 
 function request<Args extends unknown[]>(name: keyof ToolsApi, arity: number, parse: (args: readonly unknown[]) => Args): Request<Args> {
@@ -306,4 +349,6 @@ export const toolsRequests = {
   toolsOpenAgyMarketplace: request('toolsOpenAgyMarketplace', 0, (): [] => []),
   sandboxSnapshot: request('sandboxSnapshot', 1, ([recheck]): [boolean] => [bool(recheck, 'recheck')]),
   sandboxSave: request('sandboxSave', 1, ([settings]): [SandboxSettings] => [parseSandboxSettings(settings)]),
+  sandboxRunDetail: request('sandboxRunDetail', 1, ([run]): [number] => [index(run, 'sandbox run')]),
+  sandboxRunApply: request('sandboxRunApply', 1, ([run]): [number] => [index(run, 'sandbox run')]),
 };

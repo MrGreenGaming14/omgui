@@ -380,7 +380,10 @@ async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
 pub(crate) async fn start(lease: &Lease, harness: &str, mut config: SessionConfig) -> Result<()> {
     let app = lease.load().await?;
     crate::session_tools::contribute(lease, app, harness, &mut config).await;
-    launch(installation(lease, harness).await?, config, |config| app.start(harness, config)).await
+    launch(installation(lease, harness).await?, config, |mut config| {
+        crate::sandbox::contribute(app, harness, None, &mut config);
+        app.start(harness, config)
+    }).await
         .map(drop).map_err(|e| operation_error("Start session", e))
 }
 
@@ -394,7 +397,7 @@ pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Re
             Some((root.str_attr(attr::HARNESS).map(str::to_owned)?, root.str_attr(attr::PROJECT).map(str::to_owned)))
         }))
     }).await?;
-    let (managed, config) = match target {
+    let (managed, config, sandbox_harness) = match target {
         Some((harness, project)) => {
             let mut config = config;
             // The contribution reads the project's filters; resume itself then takes the
@@ -402,12 +405,17 @@ pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Re
             if config.session_id.is_empty() { config.session_id = id.to_owned(); }
             config.project = project;
             crate::session_tools::contribute(lease, app, &harness, &mut config).await;
-            (installation(lease, &harness).await?, config)
+            (installation(lease, &harness).await?, config, Some(harness))
         }
         // Resume reports the actual missing/invalid journal error.
-        None => (None, config),
+        None => (None, config, None),
     };
-    launch(managed, config, |config| app.resume(id, config)).await
+    launch(managed, config, |mut config| {
+        if let Some(harness) = sandbox_harness.as_deref() {
+            crate::sandbox::contribute(app, harness, Some(id), &mut config);
+        }
+        app.resume(id, config)
+    }).await
         .map(drop).map_err(|e| operation_error("Resume session", e))
 }
 

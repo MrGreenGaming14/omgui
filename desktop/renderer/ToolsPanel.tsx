@@ -8,13 +8,13 @@ import {
   PLUGIN_HARNESSES, TOOLS_REFRESH_MS,
   type AuditRow, type Capability, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
   type PluginAction, type PluginActionKind, type PluginDetails, type PluginHarness, type PluginListing, type PluginOutcome,
-  type PluginPreview, type PluginRow, type ProviderStatus, type RemoteHostRow, type SandboxSettings, type SandboxSnapshot,
-  type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
+  type PluginPreview, type PluginRow, type ProviderStatus, type RemoteHostRow, type SandboxRunDetail, type SandboxSettings,
+  type SandboxSnapshot, type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
 } from '../shared/tools';
 import {
   CATALOG_PAGE, COLLAPSE_AT, COMPONENT_KINDS, NO_FILTERS, NO_OMP_MARKETPLACES, PREVIEW, addAllowedPath, actionFor,
   availabilityLabel, availabilityTone, choosesScope, detailKey, groupCatalogs, hasComponent, hit, hostSummary, hostTarget,
-  installedLabel, narrowing, peerMatrix, pluginFacts, pluginVisible, sandboxEmptyText, scoped, serverStatus,
+  installedLabel, narrowing, peerMatrix, pluginFacts, pluginVisible, sandboxEmptyText, sandboxRunSummary, scoped, serverStatus,
   shownGroups, shownServers, utc, type PluginFilters, type StateFilter, type Tone, type ToolsSection,
 } from './toolsModel';
 import './tools.css';
@@ -142,7 +142,42 @@ function useSandbox(shown: boolean, detached: boolean): Load<SandboxSnapshot> {
     if (initial && (sandboxState.value || sandboxState.error)) return;
     void fetchSandbox(false).catch(() => {});
   }, [shown, detached]);
+  useEffect(() => {
+    if (!shown) return;
+    // Runs appear as they start and finish; polling the snapshot never re-probes the providers.
+    const reload = () => { if (!document.hidden) void fetchSandbox(false).catch(() => {}); };
+    const timer = window.setInterval(reload, TOOLS_REFRESH_MS);
+    window.addEventListener('focus', reload);
+    document.addEventListener('visibilitychange', reload);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', reload);
+      document.removeEventListener('visibilitychange', reload);
+    };
+  }, [shown, detached]);
   return snapshot;
+}
+
+/** One run's result, read after the tile selects it so a snapshot never carries patches. */
+function RunDetailCard({detail, applying, onApply}: {detail: SandboxRunDetail; applying: boolean; onApply: () => void}) {
+  return <>
+    <strong>{detail.label} · {detail.state}{detail.isolated ? ' · isolated checkout' : ''}</strong>
+    <span>{detail.task}</span>
+    <span className="tools-mono">{detail.workspace}</span>
+    {detail.error && <Alert>{detail.error}</Alert>}
+    {detail.finalMessage && <Text type="supporting" color="secondary">{detail.finalMessage}</Text>}
+    {detail.files.length > 0 && <ul className="tools-details">{detail.files.map(file => <li key={file.path}>
+      <span className="tools-mono">{file.path}</span>
+      <span>{file.binary ? 'binary' : `+${file.added} −${file.removed}`}</span>
+    </li>)}</ul>}
+    {detail.filesTotal > detail.files.length && <Note>…and {detail.filesTotal - detail.files.length} more files.</Note>}
+    {detail.patch && <pre className="tools-code">{detail.patch}</pre>}
+    {detail.patchTruncated && <Note>The patch shown is trimmed; applying uses the full retained patch.</Note>}
+    {detail.pending
+      ? <div className="tools-actions"><Button size="sm" variant="primary" label={applying ? 'Applying…' : 'Apply patch'}
+          isDisabled={applying} onClick={onApply} /></div>
+      : detail.applied ? <Note>This patch was applied to the workspace.</Note> : null}
+  </>;
 }
 
 /** Saved sandbox settings and the providers this machine can actually run. */
@@ -155,11 +190,55 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
+  const [selected, setSelected] = useState<number>();
+  const [detail, setDetail] = useState<Load<SandboxRunDetail>>({});
+  const [applying, setApplying] = useState(false);
 
   useEffect(() => {
     if (dirty || !snapshot.value) return;
     setDraft(snapshot.value.settings);
   }, [snapshot.value, dirty]);
+
+  const selectedState = snapshot.value?.runs.find(run => run.run === selected)?.state;
+  // A run pruned from the native board has no result left to show.
+  useEffect(() => {
+    if (selected !== undefined && snapshot.value && !snapshot.value.runs.some(run => run.run === selected)) setSelected(undefined);
+  }, [selected, snapshot.value]);
+  // Reload the result when the selected run changes or its state moves from running to done.
+  useEffect(() => {
+    if (selected === undefined) {
+      setDetail({});
+      return;
+    }
+    let disposed = false;
+    window.omgui.sandboxRunDetail(selected).then(value => {
+      if (!disposed) setDetail({value});
+    }, cause => {
+      if (!disposed) setDetail({error: String(cause)});
+    });
+    return () => { disposed = true; };
+  }, [selected, selectedState]);
+
+  async function applySelected() {
+    if (selected === undefined || applying) return;
+    setApplying(true);
+    setNotice(undefined);
+    setError(undefined);
+    try {
+      const next = await window.omgui.sandboxRunApply(selected);
+      if (next) {
+        setDetail({value: next});
+        setNotice('Sandbox patch applied to the workspace.');
+      } else {
+        setNotice('The sandbox patch was not applied.');
+      }
+      await fetchSandbox(false);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setApplying(false);
+    }
+  }
 
   async function check() {
     if (busy) return;
@@ -213,11 +292,28 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     <Button size="sm" variant="ghost" label="Check again" isDisabled={busy} onClick={() => void check()} />
   </>}>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
-    <Text type="supporting" color="secondary">{sandboxEmptyText(snapshot.value?.statuses ?? null)}</Text>
+    <Text type="supporting" color="secondary">Sessions get sandbox_task only while their harness runs with full access — omp Full access or Claude Code Bypass permissions. Other sessions can&apos;t be given the tool.</Text>
     <ul className="tools-details">{snapshot.value?.statuses.map(status => <li key={status.kind}>
       <span className={toneClass(availabilityTone(status.availability))}>{status.label}</span>
       <span>{availabilityLabel(status.availability)} · {status.detail}</span>
     </li>)}</ul>
+    <span className="tools-field-label">Runs</span>
+    {snapshot.value?.runs.length
+      ? <ul className="tools-list">{snapshot.value.runs.map(run => <li key={run.run}>
+          <button type="button" className="tools-plugin-row" aria-pressed={selected === run.run}
+            onClick={() => setSelected(run.run)}>
+            <strong>{run.label}</strong>
+            <span className="tools-tone-muted">{sandboxRunSummary(run)}</span>
+            <span>{run.task}</span>
+            <span className="tools-tone-muted">{run.isolated ? 'isolated checkout of' : 'directly in'} {run.workspace}</span>
+          </button>
+        </li>)}</ul>
+      : <Note>{sandboxEmptyText(snapshot.value?.statuses ?? null)}</Note>}
+    {selected !== undefined && <div className="tools-audit">
+      {detail.value
+        ? <RunDetailCard detail={detail.value} applying={applying} onApply={() => void applySelected()} />
+        : detail.error ? <Alert>{detail.error}</Alert> : <Note>Loading the run…</Note>}
+    </div>}
     <form className="tools-form" onSubmit={event => {
       event.preventDefault();
       void save();
