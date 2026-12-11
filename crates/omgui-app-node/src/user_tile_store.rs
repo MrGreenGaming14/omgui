@@ -37,6 +37,20 @@ pub(crate) struct UserTileDef {
     pub revision: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnavailableTile {
+    id: String,
+    title: String,
+    script_path: String,
+}
+
+#[derive(Default)]
+struct CatalogEntries {
+    definitions: Vec<UserTileDef>,
+    unavailable: Vec<UnavailableTile>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SaveInput {
@@ -129,21 +143,22 @@ impl Catalog {
             struct Snapshot<'a> {
                 revision: &'a str,
                 definitions: Vec<UserTileDef>,
+                unavailable: Vec<UnavailableTile>,
                 notices: Vec<String>,
             }
 
             let mut watch = Watch::default();
             let mut notices = Vec::new();
-            let definitions = match scan_catalog(data, &mut watch, &mut notices) {
-                Ok(definitions) => definitions,
+            let CatalogEntries { definitions, unavailable } = match scan_catalog(data, &mut watch, &mut notices) {
+                Ok(entries) => entries,
                 Err(error) => {
                     notice(&mut notices, format_args!("Could not read the active tile profile: {error}"));
-                    Vec::new()
+                    CatalogEntries::default()
                 }
             };
             self.revision += 1;
             let revision = self.revision.to_string();
-            self.json = Some(serde_json::to_string(&Snapshot { revision: &revision, definitions, notices }).map_err(malformed)?);
+            self.json = Some(serde_json::to_string(&Snapshot { revision: &revision, definitions, unavailable, notices }).map_err(malformed)?);
             self.watch = watch;
         }
         Ok(if known.and_then(|value| value.parse().ok()) == Some(self.revision) { None } else { self.json.clone() })
@@ -383,24 +398,19 @@ impl ActiveProfile {
         }
     }
 
-    fn script_path(&self, relative: &Path) -> io::Result<PathBuf> {
-        self.script_path_observed(relative, |_| {})
-    }
-
-    fn script_path_observed(&self, relative: &Path, mut watch: impl FnMut(&Path)) -> io::Result<PathBuf> {
-        validate_script_path(relative)?;
-        let mut parent = self.dir.join("scripts");
-        watch(&parent);
-        if checked_dir(&parent, false)? {
-            for component in relative.parent().expect("relative script path").components() {
-                parent.push(component.as_os_str());
-                watch(&parent);
-                if !checked_dir(&parent, false)? { break; }
+    fn script_path_observed(&self, relative: &Path, mut watch: impl FnMut(&Path)) -> io::Result<Option<PathBuf>> {
+        // `relative` came from a validated declaration. Watch the first missing
+        // ancestor, but do not inspect the leaf until its ancestors are present.
+        let mut path = self.dir.join("scripts");
+        for component in relative.components() {
+            watch(&path);
+            if !checked_dir(&path, false)? {
+                return Ok(None);
             }
+            path.push(component.as_os_str());
         }
-        let path = self.dir.join("scripts").join(relative);
         watch(&path);
-        Ok(path)
+        Ok(Some(path))
     }
 
     fn new_script(&self, id: &str, source: &str) -> io::Result<(String, NamedTempFile)> {
@@ -571,11 +581,22 @@ fn grant_revision(revision: &str, meta: &Metadata) -> String {
     hex(hash)
 }
 
-fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mut watch: impl FnMut(&Path)) -> io::Result<(UserTileDef, String)> {
+enum Definition {
+    Ready(UserTileDef, String),
+    MissingScript(TileDef),
+}
+
+// Absence is a catalog state, not an error fallback. A failed filesystem
+// safety check or unreadable/invalid source must still be reported as an error.
+fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mut watch: impl FnMut(&Path)) -> io::Result<Definition> {
     let def = entry.decode()?;
     validate_title(&def.title)?;
-    let script = profile.script_path_observed(&def.file, &mut watch)?;
-    let (bytes, meta) = read_file(&script, MAX_SOURCE)?.ok_or_else(|| missing(format!("Missing script for tile `{}`", def.id)))?;
+    let Some(script) = profile.script_path_observed(&def.file, &mut watch)? else {
+        return Ok(Definition::MissingScript(def));
+    };
+    let Some((bytes, meta)) = read_file(&script, MAX_SOURCE)? else {
+        return Ok(Definition::MissingScript(def));
+    };
     let source = String::from_utf8(bytes).map_err(malformed)?;
     validate_source(&source)?;
     let revision = fingerprint(profile, imported, &def, &source)?;
@@ -591,13 +612,13 @@ fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mu
         id: def.id, title: def.title, source, session_read,
         multiple: def.instances == Instances::Multi, granted, revision,
     };
-    Ok((definition, grant_revision))
+    Ok(Definition::Ready(definition, grant_revision))
 }
 
-fn scan_catalog(data_dir: &Path, watch: &mut Watch, notices: &mut Vec<String>) -> io::Result<Vec<UserTileDef>> {
-    let Some(profile) = profile_observed(data_dir, false, |path| watch.add(path))? else { return Ok(Vec::new()) };
+fn scan_catalog(data_dir: &Path, watch: &mut Watch, notices: &mut Vec<String>) -> io::Result<CatalogEntries> {
+    let Some(profile) = profile_observed(data_dir, false, |path| watch.add(path))? else { return Ok(CatalogEntries::default()) };
     watch.add(&profile.dir.join(PROFILE_FILE));
-    let Some(manifest) = profile.manifest()? else { return Ok(Vec::new()) };
+    let Some(manifest) = profile.manifest()? else { return Ok(CatalogEntries::default()) };
     let entries = Entries::get(&manifest.doc, "tiles")?;
     let mut counts = HashMap::new();
     let mut tables = 0;
@@ -614,7 +635,7 @@ fn scan_catalog(data_dir: &Path, watch: &mut Watch, notices: &mut Vec<String>) -
         notice(notices, format_args!("Only the first {MAX_DEFS} tile definitions can be opened from this profile."));
     }
     // A malformed entry within the supported range cannot hide the others.
-    let mut definitions = Vec::new();
+    let mut catalog = CatalogEntries::default();
     for (index, entry) in entries.iter().take_while(|(index, _)| *index < MAX_DEFS) {
         let Some(id) = entry.string("id") else {
             notice(notices, format_args!("Tile {} needs an ID.", index + 1));
@@ -625,16 +646,25 @@ fn scan_catalog(data_dir: &Path, watch: &mut Watch, notices: &mut Vec<String>) -
             continue;
         }
         match read_definition(&profile, manifest.imported, entry, |path| watch.add(path)) {
-            Ok((definition, _)) => definitions.push(definition),
+            Ok(Definition::Ready(definition, _)) => catalog.definitions.push(definition),
+            Ok(Definition::MissingScript(TileDef { id, title, file, .. })) => {
+                let mut script_path = String::with_capacity("scripts/".len() + file.as_os_str().len());
+                script_path.push_str("scripts");
+                for component in file.iter() {
+                    script_path.push('/');
+                    script_path.push_str(component.to_str().expect("validated UTF-8 tile script path"));
+                }
+                catalog.unavailable.push(UnavailableTile { id, title, script_path });
+            }
             Err(error) => notice(notices, format_args!("Could not load “{id}”: {error}")),
         }
     }
-    Ok(definitions)
+    Ok(catalog)
 }
 
 #[cfg(test)]
 fn list(data_dir: &Path) -> io::Result<Vec<UserTileDef>> {
-    scan_catalog(data_dir, &mut Watch::default(), &mut Vec::new())
+    Ok(scan_catalog(data_dir, &mut Watch::default(), &mut Vec::new())?.definitions)
 }
 
 pub(crate) fn load(data_dir: &Path, id: &str) -> io::Result<LoadedTile> {
@@ -642,8 +672,10 @@ pub(crate) fn load(data_dir: &Path, id: &str) -> io::Result<LoadedTile> {
     let profile = active_profile(data_dir, false)?.ok_or_else(|| missing("No active tile profile"))?;
     let manifest = profile.manifest()?.ok_or_else(|| missing("No active tile profile"))?;
     let (_, entry) = Entries::get(&manifest.doc, "tiles")?.find(id)?.ok_or_else(|| missing(format!("No user tile `{id}` in the active profile")))?;
-    let (definition, grant_revision) = read_definition(&profile, manifest.imported, entry, |_| {})?;
-    Ok(LoadedTile { profile, grant_revision, definition })
+    match read_definition(&profile, manifest.imported, entry, |_| {})? {
+        Definition::Ready(definition, grant_revision) => Ok(LoadedTile { profile, grant_revision, definition }),
+        Definition::MissingScript(_) => Err(missing(format!("Missing script for tile `{id}`"))),
+    }
 }
 
 fn same_script(file: &Path, other: &str) -> bool {
@@ -711,19 +743,20 @@ pub(crate) fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str
     if let Some((existing, entry)) = entries.find(&input.id)? {
         let definition = entry.decode()?;
         index = Some(existing);
-        let path = profile.script_path(&definition.file)?;
-        let old = read_bytes(&path, MAX_SOURCE)?;
-        let metadata_unchanged = input.title == definition.title && input.session_read == !definition.capabilities.is_empty();
-        keep_source = old.as_deref() == Some(input.source.as_bytes());
-        if metadata_unchanged && keep_source {
-            return Ok(());
-        }
-        // A source-only edit to an unshared file needs just one atomic write. A
-        // two-file edit or a shared script uses a fresh file and commits the
-        // manifest last, so other entries and the previous version remain intact.
-        if metadata_unchanged && old.is_some() && !shared_script(&manifest.doc, entries, existing, &definition.file)? {
-            profile.revoke(&input.id)?;
-            return write_atomic(&path, input.source.as_bytes());
+        if let Some(path) = profile.script_path_observed(&definition.file, |_| {})? {
+            let old = read_bytes(&path, MAX_SOURCE)?;
+            let metadata_unchanged = input.title == definition.title && input.session_read == !definition.capabilities.is_empty();
+            keep_source = old.as_deref() == Some(input.source.as_bytes());
+            if metadata_unchanged && keep_source {
+                return Ok(());
+            }
+            // A source-only edit to an unshared file needs just one atomic write. A
+            // two-file edit or a shared script uses a fresh file and commits the
+            // manifest last, so other entries and the previous version remain intact.
+            if metadata_unchanged && old.is_some() && !shared_script(&manifest.doc, entries, existing, &definition.file)? {
+                profile.revoke(&input.id)?;
+                return write_atomic(&path, input.source.as_bytes());
+            }
         }
     } else if entries.len() >= MAX_DEFS {
         return Err(invalid(format!("The active profile already has {MAX_DEFS} tile definitions")));
@@ -868,21 +901,56 @@ name = "Live tile"
 id = "counter"
 api = 1
 title = "Counter"
-file = "nested/counter.rhai"
+file = 'nested\deep/counter.rhai'
+capabilities = ["session.read"]
 "#);
         let mut catalog = Catalog::default();
         let missing: Value = serde_json::from_str(&catalog.read(data, None).unwrap().unwrap()).unwrap();
         assert_eq!(missing["definitions"], json!([]));
-        assert!(missing["notices"][0].as_str().unwrap().contains("Missing script for tile"));
+        assert_eq!(missing["unavailable"], json!([{
+            "id": "counter", "title": "Counter", "scriptPath": "scripts/nested/deep/counter.rhai",
+        }]));
+        assert_eq!(missing["notices"], json!([]));
         assert!(catalog.read(data, missing["revision"].as_str()).unwrap().is_none());
 
-        let nested = profile.join("scripts/nested");
-        fs::create_dir(&nested).unwrap();
+        let nested = profile.join("scripts/nested/deep");
+        fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("counter.rhai"), SOURCE).unwrap();
         let ready: Value = serde_json::from_str(&catalog.read(data, missing["revision"].as_str()).unwrap().unwrap()).unwrap();
         assert_eq!(ready["definitions"][0]["source"], SOURCE);
+        assert_eq!(ready["definitions"][0]["sessionRead"], true);
+        assert_eq!(ready["definitions"][0]["granted"], false);
+        assert_eq!(ready["unavailable"], json!([]));
         assert_eq!(ready["notices"], json!([]));
         assert!(catalog.read(data, ready["revision"].as_str()).unwrap().is_none());
+    }
+
+    #[test]
+    fn catalog_does_not_offer_script_recovery_for_invalid_or_duplicate_tiles() {
+        let scratch = tempdir().unwrap();
+        let data = scratch.path();
+        let profile = create_manifest(data, "default", r#"
+name = "Invalid definitions"
+tiles = [
+  { id = "duplicate", api = 1, title = "First", file = "first.rhai" },
+  { id = "duplicate", api = 1, file = "second.rhai" },
+  { id = "malformed", api = 1, title = " ", file = "malformed.rhai" },
+  { id = "unsupported", api = 2, title = "Unsupported", file = "unsupported.rhai" },
+  { id = "traversal", api = 1, title = "Traversal", file = "../outside.rhai" },
+  { id = "absolute", api = 1, title = "Absolute", file = "/outside.rhai" },
+  { id = "wrong-type", api = 1, title = "Directory", file = "directory.rhai" },
+  { id = "empty", api = 1, title = "Empty source", file = "empty.rhai" },
+]
+"#);
+        fs::create_dir(profile.join("scripts/directory.rhai")).unwrap();
+        fs::write(profile.join("scripts/empty.rhai"), "").unwrap();
+
+        let snapshot: Value = serde_json::from_str(&Catalog::default().read(data, None).unwrap().unwrap()).unwrap();
+        assert_eq!(snapshot["unavailable"], json!([]));
+        assert_eq!(snapshot["definitions"], json!([]));
+        let notices = snapshot["notices"].as_array().unwrap();
+        assert!(notices.iter().filter_map(Value::as_str).any(|notice| notice.contains("Duplicate tile ID")));
+        assert!(notices.iter().filter_map(Value::as_str).any(|notice| notice.contains("Tile title must be nonempty")));
     }
 
     #[test]
@@ -1123,12 +1191,23 @@ id = "unsafe"
 api = 1
 title = "Unsafe"
 file = "linked/script.rhai"
+
+[[tiles]]
+id = "dangling"
+api = 1
+title = "Dangling"
+file = "dangling.rhai"
 "#);
         fs::write(dir.join("scripts/counter.rhai"), SOURCE).unwrap();
         let outside = data.join("elsewhere");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("script.rhai"), EDITED).unwrap();
         symlink(&outside, dir.join("scripts/linked")).unwrap();
+        symlink(outside.join("absent.rhai"), dir.join("scripts/dangling.rhai")).unwrap();
+        let snapshot: Value = serde_json::from_str(&Catalog::default().read(data, None).unwrap().unwrap()).unwrap();
+        assert_eq!(snapshot["unavailable"], json!([]));
+        assert_eq!(snapshot["definitions"][0]["id"], "counter");
+        assert_eq!(snapshot["definitions"].as_array().unwrap().len(), 1);
         assert_eq!(load(data, "counter").unwrap().definition.source, SOURCE);
         assert!(load(data, "unsafe").is_err());
         assert!(save_tile(data, "unsafe", "Unsafe", SOURCE, false).is_err());
