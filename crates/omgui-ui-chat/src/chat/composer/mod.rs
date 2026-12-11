@@ -1356,7 +1356,8 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
     let editor = editor.min_height(editor_lines * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(kit::editor_flat);
     let confirming = shell::confirming_script(app);
-    let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
+    let keymap = &app.shell.keymap;
+    let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, keymap, &bind) });
     let phase = if state.keyword() && !omgui_ui_kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let compact = matches!(layout, ComposerLayout::Compact);

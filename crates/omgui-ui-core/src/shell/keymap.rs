@@ -39,12 +39,15 @@ impl Chord {
     pub fn named(key: Named, modifiers: Modifiers) -> Self { Self::new(ChordKey::Named(key), modifiers) }
     pub fn from_event(event: &keyboard::Event) -> Option<Self> {
         let keyboard::Event::KeyPressed { key, physical_key, modifiers, .. } = event else { return None };
+        Self::from_key(key, *physical_key, *modifiers)
+    }
+    fn from_key(key: &keyboard::Key, physical_key: keyboard::key::Physical, modifiers: Modifiers) -> Option<Self> {
         let k = match key {
             keyboard::Key::Named(Named::Shift | Named::Control | Named::Alt | Named::AltGraph | Named::Super | Named::Meta | Named::Hyper) | keyboard::Key::Unidentified => return None,
             keyboard::Key::Named(named) => ChordKey::Named(*named),
-            keyboard::Key::Character(text) => ChordKey::Char(key.to_latin(*physical_key).or_else(|| text.chars().next())?),
+            keyboard::Key::Character(text) => ChordKey::Char(key.to_latin(physical_key).or_else(|| text.chars().next())?),
         };
-        Some(Self::new(k, *modifiers))
+        Some(Self::new(k, modifiers))
     }
     pub fn label(&self, platform: Platform) -> String {
         let pick = |word: &'static str, glyph: &'static str| if platform == Platform::MacOs { glyph } else { word };
@@ -127,7 +130,13 @@ impl Keymap {
     pub fn platform(&self) -> Platform { self.platform }
     pub fn resolve(&self, event: &keyboard::Event) -> Option<&CommandId> {
         if let keyboard::Event::KeyPressed { repeat: true, .. } = event { return None }
-        let chord = Chord::from_event(event)?;
+        self.resolve_chord(Chord::from_event(event)?)
+    }
+    /// Looks up key parts before a widget decides whether to capture the event.
+    pub fn resolve_key(&self, key: &keyboard::Key, physical_key: keyboard::key::Physical, modifiers: Modifiers) -> Option<&CommandId> {
+        self.resolve_chord(Chord::from_key(key, physical_key, modifiers)?)
+    }
+    fn resolve_chord(&self, chord: Chord) -> Option<&CommandId> {
         self.bindings.iter().find(|(c, _)| *c == chord).map(|(_, id)| id)
     }
     pub fn chord_for(&self, command: &CommandId) -> Option<Chord> { self.bindings.iter().find(|(_, id)| id == command).map(|(chord, _)| *chord) }

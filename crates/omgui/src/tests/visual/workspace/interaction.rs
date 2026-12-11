@@ -34,12 +34,16 @@ fn apply_widget_action(
     }
 }
 
-fn shortcut(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Message {
+fn key_press(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, text: Option<&str>) -> iced::keyboard::Event {
     use iced::keyboard::{Event, Location, key::{NativeCode, Physical}};
-    Message::Key(Event::KeyPressed {
-        modified_key: key.clone(), key, modifiers, repeat: false, text: None,
+    Event::KeyPressed {
+        modified_key: key.clone(), key, modifiers, repeat: false, text: text.map(Into::into),
         physical_key: Physical::Unidentified(NativeCode::Unidentified), location: Location::Standard,
-    })
+    }
+}
+
+fn shortcut(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Message {
+    Message::Key(key_press(key, modifiers, None))
 }
 
 #[test]
@@ -103,7 +107,7 @@ fn frame(
         };
         ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
         if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-            futures::executor::block_on(async {
+            let process = async {
                 while let Some(action) = stream.next().await {
                     match action {
                         Action::Output(message) => messages.push(message),
@@ -113,6 +117,9 @@ fn frame(
                         action => apply_widget_action(action, &mut ui, renderer),
                     }
                 }
+            };
+            test.runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(10), process).await.expect("workspace frame tasks finish");
             });
         }
     }
@@ -122,10 +129,27 @@ fn frame(
     (ui.into_cache(), id, statuses)
 }
 
+fn key_chord(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, text: Option<&str>) -> [Event; 2] {
+    [Event::Keyboard(key_press(key.clone(), modifiers, text)), iced_test::simulator::release_key(key)]
+}
+
 fn chord(key: &str, modifiers: iced::keyboard::Modifiers) -> [Event; 2] {
-    let key = iced::keyboard::Key::Character(key.into());
-    let Message::Key(pressed) = shortcut(key.clone(), modifiers) else { unreachable!() };
-    [Event::Keyboard(pressed), iced_test::simulator::release_key(key)]
+    key_chord(iced::keyboard::Key::Character(key.into()), modifiers, None)
+}
+
+fn start_shortcut_replay(test: &mut TestApp, renderer: &mut Renderer) -> Cache {
+    test.app.shell.windows.main = Some(window::Id::unique());
+    frame(test, renderer, Cache::new(), &[
+        Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(WORKSPACE_SIZE)),
+        Event::Window(window::Event::RedrawRequested(Instant::now())),
+    ]).0
+}
+
+fn type_draft(test: &mut TestApp, renderer: &mut Renderer, cache: Cache, text: &str) -> (Cache, Option<Id>) {
+    let events = std::iter::once(Event::Window(window::Event::RedrawRequested(Instant::now())))
+        .chain(iced_test::simulator::typewrite(text)).collect::<Vec<_>>();
+    let (cache, focused, _) = frame(test, renderer, cache, &events);
+    (cache, focused)
 }
 
 fn composer_typing(
@@ -275,6 +299,103 @@ fn workspace_explicit_tab_opens_move_keyboard_focus() {
         test.session("Open the Agents panel.");
         composer_typing(&mut test, "agents", |_| Message::Run(command.into()), "keep");
     }
+}
+
+#[test]
+fn workspace_alt_a_from_files_keeps_the_draft() {
+    use iced::keyboard::{Key, Modifiers};
+
+    let mut test = workspace();
+    test.app.profiles_mut().profile.chat_first = false;
+    test.app.shell.tiles = Tiles::from_layout(&Layout::default());
+    let session = test.session("Save a chat for the workspace shortcut.").into();
+    test.command("tab.files");
+    assert!(test.app.shell.tiles.rendered("files"));
+
+    let mut renderer = tiny_skia();
+    let cache = start_shortcut_replay(&mut test, &mut renderer);
+    let primary = test.app.shell.keymap.platform().primary();
+    let (cache, editor, _) = frame(&mut test, &mut renderer, cache, &chord("l", primary));
+    let editor = editor.expect("the composer is focused beside Files");
+    let (cache, focused) = type_draft(&mut test, &mut renderer, cache, "draft:");
+    assert_eq!(focused.as_ref(), Some(&editor));
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "draft:");
+
+    // A desktop Alt press may carry text; it must not reach the composer.
+    let alt_a = key_chord(Key::Character("a".into()), Modifiers::ALT, Some("a"));
+    let (cache, focused, _) = frame(&mut test, &mut renderer, cache, &alt_a);
+    assert!(test.app.shell.tiles.rendered("agents"));
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "draft:");
+    assert_ne!(focused.as_ref(), Some(&editor), "the normal tab-open focus change still happens");
+
+    test.command("tab.files");
+    assert!(test.app.shell.tiles.rendered("files"));
+    let (_, _, _) = frame(&mut test, &mut renderer, cache, &alt_a);
+    assert!(test.app.shell.tiles.rendered("agents"), "Alt+A still works without editor focus");
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "draft:");
+}
+
+#[test]
+fn workspace_project_page_keys_keep_the_draft() {
+    use iced::keyboard::Key;
+    use omgui_projects::model::ProjectSettings;
+
+    let mut test = workspace();
+    test.app.profiles_mut().profile.chat_first = false;
+    test.app.shell.tiles = Tiles::from_layout(&Layout::default());
+    let first = test.dir.path().join("first");
+    let second = test.dir.path().join("second");
+    {
+        let _entered = test.runtime.enter();
+        let services = &test.app.services;
+        let (store, _) = ProjectService::start(
+            LiveSessions::new(services.library.clone()),
+            FileSettingsStore::in_data_dir(&services.dirs.data),
+            services.summarizer.clone(),
+        );
+        for (name, dir) in [("First", &first), ("Second", &second)] {
+            fs::create_dir(dir).unwrap();
+            store.create(name, &ProjectSettings { folder: Some(dir.clone()), ..Default::default() }).unwrap();
+        }
+    }
+    test.send(projects::own(projects::Msg::RefreshCatalogue));
+    test.command("project.tabs.toggle");
+    for project in ["First", "Second", "First"] {
+        test.send(projects::own(projects::Msg::Activate(project.into())));
+    }
+    let session = test.session("Save a chat in the first project.").into();
+    let mut renderer = tiny_skia();
+    let cache = start_shortcut_replay(&mut test, &mut renderer);
+    let primary = test.app.shell.keymap.platform().primary();
+    let focus_composer = chord("l", primary);
+    let (cache, editor, _) = frame(&mut test, &mut renderer, cache, &focus_composer);
+    let editor = editor.expect("focus the saved chat's composer");
+    let (mut cache, mut focused) = type_draft(&mut test, &mut renderer, cache, "draft:");
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "draft:");
+    assert_eq!(test.app.shell.workspace.project.as_deref(), Some("First"));
+
+    for (key, project, dir, focus) in [
+        (Named::PageDown, "Second", &second, true),
+        (Named::PageUp, "First", &first, false),
+        (Named::PageDown, "Second", &second, false),
+        (Named::PageUp, "First", &first, true),
+    ] {
+        if focus && focused.as_ref() != Some(&editor) {
+            (cache, focused, _) = frame(&mut test, &mut renderer, cache, &focus_composer);
+        }
+        assert_eq!(focused.as_ref() == Some(&editor), focus, "{key:?} must start with the intended focus");
+        (cache, focused, _) = frame(&mut test, &mut renderer, cache, &key_chord(Key::Named(key), primary, None));
+        assert_eq!(test.app.shell.workspace.project.as_deref(), Some(project));
+        assert_eq!(&test.app.shell.workspace.cwd, dir);
+        assert_eq!(projects::shown(&test.app), Some(project));
+        assert_eq!(chat::draft_text(&test.app, Some(&session)), "draft:");
+    }
+
+    let (cache, _, _) = frame(&mut test, &mut renderer, cache, &focus_composer);
+    let (cache, _, _) = frame(&mut test, &mut renderer, cache, &key_chord(Key::Named(Named::End), Default::default(), None));
+    let (_, focused) = type_draft(&mut test, &mut renderer, cache, " kept");
+    assert_eq!(focused.as_ref(), Some(&editor));
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "draft: kept");
 }
 
 #[test]

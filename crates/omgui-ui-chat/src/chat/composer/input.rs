@@ -3,6 +3,7 @@ use iced::keyboard::Key;
 use iced::keyboard::key::Named;
 use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Position, Status};
 use omgui_contracts_harness::Attachment;
+use omgui_ui_core::shell::keymap::Keymap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -231,7 +232,9 @@ pub struct KeyContext {
     pub alternative: bool,
 }
 
-pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_core::app::Message) -> Option<Binding<omgui_ui_core::app::Message>> {
+pub(super) fn bind(
+    press: KeyPress, ctx: KeyContext, keymap: &Keymap, own: impl Fn(Message) -> omgui_ui_core::app::Message,
+) -> Option<Binding<omgui_ui_core::app::Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
     }
@@ -274,7 +277,16 @@ pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_
         Some(Named::Backspace) if m.macos_command() => return Some(Binding::Sequence(vec![Binding::Select(Motion::Home), Binding::Backspace])),
         Some(Named::Backspace) if m.jump() => return Some(Binding::Sequence(vec![Binding::Select(Motion::WordLeft), Binding::Backspace])),
         Some(Named::Delete) if m.jump() => return Some(Binding::Sequence(vec![Binding::Select(Motion::WordRight), Binding::Delete])),
-        _ => return Binding::from_key_press(press),
+        _ => {
+            // These workspace shortcuts take precedence over the default editor
+            // binding, but still go through the shell's ignored-key routing.
+            if !m.is_empty() && keymap.resolve_key(&press.key, press.physical_key, m).is_some_and(|id| {
+                matches!(id.as_str(), "panel.agents" | "project.tab.next" | "project.tab.previous")
+            }) {
+                return None;
+            }
+            return Binding::from_key_press(press);
+        }
     };
     Some(Binding::Custom(own(message)))
 }
