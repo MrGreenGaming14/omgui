@@ -748,8 +748,12 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 
   function cancelReset(arrangeId: string) {
+    const closingFocus = document.activeElement;
     setResetFrom(undefined);
     requestAnimationFrame(() => {
+      const active = document.activeElement;
+      // The dialog may already have returned focus and the user moved on.
+      if (active !== document.body && active !== closingFocus) return;
       workbench.current?.querySelector<HTMLButtonElement>(`button[popovertarget="${CSS.escape(arrangeId)}"]`)?.focus();
     });
   }

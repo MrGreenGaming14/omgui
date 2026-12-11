@@ -13,13 +13,17 @@ import {exerciseTheme} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
+import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
+import {exerciseAskForm} from './ask-form-smoke.mjs';
 
+const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
 const fullOutputOnly = liveToolsFlag === '--full-output-only';
 const localImagesOnly = process.argv.includes('--local-images-only');
 const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
 const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 const steerOnly = process.argv.includes('--steer-only');
+const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 
 const require = createRequire(import.meta.url);
@@ -101,7 +105,7 @@ async function launch() {
     const electron = join(electronPackage, 'dist', executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
-    const realOmp = fullOutputOnly && !paneSplitMenuOnly && process.env.OMGUI_SMOKE_OMP;
+    const realOmp = !askFormOnly && fullOutputOnly && !paneSplitMenuOnly && process.env.OMGUI_SMOKE_OMP;
     if (realOmp) {
       electronEnv.OMGUI_SMOKE_REAL_OMP = '1';
       electronEnv.PI_CODING_AGENT_DIR = join(root, 'omp-agent');
@@ -112,8 +116,9 @@ async function launch() {
         symlink('/usr/bin/seq', join(env.PATH, 'seq')),
       ]);
     }
-    const harness = liveToolsFlag && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const harness = (askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
     const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
+      : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
     const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
     // In the empty profile, reject the normal version probe and record any
@@ -130,15 +135,16 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
-    if (!liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
+    if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
       [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
     await writeFile(protocolLog(root), '');
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
+      flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
-        liveToolsFlag, '--steer-only', '--local-images-only', '--dark'].includes(flag))];
+        liveToolsFlag, '--steer-only', '--local-images-only', '--approval-keys-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -151,6 +157,10 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     if (paneSplitMenuOnly) {
       assert.deepEqual(await protocolFrames(root), [], 'Using pane menus must not launch or contact a harness');
       console.log('Desktop pane split menu smoke passed: Add tab, Split right, Split down, and Arrange split');
+      return;
+    }
+    if (askFormOnly) {
+      console.log('Desktop ask form smoke passed: required and optional choices, local keys, and exact OMP responses');
       return;
     }
     if (liveToolsFlag) {
@@ -166,6 +176,10 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
+    if (approvalKeysOnly) {
+      console.log('Desktop approval keyboard smoke passed: focus, draft, dialog, denial reason, and concurrent question');
+      return;
+    }
     if (steerOnly) {
       console.log('Desktop Steer smoke passed: the active turn used the steer after its tool completed, then Queue ran a follow-up');
       return;
@@ -1253,7 +1267,7 @@ async function exercise(window, BrowserWindow, consent) {
 
 function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
-  if (liveToolsFlag) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
+  if (askFormOnly || liveToolsFlag) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -1266,13 +1280,14 @@ function runInElectron() {
     async function run(window) {
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window);
-      if (liveToolsFlag) {
+      if (askFormOnly || liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
         await once(window.webContents, 'did-finish-load');
         assert.equal(window.webContents.getURL(), renderer.href);
         window.setContentSize(1280, 800);
         window.focus();
         window.webContents.focus();
+        if (askFormOnly) return exerciseAskForm(window, tileUI);
         if (fullOutputOnly) return exerciseFullOutput(window, clipboard, tileUI);
         return exerciseLiveTools(window, liveToolsFlag === '--live-command' ? 'command' : 'files', tileUI);
       }
@@ -1289,6 +1304,7 @@ function runInElectron() {
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
       if (steerOnly) return exerciseSteer(window);
+      if (approvalKeysOnly) return exerciseApprovalKeys(window, {...tileUI, protocolFrames});
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;

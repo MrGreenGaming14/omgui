@@ -48,6 +48,13 @@ export const approvalTurn = {
   command: 'cat planting-notes.txt',
 };
 export const approvalId = 'smoke-approval';
+export const keyboardApprovals = [
+  {id: 'keyboard-approval-allow', prompt: 'Check the sample project folder', command: 'pwd', decision: 'accept'},
+  {id: 'keyboard-approval-deny', prompt: 'Print the approval test marker', command: 'printf QA_APPROVAL', decision: 'decline'},
+  {id: 'keyboard-approval-with-form', prompt: 'Check the folder and ask which bed to sample', command: 'pwd', decision: 'accept'},
+];
+export const approvalQuestion = {id: 'approval-question', title: 'Orchard sample', text: 'Which bed should we sample?'};
+export const approvalForm = {id: 'approval-form', title: 'Bed preference'};
 export const alternateModel = {model: 'offline-alternate', displayName: 'Alternate smoke model'};
 export const protocolLog = root => join(root, 'codex.jsonl');
 
@@ -197,6 +204,31 @@ async function serve() {
           emit({id: approvalId, method: 'item/commandExecution/requestApproval', params: {
             threadId, turnId: active.id, itemId: 'planting-notes', command: approvalTurn.command,
           }});
+        } else if (keyboardApprovals.some(approval => approval.prompt === text)) {
+          const approval = keyboardApprovals.find(entry => entry.prompt === text);
+          const turnId = active.id;
+          // This fixture never executes the displayed commands. Wait for the
+          // replay to start composing before delivering each approval.
+          void checkpoint(approval.id).then(() => {
+            emit({id: approval.id, method: 'item/commandExecution/requestApproval', params: {
+              threadId, turnId, itemId: approval.id, command: approval.command,
+            }});
+            if (approval.decision === 'decline') {
+              emit({id: approvalQuestion.id, method: 'item/tool/requestUserInput', params: {
+                threadId, turnId, itemId: approvalQuestion.id, questions: [{
+                  id: 'bed', header: approvalQuestion.title, question: approvalQuestion.text,
+                  options: [{label: 'East', description: 'East bed'}, {label: 'West', description: 'West bed'}],
+                }],
+              }});
+            }
+            if (approval.id === keyboardApprovals[2].id) {
+              emit({id: approvalForm.id, method: 'mcpServer/elicitation/request', params: {
+                threadId, turnId, itemId: approvalForm.id, mode: 'form', serverName: approvalForm.title,
+                message: 'Choose a bed to sample.',
+                requestedSchema: {properties: {bed: {title: 'Bed', enum: ['East', 'West']}}, required: ['bed']},
+              }});
+            }
+          });
         } else if (text === steeringTurn.prompt) {
           // Stay on the RPC read loop so a steer can arrive during the tool.
           void inspectWateringPlan();
@@ -235,6 +267,30 @@ async function serve() {
         break;
       }
       case undefined:
+        if (id === approvalQuestion.id) {
+          assert.equal(active?.prompt, keyboardApprovals[1].prompt);
+          assert.ok(active.approvalAnswered);
+          assert.deepEqual(frame.result, {answers: {bed: {answers: ['2']}}});
+          finish('completed', 'The sample question was answered.');
+          break;
+        }
+        if (id === approvalForm.id) {
+          assert.equal(active?.prompt, keyboardApprovals[2].prompt);
+          if (frame.result.action === 'accept') {
+            assert.ok(active.approvalAnswered);
+            assert.deepEqual(frame.result, {action: 'accept', content: {bed: 'East'}});
+          }
+          finish('completed', 'The bed choice was answered.');
+          break;
+        }
+        const keyed = keyboardApprovals.find(approval => approval.id === id);
+        if (keyed) {
+          assert.equal(active?.prompt, keyed.prompt);
+          assert.deepEqual(frame.result, {decision: keyed.decision});
+          if (keyed.id === keyboardApprovals[0].id) finish('completed', 'The sample folder was approved.');
+          else active.approvalAnswered = true;
+          break;
+        }
         assert.equal(active?.prompt, approvalTurn.prompt);
         assert.equal(id, approvalId);
         assert.deepEqual(frame.result, {decision: 'decline'});
