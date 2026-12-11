@@ -3,6 +3,7 @@ use omgui_util::error::{Errc, Error, Result, fail};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use omgui_settings::app::RemoteHost;
 
@@ -41,16 +42,38 @@ impl Host {
     }
 }
 
+#[derive(Debug)]
+struct Entry {
+    host: Host,
+    /// Stable only while this exact host entry remains continuously configured.
+    generation: u64,
+}
+
 #[derive(Debug, Default)]
-pub struct HostRegistry(RwLock<BTreeMap<String, Host>>);
+pub struct HostRegistry(RwLock<BTreeMap<String, Entry>>, AtomicU64);
 
 impl HostRegistry {
     pub fn replace_all(&self, hosts: impl IntoIterator<Item = Host>) {
-        *self.0.write_ok() = hosts.into_iter().map(|h| (h.name.clone(), h)).collect();
+        let mut current = self.0.write_ok();
+        let mut updated = BTreeMap::new();
+        for host in hosts {
+            let generation = match current.get(&host.name) {
+                Some(entry) if entry.host == host => entry.generation,
+                _ => self.1.fetch_add(1, Ordering::Relaxed) + 1,
+            };
+            updated.insert(host.name.clone(), Entry { host, generation });
+        }
+        *current = updated;
     }
 
     pub fn get(&self, name: &str) -> Option<Host> {
-        self.0.read_ok().get(name).cloned()
+        self.0.read_ok().get(name).map(|entry| entry.host.clone())
+    }
+
+    /// The host plus a generation that changes whenever this entry is removed, replaced or
+    /// its policy changes, even if an identical entry is later re-added.
+    pub(crate) fn snapshot(&self, name: &str) -> Option<(Host, u64)> {
+        self.0.read_ok().get(name).map(|entry| (entry.host.clone(), entry.generation))
     }
 }
 
