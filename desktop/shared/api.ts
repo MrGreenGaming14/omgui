@@ -4,7 +4,7 @@ export type {
 } from './accounts';
 import type {BusySendMode} from './preferences';
 import type {FeatureApi} from './features';
-import type {LocalPngStatus} from './localPng';
+import type {InspectedImage, LocalImageStatus} from './localImage';
 import type {ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
@@ -176,8 +176,8 @@ export interface OmguiApi extends FeatureApi {
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
   runUserTile(instance: string, session: string | null, event: TileEvent | null, revision: string): Promise<TileNode>;
-  probeSessionPng(id: string, destination: string): Promise<LocalPngStatus>;
-  readSessionPng(id: string, destination: string): Promise<Uint8Array | null>;
+  probeSessionImage(id: string, destination: string): Promise<LocalImageStatus>;
+  readSessionImage(id: string, destination: string): Promise<InspectedImage | null>;
   listNoteProjects(): Promise<string[]>;
   chooseNoteProject(): Promise<string | null>;
   loadProjectNote(project: string): Promise<ProjectNote>;

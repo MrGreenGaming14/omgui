@@ -11,7 +11,7 @@ import {
 } from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 import {isNoteRevision, parseNoteProject} from './notes';
-import {localPngPath} from './localPng';
+import {localImagePath} from './localImage';
 
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
@@ -272,10 +272,10 @@ function parseSaveProjectNote([project, revision, text, shared]: readonly unknow
   return [parseNoteProject(project), revision, text, shared];
 }
 
-function parseSessionPng([id, destination]: readonly unknown[]): [string, string] {
-  if (typeof destination !== 'string') throw new TypeError('Invalid local PNG reference');
-  const path = localPngPath(destination);
-  if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local PNG reference');
+function parseSessionImage([id, destination]: readonly unknown[]): [string, string] {
+  if (typeof destination !== 'string') throw new TypeError('Invalid local image reference');
+  const path = localImagePath(destination, process.platform === 'win32');
+  if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local image reference');
   return [parseSessionId(id), destination];
 }
 
@@ -337,8 +337,8 @@ export const requests = {
   saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
   grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
   runUserTile: request('runUserTile', 4, parseRunUserTile),
-  probeSessionPng: request('probeSessionPng', 2, parseSessionPng),
-  readSessionPng: request('readSessionPng', 2, parseSessionPng),
+  probeSessionImage: request('probeSessionImage', 2, parseSessionImage),
+  readSessionImage: request('readSessionImage', 2, parseSessionImage),
   listNoteProjects: request<[]>('listNoteProjects', 0, () => []),
   chooseNoteProject: request<[]>('chooseNoteProject', 0, () => []),
   loadProjectNote: request<[string]>('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
