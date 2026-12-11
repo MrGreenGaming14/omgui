@@ -107,7 +107,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Audio(msg) => audio::update(app, msg),
         Msg::Transcript(key, msg) => match msg {
-            transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
+            transcript::Message::Copy(_) | transcript::Message::CopyShellOutput(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
+            transcript::Message::CopyShellOutput(node) => key.map_or_else(Task::none, |id| sessions::jobs::copy_shell_output(app, &id, node)),
             transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| (omgui_ui_session::hooks::workbench(app).open_mcp_app)(app, id, node)),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
             transcript::Message::Link(link) => {
@@ -228,7 +229,7 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let apps = sessions::mcp_app_results(session);
     // File links resolve on this machine, so only local sessions get a root.
     let root = session.cwd_attr().map(std::path::Path::new).filter(|path| session.is_local() && path.is_absolute());
-    let transcript = conv.transcript.view(&session.dom, inset, quiet, root, sessions::rewindable(app, session), &apps, tasks, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    let transcript = conv.transcript.view(&session.dom, inset, quiet, root, session.is_local(), sessions::rewindable(app, session), &apps, tasks, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { (omgui_ui_session::hooks::decisions(app).card)(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
     let auth = sessions::mcp_auth::view(app, session, id);

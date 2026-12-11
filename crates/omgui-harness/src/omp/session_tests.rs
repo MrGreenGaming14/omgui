@@ -322,6 +322,41 @@ fn omp_commands_serialize_and_results_deserialize() {
 }
 
 #[test]
+fn shell_output_direct_rpc_jobs() {
+    use omgui_core::schema::native_attr::OMP_OUTPUT_ARTIFACT;
+
+    let sink = MemorySink::new();
+    let w = DomWriter::new(&sink);
+    let session = insert_root(&w, HARNESS, &SessionConfig { session_id: "s1".into(), ..Default::default() }).unwrap();
+    for (fields, artifact, truncated) in [
+        (json!({"truncated": true, "totalBytes": 70000, "outputBytes": 50000, "elidedBytes": 20000, "artifactId": "0"}), Some("0"), Some(true)),
+        (json!({"truncated": true, "artifactId": "1", "artifactElidedBytes": 4000}), None, Some(true)),
+        (json!({"truncated": true, "artifactError": "end"}), None, Some(true)),
+        (json!({"truncated": true}), None, Some(true)),
+        (json!({"outputIncomplete": true, "artifactId": "2"}), None, Some(true)),
+        (json!({"truncated": false, "columnTruncatedLines": 1, "columnMax": 512, "artifactId": "3"}), Some("3"), Some(true)),
+        (json!({"minimized": {"filter": "test", "inputBytes": 2000, "outputBytes": 200, "artifactId": "4"}}), Some("4"), Some(true)),
+        (json!({"artifactId": "../5"}), None, Some(true)),
+        (json!({}), None, None),
+    ] {
+        let output = "preview\nRead local://99.log for full output\n";
+        let mut response = json!({"output": output, "exitCode": 1, "cancelled": false});
+        response.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        let result: BashResult = serde_json::from_value(response).unwrap();
+        let job = w.insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into())], "").unwrap();
+        ShellJob { writer: w, node: job, pending: true }.finish(Ok(result)).unwrap();
+        sink.with_dom(|dom| {
+            let node = dom.get(job).unwrap();
+            assert_eq!(node.text, output);
+            assert_eq!(node.str_attr(OMP_OUTPUT_ARTIFACT), artifact);
+            assert_eq!(node.bool_attr(attr::TRUNCATED), truncated);
+            assert_eq!(node.int_attr(attr::EXIT_CODE), Some(1));
+            assert_eq!(node.str_attr(attr::STATUS), Some("error"));
+        });
+    }
+}
+
+#[test]
 fn option_commands_serialize() {
     let options = [
         SessionOption::Fast(true), SessionOption::Fast(false),

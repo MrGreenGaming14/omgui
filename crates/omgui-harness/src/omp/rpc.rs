@@ -307,6 +307,19 @@ pub struct BashResult {
     pub output: String,
     pub exit_code: Option<i32>,
     pub cancelled: bool,
+    pub(super) truncated: bool,
+    pub(super) output_incomplete: bool,
+    pub(super) column_truncated_lines: u64,
+    pub(super) artifact_id: Option<String>,
+    pub(super) artifact_elided_bytes: u64,
+    pub(super) artifact_error: Option<String>,
+    pub(super) minimized: Option<BashMinimized>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BashMinimized {
+    pub(super) artifact_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

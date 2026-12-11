@@ -47,6 +47,7 @@ pub enum Message {
     OpenMcpApp(NodeId),
     Link(markdown::Uri),
     Copy(String),
+    CopyShellOutput(NodeId),
     JumpToLatest,
     /// The scrollable was (re)built, so it sits at the top and needs its position back.
     Mounted,
@@ -329,7 +330,7 @@ impl State {
                 if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
-            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) => Task::none(),
+            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) | Message::CopyShellOutput(_) => Task::none(),
             Message::Copy(text) => iced::clipboard::write(text),
             Message::JumpToLatest => {
                 (self.follow, self.restoring) = (true, None);
@@ -343,12 +344,12 @@ impl State {
         let assistant = self.assistants.get(&item.key);
         let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
         let entry_overrides = if self.expand_activity { &self.collapsed_entries } else { &self.expanded_entries };
-        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
+        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root, local_output: false })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, quiet: bool, root: Option<&'a std::path::Path>, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], tasks: &[&Node], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+    pub(super) fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, quiet: bool, root: Option<&'a std::path::Path>, local_output: bool, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], tasks: &[&Node], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         self.hide_panel_todos(dom, tasks);
         if self.quiet.replace(quiet) != quiet {
             let mut heights = self.heights.borrow_mut();
@@ -369,7 +370,7 @@ impl State {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key), root) {
                     _ if item.kind == ItemKind::Decision => slot(key),
-                    Some(cx) => rows::view(item, &cx, apps, quiet).map(map.clone()),
+                    Some(cx) => rows::view(item, &RowCtx { local_output, ..cx }, apps, quiet).map(map.clone()),
                     None => space().into(),
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());

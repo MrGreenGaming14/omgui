@@ -79,6 +79,43 @@ fn activity_groups_stream_and_split_at_visible_boundaries() {
     assert!(ui.find("command output").is_ok());
 }
 
+#[test]
+fn expanded_shell_results_offer_copy_only_when_full_output_is_available() {
+    use omgui_core::schema::native_attr::OMP_OUTPUT_ARTIFACT;
+
+    let long = "line of inline output\n".repeat(41);
+    for (tool, text, truncated, artifact, local, expected) in [
+        ("bash", long.as_str(), false, false, true, true),
+        ("bash", long.as_str(), true, false, true, false),
+        ("bash", "complete short output", false, false, true, false),
+        ("bash", "short spill preview", true, true, true, true),
+        ("bash", "short spill preview", true, true, false, false),
+        ("read", long.as_str(), false, false, true, false),
+    ] {
+        let mut dom = Dom::new();
+        let mut state = State::default();
+        let root = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Value::from("shell-output")), (attr::HARNESS, "omp".into()),
+            (attr::NODE, "local".into()), (attr::CREATED, 0_i64.into()),
+        ], ""));
+        let turn = apply(&mut dom, &mut state, Draft::insert(root, ElementKind::Turn, Attrs::new(), ""));
+        let call = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, tool)], ""));
+        let mut attrs = Attrs::new();
+        if truncated { attrs.insert(attr::TRUNCATED.into(), true.into()); }
+        if artifact { attrs.insert(OMP_OUTPUT_ARTIFACT.into(), "7".into()); }
+        apply(&mut dom, &mut state, Draft::insert(call, ElementKind::Result, attrs, text));
+        let render = |state: &State| {
+            let item = &state.items[0];
+            let cx = state.cx(&dom, item, false, false, None).unwrap();
+            let mut ui = iced_test::simulator(rows::view(item, &rows::RowCtx { local_output: local, ..cx }, &[], false));
+            ui.find("Copy full output").is_ok()
+        };
+        assert!(!render(&state), "{tool}: copy is hidden in folded rows");
+        let _ = state.update(Message::Toggle(call));
+        assert_eq!(render(&state), expected, "{tool}: truncated={truncated}, artifact={artifact}, local={local}");
+    }
+}
+
 fn apply(dom: &mut Dom, state: &mut State, draft: Draft) -> NodeId {
     let patch = dom.commit(draft, 0).unwrap();
     state.apply(&patch, dom);
@@ -445,7 +482,7 @@ fn quiet_transcript_discloses_routine_details_without_hiding_work_or_decisions()
 
     fn render<'a>(state: &'a State, dom: &'a Dom) -> iced_test::Simulator<'a, Message> {
         iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(720.0, 800.0),
-            state.view(dom, 0.0, true, None, |_| false, &[], &[], |m| m, |_| omgui_ui_kit::widgets::plain("Approve current work", omgui_ui_kit::theme::TextRole::Body).into()))
+            state.view(dom, 0.0, true, None, false, |_| false, &[], &[], |m| m, |_| omgui_ui_kit::widgets::plain("Approve current work", omgui_ui_kit::theme::TextRole::Body).into()))
     }
     let mut ui = render(&state, &dom);
     for visible in ["Prose remains readable", "Approve current work", "Read current work", "running…", "Fallback requires attention", "Review the new notes"] {
@@ -520,7 +557,7 @@ fn removing_the_first_live_todo_keeps_the_list_fold_and_leaves_plan_steps_inline
 
     let render = |with_composer| {
         let tasks = if with_composer { omgui_core::current_todos(&dom) } else { Vec::new() };
-        iced_test::simulator(state.view(&dom, 0.0, true, None, |_| false, &[], &tasks, |m| m, |_| iced::widget::space().into()))
+        iced_test::simulator(state.view(&dom, 0.0, true, None, false, |_| false, &[], &tasks, |m| m, |_| iced::widget::space().into()))
     };
     let mut transcript = render(false);
     assert!(transcript.find("Retained task").is_ok());

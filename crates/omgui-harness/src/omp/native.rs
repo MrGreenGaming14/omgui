@@ -1,5 +1,5 @@
 use super::HARNESS;
-use super::mapper::{X_API, message_model, usage};
+use super::mapper::{NATIVE_BASH, ShellOutput, X_API, message_model, usage};
 use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
 use omgui_contracts_harness::OmpRewindTodo;
@@ -25,7 +25,7 @@ pub(super) fn message_entry_id(node: &omgui_core::Node) -> Result<Option<String>
 }
 
 pub fn import(path: &Path, sink: &dyn PatchSink, node: &str) -> Result<()> {
-    import_str(&std::fs::read_to_string(path)?, sink, node)
+    import_transcript(&std::fs::read_to_string(path)?, sink, node, Some(path))
 }
 
 pub struct OmpNative;
@@ -95,6 +95,10 @@ fn latest_todos(entries: &[Line], path: &[usize]) -> Vec<OmpRewindTodo> {
 }
 
 pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result<()> {
+    import_transcript(text, sink, node, None)
+}
+
+fn import_transcript(text: &str, sink: &dyn PatchSink, node: &str, source: Option<&Path>) -> Result<()> {
     let mut lines = lines(text);
     let no_header = || Error::new(Errc::Parse, "the file has no session header");
     let mut first = lines.next().ok_or_else(no_header)?;
@@ -126,6 +130,7 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     attrs.extend([(attr::SCHEMA, Value::Int(i64::from(SCHEMA_VERSION))), (attr::NATIVE_ID, id.into())]);
     attrs.extend(header.str("cwd").map(|cwd| (attr::CWD, cwd.into())));
     attrs.extend(title.map(|title| (attr::TITLE, title.into())));
+    attrs.extend(source.map(|path| (X_SESSION_FILE, path.to_string_lossy().into_owned().into())));
     let changes = path.iter().rev().filter_map(|&index| {
         let entry = &entries[index];
         model_change(entry.str("type"), entry.str("role"), entry.str("model"))
@@ -227,7 +232,14 @@ struct OpenTurn {
     node: NodeId,
     last_ts: i64,
     status: TurnStatus,
-    calls: HashMap<String, (NodeId, i64)>,
+    calls: HashMap<String, OpenCall>,
+}
+
+#[derive(Clone, Copy)]
+struct OpenCall {
+    node: NodeId,
+    started: i64,
+    bash: bool,
 }
 
 struct Importer<'a> {
@@ -329,7 +341,8 @@ impl Importer<'_> {
                     let call_id = block["id"].as_str();
                     let at = |key: &str| message[key].as_i64();
                     let started = call_id.and_then(|id| self.starts.remove(id)).or_else(|| at("completedAt")).or_else(|| Some(at("timestamp")? + at("duration")?)).unwrap_or(ts);
-                    let mut attrs: Vec<(&str, Value)> = vec![(attr::TOOL, block["name"].as_str().unwrap_or_default().into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
+                    let tool = block["name"].as_str().unwrap_or_default();
+                    let mut attrs: Vec<(&str, Value)> = vec![(attr::TOOL, tool.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
                     attrs.extend(call_id.map(|id| (attr::CALL_ID, id.into())));
                     attrs.extend(block["intent"].as_str().map(|intent| (attr::TITLE, intent.into())));
                     mark_first(&mut attrs);
@@ -337,7 +350,7 @@ impl Importer<'_> {
                     let input = block.get("arguments").map_or_else(|| Ok("{}".to_owned()), serde_json::to_string)?;
                     self.insert(call, K::Input, vec![(attr::FORMAT, "json".into())], input, ts)?;
                     if let (Some(call_id), Some(open)) = (call_id, self.turn.as_mut()) {
-                        open.calls.insert(call_id.to_owned(), (call, started));
+                        open.calls.insert(call_id.to_owned(), OpenCall { node: call, started, bash: tool == NATIVE_BASH });
                     }
                 }
                 _ => {}
@@ -362,12 +375,18 @@ impl Importer<'_> {
 
     fn tool_result(&mut self, entry: &Line, message: &Json) -> Result<()> {
         let call = self.turn.as_ref().zip(message["toolCallId"].as_str()).and_then(|(open, id)| open.calls.get(id).copied());
-        let Some((call, started)) = call else {
+        let Some(OpenCall { node: call, started, bash }) = call else {
             return self.ext(entry, "message");
         };
         let ts = entry.ts;
         let is_error = message["isError"].as_bool().unwrap_or(false);
         let mut attrs: Vec<(&str, Value)> = vec![(attr::IS_ERROR, is_error.into())];
+        if bash {
+            attrs.extend(ShellOutput::tool_result(message).attrs());
+            if !attrs.iter().any(|(key, _)| *key == attr::TRUNCATED) && persistence_truncated(message.get("content")) {
+                attrs.push((attr::TRUNCATED, true.into()));
+            }
+        }
         mark(&mut attrs, entry);
         self.insert(call, K::Result, attrs, content_text(message.get("content")), ts)?;
         self.set(call, attr::STATUS, if is_error { CallStatus::Error } else { CallStatus::Done }, ts)?;
@@ -384,10 +403,10 @@ impl Importer<'_> {
         let Some(id) = data.and_then(|data| data["toolCallId"].as_str()) else { return Ok(()) };
         let Some(started) = data.and_then(|data| data["startedAt"].as_str().and_then(time::parse_iso_ms).or_else(|| data["startedAt"].as_i64())) else { return Ok(()) };
         match self.turn.as_mut().and_then(|open| open.calls.get_mut(id)) {
-            Some((call, at)) => {
-                *at = started;
-                let call = *call;
-                self.set(call, attr::STARTED, started, entry.ts)
+            Some(call) => {
+                call.started = started;
+                let node = call.node;
+                self.set(node, attr::STARTED, started, entry.ts)
             }
             None => {
                 self.starts.insert(id.to_owned(), started);
@@ -436,6 +455,18 @@ pub(crate) fn content_text(content: Option<&Json>) -> String {
         Some(Json::String(text)) => text.clone(),
         Some(Json::Array(blocks)) => blocks.iter().filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
+    }
+}
+
+fn persistence_truncated(content: Option<&Json>) -> bool {
+    // OMP caps persisted strings at 500,000 UTF-16 units, dropping one
+    // extra unit if the cut would split a surrogate pair.
+    let truncated = |text: &str| text.len() >= 499_999 && text.ends_with("\n\n[Session persistence truncated large content]");
+    match content {
+        Some(Json::String(text)) => truncated(text),
+        Some(Json::Array(blocks)) => blocks.iter().filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str()).any(truncated),
+        _ => false,
     }
 }
 
@@ -639,6 +670,43 @@ impl Writer {
             let message = json!({"role": "toolResult", "toolCallId": id, "toolName": call.str_attr(attr::TOOL).unwrap_or_default(),
                 "content": [{"type": "text", "text": result.text}], "isError": result.bool_attr(attr::IS_ERROR).unwrap_or(false), "timestamp": ended});
             self.emit(result.id, ended, json!({"type": "message", "message": message}));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{MemorySink, schema::native_attr::OMP_OUTPUT_ARTIFACT};
+
+    #[test]
+    fn shell_output_native_import() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("saved.jsonl");
+        let data = concat!(
+            "{\"type\":\"session\",\"version\":3,\"id\":\"saved\"}\n",
+            "{\"type\":\"message\",\"id\":\"a\",\"message\":{\"role\":\"assistant\",\"content\":[",
+            "{\"type\":\"toolCall\",\"name\":\"bash\",\"id\":\"raw\"},",
+            "{\"type\":\"toolCall\",\"name\":\"bash\",\"id\":\"capped\"},",
+            "{\"type\":\"toolCall\",\"name\":\"read\",\"id\":\"unrelated\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"raw\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"minimized view\"}],\"details\":{\"meta\":{\"minimized\":{\"filter\":\"test\",\"inputBytes\":10000,\"outputBytes\":14,\"artifactId\":\"0\"}}}}}\n",
+            "{\"type\":\"message\",\"id\":\"c\",\"parentId\":\"b\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"capped\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"capped view\"}],\"details\":{\"meta\":{\"truncation\":{\"direction\":\"tail\",\"artifactId\":\"1\",\"artifactElidedBytes\":5000}}}}}\n",
+            "{\"type\":\"message\",\"id\":\"d\",\"parentId\":\"c\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"unrelated\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"unrelated payload\"}],\"details\":{\"meta\":{\"truncation\":{\"direction\":\"tail\",\"artifactId\":\"2\"}}}}}\n",
+        );
+        std::fs::write(&path, data).unwrap();
+        let sink = MemorySink::new();
+        OmpNative::import(&path, &sink).unwrap();
+
+        let dom = sink.dom();
+        assert_eq!(dom.root().unwrap().str_attr(X_SESSION_FILE), path.to_str());
+        for (text, artifact, truncated) in [
+            ("minimized view", Some("0"), Some(true)),
+            ("capped view", None, Some(true)),
+            ("unrelated payload", None, None),
+        ] {
+            let result = dom.iter().find(|node| node.kind == K::Result && node.text == text).unwrap();
+            assert_eq!(result.str_attr(OMP_OUTPUT_ARTIFACT), artifact);
+            assert_eq!(result.bool_attr(attr::TRUNCATED), truncated);
         }
     }
 }

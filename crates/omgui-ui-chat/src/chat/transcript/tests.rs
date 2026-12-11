@@ -87,7 +87,7 @@ fn delegated_messages_are_not_user_bubbles_and_cannot_rewind() {
     state.load(&dom);
 
     for (key, has_rewind) in [(result, false), (jam, false), (user, true)] {
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 600.0), state.view(&dom, 0.0, false, None, |id| id == key, &[], &[], |m| m, |_| space().into()));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 600.0), state.view(&dom, 0.0, false, None, false, |id| id == key, &[], &[], |m| m, |_| space().into()));
         assert_eq!(ui.find("Rewind").is_ok(), has_rewind);
         assert_eq!(state.items.iter().find(|item| item.key == key).unwrap().kind == ItemKind::User, has_rewind);
     }
@@ -103,7 +103,7 @@ fn system_rows_wrap_at_configured_line_length_and_viewport() {
         }).unwrap()
     }
     fn render(text: &str, state: &State, dom: &Dom, size: Size) -> f32 {
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into()));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, false, None, false, |_| false, &[], &[], |m| m, |_| space().into()));
         text_width(text, &mut ui)
     }
     let text = "the quick brown fox jumps over the lazy dog".repeat(20);
@@ -143,7 +143,7 @@ fn configured_width_wraps_user_and_assistant_rows_taller() {
     let user_key = state.items.iter().find(|i| i.kind == ItemKind::User).unwrap().key;
     let assistant_key = state.items.iter().find(|i| i.kind == ItemKind::Assistant).unwrap().key;
     let measured = |state: &State, size: Size| {
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into()));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, false, None, false, |_| false, &[], &[], |m| m, |_| space().into()));
         let redraw = Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
         for _ in 0..6 { let _ = ui.simulate([redraw.clone()]); }
         let mut heights: HashMap<NodeId, f32> = HashMap::new();

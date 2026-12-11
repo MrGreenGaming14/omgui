@@ -9,7 +9,8 @@ use omgui_ui_kit::icons::{self, Icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{format_bytes, format_clock, format_duration};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{code, label, plain};
+use omgui_ui_kit::widgets::{code, label, plain, text_button};
+use omgui_ui_session::sessions::jobs::{can_copy_shell_output, job_kind};
 use std::collections::{HashMap, HashSet};
 
 const MAX_LINES: usize = 40;
@@ -34,6 +35,7 @@ pub struct RowCtx<'a> {
     pub(super) expand_activity: bool,
     /// The session's folder; file references inside it become links.
     pub root: Option<&'a std::path::Path>,
+    pub(super) local_output: bool,
 }
 
 impl RowCtx<'_> {
@@ -43,6 +45,11 @@ impl RowCtx<'_> {
 
     fn fold_entries(&self, item: &Item) -> bool {
         item.mixed || self.activity.unwrap().individual_folds || self.expand_activity && item.entries.len() > 1
+    }
+
+    fn copy_shell_output<'a>(&self, node: &Node, preview_clipped: bool) -> Option<Element<'a, Message>> {
+        (self.local_output && can_copy_shell_output(node, preview_clipped))
+            .then(|| text_button("Copy full output", ButtonKind::Ghost, Some(Message::CopyShellOutput(node.id))))
     }
 }
 
@@ -191,11 +198,13 @@ pub(super) fn estimate(item: &Item, cx: &RowCtx<'_>, quiet: bool) -> f32 {
     }
 }
 
+const SHELL_TOOLS: &[&str] = &["bash", "shell", "exec", "exec_command", "remote_bash"];
+
 const VERBS: &[(&[&str], &str, &str, &str)] = &[
     (&["read", "read_file", "view"], "Read", "file", "files"),
     (&["edit", "multiedit", "apply_patch", "ast_edit"], "Edited", "file", "files"),
     (&["write", "write_file"], "Wrote", "file", "files"),
-    (&["bash", "shell", "exec", "exec_command", "remote_bash"], "Ran", "command", "commands"),
+    (SHELL_TOOLS, "Ran", "command", "commands"),
     (&["grep", "search"], "Searched", "pattern", "patterns"),
     (&["glob", "find", "ls"], "Listed", "pattern", "patterns"),
     (&["fetch", "webfetch", "web_fetch"], "Fetched", "page", "pages"),
@@ -512,7 +521,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
     let toggle = Message::Toggle(item.key);
     let hide_timing = quiet && !cx.expanded;
     if !item.mixed && cx.node.kind == ElementKind::Job {
-        return job(cx.node, toggle, cx.expanded, hide_timing);
+        return job(cx, cx.node, toggle, cx.expanded, hide_timing);
     }
     if is_lone_thought(item, cx.node) {
         return thought(cx.node, toggle, cx.expanded, hide_timing);
@@ -542,7 +551,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
                 let toggle = Message::ToggleActivityEntry(*id);
                 let expanded = cx.entry_open(*id);
                 if node.kind == ElementKind::Job {
-                    job(node, toggle, expanded, false)
+                    job(cx, node, toggle, expanded, false)
                 } else if node.is_thinking() {
                     thought(node, toggle, expanded, false)
                 } else {
@@ -586,6 +595,7 @@ fn call_title<'a>(line: String, cx: &RowCtx<'a>) -> Element<'a, Message> {
 fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element<'a, Message> {
     let dom = cx.dom;
     let tool = call.str_attr(attr::TOOL).unwrap_or_default();
+    let shell = cx.local_output && SHELL_TOOLS.iter().any(|name| tool.eq_ignore_ascii_case(name));
     let line = call.str_attr(attr::TITLE).map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0));
     let mut col = column![row![clock(started_at(call)), call_title(line, cx)].spacing(sp(Sp::S)).align_y(Vertical::Center)].spacing(sp(Sp::Xs));
     for part in dom.children(call.id).filter(|n| matches!(n.kind, ElementKind::Input | ElementKind::Result)) {
@@ -596,7 +606,8 @@ fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element
             _ => muted("Result"),
         };
         let (shown, left_out) = leading(&part.text);
-        col = col.push(label.size(ts(T::Caption))).push(block(shown, left_out, error));
+        let copy = if shell && part.kind == ElementKind::Result { cx.copy_shell_output(part, left_out > 0) } else { None };
+        col = col.push(label.size(ts(T::Caption))).push(copy).push(block(shown, left_out, error));
         if apps.contains(&part.id) {
             col = col.push(omgui_ui_kit::widgets::action("Open MCP app", ButtonKind::Ghost, Some(Message::OpenMcpApp(part.id))));
         }
@@ -614,8 +625,9 @@ fn job_status(node: &Node) -> Status {
     }
 }
 
-fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool) -> Element<'a, Message> {
-    let (noun, icon) = match node.str_attr(attr::KIND).and_then(JobKind::parse) {
+fn job<'a>(cx: &RowCtx<'a>, node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool) -> Element<'a, Message> {
+    let kind = job_kind(node);
+    let (noun, icon) = match kind {
         Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
         _ => ("Shell", Icon::Terminal),
     };
@@ -635,10 +647,14 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool) -
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }
-    let body = (expanded && !node.text.is_empty()).then(|| {
+    let body = if expanded {
         let (shown, left_out) = trailing(&node.text);
+        let copy = if kind == Some(JobKind::Shell) { cx.copy_shell_output(node, left_out > 0) } else { None };
         let note = (left_out > 0).then(|| muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
-        column![].push(note).push(block(shown, 0, failed)).spacing(sp(Sp::Xs)).into()
-    });
+        let output = (!node.text.is_empty()).then(|| block(shown, 0, failed));
+        (copy.is_some() || output.is_some()).then(|| column![].push(copy).push(note).push(output).spacing(sp(Sp::Xs)).into())
+    } else {
+        None
+    };
     foldable(parts, toggle, body)
 }

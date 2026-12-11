@@ -1,5 +1,5 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult, UiRequest, UiResponse, task_run_results};
+use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, BashResult, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult, UiRequest, UiResponse, task_run_results};
 use super::todo::{self, CurrentTodos};
 use crate::kit::TurnLedger;
 use omgui_contracts_base::agent_run::RunDetails;
@@ -14,6 +14,7 @@ use std::mem::take;
 pub const COMMANDS: &str = "available_commands_update";
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
 const COMMAND_OUTPUT: &str = "command_output";
+pub(super) const NATIVE_BASH: &str = "bash";
 /// The native task tool whose structured feed carries run results; other tools'
 /// outputs are never parsed as run envelopes.
 const TASK_TOOL: &str = "task";
@@ -474,18 +475,30 @@ impl Mapper {
         for node in [self.open.calls.get(id), self.open.jobs.get(id)].into_iter().flatten().filter(|node| !self.open.closed.contains(*node)) {
             w.set(*node, attr::ENDED, ended)?;
         }
+        let job = self.open.jobs.get(id).copied().filter(|job| !self.open.closed.contains(job));
         if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
             let mut attrs = vec![(attr::IS_ERROR, Value::from(is_error))];
             if let Some(diff) = result.and_then(|result| edit_diff(&self.open.tools[id], result)).filter(|_| !is_error) {
                 attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
             }
             if let Some(result) = result {
-                w.insert(call, K::Result, attrs, tool_text(result))?;
+                let text = tool_text(result);
+                if self.open.tools[id] == NATIVE_BASH {
+                    let output = ShellOutput::tool_result(result);
+                    attrs.extend(output.attrs());
+                    if let Some(job) = job {
+                        for (name, value) in output.attrs() {
+                            w.set(job, name, value)?;
+                        }
+                        w.set_text(job, text.as_str())?;
+                    }
+                }
+                w.insert(call, K::Result, attrs, text)?;
             }
             self.open.pending_calls.remove(&call);
             self.close(w, call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
         }
-        if let Some(job) = self.open.jobs.get(id).copied().filter(|job| !self.open.closed.contains(job)) {
+        if let Some(job) = job {
             self.close(w, job, if is_error { JobStatus::Error } else { JobStatus::Done })?;
         }
         // Structured results belong to the native task tool only; anything else is an
@@ -1371,7 +1384,75 @@ fn tool_text(value: &Json) -> String {
 }
 
 fn shell_tool(tool: &str) -> bool {
-    matches!(tool, "bash" | "shell" | "exec" | "remote_bash")
+    matches!(tool, NATIVE_BASH | "shell" | "exec" | "remote_bash")
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShellOutput<'a> {
+    truncated: bool,
+    artifact: Option<&'a str>,
+}
+
+impl<'a> ShellOutput<'a> {
+    pub(super) fn tool_result(result: &'a Json) -> Self {
+        let details = &result["details"];
+        let meta = &details["meta"];
+        let minimized = &meta["minimized"];
+        let columns = &meta["limits"]["columnTruncated"];
+        let truncation = &meta["truncation"];
+        let spotlight = &details["spotlight"];
+        // These results are not whole command captures. A wrapper may still
+        // spill their bounded text, but that spill is not the original log.
+        let incomplete = details["outputIncomplete"] == true
+            || details["async"]["state"] == "running"
+            || meta["source"]["type"] == "report";
+        let shaped = spotlight["original"].is_object() && spotlight["holdout"] != true && spotlight["gated"] != true;
+        let capture_failed = !meta["artifactError"].is_null();
+        let artifact = if incomplete {
+            None
+        } else if minimized.is_object() {
+            // A separate save of raw output, not a spill of the minimized view.
+            minimized["artifactId"].as_str()
+        } else if capture_failed || shaped {
+            None
+        } else {
+            // When the column cap hit, only its own spill is known to contain
+            // the uncut lines. A later truncation can spill the clipped text.
+            let source = if columns.is_object() { columns } else { truncation };
+            source["artifactId"].as_str().filter(|_| source["artifactElidedBytes"].as_u64().unwrap_or(0) == 0)
+        };
+        Self {
+            truncated: incomplete || capture_failed || shaped || minimized.is_object() || columns.is_object() || truncation.is_object(),
+            artifact: artifact.filter(|id| canonical_spill_id(id)),
+        }
+    }
+
+    pub(super) fn rpc(result: &'a BashResult) -> Self {
+        let capture_failed = result.artifact_error.is_some() || result.artifact_elided_bytes > 0;
+        let artifact = if result.output_incomplete {
+            None
+        } else if let Some(minimized) = &result.minimized {
+            minimized.artifact_id.as_deref()
+        } else if capture_failed {
+            None
+        } else {
+            result.artifact_id.as_deref()
+        };
+        Self {
+            truncated: result.truncated || result.output_incomplete || result.column_truncated_lines > 0
+                || capture_failed || result.artifact_id.is_some() || result.minimized.is_some(),
+            artifact: artifact.filter(|id| canonical_spill_id(id)),
+        }
+    }
+
+    pub(super) fn attrs(self) -> impl Iterator<Item = (&'static str, Value)> {
+        self.truncated.then_some((attr::TRUNCATED, Value::Bool(true))).into_iter()
+            .chain(self.artifact.map(|id| (native_attr::OMP_OUTPUT_ARTIFACT, id.into())))
+    }
+}
+
+fn canonical_spill_id(id: &str) -> bool {
+    id == "0" || (!id.is_empty() && !id.starts_with('0') && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn file_preview_tool(tool: &str) -> bool {

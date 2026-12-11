@@ -1,5 +1,5 @@
 use super::audio;
-use super::mapper::{Input, Mapper, RENAME, Reply};
+use super::mapper::{Input, Mapper, RENAME, Reply, ShellOutput};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
@@ -768,8 +768,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn import(&self, native_path: &Path, sink: &dyn PatchSink) -> Result<()> {
-        native::import(native_path, sink, &self.config.node)?;
-        DomWriter::new(sink).set(NodeId(1), X_SESSION_FILE, native_path.to_string_lossy().into_owned())
+        native::import(native_path, sink, &self.config.node)
     }
 
     fn export(&self, dom: &Dom, out: &Path) -> Result<()> {
@@ -999,6 +998,33 @@ struct ShellJob<'a> {
     writer: DomWriter<'a>,
     node: NodeId,
     pending: bool,
+}
+
+impl ShellJob<'_> {
+    fn finish(mut self, outcome: Result<BashResult>) -> Result<()> {
+        self.pending = false;
+        let (w, job) = (self.writer, self.node);
+        match outcome {
+            Ok(result) => {
+                let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|c| c != 0) { JobStatus::Error } else { JobStatus::Done };
+                for (name, value) in ShellOutput::rpc(&result).attrs() {
+                    w.set(job, name, value)?;
+                }
+                if !result.output.is_empty() {
+                    w.append(job, result.output)?;
+                }
+                if let Some(code) = result.exit_code {
+                    w.set(job, attr::EXIT_CODE, i64::from(code))?;
+                }
+                w.close(job, status)
+            }
+            Err(error) => {
+                let status = if matches!(error.code, Errc::Closed | Errc::Cancelled) { JobStatus::Cancelled } else { JobStatus::Error };
+                w.close(job, status)?;
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Drop for ShellJob<'_> {
@@ -1327,26 +1353,8 @@ impl HarnessSession for OmpSession {
         let w = DomWriter::new(&*self.shared.sink);
         let session = self.shared.mapper.locked().session();
         let job = w.insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?;
-        let mut guard = ShellJob { writer: w, node: job, pending: true };
-        let outcome = self.request::<BashResult>(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await;
-        guard.pending = false;
-        match outcome {
-            Ok(result) => {
-                let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|c| c != 0) { JobStatus::Error } else { JobStatus::Done };
-                if !result.output.is_empty() {
-                    w.append(job, result.output)?;
-                }
-                if let Some(code) = result.exit_code {
-                    w.set(job, "exit_code", i64::from(code))?;
-                }
-                w.close(job, status)
-            }
-            Err(error) => {
-                let status = if matches!(error.code, Errc::Closed | Errc::Cancelled) { JobStatus::Cancelled } else { JobStatus::Error };
-                w.close(job, status)?;
-                Err(error)
-            }
-        }
+        let guard = ShellJob { writer: w, node: job, pending: true };
+        guard.finish(self.request(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await)
     }
 
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {

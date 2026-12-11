@@ -27,7 +27,7 @@ const TITLE_LINES: u16 = 3;
 const PREVIEW_LINES: u16 = 2;
 
 #[derive(Clone, Debug)]
-pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), ToggleDetails(SessionId, NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId), Show(Presence) }
+pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), ToggleDetails(SessionId, NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId), Show(Presence), CopyShellOutput(SessionId, NodeId) }
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
@@ -78,8 +78,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-use omgui_ui_session::sessions::jobs::{job_label, job_status};
-use omgui_ui_session::sessions::jobs::job_kind;
+use omgui_ui_session::sessions::jobs::{can_copy_shell_output, copy_shell_output, job_kind, job_label, job_status};
 fn detached(job: &Node) -> bool { job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) }
 fn attr_of<'a>(node: &'a Node, name: &str) -> Option<&'a str> { node.str_attr(name).filter(|s| !s.is_empty()) }
 fn jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> { dom.iter().filter(move |n| job_kind(n) == Some(kind)) }
@@ -99,6 +98,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Toggle(n) => toggle(&mut app.jobs_mut().expanded, n),
         Msg::ToggleFull(n) => toggle(&mut app.jobs_mut().full, n),
         Msg::ToggleDetails(session, n) => app.jobs_mut().toggle_details(session, n),
+        Msg::CopyShellOutput(session, node) => return copy_shell_output(app, &session, node),
         Msg::Open(n) => {
             if let Some(id) = node(app, n).and_then(|n| attr_of(n, attr::ID)).map(str::to_owned) {
                 return super::subagents::open_child(app, id);
@@ -189,9 +189,16 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         (row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center).into(), shown, empty)
     };
     let none = shown.is_empty().then(|| label(empty, T::Label, Tone::Muted));
+    let copy_session = session.is_local().then_some(parent);
     let list = Column::new().push(header).push(none).extend(shown.into_iter().map(|(job, running)| {
-        let open_local = attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(Session::is_local));
-        job_view(state, dom, job, running, (kind == JobKind::Subagent).then_some(parent), wait, open_local)
+        let card = match kind {
+            JobKind::Shell => JobCard::Shell { copy_session },
+            JobKind::Subagent => {
+                let open_local = attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(Session::is_local));
+                JobCard::Subagent { parent, open_local }
+            }
+        };
+        job_view(state, dom, job, running, card, wait)
     }));
     Some(scrollable(list.spacing(sp(Sp::S)).padding([sp(Sp::Xs), sp(Sp::L)])).height(Fill).into())
 }
@@ -232,8 +239,17 @@ fn presence(app: &App, parent: &Session, job: &Node) -> Presence {
 }
 
 
+enum JobCard<'a> {
+    Shell { copy_session: Option<&'a SessionId> },
+    Subagent { parent: &'a SessionId, open_local: bool },
+}
+
 /// `running` is the caller's verdict: a follow-up can run a finished job's agent again, and a stale running row can outlive its process.
-fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, running: bool, parent: Option<&SessionId>, wait: bool, open_local: bool) -> Element<'a, Message> {
+fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, running: bool, card: JobCard<'_>, wait: bool) -> Element<'a, Message> {
+    let (parent, open_local, copy_session) = match card {
+        JobCard::Shell { copy_session } => (None, false, copy_session),
+        JobCard::Subagent { parent, open_local } => (Some(parent), open_local, None),
+    };
     let (n, subagent) = (job.id, parent.is_some());
     let status = match job_status(job) {
         _ if running => JobStatus::Running,
@@ -288,7 +304,7 @@ fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, running: bool, pa
         row![status, actions].spacing(sp(Sp::S)).align_y(Center).into()
     };
     let output = job.text.as_str();
-    let body: Option<Element<'a, Message>> = if expanded {
+    let (body, preview_clipped): (Option<Element<'a, Message>>, _) = if expanded {
         let full = state.full.contains(&n);
         let lines = output.lines().count();
         let body = output.strip_suffix('\n').unwrap_or(output);
@@ -299,10 +315,24 @@ fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, running: bool, pa
             text_button(label, ButtonKind::Ghost, Some(own(Msg::ToggleFull(n))))
         });
         let body = Column::new().push(code(shown, T::Label).wrapping(Wrapping::WordOrGlyph)).push(toggle).spacing(sp(Sp::S));
-        Some(container(body).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).style(kit::fill(C::Raised, 0.0)).into())
+        (Some(container(body).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).style(kit::fill(C::Raised, 0.0)).into()), start > 0)
     } else {
-        output.rsplit('\n').map(str::trim).find(|l| !l.is_empty()).map(|l| lines(label(clip(l, PREVIEW_CHARS).unwrap_or_else(|| l.to_owned()), T::Caption, Tone::Muted).wrapping(Wrapping::WordOrGlyph).width(Fill), T::Caption, PREVIEW_LINES))
+        let output = output.trim();
+        let (earlier, last) = output.rsplit_once('\n').unwrap_or(("", output));
+        let last = last.trim_start();
+        let shorter = clip(last, PREVIEW_CHARS);
+        let preview_clipped = !earlier.is_empty() || shorter.is_some();
+        let preview = (!last.is_empty()).then(|| {
+            let text = match shorter {
+                Some(shorter) => label(shorter, T::Caption, Tone::Muted),
+                None => label(last, T::Caption, Tone::Muted),
+            };
+            lines(text.wrapping(Wrapping::WordOrGlyph).width(Fill), T::Caption, PREVIEW_LINES)
+        });
+        (preview, preview_clipped)
     };
+    let copy = copy_session.filter(|_| can_copy_shell_output(job, preview_clipped))
+        .map(|id| action("Copy full output", Msg::CopyShellOutput(id.clone(), n)));
     let (summary, details_view) = parent.zip(run).map(|(parent, run)| {
         let summary = run.summary(running, waiting);
         let view = run.has_details().then(|| {
@@ -311,7 +341,7 @@ fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, running: bool, pa
         });
         (summary, view)
     }).unwrap_or_default();
-    let card = Column::new().push(lead).push(summary).push(body).push(rule::horizontal(1).style(kit::rule)).push(footer).push(details_view).spacing(sp(Sp::S)).width(Fill);
+    let card = Column::new().push(lead).push(summary).push(copy).push(body).push(rule::horizontal(1).style(kit::rule)).push(footer).push(details_view).spacing(sp(Sp::S)).width(Fill);
     container(card).padding(kit::surface_padding(Surface::Card, sp(Sp::M))).width(Fill).style(kit::container(Surface::Card)).into()
 }
 

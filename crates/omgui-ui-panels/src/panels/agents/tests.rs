@@ -1,6 +1,7 @@
+use omgui_bus::SessionId;
 use omgui_core::{Dom, ElementKind, Node, NodeId, Value, attr};
 
-use super::{State, job_view, recent};
+use super::{JobCard, State, job_view, recent};
 
 fn job(id: u64, status: &str, command: &str, exit: Option<i64>, text: &str) -> Node {
     let mut node = Node { id: NodeId(id), kind: ElementKind::Job, parent: NodeId::DOCUMENT, children: Vec::new(), attrs: Default::default(), text: text.into(), created: 0 };
@@ -20,15 +21,43 @@ fn jobs() -> Vec<Node> {
 #[test]
 fn footer_names_each_job_state() {
     let (state, dom, jobs) = (State::default(), Dom::new(), jobs());
-    let list = iced::widget::Column::with_children(jobs.iter().map(|j| job_view(&state, &dom, j, j.str_attr(attr::STATUS) == Some("running"), None, false, false)));
+    let list = iced::widget::Column::with_children(jobs.iter().map(|j| job_view(&state, &dom, j, j.str_attr(attr::STATUS) == Some("running"), JobCard::Shell { copy_session: None }, false)));
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 900.0), list);
     for word in ["Running", "Stopped", "Failed", "exit 2", "Done"] { assert!(ui.find(word).is_ok(), "{word}"); }
 }
 
 #[test]
+fn shell_preview_offers_complete_spills_and_clipped_inline_output() {
+    use omgui_core::schema::native_attr::OMP_OUTPUT_ARTIFACT;
+
+    let (mut state, dom) = (State::default(), Dom::new());
+    let session = SessionId::from("parent");
+    let mut spilled = job(1, "done", "seq 1 21000", Some(0), "short preview");
+    spilled.attrs.insert(OMP_OUTPUT_ARTIFACT.into(), "7".into());
+    spilled.attrs.insert(attr::TRUNCATED.into(), true.into());
+    let inline = job(2, "done", "seq 1 201", Some(0), &"line\n".repeat(201));
+    let mut incomplete = inline.clone();
+    incomplete.attrs.insert(attr::TRUNCATED.into(), true.into());
+    let short = job(3, "done", "echo line", Some(0), "line\n");
+    let shows_copy = |state: &State, node: &Node, card: JobCard<'_>| {
+        let mut ui = iced_test::simulator(job_view(state, &dom, node, false, card, false));
+        ui.find("Copy full output").is_ok()
+    };
+    let local = || JobCard::Shell { copy_session: Some(&session) };
+    assert!(shows_copy(&state, &spilled, local()), "a spill preview need not be app-clipped");
+    assert!(!shows_copy(&state, &spilled, JobCard::Shell { copy_session: None }), "artifact belongs to a local session");
+    assert!(!shows_copy(&state, &incomplete, local()), "an incomplete preview does not stand in for the original");
+    assert!(!shows_copy(&state, &short, local()), "an ordinary short preview is not clipped");
+    assert!(shows_copy(&state, &inline, local()), "the one-line preview omits earlier lines");
+    state.expanded.insert(inline.id);
+    assert!(shows_copy(&state, &inline, local()), "the expanded tail still omits the first line");
+    state.full.insert(inline.id);
+    assert!(!shows_copy(&state, &inline, local()), "showing every line removes the need for the action");
+}
+
+#[test]
 fn details_without_output_wrap_and_follow_the_parent_session() {
     use iced_test::selector::Candidate;
-    use omgui_bus::SessionId;
     use omgui_contracts_base::agent_run::RunDetails;
 
     let mut state = State::default();
@@ -42,7 +71,7 @@ fn details_without_output_wrap_and_follow_the_parent_session() {
     agent.attrs.insert(attr::RUN_DETAILS.into(), Value::from(snapshot.encode()));
     fn render<'a>(state: &'a State, dom: &'a Dom, agent: &'a Node, parent: &SessionId) -> iced_test::Simulator<'a, omgui_ui_core::app::Message> {
         iced_test::Simulator::with_size(
-            iced::Settings::default(), iced::Size::new(230.0, 650.0), job_view(state, dom, agent, true, Some(parent), false, false),
+            iced::Settings::default(), iced::Size::new(230.0, 650.0), job_view(state, dom, agent, true, JobCard::Subagent { parent, open_local: false }, false),
         )
     }
 
@@ -69,7 +98,6 @@ fn details_without_output_wrap_and_follow_the_parent_session() {
 
 #[test]
 fn finished_details_show_final_metrics_but_not_live_activity_or_transcript_path() {
-    use omgui_bus::SessionId;
     use omgui_contracts_base::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
     use omgui_core::Draft;
 
@@ -99,7 +127,7 @@ fn finished_details_show_final_metrics_but_not_live_activity_or_transcript_path(
     let mut state = State::default();
     state.toggle_details(parent.clone(), id);
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(250.0, 750.0),
-        job_view(&state, &dom, dom.get(id).unwrap(), false, Some(&parent), false, false));
+        job_view(&state, &dom, dom.get(id).unwrap(), false, JobCard::Subagent { parent: &parent, open_local: false }, false));
     for text in ["Oak.Elm", "Stopped", "8s", "Parent tool call: task", "Parent agent: Review", "Input tokens: 0", "Cost: $0",
         "Abort reason: Interrupted by user", "Transcript available: Yes", "Transcript"] {
         assert!(ui.find(text).is_ok(), "{text}");

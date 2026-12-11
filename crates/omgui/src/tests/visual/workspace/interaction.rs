@@ -523,6 +523,108 @@ fn long_session_scrolls_back_to_earlier_messages_on_a_narrow_screen() {
     assert!(ui.find("Jump to latest ↓").is_ok());
 }
 
+#[test]
+fn shell_output_copies_all_lines_from_transcript_and_jobs() {
+    use iced_runtime::{Action, clipboard::Action as ClipboardAction};
+    use omgui_core::{Value, schema::native_attr};
+
+    const SIZE: Size = Size::new(960., 860.);
+    const COPY: &str = "Copy full output";
+    let capture = env::var_os("OMGUI_SHELL_OUTPUT_CAPTURE_DIR").map(PathBuf::from);
+    let mut renderer = capture.as_ref().map(|_| tiny_skia());
+    let click = |app: &App, target: &str| {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), SIZE, shell::view(app));
+        ui.click(target).unwrap();
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    let copy = |test: &mut TestApp| {
+        let mut pending = click(&test.app, COPY);
+        let mut copied = None;
+        while let Some(msg) = pending.pop() {
+            let task = {
+                let _entered = test.runtime.enter();
+                test.app.update(msg)
+            };
+            let Some(mut stream) = iced_runtime::task::into_stream(task) else { continue };
+            test.runtime.block_on(async {
+                while let Some(action) = stream.next().await {
+                    match action {
+                        Action::Output(msg) => pending.push(msg),
+                        Action::Clipboard(ClipboardAction::Write { contents, .. }) => {
+                            assert!(copied.replace(contents).is_none(), "one click writes once");
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+        copied
+    };
+
+    for variant in [Variant::Light, Variant::Dark] {
+        let tokens = builtin_tokens(variant);
+        for (count, spilled) in [(20_000, false), (21_000, true)] {
+            let mut test = workspace();
+            test.session("Run a command with long output.");
+            let session = test.app.sessions().active().unwrap();
+            let writer = session.writer.clone().unwrap();
+            let w = DomWriter::new(writer.as_ref());
+            let root = session.dom.root().unwrap().id;
+            let native = test.dir.path().join("command.jsonl");
+            let log = native.with_extension("").join("local/0.log");
+            let mut full = String::new();
+            for n in 1..=count { writeln!(full, "{n}").unwrap(); }
+            let command = format!("seq 1 {count}");
+            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, "done".into()), (attr::COMMAND, command.as_str().into())];
+            let preview = if spilled {
+                fs::write(&native, "").unwrap();
+                fs::create_dir_all(log.parent().unwrap()).unwrap();
+                fs::write(&log, &full).unwrap();
+                w.set(root, native_attr::OMP_SESSION_FILE, native.to_str().unwrap()).unwrap();
+                attrs.extend([(attr::TRUNCATED, true.into()), (native_attr::OMP_OUTPUT_ARTIFACT, "0".into())]);
+                let preview = "20999\n21000\nSaved output: local://0.log\n";
+                let turn = w.insert(root, K::Turn, [(attr::STATUS, "done")], "").unwrap();
+                let call = w.insert(turn, K::Call, [(attr::TOOL, "bash"), (attr::STATUS, "done"), (attr::TITLE, command.as_str())], "").unwrap();
+                w.insert(call, K::Result, [(attr::TRUNCATED, Value::from(true)), (native_attr::OMP_OUTPUT_ARTIFACT, "0".into())], preview).unwrap();
+                preview
+            } else {
+                &full
+            };
+            w.insert(root, K::Job, attrs, preview).unwrap();
+            test.until("the shell output reaches the workspace", |app| app.sessions().active().unwrap().dom.seq() == writer.seq());
+            set_active((*tokens).clone());
+
+            let chat_fold = format!("Ran {command}");
+            let chat_fold = if spilled { chat_fold.as_str() } else { command.as_str() };
+            for (tab, fold) in [("chat", chat_fold), ("jobs", "Expand")] {
+                test.app.shell.tiles = Tiles::from_layout(&Layout {
+                    main: Tile::Stack { tabs: vec![tab.into()], active: 0 }, hidden: vec![], windows: vec![],
+                });
+                for msg in click(&test.app, fold) { test.send(msg); }
+                if spilled && let (Some(dir), Some(renderer)) = (&capture, &mut renderer) {
+                    let theme = tokens.theme();
+                    let base = theme.base();
+                    let cursor = mouse::Cursor::Unavailable;
+                    let mut ui = UserInterface::build(shell::view(&test.app), SIZE, Cache::new(), renderer);
+                    ui.update(&[Event::Window(window::Event::RedrawRequested(Instant::now()))], cursor, renderer, &mut clipboard::Null, &mut Vec::new());
+                    ui.draw(renderer, &theme, &renderer::Style { text_color: base.text_color }, cursor);
+                    let physical = Size::new(SIZE.width as u32, SIZE.height as u32);
+                    let rgba = renderer.screenshot(physical, 1., base.background_color);
+                    let file = fs::File::create(dir.join(format!("{}-{tab}.png", variant.as_str()))).unwrap();
+                    PngEncoder::new(file).write_image(&rgba, physical.width, physical.height, ExtendedColorType::Rgba8).unwrap();
+                }
+                assert!(copy(&mut test).as_deref() == Some(full.as_str()), "{tab} must copy every line for {command}");
+            }
+            if spilled {
+                fs::remove_file(log).unwrap();
+                test.app.shell.notice = None;
+                assert!(copy(&mut test).is_none(), "a missing artifact must not copy the preview");
+                assert!(test.app.shell.notice.is_some(), "explain why the saved output could not be copied");
+            }
+        }
+    }
+}
+
 /// Match the webview spike's 18 completed turns and 16 streamed updates. Measure layout,
 /// not journal delivery, the test subscription pump, glyph rasterization or presentation.
 #[test]

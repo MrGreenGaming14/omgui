@@ -20,6 +20,51 @@ fn shell_job_references_its_tool_call() {
 }
 
 #[test]
+fn shell_output_live_results_and_jobs() {
+    let preview = "preview\nRead local://99.log for full output";
+    let truncation = json!({
+        "direction": "middle", "truncatedBy": "middle", "totalLines": 9000, "totalBytes": 70000,
+        "outputLines": 1200, "outputBytes": 50000, "elidedBytes": 20000, "artifactId": "0",
+    });
+    let clipped = Some(true);
+    for (tool, details, artifact, truncated) in [
+        ("bash", json!({"meta": {"truncation": truncation}}), Some("0"), clipped),
+        ("bash", json!({"meta": {"truncation": {"artifactId": "1", "artifactElidedBytes": 100}}}), None, clipped),
+        ("bash", json!({"meta": {"truncation": {"artifactId": "01"}}}), None, clipped),
+        ("bash", json!({"meta": {"truncation": {"artifactId": "local://1.log"}}}), None, clipped),
+        ("bash", json!({"meta": {"truncation": {"direction": "tail"}}}), None, clipped),
+        ("bash", json!({"meta": {"artifactError": "write"}}), None, clipped),
+        ("bash", json!({"outputIncomplete": true, "meta": {"truncation": {"artifactId": "3"}}}), None, clipped),
+        ("bash", json!({"meta": {"limits": {"columnTruncated": {"maxColumn": 512, "unit": "bytes", "artifactId": "4"}}, "truncation": {"artifactId": "5"}}}), Some("4"), clipped),
+        ("bash", json!({"meta": {"limits": {"columnTruncated": {"maxColumn": 512, "artifactId": "4", "artifactElidedBytes": 80}}, "truncation": {"artifactId": "5"}}}), None, clipped),
+        ("bash", json!({"meta": {"minimized": {"filter": "test", "inputBytes": 2000, "outputBytes": 200, "artifactId": "6"}, "truncation": {"artifactId": "7"}}}), Some("6"), clipped),
+        ("bash", json!({}), None, None),
+        ("read", json!({"meta": {"truncation": {"artifactId": "8"}}}), None, None),
+    ] {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        for event in [
+            json!({"type": "tool_execution_start", "toolCallId": "run", "toolName": tool, "args": {"command": "example"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "run", "isError": false, "result": {
+                "content": [{"type": "text", "text": preview}], "details": details,
+            }}),
+        ] {
+            mapper.apply(Input::Frame(Incoming::from_json(event)), &w).unwrap();
+        }
+        let dom = sink.dom();
+        let assert_output = |node: &omgui_core::Node| {
+            assert_eq!(node.text, preview);
+            assert_eq!(node.str_attr(native_attr::OMP_OUTPUT_ARTIFACT), artifact);
+            assert_eq!(node.bool_attr(attr::TRUNCATED), truncated);
+        };
+        assert_output(dom.iter().find(|node| node.kind == K::Result).unwrap());
+        if tool == NATIVE_BASH {
+            assert_output(dom.iter().find(|node| node.kind == K::Job).unwrap());
+        }
+    }
+}
+
+#[test]
 fn tool_approval_links_only_an_exact_unique_running_call() {
     let (sink, mut mapper) = setup();
     let w = DomWriter::new(&sink);
