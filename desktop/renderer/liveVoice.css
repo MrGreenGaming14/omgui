@@ -2,6 +2,11 @@
   min-inline-size: 0;
 }
 
+.live-voice-slot:empty,
+.live-voice-slot:has(> :empty) {
+  display: none;
+}
+
 .live-voice meter {
   inline-size: 3rem;
   accent-color: var(--color-text-primary);

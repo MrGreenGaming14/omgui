@@ -32,18 +32,22 @@
   padding-inline: var(--spacing-2);
 }
 
-@container conversation-pane (width >= 22rem) {
+.conversation-composer {
+  container: composer-footer / inline-size;
+}
+
+.session-controls-fields {
+  flex-wrap: wrap;
+}
+
+@container composer-footer (width >= 22rem) {
   .conversation-composer :has(> .session-controls) {
     flex-wrap: nowrap;
   }
 }
 
-@container conversation-pane (width < 22rem) {
+@container composer-footer (width < 26rem) {
   .conversation-composer :has(> .composer-send-actions) {
-    flex-wrap: wrap;
-  }
-
-  .session-controls-fields {
     flex-wrap: wrap;
   }
 }
@@ -57,3 +61,53 @@
 }
 
 .session-controls-message [data-error='true'] { color: var(--color-text-error); }
+
+.session-control-permissions-voice {
+  flex: 0 0 auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.session-control-permissions-voice > :is(.session-control-picker, .session-control-delegated) {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: min(100%, 16rem);
+}
+
+.session-control-voice-slot {
+  flex: none;
+}
+
+.session-control-voice-slot > div {
+  display: contents;
+}
+
+.session-control-voice-slot:empty,
+.session-control-voice-slot:has(> :empty) {
+  display: none;
+}
+
+.session-control-permissions-voice:not(:has(
+  > :not(.session-control-voice-slot),
+  > .session-control-voice-slot > :not(:empty)
+)) {
+  display: none;
+}
+
+.session-controls-fields:not(:has(
+  > :not(.session-control-permissions-voice),
+  > .session-control-permissions-voice > :not(.session-control-voice-slot),
+  > .session-control-permissions-voice > .session-control-voice-slot > :not(:empty)
+)) {
+  display: none;
+}
+
+.session-controls:not(:has(
+  > .session-controls-fields > :not(.session-control-permissions-voice),
+  > .session-controls-fields > .session-control-permissions-voice > :not(.session-control-voice-slot),
+  > .session-controls-fields > .session-control-permissions-voice > .session-control-voice-slot > :not(:empty),
+  > .session-controls-message:not(:empty),
+  > :not(.session-controls-fields, .session-controls-message)
+)) {
+  display: none;
+}

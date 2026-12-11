@@ -311,6 +311,7 @@ type ComposerProps = {
     | 'project' | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
   voice: ReactNode;
+  voiceTrigger: ReactNode;
   canStart: boolean;
   sendBlock?: string;
   feedback?: ConversationOptions['sendFeedback'];
@@ -323,7 +324,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, context, voice, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, context, voice, voiceTrigger, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -511,7 +512,8 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
           <>
             <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
-              onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
+              onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
+              voiceTrigger={voiceTrigger} />
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
@@ -793,11 +795,14 @@ export function useConversationTiles(options: ConversationOptions) {
 
   const composer = usePaneSlot(requestEditorFocus);
   const voice = usePaneSlot();
+  const voiceTrigger = usePaneSlot();
   const decision = usePaneSlot();
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} context={data} voice={<VStack ref={voice.attach} gap={0} />}
+      {createPortal(<Composer options={options} context={data}
+        voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
+        voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
         working={working} canStart={canStart} sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
@@ -818,7 +823,7 @@ export function useConversationTiles(options: ConversationOptions) {
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
       <section ref={composer.attach} />
-      {!detached && createPortal(<LiveVoice session={id} />, voice.host)}
+      {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.
