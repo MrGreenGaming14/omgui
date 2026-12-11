@@ -400,6 +400,7 @@ pub enum Event {
     MessageEnd { #[serde(default)] message: Value, message_id: Option<String> },
     ToolExecutionStart { tool_call_id: String, tool_name: String, args: Option<Value>, intent: Option<String> },
     ToolExecutionUpdate { tool_call_id: String, args: Option<Value>, partial_result: Option<Value> },
+    ToolStreamUpdate { tool_call_id: String, update: Option<Value> },
     ToolExecutionEnd { tool_call_id: String, result: Option<Value>, #[serde(default)] is_error: bool },
     AutoCompactionStart { reason: String, action: String },
     ManualCompactionStart { mode: Option<String> },

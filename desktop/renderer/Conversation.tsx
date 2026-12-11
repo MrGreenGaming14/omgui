@@ -23,6 +23,7 @@ import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
 import {AttachImages} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
+import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
 
 interface TranscriptRead {
@@ -31,22 +32,6 @@ interface TranscriptRead {
   error?: boolean;
   revision?: number;
   startedAt?: number;
-}
-
-function sameTranscript(previous: Transcript, next: Transcript) {
-  return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
-    && previous.messages.length === next.messages.length
-    && previous.messages.every((message, index) => {
-      const other = next.messages[index];
-      const a = message.activity;
-      const b = other.activity;
-      return message.id === other.id && message.role === other.role && message.text === other.text
-        && a?.kind === b?.kind && a?.label === b?.label && a?.status === b?.status && a?.durationMs === b?.durationMs
-        && message.images?.length === other.images?.length
-        && (!message.images || message.images.every((image, i) =>
-          image.key === other.images![i].key && image.label === other.images![i].label));
-    })
-    && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
 }
 
 function useTranscript(id: string | null, revision: number, sending: boolean) {
@@ -116,8 +101,8 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
   return current;
 }
 
-const Message = memo(function Message({sessionId, role, text, images, activity}:
-  Transcript['messages'][number] & {sessionId: string}) {
+const Message = memo(function Message({sessionId, role, text, images, activity, autoExpandPreview, working}:
+  Transcript['messages'][number] & {sessionId: string; autoExpandPreview: boolean; working: boolean}) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -158,7 +143,7 @@ const Message = memo(function Message({sessionId, role, text, images, activity}:
   if (role === 'assistant') {
     return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
   }
-  return <MessageContent role={role} text={text} activity={activity} />;
+  return <MessageContent role={role} text={text} activity={activity} autoExpandPreview={autoExpandPreview} working={working} />;
 });
 
 interface NewSession {
@@ -508,9 +493,14 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
   );
   const messages = data?.messages;
   const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length), positions);
-  const messageRows = useMemo(() => id && messages?.map(message => (
-    <Message key={`${id}:${message.id}`} sessionId={id} {...message} />
-  )), [id, messages]);
+  const messageRows = useMemo(() => {
+    if (!id || !messages) return;
+    const latestPreview = latestToolPreviewId(messages, working);
+    return messages.map(message => (
+      <Message key={`${id}:${message.id}`} sessionId={id} {...message} autoExpandPreview={message.id === latestPreview}
+        working={working && Boolean(message.activity?.preview)} />
+    ));
+  }, [id, messages, working]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={

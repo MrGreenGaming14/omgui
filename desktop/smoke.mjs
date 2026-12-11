@@ -10,6 +10,9 @@ import {fileURLToPath} from 'node:url';
 import {activityTurn, approvalId, approvalTurn, backgroundTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseTheme} from './theme-smoke.mjs';
+import {exerciseLiveTools} from './live-tools-smoke.mjs';
+
+const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files'].includes(flag));
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -68,19 +71,24 @@ async function launch() {
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
-    const fixture = fileURLToPath(new URL('./smoke-codex.mjs', import.meta.url));
+    const harness = liveToolsFlag ? 'omp' : 'codex';
+    const fixture = fileURLToPath(new URL(liveToolsFlag ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
     await Promise.all([
       symlink(process.execPath, join(env.PATH, 'node')),
-      writeFile(join(env.PATH, 'codex'), `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`, {mode: 0o700}),
+      writeFile(join(env.PATH, harness), `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`, {mode: 0o700}),
     ]);
-    await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
+    if (!liveToolsFlag) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
     await writeFile(protocolLog(root), '');
     const electron = join(electronPackage, 'dist', executable);
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
-    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only'].includes(flag))];
+    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', liveToolsFlag].includes(flag))];
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
+    if (liveToolsFlag) {
+      console.log(`Desktop ${liveToolsFlag.slice(2)} preview smoke passed`);
+      return;
+    }
     const frames = await protocolFrames(root);
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
     const stopped = frames.filter(frame => frame.event === 'stdin-closed').map(frame => frame.threadId);
@@ -685,6 +693,14 @@ function runInElectron() {
     const consent = interceptSessionConsent(dialog);
     const checkpoint = join(root, 'user-tile-smoke.json');
     async function run(window) {
+      if (liveToolsFlag) {
+        dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
+        await once(window.webContents, 'did-finish-load');
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseLiveTools(window, liveToolsFlag === '--live-command' ? 'command' : 'files', tileUI);
+      }
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;
         await once(contents, 'did-finish-load');

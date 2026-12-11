@@ -1,12 +1,12 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
+import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {Text} from '@astryxdesign/core/Text';
-import type {TranscriptActivity} from '../shared/api';
+import type {TranscriptActivity, TranscriptActivityPreview} from '../shared/api';
 import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
 import {ImageInspector} from './ImageInspector';
 
@@ -163,41 +163,101 @@ function formatDuration(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function ActivityRow({activity, text}: {activity: TranscriptActivity; text: string}) {
-  const {kind, label, status, durationMs} = activity;
+function useActivityDuration({status, durationMs, preview}: TranscriptActivity, working: boolean) {
+  const active = working && (status === 'running' || status === 'streaming');
+  const startedAt = active && durationMs === null ? preview?.startedAt : undefined;
+  const [clock, setClock] = useState<{startedAt: number; ms: number}>();
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    const start = startedAt;
+    let timer: number;
+    function tick() {
+      const age = Math.max(0, Date.now() - start);
+      setClock({startedAt: start, ms: Math.floor(age / 1000) * 1000});
+      timer = window.setTimeout(tick, 1000 - age % 1000);
+    }
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [startedAt]);
+
+  if (durationMs !== null) return formatDuration(durationMs);
+  return clock && clock.startedAt === startedAt ? formatDuration(clock.ms) : null;
+}
+
+function PreviewText({text, label, part, diff}: {
+  text: string; label: string; part: 'input' | 'output'; diff: boolean;
+}) {
+  const ref = useRef<HTMLPreElement>(null);
+  const follows = useRef(true);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element && follows.current) element.scrollTop = element.scrollHeight;
+  }, [text]);
+  const content = useMemo(() => {
+    if (!diff) return text;
+    return text.split('\n').map((line, index) => {
+      const tone = line.startsWith('+') && !line.startsWith('+++ ') ? 'added'
+        : line.startsWith('-') && !line.startsWith('--- ') ? 'removed' : undefined;
+      return <code key={index} data-diff={tone}>{index === 0 ? line : `\n${line}`}</code>;
+    });
+  }, [diff, text]);
+
+  return <pre ref={ref} className={`transcript-activity-preview-${part}`} aria-label={label} role="region"
+    tabIndex={0} onScroll={event => {
+      const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
+      follows.current = scrollHeight - scrollTop - clientHeight <= 1;
+    }}>{content}</pre>;
+}
+
+const ToolPreview = memo(function ToolPreview({kind, input, output}: TranscriptActivityPreview) {
+  const label = kind === 'command' ? 'Command' : kind === 'edit' ? 'Changes' : 'File content';
+  return <VStack gap={1} className="transcript-activity-preview">
+    {input && <PreviewText text={input} label={label} part="input" diff={kind === 'edit'} />}
+    {output && <PreviewText text={output} label="Tool output" part="output" diff={kind === 'edit'} />}
+  </VStack>;
+});
+
+function ActivityRow({activity, text, autoExpandPreview, working}: {
+  activity: TranscriptActivity; text: string; autoExpandPreview: boolean; working: boolean;
+}) {
+  const {kind, label, status, preview} = activity;
   const id = useId();
-  const [expanded, setExpanded] = useState(false);
-  const statusText = status === 'running' ? 'running…' : status === 'error' ? 'failed'
+  const [manualExpansion, setManualExpansion] = useState<boolean>();
+  const expanded = manualExpansion ?? Boolean(autoExpandPreview && preview);
+  const statusText = status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
+    : status === 'error' ? 'failed'
     : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
     ? status : null;
-  const duration = durationMs === null ? null : formatDuration(durationMs);
+  const duration = useActivityDuration(activity, working);
 
-  return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}>
+  return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}
+    data-preview-kind={preview?.kind}>
     <Button size="sm" variant="ghost" className="transcript-activity-trigger"
       label={statusText ? `${label} · ${statusText}${duration ? ` · ${duration}` : ''}` : duration ? `${label} · ${duration}` : label}
-      aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(open => !open)}
+      aria-expanded={expanded} aria-controls={id} onClick={() => setManualExpansion(!expanded)}
       icon={<Icon icon={activityIcons[kind]} color={status === 'error' ? 'error' : 'secondary'} size="sm" />}
       endContent={<HStack as="span" gap={2} vAlign="center">
         {statusText && <Text type="supporting" color="secondary" className="transcript-activity-status">{statusText}</Text>}
-        {duration && <Text type="supporting" color="secondary" hasTabularNumbers>{duration}</Text>}
+        {duration && <Text type="supporting" color="secondary" className="transcript-activity-duration"
+          hasTabularNumbers>{duration}</Text>}
         <Icon icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />
       </HStack>}>
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
     <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
-      {expanded && <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />}
+      {expanded && (preview ? <ToolPreview {...preview} /> : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
     </section>
   </VStack>;
 }
 
-export const MessageContent = memo(function MessageContent({role, text, sessionId, activity}: {
-  role: string; text: string; sessionId?: string; activity?: TranscriptActivity;
+export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false}: {
+  role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
   if (role === 'assistant') {
     return <SessionContext.Provider value={sessionId}>
       <Markdown headingLevelStart={4} components={markdownComponents}>{text}</Markdown>
     </SessionContext.Provider>;
   }
-  if (activity) return <ActivityRow activity={activity} text={text} />;
+  if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;
   return <Text as="p" display="block" style={plainStyle}>{text}</Text>;
 });

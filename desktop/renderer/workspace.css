@@ -437,3 +437,30 @@ body,
   padding-inline-start: var(--spacing-2);
   border-inline-start: thin solid var(--color-border);
 }
+
+.transcript-activity-preview {
+  min-inline-size: 0;
+}
+
+.transcript-activity-preview-input,
+.transcript-activity-preview-output {
+  margin: 0;
+  padding: var(--spacing-2);
+  max-block-size: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.transcript-activity-preview-input {
+  background: var(--color-background-surface);
+}
+
+.transcript-activity-preview [data-diff='added'] {
+  color: var(--color-text-success);
+}
+
+.transcript-activity-preview [data-diff='removed'] {
+  color: var(--color-text-error);
+}

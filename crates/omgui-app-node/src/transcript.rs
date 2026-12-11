@@ -1,6 +1,7 @@
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TurnStatus, attr};
+use omgui_core::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
 
 use crate::sent_images;
@@ -161,11 +162,90 @@ fn call_operation(tool: &str) -> (&str, &str, &str) {
     }).unwrap_or(("tool", "", tool))
 }
 
-fn command_summary(input: &str) -> Option<String> {
-    let args: Value = serde_json::from_str(input).ok()?;
-    let command = args.get("command").or_else(|| args.get("cmd"))?.as_str()?;
-    let line = summary_line(command)?;
-    Some(format!("Ran {line}"))
+// OMP sends raw wire fragments in delta mode. Decode the currently available
+// argument, withholding an escape (or surrogate pair) until it is complete.
+fn json_string_prefix(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'"') { return None; }
+    let hex = |i| text.get(i..i + 4).and_then(|digits| u16::from_str_radix(digits, 16).ok());
+    let mut i = 1;
+    while let Some(&byte) = bytes.get(i) {
+        match byte {
+            b'"' => return serde_json::from_str(&text[..=i]).ok(),
+            b'\\' => match bytes.get(i + 1) {
+                None => break,
+                Some(b'u') => {
+                    let Some(unit) = hex(i + 2) else { break };
+                    if (0xd800..=0xdbff).contains(&unit) {
+                        if bytes.get(i + 6..i + 8) != Some(b"\\u")
+                            || !hex(i + 8).is_some_and(|low| (0xdc00..=0xdfff).contains(&low)) { break; }
+                        i += 12;
+                    } else {
+                        i += 6;
+                    }
+                }
+                Some(_) => i += 2,
+            },
+            _ => i += 1,
+        }
+    }
+    let mut terminated = String::with_capacity(i + 1);
+    terminated.push_str(text.get(..i)?);
+    terminated.push('"');
+    serde_json::from_str(&terminated).ok()
+}
+
+fn json_field(text: &str, names: &[&str]) -> Option<String> {
+    let mut rest = text.trim_start().strip_prefix('{')?.trim_start();
+    loop {
+        let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let name = keys.next()?.ok()?;
+        rest = rest[keys.byte_offset()..].trim_start().strip_prefix(':')?.trim_start();
+        if names.contains(&name.as_str()) && rest.starts_with('"') {
+            return json_string_prefix(rest);
+        }
+        let mut value = serde_json::Deserializer::from_str(rest).into_iter::<IgnoredAny>();
+        value.next()?.ok()?;
+        rest = rest[value.byte_offset()..].trim_start().strip_prefix(',')?.trim_start();
+    }
+}
+
+fn preview_input(kind: &str, input: &Node) -> Option<String> {
+    let text = input.text.as_str();
+    if input.str_attr(attr::FORMAT) == Some("text") { return Some(text.to_owned()); }
+    let names: &[&str] = match kind {
+        "command" => &["command", "cmd"],
+        "write" => &["content"],
+        _ => &["input", "_input", "patch", "diff", "new_string", "newText"],
+    };
+    if text.trim_start().starts_with('"') {
+        return json_string_prefix(text.trim_start());
+    }
+    json_field(text, names)
+}
+
+fn with_preview(mut activity: Value, kind: &str, input: String, output: &str, started_at: Option<i64>) -> Value {
+    if !input.is_empty() || !output.is_empty() || started_at.is_some() {
+        let mut preview = serde_json::json!({ "kind": kind, "input": input, "output": output });
+        if let Some(started_at) = started_at { preview["startedAt"] = started_at.into(); }
+        activity["preview"] = preview;
+    }
+    activity
+}
+
+fn shell_output<'a>(dom: &'a Dom, call: &Node) -> Option<&'a str> {
+    let is_linked = |job: &&Node| {
+        is_shell(job) && if let Some(owner) = job.int_attr(attr::CALL) {
+            u64::try_from(owner) == Ok(call.id.0)
+        } else {
+            job.parent == call.id || (
+                dom.root().and_then(|root| root.str_attr(attr::HARNESS)) == Some("omp")
+                && job.str_attr(attr::ID).is_some_and(|id| call.str_attr(attr::CALL_ID) == Some(id))
+            )
+        }
+    };
+    dom.children_of_kind(call.id, ElementKind::Job).chain(dom.children_of_kind(call.parent, ElementKind::Job))
+        .find(is_linked).map(|job| job.text.as_str())
 }
 
 fn summary_line(text: &str) -> Option<&str> {
@@ -181,18 +261,26 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
         text.push_str(title);
     }
     let (kind, verb, count) = call_operation(tool);
-    let mut command = None;
+    let preview_kind = match (kind, verb) {
+        ("command", _) => Some("command"),
+        ("file", "Edited") => Some("edit"),
+        ("file", "Wrote") => Some("write"),
+        _ => None,
+    };
+    let mut input = None;
+    let mut result = None;
     let mut has_error_text = false;
     let mut result_error = false;
     for part in dom.children(call.id) {
         let is_error = part.kind == ElementKind::Result && part.bool_attr(attr::IS_ERROR) == Some(true);
         result_error |= is_error;
+        if part.kind == ElementKind::Result {
+            result = Some(part.str_attr(native_attr::OMP_EDIT_DIFF).unwrap_or(&part.text));
+        }
         if part.text.trim().is_empty() { continue; }
         let heading = match part.kind {
             ElementKind::Input => {
-                if kind == "command" && title.is_none() && command.is_none() {
-                    command = command_summary(&part.text);
-                }
+                input = Some(part);
                 "Input"
             }
             ElementKind::Result if is_error => {
@@ -213,13 +301,31 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
         Some(CallStatus::Cancelled) => text.push_str("\n\n[interrupted]"),
         _ => {}
     }
+    let preview_input = input.zip(preview_kind).map_or_else(String::new, |(part, kind)| {
+        preview_input(kind, part).unwrap_or_else(|| {
+            if kind == "command" || status == Some(CallStatus::Pending) { String::new() } else { part.text.clone() }
+        })
+    });
+    let command = if kind == "command" && title.is_none() {
+        summary_line(&preview_input).map(|line| format!("Ran {line}"))
+    } else { None };
+    let file = if matches!(preview_kind, Some("write" | "edit")) && title.is_none() {
+        input.and_then(|input| json_field(&input.text, &["path", "file_path"]))
+    } else { None };
     let label = command.unwrap_or_else(|| {
-        let target = title.and_then(summary_line).unwrap_or(count);
+        let target = title.or(file.as_deref()).and_then(summary_line).unwrap_or(count);
         if verb.is_empty() { target.to_owned() } else { format!("{verb} {target}") }
     });
     let status = if result_error { Some("error") } else { status.map(CallStatus::as_str) };
     let mut projected = row(call, "tool", text);
-    projected["activity"] = activity(kind, &label, status, duration(call, status));
+    let meta = activity(kind, &label, status, duration(call, status));
+    projected["activity"] = if let Some(preview_kind) = preview_kind {
+        let output = result.or_else(|| (!call.text.is_empty()).then_some(call.text.as_str()))
+            .or_else(|| (preview_kind == "command").then(|| shell_output(dom, call)).flatten())
+            .unwrap_or_default();
+        let started_at = call.int_attr(attr::STARTED).filter(|_| status != Some("pending"));
+        with_preview(meta, preview_kind, preview_input, output, started_at)
+    } else { meta };
     projected
 }
 
@@ -257,7 +363,10 @@ fn project_job(job: &Node) -> Value {
         .map_or_else(|| format!("{noun} job"), |name| format!("{noun}: {name}"));
     let status = status.map(JobStatus::as_str);
     let mut projected = row(job, "tool", text);
-    projected["activity"] = activity(kind, &label, status, duration(job, status));
+    let meta = activity(kind, &label, status, duration(job, status));
+    projected["activity"] = if is_shell(job) {
+        with_preview(meta, "command", job.str_attr(attr::COMMAND).unwrap_or_default().to_owned(), &job.text, job.int_attr(attr::STARTED))
+    } else { meta };
     projected
 }
 
@@ -281,6 +390,7 @@ fn project_notice(node: &Node) -> Option<Value> {
 mod tests {
     use super::*;
     use omgui_core::{DomWriter, Draft, MemorySink, Value as Attr};
+    use omgui_harness::omp::{mapper::{Input, Mapper}, rpc::Incoming};
     use serde_json::json;
 
     #[test]
@@ -310,7 +420,8 @@ mod tests {
                 {"id":thought.to_string(), "role":"reasoning", "text":"I should inspect it.",
                     "activity":{"kind":"thought","label":"Thought","status":null,"durationMs":null}},
                 {"id":call.to_string(), "role":"tool", "text":"bash\n\nInput:\ninspect\n\nError:\npermission denied",
-                    "activity":{"kind":"command","label":"Ran 1 command","status":"error","durationMs":null}},
+                    "activity":{"kind":"command","label":"Ran inspect","status":"error","durationMs":null,
+                                "preview":{"kind":"command","input":"inspect","output":"permission denied"}}},
             ],
             "status": "Running", "working": true, "decisions": [],
         }));
@@ -348,12 +459,137 @@ mod tests {
         w.insert(command, ElementKind::Result, [(attr::IS_ERROR, true)], "").unwrap();
         let live = sink.with_dom(project);
         assert_eq!(live["messages"][0]["activity"], json!({"kind":"file","label":"Read 1 file","status":"running","durationMs":null}));
-        assert_eq!(live["messages"][1]["activity"], json!({"kind":"command","label":"Ran wc -l orchard.txt","status":"error","durationMs":null}));
+        assert_eq!(live["messages"][1]["activity"], json!({
+            "kind":"command","label":"Ran wc -l orchard.txt","status":"error","durationMs":null,
+            "preview":{"kind":"command","input":"wc -l orchard.txt\npwd","output":""}
+        }));
         w.set(read, attr::ENDED, 24i64).unwrap();
         w.set(read, attr::STATUS, CallStatus::Done).unwrap();
         let done = sink.with_dom(project);
         assert_eq!(done["messages"][0]["activity"], json!({"kind":"file","label":"Read 1 file","status":"done","durationMs":4}));
         assert_eq!(done["messages"][0]["text"], "read\n\nResult:\nError:\n[interrupted]");
+    }
+
+    fn omp_preview_fixture() -> (MemorySink, Mapper) {
+        let sink = MemorySink::new();
+        let root = DomWriter::new(&sink).at(1).insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        (sink, Mapper::new(root))
+    }
+
+    fn omp_frame(sink: &MemorySink, mapper: &mut Mapper, at: i64, frame: Value) -> Value {
+        mapper.apply(Input::Frame(Incoming::from_json(frame)), &DomWriter::new(sink).at(at)).unwrap();
+        sink.with_dom(project)
+    }
+
+    fn tool_block(index: u32, kind: &str, fields: Value) -> Value {
+        let mut event = fields;
+        event["type"] = kind.into();
+        event["contentIndex"] = index.into();
+        json!({"type":"message_update","messageId":"m1","message":{"role":"assistant"},"assistantMessageEvent":event})
+    }
+
+    #[test]
+    fn omp_live_preview_streams_command_snapshots_on_the_call_and_settles_with_real_duration() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let mut frame = |at, value| omp_frame(&sink, &mut mapper, at, value);
+        let pending = frame(10, tool_block(0, "toolcall_start", json!({
+            "block":{"id":"cmd","name":"bash","arguments":{},"type":"toolCall"}
+        })));
+        let id = &pending["messages"][0]["id"];
+        let started = frame(250, json!({
+            "type":"tool_execution_start","toolCallId":"cmd","toolName":"bash","args":{"command":"printf 'one\\ntwo\\n'"}
+        }));
+        assert_eq!(&started["messages"][0]["id"], id);
+        assert_eq!(started["messages"][0]["activity"], json!({
+            "kind":"command","label":"Ran printf 'one\\ntwo\\n'","status":"running","durationMs":null,
+            "preview":{"kind":"command","input":"printf 'one\\ntwo\\n'","output":"","startedAt":250}
+        }));
+        for (at, output) in [(400, "one\n"), (900, "one\ntwo\n")] {
+            let tick = frame(at, json!({"type":"tool_execution_update","toolCallId":"cmd","toolName":"bash",
+                "partialResult":{"content":[{"type":"text","text":output}]}
+            }));
+            assert_eq!(tick["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(tick["messages"][0]["activity"]["preview"]["output"], output);
+            assert_eq!(tick["messages"][0]["activity"]["preview"]["startedAt"], 250);
+        }
+        let finished = frame(1_250, json!({"type":"tool_execution_end","toolCallId":"cmd","toolName":"bash",
+            "result":{"content":[{"type":"text","text":"two\n"}]}
+        }));
+        assert_eq!(&finished["messages"][0]["id"], id);
+        assert_eq!(finished["messages"][0]["activity"]["durationMs"], 1_000);
+        assert_eq!(finished["messages"][0]["activity"]["status"], "done");
+        assert_eq!(finished["messages"][0]["activity"]["preview"]["output"], "two\n");
+    }
+
+    #[test]
+    fn omp_live_preview_decodes_incomplete_write_arguments_without_starting_the_clock() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let mut frame = |at, value| omp_frame(&sink, &mut mapper, at, value);
+        frame(10, tool_block(0, "toolcall_start", json!({
+            "partial":{"content":[{"id":"write","name":"write","arguments":{},"type":"toolCall"}]}
+        })));
+        let pending = frame(20, tool_block(0, "toolcall_delta", json!({
+            "delta":r#"{"path":"notes.txt","content":"draft\uD83D"#
+        })));
+        assert_eq!(pending["messages"][0]["activity"], json!({
+            "kind":"file","label":"Wrote notes.txt","status":"pending","durationMs":null,
+            "preview":{"kind":"write","input":"draft","output":""}
+        }));
+        let next = frame(30, tool_block(0, "toolcall_delta", json!({"delta":r#"\uDE80\nrow"#})));
+        assert_eq!(next["messages"][0]["activity"]["preview"]["input"], "draft🚀\nrow");
+        let finalized = frame(40, tool_block(0, "toolcall_end", json!({
+            "toolCall":{"id":"write","name":"write","arguments":{"path":"notes.txt","content":"ready 🚀\n"},"type":"toolCall"}
+        })));
+        assert_eq!(finalized["messages"][0]["activity"]["preview"]["input"], "ready 🚀\n");
+        assert!(finalized["messages"][0]["activity"]["preview"].get("startedAt").is_none());
+        frame(80, json!({"type":"tool_execution_start","toolCallId":"write","toolName":"write",
+            "args":{"path":"notes.txt","content":"ready 🚀\n"}
+        }));
+        let writing = frame(90, json!({"type":"tool_execution_update","toolCallId":"write","toolName":"write",
+            "partialResult":{"content":[{"type":"text","text":"Writing 11 bytes to notes.txt..."}]}
+        }));
+        assert_eq!(&writing["messages"][0]["id"], &pending["messages"][0]["id"]);
+        assert_eq!(writing["messages"][0]["activity"]["preview"], json!({
+            "kind":"write","input":"ready 🚀\n","output":"Writing 11 bytes to notes.txt...","startedAt":80
+        }));
+    }
+
+    #[test]
+    fn omp_live_preview_shows_edit_diff_frames_and_stops_abandoned_pending_calls() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let mut frame = |at, value| omp_frame(&sink, &mut mapper, at, value);
+        frame(10, tool_block(0, "toolcall_start", json!({
+            "block":{"id":"edit","name":"edit","arguments":{},"type":"toolCall","customWireName":"apply_patch"}
+        })));
+        let input = "[notes.txt#ABCD]\nPUT 1.=1:\n+new\n";
+        frame(20, tool_block(0, "toolcall_delta", json!({"delta":input})));
+        let updating = frame(25, json!({"type":"tool_stream_update","toolCallId":"edit","toolName":"edit",
+            "update":{"streaming":true,"files":[{"path":"notes.txt","diff":"-old\n+new"}]}
+        }));
+        assert_eq!(updating["messages"][0]["activity"]["preview"], json!({
+            "kind":"edit","input":input,"output":"-old\n+new"
+        }));
+        frame(30, tool_block(0, "toolcall_end", json!({
+            "toolCall":{"id":"edit","name":"edit","arguments":{"input":input},"type":"toolCall"}
+        })));
+        frame(40, json!({"type":"tool_execution_start","toolCallId":"edit","toolName":"edit","args":{"input":input}}));
+        let result = frame(50, json!({"type":"tool_execution_end","toolCallId":"edit","toolName":"edit",
+            "result":{"content":[{"type":"text","text":"Patched notes.txt"}],"details":{"diff":"@@ -1 +1 @@\n-old\n+new"}}
+        }));
+        assert_eq!(result["messages"][0]["activity"]["preview"]["output"], "@@ -1 +1 @@\n-old\n+new");
+        assert!(result["messages"][0]["text"].as_str().unwrap().contains("Patched notes.txt"));
+        frame(60, tool_block(1, "toolcall_start", json!({
+            "block":{"id":"second","name":"edit","arguments":{},"type":"toolCall"}
+        })));
+        frame(70, tool_block(1, "toolcall_delta", json!({"delta":r#""+different\nline"#})));
+        let stopped = frame(80, json!({"type":"prompt_result","agentInvoked":true,"status":"aborted"}));
+        assert_eq!(stopped["messages"][1]["activity"]["status"], "cancelled");
+        assert_eq!(stopped["messages"][1]["activity"]["durationMs"], Value::Null);
+        assert_eq!(stopped["messages"][1]["activity"]["preview"], json!({
+            "kind":"edit","input":"+different\nline","output":""
+        }));
     }
 
     #[test]
