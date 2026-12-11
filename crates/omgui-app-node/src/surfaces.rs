@@ -15,13 +15,17 @@ use bytes::Bytes;
 use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
+use omgui_app::Application;
+use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::surface::{
     Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceMode, SurfaceUri,
 };
+use omgui_contracts_harness::SessionConfig;
+use omgui_mcp::{Manager, Registry};
 use omgui_settings::app::BrowserCapture;
 use omgui_surfaces::docs::{Format, LinkTarget, Paged, open_pages};
 use omgui_surfaces::pixels::{self, MAX_EDGE};
-use omgui_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, Opened, SurfaceHub, normalize_url, visible_to};
+use omgui_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, normalize_url, visible_to};
 use omgui_util::LockExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -73,11 +77,16 @@ struct Paper {
 struct Surfaces {
     hub: Arc<SurfaceHub>,
     data_dir: PathBuf,
+    /// The app's MCP client, so surfaces declared by configured servers are listed and reachable.
+    manager: Option<Manager>,
+    /// The MCP servers that give harness sessions the hub's surface tools, started on first use.
+    endpoint: OnceCell<Option<Arc<McpEndpoint>>>,
     revision: watch::Sender<u64>,
     viewers: Mutex<HashMap<SurfaceUri, Arc<Viewer>>>,
     files: Mutex<HashMap<SurfaceUri, File>>,
     papers: Mutex<HashMap<SurfaceUri, Arc<Paper>>>,
     pump: OnceLock<AbortHandle>,
+    mcp: OnceLock<AbortHandle>,
     closed: AtomicBool,
 }
 
@@ -240,8 +249,7 @@ fn surface_error(operation: &str) -> impl Fn(omgui_util::error::Error) -> Error 
 async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     let lease = Lease::acquire(data_dir).await?;
     let path = lease.data_dir().to_owned();
-    let cell = WORKSPACES.locked().entry(path.clone()).or_default().clone();
-    let surfaces = cell.get_or_try_init(|| Surfaces::start(path)).await?.clone();
+    let surfaces = workspace(&path).await?;
     // The hub outlives this call; holding the lease while waiting would stall workspace shutdown.
     drop(lease);
     if surfaces.closed.load(Ordering::Acquire) {
@@ -250,18 +258,74 @@ async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     Ok(surfaces)
 }
 
+/// The workspace's hub, started on first use. Runs under a caller's lease, never its own.
+async fn workspace(path: &Path) -> Result<Arc<Surfaces>> {
+    let cell = WORKSPACES.locked().entry(path.to_owned()).or_default().clone();
+    Ok(cell.get_or_try_init(|| Surfaces::start(path.to_owned())).await?.clone())
+}
+
+/// The surface MCP servers for a session launch, once they are listening.
+pub(crate) async fn endpoint_specs(data_dir: &Path, session: &str) -> Vec<McpServerSpec> {
+    let Ok(surfaces) = workspace(data_dir).await else { return Vec::new() };
+    if surfaces.closed.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    match surfaces.endpoint().await {
+        Some(endpoint) => endpoint.specs(Some(session)),
+        None => Vec::new(),
+    }
+}
+
+/// Gives a harness session the hub's surface tools, as the Rust app's launch hooks do.
+///
+/// The tools arrive as MCP servers, so only harnesses that consume MCP get them: a harness
+/// that takes host tools in-process has no hook in the headless app, and a harness without
+/// either capability can't reach the hub at all. The desktop tile still lists and drives the
+/// same surfaces; only the agent-facing tools are absent there.
+pub(crate) async fn contribute_config(
+    app: &Application,
+    data_dir: &Path,
+    harness: &str,
+    session: &str,
+    config: &mut SessionConfig,
+) {
+    let Some(adapter) = app.adapter(harness) else { return };
+    let capabilities = adapter.capabilities();
+    if !capabilities.mcp_servers || capabilities.host_tools {
+        return;
+    }
+    config.mcp_servers.extend(endpoint_specs(data_dir, session).await);
+}
+
+/// Closes the surfaces a deleted session owned, so no browser or VNC desktop outlives it.
+pub(crate) async fn close_owned(data_dir: &Path, session: &str) {
+    let Some(surfaces) = WORKSPACES.locked().get(data_dir).and_then(|cell| cell.get().cloned()) else { return };
+    let owned: Vec<_> = surfaces.hub.open_surfaces().into_iter()
+        .filter(|opened| opened.owner.as_deref() == Some(session))
+        .collect();
+    for opened in owned {
+        // Deletion continues past a surface that fails to close.
+        let _ = surfaces.hub.close(&opened.info.uri).await;
+    }
+    surfaces.prune();
+    surfaces.bump();
+}
+
 /// Closes every surface of a workspace that is shutting down, so no browser outlives it.
 pub(crate) async fn shutdown(data_dir: &Path) {
     let cell = WORKSPACES.locked().remove(data_dir);
     let Some(surfaces) = cell.and_then(|cell| cell.get().cloned()) else { return };
     surfaces.closed.store(true, Ordering::Release);
-    if let Some(pump) = surfaces.pump.get() {
-        pump.abort();
+    for task in [surfaces.pump.get(), surfaces.mcp.get()].into_iter().flatten() {
+        task.abort();
     }
     surfaces.viewers.locked().clear();
     for opened in surfaces.hub.open_surfaces() {
         // Quitting continues past a surface that fails to close.
         let _ = surfaces.hub.close(&opened.info.uri).await;
+    }
+    if let Some(manager) = &surfaces.manager {
+        manager.shutdown().await;
     }
 }
 
@@ -277,23 +341,56 @@ impl Surfaces {
             }
             Ok(config)
         }).await?;
-        let surfaces = Self::new(SurfaceHub::new(config), data_dir);
+        let manager = Manager::new(omgui_mcp::Options::default()).ok();
+        if let Some(manager) = &manager {
+            match crate::preferences::store(&data_dir) {
+                Ok(store) => {
+                    if let Err(error) = Registry::open(store, manager.clone()).await {
+                        eprintln!("Could not load MCP servers for surfaces: {error}");
+                    }
+                }
+                Err(error) => eprintln!("Could not read MCP servers for surfaces: {error}"),
+            }
+        }
+        let surfaces = Self::new(SurfaceHub::new(config), data_dir, manager);
+        if let Some(manager) = &surfaces.manager {
+            let _ = surfaces.hub.refresh_declared(manager).await;
+            let events = tokio::spawn(mcp_refresh(Arc::downgrade(&surfaces), manager.clone()));
+            let _ = surfaces.mcp.set(events.abort_handle());
+        }
         let pump = tokio::spawn(pump(Arc::downgrade(&surfaces), surfaces.hub.events()));
         let _ = surfaces.pump.set(pump.abort_handle());
         Ok(surfaces)
     }
 
-    fn new(hub: Arc<SurfaceHub>, data_dir: PathBuf) -> Arc<Self> {
+    fn new(hub: Arc<SurfaceHub>, data_dir: PathBuf, manager: Option<Manager>) -> Arc<Self> {
         Arc::new(Self {
             hub,
             data_dir,
+            manager,
+            endpoint: OnceCell::new(),
             revision: watch::channel(0).0,
             viewers: Mutex::default(),
             files: Mutex::default(),
             papers: Mutex::default(),
             pump: OnceLock::new(),
+            mcp: OnceLock::new(),
             closed: AtomicBool::new(false),
         })
+    }
+
+    /// The hub's MCP servers, so harness sessions can open and drive surfaces.
+    async fn endpoint(&self) -> Option<Arc<McpEndpoint>> {
+        let hub = Arc::clone(&self.hub);
+        self.endpoint.get_or_init(|| async move {
+            match McpEndpoint::start(hub).await {
+                Ok(endpoint) => Some(Arc::new(endpoint)),
+                Err(error) => {
+                    eprintln!("Could not start the surface MCP servers: {error}");
+                    None
+                }
+            }
+        }).await.clone()
     }
 
     fn bump(&self) {
@@ -470,6 +567,20 @@ impl Surfaces {
             return Err(Error::from_reason("The document changed on disk; it is reloading"));
         }
         self.paper(opened).await
+    }
+}
+
+/// Refreshes the surfaces configured MCP servers declare, as their tools come and go.
+async fn mcp_refresh(surfaces: Weak<Surfaces>, manager: Manager) {
+    let mut events = manager.events();
+    loop {
+        match events.recv().await {
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+        let Some(surfaces) = surfaces.upgrade() else { return };
+        let _ = surfaces.hub.refresh_declared(&manager).await;
+        surfaces.bump();
     }
 }
 
@@ -794,7 +905,7 @@ pub(crate) async fn surfaces_open_url(data_dir: String, session: Option<String>,
     let url = web_url(&url)?;
     let surfaces = surfaces(data_dir).await?;
     surfaces.ensure_running()?;
-    let opened = surfaces.hub.open_browser(&url, session).await.map_err(surface_error("Open the page"))?;
+    let opened = surfaces.hub.open_browser(&url, session.clone()).await.map_err(surface_error("Open the page"))?;
     surfaces.opened_entry(opened, session.as_deref())
 }
 
@@ -820,9 +931,9 @@ pub(crate) async fn surfaces_open_file(data_dir: String, session: Option<String>
         return surfaces.entry_json(&opened);
     }
     let opened = if html {
-        surfaces.hub.open_browser(&file_url(&path), session).await
+        surfaces.hub.open_browser(&file_url(&path), session.clone()).await
     } else {
-        surfaces.hub.open_document(&path, session).await
+        surfaces.hub.open_document(&path, session.clone()).await
     }.map_err(surface_error("Open the file"))?;
     // Refuse a file another session already has open before recording it as watched here.
     let entry = surfaces.opened_entry(opened.clone(), session.as_deref())?;
@@ -851,7 +962,7 @@ pub(crate) async fn surfaces_connect(
     let password = password.filter(|password| !password.is_empty());
     let surfaces = surfaces(data_dir).await?;
     surfaces.ensure_running()?;
-    let opened = surfaces.hub.open_vm(&address, password, session).await
+    let opened = surfaces.hub.open_vm(&address, password, session.clone()).await
         .map_err(surface_error(&format!("Connect to {address}")))?;
     surfaces.opened_entry(opened, session.as_deref())
 }
@@ -866,7 +977,7 @@ pub(crate) async fn surfaces_open_available(data_dir: String, session: Option<St
     if surfaces.hub.opened(&uri).is_some() {
         return surfaces.entry_json(&surfaces.visible(&uri, session.as_deref())?);
     }
-    let opened = surfaces.hub.open(&uri, session).await.map_err(surface_error("Open the surface"))?;
+    let opened = surfaces.hub.open(&uri, session.clone()).await.map_err(surface_error("Open the surface"))?;
     surfaces.opened_entry(opened, session.as_deref())
 }
 
@@ -950,9 +1061,12 @@ pub(crate) async fn surfaces_frame(
 
 /// The tile stopped showing the surface: stop composing its frames until asked again.
 #[napi]
-pub(crate) async fn surfaces_release(data_dir: String, uri: String) -> Result<()> {
+pub(crate) async fn surfaces_release(data_dir: String, session: Option<String>, uri: String) -> Result<()> {
+    let session = session_arg(session)?;
     let uri = uri_arg(&uri)?;
     let surfaces = surfaces(data_dir).await?;
+    // Only a session that can see the surface stops its pictures for the tile.
+    surfaces.visible(&uri, session.as_deref())?;
     surfaces.viewers.locked().remove(&uri);
     Ok(())
 }
@@ -963,6 +1077,9 @@ pub(crate) async fn surfaces_input(data_dir: String, session: Option<String>, ur
     let uri = uri_arg(&uri)?;
     let input = parse_input(&input)?;
     let surfaces = surfaces(data_dir).await?;
+    // Owner and visibility decide whose surface this is; the surface's own mode decides
+    // whether it takes input at all. A shared (unowned) view grants no control a view-only
+    // surface wouldn't accept: documents and other view-only surfaces refuse in `input`.
     let opened = surfaces.pixel(&uri, session.as_deref())?;
     let viewer = surfaces.viewer(&opened)?;
     drop(surfaces);

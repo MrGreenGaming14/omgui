@@ -337,7 +337,7 @@ struct Settings<'a> {
     harnesses: Vec<HarnessSetting>,
 }
 
-fn store(dir: &Path) -> Result<ConfigStore> {
+pub(crate) fn store(dir: &Path) -> Result<ConfigStore> {
     let store = ConfigStore::in_dir(dir);
     entry(store.path(), false).map_err(|e| operation_error("Check app config", e))?;
     Ok(store)

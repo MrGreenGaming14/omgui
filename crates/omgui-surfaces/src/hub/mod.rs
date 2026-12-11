@@ -222,7 +222,20 @@ impl SurfaceHub {
         }
     }
 
+    /// The surface a VNC address would open, before any credentials are stored for it.
+    pub fn vm_uri(&self, address: &str) -> Result<SurfaceUri> {
+        self.vnc.uri(address)
+    }
+
     pub async fn open_vm(&self, address: &str, password: Option<String>, owner: Option<String>) -> Result<Opened> {
+        // Another session's desktop keeps its credentials: refuse before `add` stores them.
+        let uri = self.vnc.uri(address)?;
+        if let Some(existing) = self.opened(&uri) {
+            if !visible_to(existing.owner.as_deref(), owner.as_deref()) {
+                return Err(Error::new(Errc::Rejected, format!("{uri} belongs to another session")));
+            }
+            return Ok(existing);
+        }
         let uri = self.vnc.add(address, password)?;
         self.open(&uri, owner).await
     }

@@ -125,6 +125,131 @@ test('zoom steps stay in range and links are found under a page point', () => {
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
 
+const noModifiers = {shift: false, ctrl: false, alt: false, meta: false};
+const keyPress = (key: string, code: string): SurfaceInput => ({kind: 'key', key, code, pressed: true, modifiers: noModifiers});
+const keyRelease = (key: string, code: string): SurfaceInput => ({kind: 'key', key, code, pressed: false, modifiers: noModifiers});
+const buttonPress = (x: number, y: number): SurfaceInput =>
+  ({kind: 'mouseButton', x, y, button: 'left', pressed: true, modifiers: noModifiers});
+const buttonRelease = (x: number, y: number): SurfaceInput =>
+  ({kind: 'mouseButton', x, y, button: 'left', pressed: false, modifiers: noModifiers});
+
+test('losing focus releases the keys and buttons the surface still holds, once', async () => {
+  const sent: SurfaceInput[] = [];
+  const queue = new InputQueue(async input => { sent.push(input); }, error => assert.fail(String(error)));
+  queue.push(keyPress('Control', 'ControlLeft'));
+  queue.push(buttonPress(10, 20));
+  await settled();
+  assert.equal(sent.length, 2);
+  queue.releaseHeld();
+  queue.releaseHeld();
+  await settled();
+  assert.deepEqual(sent.slice(2), [buttonRelease(10, 20), keyRelease('Control', 'ControlLeft')],
+    'the newest press is let go first, and a second release sends nothing more');
+});
+
+test('a normal release is not sent twice when focus or capture is lost', async () => {
+  const sent: SurfaceInput[] = [];
+  const queue = new InputQueue(async input => { sent.push(input); }, error => assert.fail(String(error)));
+  queue.push(keyPress('Shift', 'ShiftLeft'));
+  queue.push(keyRelease('Shift', 'ShiftLeft'));
+  await settled();
+  queue.releaseHeld();
+  await settled();
+  assert.equal(sent.length, 2, 'focus loss has nothing left to release');
+
+  queue.push(keyPress('Shift', 'ShiftLeft'));
+  await settled();
+  queue.releaseHeld();
+  queue.push(keyRelease('Shift', 'ShiftLeft'));
+  await settled();
+  assert.deepEqual(sent.slice(2).map(input => input.kind === 'key' && input.pressed), [true, false],
+    'the physical release arriving after the focus loss is dropped');
+});
+
+test('losing pointer capture releases only the button, where the pointer last was', async () => {
+  const sent: SurfaceInput[] = [];
+  const queue = new InputQueue(async input => { sent.push(input); }, error => assert.fail(String(error)));
+  queue.push(keyPress('Shift', 'ShiftLeft'));
+  queue.push(buttonPress(1, 2));
+  queue.push({kind: 'mouseMove', x: 30, y: 40});
+  await settled();
+  queue.releaseHeld(['button']);
+  await settled();
+  assert.deepEqual(sent.at(-1), buttonRelease(30, 40));
+  queue.releaseHeld();
+  await settled();
+  assert.deepEqual(sent.at(-1), keyRelease('Shift', 'ShiftLeft'), 'the held key is still released on focus loss');
+});
+
+test('a key still queued when focus is lost is pressed and released in order', async () => {
+  const sent: SurfaceInput[] = [];
+  let open!: () => void;
+  const blocked = new Promise<void>(resolve => { open = resolve; });
+  const queue = new InputQueue(async input => {
+    if (sent.length === 0) await blocked;
+    sent.push(input);
+  }, error => assert.fail(String(error)));
+  queue.push({kind: 'mouseMove', x: 1, y: 1});
+  queue.push(keyPress('Shift', 'ShiftLeft'));
+  queue.releaseHeld();
+  open();
+  await settled();
+  assert.deepEqual(sent, [{kind: 'mouseMove', x: 1, y: 1}, keyPress('Shift', 'ShiftLeft'),
+    keyRelease('Shift', 'ShiftLeft')]);
+});
+
+test('closing the queue drops stale input but releases what the surface received', async () => {
+  const sent: SurfaceInput[] = [];
+  let open!: () => void;
+  const blocked = new Promise<void>(resolve => { open = resolve; });
+  const queue = new InputQueue(async input => {
+    if (sent.length === 0) await blocked;
+    sent.push(input);
+  }, error => assert.fail(String(error)));
+  queue.push(keyPress('Control', 'ControlLeft'));
+  queue.push({kind: 'mouseMove', x: 5, y: 6});
+  queue.push(buttonPress(5, 6));
+  queue.push({kind: 'text', text: 'x'});
+  queue.push(keyPress('Alt', 'AltLeft'));
+  queue.close();
+  queue.push(keyPress('Shift', 'ShiftLeft'));
+  open();
+  await settled();
+  assert.deepEqual(sent, [keyPress('Control', 'ControlLeft'), keyRelease('Control', 'ControlLeft')],
+    'the press in flight is released; input never sent is dropped, including a queued press');
+});
+
+test('closing keeps a release queued behind a delivered press', async () => {
+  const sent: SurfaceInput[] = [];
+  let open!: () => void;
+  const blocked = new Promise<void>(resolve => { open = resolve; });
+  const queue = new InputQueue(async input => {
+    if (sent.length === 0) await blocked;
+    sent.push(input);
+  }, error => assert.fail(String(error)));
+  queue.push(keyPress('Tab', 'Tab'));
+  queue.push(keyRelease('Tab', 'Tab'));
+  queue.push({kind: 'text', text: 'y'});
+  queue.close();
+  open();
+  await settled();
+  assert.deepEqual(sent, [keyPress('Tab', 'Tab'), keyRelease('Tab', 'Tab')]);
+});
+
+test('a closing surface releases through its own queue, never the surface shown next', async () => {
+  const first: SurfaceInput[] = [];
+  const second: SurfaceInput[] = [];
+  const older = new InputQueue(async input => { first.push(input); }, error => assert.fail(String(error)));
+  const newer = new InputQueue(async input => { second.push(input); }, error => assert.fail(String(error)));
+  older.push(keyPress('Meta', 'MetaLeft'));
+  await settled();
+  older.close();
+  newer.push(keyPress('Shift', 'ShiftLeft'));
+  await settled();
+  assert.deepEqual(first.map(input => input.kind === 'key' && input.pressed), [true, false]);
+  assert.deepEqual(second.map(input => input.kind === 'key' && input.pressed), [true]);
+});
+
 function snapshot(revision: string): SurfacesSnapshot {
   return {
     revision, browser: null, capture: 'screencast', virtualDisplayUnavailable: null, capturePending: false, open: [], available: [],

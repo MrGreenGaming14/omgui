@@ -27,7 +27,7 @@ export interface SurfacesNative {
   surfacesSetCapture(dataDir: string, capture: string): Promise<void>;
   surfacesFrame(dataDir: string, session: string | null, uri: string, generation: number | null, waitMs: number):
     Promise<NativeSurfaceFrame | null | undefined>;
-  surfacesRelease(dataDir: string, uri: string): Promise<void>;
+  surfacesRelease(dataDir: string, session: string | null, uri: string): Promise<void>;
   surfacesInput(dataDir: string, session: string | null, uri: string, input: string): Promise<void>;
   surfacesDocument(dataDir: string, session: string | null, uri: string): Promise<string>;
   surfacesPage(dataDir: string, session: string | null, uri: string, version: number, page: number, scale: number): Promise<Buffer>;
@@ -81,7 +81,7 @@ export function registerSurfaces(handle: DesktopHandle, native: SurfacesNative, 
     const data = frame.data ? new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength) : null;
     return parseSurfaceFrame({...frame, data, problem: frame.problem ?? null});
   });
-  handle(surfacesRequests.surfacesRelease, (_window, uri) => native.surfacesRelease(dataDir, uri));
+  handle(surfacesRequests.surfacesRelease, (_window, session, uri) => native.surfacesRelease(dataDir, session, uri));
   handle(surfacesRequests.surfacesInput, (_window, session, uri, input) =>
     native.surfacesInput(dataDir, session, uri, JSON.stringify(input)));
   handle(surfacesRequests.surfacesDocument, async (_window, session, uri) =>

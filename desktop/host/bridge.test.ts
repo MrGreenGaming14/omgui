@@ -198,7 +198,7 @@ test('Surfaces open and close only on a user gesture and reject local paths, sch
   await api.surfacesSnapshot('local-session', null, 0);
   await api.surfacesFrame(null, uri, 3, 1_000);
   await api.surfacesInput('local-session', uri, {kind: 'mouseMove', x: 4, y: 5});
-  await api.surfacesRelease(uri);
+  await api.surfacesRelease('local-session', uri);
   assert.equal(invoke.mock.callCount(), 4);
   await assert.rejects(api.surfacesOpenUrl(null, 'example.com'), /requires a user gesture/);
   await assert.rejects(api.surfacesOpenFile(null), /requires a user gesture/);

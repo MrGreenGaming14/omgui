@@ -225,9 +225,7 @@ function Launcher({api, sessionId, snapshot, pending, error, run}: {
         <Heading level={3}>From MCP servers</Heading>
         {declared.length > 0
           ? <OfferList offers={declared} busy={busy} onOpen={openOffer} />
-          : <Text type="supporting" color="secondary">
-            Surfaces declared by MCP servers aren’t listed in the desktop tile yet.
-          </Text>}
+          : <Text type="supporting" color="secondary">No MCP server declares a surface.</Text>}
       </VStack>
     </VStack>
   );
@@ -260,10 +258,18 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
   const dragging = useRef(0);
   const uri = entry.uri;
 
+  // A queue belongs to this surface only while the tile shows it: hiding the tile or
+  // leaving the surface lets go of held input and stops input the surface never saw.
   const queue = useMemo(() => new InputQueue(
     input => api.surfacesInput(sessionId, uri, input),
     error => setProblem(errorMessage(error)),
-  ), [api, sessionId, uri]);
+  ), [api, isVisible, sessionId, uri]);
+
+  useEffect(() => () => {
+    held.current = [];
+    dragging.current = 0;
+    queue.close();
+  }, [queue]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -293,7 +299,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
     // Unmounting or hiding the tile stops the host composing this surface's frames.
     return () => {
       disposed = true;
-      void api.surfacesRelease(uri).catch(() => {});
+      void api.surfacesRelease(sessionId, uri).catch(() => {});
     };
   }, [api, isVisible, sessionId, uri]);
 
@@ -375,6 +381,18 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
     queue.push(input);
   };
 
+  // Losing focus or the pointer ends the gesture on the surface, whose own release never
+  // arrives when the pointer is captured elsewhere or let go outside the canvas.
+  const releaseAll = () => {
+    held.current = [];
+    dragging.current = 0;
+    queue.releaseHeld();
+  };
+  const releasePointer = () => {
+    dragging.current = 0;
+    queue.releaseHeld(['button']);
+  };
+
   return (
     <VStack className="surfaces-body" gap={1} padding={2} minHeight={0}>
       {problem && <Banner status="warning" container="section" role="status" collapsible={false} title={problem} />}
@@ -384,10 +402,12 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
         onPointerDown={event => onPointer(event, true)}
         onPointerUp={event => onPointer(event, false)}
         onPointerMove={event => onPointer(event, null)}
+        onPointerCancel={releasePointer}
+        onLostPointerCapture={releasePointer}
         onContextMenu={event => event.preventDefault()}
         onKeyDown={event => onKey(event, true)}
         onKeyUp={event => onKey(event, false)}
-        onBlur={() => { held.current = []; }} />
+        onBlur={releaseAll} />
       <Text type="supporting" color="secondary" hasTabularNumbers>
         {kindLabel(entry.server, entry.mode)}{size ? ` · ${size.width}×${size.height}` : ' · Waiting for the first frame…'}
         {entry.shared ? ' · Shared with every session' : ''}

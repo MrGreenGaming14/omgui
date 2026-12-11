@@ -377,8 +377,10 @@ async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
     }).await
 }
 
-pub(crate) async fn start(lease: &Lease, harness: &str, config: SessionConfig) -> Result<()> {
+pub(crate) async fn start(lease: &Lease, harness: &str, mut config: SessionConfig) -> Result<()> {
     let app = lease.load().await?;
+    let session = config.session_id.clone();
+    crate::surfaces::contribute_config(&app, lease.data_dir(), harness, &session, &mut config).await;
     launch(installation(lease, harness).await?, config, |config| app.start(harness, config)).await
         .map(drop).map_err(|e| operation_error("Start session", e))
 }
@@ -390,12 +392,16 @@ pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Re
         let app = app.clone();
         move || Ok(app.snapshot(&id).ok().and_then(|dom| dom.root()?.str_attr(attr::HARNESS).map(str::to_owned)))
     }).await?;
-    let managed = match harness {
-        Some(harness) => installation(lease, &harness).await?,
-        None => None, // Resume reports the actual missing/invalid journal error.
+    let managed = match harness.as_deref() {
+        Some(harness) => {
+            let mut config = config;
+            crate::surfaces::contribute_config(&app, lease.data_dir(), harness, id, &mut config).await;
+            launch(installation(lease, harness).await?, config, |config| app.resume(id, config)).await
+        }
+        // Resume reports the actual missing/invalid journal error.
+        None => launch(None, config, |config| app.resume(id, config)).await,
     };
-    launch(managed, config, |config| app.resume(id, config)).await
-        .map(drop).map_err(|e| operation_error("Resume session", e))
+    managed.map(drop).map_err(|e| operation_error("Resume session", e))
 }
 
 #[cfg(test)]

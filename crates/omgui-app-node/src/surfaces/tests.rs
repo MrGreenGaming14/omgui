@@ -26,6 +26,28 @@ fn decoded(encoded: &Encoded) -> RgbaImage {
 }
 
 #[test]
+fn a_vnc_uri_is_checked_before_credentials_are_stored() {
+    let server = omgui_surfaces::vnc::RfbServer::default();
+    assert_eq!(server.uri("localhost:5900").unwrap().as_str(), "surface://vm/localhost:5900");
+    assert!(server.list().is_empty(), "checking an address stores nothing");
+    assert!(server.uri("localhost").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_session_takes_its_surfaces_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("picture.png");
+    std::fs::write(&image, RgbaImage::filled(2, 2, [1, 2, 3, 255]).to_png().unwrap()).unwrap();
+    let surfaces = workspace(dir.path()).await.unwrap();
+    let opened = surfaces.hub.open_document(&image, Some("gone".into())).await.unwrap();
+    assert!(surfaces.hub.opened(&opened.info.uri).is_some());
+    close_owned(dir.path(), "gone").await;
+    assert!(surfaces.hub.opened(&opened.info.uri).is_none(), "a deleted session leaves no surface open");
+    assert!(surfaces.hub.open_surfaces().is_empty());
+    shutdown(dir.path()).await;
+}
+
+#[test]
 fn a_rebuilt_viewer_offers_a_newer_picture_than_the_expired_one() {
     let expired = Viewer::new();
     expired.show(&frame(2, 2, full(2, 2), Encoding::Rgba, [4; 16].to_vec()));
@@ -157,7 +179,7 @@ async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("picture.png");
     std::fs::write(&image, RgbaImage::filled(3, 2, [10, 20, 30, 255]).to_png().unwrap()).unwrap();
-    let surfaces = Surfaces::new(test_hub(dir.path()), dir.path().to_owned());
+    let surfaces = Surfaces::new(test_hub(dir.path()), dir.path().to_owned(), None);
 
     let opened = surfaces.hub.open_document(&image, Some("a".into())).await.unwrap();
     let uri = opened.info.uri.clone();

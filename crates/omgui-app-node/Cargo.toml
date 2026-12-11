@@ -18,10 +18,12 @@ napi = { version = "3", features = ["tokio_rt"] }
 napi-derive = "3"
 omgui-app = { path = "../omgui-app" }
 omgui-bus = { path = "../omgui-bus" }
+omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-harness.workspace = true
+omgui-mcp = { path = "../omgui-mcp" }
 omgui-models = { path = "../omgui-models" }
 omgui-p2p = { path = "../omgui-p2p" }
 omgui-projects = { path = "../omgui-projects" }

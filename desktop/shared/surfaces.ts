@@ -117,7 +117,7 @@ export interface SurfacesApi {
   surfacesClose(sessionId: string | null, uri: string): Promise<void>;
   surfacesSetCapture(capture: BrowserCapture): Promise<void>;
   surfacesFrame(sessionId: string | null, uri: string, generation: number | null, waitMs: number): Promise<SurfaceFrame | null>;
-  surfacesRelease(uri: string): Promise<void>;
+  surfacesRelease(sessionId: string | null, uri: string): Promise<void>;
   surfacesInput(sessionId: string | null, uri: string, input: SurfaceInput): Promise<void>;
   surfacesDocument(sessionId: string | null, uri: string): Promise<SurfaceDocument>;
   surfacesPage(sessionId: string | null, uri: string, version: number, page: number, scale: number): Promise<Uint8Array>;
@@ -291,7 +291,8 @@ export const surfacesRequests = {
   surfacesFrame: surfaceRequest('surfacesFrame', 4, ([session, uri, generation, wait]): [string | null, string, number | null, number] =>
     [parseSurfaceSession(session), parseSurfaceUri(uri),
       generation === null ? null : int(generation, 0, Number.MAX_SAFE_INTEGER, 'frame generation'), parseWait(wait)]),
-  surfacesRelease: surfaceRequest('surfacesRelease', 1, ([uri]): [string] => [parseSurfaceUri(uri)]),
+  surfacesRelease: surfaceRequest('surfacesRelease', 2, ([session, uri]): [string | null, string] =>
+    [parseSurfaceSession(session), parseSurfaceUri(uri)]),
   surfacesInput: surfaceRequest('surfacesInput', 3, ([session, uri, input]): [string | null, string, SurfaceInput] =>
     [parseSurfaceSession(session), parseSurfaceUri(uri), parseSurfaceInput(input)]),
   surfacesDocument: surfaceRequest('surfacesDocument', 2, ([session, uri]): [string | null, string] =>
