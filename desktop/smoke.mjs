@@ -288,10 +288,10 @@ async function seed() {
     await native.send(data, orchardId, orchard.prompt);
     await expectReply(orchardId, orchard.reply, false);
     if (localImagesOnly) {
-      const png = await seedLocalImages(join(root, 'orchard'));
+      const images = await seedLocalImages(join(root, 'orchard'));
       await native.send(data, orchardId, localImageTurn.prompt);
       await expectReply(orchardId, localImageTurn.heading, false);
-      await native.send(data, orchardId, '', [png]);
+      await native.send(data, orchardId, '', images);
       await waitFor(async () => {
         const {working, messages} = JSON.parse(await native.transcript(data, orchardId));
         return !working && messages.some(message => message.role === 'user' && message.images?.[0]?.key);
@@ -1189,7 +1189,8 @@ async function exerciseFeedback(window) {
     composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images'));
   pressKey(contents, 'Enter');
   await expectPage(contents, 'follow-up waiting for editing', ({transcript}) =>
-    transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays'));
+    transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays') &&
+    transcript.querySelector('.queued-bubble canvas')?.width === 1);
   await typeMessage(contents, 'Keep this note too');
   await clickButton(contents, 'Edit queued message', 'transcript');
   await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>

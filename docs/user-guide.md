@@ -28,6 +28,8 @@ Use **Add tile → Live Agents** in Electron (or **Open Live Agents tab**, Alt+A
 
 Use **Add tile → Background Jobs** in Electron (or **Open Background Jobs tab** in Iced) for shell jobs reported by the active session, sorted newest first. Expand a row to see the output tail (with **Show all** when truncated), and check its status and exit code rather than assuming output means success. **Stop** and **Cancel** appear only when the job offers a stop path; cancelling a shell job can interrupt the turn that runs it. Neither tile is a list of every process on your computer.
 
+Chat and Background Jobs preserve basic ANSI colors and emphasis when the harness supplies them. If the harness strips formatting before sending output, both views show plain text.
+
 ## Side questions and Harnesses
 
 Use **Add tile → Side questions** in Electron to ask out-of-band questions and follow-ups against a live `omp` session without interrupting its main turn. You can ask new questions, follow up on existing question cards, or **Cancel** an in-flight question. Unstarted sessions show a prompt to send a first message, and non-`omp` sessions report that side questions require `omp`.
@@ -132,7 +134,7 @@ After a turn finishes in the session you're viewing, a small model (OMP's `@smol
 
 ## Files and Surfaces
 
-In desktop Chat, paste PNGs and send them with or without text. **Open image 1**, **Open image 2**, and so on inspect the images in send order, including when you reopen the session. Press **Esc** to return to the same button. Inspection does not resend the prompt.
+In desktop Chat, paste or attach PNGs and send them with or without text. Previews appear in the message, including when you reopen the session. Click a preview or focus it and press **Enter** to inspect the full image. Press **Esc** to return to the preview. Inspection does not resend the prompt.
 
 For assistant Markdown, a PNG image reference and an ordinary link to the same PNG each have their own **Open** button when the file is available inside the local session folder. If it is missing, restore the file and choose **Retry**. Chat does not fetch remote images or open a system viewer.
 

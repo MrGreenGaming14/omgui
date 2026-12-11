@@ -14,14 +14,13 @@ import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
-import {pngSize} from '../shared/png';
 import {MessageContent} from './ConversationContent';
 import {DecisionCards} from './DecisionCard';
 import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
-import {ImageInspector} from './ImageInspector';
+import {ChatImage} from './ImageInspector';
 import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
@@ -92,7 +91,7 @@ function useTranscript(id: string | null, revision: number, sending: boolean, ch
 export type QueuedAction = 'edit' | 'cancel';
 
 type QueuedControls = {
-  queued?: ReadonlyMap<string, {withdrawal?: {action: QueuedAction}}>;
+  queued?: ReadonlyMap<string, {draft: Draft; withdrawal?: {action: QueuedAction}}>;
   withdrawQueued: (sessionId: string, rowId: string, action: QueuedAction) => void;
 };
 
@@ -109,15 +108,19 @@ function CopyMessageButton({text}: {text: string}) {
     onClick={() => void copy(text)} />;
 }
 
-function PendingMessage({role, text, files, onWithdraw, withdrawing}: Transcript['messages'][number] & {
-  onWithdraw?: (action: QueuedAction) => void; withdrawing?: boolean;
+function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Transcript['messages'][number] & {
+  draft?: Draft; onWithdraw?: (action: QueuedAction) => void; withdrawing?: boolean;
 }) {
+  const images = draft && activeImages(draft);
   return (
     <ChatMessage sender="user">
       <ChatMessageBubble className="user-bubble queued-bubble">
         <VStack gap={1}>
           <Text type="supporting" weight="semibold" color="secondary">{role === 'sending' ? 'Sending…' : 'Queued · Not sent yet'}</Text>
           {text && <MessageContent role={role} text={text} />}
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" className="sent-images">
+            {images.map(({file, number}) => <ChatImage key={number} name={`Image #${number}`} file={file} />)}
+          </HStack>}
           {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
             {files.map((file, index) => (
               <Token key={`${file.name}:${index}`} size="sm" label={file.name}
@@ -170,16 +173,12 @@ const Message = memo(function Message({sessionId, role, text, images, files, act
                 endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
             ))}
           </HStack>}
-          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center" className="sent-images">
             {images.map(({key, label}, index) => {
               if (!key) return <Text key={index}>{label} unavailable</Text>;
               const number = numberByIndex?.[index];
               const name = number === undefined ? label : `Image #${number}`;
-              const inspector = <ImageInspector key={key} label={`Open ${name.toLowerCase()}`} alt={name}
-                load={() => window.omgui.sentImage(sessionId, key).then(bytes => {
-                  const size = bytes && pngSize(bytes);
-                  return bytes && size ? {bytes, ...size, format: 'PNG' as const} : null;
-                })} />;
+              const inspector = <ChatImage key={key} name={name} session={sessionId} imageKey={key} />;
               return number === undefined ? inspector : <VStack key={key} gap={0} className="sent-image-border"
                 data-image-color={imageColor(number)} data-image-number={number}>{inspector}</VStack>;
             })}
@@ -438,11 +437,17 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
       ? current?.session === id && current.token.kind === token.kind && sameCompletion(current.token, token) ? current : {session: id, token}
       : null);
   }
+  // setRangeText bypasses React's value tracker. A subsequent native deletion
+  // back to the old value can then leave the removed image in the draft.
+  function setEditorValue(input: HTMLTextAreaElement, text: string, caret: number) {
+    input.value = text;
+    input.setSelectionRange(caret, caret);
+  }
   function replaceDraftText(input: HTMLTextAreaElement, start: number, end: number, value: string) {
     input.setSelectionRange(start, end);
     // Use Chromium's editor operation so the replacement participates in Undo.
     if (!input.ownerDocument.execCommand('insertText', false, value)) {
-      input.setRangeText(value, start, end, 'end');
+      setEditorValue(input, input.value.slice(0, start) + value + input.value.slice(end), start + value.length);
       updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
     }
   }
@@ -581,7 +586,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     drafts.setError(id, undefined);
     input.focus({preventScroll: true});
     if (imageResult.inserted && !input.ownerDocument.execCommand('insertText', false, imageResult.inserted)) {
-      input.setRangeText(imageResult.inserted, start, end, 'end');
+      setEditorValue(input, fileResult.draft.text, start + imageResult.inserted.length);
     }
     updateDraft(id, fileResult.draft);
     return undefined;
@@ -729,15 +734,16 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   const first = messages ? activityPageStart(messages, Math.min(start ?? Infinity, Math.max(0, count - messagePageSize))) : 0;
   if (count && start !== first) setStart(first);
   const firstRef = useRef(first);
-  const bottomOffset = useRef<number | undefined>(undefined);
+  const earlier = useRef<HTMLButtonElement>(null);
+  const bottomOffset = useRef<number | 'top' | undefined>(undefined);
 
-  const prepend = useCallback((all: boolean) => {
+  const prepend = useCallback((mode: 'page' | 'all' | 'home') => {
     const scroller = ref.current;
     if (!scroller || !firstRef.current) return;
-    bottomOffset.current = scroller.scrollHeight - scroller.scrollTop;
-    setStart(all ? 0 : Math.max(0, firstRef.current - messagePageSize));
+    bottomOffset.current = mode === 'home' ? 'top' : scroller.scrollHeight - scroller.scrollTop;
+    setStart(mode === 'page' ? Math.max(0, firstRef.current - messagePageSize) : 0);
   }, []);
-  const revealHistory = useCallback(() => prepend(true), [prepend]);
+  const revealHistory = useCallback(() => prepend('all'), [prepend]);
 
   useLayoutEffect(() => {
     firstRef.current = first;
@@ -746,7 +752,8 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     if (!scroller || offset === undefined) return;
     bottomOffset.current = undefined;
     // Keep the same line in view even when browser scroll anchoring is off.
-    scroller.scrollTop = scroller.scrollHeight - offset;
+    scroller.scrollTop = offset === 'top' ? 0 : scroller.scrollHeight - offset;
+    if (offset === 'top') followingRef.current = false;
     lastTopRef.current = scroller.scrollTop;
     if (id && !followingRef.current) positions.set(id, {first, top: scroller.scrollTop});
   }, [first, id, positions]);
@@ -771,7 +778,10 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
         // Don't save intermediate positions while Astryx is following new content.
         positions.set(id, {first: firstRef.current, top: scrollTop});
         followingRef.current = false;
-        if (scrollTop < lastTopRef.current && scrollTop < scroller.clientHeight / 2) prepend(false);
+        // Tabbing onto the paging control also scrolls it into view. Don't
+        // remove it from under the keyboard user before they activate it.
+        if (scrollTop < lastTopRef.current && scrollTop < scroller.clientHeight / 2 &&
+            scroller.ownerDocument.activeElement !== earlier.current) prepend('page');
       }
       lastTopRef.current = scrollTop;
     };
@@ -843,7 +853,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     return () => observer.disconnect();
   }, [id, ready, hasComposer, positions]);
 
-  return {scroll: ref, first, prepend, revealHistory};
+  return {scroll: ref, first, earlier, prepend, revealHistory};
 }
 
 type ChatProps = {
@@ -877,7 +887,7 @@ function Conversation({options, read, messages, shown, detached, positions, need
       <Heading level={2}>What should we work on?</Heading>
     </VStack>
   );
-  const {scroll, first, prepend, revealHistory} = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions),
+  const {scroll, first, earlier, prepend, revealHistory} = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions),
     Boolean(composer), positions, messages);
   const transcript = useRef<HTMLDivElement>(null);
   const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll, revealHistory);
@@ -896,7 +906,7 @@ function Conversation({options, read, messages, shown, detached, positions, need
       const message = messages[index];
       if (message.role === 'sending' || message.role === 'queued') {
         const item = queued?.get(message.id);
-        rows.push(<PendingMessage key={message.id} {...message} withdrawing={item?.withdrawal !== undefined}
+        rows.push(<PendingMessage key={message.id} {...message} draft={item?.draft} withdrawing={item?.withdrawal !== undefined}
           onWithdraw={id && item ? action => withdrawQueued(id, message.id, action) : undefined} />);
         continue;
       }
@@ -939,14 +949,31 @@ function Conversation({options, read, messages, shown, detached, positions, need
         <ChatLayout
           ref={scroll}
           className="chat-layout"
+          onClick={event => {
+            const doc = event.currentTarget.ownerDocument;
+            if (doc.activeElement === doc.body && doc.getSelection()?.isCollapsed &&
+                !(event.target as Element).closest('.composer-area, button, a, input, textarea, dialog')) {
+              transcript.current?.focus({preventScroll: true});
+            }
+          }}
           density="balanced"
           emptyState={emptyState}
           composer={composer}
         >
           {messages?.length || decisions || readFailed ? (
-            <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
+            <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}
+              onKeyDown={event => {
+                if (!first || event.key !== 'Home' || event.shiftKey || event.altKey || event.metaKey ||
+                    (event.target !== event.currentTarget && event.target !== earlier.current)) return;
+                event.preventDefault();
+                event.currentTarget.focus({preventScroll: true});
+                prepend('home');
+              }}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
-              {first > 0 && <Button label="Show earlier messages" variant="ghost" size="sm" onClick={() => prepend(false)} />}
+              {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={() => {
+                transcript.current?.focus({preventScroll: true});
+                prepend('page');
+              }} />}
               {messageRows}
               {decisions}
             </ChatMessageList>

@@ -4,6 +4,8 @@ import {Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, use
 import {tokenize} from '@astryxdesign/core/CodeBlock';
 import {VStack} from '@astryxdesign/core/Layout';
 import type {TranscriptActivityPreview} from '../shared/api';
+import {paintTerminalRange} from './terminalOutputText';
+import {parseTerminalOutput, type TerminalOutput} from './terminalPalette';
 import {type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
 
 // One lexical unit per tick in an ordinary batch. Large batches catch up in
@@ -173,10 +175,13 @@ function previewRows(text: string, mode: PreviewMode, language: string | undefin
   return rows;
 }
 
-const PreviewLine = memo(function PreviewLine({row, length}: {row: PreviewRow; length: number}) {
+const PreviewLine = memo(function PreviewLine({row, length, terminal}: {
+  row: PreviewRow; length: number; terminal?: TerminalOutput;
+}) {
   const {line, tone, sourceStart, language, changed} = row;
   const tokens = useMemo(() => language && sourceStart !== undefined
     ? tokenize(line.slice(sourceStart), language)[0] : undefined, [line, sourceStart, language]);
+  if (terminal) return <code>{paintTerminalRange(terminal, row.start, row.start + length)}</code>;
   if (!tokens?.length && !changed) return <code data-diff={tone}>{line.slice(0, length)}</code>;
 
   const parts: ReactNode[] = [];
@@ -209,8 +214,9 @@ const PreviewLine = memo(function PreviewLine({row, length}: {row: PreviewRow; l
   return <code data-diff={tone}>{parts}</code>;
 });
 
-const PreviewText = memo(function PreviewText({text, end, label, part, mode, language}: {
+const PreviewText = memo(function PreviewText({text, end, label, part, mode, language, terminal}: {
   text: string; end: number; label: string; part: 'input' | 'output'; mode: PreviewMode; language?: string;
+  terminal?: TerminalOutput;
 }) {
   const rows = useMemo(() => previewRows(text, mode, language), [text, mode, language]);
   const lastBreak = end > 0 ? text.lastIndexOf('\n', end - 1) : -1;
@@ -219,16 +225,16 @@ const PreviewText = memo(function PreviewText({text, end, label, part, mode, lan
     for (const row of rows) {
       if (row.start > lastBreak) break;
       // Keep the actual separator in the DOM for copying; the code blocks break visually.
-      lines.push(<Fragment key={row.start}><PreviewLine row={row} length={row.line.length} />{'\n'}</Fragment>);
+      lines.push(<Fragment key={row.start}><PreviewLine row={row} length={row.line.length} terminal={terminal} />{'\n'}</Fragment>);
     }
     return lines;
-  }, [rows, lastBreak]);
+  }, [rows, lastBreak, terminal]);
 
   if (!end) return null;
   const tail = rows[completed.length];
   return <pre className={`transcript-activity-preview-${part}`} aria-label={label}>
     {completed}
-    <Fragment key={tail.start}><PreviewLine row={tail} length={end - tail.start} /></Fragment>
+    <Fragment key={tail.start}><PreviewLine row={tail} length={end - tail.start} terminal={terminal} /></Fragment>
   </pre>;
 });
 
@@ -240,7 +246,9 @@ export const ToolPreview = memo(function ToolPreview({kind, input, output, path,
     live ? readReducedMotion : motionNotUsed);
   const animate = live && !reduceMotion;
   const inputEnd = usePreviewText(input, animate, animateInitially);
-  const outputEnd = usePreviewText(output, animate, animateInitially);
+  const terminal = useMemo(() => kind === 'command' ? parseTerminalOutput(output) : undefined, [kind, output]);
+  const visibleOutput = terminal?.text ?? output;
+  const outputEnd = usePreviewText(visibleOutput, animate, animateInitially);
   const language = fileLanguage(path);
   const editPatch = useMemo(() => kind === 'edit' && (!path || /^(?:\*{1,3}(?: |$)|\[[^\n]*#|diff --git |@@|[+-])/m.test(input)),
     [kind, path, input]);
@@ -270,8 +278,8 @@ export const ToolPreview = memo(function ToolPreview({kind, input, output, path,
     <VStack ref={contents} gap={0} className="transcript-activity-preview-content">
       <PreviewText text={input} end={inputEnd} label={label} part="input" language={language}
         mode={kind === 'command' ? 'plain' : editPatch ? 'patch' : 'source'} />
-      <PreviewText text={output} end={outputEnd} label="Tool output" part="output" language={outputLanguage}
-        mode={kind === 'edit' ? 'diff' : 'plain'} />
+      <PreviewText text={visibleOutput} end={outputEnd} label="Tool output" part="output" language={outputLanguage}
+        mode={kind === 'edit' ? 'diff' : 'plain'} terminal={terminal?.spans ? terminal : undefined} />
     </VStack>
   </VStack>;
 });

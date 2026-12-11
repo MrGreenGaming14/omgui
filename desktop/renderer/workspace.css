@@ -352,6 +352,12 @@ body,
   padding-block-start: var(--spacing-3);
 }
 
+/* The tiny +/- glyphs need text-strength ink on the diff row tints. */
+.astryx-markdown[data-transcript-message] .astryx-code-block {
+  --color-syntax-added-marker: var(--color-syntax-string);
+  --color-syntax-removed-marker: var(--color-syntax-tag);
+}
+
 .composer-area {
   inline-size: min(100%, 43.75rem);
   margin-inline: auto;
@@ -489,6 +495,34 @@ body,
   inline-size: 100%;
   block-size: calc(2 * var(--spacing-6));
   object-fit: contain;
+}
+
+.sent-image-border {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.user-bubble .sent-image-trigger {
+  block-size: auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--spacing-1);
+  cursor: zoom-in;
+}
+
+.sent-image-preview {
+  display: block;
+  inline-size: 18rem;
+  max-inline-size: 100%;
+  block-size: 11rem;
+  object-fit: contain;
+  border-radius: var(--radius-inner);
+  background: var(--color-background-body);
+}
+
+.sent-images:has(> :nth-child(2)) .sent-image-preview {
+  inline-size: 14rem;
+  block-size: 9rem;
 }
 
 .chat-empty {
