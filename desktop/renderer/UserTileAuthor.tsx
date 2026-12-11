@@ -50,14 +50,13 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const editDraft = screen.mode === 'edit' ? screen.draft : null;
-  const saved = editDraft && definitions.find(tile => tile.id === editDraft.id);
-  const draft = screen.mode === 'edit' && (screen.isNew || saved) ? editDraft : null;
-  if (screen.mode === 'edit') {
-    if (screen.isNew && saved) setScreen({...screen, isNew: false});
-    else if (!screen.isNew && !saved) setScreen({mode: 'manage'});
-  }
-  const unsaved = draft && (!saved || draft.title.trim() !== saved.title || draft.source !== saved.source ||
+  const draft = screen.mode === 'edit' ? screen.draft : null;
+  const saved = draft && definitions.find(tile => tile.id === draft.id);
+  const isExisting = screen.mode === 'edit' && !screen.isNew;
+  const isUnavailable = isExisting && !saved;
+  const missing = isUnavailable && draft && unavailable.find(tile => tile.id === draft.id);
+  if (screen.mode === 'edit' && screen.isNew && saved) setScreen({...screen, isNew: false});
+  const unsaved = draft && saved && (draft.title.trim() !== saved.title || draft.source !== saved.source ||
     draft.sessionRead !== saved.sessionRead);
 
   function go(next: Screen) {
@@ -96,7 +95,7 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || pending) return;
+    if (!draft || isUnavailable || pending) return;
     const input = {...draft, title: draft.title.trim()};
     const problem = validate(input);
     if (problem) {
@@ -154,7 +153,12 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
           </>
         ) : draft ? (
           <>
-            <h2>{saved ? 'Edit tile' : 'New tile'}</h2>
+            <h2>{isExisting ? 'Edit tile' : 'New tile'}</h2>
+            {isUnavailable && <p role="status">
+              Your edits are still here. {missing ? <>
+                Script missing. Restore <code style={{whiteSpace: 'pre-wrap'}}>{missing.scriptPath}</code> in this profile, then choose Reload tile catalog.
+              </> : 'This tile is unavailable. Choose Reload tile catalog to try again.'}
+            </p>}
             <div className="user-tile-edit">
               <form className="user-tile-author-form" onSubmit={save}>
                 <label className="user-tile-field">Title
@@ -175,7 +179,8 @@ export function UserTileAuthor({definitions, unavailable, catalogNotices, initia
                 {error && <p className="user-tile-error" role="alert">{error}</p>}
                 {notice && <p role="status">{notice}</p>}
                 <HStack wrap="wrap" gap={2}>
-                  <Button type="submit" label="Save tile" variant="primary" isDisabled={pending} />
+                  <Button type="submit" label="Save tile" variant="primary" isDisabled={pending || isUnavailable} />
+                  {isExisting && <Button label="Reload tile catalog" isDisabled={pending} onClick={() => void refreshCatalog()} />}
                   <Button label="Back to user tiles" isDisabled={pending} onClick={() => go({mode: 'manage'})} />
                   <Button label="Close" variant="ghost" isDisabled={pending} onClick={onClose} />
                 </HStack>

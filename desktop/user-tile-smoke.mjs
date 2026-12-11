@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {readFile, readdir, writeFile} from 'node:fs/promises';
+import {readFile, readdir, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {approvalTurn, interruptTurn, orchard, seedInterruptTurn, station} from './smoke-codex.mjs';
 
@@ -281,6 +281,55 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   assert.equal(consent.prompts.length, 0, 'Creating, editing, and opening a tile must neither prompt nor grant access');
 
+  await openAuthor('Manage tiles');
+  await authorClick(`Edit ${transcriptTitle}`);
+  await expectPage(contents, 'the saved tile can be granted session access before editing',
+    ({author, button, ready}) => ready(button('Grant session access', author)));
+  const scriptPath = await authoredScriptPath(profileDir, transcriptDefinition);
+  const transcriptScript = join(profileDir, scriptPath);
+  const heldScript = join(appData(), 'held-editor-script.rhai');
+  const savedSource = await readFile(transcriptScript, 'utf8');
+  const savedManifest = await readFile(profile, 'utf8');
+  const draftTitle = 'Unsaved transcript title';
+  const draftSource = `${savedSource}\n// Unsaved transcript edit\n`;
+  const reload = 'Reload tile catalog';
+  await editField('Title', () => draftTitle);
+  await editField('Rhai source', () => draftSource);
+  await rename(transcriptScript, heldScript);
+  await expectPage(contents, 'the catalog watcher to report the missing script without closing the dirty editor',
+    ({author, button, field, ready, visible}, title, source, path, reload) => {
+      const save = button('Save tile', author);
+      if (!visible(author) || field('Title')?.value !== title || field('Rhai source')?.value !== source ||
+          !save || ready(save) || button('Grant session access', author)) return false;
+      const text = author.innerText;
+      return /script missing/i.test(text) && text.includes(path) && ready(button(reload, author));
+    }, draftTitle, draftSource, scriptPath, reload);
+  async function captureRecovery(state) {
+    // Wait for Chromium to paint the new status before capturing the DOM state we just checked.
+    await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await screenshot(contents, `user-tile-editor-script-${state}`);
+  }
+  await captureRecovery('missing');
+  assert.ok(!(await readdir(join(profileDir, scriptDirectory))).some(name => name.startsWith(`${transcriptDefinition}-`)),
+    'Catalog refresh must not recreate the script from the unsaved buffer');
+
+  await rename(heldScript, transcriptScript);
+  await authorClick(reload);
+  await expectPage(contents, 'the restored definition to allow saving the intact draft but not granting access',
+    ({author, button, field, ready, visible}, title, source, status) => {
+      const grant = button('Grant session access', author);
+      return visible(author) && field('Title')?.value === title && field('Rhai source')?.value === source &&
+        ready(button('Save tile', author)) && grant && !ready(grant) &&
+        author.innerText.includes(status) && !/script missing/i.test(author.innerText);
+    },
+    draftTitle, draftSource, notGranted);
+  await captureRecovery('restored');
+  await closeAuthor();
+  assert.equal(await readFile(profile, 'utf8'), savedManifest, 'Recovery must not save the draft title or change permissions');
+  assert.equal(await readFile(transcriptScript, 'utf8'), savedSource, 'Recovery must not save the draft source');
+  assert.equal(consent.prompts.length, 0, 'Editor recovery must not request session access');
+  await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
+
   async function changeAccess(allow) {
     await openAuthor('Manage tiles');
     await authorClick(`Edit ${transcriptTitle}`);
@@ -344,7 +393,6 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   assert.equal(consent.prompts.length, 2, 'Revocation must not require native confirmation');
   const transcriptPane = await expectTranscriptPane(contents, expectPage, transcript);
-  const scriptPath = await authoredScriptPath(profileDir, transcriptDefinition);
   return {first, second, transcript, transcriptPane, scriptPath};
 }
 
