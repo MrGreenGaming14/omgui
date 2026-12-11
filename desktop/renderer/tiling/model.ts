@@ -1,7 +1,35 @@
+import type {IconName} from '@astryxdesign/core/Icon';
 import {parseUserTileInstance, type UserTileInstance} from '../../shared/api';
 
-export const BUILTIN_TILES = ['sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'diff', 'jam', 'jam.board', 'jam.graph'] as const;
-export type BuiltinTile = typeof BUILTIN_TILES[number];
+export type TileIcon = IconName | 'chat' | 'notes' | 'folder' | 'script';
+
+export type TileCatalogEntry = {
+  readonly id: string;
+  readonly title: string;
+  readonly icon: TileIcon;
+};
+
+export const TILE_CATALOG = [
+  {id: 'sidebar', title: 'Sidebar', icon: 'viewColumns'},
+  {id: 'chat', title: 'Chat', icon: 'chat'},
+  {id: 'composer', title: 'Composer', icon: 'arrowUp'},
+  {id: 'decisions', title: 'Decisions', icon: 'checkDouble'},
+  {id: 'notes', title: 'Notes', icon: 'notes'},
+  {id: 'files', title: 'Files', icon: 'folder'},
+  {id: 'terminal', title: 'Terminal', icon: 'script'},
+  {id: 'diff', title: 'Diff', icon: 'viewColumns'},
+  {id: 'jam', title: 'Jam', icon: 'folder'},
+  {id: 'jam.board', title: 'Jam Board', icon: 'chat'},
+  {id: 'jam.graph', title: 'Jam Graph', icon: 'viewColumns'},
+] as const satisfies readonly TileCatalogEntry[];
+
+export type BuiltinTile = (typeof TILE_CATALOG)[number]['id'];
+export const BUILTIN_TILES: readonly BuiltinTile[] = TILE_CATALOG.map(entry => entry.id);
+
+// Aliases are for forward compatibility only; Rust layouts are not imported.
+export const LEGACY_TILE_IDS: Readonly<Record<string, BuiltinTile>> = {
+  'screen.decisions': 'decisions',
+};
 export type Tile = BuiltinTile | UserTileInstance;
 export type Pane = {type: 'pane'; id: string; tabs: Tile[]; active: Tile};
 export type Split = {type: 'split'; id: string; axis: 'row' | 'column'; ratio: number; first: Tree; second: Tree};
@@ -20,7 +48,7 @@ export type LayoutAction =
 
 export const MIN_RATIO = 0.05;
 export const MAX_RATIO = 0.95;
-export const MAX_LAYOUT_TILES = 32;
+export const MAX_LAYOUT_TILES = 64;
 
 export function defaultLayout(): LayoutState {
   return {
@@ -242,7 +270,23 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
 }
 
 type RecordValue = Record<string, unknown>;
-type Seen = {ids: Set<string>; tiles: Set<Tile>};
+type ReadContext = {
+  repair: boolean;
+  ids: Set<string>;
+  tiles: Set<Tile>;
+  rawPaneIds: Set<string>;
+  rawTabCount: number;
+  focus: string;
+};
+type PaneResult<T extends Pane> =
+  | {malformed: true}
+  | {malformed: false; tree: T | null; hasFocus: boolean};
+type TreeResult =
+  | {malformed: true}
+  | {malformed: false; tree: Tree | null; hasFocus: boolean};
+
+const MAX_RAW_TILE_ID_LENGTH = 256;
+const builtinTileSet = new Set<string>(BUILTIN_TILES);
 
 function hasKeys(value: unknown, required: string[], optional?: string): value is RecordValue {
   if (value === null || typeof value !== 'object') return false;
@@ -256,18 +300,23 @@ function isId(id: unknown): id is string {
   return typeof id === 'string' && id.length > 0 && id.length <= 64 && !/[^A-Za-z0-9_-]/.test(id);
 }
 
-function claimId(id: unknown, seen: Seen): id is string {
-  if (!isId(id) || seen.ids.has(id)) return false;
-  seen.ids.add(id);
+function claimId(id: unknown, ids: Set<string>): id is string {
+  if (!isId(id) || ids.has(id)) return false;
+  ids.add(id);
   return true;
 }
 
 export function isBuiltinTile(tile: unknown): tile is BuiltinTile {
-  return BUILTIN_TILES.some(value => tile === value);
+  return typeof tile === 'string' && builtinTileSet.has(tile);
 }
 
 export function isTile(tile: unknown): tile is Tile {
   return isBuiltinTile(tile) || parseUserTileInstance(tile) !== null;
+}
+
+function resolveTileId(raw: string): Tile | null {
+  const mapped = Object.hasOwn(LEGACY_TILE_IDS, raw) ? LEGACY_TILE_IDS[raw] : raw;
+  return isTile(mapped) ? mapped : null;
 }
 
 function isAxis(axis: unknown): axis is Split['axis'] {
@@ -278,61 +327,132 @@ function isRatio(ratio: unknown): ratio is number {
   return typeof ratio === 'number' && ratio >= MIN_RATIO && ratio <= MAX_RATIO;
 }
 
-function parsePane(value: unknown, seen: Seen, hidden = false): HiddenPane | null {
-  if (!hasKeys(value, ['type', 'id', 'tabs', 'active'], hidden ? 'placement' : undefined)) return null;
+function readPane(value: unknown, ctx: ReadContext, hidden: false): PaneResult<Pane>;
+function readPane(value: unknown, ctx: ReadContext, hidden: true): PaneResult<HiddenPane>;
+function readPane(value: unknown, ctx: ReadContext, hidden: boolean): PaneResult<HiddenPane> {
+  if (!hasKeys(value, ['type', 'id', 'tabs', 'active'], hidden ? 'placement' : undefined)) return {malformed: true};
   const {type, id, tabs, active, placement} = value;
-  if (type !== 'pane' || !claimId(id, seen) || !Array.isArray(tabs) || !tabs.length ||
-    tabs.length > MAX_LAYOUT_TILES - seen.tiles.size) return null;
-  const validated: Tile[] = [];
-  let selected: Tile | undefined;
-  for (const tab of tabs) {
-    if (!isTile(tab) || seen.tiles.has(tab)) return null;
-    validated.push(tab);
-    seen.tiles.add(tab);
-    if (tab === active) selected = tab;
+  if (type !== 'pane' || !claimId(id, ctx.ids) || !Array.isArray(tabs) || !tabs.length) return {malformed: true};
+  if (ctx.repair) {
+    if (ctx.ids.size > MAX_LAYOUT_TILES * 4 || tabs.length > MAX_LAYOUT_TILES * 2 ||
+      ctx.rawTabCount + tabs.length > MAX_LAYOUT_TILES * 2) return {malformed: true};
+    ctx.rawTabCount += tabs.length;
+  } else if (tabs.length > MAX_LAYOUT_TILES - ctx.tiles.size) {
+    return {malformed: true};
   }
-  if (!selected) return null;
-  const pane: Pane = {type, id, tabs: validated, active: selected};
-  if (!Object.hasOwn(value, 'placement')) return pane;
-  if (!hasKeys(placement, ['split', 'beside', 'axis', 'ratio', 'after'])) return null;
-  const {split, beside, axis, ratio, after} = placement;
-  if (!claimId(split, seen) || !isId(beside) || beside === id || beside === split || !isAxis(axis) || !isRatio(ratio) || typeof after !== 'boolean') return null;
-  return {...pane, placement: {split, beside, axis, ratio, after}};
+  if (typeof active !== 'string' || active.length === 0 || active.length > MAX_RAW_TILE_ID_LENGTH) {
+    return {malformed: true};
+  }
+  ctx.rawPaneIds.add(id);
+
+  const validated: Tile[] = [];
+  for (const rawTab of tabs) {
+    if (ctx.repair) {
+      if (typeof rawTab !== 'string' || rawTab.length === 0 || rawTab.length > MAX_RAW_TILE_ID_LENGTH) {
+        return {malformed: true};
+      }
+      const tile = resolveTileId(rawTab);
+      if (tile === null || ctx.tiles.has(tile)) continue;
+      if (ctx.tiles.size >= MAX_LAYOUT_TILES) return {malformed: true};
+      ctx.tiles.add(tile);
+      validated.push(tile);
+    } else {
+      if (!isTile(rawTab) || ctx.tiles.has(rawTab)) return {malformed: true};
+      ctx.tiles.add(rawTab);
+      validated.push(rawTab);
+    }
+  }
+
+  let validPlacement: Placement | undefined;
+  if (Object.hasOwn(value, 'placement')) {
+    if (!hasKeys(placement, ['split', 'beside', 'axis', 'ratio', 'after'])) return {malformed: true};
+    const {split, beside, axis, ratio, after} = placement;
+    if (!claimId(split, ctx.ids) || !isId(beside) || beside === id || beside === split ||
+      !isAxis(axis) || !isRatio(ratio) || typeof after !== 'boolean') return {malformed: true};
+    validPlacement = {split, beside, axis, ratio, after};
+  }
+
+  const hasFocus = id === ctx.focus;
+  if (!validated.length) return {malformed: false, tree: null, hasFocus};
+
+  let selected: Tile | undefined;
+  if (ctx.repair) {
+    const resolvedActive = resolveTileId(active);
+    selected = resolvedActive !== null && validated.includes(resolvedActive) ? resolvedActive : validated[0];
+  } else {
+    selected = validated.find(tab => tab === active);
+    if (!selected) return {malformed: true};
+  }
+
+  const pane: HiddenPane = validPlacement
+    ? {type, id, tabs: validated, active: selected, placement: validPlacement}
+    : {type, id, tabs: validated, active: selected};
+  return {malformed: false, tree: pane, hasFocus};
 }
 
-function parseTree(value: unknown, seen: Seen, depth: number): Tree | null {
+function readTree(value: unknown, ctx: ReadContext, depth: number): TreeResult {
   // Every leaf needs a distinct tile, so no valid root-to-leaf path is deeper.
-  if (depth >= MAX_LAYOUT_TILES) return null;
-  if (typeof value === 'object' && value !== null && 'type' in value && value.type === 'pane') return parsePane(value, seen);
-  if (!hasKeys(value, ['type', 'id', 'axis', 'ratio', 'first', 'second']) || value.type !== 'split') return null;
+  if (depth >= MAX_LAYOUT_TILES) return {malformed: true};
+  if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'type') && (value as RecordValue).type === 'pane') {
+    return readPane(value, ctx, false);
+  }
+  if (!hasKeys(value, ['type', 'id', 'axis', 'ratio', 'first', 'second']) || value.type !== 'split') return {malformed: true};
   const {id, axis, ratio} = value;
-  if (!claimId(id, seen) || !isAxis(axis) || !isRatio(ratio)) return null;
-  const first = parseTree(value.first, seen, depth + 1);
-  if (!first) return null;
-  const second = parseTree(value.second, seen, depth + 1);
-  return second ? {type: 'split', id, axis, ratio, first, second} : null;
+  if (!claimId(id, ctx.ids) || !isAxis(axis) || !isRatio(ratio)) return {malformed: true};
+  if (ctx.repair && ctx.ids.size > MAX_LAYOUT_TILES * 4) return {malformed: true};
+  const first = readTree(value.first, ctx, depth + 1);
+  if (first.malformed) return first;
+  const second = readTree(value.second, ctx, depth + 1);
+  if (second.malformed) return second;
+  const hasFocus = first.hasFocus || second.hasFocus;
+  if (!first.tree && !second.tree) return {malformed: false, tree: null, hasFocus};
+  if (!first.tree) {
+    if (first.hasFocus) ctx.focus = adjacentPane(second.tree!, false).id;
+    return {malformed: false, tree: second.tree, hasFocus};
+  }
+  if (!second.tree) {
+    if (second.hasFocus) ctx.focus = adjacentPane(first.tree, true).id;
+    return {malformed: false, tree: first.tree, hasFocus};
+  }
+  return {malformed: false, tree: {type: 'split', id, axis, ratio, first: first.tree, second: second.tree}, hasFocus};
 }
 
-/** Validates persisted data without replacing an invalid layout with a default. */
-export function parseLayout(raw: unknown): LayoutState | null {
+function readLayout(raw: unknown, repair: boolean): LayoutState | null {
   if (!hasKeys(raw, ['root', 'focus', 'locked', 'maximized'], 'hidden')) return null;
   const {focus, locked, maximized} = raw;
   if (!isId(focus) || typeof locked !== 'boolean' || (maximized !== null && !isId(maximized))) return null;
-  const seen: Seen = {ids: new Set(), tiles: new Set()};
-  const root = parseTree(raw.root, seen, 0);
-  if (!root || findNode(root, focus)?.type !== 'pane' || (maximized !== null && findNode(root, maximized)?.type !== 'pane')) return null;
-  const state = {root, focus, locked, maximized};
+  const ctx: ReadContext = {
+    repair,
+    ids: new Set(),
+    tiles: new Set(),
+    rawPaneIds: new Set(),
+    rawTabCount: 0,
+    focus,
+  };
+  const rootResult = readTree(raw.root, ctx, 0);
+  if (rootResult.malformed || !rootResult.hasFocus) return null;
+  if (maximized !== null && !ctx.rawPaneIds.has(maximized)) return null;
+  const root = rootResult.tree;
+  if (!root) return null;
+  const resolvedMaximized = maximized !== null && findNode(root, maximized)?.type === 'pane' ? maximized : null;
+  const state: LayoutState = {root, focus: ctx.focus, locked, maximized: resolvedMaximized};
   if (!Object.hasOwn(raw, 'hidden')) return state;
-  if (!Array.isArray(raw.hidden) || raw.hidden.length > MAX_LAYOUT_TILES - seen.tiles.size) return null;
+  if (!Array.isArray(raw.hidden) || raw.hidden.length > MAX_LAYOUT_TILES - (repair ? 0 : ctx.tiles.size)) return null;
   const hidden: HiddenPane[] = [];
   for (const item of raw.hidden) {
-    const pane = parsePane(item, seen, true);
-    if (!pane) return null;
-    hidden.push(pane);
+    const paneResult = readPane(item, ctx, true);
+    if (paneResult.malformed) return null;
+    if (paneResult.tree) hidden.push(paneResult.tree);
   }
   return {...state, hidden};
 }
 
+/** Validates persisted data without replacing an invalid layout with a default. */
+export function parseLayout(raw: unknown): LayoutState | null {
+  return readLayout(raw, false);
+}
+
+/** Decodes persisted data, aliasing legacy tile IDs and collapsing unknown or duplicate tabs. */
 export function decodeLayout(raw: unknown): LayoutState {
-  return parseLayout(raw) ?? defaultLayout();
+  return readLayout(raw, true) ?? defaultLayout();
 }
