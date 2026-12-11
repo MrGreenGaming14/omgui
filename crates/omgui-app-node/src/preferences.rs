@@ -10,7 +10,7 @@ use napi_derive::napi;
 use omgui_contracts_harness::Feature;
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
-    app::{BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
+    app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
@@ -496,6 +496,20 @@ pub(crate) fn set_harness_default(data_dir: &Path, id: &str) -> Result<()> {
     let _edit = EDITS.lock().expect("preferences edit lock poisoned");
     edit_setting(&store(data_dir)?, Setting::DefaultHarness { value: id.to_owned() })?;
     Ok(())
+}
+
+/// The Surfaces tile's browser capture, shared with the Rust app's `[surfaces]` settings.
+pub(crate) fn browser_capture(data_dir: &Path) -> Result<BrowserCapture> {
+    Ok(load(&store(data_dir)?)?.surfaces.browser_capture)
+}
+
+pub(crate) fn set_browser_capture(data_dir: &Path, capture: BrowserCapture) -> Result<()> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    if load(&store)?.surfaces.browser_capture == capture { return Ok(()); }
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    let item = (capture == BrowserCapture::VirtualDisplay).then(|| value("virtual-display"));
+    write_setting(snapshot, &["surfaces", "browser_capture"], item)
 }
 
 pub(crate) fn set_harness_executable(data_dir: &Path, id: &str, executable: Option<&Path>) -> Result<()> {

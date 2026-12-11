@@ -188,6 +188,46 @@ test('Process Manager controls require user activation and reject arbitrary PIDs
   ]);
 });
 
+test('Surfaces open and close only on a user gesture and reject local paths, schemes and stray input before IPC', async () => {
+  let active = false;
+  const invoke = mock.fn(async (..._args: unknown[]) => null);
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+  const uri = 'surface://browser/1';
+
+  // Reads, pictures and input follow the pointer, which is not a user activation.
+  await api.surfacesSnapshot('local-session', null, 0);
+  await api.surfacesFrame(null, uri, 3, 1_000);
+  await api.surfacesInput('local-session', uri, {kind: 'mouseMove', x: 4, y: 5});
+  await api.surfacesRelease(uri);
+  assert.equal(invoke.mock.callCount(), 4);
+  await assert.rejects(api.surfacesOpenUrl(null, 'example.com'), /requires a user gesture/);
+  await assert.rejects(api.surfacesOpenFile(null), /requires a user gesture/);
+  await assert.rejects(api.surfacesConnect(null, 'localhost:5900', ''), /requires a user gesture/);
+  await assert.rejects(api.surfacesOpenAvailable(null, uri), /requires a user gesture/);
+  await assert.rejects(api.surfacesClose(null, uri), /requires a user gesture/);
+  await assert.rejects(api.surfacesSetCapture('screencast'), /requires a user gesture/);
+  await assert.rejects(api.surfacesOpenLink(null, 'surface://docs/1', 0, 0, 0), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 4);
+
+  active = true;
+  await assert.rejects(api.surfacesOpenUrl(null, 'file:///etc/passwd'), /Only http and https/);
+  await assert.rejects(api.surfacesOpenUrl(null, 'chrome://settings'), /Only http and https/);
+  await assert.rejects(api.surfacesOpenFile('../escape'), /Invalid session ID/);
+  await assert.rejects(api.surfacesClose(null, '/etc/passwd'), /Invalid surface/);
+  await assert.rejects(api.surfacesConnect(null, 'host 5900', ''), /host:port/);
+  await assert.rejects(Reflect.apply(api.surfacesInput, undefined,
+    [null, uri, {kind: 'mouseMove', x: 1, y: 2, command: 'calc'}]), /Invalid surface input/);
+  await assert.rejects(api.surfacesPage(null, 'surface://docs/1', 0, 0, 100), /Invalid page scale/);
+  assert.equal(invoke.mock.callCount(), 4);
+
+  await api.surfacesOpenUrl('local-session', ' example.com ');
+  await api.surfacesClose('local-session', uri);
+  assert.deepEqual(invoke.mock.calls.slice(4).map(call => call.arguments), [
+    ['omgui:surfacesOpenUrl', 'local-session', 'example.com'],
+    ['omgui:surfacesClose', 'local-session', uri],
+  ]);
+});
+
 test('session import/export and project folder dialogs require a user gesture and reject malformed args before IPC', async () => {
   let active = false;
   const invoke = mock.fn(async () => null);

@@ -22,6 +22,7 @@ mod project_files;
 mod project_diff;
 mod sidebar_sessions;
 mod sidebar_projects;
+mod surfaces;
 mod theme;
 mod workloads;
 

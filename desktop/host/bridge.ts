@@ -43,6 +43,11 @@ export function createOmguiBridge(
           name === 'processManagerConfirmStop') && !hasUserActivation()) {
         return Promise.reject(new Error('Controlling a workload requires a user gesture.'));
       }
+      if ((name === 'surfacesOpenUrl' || name === 'surfacesOpenFile' || name === 'surfacesConnect' ||
+          name === 'surfacesOpenAvailable' || name === 'surfacesClose' || name === 'surfacesSetCapture' ||
+          name === 'surfacesOpenLink') && !hasUserActivation()) {
+        return Promise.reject(new Error('Opening or closing a surface requires a user gesture.'));
+      }
       if (name === 'importSession' && !hasUserActivation()) {
         return Promise.reject(new Error('Importing a session requires a user gesture.'));
       }

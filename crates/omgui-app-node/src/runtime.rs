@@ -133,10 +133,11 @@ pub(crate) async fn exclusive<T, F: Future<Output = Result<T>>>(
 }
 
 pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
-    let (_, slot) = workspace(data_dir).await?;
+    let (path, slot) = workspace(data_dir).await?;
     // Wait for admitted calls and prevent any later call from starting another runtime.
     let mut state = slot.write().await;
     state.closed = true;
+    crate::surfaces::shutdown(&path).await;
     if let Some(app) = state.app.take() {
         app.shutdown().await.map_err(|error| operation_error("Shut down workspace", error))?;
     }

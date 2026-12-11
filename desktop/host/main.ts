@@ -29,9 +29,11 @@ import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 import {registerJam, type JamNative} from './jam';
 import {registerProjects, type ProjectsNative} from './projects';
 import {registerSessions, type SessionsNative} from './sessions';
+import {registerSurfaces, type SurfacesNative} from './surfaces';
+import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../shared/surfaces';
 import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -161,6 +163,9 @@ async function start(): Promise<void> {
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "interrupt", "answer",
     "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
+    "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
+    "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
+    "surfacesLinkUrl",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
@@ -263,6 +268,10 @@ async function start(): Promise<void> {
   registerSessions(handle, native, dataDir, () => quitState !== "running");
   registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
+  registerSurfaces(handle, native, dataDir, {
+    chooseFile: window => chooseSurfaceFile(window),
+    openExternal: url => shell.openExternal(url),
+  });
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
@@ -403,6 +412,20 @@ async function start(): Promise<void> {
     if (canceled || !executable || quitState !== "running" || window.isDestroyed()) return null;
     requireMainWindow({ sender: window.webContents, senderFrame: frame });
     return executable;
+  }
+
+  async function chooseSurfaceFile(window: BrowserWindow): Promise<string | null> {
+    const frame = window.webContents.mainFrame;
+    const { canceled, filePaths: [path] } = await dialog.showOpenDialog(window, {
+      title: "Open a file as a surface",
+      properties: ["openFile"],
+      filters: [
+        { name: "Documents and pages", extensions: [...SURFACE_DOCUMENT_EXTENSIONS, ...SURFACE_HTML_EXTENSIONS] },
+      ],
+    });
+    if (canceled || !path || quitState !== "running" || window.isDestroyed()) return null;
+    requireMainWindow({ sender: window.webContents, senderFrame: frame });
+    return path;
   }
 
   async function chooseFolder(window: BrowserWindow): Promise<string | null> {

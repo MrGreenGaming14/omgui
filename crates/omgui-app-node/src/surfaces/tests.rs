@@ -1,0 +1,203 @@
+use super::*;
+use omgui_surfaces::docs::Fonts;
+use omgui_surfaces::pixels::RgbaImage;
+
+fn frame(width: u32, height: u32, region: Rect, encoding: Encoding, data: Vec<u8>) -> Frame {
+    Frame { seq: 1, captured_us: 0, input_seq: 0, width, height, region, encoding, keyframe: true, data: Bytes::from(data) }
+}
+
+fn full(width: u32, height: u32) -> Rect {
+    Rect { x: 0, y: 0, width, height }
+}
+
+fn jpeg(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let pixels = rgb.repeat((width * height) as usize);
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 100)
+        .write_image(&pixels, width, height, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    out
+}
+
+fn decoded(encoded: &Encoded) -> RgbaImage {
+    let image = image::load_from_memory(&encoded.data).unwrap().into_rgba8();
+    RgbaImage { width: image.width(), height: image.height(), data: image.into_raw() }
+}
+
+#[test]
+fn a_rebuilt_viewer_offers_a_newer_picture_than_the_expired_one() {
+    let expired = Viewer::new();
+    expired.show(&frame(2, 2, full(2, 2), Encoding::Rgba, [4; 16].to_vec()));
+    let seen = *expired.generation.borrow();
+    let rebuilt = Viewer::new();
+    assert!(*rebuilt.generation.borrow() > seen, "a viewer created later is never behind a generation the renderer saw");
+}
+
+#[test]
+fn pictures_compose_regions_and_pass_whole_jpegs_through() {
+    let viewer = Viewer::new();
+    assert!(viewer.encoded().unwrap().is_none(), "no picture before the first frame");
+
+    let whole = jpeg(4, 2, [250, 0, 0]);
+    viewer.show(&frame(4, 2, full(4, 2), Encoding::Jpeg, whole.clone()));
+    let shown = viewer.encoded().unwrap().unwrap();
+    assert_eq!((shown.mime, shown.width, shown.height), ("image/jpeg", 4, 2));
+    assert_eq!(shown.data.as_ref(), whole.as_slice(), "a whole JPEG is shown as sent");
+
+    // A region over the JPEG paints on the decoded picture, which then goes out as PNG.
+    let blue = [0, 0, 255, 255].repeat(2);
+    viewer.show(&frame(4, 2, Rect { x: 3, y: 0, width: 1, height: 2 }, Encoding::Rgba, blue));
+    let shown = viewer.encoded().unwrap().unwrap();
+    assert_eq!(shown.mime, "image/png");
+    let picture = decoded(&shown);
+    assert_eq!(picture.pixel(3, 1), Some([0, 0, 255, 255]));
+    let left = picture.pixel(0, 0).unwrap();
+    assert!(left[0] > 200 && left[1] < 40 && left[2] < 40, "the JPEG under the region stays: {left:?}");
+    assert!(viewer.problem.locked().is_none());
+}
+
+#[test]
+fn pictures_follow_a_resize_and_report_frames_they_cannot_show() {
+    let viewer = Viewer::new();
+    viewer.show(&frame(2, 2, full(2, 2), Encoding::Rgba, [9; 16].to_vec()));
+    viewer.show(&frame(3, 1, full(3, 1), Encoding::Rgba, [7; 12].to_vec()));
+    let picture = decoded(&viewer.encoded().unwrap().unwrap());
+    assert_eq!((picture.width, picture.height), (3, 1));
+    assert_eq!(picture.pixel(2, 0), Some([7; 4]));
+
+    let generation = *viewer.generation.borrow();
+    viewer.show(&frame(3, 1, full(3, 1), Encoding::H264, vec![0; 8]));
+    assert!(*viewer.generation.borrow() > generation, "a problem wakes the renderer");
+    assert!(viewer.problem.locked().as_deref().is_some_and(|problem| problem.contains("video")));
+    assert_eq!(decoded(&viewer.encoded().unwrap().unwrap()).pixel(0, 0), Some([7; 4]), "the last picture stays up");
+
+    viewer.show(&frame(3, 1, Rect { x: 2, y: 0, width: 2, height: 1 }, Encoding::Rgba, [1; 8].to_vec()));
+    assert!(viewer.problem.locked().is_some(), "a region outside the picture is refused");
+    viewer.show(&frame(3, 1, full(3, 1), Encoding::Rgba, [5; 12].to_vec()));
+    assert!(viewer.problem.locked().is_none(), "the next good frame clears the problem");
+}
+
+#[test]
+fn input_is_parsed_strictly() {
+    let modifiers = r#"{"shift":false,"ctrl":true,"alt":false,"meta":false}"#;
+    assert_eq!(parse_input(r#"{"kind":"mouseMove","x":1.5,"y":2}"#).unwrap(), Input::MouseMove { x: 1.5, y: 2.0 });
+    assert_eq!(
+        parse_input(&format!(r#"{{"kind":"mouseButton","x":0,"y":0,"button":"right","pressed":true,"modifiers":{modifiers}}}"#)).unwrap(),
+        Input::MouseButton { x: 0.0, y: 0.0, button: MouseButton::Right, pressed: true, modifiers: Modifiers { ctrl: true, ..Modifiers::default() } },
+    );
+    assert_eq!(
+        parse_input(&format!(r#"{{"kind":"key","key":"Enter","code":"Enter","pressed":false,"modifiers":{modifiers}}}"#)).unwrap(),
+        Input::Key { key: "Enter".into(), code: "Enter".into(), pressed: false, modifiers: Modifiers { ctrl: true, ..Modifiers::default() } },
+    );
+    assert_eq!(parse_input(r#"{"kind":"text","text":"héllo"}"#).unwrap(), Input::Text { text: "héllo".into() });
+    assert_eq!(parse_input(r#"{"kind":"resize","width":800,"height":600}"#).unwrap(), Input::Resize { width: 800, height: 600 });
+
+    for bad in [
+        r#"{"kind":"mouseMove","x":-1,"y":0}"#.to_owned(),
+        r#"{"kind":"mouseMove","x":1e9,"y":0}"#.to_owned(),
+        r#"{"kind":"mouseMove","x":1,"y":2,"extra":true}"#.to_owned(),
+        r#"{"kind":"text","text":""}"#.to_owned(),
+        r#"{"kind":"text","text":"a\u0007"}"#.to_owned(),
+        r#"{"kind":"resize","width":0,"height":600}"#.to_owned(),
+        r#"{"kind":"resize","width":9000,"height":600}"#.to_owned(),
+        format!(r#"{{"kind":"key","key":"","code":"KeyA","pressed":true,"modifiers":{modifiers}}}"#),
+        format!(r#"{{"kind":"scroll","x":0,"y":0,"dx":0,"dy":1e12,"modifiers":{modifiers}}}"#),
+        r#"{"kind":"launch","command":"calc"}"#.to_owned(),
+    ] {
+        assert!(parse_input(&bad).is_err(), "{bad} should be refused");
+    }
+}
+
+#[test]
+fn only_web_pages_open_from_the_renderer() {
+    assert_eq!(web_url("example.com").unwrap(), "https://example.com");
+    assert_eq!(web_url("localhost:3000").unwrap(), "http://localhost:3000");
+    assert_eq!(web_url("HTTPS://example.com/a").unwrap(), "HTTPS://example.com/a");
+    assert_eq!(web_url("http://a").unwrap(), "http://a", "a one-letter host still opens");
+    for bad in ["file:///etc/passwd", "chrome://settings", "data:text/html,hi", "about:blank", "ftp://host/file", "", "http://", "https://", "a\nb"] {
+        assert!(web_url(bad).is_err(), "{bad} should be refused");
+    }
+}
+
+#[test]
+fn page_pictures_stay_inside_the_renderer_limits() {
+    assert_eq!(page_scale(100.0, 100.0, 2.0).unwrap(), 2.0);
+    let scale = page_scale(8_000.0, 100.0, 4.0).unwrap();
+    assert!(8_000.0 * scale <= MAX_EDGE as f32 + 0.5);
+    let scale = page_scale(6_000.0, 6_000.0, 1.0).unwrap();
+    assert!(f64::from(6_000.0 * scale).powi(2) <= MAX_PAGE_PIXELS + 1.0);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 9.0] {
+        assert!(page_scale(100.0, 100.0, bad).is_err());
+    }
+}
+
+#[test]
+fn tab_names_stay_printable_and_short() {
+    assert_eq!(display_name("Quarterly\nreport\u{7}.pdf"), "Quarterlyreport.pdf");
+    assert_eq!(display_name(&"😀".repeat(MAX_NAME + 5)).chars().count(), MAX_NAME);
+}
+
+#[test]
+fn html_files_open_as_file_urls() {
+    assert!(is_html(Path::new("/tmp/Page.HTM")));
+    assert!(!is_html(Path::new("/tmp/page.pdf")));
+    assert_eq!(file_url(Path::new("/tmp/a b#c.html")), "file:///tmp/a%20b%23c.html");
+    assert_eq!(file_url(Path::new(r"C:\Docs\x.html")), "file:///C:/Docs/x.html");
+}
+
+fn test_hub(dir: &Path) -> Arc<SurfaceHub> {
+    let mut config = HubConfig::discover(dir);
+    (config.fonts, config.browser) = (Fonts::none(), None);
+    SurfaceHub::new(config)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("picture.png");
+    std::fs::write(&image, RgbaImage::filled(3, 2, [10, 20, 30, 255]).to_png().unwrap()).unwrap();
+    let surfaces = Surfaces::new(test_hub(dir.path()), dir.path().to_owned());
+
+    let opened = surfaces.hub.open_document(&image, Some("a".into())).await.unwrap();
+    let uri = opened.info.uri.clone();
+    surfaces.files.locked().insert(uri.clone(), File { path: image.clone(), stamp: stamp(&image), version: 0, problem: None });
+
+    let mine: serde_json::Value = serde_json::from_str(&surfaces.snapshot(1, Some("a")).await.unwrap()).unwrap();
+    assert_eq!(mine["revision"], "1");
+    assert_eq!(mine["open"][0]["uri"], uri.as_str());
+    assert_eq!(mine["open"][0]["mode"], "document");
+    assert_eq!(mine["open"][0]["shared"], false);
+    let theirs: serde_json::Value = serde_json::from_str(&surfaces.snapshot(1, Some("b")).await.unwrap()).unwrap();
+    assert_eq!(theirs["open"], serde_json::json!([]), "another session's surface is not listed");
+    assert!(surfaces.visible(&uri, Some("b")).is_err());
+    assert!(surfaces.visible(&uri, None).is_err());
+    assert!(surfaces.pixel(&uri, Some("a")).is_err(), "a document has no live picture or input");
+    // Opening the same file again must not hand another session the surface this one owns.
+    assert!(surfaces.opened_entry(opened.clone(), Some("b")).is_err());
+    assert!(surfaces.opened_entry(opened.clone(), None).is_err());
+    let entry: serde_json::Value = serde_json::from_str(&surfaces.opened_entry(opened, Some("a")).unwrap()).unwrap();
+    assert_eq!(entry["uri"], uri.as_str());
+
+    let document = surfaces.document(&uri, Some("a")).unwrap();
+    let paper = surfaces.paper(&document).await.unwrap();
+    assert_eq!(paper.pages.page_count(), 1);
+    let page = paper.pages.render_page(0, 1.0, &Fonts::none()).unwrap();
+    assert_eq!(page.pixel(0, 0), Some([10, 20, 30, 255]));
+
+    // A changed file reloads and bumps the document's version; renders of the old version are refused.
+    let mut revision = surfaces.revision.subscribe();
+    revision.borrow_and_update();
+    std::fs::write(&image, RgbaImage::filled(5, 2, [200, 0, 0, 255]).to_png().unwrap()).unwrap();
+    surfaces.files.locked().get_mut(&uri).unwrap().stamp = None;
+    surfaces.check_files().await;
+    assert!(revision.has_changed().unwrap());
+    assert_eq!(surfaces.version(&uri), 1);
+    assert!(surfaces.current_paper(&document, 0).await.is_err());
+    let paper = surfaces.current_paper(&document, 1).await.unwrap();
+    assert_eq!(paper.pages.page_size(0).unwrap().pixels(1.0), (5, 2));
+
+    surfaces.hub.close(&uri).await.unwrap();
+    surfaces.prune();
+    assert!(surfaces.files.locked().is_empty() && surfaces.papers.locked().is_empty());
+}

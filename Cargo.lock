@@ -4806,6 +4806,7 @@ name = "omgui-app-node"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "fontdb",
  "futures",
  "image",
@@ -4814,6 +4815,7 @@ dependencies = [
  "napi-derive",
  "omgui-app",
  "omgui-bus",
+ "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
@@ -4821,6 +4823,7 @@ dependencies = [
  "omgui-projects",
  "omgui-session",
  "omgui-settings",
+ "omgui-surfaces",
  "omgui-theme",
  "omgui-tile-api",
  "omgui-trust",

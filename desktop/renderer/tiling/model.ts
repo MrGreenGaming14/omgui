@@ -18,6 +18,7 @@ export const TILE_CATALOG = [
   {id: 'files', title: 'Files', icon: 'folder'},
   {id: 'terminal', title: 'Terminal', icon: 'script'},
   {id: 'process-manager', title: 'Process Manager', icon: 'arrowsUpDown'},
+  {id: 'surfaces', title: 'Surfaces', icon: 'viewColumns'},
   {id: 'diff', title: 'Diff', icon: 'viewColumns'},
   {id: 'jam', title: 'Jam', icon: 'folder'},
   {id: 'jam.board', title: 'Jam Board', icon: 'chat'},

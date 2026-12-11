@@ -37,6 +37,7 @@ import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
 import {ProcessManagerTile} from './ProcessManagerTile';
+import {SurfacesTile} from './SurfacesTile';
 import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
@@ -665,6 +666,7 @@ function Workspace() {
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
           : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
           : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
+          : tile === 'surfaces' ? <SurfacesTile sessionId={id} isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
           : tile === 'screen.sessions' ? (
