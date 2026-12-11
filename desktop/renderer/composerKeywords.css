@@ -5,6 +5,7 @@
 }
 
 .composer-keyword-field {
+  --composer-input-inset: var(--spacing-3);
   position: relative;
   min-inline-size: 0;
 }
@@ -13,7 +14,7 @@
 .composer-keyword-field :is(.composer-input, .composer-keyword-mirror) {
   box-sizing: border-box;
   margin: 0;
-  padding: var(--spacing-1);
+  padding: var(--composer-input-inset) var(--composer-input-inset) var(--spacing-1);
   border: 0;
   color: var(--color-text-primary);
   font-family: var(--font-family-body);
@@ -32,7 +33,7 @@
   position: relative;
   display: block;
   inline-size: 100%;
-  min-block-size: calc(1lh + 2 * var(--spacing-1));
+  min-block-size: calc(1lh + var(--composer-input-inset) + var(--spacing-1));
   max-block-size: min(9lh, 33dvh);
   field-sizing: content;
   resize: none;
