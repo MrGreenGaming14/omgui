@@ -184,7 +184,7 @@ export function sandboxEmptyText(statuses: ProviderStatus[] | null): string {
   if (!statuses) return 'Checking which sandboxes this machine can run…';
   const ready = statuses.filter(status => status.availability === 'ready').map(status => status.label);
   return ready.length
-    ? `No sandbox_task runs yet. Sessions get it while their harness runs with full access (omp Full access or Claude Code Bypass permissions); ready here: ${ready.join(', ')}.`
+    ? `No sandbox_task runs yet. Start a local omp session with Full access and a version that supports restricted workers. Ready here: ${ready.join(', ')}.`
     : "No sandbox provider can run on this machine, so sessions don't get sandbox_task. The settings say what each one needs.";
 }
 
