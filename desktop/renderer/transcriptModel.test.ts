@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Transcript, TranscriptActivityPreview} from '../shared/api';
-import {createTranscriptStore, latestToolPreviewId, sameTranscript} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, sameTranscript} from './transcriptModel';
 
 function call(id: string, preview: TranscriptActivityPreview, status: 'pending' | 'running' | 'done'): Transcript['messages'][number] {
   return {id, role: 'tool', text: '', activity: {kind: 'tool', label: id, status, durationMs: null, preview}};
@@ -70,31 +70,32 @@ test('transcript refresh preserves OMP inventory-only updates and clears', () =>
   assert.equal(sameTranscript(previous, {...empty, commands: [second, first]}), false);
 });
 
-test('a pending edit or write takes over the default preview without a start time', () => {
-  const command = call('command', {kind: 'command', input: 'pwd', output: '/tmp'}, 'done');
-  const edit = call('edit', {kind: 'edit', input: '-old\n+new', output: ''}, 'pending');
-  const write = call('write', {kind: 'write', input: 'Title', output: ''}, 'pending');
-  const read = {id: 'read', role: 'tool', text: 'File content'};
-  const answer = {id: 'answer', role: 'assistant', text: 'Working on it…'};
-  assert.equal(latestToolPreviewId([command, read, answer], true), 'command');
-  assert.equal(latestToolPreviewId([command, edit, read], true), 'edit');
-  assert.equal(latestToolPreviewId([command, edit, write], true), 'write');
+test('a long activity run spans pages, rolls the old tool into history, and folds completely on reply', () => {
+  const messages: Transcript['messages'] = [{id: 'prompt', role: 'user', text: 'Go'}];
+  for (let i = 1; i <= 30; i++) {
+    messages.push({id: `thinking${i}`, role: 'reasoning', text: 'Plan'});
+    messages.push(call(`call${i}`, {kind: 'command', input: 'pwd', output: '/tmp'}, 'done'));
+  }
+  assert.equal(activityPageStart(messages, messages.length - 32), 1);
+  assert.equal(latestToolIndex(messages), 60);
+  assert.deepEqual(activityHistory(messages, 1, latestToolIndex(messages)), {end: 60, label: '29 tool calls · 30 thoughts'});
+  messages.push({id: 'read', role: 'tool', text: 'Read file'});
+  assert.equal(latestToolIndex(messages), 61);
+  assert.deepEqual(activityHistory(messages, 1, latestToolIndex(messages)), {end: 61, label: '30 tool calls · 30 thoughts'});
+  messages.push({id: 'reply', role: 'assistant', text: 'Done'});
+  assert.equal(latestToolIndex(messages), -1);
+  assert.deepEqual(activityHistory(messages, 1, -1), {end: 62, label: '31 tool calls · 30 thoughts'});
 });
 
-test('a later queued or approval-blocked command does not obscure a command already producing output', () => {
-  const active = call('active', {kind: 'command', input: 'printf first', output: 'first\n'}, 'running');
-  const edit = call('edit', {kind: 'edit', input: '-old\n+new', output: ''}, 'pending');
-  const preview = {kind: 'command', input: 'printf second', output: ''} as const;
-  for (const status of ['pending', 'awaiting-approval'] as const) {
-    const queued: Transcript['messages'][number] = {
-      id: 'queued', role: 'tool', text: '',
-      activity: {kind: 'command', label: 'queued', status, durationMs: null, preview},
-    };
-    assert.equal(latestToolPreviewId([active, queued], true), 'active');
-    assert.equal(latestToolPreviewId([active, edit, queued], true), 'edit');
-    assert.equal(latestToolPreviewId([active, queued], false), 'queued');
-    assert.equal(latestToolPreviewId([queued], true), 'queued');
-  }
+test('the newest tool wins even when pending, and queued input does not close it', () => {
+  const command = {kind: 'command', input: 'pwd', output: ''} as const;
+  const messages = [call('first', command, 'running'), call('next', command, 'pending'),
+    {id: 'queued', role: 'queued', text: 'Later'}];
+  assert.equal(latestToolIndex(messages), 1);
+  assert.equal(activityHistory(messages, 0, 1), undefined);
+  messages.push({id: 'irc', role: 'irc', text: 'Status update'});
+  assert.equal(latestToolIndex(messages), -1);
+  assert.deepEqual(activityHistory(messages, 0, -1), {end: 2, label: '2 tool calls'});
 });
 
 function transcript(text: string): Transcript {

@@ -1202,7 +1202,7 @@ async function exerciseFeedback(window) {
   await expectPage(contents, 'a queued follow-up while the tool runs', ({composer, main, transcript}, prompt) => {
     const bubble = transcript.querySelector('.queued-bubble');
     const sent = transcript.querySelector('.user-bubble:not(.queued-bubble)');
-    return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dashed' &&
+    return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dotted' &&
       sent && bubble.getBoundingClientRect().right < sent.getBoundingClientRect().right &&
       bubble.innerText.includes('Queued') && bubble.innerText.includes(prompt) &&
       /read/i.test(main.querySelector('.composer-status')?.innerText);

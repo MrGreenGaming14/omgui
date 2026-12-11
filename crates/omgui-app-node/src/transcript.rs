@@ -261,6 +261,7 @@ fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node) -> Optio
 fn project_message(node: &Node) -> Option<Value> {
     let role = match node.str_attr(attr::ROLE).and_then(Role::parse)? {
         _ if node.is_thinking() => "reasoning",
+        Role::System if node.str_attr(attr::BY) == Some("irc") => "irc",
         Role::User if matches!(node.str_attr(attr::BY), Some("delegate" | "jam")) => Role::System.as_str(),
         role => role.as_str(),
     };
@@ -676,6 +677,22 @@ mod tests {
     use omgui_core::{DomWriter, Draft, MemorySink, Value as Attr};
     use omgui_harness::omp::{mapper::{Input, Mapper}, rpc::Incoming};
     use serde_json::json;
+
+    #[test]
+    fn distinguishes_irc_by_source_not_by_message_text() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let text = "[pool Team → Team-1]\n\n[Team#1] Inspect the project";
+        let irc = w.insert(root, ElementKind::Message, [(attr::ROLE, "system"), (attr::BY, "irc")], text).unwrap();
+        let notice = w.insert(root, ElementKind::Message, [(attr::ROLE, Role::System)], text).unwrap();
+        assert_eq!(sink.with_dom(project)["messages"], json!([
+            {"id":irc.to_string(), "role":"irc", "text":text},
+            {"id":notice.to_string(), "role":"system", "text":text}
+        ]));
+    }
 
     #[test]
     fn exposes_reported_harness_failures_but_not_unrelated_extensions() {

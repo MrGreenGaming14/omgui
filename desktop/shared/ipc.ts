@@ -522,11 +522,12 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    const { id, title, project, harness, node, waiting, working, bound, updated, seq } = row as Record<string, unknown>;
+    const { id, title, project, delegated, harness, node, waiting, working, bound, updated, seq } = row as Record<string, unknown>;
     if (
       typeof id !== 'string' ||
       typeof title !== 'string' ||
       (project !== null && typeof project !== 'string') ||
+      typeof delegated !== 'boolean' ||
       (harness !== null && typeof harness !== 'string') ||
       typeof node !== 'string' ||
       typeof waiting !== 'boolean' ||
@@ -538,7 +539,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    return { id, title, project, harness, node, waiting, working, bound, updated };
+    return { id, title, project, delegated, harness, node, waiting, working, bound, updated };
   });
 }
 
