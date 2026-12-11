@@ -128,6 +128,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     }
                 }
             }
+            transcript::Message::OpenImage(uri) => {
+                let root = key.as_ref().and_then(|id| app.sessions().get(id.as_str()))
+                    .filter(|session| session.is_local()).and_then(sessions::Session::cwd_attr).map(std::path::Path::new);
+                match root.and_then(|root| transcript::image_link(&uri, root)) {
+                    Some(Ok(file)) => (omgui_ui_session::hooks::workbench(app).open_ref)(app, file, false),
+                    Some(Err(error)) => {
+                        app.notify(error);
+                        Task::none()
+                    }
+                    None => Task::none(),
+                }
+            }
             msg => {
                 let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
                 let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };

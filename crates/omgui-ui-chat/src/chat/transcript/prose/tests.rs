@@ -61,3 +61,54 @@ fn code_selection_and_copy_exclude_line_numbers() {
         }
     }
 }
+
+#[test]
+fn streamed_image_keeps_alt_code_and_surrounding_links_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("chart.png"), b"fixture").unwrap();
+    let chunks = [
+        "[Before](chart.png) ![**Diagram** `legend`](chart",
+        ".png)",
+        " [After](chart.png)",
+        "\n\n`![Literal image](chart.png)`",
+        "\n\n```text\n![Fenced image](chart.png)\n```",
+    ];
+    let (mut source, mut streamed) = (String::new(), Streamed::default());
+    for chunk in chunks {
+        source.push_str(chunk);
+        streamed.append(&source, chunk);
+    }
+    let root = Some(dir.path());
+    let look = Look::new(&tokens());
+    let mut ui = iced_test::simulator(view(&streamed, &source, look, root));
+    for text in ["Diagram", "legend", "![Literal image](chart.png)"] {
+        ui.find(text).unwrap();
+    }
+    // The parser places the leading link in the same rich-text run as the alt.
+    // Click the first glyph rather than the center of the whole text run.
+    let before = ui.find("Before").unwrap().bounds();
+    ui.point_at(Point::new(before.x + 3.0, before.center().y));
+    ui.simulate(iced_test::simulator::click());
+    ui.click("After").unwrap();
+    ui.click("Open chart.png").unwrap();
+    ui.click("Copy code block").unwrap();
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [
+        Message::Link("chart.png".into()),
+        Message::Link("chart.png".into()),
+        Message::OpenImage("chart.png".into()),
+        Message::Copy("![Fenced image](chart.png)\n".into()),
+    ]);
+}
+
+#[test]
+fn unavailable_images_name_only_the_sanitized_file_and_offer_no_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "![Moon diagram](hidden-folder/moon%0A%E2%80%AE.png)\n\n![Remote image](https://example.test/moon.png)";
+    let streamed = Streamed::new(source);
+    let look = Look::new(&tokens());
+    let mut ui = iced_test::simulator(view(&streamed, source, look, Some(dir.path())));
+    ui.click("Image unavailable: moon.png").unwrap();
+    ui.click("Remote image").unwrap();
+    assert!(ui.find("Open moon.png").is_err());
+    assert_eq!(ui.into_messages().next(), None);
+}

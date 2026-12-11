@@ -11,6 +11,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
+import {pngSize} from '../shared/png';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
@@ -159,7 +160,10 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
               const number = numberByIndex?.[index];
               const name = number === undefined ? label : `Image #${number}`;
               const inspector = <ImageInspector key={key} label={`Open ${name.toLowerCase()}`} alt={name}
-                load={() => window.omgui.sentImage(sessionId, key)} />;
+                load={() => window.omgui.sentImage(sessionId, key).then(bytes => {
+                  const size = bytes && pngSize(bytes);
+                  return bytes && size ? {bytes, ...size, format: 'PNG' as const} : null;
+                })} />;
               return number === undefined ? inspector : <VStack key={key} gap={0} className="sent-image-border"
                 data-image-color={imageColor(number)} data-image-number={number}>{inspector}</VStack>;
             })}

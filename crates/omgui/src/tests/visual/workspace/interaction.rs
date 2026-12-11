@@ -230,6 +230,140 @@ fn workspace_agent_surface_open_keeps_composer_typing() {
 }
 
 #[test]
+fn transcript_local_image_replay() {
+    use omgui_surfaces::{HubConfig, SurfaceHub};
+    use omgui_ui_surfaces::surfaces::{self, StateAccess as _};
+    use chat::transcript::Message as Transcript;
+
+    fn transcript(test: &TestApp) -> Element<'_, Message> {
+        chat::view_transcript(&test.app, test.app.sessions().active.as_ref(), 0.0)
+    }
+    fn file_action(message: &Message) -> bool {
+        matches!(message.feature::<chat::Msg>(), Some(chat::Msg::Transcript(_, Transcript::Link(_) | Transcript::OpenImage(_))))
+    }
+
+    let capture = env::var_os("OMGUI_TRANSCRIPT_IMAGE_CAPTURE_DIR").map(PathBuf::from);
+    if let Some(dir) = &capture { fs::create_dir_all(dir).unwrap(); }
+    let mut renderer = tiny_skia();
+    for variant in [Variant::Light, Variant::Dark] {
+        let mut test = workspace();
+        let owner = test.session("Show the local images and the missing file.");
+        let set = builtin_tokens(variant);
+        set_active((*set).clone());
+        let theme = set.theme();
+        let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+        (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
+        let hub = SurfaceHub::new(config);
+        test.app.surfaces_mut().hub = Some(hub.clone());
+
+        let root = test.dir.path().join("artifacts");
+        fs::create_dir(&root).unwrap();
+        let root = omgui_util::fs::canonicalize(root).unwrap();
+        let orbit = root.join("orbit card.png");
+        let rings = root.join("rings.jpg");
+        let fixture = |primary, background| image::RgbImage::from_fn(160, 100, |x, y| {
+            let distance = (x as i32 - 80).pow(2) + (y as i32 - 50).pow(2);
+            image::Rgb(if distance < 28 * 28 || (43..57).contains(&y) && (23..137).contains(&x) { primary } else { background })
+        });
+        fixture([235, 140, 49], [38, 67, 101]).save(&orbit).unwrap();
+        fixture([179, 134, 229], [50, 38, 80]).save(&rings).unwrap();
+        let absolute = rings.to_str().unwrap().replace('\\', "/");
+        let source = format!(
+            "![**Orange planet** with a ring](orbit%20card.png)\n\n![Two rings](<{absolute}>)\n\n![Missing moon diagram](moon.png)\n\n[Open the same planet from a link](orbit%20card.png)"
+        );
+        let session = test.app.sessions().active().unwrap();
+        let writer = DomWriter::new(session.writer.as_deref().unwrap());
+        writer.set(session.dom.root().unwrap().id, attr::CWD, root.to_str().unwrap()).unwrap();
+        let turn = sessions::turns(&session.dom).last().unwrap().id;
+        let reply = session.dom.children_of_kind(turn, K::Message).last().unwrap().id;
+        writer.set_text(reply, &source).unwrap();
+        test.until("the image reply and its working folder are restored from the journal", |app| {
+            app.sessions().active().is_some_and(|session| session.cwd_attr() == root.to_str()
+                && session.dom.get(reply).is_some_and(|reply| reply.text == source))
+        });
+
+        let snap = |name: &str, ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>, renderer: &mut Renderer| {
+            let Some(dir) = &capture else { return };
+            let size = Size::new(WORKSPACE_SIZE.width as u32, WORKSPACE_SIZE.height as u32);
+            let cursor = mouse::Cursor::Unavailable;
+            let _ = ui.update(&[Event::Window(window::Event::RedrawRequested(Instant::now()))], cursor, renderer, &mut clipboard::Null, &mut Vec::new());
+            let base = theme.base();
+            ui.draw(renderer, &theme, &renderer::Style { text_color: base.text_color }, cursor);
+            let rgba = renderer.screenshot(size, 1., base.background_color);
+            let file = fs::File::create(dir.join(format!("{}-{name}.png", variant.as_str()))).unwrap();
+            PngEncoder::new(file).write_image(&rgba, size.width, size.height, ExtendedColorType::Rgba8).unwrap();
+        };
+        let capture_view = |name: &str, test: &TestApp, surface: bool, renderer: &mut Renderer| {
+            if capture.is_some() {
+                let view = if surface { surfaces::view_tab(&test.app, surfaces::TAB).unwrap() } else { transcript(test) };
+                snap(name, &mut UserInterface::build(view, WORKSPACE_SIZE, Cache::default(), renderer), renderer);
+            }
+        };
+        capture_view("chat", &test, false, &mut renderer);
+        {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), WORKSPACE_SIZE, transcript(&test));
+            ui.find("Orange planet").unwrap();
+            ui.click("Image unavailable: moon.png").unwrap();
+            assert!(ui.find("Open moon.png").is_err());
+            assert!(!ui.into_messages().any(|msg| file_action(&msg)));
+        }
+        let click = |test: &TestApp, label| {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), WORKSPACE_SIZE, transcript(test));
+            ui.click(label).unwrap();
+            let mut actions = ui.into_messages().filter(file_action);
+            let message = actions.next().unwrap();
+            assert!(actions.next().is_none(), "one click opens one file");
+            message
+        };
+        let active_document = |test: &TestApp, expected: &Path| {
+            let state = test.app.surfaces();
+            let uri = state.active.as_ref().unwrap();
+            let tab = state.tabs.iter().find(|tab| tab.state.uri() == uri).unwrap();
+            assert_eq!(tab.path.as_deref(), Some(expected));
+            assert_eq!(tab.owner.as_deref(), Some(owner.as_str()));
+            assert_eq!(hub.opened(uri).unwrap().info.width, 160, "the image was decoded in Surfaces");
+            uri.clone()
+        };
+        let message = click(&test, "Open orbit card.png");
+        test.send(message);
+        let orbit_uri = active_document(&test, &orbit);
+        capture_view("relative-open", &test, true, &mut renderer);
+        let message = click(&test, "Open rings.jpg");
+        test.send(message);
+        active_document(&test, &rings);
+        let message = click(&test, "Open the same planet from a link");
+        test.send(message);
+        assert_eq!(active_document(&test, &orbit), orbit_uri, "the ordinary link independently focuses its image");
+
+        // Use the desktop's Tab command against the rendered transcript, then
+        // send key events to the widget rather than fabricating an Open message.
+        let tabs = [(); 2].map(|()| {
+            let _entered = test.runtime.enter();
+            test.app.update(shortcut(iced::keyboard::Key::Named(Named::Tab), iced::keyboard::Modifiers::empty()))
+        });
+        let keyboard_open = {
+            let mut ui = UserInterface::build(transcript(&test), WORKSPACE_SIZE, Cache::default(), &mut renderer);
+            for tab in tabs { widget_actions(tab, &mut ui, &renderer); }
+            snap("keyboard-focus", &mut ui, &mut renderer);
+            let key = if variant == Variant::Light { Named::Enter } else { Named::Space };
+            let events: Vec<_> = iced_test::simulator::tap_key(key, None).collect();
+            let mut messages = Vec::new();
+            ui.update(&events, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+            messages.into_iter().find(file_action).expect("Tab and the activation key open the absolute image")
+        };
+        test.send(keyboard_open);
+        active_document(&test, &rings);
+        capture_view("absolute-open", &test, true, &mut renderer);
+
+        let stale = click(&test, "Open orbit card.png");
+        fs::remove_file(&orbit).unwrap();
+        test.send(stale);
+        assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("Image unavailable: orbit card.png")));
+        active_document(&test, &rings);
+    }
+}
+
+#[test]
 fn workspace_remote_host_question_keeps_composer_typing() {
     use omgui_contracts_base::tools::{CallCtx, call};
     use omgui_remote::{AgentSocket, Endpoint, Host, REMOTE_BASH};

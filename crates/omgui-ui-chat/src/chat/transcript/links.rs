@@ -208,6 +208,46 @@ pub(super) fn destination(uri: &str, root: Option<&Path>) -> Option<Result<(File
     Some(resolved.map(|file| (file, true)).ok_or_else(|| format!("{} is not a file in the session folder", file.path.display())))
 }
 
+fn raster(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
+}
+
+fn network_path(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.starts_with(b"//") || bytes.starts_with(b"\\\\")
+        || cfg!(windows) && (bytes.starts_with(b"/\\") || bytes.starts_with(b"\\/"))
+}
+
+/// Image destinations are paths, not link URIs or line/column references.
+pub(super) fn image_path(uri: &str) -> Option<Cow<'_, Path>> {
+    if uri.is_empty() || uri.len() > MAX_TOKEN || uri.starts_with('#') { return None }
+    let path = if uri.contains('%') { Cow::Owned(PathBuf::from(percent_decode(uri)?)) } else { Cow::Borrowed(Path::new(uri)) };
+    let text = path.to_str()?;
+    let drive = cfg!(windows) && path.is_absolute() && text.as_bytes().get(1) == Some(&b':');
+    let tail = if drive { &text[2..] } else { text };
+    (!network_path(&path) && !tail.contains([':', '\0']) && !text.starts_with('\\')
+        && (!path.has_root() || path.is_absolute()) && raster(&path)).then_some(path)
+}
+
+pub(super) fn image_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut chars = name.chars().filter(|&ch| !ch.is_control() && !matches!(ch, '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'));
+    let mut label: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() { label.push('…'); }
+    label
+}
+
+/// Check metadata only. The in-app opener owns reading and decoding, after an
+/// intentional click. In contrast to ordinary links, an image cannot open an
+/// external absolute path or an alias to a disallowed file type.
+pub(super) fn image_file(root: &Path, path: &Path) -> Option<FileRef> {
+    if !root.is_absolute() || network_path(root) { return None }
+    let canonical = omgui_util::fs::canonicalize(root).ok()?;
+    if network_path(&canonical) { return None }
+    let path = check(&canonical, path.strip_prefix(root).unwrap_or(path))?;
+    raster(&path).then_some(FileRef { path, line: None, column: None })
+}
+
 /// Links bare references in `spans`. Inline code links as a whole, prose
 /// links word by word, and Markdown destinations are resolved when clicked.
 pub fn link_spans<'a>(spans: &[Span<'a, Uri>], root: &Path, link_color: Color) -> Vec<Span<'a, Uri>> {

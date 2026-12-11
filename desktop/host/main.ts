@@ -25,7 +25,7 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
-import {localPngPath, type LocalPngStatus} from '../shared/localPng';
+import {localImagePath, type InspectedImage, type LocalImageStatus} from '../shared/localImage';
 import {registerJam, type JamNative} from './jam';
 import {registerProjects, type ProjectsNative} from './projects';
 import {registerSessions, type SessionsNative} from './sessions';
@@ -63,8 +63,8 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCo
   reviewUserTile(dataDir: string, id: string): Promise<string>;
   grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
   runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null, revision: string): Promise<string>;
-  probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
-  readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
+  probeSessionImage(dataDir: string, id: string, path: string): Promise<LocalImageStatus>;
+  readSessionImage(dataDir: string, id: string, path: string): Promise<InspectedImage | null | undefined>;
   updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
   migrateLegacyData(dataDir: string): Promise<void>;
   initWorkload(): string | null;
@@ -160,7 +160,7 @@ async function start(): Promise<void> {
     "sessionExportExtension", "exportSession", "importSession",
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "interrupt", "answer",
-    "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
+    "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
@@ -266,10 +266,10 @@ async function start(): Promise<void> {
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
-  handle(requests.probeSessionPng, async (_window, id, destination) =>
-    native.probeSessionPng(dataDir, id, localPngPath(destination)).catch(() => 'disallowed'));
-  handle(requests.readSessionPng, async (_window, id, destination) =>
-    (await native.readSessionPng(dataDir, id, localPngPath(destination)).catch(() => null)) ?? null);
+  handle(requests.probeSessionImage, async (_window, id, destination) =>
+    native.probeSessionImage(dataDir, id, localImagePath(destination)).catch(() => 'disallowed'));
+  handle(requests.readSessionImage, async (_window, id, destination) =>
+    (await native.readSessionImage(dataDir, id, localImagePath(destination)).catch(() => null)) ?? null);
 
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));

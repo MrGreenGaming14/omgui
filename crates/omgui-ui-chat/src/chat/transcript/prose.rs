@@ -1,4 +1,4 @@
-use super::math;
+use super::{image, links, math};
 use super::selection::Group;
 use super::table::{Width, Wrap};
 use super::Message;
@@ -41,7 +41,11 @@ impl Streamed {
     }
 
     pub fn append(&mut self, text: &str, chunk: &str) {
-        let incremental = !self.math && !chunk.contains('$') && self.fed + chunk.len() == text.len() && text.ends_with(chunk);
+        // Iced emits an inline image as its own item, draining the preceding
+        // spans. Its incremental reparse can then lose those spans or duplicate
+        // the image when more text arrives in the same block.
+        let incremental = !self.math && self.content.images().is_empty() && !chunk.contains('$')
+            && self.fed + chunk.len() == text.len() && text.ends_with(chunk);
         if incremental { self.push(chunk) } else { *self = Self::new(text) }
     }
 
@@ -133,26 +137,29 @@ impl<'a> Prose<'a> {
     fn inline_text(&self, settings: Settings, text: &Text, size: iced::Pixels, line_height: LineHeight) -> NativeElement<'a, Message> {
         let spans = text.spans(settings.style);
         let spans = match self.root {
-            Some(root) => super::links::link_spans(&spans, root, settings.style.link_color),
+            Some(root) => links::link_spans(&spans, root, settings.style.link_color),
             None => spans.to_vec(),
         };
+        self.render_spans(settings, spans, size, line_height)
+    }
+
+    fn render_spans(&self, settings: Settings, spans: Vec<iced::widget::text::Span<'static, markdown::Uri>>, size: iced::Pixels, line_height: LineHeight) -> NativeElement<'a, Message> {
         let is_math = |s: &iced::widget::text::Span<'_, _>| s.highlight.is_some() && s.text.starts_with(math::INLINE_SENTINEL);
         let table_cell = self.cell_cap.is_some();
         if !spans.iter().any(is_math) {
-            let spans = spans.iter().cloned().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
+            let spans = spans.into_iter().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
             return self.selection.text(spans, size, line_height, settings.style.font, table_cell);
         }
         let mut parts = Vec::<NativeElement<'a, Message>>::new();
         let mut run = Vec::new();
-        for s in spans.iter() {
+        for s in spans {
             if let Some(tex) = s.highlight.and_then(|_| s.text.strip_prefix(math::INLINE_SENTINEL)) {
                 if !run.is_empty() {
                     parts.push(self.selection.text(std::mem::take(&mut run), size, line_height, settings.style.font, table_cell));
                 }
                 parts.push(math::view_inline(tex, size.0, self.text_color));
             } else {
-                let span = s.clone();
-                run.push(if span.highlight.is_some() { span.size(settings.code_size) } else { span });
+                run.push(if s.highlight.is_some() { s.size(settings.code_size) } else { s });
             }
         }
         if !run.is_empty() {
@@ -160,17 +167,38 @@ impl<'a> Prose<'a> {
         }
         row(parts).align_y(Vertical::Center).wrap().into()
     }
+
+    fn fit_cell(&self, element: NativeElement<'a, Message>) -> NativeElement<'a, Message> {
+        match &self.cell_cap {
+            Some(cap) => NativeElement::new(Wrap { element, cap: Rc::clone(cap), width: Width::Cell }),
+            None => element,
+        }
+    }
 }
 
 impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
     fn on_link_click(url: markdown::Uri) -> Message { Message::Link(url) }
 
     fn paragraph(&self, settings: Settings, text: &Text) -> NativeElement<'a, Message> {
-        let element = self.inline_text(settings, text, settings.text_size, line(LineRole::Prose).into());
-        match &self.cell_cap {
-            Some(cap) => NativeElement::new(Wrap { element, cap: Rc::clone(cap), width: Width::Cell }),
-            None => element,
+        self.fit_cell(self.inline_text(settings, text, settings.text_size, line(LineRole::Prose).into()))
+    }
+
+    fn image(&self, settings: Settings, url: &'a markdown::Uri, _: &'a str, alt: &Text) -> NativeElement<'a, Message> {
+        let spans = alt.spans(settings.style);
+        let mut body = column![].spacing(sp(Sp::Xs));
+        if !spans.is_empty() {
+            body = body.push(self.render_spans(settings, spans.to_vec(), settings.text_size, line(LineRole::Prose).into()));
         }
+        if let Some(root) = self.root && let Some(path) = links::image_path(url) {
+            let name = links::image_name(&path);
+            body = if links::image_file(root, &path).is_some() {
+                body.push(image::open(url, format!("Open {name}")))
+            } else {
+                body.push(typed_plain(format!("Image unavailable: {name}"), T::Caption).class(Some(Tone::Muted))
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph))
+            };
+        }
+        self.fit_cell(container(body).padding(settings.spacing.0).class(Some(Surface::Well)).into())
     }
 
     fn heading(&self, settings: Settings, level: &'a HeadingLevel, text: &'a Text, index: usize) -> NativeElement<'a, Message> {

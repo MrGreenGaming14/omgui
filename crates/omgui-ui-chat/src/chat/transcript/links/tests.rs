@@ -94,3 +94,43 @@ fn explicit_file_links_name_absolute_local_paths_only() {
         assert_eq!(explicit_file(refused), None, "{refused}");
     }
 }
+
+#[test]
+fn local_images_refuse_network_and_outside_targets_and_recheck_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("session");
+    std::fs::create_dir(&root).unwrap();
+    let image = root.join("plot final.WEBP");
+    let outside = dir.path().join("outside.png");
+    let html = root.join("unsafe.html");
+    for file in [&image, &outside, &html] { std::fs::write(file, b"fixture").unwrap(); }
+    std::fs::create_dir(root.join("folder.png")).unwrap();
+
+    let resolve = |uri| image_path(uri).and_then(|path| image_file(&root, &path));
+    let expected = omgui_util::fs::canonicalize(&image).unwrap();
+    assert_eq!(resolve("plot%20final.WEBP").unwrap().path, expected);
+    assert_eq!(resolve(image.to_str().unwrap()).unwrap().path, expected);
+    for refused in [
+        outside.to_str().unwrap(), "%2e%2e/outside.png", "folder.png", "unsafe.html",
+        "https://example.test/plot.png", "file://example.test/plot.png", "%2F%2Fhost/plot.png",
+        "C:plot.png", "plot.png:15", "plot%00.png",
+    ] {
+        assert!(resolve(refused).is_none(), "{refused}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let alias = root.join("alias.png");
+        symlink(&image, &alias).unwrap();
+        assert_eq!(resolve("alias.png").unwrap().path, expected);
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&outside, &alias).unwrap();
+        assert!(resolve("alias.png").is_none(), "a replaced alias cannot open an outside image");
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&html, &alias).unwrap();
+        assert!(resolve("alias.png").is_none(), "an image alias cannot open active content");
+    }
+    std::fs::remove_file(&image).unwrap();
+    assert!(resolve("plot%20final.WEBP").is_none());
+}

@@ -86,9 +86,9 @@ export function createOmguiBridge(
     saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
     grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
     runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
-    probeSessionPng: (...args: unknown[]) => invoke(requests.probeSessionPng, args),
-    readSessionPng: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.readSessionPng, args)
+    probeSessionImage: (...args: unknown[]) => invoke(requests.probeSessionImage, args),
+    readSessionImage: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.readSessionImage, args)
       : Promise.reject(new Error('Opening a local image requires a user gesture.')),
     listNoteProjects: (...args: unknown[]) => invoke(requests.listNoteProjects, args),
     chooseNoteProject: (...args: unknown[]) => hasUserActivation()

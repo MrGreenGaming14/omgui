@@ -1,7 +1,8 @@
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Cursor, Read};
 use std::path::{Component, Path};
 
+use image::{ImageDecoder, codecs::{jpeg::JpegDecoder, webp::WebPDecoder}};
 use napi::Result;
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
@@ -20,7 +21,7 @@ fn local_root<'a>(dom: &'a Dom, id: &str, owner: &str) -> Option<&'a Path> {
     root.str_attr(attr::CWD).map(Path::new).filter(|path| path.is_absolute())
 }
 
-async fn with_local_png<T: Send + 'static>(data_dir: String, id: String, target: String,
+async fn with_local_image<T: Send + 'static>(data_dir: String, id: String, target: String,
     run: impl FnOnce(Option<&Path>, &Path) -> T + Send + 'static) -> Result<T>
 {
     validate_session_id(&id)?;
@@ -37,8 +38,8 @@ async fn with_local_png<T: Send + 'static>(data_dir: String, id: String, target:
 
 // These methods are consumed by the main process. Never return the workspace path.
 #[napi]
-pub(crate) async fn probe_session_png(data_dir: String, id: String, target: String) -> Result<String> {
-    with_local_png(data_dir, id, target, |root, target| {
+pub(crate) async fn probe_session_image(data_dir: String, id: String, target: String) -> Result<String> {
+    with_local_image(data_dir, id, target, |root, target| {
         let status = match probe(root, target) {
             Ok(()) => "ready",
             Err(Unavailable::Missing) => "missing",
@@ -49,13 +50,24 @@ pub(crate) async fn probe_session_png(data_dir: String, id: String, target: Stri
     }).await
 }
 
+#[napi(object)]
+pub struct SessionImage {
+    pub bytes: Buffer,
+    pub format: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[napi]
-pub(crate) async fn read_session_png(data_dir: String, id: String, target: String) -> Result<Option<Buffer>> {
-    with_local_png(data_dir, id, target, |root, target| read(root, target).map(Buffer::from)).await
+pub(crate) async fn read_session_image(data_dir: String, id: String, target: String) -> Result<Option<SessionImage>> {
+    with_local_image(data_dir, id, target, |root, target| {
+        let (bytes, format, (width, height)) = read(root, target)?;
+        Some(SessionImage {bytes: Buffer::from(bytes), format: format.label().into(), width, height})
+    }).await
 }
 
 #[cfg(unix)]
-#[path = "local_png_unix.rs"]
+#[path = "local_image_unix.rs"]
 mod platform;
 #[cfg(windows)]
 use crate::windows_image_file as platform;
@@ -70,19 +82,70 @@ mod platform {
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+// Metadata probes read at most this header. Check decoder dimensions only
+// when the user requests pixels.
 const HEADER_BYTES: usize = 33; // PNG signature and complete IHDR chunk
-type PngResult<T> = std::result::Result<T, Unavailable>;
+type ImageResult<T> = std::result::Result<T, Unavailable>;
+type Dimensions = (u32, u32);
 
-fn open_png(root: Option<&Path>, target: &Path) -> PngResult<(File, [u8; HEADER_BYTES], usize)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format { Png, Jpeg, WebP }
+
+impl Format {
+    fn for_target(target: &Path) -> Option<Self> {
+        let ext = target.extension()?;
+        if ext.eq_ignore_ascii_case("png") { Some(Self::Png) }
+        else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") { Some(Self::Jpeg) }
+        else if ext.eq_ignore_ascii_case("webp") { Some(Self::WebP) }
+        else { None }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::WebP => "WebP",
+        }
+    }
+
+    fn valid_header(self, header: &[u8; HEADER_BYTES], len: usize) -> bool {
+        match self {
+            Self::Png => len >= 57 && valid_png_header(header),
+            Self::Jpeg => header.starts_with(b"\xff\xd8\xff"),
+            Self::WebP => header.starts_with(b"RIFF") && &header[8..12] == b"WEBP"
+                && matches!(&header[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+                && !(&header[12..16] == b"VP8X" && header[20] & 0x02 != 0),
+        }
+    }
+
+    fn dimensions(self, bytes: &[u8]) -> Option<Dimensions> {
+        let (width, height) = match self {
+            Self::Png if is_still_png(bytes) => (u32_at(bytes, 16), u32_at(bytes, 20)),
+            Self::Png => return None,
+            Self::Jpeg => JpegDecoder::new(Cursor::new(bytes)).ok()?.dimensions(),
+            Self::WebP => {
+                let decoder = WebPDecoder::new(Cursor::new(bytes)).ok()?;
+                if decoder.has_animation() { return None; }
+                decoder.dimensions()
+            }
+        };
+        bounded_dimensions(width, height).then_some((width, height))
+    }
+}
+
+fn bounded_dimensions(width: u32, height: u32) -> bool {
+    (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)
+        && u64::from(width) * u64::from(height) <= MAX_PIXELS
+}
+
+fn open_image(root: Option<&Path>, target: &Path) -> ImageResult<(File, [u8; HEADER_BYTES], usize, Format)> {
     let root = root.ok_or(Unavailable::Disallowed)?;
     let name = target.as_os_str().as_encoded_bytes();
     if name.len() > 4096 || name.starts_with(b"//") || name.iter().any(|&b| b < b' ' || b"\\:?#".contains(&b))
         || target.components().any(|part| part == Component::ParentDir) {
         return Err(Unavailable::Disallowed);
     }
-    if !target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-        return Err(Unavailable::Unsupported);
-    }
+    let format = Format::for_target(target).ok_or(Unavailable::Unsupported)?;
     let path = if target.is_absolute() {
         target.strip_prefix(root).map_err(|_| Unavailable::Disallowed)?
     } else { target };
@@ -97,12 +160,13 @@ fn open_png(root: Option<&Path>, target: &Path) -> PngResult<(File, [u8; HEADER_
     })?;
     let meta = file.metadata().map_err(|_| Unavailable::Disallowed)?;
     if !meta.is_file() { return Err(Unavailable::Disallowed); }
-    if !(57..=MAX_BYTES).contains(&meta.len()) { return Err(Unavailable::Unsupported); }
+    if !(20..=MAX_BYTES).contains(&meta.len()) { return Err(Unavailable::Unsupported); }
 
     let mut header = [0; HEADER_BYTES];
-    file.read_exact(&mut header).map_err(|_| Unavailable::Unsupported)?;
-    if !valid_header(&header) { return Err(Unavailable::Unsupported); }
-    Ok((file, header, meta.len() as usize))
+    let len = meta.len() as usize;
+    file.read_exact(&mut header[..len.min(HEADER_BYTES)]).map_err(|_| Unavailable::Unsupported)?;
+    if !format.valid_header(&header, len) { return Err(Unavailable::Unsupported); }
+    Ok((file, header, len, format))
 }
 
 fn u32_at(bytes: &[u8], start: usize) -> u32 {
@@ -120,12 +184,11 @@ fn header_crc(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn valid_header(header: &[u8; HEADER_BYTES]) -> bool {
+fn valid_png_header(header: &[u8; HEADER_BYTES]) -> bool {
     let width = u32_at(header, 16);
     let height = u32_at(header, 20);
     &header[..16] == b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"
-        && (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)
-        && u64::from(width) * u64::from(height) <= MAX_PIXELS
+        && bounded_dimensions(width, height)
         && match header[25] {
             0 => matches!(header[24], 1 | 2 | 4 | 8 | 16),
             3 => matches!(header[24], 1 | 2 | 4 | 8),
@@ -154,17 +217,19 @@ fn is_still_png(bytes: &[u8]) -> bool {
     false
 }
 
-fn probe(root: Option<&Path>, target: &Path) -> PngResult<()> {
-    open_png(root, target).map(|_| ())
+fn probe(root: Option<&Path>, target: &Path) -> ImageResult<()> {
+    open_image(root, target).map(|_| ())
 }
 
-fn read(root: Option<&Path>, target: &Path) -> Option<Vec<u8>> {
-    let (mut file, header, len) = open_png(root, target).ok()?;
+fn read(root: Option<&Path>, target: &Path) -> Option<(Vec<u8>, Format, Dimensions)> {
+    let (mut file, header, len, format) = open_image(root, target).ok()?;
     let mut bytes = vec![0; len];
-    bytes[..HEADER_BYTES].copy_from_slice(&header);
-    file.read_exact(&mut bytes[HEADER_BYTES..]).ok()?;
-    if file.read(&mut [0]).ok()? != 0 || !is_still_png(&bytes) { return None; }
-    Some(bytes)
+    let header_len = len.min(HEADER_BYTES);
+    bytes[..header_len].copy_from_slice(&header[..header_len]);
+    file.read_exact(&mut bytes[header_len..]).ok()?;
+    if file.read(&mut [0]).ok()? != 0 { return None; }
+    let size = format.dimensions(&bytes)?;
+    Some((bytes, format, size))
 }
 
 #[cfg(test)]
@@ -212,8 +277,12 @@ mod tests {
         let absolute = scope.join(name);
         fs::write(&absolute, PNG).unwrap();
         assert_eq!(probe(Some(&scope), name), Ok(()));
-        assert_eq!(read(Some(&scope), &absolute).as_deref(), Some(PNG));
-        assert_eq!(read(Some(&scope), Path::new("./orbit.png")).as_deref(), Some(PNG));
+        for path in [absolute.as_path(), Path::new("./orbit.png")] {
+            let (bytes, format, size) = read(Some(&scope), path).unwrap();
+            assert_eq!(bytes, PNG);
+            assert_eq!(format, Format::Png);
+            assert_eq!(size, (1, 1));
+        }
         assert_eq!(read(None, name), None);
 
         let mut bigger = PNG.to_vec();
@@ -229,6 +298,43 @@ mod tests {
         assert_eq!(probe(Some(&scope), name), Err(Unavailable::Unsupported));
         fs::write(&absolute, b"Not a PNG").unwrap();
         assert_eq!(probe(Some(&scope), name), Err(Unavailable::Unsupported));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_png_rasters_require_matching_content_and_bounded_dimensions() {
+        use std::fs;
+        use image::{ExtendedColorType, ImageEncoder, codecs::webp::WebPEncoder, codecs::jpeg::JpegEncoder};
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        for (name, format) in [("diagram.JPEG", Format::Jpeg), ("diagram.webp", Format::WebP)] {
+            let target = Path::new(name);
+            let absolute = root.join(target);
+            let mut encoded = Vec::new();
+            let pixels = [127; 18];
+            match format {
+                Format::Jpeg => JpegEncoder::new(&mut encoded).write_image(&pixels, 3, 2, ExtendedColorType::Rgb8),
+                Format::WebP => WebPEncoder::new_lossless(&mut encoded).write_image(&pixels, 3, 2, ExtendedColorType::Rgb8),
+                Format::Png => unreachable!(),
+            }.unwrap();
+            assert_eq!(probe(Some(&root), target), Err(Unavailable::Missing));
+            fs::write(&absolute, &encoded).unwrap();
+            assert_eq!(probe(Some(&root), target), Ok(()));
+            assert_eq!(read(Some(&root), &absolute), Some((encoded, format, (3, 2))));
+            fs::write(&absolute, PNG).unwrap();
+            assert_eq!(probe(Some(&root), target), Err(Unavailable::Unsupported));
+            assert_eq!(read(Some(&root), target), None);
+        }
+
+        let mut wide = Vec::new();
+        JpegEncoder::new(&mut wide).write_image(&vec![0; (MAX_SIDE as usize + 1) * 3],
+            MAX_SIDE + 1, 1, ExtendedColorType::Rgb8).unwrap();
+        fs::write(root.join("wide.jpg"), wide).unwrap();
+        assert_eq!(read(Some(&root), Path::new("wide.jpg")), None);
+
+        fs::write(root.join("active.webp"), b"RIFF\x19\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        assert_eq!(probe(Some(&root), Path::new("active.webp")), Err(Unavailable::Unsupported));
+        assert_eq!(read(Some(&root), Path::new("active.webp")), None);
     }
 
     #[cfg(unix)]

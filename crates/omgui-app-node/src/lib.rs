@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod chrome;
 mod decisions;
-mod local_png;
+mod local_image;
 #[cfg(windows)]
 mod windows_image_file;
 mod runtime;

@@ -1,3 +1,4 @@
+mod image;
 mod links;
 mod math;
 mod prose;
@@ -46,6 +47,7 @@ pub enum Message {
     Rewind(NodeId),
     OpenMcpApp(NodeId),
     Link(markdown::Uri),
+    OpenImage(markdown::Uri),
     Copy(String),
     JumpToLatest,
     /// The scrollable was (re)built, so it sits at the top and needs its position back.
@@ -329,7 +331,7 @@ impl State {
                 if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
-            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) => Task::none(),
+            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) | Message::OpenImage(_) => Task::none(),
             Message::Copy(text) => iced::clipboard::write(text),
             Message::JumpToLatest => {
                 (self.follow, self.restoring) = (true, None);
@@ -827,6 +829,11 @@ fn first_root_todo(dom: &Dom) -> Option<NodeId> {
 /// opener only for files inside the session folder; other explicit links stay in-app.
 pub(super) fn file_link(uri: &str, root: Option<&std::path::Path>) -> Option<Result<(omgui_ui_session::hooks::FileRef, bool), String>> {
     links::destination(uri, root)
+}
+
+pub(super) fn image_link(uri: &str, root: &std::path::Path) -> Option<Result<omgui_ui_session::hooks::FileRef, String>> {
+    let path = links::image_path(uri)?;
+    Some(links::image_file(root, &path).ok_or_else(|| format!("Image unavailable: {}", links::image_name(&path))))
 }
 
 /// omp ext types that render as-is: live RPC notices the user needs to see.

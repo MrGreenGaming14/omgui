@@ -4,11 +4,12 @@ import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {pngSize} from '../shared/png';
+import type {InspectedImage} from '../shared/localImage';
 import {MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
 
-type ImageRequest = Promise<Uint8Array | null>;
+type ImageRequest = Promise<InspectedImage | null>;
 type LoadImage = () => ImageRequest;
+const mediaTypes = {PNG: 'image/png', JPEG: 'image/jpeg', WebP: 'image/webp'} as const;
 
 function Pixels({alt, request, retry, setUnavailable}: {
   alt: string; request: ImageRequest; retry: () => void; setUnavailable: (failed: boolean) => void;
@@ -18,25 +19,29 @@ function Pixels({alt, request, retry, setUnavailable}: {
   useEffect(() => {
     let active = true;
     async function draw() {
-      const bytes = await request;
+      const image = await request;
       if (!active) return;
-      const size = bytes && pngSize(bytes);
-      if (!size || !bytes || bytes.byteLength > MAX_PROMPT_IMAGE_BYTES || !(bytes.buffer instanceof ArrayBuffer)) {
+      if (!image) throw new Error('Unavailable');
+      const {bytes, format, width, height} = image;
+      if (bytes.byteLength > MAX_PROMPT_IMAGE_BYTES || !(bytes.buffer instanceof ArrayBuffer)) {
         throw new Error('Unavailable');
       }
-      const blob = new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)], {type: 'image/png'});
+      const blob = new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)], {type: mediaTypes[format]});
       const bitmap = await createImageBitmap(blob);
       try {
         if (!active) return;
         const surface = canvas.current!;
-        if (bitmap.width !== size.width || bitmap.height !== size.height) throw new Error('Invalid dimensions');
+        // JPEG and WebP metadata can rotate the pixels that Chromium paints.
+        const straight = bitmap.width === width && bitmap.height === height;
+        const rotated = format !== 'PNG' && bitmap.width === height && bitmap.height === width;
+        if (!straight && !rotated) throw new Error('Invalid dimensions');
         surface.width = bitmap.width;
         surface.height = bitmap.height;
         const context = surface.getContext('2d');
         if (!context) throw new Error('No canvas context');
         context.drawImage(bitmap, 0, 0);
         setUnavailable(false);
-        setStatus(`${bitmap.width} × ${bitmap.height} · PNG`);
+        setStatus(`${bitmap.width} × ${bitmap.height} · ${format}`);
       } finally {
         bitmap.close();
       }

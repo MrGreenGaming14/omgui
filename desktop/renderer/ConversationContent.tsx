@@ -7,7 +7,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {Text} from '@astryxdesign/core/Text';
 import type {TranscriptActivity} from '../shared/api';
-import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
+import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../shared/localImage';
 import {ImageInspector} from './ImageInspector';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
@@ -15,18 +15,18 @@ import {filePreviewLineCounts} from './toolPreviewModel';
 const SessionContext = createContext<string | undefined>(undefined);
 const unavailable = {
   missing: 'File not found in this session folder.',
-  unsupported: 'Not a supported PNG, or the image is too large.',
-  disallowed: 'Only safe PNG files in this local session folder can be opened.',
+  unsupported: 'Only still PNG, JPEG, and WebP images within the size limit can be previewed.',
+  disallowed: 'Only safe images in this local session folder can be opened.',
 };
 
 // A standalone image and a same-file link often mount together. Share only
 // outstanding metadata probes, never cached verdicts or image bytes.
-const pendingProbes = new Map<string, Promise<LocalPngStatus>>();
-function probePng(session: string, target: string, path: string): Promise<LocalPngStatus> {
+const pendingProbes = new Map<string, Promise<LocalImageStatus>>();
+function probeImage(session: string, target: string, path: string): Promise<LocalImageStatus> {
   const key = `${session}\0${path}`;
   const pending = pendingProbes.get(key);
   if (pending) return pending;
-  const request = window.omgui.probeSessionPng(session, target).finally(() => { pendingProbes.delete(key); });
+  const request = window.omgui.probeSessionImage(session, target).finally(() => { pendingProbes.delete(key); });
   pendingProbes.set(key, request);
   return request;
 }
@@ -34,10 +34,10 @@ function probePng(session: string, target: string, path: string): Promise<LocalP
 function ImageReference({session, target, description}: {session: string; target: string; description: string}) {
   const name = referenceName(target) || description || 'Unnamed image';
   const label = description && description !== name ? `${name} — ${description}` : name;
-  const path = localPngPath(target);
+  const path = localImagePath(target);
   const blocked = path === 'unsupported' || path === 'disallowed';
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{attempt: number; status: LocalPngStatus}>();
+  const [result, setResult] = useState<{attempt: number; status: LocalImageStatus}>();
   const retry = useRef<HTMLButtonElement>(null);
   const control = useRef<HTMLSpanElement>(null);
   const moveFocus = useRef(false);
@@ -47,12 +47,12 @@ function ImageReference({session, target, description}: {session: string; target
   useEffect(() => {
     if (blocked) return;
     let cancelled = false;
-    function finish(status: LocalPngStatus) {
+    function finish(status: LocalImageStatus) {
       if (cancelled) return;
       if (status === 'ready') moveFocus.current = retry.current === document.activeElement;
       setResult({attempt, status});
     }
-    void probePng(session, target, path).then(finish, () => finish('disallowed'));
+    void probeImage(session, target, path).then(finish, () => finish('disallowed'));
     return () => { cancelled = true; };
   }, [attempt, blocked, path, session, target]);
 
@@ -65,7 +65,7 @@ function ImageReference({session, target, description}: {session: string; target
   if (status === 'ready') {
     return <Text as="span" type="inherit" ref={control}>
       <ImageInspector label={`Open ${label}`} alt={description || name}
-        load={() => window.omgui.readSessionPng(session, target)} />
+        load={() => window.omgui.readSessionImage(session, target)} />
     </Text>;
   }
   return <>
@@ -89,7 +89,7 @@ function textLabel(node: ReactNode): string {
 const markdownComponents: MarkdownComponents = {
   link: function Link({href, children}) {
     const session = useContext(SessionContext);
-    return session && isPngLink(href)
+    return session && isRasterLink(href)
       ? <ImageReference key={`${session}\0${href}`} session={session} target={href} description={textLabel(children).trim()} />
       : <>{children}</>;
   },
