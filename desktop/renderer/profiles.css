@@ -1,0 +1,27 @@
+.profiles-tile,
+.buttons-tile {
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: auto;
+  padding: var(--spacing-3);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.profiles-tile .preferences-error,
+.buttons-tile .preferences-error {
+  color: var(--color-text-error);
+  overflow-wrap: anywhere;
+}
+
+.profiles-tile .profiles-card,
+.buttons-tile .buttons-card {
+  padding: var(--spacing-3);
+}
+
+.buttons-tile .buttons-step-code {
+  font-family: var(--font-family-code);
+  overflow-wrap: anywhere;
+}

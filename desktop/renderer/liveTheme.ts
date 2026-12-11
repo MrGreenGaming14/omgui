@@ -44,6 +44,13 @@ export function attachTheme(root: HTMLElement) {
   };
 }
 
+/** Repaints after another view changed the active theme, e.g. a profile switch. */
+export function refreshTheme() {
+  void store.refresh(true);
+}
+
+export const editTheme = store.edit;
+
 export function useLiveTheme() {
   return {...useSyncExternalStore(store.subscribe, store.getSnapshot), edit: store.edit};
 }

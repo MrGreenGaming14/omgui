@@ -1,0 +1,66 @@
+.surfaces-tile {
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.surfaces-strip {
+  min-inline-size: 0;
+  border-block-end: thin solid var(--color-border);
+}
+
+.surfaces-strip > :first-child {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.surfaces-body {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.surfaces-field {
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+}
+
+.surfaces-warning {
+  color: var(--color-text-warning);
+}
+
+.surfaces-pixels {
+  display: block;
+  flex: 1 1 auto;
+  inline-size: 100%;
+  min-block-size: 0;
+  object-fit: contain;
+  border-radius: var(--radius-element);
+  background: var(--color-background-card);
+  touch-action: none;
+  outline-offset: calc(-1 * var(--focus-outline-width));
+}
+
+.surfaces-pixels:focus-visible {
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+}
+
+.surfaces-pages {
+  flex: 1 1 auto;
+  inline-size: 100%;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.surfaces-page {
+  display: block;
+  flex: none;
+  max-inline-size: none;
+  background: var(--color-background-card);
+  outline: thin solid var(--color-border);
+}
+
+.surfaces-page[data-link="true"] {
+  cursor: pointer;
+}

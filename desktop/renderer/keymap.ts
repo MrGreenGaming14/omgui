@@ -356,3 +356,69 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
   }
   return null;
 }
+
+const namedKeys: Readonly<Record<string, readonly [key: string, code: string]>> = {
+  enter: ['Enter', 'Enter'], tab: ['Tab', 'Tab'], space: [' ', 'Space'], escape: ['Escape', 'Escape'],
+  backspace: ['Backspace', 'Backspace'], delete: ['Delete', 'Delete'],
+  up: ['ArrowUp', 'ArrowUp'], down: ['ArrowDown', 'ArrowDown'], left: ['ArrowLeft', 'ArrowLeft'], right: ['ArrowRight', 'ArrowRight'],
+  home: ['Home', 'Home'], end: ['End', 'End'], pageup: ['PageUp', 'PageUp'], pagedown: ['PageDown', 'PageDown'],
+  ...Object.fromEntries(Array.from({length: 12}, (_, i) => [`f${i + 1}`, [`F${i + 1}`, `F${i + 1}`]])),
+};
+const modifierNames: Readonly<Record<string, KeyModifier>> = {
+  ctrl: 'ctrl', shift: 'shift', alt: 'alt', cmd: 'meta', super: 'meta', logo: 'meta', primary: 'primary',
+};
+
+/** Parses a profile button shortcut such as `ctrl+shift+r` with the Rust app's key names. */
+export function parseShortcut(text: string): KeyChord | null {
+  const parts = text.split('+').map(part => part.trim());
+  const last = parts.pop();
+  if (!last) return null;
+  const modifiers: KeyModifier[] = [];
+  for (const part of parts) {
+    const modifier = modifierNames[part.toLowerCase()];
+    if (!modifier) return null;
+    if (!modifiers.includes(modifier)) modifiers.push(modifier);
+  }
+  const named = namedKeys[last.toLowerCase()];
+  if (named) return {key: named[0], code: named[1], modifiers};
+  if ([...last].length !== 1) return null;
+  const key = last.toLowerCase();
+  const code = /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : /^[0-9]$/.test(key) ? `Digit${key}` : undefined;
+  return code ? {key, code, modifiers} : {key, modifiers};
+}
+
+function chordModifiers(chord: KeyChord, mac: boolean): string {
+  const resolved = chord.modifiers.map(modifier => modifier === 'primary' ? mac ? 'meta' : 'ctrl' : modifier);
+  return [...new Set(resolved)].sort().join('+');
+}
+
+/** Whether two chords press the same keys on this platform. */
+export function sameShortcut(a: KeyChord, b: KeyChord, platform = ''): boolean {
+  const mac = isMacPlatform(platform);
+  return chordModifiers(a, mac) === chordModifiers(b, mac) &&
+    (a.code && b.code ? a.code === b.code : a.key.toLowerCase() === b.key.toLowerCase());
+}
+
+/** The built-in shortcut that already uses `chord`, if any; built-ins win over profile buttons. */
+export function builtinShortcutFor(chord: KeyChord, platform = ''): ShortcutEntry | undefined {
+  return KEYMAP.find(entry => sameShortcut(entry.keys, chord, platform));
+}
+
+/**
+ * Matches profile button shortcuts with the same guards as `matchShortcut`. A chord with
+ * Ctrl, Alt or the platform key also fires in text inputs; a bare or Shift chord does not.
+ */
+export function matchCustomShortcut<T>(
+  event: ShortcutEvent,
+  bindings: readonly {readonly keys: KeyChord; readonly value: T}[],
+  options: MatchShortcutOptions = {},
+): T | null {
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return null;
+  const mac = isMacPlatform(options.platform ?? '');
+  if (KEYMAP.some(entry => matchesChord(event, entry.keys, mac))) return null;
+  const binding = bindings.find(candidate => matchesChord(event, candidate.keys, mac));
+  if (!binding || options.dialogOpen) return null;
+  const global = binding.keys.modifiers.some(modifier => modifier !== 'shift');
+  if (!global && isEditableOrTerminalTarget(event.target)) return null;
+  return isDialogOrPickerOpen(event.target, undefined) ? null : binding.value;
+}

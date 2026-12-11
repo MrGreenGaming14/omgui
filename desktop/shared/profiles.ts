@@ -1,0 +1,488 @@
+import type {Request} from './ipc';
+
+export type ProfilePlace = 'topbar' | 'composer' | 'tile';
+export type ProfileOrigin = 'local' | 'imported';
+
+export interface ProfileButton {
+  id: string;
+  label: string;
+  icon: string | null;
+  tooltip: string | null;
+  keys: string | null;
+  iconOnly: boolean;
+  steps: string[];
+  script: string | null;
+  file: string | null;
+}
+
+export interface ProfileBar {
+  id: string;
+  place: ProfilePlace;
+  buttons: string[];
+}
+
+export type ProfileLayoutTile =
+  | {split: 'row' | 'column'; ratio: number; a: ProfileLayoutTile; b: ProfileLayoutTile}
+  | {tabs: string[]; active: number};
+
+export interface ProfileHiddenStack {
+  tabs: string[];
+  active: number;
+  beside: string;
+  besideEnd: string | null;
+  axis: 'row' | 'column';
+  after: boolean;
+  ratio: number;
+}
+
+export interface ProfileWindowTab {
+  tab: string;
+  width: number;
+  height: number;
+}
+
+export interface ProfileLayout {
+  main: ProfileLayoutTile;
+  hidden: ProfileHiddenStack[];
+  windows: ProfileWindowTab[];
+}
+
+export interface ProfileSummary {
+  slug: string;
+  name: string;
+  isActive: boolean;
+}
+
+export interface ActiveProfile {
+  slug: string;
+  name: string;
+  origin: ProfileOrigin;
+  layout: ProfileLayout;
+  bars: ProfileBar[];
+  buttons: ProfileButton[];
+}
+
+export interface ProfilesSnapshot {
+  activeSlug: string;
+  profiles: ProfileSummary[];
+  active: ActiveProfile | null;
+  activeError: string | null;
+  notices: string[];
+}
+
+export interface CreateProfileInput {
+  name: string;
+  sourceSlug: string;
+  chatFirstPreview: boolean;
+  layout?: ProfileLayout;
+}
+
+export interface ProfileCreateResult {
+  createdSlug: string;
+  snapshot: ProfilesSnapshot;
+}
+
+export interface SaveButtonInput {
+  previousId: string | null;
+  button: ProfileButton;
+  bars: string[];
+}
+
+export type BarEditInput =
+  | {kind: 'add' | 'move'; id: string; place: ProfilePlace}
+  | {kind: 'remove'; id: string};
+
+export interface ProfileExportResult {
+  path: string;
+  warnings: string[];
+}
+
+export interface ProfileImportResult {
+  slug: string;
+  warnings: string[];
+  snapshot: ProfilesSnapshot;
+}
+
+export interface ProfilesApi {
+  profilesSnapshot(): Promise<ProfilesSnapshot>;
+  profilesSwitch(slug: string): Promise<ProfilesSnapshot>;
+  profilesCreate(input: CreateProfileInput): Promise<ProfileCreateResult>;
+  profilesRename(slug: string, name: string): Promise<ProfilesSnapshot>;
+  profilesDelete(slug: string): Promise<ProfilesSnapshot>;
+  profilesSaveLayout(layout: ProfileLayout): Promise<ProfilesSnapshot>;
+  profilesExport(slug: string): Promise<ProfileExportResult | null>;
+  profilesImport(): Promise<ProfileImportResult | null>;
+  profilesOpenFolder(): Promise<void>;
+  profilesSaveButton(input: SaveButtonInput): Promise<ProfilesSnapshot>;
+  profilesDeleteButton(id: string): Promise<ProfilesSnapshot>;
+  profilesSaveBar(input: BarEditInput): Promise<ProfilesSnapshot>;
+}
+
+const RESERVED_SLUGS = new Set([
+  'con', 'prn', 'aux', 'nul',
+  'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+  'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9',
+]);
+
+const MAX_CONTROL_ID = 128;
+const MAX_NAME_BYTES = 256;
+const MAX_TOOLTIP_BYTES = 512;
+const MAX_STEPS = 64;
+const MAX_STEP_BYTES = 4096;
+const MAX_SCRIPT_BYTES = 64 * 1024;
+const MAX_LAYOUT_DEPTH = 64;
+const MAX_LAYOUT_TILES = 64;
+const utf8 = new TextEncoder();
+
+function fitsUtf8(value: string, maxBytes: number): boolean {
+  return value.length <= maxBytes && (value.length <= maxBytes / 3 ||
+    !/[^\x00-\x7f]/.test(value) || utf8.encode(value).length <= maxBytes);
+}
+
+function request<Args extends unknown[]>(
+  method: keyof ProfilesApi,
+  arity: number,
+  parse: (args: readonly unknown[]) => Args,
+): Request<Args> {
+  return {
+    channel: `omgui:${method}`,
+    parse(args) {
+      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
+      return parse(args);
+    },
+  };
+}
+
+function record(value: unknown, message: string): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(message);
+  }
+  return value as Record<string, unknown>;
+}
+
+function hasExactKeys(value: unknown, keys: readonly string[], message: string): Record<string, unknown> {
+  const obj = record(value, message);
+  const proto: unknown = Object.getPrototypeOf(obj);
+  if ((proto !== Object.prototype && proto !== null) ||
+      Reflect.ownKeys(obj).length !== keys.length ||
+      !keys.every(key => Object.hasOwn(obj, key))) {
+    throw new TypeError(message);
+  }
+  return obj;
+}
+
+export function isValidControlId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_CONTROL_ID &&
+    !/[^a-z0-9-]/.test(value);
+}
+
+export function isValidProfileSlug(value: unknown): value is string {
+  return isValidControlId(value) && !RESERVED_SLUGS.has(value);
+}
+
+export function parseProfileSlug(value: unknown): string {
+  if (!isValidProfileSlug(value)) throw new TypeError('Invalid profile slug');
+  return value;
+}
+
+function parseControlId(value: unknown, kind: string): string {
+  if (!isValidControlId(value)) throw new TypeError(`Invalid ${kind} ID`);
+  return value;
+}
+
+function parseSingleLineText(value: unknown, maxBytes: number, label: string): string {
+  if (typeof value !== 'string' || /[\p{Cc}\uD800-\uDFFF]/u.test(value) || !fitsUtf8(value, maxBytes)) {
+    throw new TypeError(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function parseProfileName(value: unknown): string {
+  const text = parseSingleLineText(value, MAX_NAME_BYTES, 'profile name').trim();
+  if (!text) throw new TypeError('Profile name must not be empty');
+  return text;
+}
+
+// Names stored by other tools are shown as-is; only type and size are checked.
+function parseStoredText(value: unknown, maxBytes: number, label: string): string {
+  if (typeof value !== 'string' || !fitsUtf8(value, maxBytes)) throw new TypeError(`Invalid ${label}`);
+  return value;
+}
+
+function parseStoredName(value: unknown): string {
+  return parseStoredText(value, MAX_NAME_BYTES * 4, 'profile name');
+}
+
+function parseOptionalSingleLine(value: unknown, maxBytes: number, label: string): string | null {
+  if (value === null) return null;
+  const trimmed = parseSingleLineText(value, maxBytes, label).trim();
+  return trimmed || null;
+}
+
+function parsePlace(value: unknown): ProfilePlace {
+  if (value === 'topbar' || value === 'composer' || value === 'tile') return value;
+  throw new TypeError('Invalid bar placement');
+}
+
+function parseAxis(value: unknown): 'row' | 'column' {
+  if (value === 'row' || value === 'column') return value;
+  throw new TypeError('Invalid layout axis');
+}
+
+// The Rust app may store ratios dragged past the Electron limits, so finite ratios are clamped.
+function parseRatio(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value >= 1) {
+    throw new TypeError('Invalid layout ratio');
+  }
+  return Math.min(0.95, Math.max(0.05, value));
+}
+
+function parseTabList(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_LAYOUT_TILES) {
+    throw new TypeError('Invalid layout tabs');
+  }
+  return value.map(item => {
+    const tab = parseSingleLineText(item, MAX_NAME_BYTES, 'layout tab').trim();
+    if (!tab) throw new TypeError('Invalid layout tab');
+    return tab;
+  });
+}
+
+function parseLayoutTile(value: unknown, depth: number, counter: {count: number}): ProfileLayoutTile {
+  if (depth >= MAX_LAYOUT_DEPTH) throw new TypeError('Layout is too deeply nested');
+  const obj = record(value, 'Invalid layout node');
+  if (Object.hasOwn(obj, 'split')) {
+    const {split, ratio, a, b} = hasExactKeys(obj, ['split', 'ratio', 'a', 'b'], 'Invalid layout split');
+    return {
+      split: parseAxis(split),
+      ratio: parseRatio(ratio),
+      a: parseLayoutTile(a, depth + 1, counter),
+      b: parseLayoutTile(b, depth + 1, counter),
+    };
+  }
+  const {tabs, active} = hasExactKeys(obj, ['tabs', 'active'], 'Invalid layout pane');
+  const parsedTabs = parseTabList(tabs);
+  counter.count += parsedTabs.length;
+  if (counter.count > MAX_LAYOUT_TILES) throw new TypeError('Layout has too many tiles');
+  if (typeof active !== 'number' || !Number.isInteger(active) || active < 0 || active >= parsedTabs.length) {
+    throw new TypeError('Invalid layout active tab index');
+  }
+  return {tabs: parsedTabs, active};
+}
+
+export function parseProfileLayout(value: unknown): ProfileLayout {
+  const {main, hidden, windows} = hasExactKeys(value, ['main', 'hidden', 'windows'], 'Invalid profile layout');
+  const counter = {count: 0};
+  const parsedMain = parseLayoutTile(main, 0, counter);
+  if (!Array.isArray(hidden) || hidden.length > MAX_LAYOUT_TILES) throw new TypeError('Invalid hidden layout');
+  const parsedHidden: ProfileHiddenStack[] = hidden.map(item => {
+    const entry = hasExactKeys(item, ['tabs', 'active', 'beside', 'besideEnd', 'axis', 'after', 'ratio'], 'Invalid hidden stack');
+    const tabs = parseTabList(entry.tabs);
+    counter.count += tabs.length;
+    if (counter.count > MAX_LAYOUT_TILES) throw new TypeError('Layout has too many tiles');
+    if (typeof entry.active !== 'number' || !Number.isInteger(entry.active) || entry.active < 0 || entry.active >= tabs.length) {
+      throw new TypeError('Invalid hidden stack active tab');
+    }
+    const beside = parseSingleLineText(entry.beside, MAX_NAME_BYTES, 'hidden anchor').trim();
+    if (!beside) throw new TypeError('Invalid hidden anchor');
+    const besideEnd = entry.besideEnd === null
+      ? null
+      : parseSingleLineText(entry.besideEnd, MAX_NAME_BYTES, 'hidden anchor end').trim() || null;
+    if (typeof entry.after !== 'boolean') throw new TypeError('Invalid hidden stack placement');
+    return {
+      tabs,
+      active: entry.active,
+      beside,
+      besideEnd,
+      axis: parseAxis(entry.axis),
+      after: entry.after,
+      ratio: parseRatio(entry.ratio),
+    };
+  });
+  if (!Array.isArray(windows) || windows.length > MAX_LAYOUT_TILES) throw new TypeError('Invalid detached windows');
+  const parsedWindows: ProfileWindowTab[] = windows.map(item => {
+    const entry = hasExactKeys(item, ['tab', 'width', 'height'], 'Invalid detached window');
+    const tab = parseSingleLineText(entry.tab, MAX_NAME_BYTES, 'window tab').trim();
+    if (!tab || typeof entry.width !== 'number' || !Number.isFinite(entry.width) || entry.width <= 0 ||
+        typeof entry.height !== 'number' || !Number.isFinite(entry.height) || entry.height <= 0) {
+      throw new TypeError('Invalid detached window');
+    }
+    return {tab, width: entry.width, height: entry.height};
+  });
+  return {main: parsedMain, hidden: parsedHidden, windows: parsedWindows};
+}
+
+/** `stored` buttons come from the profile file, whose labels and steps Rust does not validate. */
+function parseButton(value: unknown, stored: boolean): ProfileButton {
+  const raw = hasExactKeys(
+    value,
+    ['id', 'label', 'icon', 'tooltip', 'keys', 'iconOnly', 'steps', 'script', 'file'],
+    'Invalid profile button',
+  );
+  const id = parseControlId(raw.id, 'button');
+  const label = stored
+    ? parseStoredText(raw.label, MAX_NAME_BYTES * 4, 'button label').trim() || id
+    : parseProfileName(raw.label);
+  const icon = parseOptionalSingleLine(raw.icon, MAX_CONTROL_ID, 'button icon');
+  const tooltip = parseOptionalSingleLine(raw.tooltip, MAX_TOOLTIP_BYTES, 'button tooltip');
+  const keys = parseOptionalSingleLine(raw.keys, MAX_CONTROL_ID, 'button shortcut');
+  if (typeof raw.iconOnly !== 'boolean') throw new TypeError('Invalid button iconOnly flag');
+  if (!Array.isArray(raw.steps) || raw.steps.length > MAX_STEPS) throw new TypeError('Invalid button steps');
+  const steps = stored
+    ? raw.steps.map(item => {
+      if (typeof item !== 'string' || !fitsUtf8(item, MAX_STEP_BYTES)) throw new TypeError('Invalid button step');
+      return item;
+    })
+    : raw.steps.map(item => {
+      const step = parseSingleLineText(item, MAX_STEP_BYTES, 'button step').trim();
+      if (!step) throw new TypeError('Button steps must not be empty');
+      return step;
+    });
+  let script: string | null = null;
+  if (raw.script !== null) {
+    if (typeof raw.script !== 'string' || raw.script.includes('\0') || /[\uD800-\uDFFF]/u.test(raw.script) ||
+        !fitsUtf8(raw.script, MAX_SCRIPT_BYTES)) {
+      throw new TypeError('Invalid button script');
+    }
+    script = raw.script.trim() ? raw.script : null;
+  }
+  const file = parseOptionalSingleLine(raw.file, MAX_TOOLTIP_BYTES, 'button script file');
+  const modes = Number(steps.length > 0) + Number(script !== null) + Number(file !== null);
+  if (!stored && modes !== 1) {
+    throw new TypeError('Button must set exactly one of steps, script, or file');
+  }
+  return {id, label, icon, tooltip, keys, iconOnly: raw.iconOnly, steps, script, file};
+}
+
+function parseCreateProfileInput(value: unknown): CreateProfileInput {
+  const obj = record(value, 'Invalid create profile input');
+  const proto: unknown = Object.getPrototypeOf(obj);
+  const keys = Reflect.ownKeys(obj);
+  if ((proto !== Object.prototype && proto !== null) ||
+      !Object.hasOwn(obj, 'name') || !Object.hasOwn(obj, 'sourceSlug') || !Object.hasOwn(obj, 'chatFirstPreview') ||
+      keys.some(k => k !== 'name' && k !== 'sourceSlug' && k !== 'chatFirstPreview' && k !== 'layout')) {
+    throw new TypeError('Invalid create profile input');
+  }
+  if (typeof obj.chatFirstPreview !== 'boolean') throw new TypeError('Invalid chat-first preview flag');
+  const result: CreateProfileInput = {
+    name: parseProfileName(obj.name),
+    sourceSlug: parseProfileSlug(obj.sourceSlug),
+    chatFirstPreview: obj.chatFirstPreview,
+  };
+  if (obj.layout !== undefined) result.layout = parseProfileLayout(obj.layout);
+  return result;
+}
+
+function parseSaveButtonInput(value: unknown): SaveButtonInput {
+  const {previousId, button, bars} = hasExactKeys(value, ['previousId', 'button', 'bars'], 'Invalid button edit');
+  if (!Array.isArray(bars) || bars.length > 64) throw new TypeError('Invalid bar membership');
+  return {
+    previousId: previousId === null ? null : parseControlId(previousId, 'button'),
+    button: parseButton(button, false),
+    bars: bars.map(bar => parseControlId(bar, 'bar')),
+  };
+}
+
+function parseBarEditInput(value: unknown): BarEditInput {
+  const obj = record(value, 'Invalid bar edit');
+  if (obj.kind === 'remove') {
+    const {id} = hasExactKeys(obj, ['kind', 'id'], 'Invalid bar removal');
+    return {kind: 'remove', id: parseControlId(id, 'bar')};
+  }
+  if (obj.kind === 'add' || obj.kind === 'move') {
+    const {kind, id, place} = hasExactKeys(obj, ['kind', 'id', 'place'], 'Invalid bar edit');
+    return {kind: kind as 'add' | 'move', id: parseControlId(id, 'bar'), place: parsePlace(place)};
+  }
+  throw new TypeError('Invalid bar edit');
+}
+
+export function parseProfilesSnapshot(raw: unknown): ProfilesSnapshot {
+  const obj = hasExactKeys(raw, ['activeSlug', 'profiles', 'active', 'activeError', 'notices'], 'Invalid profiles snapshot');
+  const activeSlug = parseProfileSlug(obj.activeSlug);
+  if (!Array.isArray(obj.profiles)) throw new TypeError('Invalid profiles list');
+  const profiles: ProfileSummary[] = obj.profiles.map(item => {
+    const row = hasExactKeys(item, ['slug', 'name', 'isActive'], 'Invalid profile row');
+    if (typeof row.isActive !== 'boolean') throw new TypeError('Invalid profile active flag');
+    return {
+      slug: parseProfileSlug(row.slug),
+      name: parseStoredName(row.name),
+      isActive: row.isActive,
+    };
+  });
+  let active: ActiveProfile | null = null;
+  if (obj.active !== null) {
+    const a = hasExactKeys(
+      obj.active,
+      ['slug', 'name', 'origin', 'layout', 'bars', 'buttons'],
+      'Invalid active profile',
+    );
+    if ((a.origin !== 'local' && a.origin !== 'imported') || !Array.isArray(a.bars) || !Array.isArray(a.buttons)) {
+      throw new TypeError('Invalid active profile');
+    }
+    active = {
+      slug: parseProfileSlug(a.slug),
+      name: parseStoredName(a.name),
+      origin: a.origin,
+      layout: parseProfileLayout(a.layout),
+      bars: a.bars.map(bar => {
+        const b = hasExactKeys(bar, ['id', 'place', 'buttons'], 'Invalid profile bar');
+        if (!Array.isArray(b.buttons)) throw new TypeError('Invalid bar buttons');
+        return {
+          id: parseControlId(b.id, 'bar'),
+          place: parsePlace(b.place),
+          buttons: b.buttons.map(btn => parseControlId(btn, 'button')),
+        };
+      }),
+      buttons: a.buttons.map(button => parseButton(button, true)),
+    };
+  }
+  if (obj.activeError !== null && typeof obj.activeError !== 'string') throw new TypeError('Invalid active error');
+  if (!Array.isArray(obj.notices) || !obj.notices.every(n => typeof n === 'string')) throw new TypeError('Invalid profile notices');
+  return {
+    activeSlug,
+    profiles,
+    active,
+    activeError: obj.activeError,
+    notices: obj.notices,
+  };
+}
+
+export function parseProfileCreateResult(raw: unknown): ProfileCreateResult {
+  const obj = hasExactKeys(raw, ['createdSlug', 'snapshot'], 'Invalid create profile result');
+  return {createdSlug: parseProfileSlug(obj.createdSlug), snapshot: parseProfilesSnapshot(obj.snapshot)};
+}
+
+export function parseProfileExportResult(raw: unknown): ProfileExportResult {
+  const obj = hasExactKeys(raw, ['path', 'warnings'], 'Invalid export profile result');
+  if (typeof obj.path !== 'string' || !Array.isArray(obj.warnings) || !obj.warnings.every(w => typeof w === 'string')) {
+    throw new TypeError('Invalid export profile result');
+  }
+  return {path: obj.path, warnings: obj.warnings};
+}
+
+export function parseProfileImportResult(raw: unknown): ProfileImportResult {
+  const obj = hasExactKeys(raw, ['slug', 'warnings', 'snapshot'], 'Invalid import profile result');
+  if (!Array.isArray(obj.warnings) || !obj.warnings.every(w => typeof w === 'string')) {
+    throw new TypeError('Invalid import profile result');
+  }
+  return {
+    slug: parseProfileSlug(obj.slug),
+    warnings: obj.warnings,
+    snapshot: parseProfilesSnapshot(obj.snapshot),
+  };
+}
+
+export const profilesRequests = {
+  profilesSnapshot: request('profilesSnapshot', 0, (): [] => []),
+  profilesSwitch: request('profilesSwitch', 1, ([slug]): [string] => [parseProfileSlug(slug)]),
+  profilesCreate: request('profilesCreate', 1, ([input]): [CreateProfileInput] => [parseCreateProfileInput(input)]),
+  profilesRename: request('profilesRename', 2, ([slug, name]): [string, string] => [parseProfileSlug(slug), parseProfileName(name)]),
+  profilesDelete: request('profilesDelete', 1, ([slug]): [string] => [parseProfileSlug(slug)]),
+  profilesSaveLayout: request('profilesSaveLayout', 1, ([layout]): [ProfileLayout] => [parseProfileLayout(layout)]),
+  profilesExport: request('profilesExport', 1, ([slug]): [string] => [parseProfileSlug(slug)]),
+  profilesImport: request('profilesImport', 0, (): [] => []),
+  profilesOpenFolder: request('profilesOpenFolder', 0, (): [] => []),
+  profilesSaveButton: request('profilesSaveButton', 1, ([input]): [SaveButtonInput] => [parseSaveButtonInput(input)]),
+  profilesDeleteButton: request('profilesDeleteButton', 1, ([id]): [string] => [parseControlId(id, 'button')]),
+  profilesSaveBar: request('profilesSaveBar', 1, ([input]): [BarEditInput] => [parseBarEditInput(input)]),
+};

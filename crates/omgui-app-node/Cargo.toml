@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 base64 = "0.22"
+bytes.workspace = true
 fontdb = "0.23"
 futures.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -18,14 +19,19 @@ napi = { version = "3", features = ["tokio_rt"] }
 napi-derive = "3"
 omgui-app = { path = "../omgui-app" }
 omgui-bus = { path = "../omgui-bus" }
+omgui-contracts-account.workspace = true
+omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-harness.workspace = true
 omgui-mcp = { path = "../omgui-mcp" }
 omgui-models = { path = "../omgui-models" }
+omgui-p2p = { path = "../omgui-p2p" }
 omgui-projects = { path = "../omgui-projects" }
+omgui-remote = { path = "../omgui-remote" }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
+omgui-surfaces = { path = "../omgui-surfaces" }
 omgui-theme = { path = "../omgui-theme" }
 omgui-tile-api = { path = "../omgui-tile-api" }
 omgui-trust = { path = "../omgui-trust" }

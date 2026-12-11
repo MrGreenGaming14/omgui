@@ -7,6 +7,28 @@ import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from 
 import {terminalRuns} from './terminalPalette';
 
 const pollMs = 200;
+
+/** The shared terminal transcript: SGR paint, a bounded scrollback and follow-tail. */
+export function TerminalOutput({text, label}: {text: string; label: string}) {
+  const runs = useMemo(() => terminalRuns(text), [text]);
+  const transcript = useRef<HTMLPreElement>(null);
+  const followsOutput = useRef(true);
+  useLayoutEffect(() => {
+    const element = transcript.current;
+    if (element && followsOutput.current) element.scrollTop = element.scrollHeight;
+  }, [text]);
+  return <pre ref={transcript} tabIndex={0} className="terminal-output" aria-label={label} role="region"
+    onScroll={event => {
+      const {scrollTop, scrollHeight, clientHeight} = event.currentTarget;
+      followsOutput.current = scrollHeight - scrollTop - clientHeight <= 1;
+    }} style={{flex: '1 1 auto', minHeight: 'var(--spacing-8)', overflow: 'auto', margin: 0, padding: 'var(--spacing-2)',
+      whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'var(--color-background-surface)'}}>
+    {typeof runs === 'string' ? runs : runs.map(({text: chunk, fg, bg}, index) => fg || bg
+      ? <Text key={index} type="inherit" color="inherit" style={{color: fg, backgroundColor: bg}}>{chunk}</Text>
+      : <Fragment key={index}>{chunk}</Fragment>)}
+  </pre>;
+}
+
 type Phase = 'idle' | 'starting' | 'running' | 'stopping';
 type Request = {handle: string; timer?: number; running?: boolean; stopping?: boolean; writing?: boolean};
 type Output = {text: string; truncated: boolean};
@@ -19,11 +41,8 @@ export function TerminalPanel({session, project}: {session: string; project: str
   const [command, setCommand] = useState('');
   const [writing, setWriting] = useState(false);
   const [output, setOutput] = useState(emptyOutput);
-  const runs = useMemo(() => terminalRuns(output.text), [output.text]);
   const active = useRef<Request | null>(null);
   const commandInput = useRef<HTMLTextAreaElement>(null);
-  const transcript = useRef<HTMLPreElement>(null);
-  const followsOutput = useRef(true);
   const api = window.omgui;
 
   useLayoutEffect(() => () => {
@@ -38,11 +57,6 @@ export function TerminalPanel({session, project}: {session: string; project: str
   useLayoutEffect(() => {
     if (phase === 'running') commandInput.current?.focus();
   }, [phase]);
-
-  useLayoutEffect(() => {
-    const element = transcript.current;
-    if (element && followsOutput.current) element.scrollTop = element.scrollHeight;
-  }, [output]);
 
   function receive(request: Request, snapshot: TerminalSnapshot) {
     if (active.current !== request || request.stopping) return;
@@ -77,7 +91,6 @@ export function TerminalPanel({session, project}: {session: string; project: str
     if (active.current) return;
     const request: Request = {handle: crypto.randomUUID()};
     active.current = request;
-    followsOutput.current = true;
     setOutput(emptyOutput);
     setCommand('');
     setError('');
@@ -144,16 +157,7 @@ export function TerminalPanel({session, project}: {session: string; project: str
       <Text type="supporting" color="inherit" wordBreak="break-word">{error}</Text>
     </VStack>}
     {output.truncated && <Text type="supporting">Older terminal output was omitted.</Text>}
-    {(phase === 'running' || output.text) && <pre ref={transcript} tabIndex={0} className="terminal-output" aria-label="Terminal output" role="region"
-      onScroll={event => {
-        const {scrollTop, scrollHeight, clientHeight} = event.currentTarget;
-        followsOutput.current = scrollHeight - scrollTop - clientHeight <= 1;
-      }} style={{flex: '1 1 auto', minHeight: 'var(--spacing-8)', overflow: 'auto', margin: 0, padding: 'var(--spacing-2)',
-        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'var(--color-background-surface)'}}>
-      {typeof runs === 'string' ? runs : runs.map(({text, fg, bg}, i) => fg || bg
-        ? <Text key={i} type="inherit" color="inherit" style={{color: fg, backgroundColor: bg}}>{text}</Text>
-        : <Fragment key={i}>{text}</Fragment>)}
-    </pre>}
+    {(phase === 'running' || output.text) && <TerminalOutput text={output.text} label="Terminal output" />}
     {phase === 'running' && <form onSubmit={event => { event.preventDefault(); void submit(); }} onKeyDown={event => {
       if (event.target !== commandInput.current || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
       event.preventDefault();

@@ -10,6 +10,8 @@ use omgui_bus::NodeKey;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 
 use crate::operation_error;
+use crate::peers;
+use crate::remote_shell;
 use crate::updates;
 use crate::user_tile_store::Catalog;
 
@@ -20,6 +22,9 @@ struct State {
     projects: Arc<AsyncMutex<()>>,
     theme_system: AtomicU8,
     updates: Arc<updates::Slot>,
+    netd: omgui_p2p::NetdSlot,
+    peers: Arc<peers::Slot>,
+    remote_shells: Arc<remote_shell::Slot>,
     closed: bool,
 }
 
@@ -59,6 +64,18 @@ impl Lease {
 
     pub(crate) fn updates(&self) -> Arc<updates::Slot> {
         Arc::clone(&self.state.updates)
+    }
+
+    pub(crate) fn netd(&self) -> &omgui_p2p::NetdSlot {
+        &self.state.netd
+    }
+
+    pub(crate) fn peers(&self) -> &Arc<peers::Slot> {
+        &self.state.peers
+    }
+
+    pub(crate) fn remote_shells(&self) -> &Arc<remote_shell::Slot> {
+        &self.state.remote_shells
     }
 
     pub(crate) async fn load(&self) -> Result<&Application> {
@@ -133,14 +150,19 @@ pub(crate) async fn exclusive<T, F: Future<Output = Result<T>>>(
 }
 
 pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
-    let (_, slot) = workspace(data_dir).await?;
+    let (path, slot) = workspace(data_dir).await?;
     // Wait for admitted calls and prevent any later call from starting another runtime.
     let mut state = slot.write().await;
     state.closed = true;
-    if let Some(app) = state.app.take() {
-        app.shutdown().await.map_err(|error| operation_error("Shut down workspace", error))?;
-    }
-    Ok(())
+    crate::surfaces::shutdown(&path).await;
+    state.remote_shells.close_all().await;
+    state.peers.stop().await;
+    let shut = match state.app.take() {
+        Some(app) => app.shutdown().await.map_err(|error| operation_error("Shut down workspace", error)),
+        None => Ok(()),
+    };
+    state.netd.shutdown().await;
+    shut
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {

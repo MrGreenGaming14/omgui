@@ -1,7 +1,29 @@
 import type { IpcRenderer } from 'electron';
 import type { OmguiApi } from '../shared/api';
+import { DETACHED_GESTURE_ACTIONS } from '../shared/detachedGesture';
 import { features, type FeatureApi } from '../shared/features';
 import { RENDERER_URL_ARG, requests, type Request } from '../shared/ipc';
+
+/** Peer and remote shell actions that share data, run remote commands, or leave the app. */
+const gesturePeerActions: Record<string, string> = {
+  peersChooseFolder: 'Choosing a folder to share requires a user gesture.',
+  peersIssueGrant: 'Creating a grant requires a user gesture.',
+  peersRenewGrant: 'Renewing a grant requires a user gesture.',
+  peersRevokeGrant: 'Revoking a grant requires a user gesture.',
+  peersRemovePeer: 'Removing a peer requires a user gesture.',
+  peersCopyKey: 'Copying a peer key requires a user gesture.',
+  peersSubmitTailscaleAuthKey: 'Signing in to Tailscale requires a user gesture.',
+  peersTailscaleLogout: 'Signing out of Tailscale requires a user gesture.',
+  peersOpenTailscaleLogin: 'Opening the Tailscale sign-in link requires a user gesture.',
+  peersCopyTailscaleLogin: 'Copying the Tailscale sign-in link requires a user gesture.',
+  peersSaveFolderFile: "Saving a file on a peer requires a user gesture.",
+  peersSendRemotePrompt: "Prompting a peer's session requires a user gesture.",
+  peersAnswerRemoteDecision: "Answering a peer's decision requires a user gesture.",
+  remoteShellOpen: 'Opening a remote shell requires a user gesture.',
+  remoteShellSubmit: 'Using a remote shell requires a user gesture.',
+  remoteShellKey: 'Using a remote shell requires a user gesture.',
+  remoteShellAnswerHostKey: 'Trusting a remote host key requires a user gesture.',
+};
 
 export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string, argv: readonly string[]): boolean {
   // A same-origin about:blank window may inherit preload, but must not get its own bridge.
@@ -13,9 +35,24 @@ export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string
 export function createOmguiBridge(
   ipc: Pick<IpcRenderer, 'invoke' | 'sendSync'>,
   hasUserActivation: () => boolean,
+  detachedGesture: (action: string) => boolean = () => false,
 ): OmguiApi {
   async function invoke<T>(request: Request<unknown[]>, args: readonly unknown[]): Promise<T> {
     return ipc.invoke(request.channel, ...request.parse(args));
+  }
+
+  // Detached tile portals run in this realm, so their genuine input never
+  // activates this document. Borrow main's action-scoped gesture only for the
+  // narrowed actions a detached tile may own; every other call keeps relying
+  // on this document's activation alone.
+  function hasGesture(action: string): boolean {
+    if (hasUserActivation()) return true;
+    if (!DETACHED_GESTURE_ACTIONS.has(action)) return false;
+    try {
+      return detachedGesture(action) === true;
+    } catch {
+      return false;
+    }
   }
 
   return {
@@ -43,6 +80,14 @@ export function createOmguiBridge(
           name === 'processManagerConfirmStop') && !hasUserActivation()) {
         return Promise.reject(new Error('Controlling a workload requires a user gesture.'));
       }
+      if ((name === 'surfacesOpenUrl' || name === 'surfacesOpenFile' || name === 'surfacesConnect' ||
+          name === 'surfacesOpenAvailable' || name === 'surfacesClose' || name === 'surfacesSetCapture' ||
+          name === 'surfacesOpenLink') && !hasGesture(name)) {
+        return Promise.reject(new Error('Opening or closing a surface requires a user gesture.'));
+      }
+      if (Object.hasOwn(gesturePeerActions, name) && !hasGesture(name)) {
+        return Promise.reject(new Error(gesturePeerActions[name]));
+      }
       if (name === 'importSession' && !hasUserActivation()) {
         return Promise.reject(new Error('Importing a session requires a user gesture.'));
       }
@@ -54,6 +99,18 @@ export function createOmguiBridge(
       }
       if (name === 'setProjectFolder' && !hasUserActivation()) {
         return Promise.reject(new Error('Changing a project folder requires a user gesture.'));
+      }
+      if (name === 'profilesExport' && !hasGesture(name)) {
+        return Promise.reject(new Error('Exporting a profile requires a user gesture.'));
+      }
+      if (name === 'profilesImport' && !hasGesture(name)) {
+        return Promise.reject(new Error('Importing a profile requires a user gesture.'));
+      }
+      if (name === 'profilesOpenFolder' && !hasGesture(name)) {
+        return Promise.reject(new Error('Opening the profile folder requires a user gesture.'));
+      }
+      if (name === 'profilesDelete' && !hasGesture(name)) {
+        return Promise.reject(new Error('Deleting a profile requires a user gesture.'));
       }
       return invoke(request, args);
     }])) as unknown as FeatureApi,

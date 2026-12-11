@@ -18,13 +18,19 @@ pub struct RfbServer {
 }
 
 impl RfbServer {
-    pub fn add(&self, address: &str, password: Option<String>) -> Result<SurfaceUri> {
+    /// The surface a VNC address would open, without changing its stored credentials.
+    pub fn uri(&self, address: &str) -> Result<SurfaceUri> {
         let address = address.trim();
         let (host, port) = address.rsplit_once(':').unwrap_or_default();
         if host.is_empty() || host.contains('/') || port.parse::<u16>().is_err() {
             return fail(Errc::InvalidArgument, format!("`{address}` isn't a host:port address"));
         }
-        let uri = SurfaceUri::new(SERVER_NAME, address)?;
+        SurfaceUri::new(SERVER_NAME, address)
+    }
+
+    pub fn add(&self, address: &str, password: Option<String>) -> Result<SurfaceUri> {
+        let address = address.trim();
+        let uri = self.uri(address)?;
         match password.filter(|p| !p.is_empty()) {
             Some(password) => self.passwords.locked().insert(address.to_owned(), password),
             None => self.passwords.locked().remove(address),

@@ -353,6 +353,10 @@ interface ConversationOptions extends QueuedControls {
   newSession: NewSession;
   compactNav?: ReactNode;
   compactNew?: ReactNode;
+  /** The active profile's topbar button bars, shown in the chat header. */
+  topbarControls?: ReactNode;
+  /** The active profile's composer button bars, shown with the composer controls. */
+  composerControls?: ReactNode;
   busyMessageMode: BusySendMode;
   send: (mode?: BusySendMode, turn?: string) => void;
   sendBlocked: (reason: string) => void;
@@ -418,7 +422,7 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
-    | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
+    | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
   todos?: Transcript['todos'];
   commands?: Transcript['commands'];
   voice: ReactNode;
@@ -707,6 +711,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               voiceTrigger={voiceTrigger} />
+            {options.composerControls}
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
@@ -840,7 +845,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'topbarControls' | 'retry'> & QueuedControls;
   read: TranscriptRead;
   shown: boolean;
   detached: boolean;
@@ -854,7 +859,7 @@ type ChatProps = {
 };
 
 function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
-  const {title, project, harness, newSession, compactNav, compactNew, retry, queued, withdrawQueued} = options;
+  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, retry, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
   const emptyState = id ? (
@@ -900,6 +905,7 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
               project={project} harness={id ? harness : newSession.harness || null}
               context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />
           </StackItem>
+          {topbarControls}
           {status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
               data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
