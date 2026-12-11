@@ -45,20 +45,22 @@ test('parses a peer snapshot and each screen shape', () => {
   const folder = parsePeersSnapshot(JSON.stringify({
     ...snapshot(),
     screen: {
-      kind: 'folder', peer: other, peerName: 'peer', folder: '/srv/share', canWrite: true, path: 'docs',
+      kind: 'folder', id: '1', peer: other, peerName: 'peer', folder: '/srv/share', canWrite: true, path: 'docs',
       entries: [{name: 'notes.md', dir: false, size: 12}, {name: 'images', dir: true, size: 0}],
       file: {path: 'docs/notes.md', size: 12, binary: false},
     },
   }));
   assert.equal(folder.screen.kind, 'folder');
   assert.equal(folder.screen.kind === 'folder' ? folder.screen.entries[1]?.dir : undefined, true);
+  assert.equal(folder.screen.kind === 'folder' ? folder.screen.id : undefined, '1');
 
   const remote = parsePeersSnapshot(JSON.stringify({
     ...snapshot(),
-    screen: {kind: 'remote', peer: other, peerName: 'peer', session: 'session-1', title: 'A session', canDrive: false, canFork: true, notice: 'View only'},
+    screen: {kind: 'remote', id: '2', peer: other, peerName: 'peer', session: 'session-1', title: 'A session', canDrive: false, canFork: true, notice: 'View only'},
   }));
   assert.equal(remote.screen.kind, 'remote');
   assert.equal(remote.screen.kind === 'remote' ? remote.screen.notice : undefined, 'View only');
+  assert.equal(remote.screen.kind === 'remote' ? remote.screen.id : undefined, '2');
 });
 
 test('rejects malformed peer snapshots instead of passing them to the renderer', () => {
@@ -67,6 +69,10 @@ test('rejects malformed peer snapshots instead of passing them to the renderer',
   assert.throws(() => parsePeersSnapshot(JSON.stringify(missingKey)), /Invalid node key/);
 
   assert.throws(() => parsePeersSnapshot(JSON.stringify({...snapshot(), screen: {kind: 'browser'}})), /Invalid Peers screen/);
+  assert.throws(() => parsePeersSnapshot(JSON.stringify({
+    ...snapshot(),
+    screen: {kind: 'folder', id: '0', peer: other, peerName: 'peer', folder: '/srv/share', canWrite: true, path: '', entries: [], file: null},
+  })), /Invalid folder screen/);
   assert.throws(() => parsePeersSnapshot(JSON.stringify({...snapshot(), peers: {}})), /Invalid peers/);
   assert.throws(() => parsePeersSnapshot(JSON.stringify({...snapshot(), tailscale: {...(snapshot().tailscale as object), mode: 'custom'}})),
     /Invalid Tailscale mode/);

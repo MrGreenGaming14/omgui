@@ -64,11 +64,11 @@ export interface FolderEntry { name: string; dir: boolean; size: number }
 export type PeersScreen =
   | {kind: 'panel'}
   | {
-      kind: 'folder'; peer: string; peerName: string; folder: string; canWrite: boolean; path: string;
+      kind: 'folder'; id: string; peer: string; peerName: string; folder: string; canWrite: boolean; path: string;
       entries: FolderEntry[]; file: {path: string; size: number; binary: boolean} | null;
     }
   | {
-      kind: 'remote'; peer: string; peerName: string; session: string; title: string;
+      kind: 'remote'; id: string; peer: string; peerName: string; session: string; title: string;
       canDrive: boolean; canFork: boolean; notice: string | null;
     };
 
@@ -87,6 +87,9 @@ export interface PeersSnapshot {
 
 /** The grant form's resource key for the folder chosen in the host's folder dialog. */
 export const CHOSEN_FOLDER = 'folder';
+
+/** An opaque, single-use picker result; the renderer never invents a folder path. */
+export interface PickedFolder {token: string; folder: string}
 
 export interface GrantRequest {
   peer: string;
@@ -108,8 +111,8 @@ export interface PeersApi {
   peersRemovePeer(key: string): Promise<PeersSnapshot>;
   /** Copies a node key through the host's clipboard, which the renderer cannot reach. */
   peersCopyKey(key: string): Promise<void>;
-  /** Opens a host folder dialog; returns the folder for display, or null if cancelled. */
-  peersChooseFolder(): Promise<string | null>;
+  /** Opens a host folder dialog; returns an opaque picker token for the grant, or null if cancelled. */
+  peersChooseFolder(): Promise<PickedFolder | null>;
   peersIssueGrant(grant: GrantRequest): Promise<PeersSnapshot>;
   peersRenewGrant(id: string): Promise<PeersSnapshot>;
   peersRevokeGrant(id: string): Promise<PeersSnapshot>;
@@ -121,16 +124,16 @@ export interface PeersApi {
   peersOpenTailscaleLogin(): Promise<void>;
   peersCopyTailscaleLogin(): Promise<void>;
   peersOpenFolder(peer: string, folder: string): Promise<PeersSnapshot>;
-  peersListFolder(path: string): Promise<PeersSnapshot>;
-  peersOpenFolderFile(path: string): Promise<PeersSnapshot>;
-  peersFolderFileText(path: string): Promise<string | null>;
-  peersSaveFolderFile(path: string, content: string): Promise<PeersSnapshot>;
-  peersCloseFolderFile(): Promise<PeersSnapshot>;
-  peersCloseScreen(): Promise<PeersSnapshot>;
+  peersListFolder(screen: string, path: string): Promise<PeersSnapshot>;
+  peersOpenFolderFile(screen: string, path: string): Promise<PeersSnapshot>;
+  peersFolderFileText(screen: string, path: string): Promise<string | null>;
+  peersSaveFolderFile(screen: string, path: string, content: string): Promise<PeersSnapshot>;
+  peersCloseFolderFile(screen: string): Promise<PeersSnapshot>;
+  peersCloseScreen(screen: string): Promise<PeersSnapshot>;
   peersOpenRemoteSession(peer: string, session: string): Promise<PeersSnapshot>;
-  peersRemoteTranscript(): Promise<Transcript>;
-  peersSendRemotePrompt(text: string): Promise<void>;
-  peersAnswerRemoteDecision(decision: string, values: string[], reason: string): Promise<void>;
+  peersRemoteTranscript(screen: string): Promise<Transcript>;
+  peersSendRemotePrompt(screen: string, text: string): Promise<void>;
+  peersAnswerRemoteDecision(screen: string, decision: string, values: string[], reason: string): Promise<void>;
   peersForkRemoteSession(peer: string, session: string): Promise<{sessionId: string; snapshot: PeersSnapshot}>;
 }
 
@@ -228,6 +231,7 @@ function parseScreen(value: unknown): PeersScreen {
       const file = screen.file === null || screen.file === undefined ? null : record(screen.file, 'open file');
       return {
         kind: 'folder',
+        id: screenId(screen.id, 'folder screen'),
         peer: text(screen.peer, 'folder peer', MAX_KEY),
         peerName: text(screen.peerName, 'folder peer name'),
         folder: text(screen.folder, 'shared folder'),
@@ -239,6 +243,7 @@ function parseScreen(value: unknown): PeersScreen {
     }
     case 'remote': return {
       kind: 'remote',
+      id: screenId(screen.id, 'remote screen'),
       peer: text(screen.peer, 'remote peer', MAX_KEY),
       peerName: text(screen.peerName, 'remote peer name'),
       session: text(screen.session, 'remote session'),
@@ -249,6 +254,12 @@ function parseScreen(value: unknown): PeersScreen {
     };
     default: throw new TypeError('Invalid Peers screen');
   }
+}
+
+/** A native screen instance: positive decimal, bound to the screen that rendered a control. */
+function screenId(value: unknown, label = 'Peers screen'): string {
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,19}$/.test(value)) throw new TypeError(`Invalid ${label}`);
+  return value;
 }
 
 function parsePermissions(value: unknown): Permission[] {
@@ -404,26 +415,29 @@ export const peersRequests = {
   peersCopyTailscaleLogin: request('peersCopyTailscaleLogin', 0, none),
   peersOpenFolder: request('peersOpenFolder', 2, ([peer, folder]): [string, string] =>
     [parsePeerKey(peer), arg(folder, 'shared folder', MAX_TEXT)]),
-  peersListFolder: request('peersListFolder', 1, ([path]): [string] => [parseFolderPath(path)]),
-  peersOpenFolderFile: request('peersOpenFolderFile', 1, ([path]): [string] => [parseFolderPath(path, {file: true})]),
-  peersFolderFileText: request('peersFolderFileText', 1, ([path]): [string] => [parseFolderPath(path, {file: true})]),
-  peersSaveFolderFile: request('peersSaveFolderFile', 2, ([path, content]): [string, string] => {
+  peersListFolder: request('peersListFolder', 2, ([screen, path]): [string, string] =>
+    [screenId(screen, 'folder screen'), parseFolderPath(path)]),
+  peersOpenFolderFile: request('peersOpenFolderFile', 2, ([screen, path]): [string, string] =>
+    [screenId(screen, 'folder screen'), parseFolderPath(path, {file: true})]),
+  peersFolderFileText: request('peersFolderFileText', 2, ([screen, path]): [string, string] =>
+    [screenId(screen, 'folder screen'), parseFolderPath(path, {file: true})]),
+  peersSaveFolderFile: request('peersSaveFolderFile', 3, ([screen, path, content]): [string, string, string] => {
     if (typeof content !== 'string' || content.length > MAX_FILE_TEXT) throw new TypeError('Invalid file content');
-    return [parseFolderPath(path, {file: true}), content];
+    return [screenId(screen, 'folder screen'), parseFolderPath(path, {file: true}), content];
   }),
-  peersCloseFolderFile: request('peersCloseFolderFile', 0, none),
-  peersCloseScreen: request('peersCloseScreen', 0, none),
+  peersCloseFolderFile: request('peersCloseFolderFile', 1, ([screen]): [string] => [screenId(screen, 'folder screen')]),
+  peersCloseScreen: request('peersCloseScreen', 1, ([screen]): [string] => [screenId(screen)]),
   peersOpenRemoteSession: request('peersOpenRemoteSession', 2, ([peer, session]): [string, string] =>
     [parsePeerKey(peer), arg(session, 'remote session', 256)]),
-  peersRemoteTranscript: request('peersRemoteTranscript', 0, none),
-  peersSendRemotePrompt: request('peersSendRemotePrompt', 1, ([text]): [string] => {
+  peersRemoteTranscript: request('peersRemoteTranscript', 1, ([screen]): [string] => [screenId(screen, 'remote screen')]),
+  peersSendRemotePrompt: request('peersSendRemotePrompt', 2, ([screen, text]): [string, string] => {
     if (typeof text !== 'string' || !text.trim() || text.length > 256 * 1024) throw new TypeError('Enter a message to send');
-    return [text];
+    return [screenId(screen, 'remote screen'), text];
   }),
-  peersAnswerRemoteDecision: request('peersAnswerRemoteDecision', 3, ([decision, values, reason]): [string, string[], string] => {
+  peersAnswerRemoteDecision: request('peersAnswerRemoteDecision', 4, ([screen, decision, values, reason]): [string, string, string[], string] => {
     if (!Array.isArray(values) || values.length > 64) throw new TypeError('Invalid answer');
     if (typeof reason !== 'string' || reason.length > 64 * 1024) throw new TypeError('Invalid answer');
-    return [arg(decision, 'decision', MAX_KEY), values.map(value => text(value, 'answer', 64 * 1024)), reason];
+    return [screenId(screen, 'remote screen'), arg(decision, 'decision', MAX_KEY), values.map(value => text(value, 'answer', 64 * 1024)), reason];
   }),
   peersForkRemoteSession: request('peersForkRemoteSession', 2, ([peer, session]): [string, string] =>
     [parsePeerKey(peer), arg(session, 'remote session', 256)]),

@@ -1,4 +1,4 @@
-import {CHOSEN_FOLDER, isPeerKeyShape, MAX_GRANT_HOURS, type GrantRequest, type Permission, type ResourceRow} from '../shared/peers';
+import {isPeerKeyShape, MAX_GRANT_HOURS, type GrantRequest, type Permission, type ResourceRow} from '../shared/peers';
 
 export type PeerSort = 'name' | 'online' | 'seen' | 'version';
 export const PEER_SORTS: readonly {value: PeerSort; label: string}[] = [
@@ -75,8 +75,8 @@ export const emptyGrantForm: GrantForm = {
 };
 
 /** A folder chosen in the host dialog behaves like a folder resource. */
-export const chosenFolderResource = (folder: string): ResourceRow => ({
-  key: CHOSEN_FOLDER, label: `Folder ${folder}`, permissions: ['view', 'drive'], initial: 'view', prompt: false, ssh: false,
+export const chosenFolderResource = (token: string, folder: string): ResourceRow => ({
+  key: token, label: `Folder ${folder}`, permissions: ['view', 'drive'], initial: 'view', prompt: false, ssh: false,
 });
 
 /** Choosing another resource resets the permission and confirmations, as in the native form. */

@@ -10,7 +10,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {Transcript} from '../shared/api';
 import {
-  CHOSEN_FOLDER, PEERS_REFRESH_MS, PERMISSIONS, REMOTE_SESSION_REFRESH_MS,
+  PEERS_REFRESH_MS, PERMISSIONS, REMOTE_SESSION_REFRESH_MS,
   type FolderEntry, type GrantRow, type PeerRow, type PeersScreen, type PeersSnapshot, type Permission,
   type ResourceRow, type RemoteSessionRow, type SharedFolderRow, type StatusLine,
 } from '../shared/peers';
@@ -61,7 +61,7 @@ export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; sh
   const [selectedPeer, setSelectedPeer] = useState<string>();
   const [renaming, setRenaming] = useState<{key: string; name: string}>();
   const [confirm, setConfirm] = useState<{kind: 'remove'; peer: PeerRow} | {kind: 'revoke'; grant: GrantRow} | {kind: 'ssh'}>();
-  const [folderPicked, setFolderPicked] = useState<string>();
+  const [folderPicked, setFolderPicked] = useState<{token: string; folder: string}>();
   const [form, setForm] = useState<GrantForm>(emptyGrantForm);
   const [resourceFilter, setResourceFilter] = useState('');
   const [tailscaleHostname, setTailscaleHostname] = useState('');
@@ -198,7 +198,7 @@ export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; sh
 
   const resources = useMemo(() => {
     const rows: ResourceRow[] = [...(snapshot?.resources ?? [])];
-    if (folderPicked) rows.unshift(chosenFolderResource(folderPicked));
+    if (folderPicked) rows.unshift(chosenFolderResource(folderPicked.token, folderPicked.folder));
     return rows;
   }, [snapshot?.resources, folderPicked]);
   const pickedResource = resources.find(resource => resource.key === form.resource);
@@ -384,7 +384,7 @@ export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; sh
                       const picked = await window.omgui.peersChooseFolder();
                       if (picked) {
                         setFolderPicked(picked);
-                        setForm(current => selectResource(current, chosenFolderResource(picked)));
+                        setForm(current => selectResource(current, chosenFolderResource(picked.token, picked.folder)));
                       }
                     });
                   }} />
@@ -402,7 +402,6 @@ export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; sh
                   <CheckboxInput label="Allow re-share" size="sm" value={form.reshare}
                     onChange={reshare => setForm(current => ({...current, reshare}))} />
                 </HStack>
-                {form.resource === CHOSEN_FOLDER && !folderPicked && <Text type="supporting" color="secondary">Choose a folder to share first.</Text>}
                 <HStack hAlign="end">
                   <Button label="Create grant" size="sm" variant="primary" isDisabled={busy || !request} onClick={() => {
                     if (!request) return;
@@ -498,20 +497,29 @@ function FolderScreen({screen, busy, error, onRun}: {
   const [text, setText] = useState<string>();
   const [draft, setDraft] = useState('');
   const [loadingText, setLoadingText] = useState(false);
+  const currentScreen = useRef(screen.id);
+  useEffect(() => { currentScreen.current = screen.id; }, [screen.id]);
   const file = screen.file;
   const filePath = file?.path;
+
+  // A different screen instance never inherits the previous screen's draft.
+  useEffect(() => {
+    setText(undefined);
+    setDraft('');
+    setLoadingText(false);
+  }, [screen.id]);
 
   useEffect(() => {
     if (!filePath || file?.binary) { setText(undefined); setDraft(''); return; }
     let cancelled = false;
     setLoadingText(true);
-    void window.omgui.peersFolderFileText(filePath).then(value => {
+    void window.omgui.peersFolderFileText(screen.id, filePath).then(value => {
       if (cancelled) return;
       setText(value ?? undefined);
       setDraft(value ?? '');
     }, () => { if (!cancelled) setText(undefined); }).finally(() => { if (!cancelled) setLoadingText(false); });
     return () => { cancelled = true; };
-  }, [filePath, file?.binary]);
+  }, [screen.id, filePath, file?.binary]);
 
   const crumbs = folderCrumbs(screen.folder, screen.path);
   const access = screen.canWrite ? 'read, write' : 'read only';
@@ -524,8 +532,8 @@ function FolderScreen({screen, busy, error, onRun}: {
         <Text type="supporting" color="secondary">Shared by {screen.peerName} · {access}</Text>
       </VStack>
       <HStack gap={2}>
-        <Button label="Refresh" size="sm" variant="secondary" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersListFolder(screen.path))} />
-        <Button label="Close" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersCloseScreen())} />
+        <Button label="Refresh" size="sm" variant="secondary" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersListFolder(screen.id, screen.path))} />
+        <Button label="Close" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersCloseScreen(screen.id))} />
       </HStack>
     </HStack>
     {error && <Text role="alert" type="supporting" wordBreak="break-word" style={{color: 'var(--color-error)'}}>{error}</Text>}
@@ -533,7 +541,7 @@ function FolderScreen({screen, busy, error, onRun}: {
       {crumbs.map(([label, path], index) => <HStack key={`${path || 'root'}:${index}`} gap={1} vAlign="center">
         {index > 0 && <Text type="supporting" color="secondary">/</Text>}
         <Button label={label} size="sm" variant={index === crumbs.length - 1 ? 'secondary' : 'ghost'}
-          isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersListFolder(path))} />
+          isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersListFolder(screen.id, path))} />
       </HStack>)}
     </HStack>
     {screen.entries.length === 0
@@ -542,8 +550,8 @@ function FolderScreen({screen, busy, error, onRun}: {
         {screen.entries.map(entry => <HStack key={entry.name} gap={2} wrap="wrap" vAlign="center" hAlign="between">
           <Button label={entry.dir ? `${entry.name}/` : entry.name} size="sm" variant="ghost" isDisabled={busy}
             onClick={() => {
-              if (entry.dir) void onRun(() => window.omgui.peersListFolder(joinFolderPath(screen.path, entry.name)));
-              else void onRun(() => window.omgui.peersOpenFolderFile(joinFolderPath(screen.path, entry.name)));
+              if (entry.dir) void onRun(() => window.omgui.peersListFolder(screen.id, joinFolderPath(screen.path, entry.name)));
+              else void onRun(() => window.omgui.peersOpenFolderFile(screen.id, joinFolderPath(screen.path, entry.name)));
             }} />
           <Text type="supporting" color="secondary">{entry.dir ? 'folder' : formatBytes(entry.size)}</Text>
         </HStack>)}
@@ -555,10 +563,13 @@ function FolderScreen({screen, busy, error, onRun}: {
             <Text type="code" wordBreak="break-all">{file.path}</Text>
             <HStack gap={2}>
               {screen.canWrite && text !== undefined && <Button label="Save" size="sm" variant="primary"
-                isDisabled={busy || draft === text} onClick={() => void onRun(() => window.omgui.peersSaveFolderFile(file.path, draft), 'File saved')
-                  .then(ok => { if (ok) setText(draft); })} />}
+                isDisabled={busy || draft === text} onClick={() => {
+                  const id = screen.id;
+                  void onRun(() => window.omgui.peersSaveFolderFile(id, file.path, draft), 'File saved')
+                    .then(ok => { if (ok && currentScreen.current === id) setText(draft); });
+                }} />}
               {screen.canWrite && text === undefined && !file.binary && <Text type="supporting" color="secondary">View only</Text>}
-              <Button label="Close file" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersCloseFolderFile())} />
+              <Button label="Close file" size="sm" variant="ghost" isDisabled={busy} onClick={() => void onRun(() => window.omgui.peersCloseFolderFile(screen.id))} />
             </HStack>
           </HStack>
           {file.binary
@@ -584,7 +595,16 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
   const [readError, setReadError] = useState<string>();
   const [draft, setDraft] = useState('');
   const alive = useRef(true);
+  const currentScreen = useRef(screen.id);
   useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => { currentScreen.current = screen.id; }, [screen.id]);
+
+  // A different screen instance never inherits the previous session's draft.
+  useEffect(() => {
+    setTranscript(undefined);
+    setReadError(undefined);
+    setDraft('');
+  }, [screen.id]);
 
   useEffect(() => {
     if (!shown) return;
@@ -592,7 +612,7 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
     let timer: number | undefined;
     const tick = async () => {
       try {
-        const next = await window.omgui.peersRemoteTranscript();
+        const next = await window.omgui.peersRemoteTranscript(screen.id);
         if (!cancelled) { setTranscript(next); setReadError(undefined); }
       } catch (cause) {
         if (!cancelled) setReadError(errorMessage(cause));
@@ -601,14 +621,15 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
     };
     void tick();
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [shown]);
+  }, [shown, screen.id]);
 
   const send = async () => {
     if (!draft.trim()) return;
+    const id = screen.id;
     const text = draft;
     setDraft('');
-    const ok = await onPerform(() => window.omgui.peersSendRemotePrompt(text));
-    if (!ok) setDraft(text);
+    const ok = await onPerform(() => window.omgui.peersSendRemotePrompt(id, text));
+    if (!ok && currentScreen.current === id) setDraft(text);
   };
 
   return <VStack as="section" aria-label={`Remote session ${screen.title}`} width="100%" height="100%" minHeight={0}
@@ -621,7 +642,7 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
       <HStack gap={2}>
         {screen.canFork && <Button label="Fork to this node" size="sm" variant="secondary" isDisabled={busy} onClick={fork} />}
         <Button label="Close" size="sm" variant="ghost" isDisabled={busy}
-          onClick={() => void onPerform(() => window.omgui.peersCloseScreen())} />
+          onClick={() => void onPerform(() => window.omgui.peersCloseScreen(screen.id))} />
       </HStack>
     </HStack>
     {screen.notice && <Text role="status" type="supporting" color="secondary">{screen.notice}</Text>}
@@ -639,7 +660,7 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
                 activity={message.activity} working={transcript.working} />
             </VStack>)}
             {transcript.decisions.map(decision => <DecisionCard key={decision.id} decision={decision}
-              onAnswer={(values, reason) => window.omgui.peersAnswerRemoteDecision(decision.id, values, reason)} />)}
+              onAnswer={(values, reason) => window.omgui.peersAnswerRemoteDecision(screen.id, decision.id, values, reason)} />)}
           </VStack>}
         <Card>
           <VStack gap={2}>

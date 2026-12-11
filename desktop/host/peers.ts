@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import type {BrowserWindow} from 'electron';
 import {
   CHOSEN_FOLDER, parseFolderFileText, parsePeersFork, parsePeersScan, parsePeersSnapshot, parseRemoteTranscript, peersRequests as requests,
@@ -22,16 +23,16 @@ export interface PeersNative {
   peersTailscaleLogout(dataDir: string): Promise<string>;
   peersTailscaleAuthUrl(dataDir: string): Promise<string | null | undefined>;
   peersOpenFolder(dataDir: string, peer: string, folder: string): Promise<string>;
-  peersListFolder(dataDir: string, path: string): Promise<string>;
-  peersOpenFolderFile(dataDir: string, path: string): Promise<string>;
-  peersFolderFileText(dataDir: string, path: string): Promise<string | null | undefined>;
-  peersSaveFolderFile(dataDir: string, path: string, content: string): Promise<string>;
-  peersCloseFolderFile(dataDir: string): Promise<string>;
-  peersCloseScreen(dataDir: string): Promise<string>;
+  peersListFolder(dataDir: string, screen: string, path: string): Promise<string>;
+  peersOpenFolderFile(dataDir: string, screen: string, path: string): Promise<string>;
+  peersFolderFileText(dataDir: string, screen: string, path: string): Promise<string | null | undefined>;
+  peersSaveFolderFile(dataDir: string, screen: string, path: string, content: string): Promise<string>;
+  peersCloseFolderFile(dataDir: string, screen: string): Promise<string>;
+  peersCloseScreen(dataDir: string, screen: string): Promise<string>;
   peersOpenRemoteSession(dataDir: string, peer: string, session: string): Promise<string>;
-  peersRemoteTranscript(dataDir: string): Promise<string>;
-  peersSendRemotePrompt(dataDir: string, text: string): Promise<void>;
-  peersAnswerRemoteDecision(dataDir: string, decision: string, values: string[], reason: string): Promise<void>;
+  peersRemoteTranscript(dataDir: string, screen: string): Promise<string>;
+  peersSendRemotePrompt(dataDir: string, screen: string, text: string): Promise<void>;
+  peersAnswerRemoteDecision(dataDir: string, screen: string, decision: string, values: string[], reason: string): Promise<void>;
   peersForkRemoteSession(dataDir: string, peer: string, session: string): Promise<string>;
 }
 
@@ -60,9 +61,12 @@ export function tailscaleLoginUrl(url: string | null | undefined): string {
   return parsed.href;
 }
 
+const PICKER_TTL_MS = 10 * 60_000;
+/** A picker token names one folder result, once, for the window that opened the dialog. */
+type PickerResult = {window: BrowserWindow; path: string; expires: number};
+
 export function registerPeers(handle: DesktopHandle, native: PeersNative, dataDir: string, deps: PeersHostDeps): void {
-  // The folder the user picked in the host dialog; a grant may only share that folder.
-  const chosenFolders = new WeakMap<BrowserWindow, string>();
+  const pickers = new Map<string, PickerResult>();
   const snapshot = async (json: Promise<string>) => parsePeersSnapshot(await json);
 
   handle(requests.peersSnapshot, () => snapshot(native.peersSnapshot(dataDir)));
@@ -75,13 +79,25 @@ export function registerPeers(handle: DesktopHandle, native: PeersNative, dataDi
   handle(requests.peersCopyKey, async (_window, key) => { deps.writeClipboard(key); });
   handle(requests.peersChooseFolder, async window => {
     const folder = await deps.chooseFolder(window);
-    if (folder) chosenFolders.set(window, folder);
-    return folder;
+    if (!folder) return null;
+    const now = Date.now();
+    // One live result per window; never let an older picker result linger.
+    for (const [token, pick] of pickers) if (pick.window === window || pick.expires <= now) pickers.delete(token);
+    const token = `pick-${randomUUID()}`;
+    pickers.set(token, {window, path: folder, expires: now + PICKER_TTL_MS});
+    return {token, folder};
   });
   handle(requests.peersIssueGrant, async (window, grant) => {
-    const folder = grant.resource === CHOSEN_FOLDER ? chosenFolders.get(window) : undefined;
-    if (grant.resource === CHOSEN_FOLDER && !folder) throw new Error('Choose a folder to share first.');
-    return snapshot(native.peersIssueGrant(dataDir, JSON.stringify(grant), folder ?? null));
+    const picked = pickers.get(grant.resource);
+    if (!picked) {
+      if (grant.resource === CHOSEN_FOLDER || grant.resource.startsWith('pick-')) throw new Error('Choose a folder to share first.');
+      return snapshot(native.peersIssueGrant(dataDir, JSON.stringify(grant), null));
+    }
+    // Consume the token even when it is stale, so it can never be replayed.
+    pickers.delete(grant.resource);
+    if (picked.window !== window || picked.expires <= Date.now()) throw new Error('Choose a folder to share first.');
+    const input = {...grant, resource: CHOSEN_FOLDER};
+    return snapshot(native.peersIssueGrant(dataDir, JSON.stringify(input), picked.path));
   });
   handle(requests.peersRenewGrant, (_window, id) => snapshot(native.peersRenewGrant(dataDir, id)));
   handle(requests.peersRevokeGrant, (_window, id) => snapshot(native.peersRevokeGrant(dataDir, id)));
@@ -100,17 +116,17 @@ export function registerPeers(handle: DesktopHandle, native: PeersNative, dataDi
     deps.writeClipboard(tailscaleLoginUrl(await native.peersTailscaleAuthUrl(dataDir)));
   });
   handle(requests.peersOpenFolder, (_window, peer, folder) => snapshot(native.peersOpenFolder(dataDir, peer, folder)));
-  handle(requests.peersListFolder, (_window, path) => snapshot(native.peersListFolder(dataDir, path)));
-  handle(requests.peersOpenFolderFile, (_window, path) => snapshot(native.peersOpenFolderFile(dataDir, path)));
-  handle(requests.peersFolderFileText, async (_window, path) => parseFolderFileText(await native.peersFolderFileText(dataDir, path)));
-  handle(requests.peersSaveFolderFile, (_window, path, content) => snapshot(native.peersSaveFolderFile(dataDir, path, content)));
-  handle(requests.peersCloseFolderFile, () => snapshot(native.peersCloseFolderFile(dataDir)));
-  handle(requests.peersCloseScreen, () => snapshot(native.peersCloseScreen(dataDir)));
+  handle(requests.peersListFolder, (_window, screen, path) => snapshot(native.peersListFolder(dataDir, screen, path)));
+  handle(requests.peersOpenFolderFile, (_window, screen, path) => snapshot(native.peersOpenFolderFile(dataDir, screen, path)));
+  handle(requests.peersFolderFileText, async (_window, screen, path) => parseFolderFileText(await native.peersFolderFileText(dataDir, screen, path)));
+  handle(requests.peersSaveFolderFile, (_window, screen, path, content) => snapshot(native.peersSaveFolderFile(dataDir, screen, path, content)));
+  handle(requests.peersCloseFolderFile, (_window, screen) => snapshot(native.peersCloseFolderFile(dataDir, screen)));
+  handle(requests.peersCloseScreen, (_window, screen) => snapshot(native.peersCloseScreen(dataDir, screen)));
   handle(requests.peersOpenRemoteSession, (_window, peer, session) => snapshot(native.peersOpenRemoteSession(dataDir, peer, session)));
-  handle(requests.peersRemoteTranscript, async () => parseRemoteTranscript(await native.peersRemoteTranscript(dataDir)));
-  handle(requests.peersSendRemotePrompt, (_window, text) => native.peersSendRemotePrompt(dataDir, text));
-  handle(requests.peersAnswerRemoteDecision, (_window, decision, values, reason) =>
-    native.peersAnswerRemoteDecision(dataDir, decision, values, reason));
+  handle(requests.peersRemoteTranscript, async (_window, screen) => parseRemoteTranscript(await native.peersRemoteTranscript(dataDir, screen)));
+  handle(requests.peersSendRemotePrompt, (_window, screen, text) => native.peersSendRemotePrompt(dataDir, screen, text));
+  handle(requests.peersAnswerRemoteDecision, (_window, screen, decision, values, reason) =>
+    native.peersAnswerRemoteDecision(dataDir, screen, decision, values, reason));
   handle(requests.peersForkRemoteSession, async (_window, peer, session) =>
     parsePeersFork(await native.peersForkRemoteSession(dataDir, peer, session)));
 }

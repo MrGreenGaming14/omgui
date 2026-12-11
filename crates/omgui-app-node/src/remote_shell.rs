@@ -32,6 +32,8 @@ const DEFAULT_ROWS: u16 = 32;
 pub(crate) struct Slot {
     service: OnceCell<Arc<RemoteService>>,
     shells: Mutex<Shells>,
+    /// Config fingerprint, configured names and load problems, so status polling never re-runs `ssh -G`.
+    hosts: Mutex<Option<(String, Vec<String>, Vec<String>)>>,
 }
 
 #[derive(Default)]
@@ -161,6 +163,31 @@ async fn service(lease: &Lease, app: &Application) -> Result<Arc<RemoteService>>
     })).await.cloned()
 }
 
+/// The configured names and a fingerprint of their settings; reading the config runs no SSH helpers.
+async fn configured_hosts(lease: &Lease) -> Result<(String, Vec<String>)> {
+    let data = lease.data_dir().to_path_buf();
+    blocking(move || {
+        let hosts = ConfigStore::in_dir(&data).load().map_err(|error| operation_error("Read remote hosts", error))?.remote_hosts;
+        let fingerprint = format!("{hosts:?}");
+        Ok((fingerprint, hosts.into_keys().collect()))
+    }).await
+}
+
+/// Resolve hosts for a connection, reusing the cache unless the config changed or `force` is set.
+async fn hosts(lease: &Lease, service: &Arc<RemoteService>, force: bool) -> Result<(Vec<String>, Vec<String>)> {
+    let (fingerprint, _) = configured_hosts(lease).await?;
+    let cached = lease.remote_shells().hosts.locked().clone();
+    if !force
+        && cached.as_ref().is_some_and(|(cached_fingerprint, _, _)| cached_fingerprint == &fingerprint)
+    {
+        let (_, names, problems) = cached.unwrap();
+        return Ok((names, problems));
+    }
+    let loaded = reload_hosts(lease, service).await?;
+    *lease.remote_shells().hosts.locked() = Some((fingerprint, loaded.0.clone(), loaded.1.clone()));
+    Ok(loaded)
+}
+
 /// Reload the configured hosts into the service, as the native app does on boot and on edits.
 async fn reload_hosts(lease: &Lease, service: &Arc<RemoteService>) -> Result<(Vec<String>, Vec<String>)> {
     let data = lease.data_dir().to_path_buf();
@@ -211,8 +238,11 @@ fn to_json(value: &Value) -> Result<String> {
 async fn remote_shell_state(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?.clone();
-    let service = service(&lease, &app).await?;
-    let (hosts, problems) = reload_hosts(&lease, &service).await?;
+    // Status is read-only: list configured names without resolving hosts through SSH helpers.
+    let (fingerprint, hosts) = configured_hosts(&lease).await?;
+    let problems = lease.remote_shells().hosts.locked().clone()
+        .filter(|(cached, _, _)| cached == &fingerprint)
+        .map_or_else(Vec::new, |(_, _, problems)| problems);
     let shells: Vec<Value> = lease.remote_shells().shells.locked().open.iter().map(|(id, entry)| {
         let mut row = state_json(entry);
         row["id"] = Value::String(id.to_string());
@@ -229,8 +259,9 @@ async fn remote_shell_open(data_dir: String, host: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?.clone();
     let service = service(&lease, &app).await?;
+    hosts(&lease, &service, false).await?;
     if service.hosts().get(&host).is_none() {
-        reload_hosts(&lease, &service).await?;
+        hosts(&lease, &service, true).await?;
         if service.hosts().get(&host).is_none() {
             return Err(invalid("Choose a configured remote host"));
         }

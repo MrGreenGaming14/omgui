@@ -8,6 +8,7 @@ import { RENDERER_URL_ARG, requests, type Request } from '../shared/ipc';
 const gesturePeerActions: Record<string, string> = {
   peersChooseFolder: 'Choosing a folder to share requires a user gesture.',
   peersIssueGrant: 'Creating a grant requires a user gesture.',
+  peersRenewGrant: 'Renewing a grant requires a user gesture.',
   peersRevokeGrant: 'Revoking a grant requires a user gesture.',
   peersRemovePeer: 'Removing a peer requires a user gesture.',
   peersCopyKey: 'Copying a peer key requires a user gesture.',
@@ -17,6 +18,7 @@ const gesturePeerActions: Record<string, string> = {
   peersCopyTailscaleLogin: 'Copying the Tailscale sign-in link requires a user gesture.',
   peersSaveFolderFile: "Saving a file on a peer requires a user gesture.",
   peersSendRemotePrompt: "Prompting a peer's session requires a user gesture.",
+  peersAnswerRemoteDecision: "Answering a peer's decision requires a user gesture.",
   remoteShellOpen: 'Opening a remote shell requires a user gesture.',
   remoteShellSubmit: 'Using a remote shell requires a user gesture.',
   remoteShellKey: 'Using a remote shell requires a user gesture.',

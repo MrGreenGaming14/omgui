@@ -62,8 +62,8 @@ test('grantRequest waits for a peer, a compatible permission and SSH confirmatio
 });
 
 test('a chosen folder is a folder row and paths stay beneath the share root', () => {
-  const row = chosenFolderResource('C:\\shared');
-  assert.deepEqual(row, {key: 'folder', label: 'Folder C:\\shared', permissions: ['view', 'drive'], initial: 'view', prompt: false, ssh: false});
+  const row = chosenFolderResource('pick-1', 'C:\\shared');
+  assert.deepEqual(row, {key: 'pick-1', label: 'Folder C:\\shared', permissions: ['view', 'drive'], initial: 'view', prompt: false, ssh: false});
   assert.equal(joinFolderPath('', 'notes.md'), 'notes.md');
   assert.equal(joinFolderPath('docs', 'notes.md'), 'docs/notes.md');
   assert.deepEqual(folderCrumbs('/srv/share', ''), [['share', '']]);

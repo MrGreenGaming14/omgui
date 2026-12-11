@@ -42,6 +42,7 @@ pub(crate) struct Slot {
 
 #[derive(Default)]
 struct Inner {
+    next_screen: u64,
     started: bool,
     application: Option<Application>,
     grants: Option<Arc<GrantStore>>,
@@ -62,11 +63,13 @@ enum Screen {
 }
 
 struct Remote {
+    id: String,
     peer_name: String,
     binding: RemoteBinding,
 }
 
 struct Folder {
+    id: String,
     peer: String,
     peer_name: String,
     folder: String,
@@ -83,6 +86,19 @@ struct OpenFile {
 }
 
 impl Inner {
+    fn screen_id(&self) -> Option<&str> {
+        match &self.screen {
+            Screen::Panel => None,
+            Screen::Folder(folder) => Some(&folder.id),
+            Screen::Remote(remote) => Some(&remote.id),
+        }
+    }
+
+    fn next_screen_id(&mut self) -> String {
+        self.next_screen += 1;
+        self.next_screen.to_string()
+    }
+
     /// Leave the folder or remote session screen, closing the remote binding.
     fn close_screen(&mut self) {
         if let Screen::Remote(remote) = std::mem::take(&mut self.screen)
@@ -99,11 +115,30 @@ impl Inner {
         }
     }
 
+    fn folder_ref(&self) -> Result<&Folder> {
+        match &self.screen {
+            Screen::Folder(folder) => Ok(folder),
+            _ => Err(Error::from_reason("No shared folder is open")),
+        }
+    }
+
     fn remote(&self) -> Result<&Remote> {
         match &self.screen {
             Screen::Remote(remote) => Ok(remote),
             _ => Err(Error::from_reason("No remote session is open")),
         }
+    }
+}
+
+/// A screen operation must name the screen it was rendered from, not whichever
+/// screen the workspace shows now.
+fn require_screen(inner: &Inner, screen: &str) -> Result<()> {
+    if screen.is_empty() || screen.len() > 20 || screen.bytes().any(|byte| !byte.is_ascii_digit()) {
+        return Err(invalid("Invalid Peers screen"));
+    }
+    match inner.screen_id() {
+        Some(current) if current == screen => Ok(()),
+        _ => Err(Error::from_reason("This Peers screen is no longer open")),
     }
 }
 
@@ -454,6 +489,7 @@ fn screen_json(inner: &Inner) -> Value {
         Screen::Panel => json!({ "kind": "panel" }),
         Screen::Folder(folder) => json!({
             "kind": "folder",
+            "id": folder.id,
             "peer": folder.peer,
             "peerName": folder.peer_name,
             "folder": folder.folder,
@@ -469,6 +505,7 @@ fn screen_json(inner: &Inner) -> Value {
             let can_drive = binding.can(Action::Drive);
             json!({
                 "kind": "remote",
+                "id": remote.id,
                 "peer": binding.peer().to_string(),
                 "peerName": remote.peer_name,
                 "session": binding.session(),
@@ -898,7 +935,9 @@ async fn peers_open_folder(data_dir: String, peer: String, folder: String) -> Re
     {
         let mut inner = slot.inner.lock().await;
         inner.close_screen();
+        let id = inner.next_screen_id();
         inner.screen = Screen::Folder(Folder {
+            id,
             peer: peer.to_string(),
             peer_name: node.peer_name(&peer),
             folder: share.path,
@@ -911,23 +950,24 @@ async fn peers_open_folder(data_dir: String, peer: String, folder: String) -> Re
     reply(&lease, &app, &slot).await
 }
 
-/// The open folder's peer and share, to call the peer without holding the lock.
-async fn open_folder(slot: &Slot) -> Result<(String, String, String, bool)> {
-    let mut inner = slot.inner.lock().await;
-    let folder = inner.folder()?;
-    Ok((folder.peer.clone(), folder.peer_name.clone(), folder.folder.clone(), folder.can_write))
+/// The open folder's identity, peer and share, to call the peer without holding the lock.
+async fn open_folder(slot: &Slot, screen: &str) -> Result<(String, String, String, String, bool)> {
+    let inner = slot.inner.lock().await;
+    require_screen(&inner, screen)?;
+    let folder = inner.folder_ref()?;
+    Ok((folder.id.clone(), folder.peer.clone(), folder.peer_name.clone(), folder.folder.clone(), folder.can_write))
 }
 
 #[napi]
-async fn peers_list_folder(data_dir: String, path: String) -> Result<String> {
+async fn peers_list_folder(data_dir: String, screen: String, path: String) -> Result<String> {
     let path = relative_path(&path)?;
     let lease = Lease::acquire(data_dir).await?;
     let (app, slot, node) = with_node(&lease).await?;
-    let (peer, name, share, _) = open_folder(&slot).await?;
+    let (id, peer, name, share, _) = open_folder(&slot, &screen).await?;
     let entries = node.list_folder(&peer, &share, &path).await
         .map_err(|error| Error::from_reason(format!("{name} didn't list the folder: {error}")))?;
-    if let Ok(folder) = slot.inner.lock().await.folder()
-        && folder.peer == peer && folder.folder == share
+    if let Screen::Folder(folder) = &mut slot.inner.lock().await.screen
+        && folder.id == id && folder.peer == peer && folder.folder == share
     {
         (folder.path, folder.entries) = (path, entries);
     }
@@ -935,20 +975,20 @@ async fn peers_list_folder(data_dir: String, path: String) -> Result<String> {
 }
 
 #[napi]
-async fn peers_open_folder_file(data_dir: String, path: String) -> Result<String> {
+async fn peers_open_folder_file(data_dir: String, screen: String, path: String) -> Result<String> {
     let path = relative_path(&path)?;
     if path.is_empty() {
         return Err(invalid("Choose a file in the shared folder"));
     }
     let lease = Lease::acquire(data_dir).await?;
     let (app, slot, node) = with_node(&lease).await?;
-    let (peer, name, share, _) = open_folder(&slot).await?;
+    let (id, peer, name, share, _) = open_folder(&slot, &screen).await?;
     let bytes = node.read_folder_file(&peer, &share, &path).await
         .map_err(|error| Error::from_reason(format!("{name} didn't open {path}: {error}")))?;
     let size = bytes.len();
     let text = (size <= MAX_PREVIEW_BYTES).then(|| String::from_utf8(bytes).ok().filter(|text| !text.contains('\0'))).flatten();
-    if let Ok(folder) = slot.inner.lock().await.folder()
-        && folder.peer == peer && folder.folder == share
+    if let Screen::Folder(folder) = &mut slot.inner.lock().await.screen
+        && folder.id == id && folder.peer == peer && folder.folder == share
     {
         folder.file = Some(OpenFile { path, size, text });
     }
@@ -957,32 +997,37 @@ async fn peers_open_folder_file(data_dir: String, path: String) -> Result<String
 
 /// The open file's text, kept out of the polled snapshot.
 #[napi]
-async fn peers_folder_file_text(data_dir: String, path: String) -> Result<Option<String>> {
+async fn peers_folder_file_text(data_dir: String, screen: String, path: String) -> Result<Option<String>> {
     let lease = Lease::acquire(data_dir).await?;
     let slot = Arc::clone(lease.peers());
-    let mut inner = slot.inner.lock().await;
-    let folder = inner.folder()?;
+    let inner = slot.inner.lock().await;
+    require_screen(&inner, &screen)?;
+    let folder = inner.folder_ref()?;
     Ok(folder.file.as_ref().filter(|file| file.path == path).and_then(|file| file.text.clone()))
 }
 
 #[napi]
-async fn peers_save_folder_file(data_dir: String, path: String, content: String) -> Result<String> {
+async fn peers_save_folder_file(data_dir: String, screen: String, path: String, content: String) -> Result<String> {
     let path = relative_path(&path)?;
     if path.is_empty() {
         return Err(invalid("Choose a file in the shared folder"));
     }
     let lease = Lease::acquire(data_dir).await?;
     let (app, slot, node) = with_node(&lease).await?;
-    let (peer, name, share, can_write) = open_folder(&slot).await?;
+    let (id, peer, name, share, can_write) = open_folder(&slot, &screen).await?;
     if !can_write {
         return Err(Error::from_reason(format!("{name} shared this folder read only")));
     }
+    let shown = {
+        let inner = slot.inner.lock().await;
+        require_screen(&inner, &id)?;
+        inner.folder_ref()?.path.clone()
+    };
     node.write_folder_file(&peer, &share, &path, content.as_bytes()).await
         .map_err(|error| Error::from_reason(format!("{name} didn't save {path}: {error}")))?;
-    let shown = open_folder_path(&slot).await;
     let entries = node.list_folder(&peer, &share, &shown).await.ok();
-    if let Ok(folder) = slot.inner.lock().await.folder()
-        && folder.peer == peer && folder.folder == share
+    if let Screen::Folder(folder) = &mut slot.inner.lock().await.screen
+        && folder.id == id && folder.peer == peer && folder.folder == share
     {
         if let Some(entries) = entries.filter(|_| folder.path == shown) {
             folder.entries = entries;
@@ -995,26 +1040,28 @@ async fn peers_save_folder_file(data_dir: String, path: String, content: String)
     reply(&lease, &app, &slot).await
 }
 
-async fn open_folder_path(slot: &Slot) -> String {
-    slot.inner.lock().await.folder().map(|folder| folder.path.clone()).unwrap_or_default()
-}
-
 #[napi]
-async fn peers_close_folder_file(data_dir: String) -> Result<String> {
+async fn peers_close_folder_file(data_dir: String, screen: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let (app, slot) = loaded(&lease).await?;
-    if let Ok(folder) = slot.inner.lock().await.folder() {
-        folder.file = None;
+    {
+        let mut inner = slot.inner.lock().await;
+        require_screen(&inner, &screen)?;
+        inner.folder()?.file = None;
     }
     reply(&lease, &app, &slot).await
 }
 
 /// Return the Peers screen to the management panel.
 #[napi]
-async fn peers_close_screen(data_dir: String) -> Result<String> {
+async fn peers_close_screen(data_dir: String, screen: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let (app, slot) = loaded(&lease).await?;
-    slot.inner.lock().await.close_screen();
+    {
+        let mut inner = slot.inner.lock().await;
+        require_screen(&inner, &screen)?;
+        inner.close_screen();
+    }
     reply(&lease, &app, &slot).await
 }
 
@@ -1030,21 +1077,24 @@ async fn peers_open_remote_session(data_dir: String, peer: String, session: Stri
         let same = matches!(&inner.screen, Screen::Remote(open) if open.binding.same_binding(&binding));
         if !same {
             inner.close_screen();
-            inner.screen = Screen::Remote(Remote { peer_name: node.peer_name(&peer), binding });
+            let id = inner.next_screen_id();
+            inner.screen = Screen::Remote(Remote { id, peer_name: node.peer_name(&peer), binding });
         }
     }
     reply(&lease, &app, &slot).await
 }
 
-async fn remote_binding(lease: &Lease) -> Result<RemoteBinding> {
-    Ok(lease.peers().inner.lock().await.remote()?.binding.clone())
+async fn remote_binding(lease: &Lease, screen: &str) -> Result<RemoteBinding> {
+    let inner = lease.peers().inner.lock().await;
+    require_screen(&inner, screen)?;
+    Ok(inner.remote()?.binding.clone())
 }
 
 /// The open remote session's replicated transcript, in the local transcript shape.
 #[napi]
-async fn peers_remote_transcript(data_dir: String) -> Result<String> {
+async fn peers_remote_transcript(data_dir: String, screen: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    let binding = remote_binding(&lease).await?;
+    let binding = remote_binding(&lease, &screen).await?;
     let dom = binding.snapshot().unwrap_or_else(|_| Dom::new());
     to_string(&transcript::project(&dom))
 }
@@ -1058,21 +1108,21 @@ fn require_drive(binding: &RemoteBinding) -> Result<()> {
 }
 
 #[napi]
-async fn peers_send_remote_prompt(data_dir: String, text: String) -> Result<()> {
+async fn peers_send_remote_prompt(data_dir: String, screen: String, text: String) -> Result<()> {
     let text = text.trim().to_owned();
     if text.is_empty() || text.len() > 256 * 1024 {
         return Err(invalid("Enter a message to send"));
     }
     let lease = Lease::acquire(data_dir).await?;
-    let binding = remote_binding(&lease).await?;
+    let binding = remote_binding(&lease, &screen).await?;
     require_drive(&binding)?;
     binding.send(Prompt { text, ..Default::default() }).await.map_err(failed("Send to the remote session"))
 }
 
 #[napi]
-async fn peers_answer_remote_decision(data_dir: String, decision: String, values: Vec<String>, reason: String) -> Result<()> {
+async fn peers_answer_remote_decision(data_dir: String, screen: String, decision: String, values: Vec<String>, reason: String) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
-    let binding = remote_binding(&lease).await?;
+    let binding = remote_binding(&lease, &screen).await?;
     require_drive(&binding)?;
     let dom = binding.snapshot().map_err(failed("Read the remote session"))?;
     let (id, reply) = decisions::validate_in(&dom, &decision, values, reason)?;
@@ -1149,6 +1199,22 @@ mod tests {
         assert_eq!(Permission::initial(&Resource::Session { id: "s".into() }), Permission::Fork);
         assert!(Permission::Fork.actions(&Resource::Folder { path: "/".into() }).is_none());
         assert_eq!(Permission::Drive.actions(&Resource::Ssh { host: "h".into() }), Some(&[Action::Read, Action::Write, Action::Exec][..]));
+    }
+
+    #[test]
+    fn screen_operations_reject_another_or_closed_screen() {
+        let mut inner = Inner::default();
+        assert!(require_screen(&inner, "1").is_err());
+        inner.screen = Screen::Folder(Folder {
+            id: "2".into(), peer: String::new(), peer_name: String::new(), folder: "/srv".into(),
+            can_write: false, path: String::new(), entries: Vec::new(), file: None,
+        });
+        assert!(require_screen(&inner, "2").is_ok());
+        assert!(require_screen(&inner, "1").is_err());
+        assert!(require_screen(&inner, "").is_err());
+        assert!(require_screen(&inner, "2a").is_err());
+        inner.close_screen();
+        assert!(require_screen(&inner, "2").is_err());
     }
 
     #[test]

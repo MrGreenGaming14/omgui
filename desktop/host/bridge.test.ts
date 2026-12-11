@@ -284,7 +284,9 @@ test('peer and remote shell actions require a gesture and validate keys, paths a
 
   await assert.rejects(api.peersCopyKey(key), /requires a user gesture/);
   await assert.rejects(api.peersRemovePeer(key), /requires a user gesture/);
-  await assert.rejects(api.peersSendRemotePrompt('hello'), /requires a user gesture/);
+  await assert.rejects(api.peersSendRemotePrompt('1', 'hello'), /requires a user gesture/);
+  await assert.rejects(api.peersRenewGrant('g1'), /requires a user gesture/);
+  await assert.rejects(api.peersAnswerRemoteDecision('1', 'd1', [], ''), /requires a user gesture/);
   await assert.rejects(api.remoteShellOpen('build-box'), /requires a user gesture/);
   await assert.rejects(api.remoteShellSubmit('1', 'uptime'), /requires a user gesture/);
   assert.equal(invoke.mock.callCount(), 0);
@@ -292,8 +294,9 @@ test('peer and remote shell actions require a gesture and validate keys, paths a
   active = true;
   await assert.rejects(api.peersCopyKey('not-a-key'), /Invalid public key/);
   await assert.rejects(api.peersOpenFolder('bad-key', '/srv/share'), /Invalid public key/);
-  await assert.rejects(api.peersSaveFolderFile('../secret', ''), /Invalid folder path/);
-  await assert.rejects(api.peersListFolder('../secret'), /Invalid folder path/);
+  await assert.rejects(api.peersSaveFolderFile('1', '../secret', ''), /Invalid folder path/);
+  await assert.rejects(api.peersListFolder('1', '../secret'), /Invalid folder path/);
+  await assert.rejects(api.peersListFolder('0', 'docs'), /Invalid folder screen/);
   await assert.rejects(api.remoteShellOpen('/bin/sh'), /Invalid remote host/);
   await assert.rejects(api.remoteShellRead('0', 0), /Invalid remote shell id/);
   await assert.rejects(api.peersIssueGrant({peer: key, resource: 'folder', permission: 'view', ttlHours: 0, reshare: false, futureSessions: false, sshConfirmed: false}),
