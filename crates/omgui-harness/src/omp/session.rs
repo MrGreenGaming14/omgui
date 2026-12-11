@@ -768,7 +768,8 @@ impl Adapter for OmpAdapter {
     }
 
     fn import(&self, native_path: &Path, sink: &dyn PatchSink) -> Result<()> {
-        native::import(native_path, sink, &self.config.node)
+        native::import(native_path, sink, &self.config.node)?;
+        DomWriter::new(sink).set(NodeId(1), X_SESSION_FILE, native_path.to_string_lossy().into_owned())
     }
 
     fn export(&self, dom: &Dom, out: &Path) -> Result<()> {

@@ -25,7 +25,7 @@ pub(super) fn message_entry_id(node: &omgui_core::Node) -> Result<Option<String>
 }
 
 pub fn import(path: &Path, sink: &dyn PatchSink, node: &str) -> Result<()> {
-    import_transcript(&std::fs::read_to_string(path)?, sink, node, Some(path))
+    import_str(&std::fs::read_to_string(path)?, sink, node)
 }
 
 pub struct OmpNative;
@@ -95,10 +95,6 @@ fn latest_todos(entries: &[Line], path: &[usize]) -> Vec<OmpRewindTodo> {
 }
 
 pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result<()> {
-    import_transcript(text, sink, node, None)
-}
-
-fn import_transcript(text: &str, sink: &dyn PatchSink, node: &str, source: Option<&Path>) -> Result<()> {
     let mut lines = lines(text);
     let no_header = || Error::new(Errc::Parse, "the file has no session header");
     let mut first = lines.next().ok_or_else(no_header)?;
@@ -130,7 +126,6 @@ fn import_transcript(text: &str, sink: &dyn PatchSink, node: &str, source: Optio
     attrs.extend([(attr::SCHEMA, Value::Int(i64::from(SCHEMA_VERSION))), (attr::NATIVE_ID, id.into())]);
     attrs.extend(header.str("cwd").map(|cwd| (attr::CWD, cwd.into())));
     attrs.extend(title.map(|title| (attr::TITLE, title.into())));
-    attrs.extend(source.map(|path| (X_SESSION_FILE, path.to_string_lossy().into_owned().into())));
     let changes = path.iter().rev().filter_map(|&index| {
         let entry = &entries[index];
         model_change(entry.str("type"), entry.str("role"), entry.str("model"))
@@ -698,7 +693,7 @@ mod tests {
         OmpNative::import(&path, &sink).unwrap();
 
         let dom = sink.dom();
-        assert_eq!(dom.root().unwrap().str_attr(X_SESSION_FILE), path.to_str());
+        assert_eq!(dom.root().unwrap().str_attr(X_SESSION_FILE), None);
         for (text, artifact, truncated) in [
             ("minimized view", Some("0"), Some(true)),
             ("capped view", None, Some(true)),

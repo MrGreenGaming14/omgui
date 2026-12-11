@@ -322,6 +322,20 @@ fn omp_commands_serialize_and_results_deserialize() {
 }
 
 #[test]
+fn local_adapter_import_records_native_session_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.jsonl");
+    std::fs::write(&path, "{\"type\":\"session\",\"version\":3,\"id\":\"saved\"}\n").unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig::new("test", dir.path().join("state")));
+    let sink = MemorySink::new();
+    adapter.import(&path, &sink).unwrap();
+
+    sink.with_dom(|dom| {
+        assert_eq!(dom.root().unwrap().str_attr(X_SESSION_FILE), Some(path.to_string_lossy().as_ref()));
+    });
+}
+
+#[test]
 fn shell_output_direct_rpc_jobs() {
     use omgui_core::schema::native_attr::OMP_OUTPUT_ARTIFACT;
 

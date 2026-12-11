@@ -532,6 +532,11 @@ fn shell_output_copies_all_lines_from_transcript_and_jobs() {
     const COPY: &str = "Copy full output";
     let capture = env::var_os("OMGUI_SHELL_OUTPUT_CAPTURE_DIR").map(PathBuf::from);
     let mut renderer = capture.as_ref().map(|_| tiny_skia());
+    let select_tile = |test: &mut TestApp, tab: &str| {
+        test.app.shell.tiles = Tiles::from_layout(&Layout {
+            main: Tile::Stack { tabs: vec![tab.into()], active: 0 }, hidden: vec![], windows: vec![],
+        });
+    };
     let click = |app: &App, target: &str| {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), SIZE, shell::view(app));
         ui.click(target).unwrap();
@@ -575,7 +580,9 @@ fn shell_output_copies_all_lines_from_transcript_and_jobs() {
             let mut full = String::new();
             for n in 1..=count { writeln!(full, "{n}").unwrap(); }
             let command = format!("seq 1 {count}");
-            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, "done".into()), (attr::COMMAND, command.as_str().into())];
+            let status = if spilled { "done" } else { "running" };
+            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, status.into()), (attr::COMMAND, command.as_str().into())];
+            let partial;
             let preview = if spilled {
                 fs::write(&native, "").unwrap();
                 fs::create_dir_all(log.parent().unwrap()).unwrap();
@@ -588,19 +595,42 @@ fn shell_output_copies_all_lines_from_transcript_and_jobs() {
                 w.insert(call, K::Result, [(attr::TRUNCATED, Value::from(true)), (native_attr::OMP_OUTPUT_ARTIFACT, "0".into())], preview).unwrap();
                 preview
             } else {
-                &full
+                partial = "partial line\n".repeat(240);
+                partial.as_str()
             };
-            w.insert(root, K::Job, attrs, preview).unwrap();
-            test.until("the shell output reaches the workspace", |app| app.sessions().active().unwrap().dom.seq() == writer.seq());
+            let job = w.insert(root, K::Job, attrs, preview).unwrap();
+            let synced = |app: &App| app.sessions().active().unwrap().dom.seq() == writer.seq();
+            test.until("the shell output reaches the workspace", synced);
             set_active((*tokens).clone());
 
             let chat_fold = format!("Ran {command}");
             let chat_fold = if spilled { chat_fold.as_str() } else { command.as_str() };
-            for (tab, fold) in [("chat", chat_fold), ("jobs", "Expand")] {
-                test.app.shell.tiles = Tiles::from_layout(&Layout {
-                    main: Tile::Stack { tabs: vec![tab.into()], active: 0 }, hidden: vec![], windows: vec![],
-                });
-                for msg in click(&test.app, fold) { test.send(msg); }
+            let surfaces = [("chat", chat_fold), ("jobs", "Expand")];
+            if !spilled {
+                for (running, state) in [(true, "running"), (false, "closed without a final payload")] {
+                    if !running {
+                        w.set(job, attr::TRUNCATED, true).unwrap();
+                        w.set(job, attr::STATUS, "done").unwrap();
+                        test.until("the partial job closes", synced);
+                    }
+                    for (tab, fold) in surfaces {
+                        select_tile(&mut test, tab);
+                        if running {
+                            for msg in click(&test.app, fold) { test.send(msg); }
+                        }
+                        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), SIZE, shell::view(&test.app));
+                        assert!(ui.find(COPY).is_err(), "{tab} must not offer to copy the {state} preview");
+                    }
+                }
+                w.set_text(job, full.as_str()).unwrap();
+                w.set(job, attr::TRUNCATED, false).unwrap();
+                test.until("the complete output replaces the preview", synced);
+            }
+            for (tab, fold) in surfaces {
+                select_tile(&mut test, tab);
+                if spilled {
+                    for msg in click(&test.app, fold) { test.send(msg); }
+                }
                 if spilled && let (Some(dir), Some(renderer)) = (&capture, &mut renderer) {
                     let theme = tokens.theme();
                     let base = theme.base();

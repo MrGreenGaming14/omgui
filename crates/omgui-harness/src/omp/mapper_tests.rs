@@ -45,6 +45,7 @@ fn shell_output_live_results_and_jobs() {
         let w = DomWriter::new(&sink);
         for event in [
             json!({"type": "tool_execution_start", "toolCallId": "run", "toolName": tool, "args": {"command": "example"}}),
+            json!({"type": "tool_execution_update", "toolCallId": "run", "partialResult": "streamed excerpt"}),
             json!({"type": "tool_execution_end", "toolCallId": "run", "isError": false, "result": {
                 "content": [{"type": "text", "text": preview}], "details": details,
             }}),
@@ -60,6 +61,68 @@ fn shell_output_live_results_and_jobs() {
         assert_output(dom.iter().find(|node| node.kind == K::Result).unwrap());
         if tool == NATIVE_BASH {
             assert_output(dom.iter().find(|node| node.kind == K::Job).unwrap());
+        }
+    }
+}
+
+#[test]
+fn shell_job_streamed_preview_needs_a_final_result() {
+    let preview = "clipped preview";
+    let complete_text = "complete command output";
+    for (tool, complete) in [
+        (NATIVE_BASH, false), (NATIVE_BASH, true), ("shell", true), ("exec", true), ("remote_bash", true),
+    ] {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        for event in [
+            json!({"type": "tool_execution_start", "toolCallId": "run", "toolName": tool}),
+            json!({"type": "tool_execution_update", "toolCallId": "run", "partialResult": {
+                "content": [{"type": "text", "text": preview}],
+                "details": {"meta": {"truncation": {"artifactId": "9", "direction": "tail"}}},
+            }}),
+        ] {
+            mapper.apply(Input::Frame(Incoming::from_json(event)), &w).unwrap();
+        }
+        let dom = sink.dom();
+        let job = dom.iter().find(|node| node.kind == K::Job).unwrap();
+        let job_id = job.id;
+        assert_eq!(job.text, preview);
+        assert_eq!(job.str_attr(attr::STATUS), Some(JobStatus::Running.as_str()));
+        assert_eq!(job.bool_attr(attr::TRUNCATED), Some(true));
+
+        let mut end = json!({"type": "tool_execution_end", "toolCallId": "run"});
+        if complete {
+            // A look-alike details envelope on an alias must not be interpreted as a native spill.
+            let details = if tool == NATIVE_BASH { json!({}) } else { json!({"meta": {"truncation": {"artifactId": "9"}}}) };
+            end["result"] = json!({"content": [{"type": "text", "text": complete_text}], "details": details});
+        }
+        mapper.apply(Input::Frame(Incoming::from_json(end)), &w).unwrap();
+        let dom = sink.dom();
+        let job = dom.get(job_id).unwrap();
+        let result = dom.iter().find(|node| node.kind == K::Result);
+        assert_eq!(job.str_attr(attr::STATUS), Some(JobStatus::Done.as_str()));
+        assert_eq!(job.str_attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
+        if complete {
+            assert_eq!(job.text, complete_text);
+            assert_ne!(job.bool_attr(attr::TRUNCATED), Some(true));
+            let result = result.unwrap();
+            assert_eq!(result.text, complete_text);
+            assert_eq!(result.attr(attr::TRUNCATED), None);
+            assert_eq!(result.attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
+        } else {
+            assert_eq!(job.text, preview);
+            assert_eq!(job.bool_attr(attr::TRUNCATED), Some(true));
+            assert!(result.is_none());
+        }
+
+        // Consumers can observe the projection after each patch, not just each whole event.
+        let mut replay = omgui_core::Dom::new();
+        for patch in sink.patches() {
+            replay.apply(&patch).unwrap();
+            if let Some(job) = replay.get(job_id).filter(|job| job.text == preview) {
+                assert_eq!(job.bool_attr(attr::TRUNCATED), Some(true));
+                assert_eq!(job.attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
+            }
         }
     }
 }

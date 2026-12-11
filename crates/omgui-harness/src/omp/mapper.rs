@@ -402,6 +402,8 @@ impl Mapper {
         }
         if shell_tool(tool) {
             let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, started.into())];
+            // Any text streamed into this job is only a preview until a final result arrives.
+            attrs.push((attr::TRUNCATED, true.into()));
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
             self.open.jobs.insert(id.to_owned(), w.insert(turn, K::Job, attrs, "")?);
@@ -483,14 +485,20 @@ impl Mapper {
             }
             if let Some(result) = result {
                 let text = tool_text(result);
-                if self.open.tools[id] == NATIVE_BASH {
-                    let output = ShellOutput::tool_result(result);
-                    attrs.extend(output.attrs());
-                    if let Some(job) = job {
-                        for (name, value) in output.attrs() {
-                            w.set(job, name, value)?;
-                        }
-                        w.set_text(job, text.as_str())?;
+                let output = if self.open.tools[id] == NATIVE_BASH {
+                    ShellOutput::tool_result(result)
+                } else {
+                    ShellOutput { truncated: false, artifact: None }
+                };
+                attrs.extend(output.attrs());
+                if let Some(job) = job {
+                    // Replace the preview before allowing the job to expose full output.
+                    w.set_text(job, text.as_str())?;
+                    if let Some(artifact) = output.artifact {
+                        w.set(job, native_attr::OMP_OUTPUT_ARTIFACT, artifact)?;
+                    }
+                    if !output.truncated {
+                        w.clear(job, attr::TRUNCATED)?;
                     }
                 }
                 w.insert(call, K::Result, attrs, text)?;

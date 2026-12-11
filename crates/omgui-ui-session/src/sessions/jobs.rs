@@ -29,8 +29,13 @@ fn canonical_spill_id(id: &str) -> bool {
 }
 
 fn retained_output(node: &Node) -> Result<ShellOutput<'_>, &'static str> {
-    if node.kind != ElementKind::Result && job_kind(node) != Some(JobKind::Shell) {
-        return Err("This item is not command output");
+    if node.kind != ElementKind::Result {
+        if job_kind(node) != Some(JobKind::Shell) {
+            return Err("This item is not command output");
+        }
+        if job_status(node) == JobStatus::Running {
+            return Err("The command is still running");
+        }
     }
     if let Some(value) = node.attr(native_attr::OMP_OUTPUT_ARTIFACT) {
         return value.as_str().filter(|id| canonical_spill_id(id)).map(ShellOutput::Artifact)
@@ -192,7 +197,7 @@ mod tests {
             (attr::ID, omgui_core::Value::from(id)), (attr::HARNESS, omgui_harness::omp::HARNESS.into()), (attr::NODE, "local".into()),
             (attr::CREATED, 1i64.into()), (native_attr::OMP_SESSION_FILE, file.to_str().unwrap().into()),
         ], "").unwrap();
-        let mut attrs = vec![(attr::KIND, omgui_core::Value::from(JobKind::Shell.as_str()))];
+        let mut attrs = vec![(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Done.into())];
         if let Some(id) = artifact {
             attrs.extend([(native_attr::OMP_OUTPUT_ARTIFACT, id.into()), (attr::TRUNCATED, true.into())]);
         }
