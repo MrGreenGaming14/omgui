@@ -139,7 +139,7 @@ fn privileged(action: &Action) -> bool {
 pub(crate) fn check_command(app: &App, action: &Action, unapproved: impl FnOnce() -> bool) -> Result<(), String> {
     let (prefix, id) = match action {
         Action::Command(id) => {
-            if super::steps::is_nested_button(id) {
+            if super::is_nested_button(id) {
                 return Err("Nested button commands are not allowed".to_owned());
             }
             ("", id.as_str())

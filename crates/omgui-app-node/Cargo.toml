@@ -19,6 +19,7 @@ napi = { version = "3", features = ["tokio_rt"] }
 napi-derive = "3"
 omgui-app = { path = "../omgui-app" }
 omgui-bus = { path = "../omgui-bus" }
+omgui-button-script = { path = "../omgui-button-script" }
 omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true

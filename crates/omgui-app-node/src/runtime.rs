@@ -11,6 +11,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockRea
 
 use crate::operation_error;
 use crate::peers;
+use crate::profiles::ButtonPlans;
 use crate::remote_shell;
 use crate::updates;
 use crate::user_tile_store::Catalog;
@@ -26,6 +27,7 @@ struct State {
     peers: Arc<peers::Slot>,
     remote_shells: Arc<remote_shell::Slot>,
     tools: Arc<crate::tools::Runtime>,
+    plans: Arc<ButtonPlans>,
     closed: bool,
 }
 
@@ -81,6 +83,10 @@ impl Lease {
 
     pub(crate) fn tools(&self) -> Arc<crate::tools::Runtime> {
         Arc::clone(&self.state.tools)
+    }
+
+    pub(crate) fn button_plans(&self) -> Arc<ButtonPlans> {
+        Arc::clone(&self.state.plans)
     }
 
     pub(crate) async fn load(&self) -> Result<&Application> {
@@ -159,6 +165,7 @@ pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
     // Wait for admitted calls and prevent any later call from starting another runtime.
     let mut state = slot.write().await;
     state.closed = true;
+    state.plans.close_all();
     crate::surfaces::shutdown(&path).await;
     state.tools.shutdown().await;
     state.remote_shells.close_all().await;
