@@ -205,6 +205,8 @@ pub(super) struct LiveProgram {
     pub exec: Exec,
     pub exit: BTreeMap<String, String>,
     pub restart: bool,
+    #[serde(default)]
+    pub faulted: bool,
 }
 
 impl LiveProgram {
@@ -320,8 +322,8 @@ impl Run {
         }
     }
 
-    fn program_row(&self, path: &str) -> Option<usize> {
-        self.programs.iter().find_map(|(&row, program)| (program.exec.path == path).then_some(row))
+    pub(super) fn program_row(&self, path: &str) -> Option<usize> {
+        self.programs.iter().find_map(|(&row, program)| (!program.faulted && program.exec.path == path).then_some(row))
     }
 
     pub(super) fn program_env(&self, scope: usize, path: &str, item: Option<&str>) -> Vec<(String, String)> {

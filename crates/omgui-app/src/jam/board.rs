@@ -102,7 +102,7 @@ pub(super) fn handle(app: &Runtime, root: &str, caller: &str, op: Op) -> Result<
             let board = boards.load(root).map_err(err)?;
             graph_text(app, root, &board, args.run.as_deref())?
         }
-        Op::Done(_) | Op::GraphWrite(_) => unreachable!("the runner handles jam_done and jam_graph_write"),
+        Op::Done(_) | Op::GraphWrite(_) | Op::Incident(_) => unreachable!("the runner handles jam_done, jam_graph_write, and jam_incident"),
     })
 }
 
@@ -146,6 +146,14 @@ fn graph_text(app: &Runtime, root: &str, board: &Board, id: Option<&str>) -> Res
         }
     }
     if graph.nodes.is_empty() && run.nodes.is_empty() { text.push_str(" none"); }
+    let mut open = run.incidents.iter().filter(|incident| incident.resolution.is_none()).peekable();
+    if open.peek().is_some() {
+        text.push_str("\n\nOpen incidents:");
+        for incident in open {
+            let _ = write!(text, "\n- #{}: {} (visit {}; {:?}) — {}",
+                incident.id, incident.path, incident.visit, incident.kind, incident.detail);
+        }
+    }
     Ok(text)
 }
 

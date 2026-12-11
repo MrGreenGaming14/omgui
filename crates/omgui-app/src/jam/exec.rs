@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
-use omgui_jam::run::{Action, Exec, NodeState, PendingExec, ResolvedInvocation, Run, Status};
+use omgui_jam::run::{Action, Exec, FaultKind, NodeState, PendingExec, ResolvedInvocation, Run, Status};
 use omgui_jam::USER;
 use omgui_util::exec::NoWindow as _;
 use omgui_util::workload::{Owner, track_tokio};
@@ -48,10 +48,10 @@ struct ResultMsg {
 }
 
 #[derive(Clone, Debug)]
-struct ProcessResult { code: Option<i32>, stdout: String, stderr: String }
+struct ProcessResult { code: Option<i32>, stdout: String, stderr: String, fault: bool }
 
 impl ProcessResult {
-    fn failed(reason: String) -> Self { Self { code: None, stdout: reason, stderr: String::new() } }
+    fn fault(reason: String) -> Self { Self { code: None, stdout: reason, stderr: String::new(), fault: true } }
 }
 
 impl ResultMsg {
@@ -61,7 +61,14 @@ impl ResultMsg {
         if !running.get(&address).is_some_and(|entry| entry.generation == self.generation) { return Effects::none(); }
         let entry = running.remove(&address).expect("the matching launch is tracked");
         finish(app, &address.0, &address.1, entry.author, |run| {
-            run.exited_with_stderr(&address.1, self.result.code, &self.result.stdout, &self.result.stderr)
+            let ProcessResult { code, stdout, stderr, fault } = self.result;
+            if fault {
+                let detail = if stderr.is_empty() { &stdout } else { &stderr };
+                let start = detail.ceil_char_boundary(detail.len().saturating_sub(2 * 1024));
+                run.fault(&address.1, FaultKind::ProgramDidNotStart, &detail[start..])
+            } else {
+                run.exited_with_stderr(&address.1, code, &stdout, &stderr)
+            }
         })
     }
 }
@@ -245,7 +252,7 @@ fn spawn(app: &mut Runtime, key: &Key, exec: Exec, invocation: Result<ResolvedIn
             result = async {
                 match invocation {
                     Ok(invocation) => process(&invocation, &exec, &status).await,
-                    Err(err) => ProcessResult::failed(err),
+                    Err(err) => ProcessResult::fault(err),
                 }
             } => result,
         };
@@ -301,7 +308,7 @@ impl Drop for Job {
 
 async fn process(invocation: &ResolvedInvocation, exec: &Exec, status: &watch::Sender<Option<Status>>) -> ProcessResult {
     let Some(executable) = invocation.executable() else {
-        return ProcessResult::failed(format!("Could not find executable for {}", invocation.display_command()));
+        return ProcessResult::fault(format!("Could not find executable for {}", invocation.display_command()));
     };
     let mut command = tokio::process::Command::new(executable);
     command.no_window().args(invocation.args()).envs(exec.env.iter().map(|(k, v)| (k, v))).current_dir(invocation.cwd());
@@ -309,7 +316,7 @@ async fn process(invocation: &ResolvedInvocation, exec: &Exec, status: &watch::S
     if let Some(raw_arg) = invocation.raw_arg() { command.raw_arg(raw_arg); }
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     if let Err(error) = track_tokio(&mut command, Owner::Job(format!("Jam: {}", exec.label))) {
-        return ProcessResult::failed(format!("Could not start program: {error}"));
+        return ProcessResult::fault(format!("Could not start program {}: {error}", invocation.display_command()));
     }
     let mut command = CommandWrap::from(command);
     #[cfg(windows)]
@@ -318,7 +325,7 @@ async fn process(invocation: &ResolvedInvocation, exec: &Exec, status: &watch::S
     omgui_util::exec::tree(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => Job(child),
-        Err(err) => return ProcessResult::failed(format!("Could not start program: {err}")),
+        Err(err) => return ProcessResult::fault(format!("Could not start program {}: {err}", invocation.display_command())),
     };
     let stdout = child.0.stdout().take().expect("piped stdout");
     let stderr = child.0.stderr().take().expect("piped stderr");
@@ -329,9 +336,10 @@ async fn process(invocation: &ResolvedInvocation, exec: &Exec, status: &watch::S
     }).await;
     let stdout = out.into_text();
     let mut stderr = err.into_text();
+    let fault = matches!(&result, Ok(Err(_)));
     let detail = match result {
         Ok(Ok((status, (), ()))) => match status.code() {
-            Some(code) => return ProcessResult { code: Some(code), stdout, stderr },
+            Some(code) => return ProcessResult { code: Some(code), stdout, stderr, fault: false },
             None => format!("Program stopped: {status}"),
         },
         Ok(Err(error)) => format!("Could not complete program: {error}"),
@@ -339,7 +347,7 @@ async fn process(invocation: &ResolvedInvocation, exec: &Exec, status: &watch::S
     };
     if !stderr.is_empty() { stderr.push('\n'); }
     stderr.push_str(&detail);
-    ProcessResult { code: None, stdout, stderr }
+    ProcessResult { code: None, stdout, stderr, fault }
 }
 
 const TAIL_BYTES: usize = 16 * 1024;

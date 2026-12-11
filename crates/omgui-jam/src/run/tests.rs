@@ -254,8 +254,11 @@ fn fallback_binding_survives_restart_without_affecting_later_visits() {
     assert_ne!(recovered.member_id("step@2"), first_member);
     assert!(recovered.native_intent("step@2", "lead", "second"));
     assert!(recovered.native_started("step@2", "second", "worker", None, None));
-    assert_eq!(recovered.ended("step@2"), [Action::Finished(RunStatus::Failed)]);
-    assert_eq!(recovered.failure.as_deref(), Some("step@2: Native worker exited without reporting an outcome"));
+    assert_eq!(recovered.ended("step@2"), [Action::Incident { id: 1 }]);
+    let [incident] = recovered.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.path, "step@2");
+    assert_eq!(incident.visit, 2);
+    assert_eq!(incident.kind, FaultKind::NoOutcome);
 }
 
 #[test]
@@ -268,10 +271,13 @@ fn independent_strict_native_is_refused_without_starting_a_session() {
     assert!(matches!(&run.start()[..], [Action::Start(start)] if start.execution == Execution::Native && start.independent));
     assert!(!run.native_intent("step", "lead", "attempt"));
     assert!(!run.session_fallback("step", "independent lifetime required"));
-    assert_eq!(run.launch_refused("step", "independent lifetime required"), [Action::Finished(RunStatus::Failed)]);
+    assert_eq!(run.launch_refused("step", "independent lifetime required"), [Action::Incident { id: 1 }]);
     let recovered = round_trip(&run);
     assert_eq!(recovered.nodes[0].execution, Some(ExecutionBinding::Refused { reason: "independent lifetime required".into() }));
-    assert_eq!(recovered.failure.as_deref(), Some("step: independent lifetime required"));
+    let [incident] = recovered.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.kind, FaultKind::LaunchRefused);
+    assert_eq!(incident.detail, "independent lifetime required");
+    assert_eq!(incident.resolution, None);
 }
 
 #[test]
@@ -299,13 +305,14 @@ fn legacy_agent_run_restarts_and_launches_queued_visits_as_sessions() {
 }
 
 #[test]
-fn a_refused_session_fallback_fails_the_visit_instead_of_leaving_it_running() {
+fn a_refused_session_fallback_faults_the_visit() {
     let mut run = run(graph("top", vec![agent("step", "", &["ok"])], vec![]), vec![], 1);
     assert_eq!(paths(&run.start()), ["step"]);
     assert!(run.session_fallback("step", "native worker unavailable"));
-    assert_eq!(run.launch_refused("step", "session launch denied"), [Action::Finished(RunStatus::Failed)]);
-    assert_eq!(run.nodes[0].state, NodeState::Failed);
-    assert_eq!(run.failure.as_deref(), Some("step: session launch denied"));
+    assert_eq!(run.launch_refused("step", "session launch denied"), [Action::Incident { id: 1 }]);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.incidents[0].kind, FaultKind::LaunchRefused);
+    assert_eq!(run.incidents[0].detail, "session launch denied");
 }
 
 #[test]
@@ -399,20 +406,134 @@ fn asks_once_then_follows_the_failed_edge() {
     assert_eq!(paths(&run.ended("worker")), ["fallback"]);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
     assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
+    let [incident] = run.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.kind, FaultKind::NoOutcome);
+    assert_eq!(incident.resolution, Some(Resolution::Graph));
     assert_eq!(finish(&mut run, "fallback", "recovered", "", &[]), finished("recovered"));
 }
 
 #[test]
-fn launch_failure_releases_capacity_and_follows_failed_branch_without_asking() {
+fn launch_fault_releases_capacity_and_follows_failed_branch_without_asking() {
     let top = graph("top", vec![agent("worker", "", &["ok"]), agent("recovery", "", &["saved"])],
         vec![edge("worker", "failed", "recovery")]);
     let mut run = run(top, vec![], 1);
     assert_eq!(paths(&run.start()), ["worker"]);
     assert_eq!(run.outcomes("worker"), Some(strings(&["ok"]).as_slice()));
-    assert_eq!(paths(&run.failed("worker")), ["recovery"]);
+    assert_eq!(paths(&run.fault("worker", FaultKind::LaunchFailed, "launch failed")), ["recovery"]);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
     assert_eq!(run.outcomes("worker"), None);
+    let [incident] = run.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.kind, FaultKind::LaunchFailed);
+    assert_eq!(incident.resolution, Some(Resolution::Graph));
     assert_eq!(finish(&mut run, "recovery", "saved", "", &[]), finished("saved"));
+}
+
+#[test]
+fn unhandled_fault_frees_a_slot_without_finishing_its_run_or_child_scope() {
+    let mut child = graph("slice", vec![
+        agent("worker", "", &["pass"]), agent("sibling", "", &["done"]), agent("downstream", "", &["approved"]),
+    ], vec![edge("worker", "pass", "downstream")]);
+    child.interface = Some(Interface { args: BTreeMap::new(), outcomes: strings(&["approved"]), items: None });
+    let mut run = run(graph("top", vec![instance("uart")], vec![]), vec![child], 1);
+    assert_eq!(paths(&run.start()), ["uart/worker"]);
+    run.started("uart/worker", "old-session", None, None);
+    run.set_clock(10);
+
+    assert!(matches!(&run.fault("uart/worker", FaultKind::Exited, "worker closed")[..],
+        [Action::Start(start), Action::Incident { id: 1 }] if start.path == "uart/sibling"));
+    assert!(finish(&mut run, "uart/sibling", "done", "", &[]).is_empty());
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(run.nodes[0].state, NodeState::Running);
+    assert_eq!(run.nodes[1].state, NodeState::Faulted);
+    assert_eq!(run.incidents, [Incident {
+        id: 1, path: "uart/worker".into(), visit: 1, kind: FaultKind::Exited,
+        detail: "worker closed".into(), session: Some("old-session".into()), at: 10, resolution: None, card: None,
+    }]);
+}
+
+#[test]
+fn cancelling_faulted_rows_resolves_incidents_without_stopping_old_workers() {
+    let mut run = program_run(r#"
+[[node]]
+id = "worker"
+prompt = ""
+[[node]]
+id = "check"
+run = ["check"]
+"#, &[], 2);
+    run.start();
+    run.started("worker", "old-session", None, None);
+    assert_eq!(run.fault("worker", FaultKind::Exited, "worker closed"), [Action::Incident { id: 1 }]);
+    assert_eq!(run.fault("check", FaultKind::ProgramDidNotStart, "missing executable"), [Action::Incident { id: 2 }]);
+    run.set_clock(15);
+
+    assert_eq!(run.control(Control::Cancel, "operator"), [Action::Finished(RunStatus::Cancelled)]);
+    assert!(run.nodes.iter().all(|node| node.state == NodeState::Cancelled));
+    let resolution = Some(Resolution::Cancelled { by: "operator".into(), at: 15 });
+    assert_eq!(run.incidents[0].resolution, resolution);
+    assert_eq!(run.incidents[1].resolution, resolution);
+}
+
+#[test]
+fn retry_relaunches_the_same_row_with_a_new_visit_even_when_the_slot_is_taken() {
+    let mut top = graph("top", vec![agent("worker", "", &["ok"]), agent("sibling", "", &["ok"]),
+        agent("queued", "", &["ok"])], vec![]);
+    top.concurrency = Some(1);
+    let mut run = run(top, vec![], 1);
+    run.set_clock(5);
+    assert_eq!(paths(&run.start()), ["worker"]);
+    run.started("worker", "old-session", None, None);
+    run.fault("worker", FaultKind::Exited, "worker closed");
+    run.set_clock(20);
+
+    assert_eq!(paths(&run.resolve(1, Resolve::Retry, "operator").unwrap()), ["worker"]);
+    let node = &run.nodes[0];
+    assert_eq!(node.state, NodeState::Running);
+    assert_eq!(node.session, None);
+    assert_eq!(node.execution, None);
+    assert!(matches!(node.visits.as_slice(), [Visit { n: 1, started: 5, .. }, Visit { n: 2, started: 20, .. }]));
+    assert_eq!(run.incidents[0].resolution, Some(Resolution::Retried { by: "operator".into(), at: 20 }));
+    assert!(run.resolve(1, Resolve::Retry, "operator").is_err());
+    assert!(finish(&mut run, "sibling", "ok", "", &[]).is_empty());
+    assert_eq!(paths(&finish(&mut run, "worker", "ok", "", &[])), ["queued"]);
+}
+
+#[test]
+fn explicitly_failing_an_incident_finishes_the_run_as_failed() {
+    let mut run = run(graph("top", vec![agent("worker", "", &["ok"])], vec![]), vec![], 1);
+    run.start();
+    run.fault("worker", FaultKind::LaunchFailed, "launcher unavailable");
+    run.set_clock(18);
+
+    assert_eq!(run.resolve(1, Resolve::Fail, "operator").unwrap(), [Action::Finished(RunStatus::Failed)]);
+    assert_eq!(run.failure.as_deref(), Some("worker: launcher unavailable"));
+    assert_eq!(run.ended, Some(18));
+    assert_eq!(run.incidents[0].resolution, Some(Resolution::Failed { by: "operator".into(), at: 18 }));
+}
+
+#[test]
+fn a_faulted_worker_cannot_complete_through_a_late_report() {
+    let mut run = run(graph("top", vec![agent("worker", "", &["ok"])], vec![]), vec![], 1);
+    run.start();
+    run.started("worker", "old-session", None, None);
+    assert_eq!(run.fault("worker", FaultKind::Exited, "worker closed"), [Action::Incident { id: 1 }]);
+
+    assert_eq!(run.outcomes("worker"), None);
+    assert!(run.done("worker", "ok", "late report", vec![]).is_err());
+    assert!(run.ended("worker").is_empty());
+    assert!(run.fault("worker", FaultKind::Exited, "late close event").is_empty());
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.nodes[0].outcome, None);
+    assert_eq!(run.incidents.len(), 1);
+}
+
+#[test]
+fn a_reported_failed_outcome_does_not_raise_an_incident() {
+    let mut run = run(graph("top", vec![agent("worker", "", &["failed"]), agent("recovery", "", &["saved"])],
+        vec![edge("worker", "failed", "recovery")]), vec![], 1);
+    assert_eq!(paths(&run.start()), ["worker"]);
+    assert_eq!(paths(&finish(&mut run, "worker", "failed", "", &[])), ["recovery"]);
+    assert!(run.incidents.is_empty());
 }
 
 #[test]
@@ -550,8 +671,10 @@ fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
     assert_eq!(recovered.nodes[0].summary.as_deref(), Some("kept"));
     recovered.started("b", "new-b", None, None);
     assert_eq!(recovered.ended("b"), [Action::Ask { path: "b".into(), session: "new-b".into() }]);
-    assert_eq!(paths(&recovered.ended("b")), ["d"]);
-    assert_eq!(recovered.nodes[1].state, NodeState::Failed);
+    assert!(matches!(&recovered.ended("b")[..],
+        [Action::Start(start), Action::Incident { id: 1 }] if start.path == "d"));
+    assert_eq!(recovered.nodes[1].state, NodeState::Faulted);
+    assert_eq!(recovered.incidents[0].kind, FaultKind::NoOutcome);
 }
 
 #[test]
@@ -721,11 +844,12 @@ const CHECK: &str = r#"
 [[node]]
 id = "check"
 run = ["check-tool"]
-outcomes = ["pass", "fail"]
+outcomes = ["pass", "fail", "failed"]
 exit = { "7" = "pass", "*" = "fail" }
 [[node]]
 id = "ok"
 prompt = "Continue"
+outcomes = ["done"]
 [[node]]
 id = "fix"
 prompt = "Repair"
@@ -738,6 +862,62 @@ from = "check"
 on = "fail"
 to = "fix"
 "#;
+
+#[test]
+fn skipping_a_faulted_program_routes_the_chosen_outcome() {
+    let mut run = program_run(CHECK, &[], 1);
+    assert_eq!(only_exec(&run.start()).path, "check");
+    assert_eq!(run.fault("check", FaultKind::ProgramDidNotStart, "missing executable"), [Action::Incident { id: 1 }]);
+    for invalid in ["unknown", "failed"] {
+        assert!(run.resolve(1, Resolve::Skip { outcome: invalid.into() }, "operator").is_err());
+        assert_eq!(run.incidents[0].resolution, None);
+    }
+    run.set_clock(12);
+
+    assert_eq!(paths(&run.resolve(1, Resolve::Skip { outcome: "pass".into() }, "operator").unwrap()), ["ok"]);
+    assert_eq!(run.nodes[0].summary.as_deref(), Some("Skipped by @operator"));
+    assert_eq!(run.incidents[0].resolution,
+        Some(Resolution::Skipped { by: "operator".into(), at: 12, outcome: "pass".into() }));
+    assert_eq!(finish(&mut run, "ok", "done", "", &[]), finished("done"));
+}
+
+#[test]
+fn restart_does_not_relaunch_or_recover_faulted_rows() {
+    let mut run = program_run(r#"
+[[node]]
+id = "worker"
+prompt = ""
+execution = "session"
+[[node]]
+id = "native"
+prompt = ""
+execution = "native"
+[[node]]
+id = "check"
+run = ["check"]
+[[node]]
+id = "healthy"
+prompt = ""
+outcomes = ["done"]
+execution = "session"
+"#, &[], 4);
+    run.start();
+    run.started("worker", "old-session", None, None);
+    assert!(run.native_intent("native", "lead", "attempt"));
+    assert!(run.native_started("native", "attempt", "native-worker", None, None));
+    run.started("healthy", "healthy-session", None, None);
+    assert_eq!(run.fault("worker", FaultKind::Exited, "worker closed"), [Action::Incident { id: 1 }]);
+    assert_eq!(run.native_failed("native", "native_worker_owner_lost"), [Action::Incident { id: 2 }]);
+    assert_eq!(run.fault("check", FaultKind::ProgramDidNotStart, "missing executable"), [Action::Incident { id: 3 }]);
+    assert_eq!(run.incidents[1].kind, FaultKind::Disconnected);
+
+    let mut recovered = round_trip(&run);
+    assert_eq!(paths(&recovered.restarted()), ["healthy"]);
+    assert_eq!(recovered.incidents, run.incidents);
+    assert_eq!(recovered.nodes[..3], run.nodes[..3]);
+    assert!(finish(&mut recovered, "healthy", "done", "", &[]).is_empty());
+    assert_eq!(recovered.status, RunStatus::Running);
+}
 
 #[test]
 fn program_output_branches_on_exact_exit_wildcard_or_stdout_json() {
@@ -757,9 +937,7 @@ fn program_output_branches_on_exact_exit_wildcard_or_stdout_json() {
     }
 }
 
-#[test]
-fn program_timeout_uses_failed_even_if_stdout_looks_successful() {
-    let mut run = program_run(r#"
+const CHECK_WITH_RECOVERY: &str = r#"
 [[node]]
 id = "check"
 run = "check"
@@ -771,13 +949,30 @@ prompt = ""
 from = "check"
 on = "failed"
 to = "recover"
-"#, &[], 1);
+"#;
+
+#[test]
+fn a_program_fault_routes_a_failed_edge_and_keeps_the_diagnostic() {
+    let mut run = program_run(CHECK_WITH_RECOVERY, &[], 1);
+    assert_eq!(only_exec(&run.start()).path, "check");
+    assert_eq!(paths(&run.fault("check", FaultKind::ProgramDidNotStart, "missing executable")), ["recover"]);
+    let node = &run.nodes[0];
+    assert_eq!(node.state, NodeState::Failed);
+    assert_eq!(node.outcome.as_deref(), Some("failed"));
+    assert_eq!(node.visits[0].output.as_deref(), Some("missing executable"));
+    assert_eq!(run.incidents[0].resolution, Some(Resolution::Graph));
+}
+
+#[test]
+fn program_timeout_uses_failed_even_if_stdout_looks_successful() {
+    let mut run = program_run(CHECK_WITH_RECOVERY, &[], 1);
     run.start();
     let stderr = format!("{}\n{}", "x\n".repeat(30), "é".repeat(2500));
     assert_eq!(paths(&run.exited_with_stderr("check", None, r#"{"outcome":"pass"}"#, &stderr)), ["recover"]);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
     assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
     assert_eq!(run.nodes[0].summary.as_deref(), Some("é".repeat(2048).as_str()));
+    assert!(run.incidents.is_empty());
 }
 
 #[test]

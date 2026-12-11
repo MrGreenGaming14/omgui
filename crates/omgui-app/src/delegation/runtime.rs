@@ -397,12 +397,14 @@ impl Application {
             let id = SessionId::from(id);
             launch_review::answer_card(runtime, &id, decision, answer)
                 .or_else(|| child_decisions::answer_card(runtime, &id, decision, answer))
+                .or_else(|| jam::incidents::answer_card(runtime, &id, decision, answer))
         }) {
             Ok(result) => result,
             Err(error) => {
                 let dom = self.snapshot(id).ok()?;
                 let owned = dom.get(decision).and_then(|node| node.str_attr(attr::REQUEST_ID))
-                    .is_some_and(|request| matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST));
+                    .is_some_and(|request| matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST)
+                        || request.starts_with(jam::incidents::REQUEST_PREFIX));
                 owned.then_some(Err(error))
             }
         }
@@ -513,10 +515,11 @@ fn changed(runtime: &mut Runtime<'_>, change: Change) {
 }
 
 fn release(runtime: &mut Runtime<'_>, id: &SessionId) {
+    let incident = jam::incidents::release(runtime, id);
     let result = super::release_ready(runtime, id);
     let notice = jam::runner::release(runtime, id).unwrap_or_else(|| jam::release(runtime, id));
     let pings = jam::pings::release_blocked(runtime, id);
-    runtime.launch(Effects::batch([result, notice, pings]));
+    runtime.launch(Effects::batch([incident, result, notice, pings]));
 }
 
 impl Application {

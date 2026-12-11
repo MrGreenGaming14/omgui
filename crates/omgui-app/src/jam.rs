@@ -2,6 +2,7 @@ mod actions;
 mod api;
 pub mod board;
 pub(crate) mod exec;
+pub(crate) mod incidents;
 mod native_board;
 pub(crate) mod pings;
 pub(crate) mod runner;
@@ -21,8 +22,10 @@ use omgui_contracts_harness::{Answer, Prompt};
 use omgui_contracts_base::tools::{ToolOutput, ToolSpec};
 use omgui_core::{Dom, ElementKind, Node, NodeId, TurnStatus, answer, attr};
 use omgui_jam::board::{AutoState, Board};
+use omgui_jam::run::Resolve;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use tokio::sync::mpsc;
 
 use crate::delegation::{self as interop, Effects, Runtime, Operation, Reply, Request, sessions::Change};
@@ -32,6 +35,7 @@ use board::{ChannelArgs, EditArgs, GraphArgs, GraphWriteArgs, PostArgs, ReadArgs
 #[derive(Default)]
 pub(crate) struct State {
     pings: pings::Queue,
+    incidents: incidents::Wakes,
     exec: exec::Programs,
     runs: runner::Runs,
     members: HashMap<String, String>,
@@ -42,7 +46,25 @@ pub(crate) struct State {
 pub enum Op {
     Titles(TitlesArgs), Read(ReadArgs), Post(PostArgs), Edit(EditArgs), Reply(ReplyArgs),
     Status(StatusArgs), Channel(ChannelArgs), Done(runner::DoneArgs),
-    Graph(GraphArgs), GraphWrite(GraphWriteArgs),
+    Graph(GraphArgs), GraphWrite(GraphWriteArgs), Incident(IncidentArgs),
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IncidentArgs {
+    run: String,
+    incident: u32,
+    action: String,
+    outcome: Option<String>,
+}
+
+fn incident_action(action: &str, outcome: Option<String>) -> Result<Resolve, String> {
+    match action {
+        "retry" => Ok(Resolve::Retry),
+        "skip" => Ok(Resolve::Skip { outcome: outcome.ok_or("Supply an outcome when skipping a node.")? }),
+        "fail" => Ok(Resolve::Fail),
+        _ => Err("Use action retry, skip or fail.".into()),
+    }
 }
 
 pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
@@ -65,8 +87,9 @@ fn board_specs(send: &BoardCaller) -> Vec<ToolSpec> {
         spec(send, "board_status", "Set your one-line status so other members can skim what you are doing. Use empty text to clear it.", Op::Status),
         spec(send, "board_channel", "Create a private channel or add members to one you can see. Use a #channel name and supply members as @labels from board_titles.", Op::Channel),
         spec(send, "jam_done", "Report your graph node's outcome and summary before ending your turn. Choose one of the outcomes in your opening prompt. Supply items if the graph needs a list for fan-out.", Op::Done),
-        spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
+        spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, open incidents, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
         spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Agent nodes may specify access: read-only (default), ask, edits, or full. The board and lead both limit access. Pass a run ID to revise a run, or omit it to start a new one when none is live. The paused flag only affects new runs. Use jam_graph to read back the graph and node states.", Op::GraphWrite),
+        spec(send, "jam_incident", "Lead only: resolve a held execution incident. Use jam_graph to find its run and incident IDs. Use action retry, skip (with a declared outcome other than failed), or fail.", Op::Incident),
     ]
 }
 
@@ -102,6 +125,11 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, op: Op) -> (Result<String,
             Op::GraphWrite(args) => runner::write_graph(app, &root, args.run.as_deref(), &args.toml, args.paused).map(|(text, effects)| {
                 task = effects;
                 text
+            }),
+            Op::Incident(_) if caller != root => Err("Only the jam lead can resolve incidents.".into()),
+            Op::Incident(args) => incident_action(&args.action, args.outcome).and_then(|action| {
+                task = runner::resolve_incident(app, &root, &args.run, args.incident, action, caller)?;
+                Ok(format!("Resolved jam incident {}#{}.", args.run, args.incident))
             }),
             op => board::handle(app, &root, caller, op),
         };
@@ -280,7 +308,7 @@ fn app_approval(dom: &Dom, decision: &Node) -> bool {
     }
     matches!(interop::interop_tool(tool), Some(
         "delegate" | "task_cancel" | "task_answer" | "task_question" | "session_send" | "session_interrupt"
-        | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write"))
+        | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write" | "jam_incident"))
 }
 
 fn allow_once(app: &mut Runtime, session: &str, binding: &std::sync::Arc<dyn omgui_contracts_harness::HarnessSession>, decision: NodeId) -> Effects {
@@ -317,10 +345,11 @@ pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
         Change::Closed(session) => Some((session, AutoState::Done)),
         Change::Loaded(session) => {
             let caller = session.as_str();
-            if let Some(root) = root_of(app, caller)
-                && app.services.boards.load(&root).is_ok_and(|board| board.member(caller).is_some())
-            {
-                remember(app, &root, caller);
+            if let Some(root) = root_of(app, caller) {
+                if root == caller { incidents::raise_cards(app, caller); }
+                if app.services.boards.load(&root).is_ok_and(|board| board.member(caller).is_some()) {
+                    remember(app, &root, caller);
+                }
             }
             None
         }

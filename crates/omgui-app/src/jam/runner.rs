@@ -15,7 +15,7 @@ use omgui_core::attr;
 use omgui_jam::{MAIN, USER};
 use omgui_jam::board::{Board, CONTENT_MAX, RunEntry};
 use omgui_jam::graph::{self, Execution, Graph, Loaded, LoadError, NodeKind, Roots};
-use omgui_jam::run::{Action, AgentSettings, Control, Defaults, NodeState, ResolvedInvocation, Run, RunStatus, Start};
+use omgui_jam::run::{Action, AgentSettings, Control, Defaults, FaultKind, NodeState, Resolve, ResolvedInvocation, Run, RunStatus, Start};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::{InteropSettings, JamSettings};
 use omgui_settings::models::agents::{self, AgentDefinition, AgentSource, ModelSpec};
@@ -29,7 +29,7 @@ use serde::Deserialize;
 use crate::delegation::{self as interop, Delegate, Isolation, Runtime, Effects, sessions::{self, Change}};
 use crate::delegation::admission::{self, Attempt, Entry, SESSION_TASKS};
 
-use super::{join_as, opening_prompt, pings, runs};
+use super::{incidents, join_as, opening_prompt, pings, runs};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -167,6 +167,7 @@ fn install_replacement(app: &mut Runtime, root: &str, previous: Option<&RunEntry
         } else {
             app.state.jam.runs.active.insert(key.clone(), Active { run: old, agents: Agents::default() });
         }
+        incidents::close_cards(app, &key);
         stop = apply(app, &key, actions);
     }
     let agents = agents.resolve(&mut run);
@@ -392,6 +393,7 @@ fn live(run: &Run) -> bool { matches!(run.status, RunStatus::Running | RunStatus
 fn install_run(app: &mut Runtime, key: Key, run: Run, agents: Agents, actions: Vec<Action>) -> Effects {
     if actions.is_empty() && !live(&run) { return Effects::none(); }
     app.state.jam.runs.active.insert(key.clone(), Active { run, agents });
+    incidents::close_cards(app, &key);
     let effects = apply(app, &key, actions);
     Effects::batch([effects, drive(app)])
 }
@@ -428,6 +430,12 @@ fn append_action_changes(summary: &mut String, actions: &[Action]) {
 }
 
 pub(super) fn user_control(app: &mut Runtime, root: &str, id: &str, control: Control) -> Result<Effects, String> {
+    user_control_by(app, root, id, control, USER, |_| {})
+}
+
+pub(super) fn user_control_by(
+    app: &mut Runtime, root: &str, id: &str, control: Control, by: &str, after_save: impl FnOnce(&Runtime),
+) -> Result<Effects, String> {
     let board = app.services.boards.load(root).map_err(|error| error.to_string())?;
     run_entry(&board, id)?;
     let key = (root.into(), id.into());
@@ -446,9 +454,31 @@ pub(super) fn user_control(app: &mut Runtime, root: &str, id: &str, control: Con
     // Persist before changing the active scheduler or sending stop/start effects.
     let mut next = current.clone();
     next.set_clock(now_ms());
-    let actions = next.control(control, USER);
+    let actions = next.control(control, by);
     save(app, root, &next)?;
     app.state.jam.runs.active.get_mut(&key).unwrap().run = next;
+    after_save(app);
+    if control == Control::Cancel { incidents::close_cards(app, &key); }
+    let effects = apply(app, &key, actions);
+    Ok(Effects::batch([effects, drive(app)]))
+}
+
+pub(super) fn resolve_incident(app: &mut Runtime, root: &str, run: &str, id: u32, action: Resolve, by: &str) -> Result<Effects, String> {
+    resolve_incident_with(app, root, run, id, action, by, |_| {})
+}
+
+pub(super) fn resolve_incident_with(
+    app: &mut Runtime, root: &str, run_id: &str, id: u32, action: Resolve, by: &str, after_save: impl FnOnce(&Runtime),
+) -> Result<Effects, String> {
+    let key = (root.into(), run_id.into());
+    let current = run(app, &key).ok_or_else(|| format!("Jam run {run_id:?} is no longer live."))?;
+    let mut next = current.clone();
+    next.set_clock(now_ms());
+    let actions = next.resolve(id, action, by)?;
+    save(app, root, &next)?;
+    app.state.jam.runs.active.get_mut(&key).unwrap().run = next;
+    after_save(app);
+    incidents::close_cards(app, &key);
     let effects = apply(app, &key, actions);
     Ok(Effects::batch([effects, drive(app)]))
 }
@@ -483,9 +513,9 @@ pub fn changed(app: &mut Runtime, change: &Change) -> Effects {
     let awaiting_ask = has_queued_ask(app, id);
     let native = if closed { native::owner_closed(app, id) } else { Effects::none() };
     let effect = node_event(app, id, closed, |run, path| {
-        let reported = run.nodes.iter().any(|node| node.path == path && node.outcome.is_some());
+        let reported = run.nodes.iter().any(|node| node.path == path && node.session.as_deref() == Some(id) && node.outcome.is_some());
         if !reported {
-            if closed { return run.failed(path); }
+            if closed { return run.fault(path, FaultKind::Exited, "Worker session closed before reporting an outcome"); }
             if awaiting_ask { return Vec::new(); }
         }
         run.ended(path)
@@ -498,7 +528,11 @@ pub(crate) fn launch_settled(app: &mut Runtime, id: &SessionId, started: bool) -
 }
 
 pub fn send_failed(app: &mut Runtime, id: &str) -> Effects {
-    let effect = if has_queued_ask(app, id) { Effects::none() } else { node_event(app, id, false, Run::failed) };
+    let effect = if has_queued_ask(app, id) {
+        Effects::none()
+    } else {
+        node_event(app, id, false, |run, path| run.fault(path, FaultKind::LaunchFailed, "Could not launch the worker session or send its prompt"))
+    };
     Effects::batch([effect, drive(app)])
 }
 
@@ -524,6 +558,7 @@ pub fn boot(app: &mut Runtime) -> Effects {
     for root in roots {
         runs::migrate(app, &root);
         let Some(board) = app.report("Can't read saved jam runs", boards.load(&root)) else { continue };
+        let mut restored = Vec::new();
         for entry in board.runs.iter().filter(|entry| matches!(entry.status.as_str(), "running" | "paused")) {
             let run = app.services.run_store.load(&root, &entry.id);
             let Some(mut run) = app.report("Can't restore jam run", run) else { continue };
@@ -532,6 +567,11 @@ pub fn boot(app: &mut Runtime) -> Effects {
             let agents = Agents::load(&agent_dir(app), cwd.as_deref()).resolve(&mut run);
             let key = (root.clone(), run.id.clone());
             app.state.jam.runs.active.insert(key.clone(), Active { run, agents });
+            restored.push(key);
+        }
+        incidents::raise_cards(app, &root);
+        tasks.push(incidents::wake_open(app, &root));
+        for key in restored {
             tasks.push(advance(app, &key, |run| {
                 let mut actions = run.restarted();
                 if board.permissions.as_deref() == Some("full") { actions.extend(release_held_programs(run)); }
@@ -545,6 +585,14 @@ pub fn boot(app: &mut Runtime) -> Effects {
 
 pub(super) fn run<'a>(app: &'a Runtime<'_>, key: &Key) -> Option<&'a Run> {
     Some(&app.state.jam.runs.active.get(key)?.run)
+}
+
+pub(super) fn run_mut<'a>(app: &'a mut Runtime<'_>, key: &Key) -> Option<&'a mut Run> {
+    Some(&mut app.state.jam.runs.active.get_mut(key)?.run)
+}
+
+pub(super) fn keys(app: &Runtime, root: &str) -> Vec<Key> {
+    app.state.jam.runs.active.keys().filter(|key| key.0 == root).cloned().collect()
 }
 
 pub(super) fn root_cwd(app: &Runtime, root: &str) -> Result<PathBuf, String> {
@@ -640,9 +688,13 @@ pub(super) fn wait_for_host_capacity(app: &mut Runtime, key: &Key, path: &str) {
 
 pub(super) fn advance(app: &mut Runtime, key: &Key, step: impl FnOnce(&mut Run) -> Vec<Action>) -> Effects {
     let Some(active) = app.state.jam.runs.active.get_mut(key) else { return Effects::none() };
+    let waiting_cards = |run: &Run| run.incidents.iter().filter(|incident| incident.card.is_some() && incident.resolution.is_none()).count();
+    let before = waiting_cards(&active.run);
     active.run.set_clock(now_ms());
     let actions = step(&mut active.run);
+    let cards_closed = before != 0 && waiting_cards(&active.run) < before;
     report_step(app, key);
+    if cards_closed { incidents::close_cards(app, key); }
     apply(app, key, actions)
 }
 
@@ -703,6 +755,7 @@ fn apply(app: &mut Runtime, key: &Key, actions: Vec<Action>) -> Effects {
                 app.state.admission.remove_jam(key, Some(&path));
                 super::exec::kill(app, key, path);
             }
+            Action::Incident { id } => tasks.push(incidents::raise(app, key, id)),
             Action::Finished(status) => {
                 let runs = &mut app.state.jam.runs;
                 let run = runs.active.remove(key).unwrap().run;
@@ -839,7 +892,6 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: Key, mut start: Start) -> At
 }
 
 fn refuse(app: &mut Runtime, key: &Key, path: &str, reason: &str) -> Attempt {
-    app.notify(format!("Can't start jam node {path}: {reason}"));
     Attempt::done(advance(app, key, |run| run.launch_refused(path, reason)))
 }
 

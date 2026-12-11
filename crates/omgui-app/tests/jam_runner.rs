@@ -7,9 +7,9 @@ use omgui_app::{AppEvent, Application, delegation::OrchestrationEvent};
 use omgui_bus::{JournalOptions, Store};
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
-use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
 use omgui_harness::testing::ScriptedAdapter;
-use omgui_jam::{USER, board::Boards, graph, run::{Control, NodeState, Run, RunStatus, RunStore}};
+use omgui_jam::{USER, board::Boards, graph, run::{Control, FaultKind, NodeState, Resolution, Run, RunStatus, RunStore}};
 use omgui_settings::app::JamOverrides;
 use serde_json::{Value, json};
 
@@ -120,6 +120,105 @@ async fn finish(app: &Application, child: &str, outcome: &str, summary: &str, it
 }
 
 const ROOT: &str = "lead";
+
+const INCIDENT_GRAPH: &str = "[[node]]\nid = 'worker'\nprompt = 'Check the result.'\noutcomes = ['pass']\n";
+
+fn waiting_incident_card(app: &Application, request: &str) -> Option<NodeId> {
+    let dom = app.snapshot(ROOT).ok()?;
+    let mut waiting = dom.iter().filter(|node| node.kind == ElementKind::Decision
+        && node.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str())
+        && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with("jam-incident:")));
+    let card = waiting.next()?;
+    assert!(waiting.next().is_none(), "only one incident is open");
+    assert_eq!(card.str_attr(attr::KIND), Some(DecisionKind::Question.as_str()));
+    assert_eq!(card.str_attr(attr::REQUEST_ID), Some(request));
+    Some(card.id)
+}
+
+async fn close_incident_worker(test: &Jam, worker: &str, id: u32) -> (String, NodeId) {
+    let run = test.record(ROOT).id;
+    let request = format!("jam-incident:{run}:{id}");
+    test.app.close(worker, false).await.unwrap();
+    let card = until(|| waiting_incident_card(&test.app, &request)).await;
+    (run, card)
+}
+
+#[tokio::test]
+async fn dead_worker_raises_an_incident() {
+    let test = Jam::new(&[ROOT]).await;
+    test.project_file("jams/incident.toml", INCIDENT_GRAPH);
+    test.prompt(ROOT, "jammin incident").await;
+    let worker = test.wait_node(ROOT, "worker").await;
+    let (id, card) = close_incident_worker(&test, &worker, 1).await;
+    let run = test.record(ROOT);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.incidents[0].kind, FaultKind::Exited);
+    assert_eq!(run.incidents[0].session.as_deref(), Some(worker.as_str()));
+    assert_eq!(test.boards().load(ROOT).unwrap().live_run().unwrap().status, "running");
+
+    let wake = format!("Jam incident {id}#1:");
+    until(|| test.harness.seen().prompts.iter().any(|prompt| prompt.starts_with(&wake)).then_some(())).await;
+    until(|| {
+        let dom = test.app.snapshot(ROOT).ok()?;
+        dom.iter().any(|node| node.is_user_message() && node.text.starts_with(&wake)
+            && node.str_attr(attr::BY) == Some("jam")).then_some(())
+    }).await;
+
+    for labels in [&["something else"][..], &[], &["Retry", "Skip as pass"], &["Skip as failed"]] {
+        let answer = Answer { values: labels.iter().map(|label| (*label).to_owned()).collect(), by: USER.into(), ..Default::default() };
+        let error = test.app.answer(ROOT, card, answer).await.unwrap_err();
+        assert!(error.to_string().contains("Choose one of the incident options"), "{error}");
+        assert_eq!(waiting_incident_card(&test.app, &format!("jam-incident:{id}:1")), Some(card));
+        assert!(test.record(ROOT).incidents[0].resolution.is_none());
+    }
+
+    test.app.answer(ROOT, card, Answer { values: vec!["Retry".into()], by: USER.into(), ..Default::default() }).await.unwrap();
+    let retried = until(|| {
+        let run = test.record(ROOT);
+        let session = run.nodes[0].session.as_deref()?;
+        (session != worker && decision(&test.app, session, 1).is_some()).then(|| session.to_owned())
+    }).await;
+    let run = test.record(ROOT);
+    assert!(matches!(&run.incidents[0].resolution, Some(Resolution::Retried { by, .. }) if by == USER));
+    assert_eq!(run.nodes[0].visits.last().map(|visit| visit.n), Some(2));
+
+    let (_, second) = close_incident_worker(&test, &retried, 2).await;
+    assert_ne!(second, card);
+    test.app.answer(ROOT, second, Answer { values: vec!["Skip as pass".into()], by: USER.into(), ..Default::default() }).await.unwrap();
+    let run = test.record(ROOT);
+    assert_eq!(run.status, RunStatus::Finished { outcome: Some("pass".into()) });
+    assert!(matches!(&run.incidents[1].resolution, Some(Resolution::Skipped { by, outcome, .. }) if by == USER && outcome == "pass"));
+    assert!(waiting_incident_card(&test.app, &format!("jam-incident:{id}:2")).is_none());
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn incident_card_survives_restart() {
+    let mut test = Jam::new(&[ROOT]).await;
+    test.project_file("jams/incident.toml", INCIDENT_GRAPH);
+    test.prompt(ROOT, "jammin incident").await;
+    let worker = test.wait_node(ROOT, "worker").await;
+    let (id, _) = close_incident_worker(&test, &worker, 1).await;
+    let request = format!("jam-incident:{id}:1");
+    let wake = format!("Jam incident {id}#1:");
+    let wake_count = |test: &Jam| test.harness.seen().prompts.iter().filter(|prompt| prompt.starts_with(&wake)).count();
+    until(|| (wake_count(&test) == 1).then_some(())).await;
+
+    test.restart().await;
+    test.app.resume(ROOT, Default::default()).await.unwrap();
+    until(|| (wake_count(&test) >= 2).then_some(())).await;
+    let card = until(|| waiting_incident_card(&test.app, &request)).await;
+    let run = test.record(ROOT);
+    assert_eq!(run.id, id);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.nodes[0].visits.len(), 1);
+    assert_eq!(run.incidents.len(), 1);
+    assert!(run.incidents[0].resolution.is_none());
+
+    test.app.answer(ROOT, card, Answer { values: vec!["Skip as pass".into()], by: USER.into(), ..Default::default() }).await.unwrap();
+    assert_eq!(test.record(ROOT).status, RunStatus::Finished { outcome: Some("pass".into()) });
+    test.app.shutdown().await.unwrap();
+}
 
 #[tokio::test]
 async fn invocation_starts_a_read_only_child_with_the_agent_and_board_prompt() {
@@ -336,7 +435,7 @@ max_visits = 1
 }
 
 #[tokio::test]
-async fn a_node_missing_jam_done_is_prompted_once_then_failed() {
+async fn a_node_missing_jam_done_is_prompted_once_then_raises_an_incident() {
     let test = Jam::new(&[ROOT]).await;
     test.project_file("jams/omission.toml", r#"
 [[node]]
@@ -351,11 +450,15 @@ outcomes = ['ok']
     let reminders = || test.harness.seen().prompts.iter().filter(|text| text.contains("ended its turn without reporting an outcome")).count();
     assert_eq!(reminders(), 1);
     end(&test.app, &child, 2).await;
-    test.result(ROOT, "Run omission failed").await;
+    let run = until(|| {
+        let run = test.record(ROOT);
+        (!run.incidents.is_empty()).then_some(run)
+    }).await;
     assert_eq!(reminders(), 1);
-    let run = test.record(ROOT);
-    assert_eq!(run.status, RunStatus::Failed);
-    assert_eq!(run.nodes[0].state, NodeState::Failed);
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.incidents[0].kind, FaultKind::NoOutcome);
+    assert!(run.incidents[0].resolution.is_none());
     test.app.shutdown().await.unwrap();
 }
 

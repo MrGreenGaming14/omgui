@@ -8,7 +8,7 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, SessionConfig};
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
 use omgui_harness::testing::ScriptedAdapter;
-use omgui_jam::{USER, board::Boards, graph::NodeKind, run::{NodeState, Run, Source}};
+use omgui_jam::{USER, board::Boards, graph::NodeKind, run::{FaultKind, NodeState, Run, Source}};
 use omgui_settings::app::ApprovalPreference;
 use tokio::sync::broadcast::{self, error::RecvError};
 
@@ -104,9 +104,11 @@ async fn finish(app: &Application, child: &str, outcome: &str, summary: &str) {
 async fn assert_denied(test: &Fixture, mut notices: broadcast::Receiver<OrchestrationEvent>) {
     let run = until(|| {
         let run = test.record();
-        (run.nodes[0].session.is_some() || run.nodes[0].state == NodeState::Failed).then_some(run)
+        (run.nodes[0].session.is_some() || run.nodes[0].state == NodeState::Faulted).then_some(run)
     }).await;
-    assert_eq!(run.nodes[0].state, NodeState::Failed);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.incidents[0].kind, FaultKind::LaunchRefused);
+    assert!(run.incidents[0].detail.contains("access_escalation_denied"));
     assert!(run.nodes[0].session.is_none());
     assert!(test.boards().load(ROOT).unwrap().by_label("worker").is_none());
     let lead = test.app.snapshot(ROOT).unwrap();
@@ -205,8 +207,12 @@ async fn disk_only_restart_rechecks_board_and_configured_lead_authority() {
             let seen = test.harness.seen();
             assert_eq!(seen.configs.iter().find(|config| config.session_id == new).unwrap().delegated_access, Some(AccessLevel::Full));
         } else {
-            until(|| (test.record().nodes[0].state == NodeState::Failed).then_some(())).await;
-            assert!(test.record().nodes[0].session.is_none());
+            let run = until(|| {
+                let run = test.record();
+                (run.nodes[0].state == NodeState::Faulted).then_some(run)
+            }).await;
+            assert_eq!(run.incidents[0].kind, FaultKind::LaunchRefused);
+            assert!(run.nodes[0].session.is_none());
             let board = test.boards().load(ROOT).unwrap();
             assert!(board.members.iter().all(|member| member.id == old || member.id == ROOT || member.id == USER));
             let lead = test.app.snapshot(ROOT).unwrap();
@@ -288,11 +294,11 @@ async fn agent_node_rejects_blank_rendered_cwd_before_starting_worker() {
         let state = until(|| {
             let run = test.record();
             let node = &run.nodes[0];
-            (node.state == NodeState::Failed || node.session.as_deref().is_some_and(|id| test.app.binding(id).is_some()))
+            (node.state == NodeState::Faulted || node.session.as_deref().is_some_and(|id| test.app.binding(id).is_some()))
                 .then(|| node.state.clone())
         }).await;
         assert!(test.harness.seen().configs.iter().all(|config| config.session_id == ROOT), "worker started for {checkout:?}");
-        assert_eq!(state, NodeState::Failed, "{checkout:?}");
+        assert_eq!(state, NodeState::Faulted, "{checkout:?}");
         test.app.shutdown().await.unwrap();
     }
 }
@@ -329,12 +335,13 @@ async fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() 
         let run = test.record();
         rejected.iter().all(|(id, _)| {
             let node = run.nodes.iter().find(|node| node.path == *id).unwrap();
-            node.state == NodeState::Failed || node.session.as_deref().is_some_and(|id| test.app.binding(id).is_some())
+            node.state == NodeState::Faulted || node.session.as_deref().is_some_and(|id| test.app.binding(id).is_some())
         }).then_some(run)
     }).await;
     for (id, cwd) in rejected {
         let node = run.nodes.iter().find(|node| node.path == id).unwrap();
-        assert_eq!(node.state, NodeState::Failed, "{id} started in {cwd}");
+        assert_eq!(node.state, NodeState::Faulted, "{id} started in {cwd}");
+        assert!(run.incidents.iter().any(|incident| incident.path == id && incident.kind == FaultKind::LaunchRefused));
     }
     assert!(test.harness.seen().configs.iter().all(|config| {
         [ROOT, worker.as_str(), local.as_str()].contains(&config.session_id.as_str())

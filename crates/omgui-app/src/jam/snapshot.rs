@@ -531,6 +531,7 @@ fn node_state(state: NodeState) -> &'static str {
         NodeState::Held => "held",
         NodeState::Done => "done",
         NodeState::Failed => "failed",
+        NodeState::Faulted => "faulted",
         NodeState::Cancelled => "cancelled",
     }
 }
@@ -540,7 +541,7 @@ fn priority(state: NodeState) -> u8 {
         NodeState::Waiting => 0,
         NodeState::Done => 1,
         NodeState::Cancelled => 2,
-        NodeState::Failed => 3,
+        NodeState::Failed | NodeState::Faulted => 3,
         NodeState::Running => 4,
         NodeState::Asked => 5,
         NodeState::Held => 6,

@@ -378,6 +378,37 @@ async fn task_budget_defers_programs_until_their_smaller_reservation_fits() {
     app.shutdown().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_program_that_cannot_start_holds_its_run() {
+    use omgui_jam::run::{FaultKind, NodeState, RunStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    sample(&app, PressureState::Normal, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
+    let root = app.open_jam("parent").unwrap();
+    app.set_jam_permissions(&root, "full");
+    let source = "[[node]]\nid = 'gate'\nrun = ['./missing-jam-program']\noutcomes = ['pass']\n";
+    let id = app.apply_jam_graph(&root, None, source, false, Some(&[])).unwrap();
+    let queued = app.jam_run(&root, &id).unwrap();
+    assert_eq!(queued.nodes[0].waiting.as_deref(), Some("host capacity"));
+    assert!(queued.incidents.is_empty());
+
+    task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
+    let run = until(|| {
+        let run = app.jam_run(&root, &id).unwrap();
+        (!run.incidents.is_empty()).then_some(run)
+    }).await;
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert!(run.nodes[0].waiting.is_none());
+    assert_eq!(run.incidents[0].kind, FaultKind::ProgramDidNotStart);
+    assert!(run.incidents[0].detail.contains("missing-jam-program"));
+    assert!(run.incidents[0].resolution.is_none());
+    app.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn task_budget_does_not_gate_native_workers() {
     use omgui_contracts_harness::{Adapter, Availability, HarnessSession, NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus, Prompt, SessionState};

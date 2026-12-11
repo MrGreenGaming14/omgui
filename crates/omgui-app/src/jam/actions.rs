@@ -2,7 +2,7 @@ use omgui_jam::{USER, run::Control};
 use serde::Deserialize;
 
 use crate::Application;
-use super::{runner, snapshot::session_board_root};
+use super::{incident_action, runner, snapshot::session_board_root};
 
 /// Desktop actions use the human board principal, never an agent tool caller.
 #[derive(Debug, Deserialize)]
@@ -19,6 +19,7 @@ pub enum JamAction {
     Resume { run: String },
     Cancel { run: String },
     Rerun { run: String },
+    Resolve { run: String, incident: u32, action: String, outcome: Option<String> },
 }
 
 impl Application {
@@ -81,6 +82,9 @@ impl Application {
                 JamAction::Resume { run } => runner::user_control(runtime, &root, &run, Control::Resume)?,
                 JamAction::Cancel { run } => runner::user_control(runtime, &root, &run, Control::Cancel)?,
                 JamAction::Rerun { run } => runner::user_rerun(runtime, &root, &run)?,
+                JamAction::Resolve { run, incident, action, outcome } => {
+                    runner::resolve_incident(runtime, &root, &run, incident, incident_action(&action, outcome)?, USER)?
+                }
             };
             runtime.launch(effects);
             Ok(())

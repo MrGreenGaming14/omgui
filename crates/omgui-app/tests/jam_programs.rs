@@ -294,6 +294,7 @@ async fn timeout_fails_even_when_the_program_printed_success_json() {
         assert_eq!(run.nodes[0].state, NodeState::Failed);
         assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
         assert!(run.nodes[0].summary.as_deref().unwrap().contains(&format!("timed out after {timeout_ms} ms")));
+        assert!(run.incidents.is_empty(), "the documented timeout is a graph failure, not an incident");
     }
 }
 
