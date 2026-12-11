@@ -505,7 +505,9 @@ async function exerciseFeedback(window) {
   pressKey(contents, 'Enter');
   await expectPage(contents, 'the unsent message in its own queued chat bubble while the tool runs', ({composer, main, transcript}) => {
     const bubble = transcript.querySelector('.queued-bubble');
+    const sent = transcript.querySelector('.user-bubble:not(.queued-bubble)');
     return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dashed' &&
+      sent && bubble.getBoundingClientRect().right < sent.getBoundingClientRect().right &&
       /Queued · Not sent yet\s+Also compare weekend arrivals\./.test(bubble.innerText) &&
       /read/i.test(main.querySelector('.composer-status')?.innerText);
   });
