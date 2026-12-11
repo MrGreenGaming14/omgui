@@ -57,6 +57,7 @@ struct Bound {
     answer: Arc<AsyncMutex<()>>,
     prompts: PromptQueue,
     observer: AbortHandle,
+    exit_observer: AbortHandle,
 }
 
 impl Bound {
@@ -68,7 +69,10 @@ impl Bound {
 }
 
 impl Drop for Bound {
-    fn drop(&mut self) { self.observer.abort(); }
+    fn drop(&mut self) {
+        self.observer.abort();
+        self.exit_observer.abort();
+    }
 }
 
 impl Slot {
@@ -114,7 +118,7 @@ impl Drop for CloseSession {
         let mut state = self.slot.state.locked();
         drop(self.journal.take());
         state.closing = false;
-        if Arc::strong_count(&self.slot) == 2 && state.bound.is_none() && state.retiring.is_none() {
+        if Arc::strong_count(&self.slot) == 2 && state.bound.is_none() && state.retiring.is_none() && state.disconnect.is_none() {
             sessions.slots.remove(&self.id);
         }
     }
@@ -416,10 +420,24 @@ impl Application {
         let delegated = dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
         let decisions = self.install_decision_watch(id, &running, &writer, delegated);
         let task = tokio::spawn(observe(Arc::downgrade(&self.0), id.to_owned(), Arc::clone(&running), writer.clone(), decisions.clone(), dom.seq(), subscription, ready));
+        let exit_observer = {
+            let (app, id, binding) = (Arc::downgrade(&self.0), id.to_owned(), Arc::clone(&running));
+            tokio::spawn(async move {
+                binding.wait_closed().await;
+                let Some(app) = app.upgrade().map(Application) else { return; };
+                let Some(slot) = app.existing_slot(&id) else { return; };
+                if let Ok(close) = app.begin_close(&id, slot, Some(&binding)) {
+                    // Closing drops the bound observers. Give shutdown its own task.
+                    tokio::spawn(async move {
+                        if let Err(error) = close.finish(false, false).await { tracing::warn!(%id, %error, "closing exited harness"); }
+                    });
+                }
+            }).abort_handle()
+        };
         let mut policy = TurnPolicy::default();
         if let Some(hooks) = state.starting_hooks.take() { policy.hooks = hooks; }
         state.disconnect = None;
-        state.bound = Some(Bound { running: running.clone(), writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), answer: Arc::default(), prompts: PromptQueue::default() });
+        state.bound = Some(Bound { running: running.clone(), writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts: PromptQueue::default() });
         drop(state);
         self.publish(AppEvent::Bound { session: id.to_owned() });
         let _ = begin.send(());
@@ -661,11 +679,15 @@ impl Application {
         Ok(())
     }
 
-    fn begin_close(&self, id: &str, slot: Arc<Slot>) -> Result<CloseSession> {
+    fn begin_close(&self, id: &str, slot: Arc<Slot>, expected: Option<&Arc<dyn HarnessSession>>) -> Result<CloseSession> {
         let journal = {
             let mut state = slot.state.locked();
             if state.closing { return fail(Errc::Busy, "the session is already closing"); }
+            if expected.is_some_and(|binding| !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.running, binding))) {
+                return fail(Errc::Conflict, "the selected binding was retired");
+            }
             let journal = self.reserve_journal_close(id)?;
+            state.disconnect = expected.and_then(|_| state.bound.as_ref().and_then(Bound::closed_reason));
             state.closing = true;
             journal
         };
@@ -676,7 +698,7 @@ impl Application {
         self.library().live(id).map(|live| self.library().defer_close(&live.writer)).transpose()
     }
 
-    pub fn request_close(&self, id: &str) -> Result<CloseSession> { self.begin_close(id, self.slot(id)?) }
+    pub fn request_close(&self, id: &str) -> Result<CloseSession> { self.begin_close(id, self.slot(id)?, None) }
 
     pub async fn close(&self, id: &str, delete: bool) -> Result<()> { self.request_close(id)?.finish(delete, false).await }
 
@@ -689,7 +711,7 @@ impl Application {
         self.shutdown_orchestration();
         self.stop_peer_node().await;
         let results = futures::future::join_all(slots.into_iter().map(|(id, slot)| async move {
-            match self.begin_close(&id, Arc::clone(&slot)) {
+            match self.begin_close(&id, Arc::clone(&slot), None) {
                 Ok(close) => close.finish(false, false).await,
                 Err(_) => {
                     // A separately requested close owns this journal; wait for its lane.

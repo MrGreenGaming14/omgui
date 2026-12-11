@@ -1,8 +1,8 @@
-use super::Run;
+use super::{Run, RunStatus};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::fs::write_atomic;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, de::{DeserializeOwned, IgnoredAny}};
 use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -25,7 +25,13 @@ struct Inner {
 #[derive(Default)]
 struct RootState {
     revision: Option<u64>,
-    hashes: HashMap<String, u64>,
+    runs: HashMap<String, CachedRun>,
+}
+
+struct CachedRun {
+    hash: Option<u64>,
+    status: RunStatus,
+    open_incidents: usize,
 }
 
 impl RootState {
@@ -65,7 +71,7 @@ impl RunStore {
         let hash = hasher.finish();
         let cache = self.root_state(root);
         let mut cache = cache.locked();
-        if cache.hashes.get(&run.id) == Some(&hash) { return Ok(false); }
+        if cache.runs.get(&run.id).and_then(|cached| cached.hash) == Some(hash) { return Ok(false); }
 
         let revision = self.revision_path(root);
         let next = cache.next_revision(&revision)?;
@@ -78,11 +84,16 @@ impl RunStore {
         if let Err(error) = write_atomic(&path, state.as_bytes(), None).with_context(|| path.display())
             .and_then(|()| self.publish(&mut cache, &revision, next))
         {
-            cache.hashes.remove(&run.id);
+            cache.runs.remove(&run.id);
             return Err(error);
         }
-        if let Some(cached) = cache.hashes.get_mut(&run.id) { *cached = hash; }
-        else { cache.hashes.insert(run.id.clone(), hash); }
+        let cached = CachedRun {
+            hash: Some(hash),
+            status: run.status.clone(),
+            open_incidents: run.incidents.iter().filter(|incident| incident.resolution.is_none()).count(),
+        };
+        if let Some(old) = cache.runs.get_mut(&run.id) { *old = cached; }
+        else { cache.runs.insert(run.id.clone(), cached); }
         Ok(true)
     }
 
@@ -95,6 +106,41 @@ impl RunStore {
         let mut run: Run = read_json(&dir.join("state.json"))?;
         run.loaded = read_json(&graph_path(&dir, run.graph_revision))?;
         Ok(run)
+    }
+
+    /// The desktop's history index needs no graph, layout, or scheduler rows.
+    /// Warm entries are maintained by `save`; for older runs project just
+    /// these fields from state and cache the result after the first read.
+    pub fn summary(&self, root: &str, run_id: &str) -> Result<Option<(RunStatus, usize)>> {
+        #[derive(Deserialize)]
+        struct State {
+            status: RunStatus,
+            #[serde(default)]
+            incidents: Vec<Incident>,
+        }
+
+        #[derive(Deserialize)]
+        struct Incident {
+            resolution: Option<IgnoredAny>,
+        }
+
+        validate(root)?;
+        let cache = self.root_state(root);
+        if let Some(cached) = cache.locked().runs.get(run_id) {
+            return Ok(Some((cached.status.clone(), cached.open_incidents)));
+        }
+
+        let path = self.run_dir(root, run_id)?.join("state.json");
+        let Some(state) = optional_text(&path)? else { return Ok(None); };
+        let State { status, incidents } = serde_json::from_str(&state).with_context(|| path.display())?;
+        let open_incidents = incidents.into_iter().filter(|incident| incident.resolution.is_none()).count();
+        // A concurrent save may have populated the cache while we read.
+        let mut cache = cache.locked();
+        if let Some(cached) = cache.runs.get(run_id) {
+            return Ok(Some((cached.status.clone(), cached.open_incidents)));
+        }
+        cache.runs.insert(run_id.to_owned(), CachedRun { hash: None, status: status.clone(), open_incidents });
+        Ok(Some((status, open_incidents)))
     }
 
     pub fn read(&self, root: &str, run_id: &str) -> Result<Option<(String, String)>> {

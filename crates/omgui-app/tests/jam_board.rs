@@ -252,7 +252,7 @@ async fn omp_board_tools_respect_private_channels_and_persist_threads_and_unread
     assert!(private_read.contains("Confidential reply marker"));
 
     assert_eq!(app.open_jam(LEAD).unwrap(), LEAD);
-    let snapshot = serde_json::to_value(app.session_jam_snapshot_since(LEAD, None).unwrap().unwrap()).unwrap();
+    let snapshot = serde_json::to_value(app.session_jam_snapshot_since(LEAD, None, None).unwrap().unwrap()).unwrap();
     let planning = snapshot["channels"].as_array().unwrap().iter().find(|row| row["name"] == "#planning").unwrap();
     assert_eq!(planning["private"], true);
     let thread = snapshot["posts"].as_array().unwrap().iter().find(|row| row["id"] == private).unwrap();

@@ -2,7 +2,7 @@ use axum::extract::{Path as UrlPath, State};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig, SessionState};
 use omgui_core::{ElementKind as K, MemorySink, answer, attr};
 use omgui_harness::opencode::OpenCodeAdapter;
 use serde_json::{Value, json};
@@ -151,6 +151,17 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     session.interrupt().await.unwrap();
     assert_eq!(requests.recv().await.unwrap().0, "session/ses_1/abort");
     assert_eq!(sink.dom().iter().filter(|n| n.kind == K::Turn).last().unwrap().str_attr(attr::STATUS), Some("cancelled"));
+
+    session.send(Prompt { text: "one more".into(), ..Prompt::default() }).await.unwrap();
+    assert_eq!(session.state(), SessionState::Running);
+    let (idle, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(session.wait_idle(), async {
+            drop(events_tx);
+            session.wait_closed().await;
+        })
+    }).await.unwrap();
+    assert_eq!(idle.unwrap_err().code, omgui_util::error::Errc::Closed);
+    assert_eq!(session.state(), SessionState::Closed);
     session.shutdown().await.unwrap();
     server.abort();
 }

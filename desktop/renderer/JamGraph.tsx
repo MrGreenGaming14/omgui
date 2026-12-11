@@ -2,12 +2,11 @@ import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, u
   type Dispatch, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type SetStateAction} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Text} from '@astryxdesign/core/Text';
-import type {JamAction, JamRun} from '../shared/jam';
-import {NodeDefinition, NodePreview} from './JamNodeInfo';
+import type {DetailedJamRun, JamAction, JamNode} from '../shared/jam';
+import {NodeDefinition, NodeIncidents, NodePreview} from './JamNodeInfo';
 import {COLUMN_PITCH, layoutJamGraph, NODE_HEIGHT, NODE_WIDTH, positionJamGraph, ROW_PITCH, type GraphLayout} from './jamGraphLayout';
 import './jamGraph.css';
 
-type Node = JamRun['nodes'][number];
 type Route = GraphLayout['edges'][number];
 type Mode = 'canvas' | 'outline';
 type Size = {width: number; height: number};
@@ -63,7 +62,7 @@ function stateLabel(state: string) {
   }
 }
 
-function edgeTone(edge: JamRun['edges'][number], back: boolean) {
+function edgeTone(edge: DetailedJamRun['edges'][number], back: boolean) {
   if (back || edge.maxVisits !== undefined) return 'loop';
   switch (edge.label.toLowerCase()) {
     case 'pass': case 'passed': case 'approved': case 'ok': case 'success': return 'success';
@@ -78,7 +77,7 @@ function targetIndex(event: MouseEvent | PointerEvent | KeyboardEvent | FocusEve
 }
 
 const Scene = memo(function Scene({run, layout, selected, focused}: {
-  run: JamRun; layout: GraphLayout; selected: string | null; focused: string | null;
+  run: DetailedJamRun; layout: GraphLayout; selected: string | null; focused: string | null;
 }) {
   const marker = useId();
   return <>
@@ -128,7 +127,7 @@ function dragPosition(drag: Extract<Grab, {kind: 'node'}>, dx: number, dy: numbe
 }
 
 function Canvas({run, savedLayout, position, place, selected, choose, camera, setCamera}: {
-  run: JamRun; savedLayout: GraphLayout; position: (draft?: Placement) => GraphLayout;
+  run: DetailedJamRun; savedLayout: GraphLayout; position: (draft?: Placement) => GraphLayout;
   place: (placement: Placement) => void; selected: string | null; choose: Select;
   camera: Camera | null; setCamera: Dispatch<SetStateAction<Camera | null>>;
 }) {
@@ -318,7 +317,7 @@ function Canvas({run, savedLayout, position, place, selected, choose, camera, se
   </>;
 }
 
-const Outline = memo(function Outline({nodes, selected, choose}: {nodes: JamRun['nodes']; selected: string | null; choose: Select}) {
+const Outline = memo(function Outline({nodes, selected, choose}: {nodes: JamNode[]; selected: string | null; choose: Select}) {
   return <ol className="jam-graph-outline" aria-label="Graph outline">
     {nodes.map((node, i) => <li key={node.id}>
       <button type="button" aria-pressed={selected === node.id} data-state={node.state} data-jam-index={i} onClick={() => choose(node.id)}>
@@ -330,7 +329,7 @@ const Outline = memo(function Outline({nodes, selected, choose}: {nodes: JamRun[
   </ol>;
 });
 
-function Connections({run, routes, direction, choose}: {run: JamRun; routes: Route[]; direction: 'from' | 'to'; choose: Select}) {
+function Connections({run, routes, direction, choose}: {run: DetailedJamRun; routes: Route[]; direction: 'from' | 'to'; choose: Select}) {
   if (!routes.length) return null;
   return <section className="jam-graph-connections">
     <h4>{direction === 'from' ? 'From' : 'To'}</h4>
@@ -345,11 +344,11 @@ function Connections({run, routes, direction, choose}: {run: JamRun; routes: Rou
 }
 
 const Inspector = memo(function Inspector({run, layout, selected, choose, inspector, close}: {
-  run: JamRun; layout: GraphLayout; selected: string | null; choose: Select; inspector: {current: HTMLElement | null}; close: () => void;
+  run: DetailedJamRun; layout: GraphLayout; selected: string | null; choose: Select; inspector: {current: HTMLElement | null}; close: () => void;
 }) {
   const at = selected === null ? -1 : run.nodes.findIndex(node => node.id === selected);
   const node = at < 0 ? undefined : run.nodes[at];
-  const attention = !node && run.nodes.filter(({state}) => state === 'held' || state === 'asked');
+  const attention = !node && run.nodes.filter(({state}) => state === 'held' || state === 'asked' || state === 'faulted');
   return <aside className="jam-graph-inspector" ref={inspector} aria-label="Run activity and node details">
     {node && <section className="jam-graph-details" data-state={node.state} aria-label="Selected node">
       <header className="jam-graph-detail-heading">
@@ -361,6 +360,7 @@ const Inspector = memo(function Inspector({run, layout, selected, choose, inspec
       <h4 className="jam-node-run-label">Run status</h4>
       <p className="jam-graph-state">{stateLabel(node.state)}</p>
       {node.detail && <p className="jam-graph-detail-text">{node.detail}</p>}
+      <NodeIncidents path={node.id} incidents={run.incidents} />
       <Connections run={run} routes={layout.incoming[at]} direction="from" choose={choose} />
       <Connections run={run} routes={layout.outgoing[at]} direction="to" choose={choose} />
     </section>}
@@ -390,7 +390,7 @@ const Inspector = memo(function Inspector({run, layout, selected, choose, inspec
 
 type LayoutAction = Extract<JamAction, {kind: 'place' | 'resetLayout'}>;
 
-function RunGraph({run, act}: {run: JamRun; act: (action: JamAction) => Promise<void>}) {
+function RunGraph({run, act}: {run: DetailedJamRun; act: (action: JamAction) => Promise<void>}) {
   const root = useRef<HTMLElement>(null);
   const inspector = useRef<HTMLElement>(null);
   const {width} = useSize(root);
@@ -478,6 +478,6 @@ function RunGraph({run, act}: {run: JamRun; act: (action: JamAction) => Promise<
   </section>;
 }
 
-export function JamGraph({run, act}: {run: JamRun; act: (action: JamAction) => Promise<void>}) {
+export function JamGraph({run, act}: {run: DetailedJamRun; act: (action: JamAction) => Promise<void>}) {
   return <RunGraph key={run.id} run={run} act={act} />;
 }

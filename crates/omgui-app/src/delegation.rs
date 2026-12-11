@@ -814,7 +814,7 @@ fn start_job(
         // Jam accepts a lead-relative checkout root. The delegate tool also accepts subfolders.
         Checkout::resolve(&cwd, &cwd.join(dir), graph)
     }).transpose()?;
-    let config = SessionConfig {
+    let mut config = SessionConfig {
         session_id: id.clone(), node: app.handle.node().to_owned(), cwd: checkout.as_ref().map_or(cwd, |checkout| checkout.cwd.clone()), project,
         private_dir: Some(app.handle.data_dir().join("delegated-harness").join(&id)),
         executable: app.target_executable(&args.harness),
@@ -822,6 +822,13 @@ fn start_job(
         delegated_commands: policy.commands(&args.harness), usage_parent,
         ..Default::default()
     };
+    // Each standalone OMP allocates both a Tokio pool and an equally sized filesystem
+    // pool. Keep graph fan-out from multiplying two host-sized pools per worker.
+    if graph && args.harness == "omp" && std::env::var_os("TOKIO_WORKER_THREADS").is_none()
+        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 4)
+    {
+        config.env.insert("TOKIO_WORKER_THREADS".into(), "4".into());
+    }
     let text = make_prompt(app, &id, role)?;
     let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
     let review = child_launch_review(adapter.as_ref(), &config.cwd, access)?;

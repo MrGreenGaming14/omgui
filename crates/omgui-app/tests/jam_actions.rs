@@ -185,12 +185,12 @@ async fn dragging_nodes_persists_only_the_target_runs_layout() {
     let layout = || serde_json::from_str::<serde_json::Value>(&runs.layout("lead", "review").unwrap().unwrap()).unwrap();
     let positions = serde_json::json!({"prep":[-0.25,0.0],"check":[2.5,3.0]});
     assert_eq!(layout(), positions);
-    let moved = serde_json::to_value(app.session_jam_snapshot_since("lead", revision).unwrap().unwrap()).unwrap();
+    let moved = serde_json::to_value(app.session_jam_snapshot_since("lead", revision, None).unwrap().unwrap()).unwrap();
     assert_eq!(moved["runs"][0]["positions"], positions);
     assert_eq!(fs::read(&state_path).unwrap(), state);
     app.session_jam_action("lead", JamAction::ResetLayout { run: "review".into() }).unwrap();
     assert_eq!(layout(), serde_json::json!({}));
-    let reset = app.session_jam_snapshot_since("lead", moved["revision"].as_str()).unwrap().unwrap();
+    let reset = app.session_jam_snapshot_since("lead", moved["revision"].as_str(), None).unwrap().unwrap();
     assert_eq!(serde_json::to_value(reset).unwrap()["runs"][0]["positions"], serde_json::json!({}));
     assert_eq!(fs::read(&state_path).unwrap(), state);
     app.shutdown().await.unwrap();
