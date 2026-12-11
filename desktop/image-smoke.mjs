@@ -82,7 +82,14 @@ export async function exerciseLocalImages(contents, folder, setTheme, {
       await inspect(image, reference, alt, () => clickButton(contents, reference, 'transcript'),
         format === 'WebP' ? `local-images-${theme}` : undefined);
       await inspect(image, reference, alt, () => pressKey(contents, 'Enter'));
-      await inspect(image, link, linkAlt, () => chooseByKeyboard(contents, link, 'transcript'));
+      await inspect(image, link, linkAlt, async () => {
+        // The preceding Escape restored focus to the reference. Its ordinary
+        // Markdown link is the very next tab stop, even as other UI mounts.
+        pressKey(contents, 'Tab');
+        await expectPage(contents, `Tab focuses ${link}`, ({button, transcript}, label) =>
+          document.activeElement === button(label, transcript), link);
+        pressKey(contents, 'Enter');
+      });
       await inspect(image, link, linkAlt, () => clickButton(contents, link, 'transcript'));
     }
     await inspect(localImages[0], 'Open image 1', 'Image 1', () => chooseByKeyboard(contents, 'Open image 1', 'transcript'));

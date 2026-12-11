@@ -358,6 +358,8 @@ async function chooseByKeyboard(contents, title, scope = 'menu') {
       return;
     }
     pressKey(contents, 'Tab');
+    // Native input is queued independently of the next renderer evaluation.
+    await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   }
   assert.fail(`Could not reach ${title} with Tab`);
 }
