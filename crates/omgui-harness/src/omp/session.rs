@@ -1118,9 +1118,9 @@ impl OmpSession {
             }
         }
         let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
+        let message = prompt_message(prompt.model_text(), &prompt.editor_files.files).into_owned();
         let id = self.client.reserve_id();
-        self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
-        let message = prompt_message(prompt.text, &prompt.editor_files.files).into_owned();
+        self.shared.feed(Input::Sent { id: id.clone(), prompt }).map_err(DeliveryError::Rejected)?;
         let command = Command::Prompt { message, images, streaming_behavior };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
@@ -1422,7 +1422,7 @@ impl HarnessSession for OmpSession {
             Ok(files) => files.files,
             Err(error) => return RewindOutcome::Unchanged(error),
         };
-        let message = prompt_message(text, &files);
+        let message = prompt_message(Prompt::model_text_from_message(selected), &files);
         let (entry_id, before) = match self.rewind_entry(entry.as_deref(), user_index, &message).await {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),

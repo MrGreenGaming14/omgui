@@ -100,7 +100,7 @@ schema! {
         TOKENS_BEFORE = "tokens_before", SOURCE_SEQ = "source_seq", STALE = "stale",
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
         TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
-        EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
+        EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind", APP_CONTEXT = "x-omgui-app-context",
         CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
         RUN_DETAILS = "x-omgui-host-agent-run",
         READ = "read", MENTIONS = "mentions", MEMBERS = "members", EDITED = "edited", RECORD = "record", LAYOUT = "layout",
@@ -199,7 +199,8 @@ pub mod native_attr {
 }
 
 pub fn is_host_only_attr(name: &str) -> bool {
-    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND | attr::RUN_DETAILS) || native_attr::contains(name) || name.starts_with("x-omgui-host-")
+    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND | attr::RUN_DETAILS | attr::APP_CONTEXT)
+        || native_attr::contains(name) || name.starts_with("x-omgui-host-")
 }
 
 /// Turn and message IDs identify native transcript checkpoints. Session IDs are public.

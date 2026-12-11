@@ -124,6 +124,7 @@ impl JamSettings {
             max_live: self.max_live,
             max_depth: Some(self.max_depth),
             digest_items: Some(self.digest_items),
+            digest_interval_secs: Some(self.digest_interval_secs),
             first_prompt_titles: Some(self.first_prompt_titles),
         }.validate()
     }
@@ -141,6 +142,7 @@ impl JamOverrides {
             max_live: self.max_live,
             max_depth: self.max_depth,
             digest_items: self.digest_items,
+            digest_interval_secs: self.digest_interval_secs,
             first_prompt_titles: self.first_prompt_titles,
         }.validate()
     }
@@ -156,6 +158,7 @@ struct JamCheck<'a> {
     max_live: Option<usize>,
     max_depth: Option<usize>,
     digest_items: Option<usize>,
+    digest_interval_secs: Option<u64>,
     first_prompt_titles: Option<usize>,
 }
 
@@ -181,6 +184,9 @@ impl JamCheck<'_> {
         }
         if self.program_timeout_secs.is_some_and(|n| n == 0 || n > u64::MAX / 1000) {
             return Err(invalid("jam.program_timeout_secs", "must be a positive timeout in seconds representable in milliseconds"));
+        }
+        if self.digest_interval_secs.is_some_and(|n| !(1..=86_400).contains(&n)) {
+            return Err(invalid("jam.digest_interval_secs", "must be between 1 and 86400"));
         }
         for (key, n) in [("jam.concurrency", self.concurrency), ("jam.max_live", self.max_live)] {
             if n == Some(0) {

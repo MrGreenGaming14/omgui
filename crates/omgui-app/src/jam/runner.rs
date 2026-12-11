@@ -731,7 +731,6 @@ pub fn release(app: &mut Runtime, id: &SessionId) -> Option<Effects> {
     let session = app.sessions().get(id.as_str())?;
     if session.live_harness().is_none() || session.busy() || session.with_journal(sessions::dom_busy) { return None; }
     let ask = queue.front()?.ask;
-    let delegated = session.is_delegated();
     let send = match sessions::reserve_notice(app, id) {
         Ok(send) => send,
         Err(wait) => return Some(wait),
@@ -739,10 +738,11 @@ pub fn release(app: &mut Runtime, id: &SessionId) -> Option<Effects> {
     if ask && interop::reserve_turn(app, id.as_str()).is_err() { return None; }
     let queues = &mut app.state.jam.runs.notices;
     let queue = queues.get_mut(id.as_str()).unwrap();
-    let mut text = queue.pop_front().unwrap().text;
+    let text = queue.pop_front().unwrap().text;
     if queue.is_empty() { queues.remove(id.as_str()); }
-    if delegated { pings::append_notice(app, id.as_str(), &mut text); }
-    Some(sessions::send_notice(app, id.clone(), Prompt { text, by: "jam".into(), ..Default::default() }, send))
+    let mut prompt = Prompt { text, by: "jam".into(), ..Default::default() };
+    pings::attach_context(app, id.as_str(), &mut prompt);
+    Some(sessions::send_notice(app, id.clone(), prompt, send))
 }
 
 pub(crate) fn drive(app: &mut Runtime) -> Effects {

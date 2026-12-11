@@ -1292,9 +1292,10 @@ pub(crate) fn release_results(app: &mut Runtime, parent: &SessionId) -> Effects 
         if writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).is_err() { continue; }
         *state = Delivery::Acknowledged;
         if !pending.is_empty() { app.state.interop.pending.insert(parent.as_str().to_owned(), pending); }
-        let mut text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
-        jam::pings::append_notice(app, parent.as_str(), &mut text);
-        return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender);
+        let text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
+        let mut prompt = Prompt { text, by: "delegate".into(), ..Default::default() };
+        jam::pings::attach_context(app, parent.as_str(), &mut prompt);
+        return sessions::send_notice(app, parent.clone(), prompt, sender);
     }
     if !pending.is_empty() { app.state.interop.pending.insert(parent.as_str().to_owned(), pending); }
     Effects::none()

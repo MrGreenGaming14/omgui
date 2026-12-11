@@ -1059,9 +1059,9 @@ async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
 }
 
 #[tokio::test]
-async fn omp_rewind_matches_background_file_mentions_without_restoring_them_as_text() {
+async fn omp_rewind_matches_background_file_mentions_and_context_without_restoring_them_as_text() {
     let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
-    let tree = |leaf| rewind_tree(leaf).replace(r#""target""#, r#""target\n\n@notes.txt @\"my report.pdf\"""#);
+    let tree = |leaf| rewind_tree(leaf).replace(r#""target""#, r#""target\n\n<app-context source=\"omgui\">\nBoard digest\n</app-context>\n\n@notes.txt @\"my report.pdf\"""#);
     script.push_str(&reply("get_tree", &tree(json!("e1"))));
     script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
     script.push_str(&reply("get_tree", &tree(Value::Null)));
@@ -1076,6 +1076,7 @@ async fn omp_rewind_matches_background_file_mentions_without_restoring_them_as_t
     let target = writer.insert(turn, ElementKind::Message, [
         (attr::ROLE, "user"),
         (attr::EDITOR_FILES, r#"{"mentions":[],"images":{},"files":["notes.txt","my report.pdf"]}"#),
+        (attr::APP_CONTEXT, "Board digest"),
     ], "target").unwrap();
     let source = sink.inner.dom();
     let binding = RewindBinding { session_id: "app-1".into(), operation_id: "fixture".into(), target };

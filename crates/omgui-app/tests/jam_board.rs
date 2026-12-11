@@ -31,6 +31,13 @@ async fn prompt(app: &Application, session: &str, text: &str) {
     app.send(session, Prompt { text: text.into(), by: USER.into(), ..Default::default() }).await.unwrap();
 }
 
+fn lead_context(app: &Application, text: &str) -> Option<String> {
+    let dom = app.snapshot(LEAD).unwrap();
+    let message = dom.iter().filter(|node| node.is_user_message()).last().unwrap();
+    assert_eq!(message.text, text);
+    message.str_attr(attr::APP_CONTEXT).map(str::to_owned)
+}
+
 async fn session(app: &Application, id: &str, text: &str) {
     start(app, app.data_dir(), id).await;
     prompt(app, id, text).await;
@@ -127,14 +134,16 @@ async fn jammin_attaches_the_board_and_second_send_keeps_it() {
     session(&app, LEAD, "jammin").await;
     assert_eq!(app.jam_root(LEAD).as_deref(), Some(LEAD));
     assert!(lead.seen().prompts[0].contains("board_titles"));
+    assert!(lead_context(&app, "jammin").unwrap().contains("board_titles"));
     let boards = app.orchestration_boards().unwrap();
     assert_eq!(boards.roots().unwrap(), [LEAD]);
     let post = boards.post(LEAD, USER, None, "Review brief", "This stays on the board.").unwrap();
     prompt(&app, LEAD, "jammin").await;
     let seen = lead.seen();
-    assert!(seen.prompts[1].contains("Jam board: 1 unread"));
+    assert!(seen.prompts[1].contains("Board: 1 unread"));
     assert!(seen.prompts[1].contains("Review brief"));
     assert!(!seen.prompts[1].contains("Skim with board_titles"));
+    assert!(lead_context(&app, "jammin").unwrap().contains("Board: 1 unread"));
     assert_eq!(boards.roots().unwrap(), [LEAD]);
     assert_eq!(boards.load(LEAD).unwrap().post(&post).unwrap().content, "This stays on the board.");
     app.shutdown().await.unwrap();
@@ -155,9 +164,38 @@ async fn session_settings_limit_unread_lead_notices_and_set_the_default_timeout_
     prompt(&app, LEAD, "jammin").await;
     let seen = lead.seen();
     assert!(seen.prompts[1].contains("default program timeout for new runs is 17 seconds"));
-    let digest = seen.prompts[1].split_once("Jam board: 4 unread").unwrap().1;
+    let digest = seen.prompts[1].split_once("Board: 4 unread").unwrap().1;
     assert_eq!(digest.lines().filter(|line| line.starts_with("- ")).count(), 2);
-    assert!(digest.ends_with("+2 more"));
+    assert!(digest.lines().any(|line| line == "+2 more"));
+    assert!(lead_context(&app, "jammin").unwrap().contains("Board: 4 unread"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn authored_text_survives_jam_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, lead) = omp_app(dir.path());
+    session(&app, LEAD, "jammin").await;
+    let boards = app.orchestration_boards().unwrap();
+    let titles = ["Review brief", "Release checklist", "Test report"];
+    let ids: Vec<_> = titles.iter()
+        .map(|title| boards.post(LEAD, USER, None, title, "Detail").unwrap())
+        .collect();
+
+    let authored = "Jam board: 0 unread";
+    prompt(&app, LEAD, authored).await;
+    let full = lead_context(&app, authored).unwrap();
+    assert!(full.starts_with("Board: 3 unread\n"), "{full}");
+    assert!(titles.iter().all(|&title| full.contains(title)), "{full}");
+    assert_eq!(lead.seen().prompts[1], format!("{authored}\n\n<app-context source=\"omgui\">\n{full}\n</app-context>"));
+
+    prompt(&app, LEAD, "Any updates?").await;
+    assert_eq!(lead_context(&app, "Any updates?").as_deref(), Some("Board: 3 unread (board_titles to skim)"));
+
+    boards.mark_read(LEAD, LEAD, &ids).unwrap();
+    prompt(&app, LEAD, "Thanks.").await;
+    assert_eq!(lead_context(&app, "Thanks."), None);
+    assert_eq!(lead.seen().prompts[3], "Thanks.");
     app.shutdown().await.unwrap();
 }
 
@@ -250,7 +288,11 @@ async fn idle_replies_wake_the_author_and_busy_mentions_wait_for_one_notice() {
     assert_eq!(seen.prompts.len(), 2);
     let reply_notice = &seen.prompts[1];
     assert!(reply_notice.contains(&format!("#main {}/{} @reviewer replied: Initial proposal", posted(&first), posted(&reply))));
-    assert!(reply_notice.contains("Jam board: 1 unread"));
+    assert_eq!(lead_context(&app, reply_notice), None);
+
+    // The child registered a steerable adapter for the same harness. Restore
+    // the non-steerable lead registration to exercise the idle-only path.
+    add_omp(&app, lead.clone());
 
     // Drive the harness's actual journal feed, leaving a running turn open between patches.
     let writer = writer(&app, LEAD);
@@ -277,10 +319,36 @@ async fn idle_replies_wake_the_author_and_busy_mentions_wait_for_one_notice() {
     assert_eq!(seen.prompts.len(), 3);
     assert!(seen.prompts[2].contains(&format!("#main {one} @user mentioned you: Build finished")));
     assert!(seen.prompts[2].contains(&format!("#main {two} @user mentioned you: Tests passed")));
-    assert!(seen.prompts[2].contains("Jam board: 4 unread"));
+    assert_eq!(lead_context(&app, &seen.prompts[2]), None);
     assert_eq!(seen.interrupts, 0);
     app.close(LEAD, false).await.unwrap();
     until(|| status_is(&app, LEAD, "done").then_some(())).await;
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mention_steers_busy_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let lead = ScriptedAdapter::new("omp")
+        .capabilities(Capabilities::builder().host_tools().queue_mid_turn().build());
+    add_omp(&app, lead.clone());
+    session(&app, LEAD, "jammin").await;
+    let (child, _) = delegate(&app, LEAD).await;
+    add_omp(&app, lead.clone());
+    let writer = writer(&app, LEAD);
+    let turn = start_turn(&writer);
+    until(|| status_is(&app, LEAD, "working").then_some(())).await;
+
+    let post = board_call(&app, &child, "board_post", json!({"title":"Worker update", "content":"Ready for @lead."}), 0).await;
+    let expected = format!("Jam board pings:\n- #main {} @reviewer mentioned you: Worker update", posted(&post));
+    let heard = until(|| lead.seen().prompts.into_iter().find(|text| text.contains("mentioned you: Worker update"))).await;
+    assert_eq!(heard, expected);
+    assert_eq!(lead_context(&app, &expected), None);
+    writer.with_dom(|dom| assert_eq!(dom.get(turn).unwrap().str_attr(attr::STATUS), Some(TurnStatus::Running.as_str())));
+    assert_eq!(lead.seen().interrupts, 0);
+
+    writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
     app.shutdown().await.unwrap();
 }
 

@@ -306,7 +306,7 @@ impl HarnessSession for OpenCodeSession {
         use DeliveryError::{Rejected, Uncertain};
         let inner = self.open().map_err(Rejected)?;
         let id = native::ascending("msg", omgui_util::time::now_ms());
-        let mut parts = vec![json!({ "type": "text", "text": prompt.text })];
+        let mut parts = vec![json!({ "type": "text", "text": prompt.model_text() })];
         for attachment in &prompt.attachments {
             let Ok(url) = reqwest::Url::from_file_path(&attachment.path) else {
                 return Err(Rejected(Error::new(Errc::InvalidArgument, "an attachment needs an absolute file path")));

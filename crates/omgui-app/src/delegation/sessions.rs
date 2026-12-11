@@ -1,11 +1,11 @@
 use std::{collections::HashMap, pin::Pin, sync::Arc};
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{Capabilities, HarnessSession, NoticeAdmission, NoticeSender, Prompt, SessionConfig, SessionState};
+use omgui_contracts_harness::{Capabilities, DeliveryError, HarnessSession, NoticeAdmission, NoticeSender, Prompt, SessionConfig, SessionState};
 use omgui_core::{Dom, ElementKind, JobKind, JobStatus, Node, NodeId, PatchSink, TurnStatus, attr};
 use omgui_util::error::{Errc, Error};
 
-use crate::Application;
+use crate::{Application, PromptMode};
 use super::{DelegatedSend, Effects, Runtime, finish, jam};
 
 pub(crate) type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
@@ -149,17 +149,19 @@ pub fn interrupt_and_close(app: &mut Runtime, id: &str) -> Effects {
 }
 
 pub fn steerable(app: &Runtime, key: Option<&SessionId>) -> bool {
-    key.and_then(|key| app.handle.binding(key.as_str())).and_then(|harness| app.target_adapter(harness.harness()))
+    key.and_then(|key| app.handle.binding(key.as_str())).and_then(|harness| app.handle.adapter(harness.harness()))
         .is_some_and(|adapter| adapter.capabilities().queue_mid_turn)
 }
 
+pub fn notice_blocked(app: &Runtime, id: &SessionId) -> bool {
+    app.state.waiting_notice.contains(id.as_str()) || app.sessions().get(id.as_str()).is_none_or(|session|
+        session.binding_send_block().is_some()
+            || session.with_journal(|dom| dom.iter().any(|node| node.is_waiting_decision() && omgui_session::plan::is_app_plan(dom, node.id))))
+}
+
 pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender, Effects> {
-    let session = app.sessions().get(id.as_str()).ok_or_else(Effects::none)?;
-    if app.state.waiting_notice.contains(id.as_str()) || session.binding_send_block().is_some() { return Err(Effects::none()); }
-    let harness = session.live_harness().ok_or_else(Effects::none)?;
-    if session.with_journal(|dom| dom.iter().any(|node| node.is_waiting_decision() && omgui_session::plan::is_app_plan(dom, node.id))) {
-        return Err(Effects::none());
-    }
+    if notice_blocked(app, id) { return Err(Effects::none()); }
+    let harness = app.handle.binding(id.as_str()).filter(|harness| harness.state() != SessionState::Closed).ok_or_else(Effects::none)?;
     match harness.reserve_notice() {
         NoticeAdmission::Ready(send) => Ok(send),
         NoticeAdmission::Wait(ready) => {
@@ -174,6 +176,27 @@ pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender,
     }
 }
 
+/// Return custody only on a definite rejection; an uncertain send may already have landed.
+pub fn steer_notice(id: SessionId, prompt: Prompt, complete: impl FnOnce(&mut Runtime, &SessionId, bool) -> Effects + Send + 'static) -> Effects {
+    Effects::job(move |app| async move {
+        let rejected = match app.send_with_mode(id.as_str(), prompt, Some(PromptMode::Steer)).await {
+            Ok(_) => false,
+            Err(error @ DeliveryError::Rejected(_)) => {
+                tracing::warn!(session = id.as_str(), error = %error.into_error(), "could not steer Jam notice");
+                true
+            }
+            Err(DeliveryError::Uncertain(error)) => {
+                app.orchestration_notice(error.to_string());
+                false
+            }
+        };
+        app.with_orchestration(|runtime| {
+            let effects = complete(runtime, &id, rejected);
+            runtime.launch(effects);
+        });
+    })
+}
+
 pub fn mark_sent(app: &mut Runtime, id: &str) {
     let turn = app.sessions().get(id).and_then(|s| s.with_journal(|dom| turns(dom).last().map(|turn| turn.id)));
     app.state.sent.insert(id.to_owned(), turn);
@@ -181,7 +204,7 @@ pub fn mark_sent(app: &mut Runtime, id: &str) {
 
 pub fn send_notice(app: &mut Runtime, id: SessionId, mut prompt: Prompt, sender: NoticeSender) -> Effects {
     mark_sent(app, id.as_str());
-    if !app.sessions().get(id.as_str()).is_some_and(|session| session.is_delegated()) { jam::before_send(app, &id, &mut prompt); }
+    if !app.sessions().get(id.as_str()).is_some_and(|session| session.is_delegated()) { jam::prepare_send(app, &id, &mut prompt); }
     let delegated = super::begin_send(app, id.as_str());
     Effects::job(move |app| async move { let _ = dispatch(&app, id.to_string(), prompt, Dispatch::Notice(sender), delegated).await; })
 }

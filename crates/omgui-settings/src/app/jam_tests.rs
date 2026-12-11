@@ -16,6 +16,8 @@ fn invalid_persisted_jam_settings_name_the_setting() {
         ("concurrency", "0", "at least 1"),
         ("max_live", "0", "at least 1"),
         ("digest_items", "51", "1 and 50"),
+        ("digest_interval_secs", "0", "1 and 86400"),
+        ("digest_interval_secs", "86401", "1 and 86400"),
         ("first_prompt_titles", "101", "0 and 100"),
     ] {
         std::fs::write(store.path(), format!("version = 1\n[jam]\n{key} = {value}\n")).unwrap();

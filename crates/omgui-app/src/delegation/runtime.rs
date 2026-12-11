@@ -494,7 +494,7 @@ impl Application {
 
     pub fn prepare_orchestrated_prompt(&self, id: &str, prompt: &mut Prompt) {
         self.start_orchestration();
-        self.with_orchestration(|runtime| jam::before_send(runtime, &SessionId::from(id), prompt));
+        self.with_orchestration(|runtime| jam::prepare_send(runtime, &SessionId::from(id), prompt));
     }
 
     pub fn delegation_status(&self, parent: &str, child: &str) -> Result<serde_json::Value, &'static str> {

@@ -74,12 +74,12 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     let models: Vec<String> = session.models().await.unwrap().into_iter().map(|m| format!("{} {}", m.id, m.name)).collect();
     assert_eq!(models, ["anthropic/claude-haiku Claude Haiku", "openai/gpt-mini gpt-mini"]);
 
-    session.send(Prompt { text: "hello".into(), by: "me".into(),
+    session.send(Prompt { text: "hello".into(), context: Some("Board digest".into()), by: "me".into(),
         attachments: vec![omgui_contracts_harness::Attachment { path: std::env::temp_dir().join("private-image.png"), mime: Some("image/png".into()) }],
         ..Prompt::default() }).await.unwrap();
     let (path, sent) = requests.recv().await.unwrap();
     assert_eq!(path, "session/ses_1/prompt_async");
-    assert_eq!((&sent["parts"][0]["text"], &sent["model"]), (&json!("hello"), &json!({"providerID":"p", "modelID":"m"})));
+    assert_eq!((&sent["parts"][0]["text"], &sent["model"]), (&json!("hello\n\n<app-context source=\"omgui\">\nBoard digest\n</app-context>"), &json!({"providerID":"p", "modelID":"m"})));
     let user = sent["messageID"].as_str().unwrap().to_owned();
     let mut echoed = sent["parts"][1].clone();
     assert!(echoed["url"].as_str().unwrap().starts_with("file:"));
@@ -89,7 +89,7 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     let events = [
         json!({"type":"message.updated","properties":{"sessionID":"ses_1","info":{"id":user,"sessionID":"ses_1","role":"user","time":{"created":101}}}}),
         json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":echoed}}),
-        json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_u","sessionID":"ses_1","messageID":user,"type":"text","text":"hello"}}}),
+        json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_u","sessionID":"ses_1","messageID":user,"type":"text","text":sent["parts"][0]["text"]}}}),
         json!({"type":"message.updated","properties":{"sessionID":"ses_1","info":{"id":"msg_a","sessionID":"ses_1","role":"assistant","parentID":user,"providerID":"p","modelID":"m","time":{"created":101}}}}),
         json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_a","sessionID":"ses_1","messageID":"msg_a","type":"text","text":"answer"}}}),
         json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{
@@ -142,6 +142,9 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     assert_eq!((turn.str_attr(attr::ID), turn.str_attr(attr::STATUS)), (Some(user.as_str()), Some("done")));
     let texts: Vec<_> = dom.children_of_kind(turn.id, K::Message).map(|n| (n.str_attr(attr::ID).unwrap(), n.text.as_str())).collect();
     assert_eq!(texts, [("prt_u", "hello"), ("prt_a", "answer")], "the sent prompt binds to its native part");
+    let user_message = dom.children_of_kind(turn.id, K::Message).find(|node| node.is_user_message()).unwrap();
+    assert_eq!(user_message.str_attr(attr::APP_CONTEXT), Some("Board digest"));
+    assert!(!omgui_core::schema::is_shared_field(user_message.kind, attr::APP_CONTEXT, true));
 
     session.send(Prompt { text: "again".into(), ..Prompt::default() }).await.unwrap();
     assert_eq!(requests.recv().await.unwrap().0, "session/ses_1/prompt_async");
