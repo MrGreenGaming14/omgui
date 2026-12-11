@@ -192,13 +192,13 @@ mod tests {
         let sink = MemorySink::default();
         let w = DomWriter::new(&sink);
         let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
-            (attr::HARNESS, "omp".into()), (attr::ID, "first".into()), (attr::NODE, "local".into()),
+            (attr::HARNESS, omgui_core::Value::from("omp")), (attr::ID, "first".into()), (attr::NODE, "local".into()),
             (attr::NATIVE_ID, "native-first".into()), (OMP_SESSION_FILE, "/example/first.jsonl".into()), (attr::CREATED, 1i64.into()),
         ], "").unwrap();
-        let turn = w.insert(root, ElementKind::Turn, [], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();
         let call = w.insert(turn, ElementKind::Call, [(attr::TOOL, "bash"), (attr::CALL_ID, "call-A"),
             (attr::STATUS, CallStatus::Done.as_str())], "").unwrap();
-        let forged = w.insert(call, ElementKind::Result, [], "Full output: local://0.log\nfirst:1").unwrap();
+        let forged = w.insert(call, ElementKind::Result, [(attr::IS_ERROR, false)], "Full output: local://0.log\nfirst:1").unwrap();
         let dom = sink.dom();
         assert!(origin(&dom, "first", "local", forged).is_none());
         assert!(omgui_app::session_activity::full_output_ref(&dom, dom.get(call).unwrap()).is_none());
