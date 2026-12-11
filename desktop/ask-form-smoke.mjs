@@ -80,7 +80,8 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
     return null;
   });
   mouseClick(contents, blank);
-  assert.ok(await evaluate(contents, ({composer}) => document.activeElement !== composer));
+  await expectPage(contents, 'the blank-space click moves focus away from Message',
+    ({composer}) => document.activeElement !== composer);
   pressKey(contents, '2');
   pressKey(contents, 'Enter');
   await expectNoReply();
