@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station, steeringTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseTheme} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
@@ -15,6 +15,7 @@ import {exerciseLiveTools} from './live-tools-smoke.mjs';
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files'].includes(flag));
 const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
 const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
+const steerOnly = process.argv.includes('--steer-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 
 const require = createRequire(import.meta.url);
@@ -114,7 +115,7 @@ async function launch() {
     const feedbackOnly = process.argv.includes('--session-feedback-only');
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
-        liveToolsFlag, '--dark'].includes(flag))];
+        liveToolsFlag, '--steer-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -137,6 +138,10 @@ async function launch() {
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
+    if (steerOnly) {
+      console.log('Desktop Steer smoke passed: the active turn used the steer after its tool completed, then Queue ran a follow-up');
+      return;
+    }
     if (themeOnly || feedbackOnly) return;
     const {scriptPath} = JSON.parse(await readFile(tileCheckpoint(root), 'utf8'));
     const {original, backup} = restartTileScript(env, scriptPath);
@@ -849,6 +854,75 @@ const tileUI = {
   appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage, waitFor,
 };
 
+async function exerciseSteer(window) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1280, 800);
+  window.focus();
+  contents.focus();
+  await selectSession(contents, orchard, station);
+  assert.deepEqual(await protocolFrames(), [], 'Viewing the seeded conversation must not resume the harness');
+
+  await clickButton(contents, 'Settings', 'nav');
+  mouseClick(contents, await expectPage(contents, 'the Steer preference', ({point}) =>
+    point([...document.querySelectorAll('dialog[open] button')].find(button => button.textContent.trim() === 'Steer'))));
+  pressKey(contents, 'Escape');
+  mouseClick(contents, await expectPage(contents, 'the composer with Steer saved as its busy default', ({composer, point}) => {
+    const help = composer && document.getElementById(composer.getAttribute('aria-describedby'));
+    return help?.textContent.includes('Enter to steer;') && point(composer);
+  }));
+
+  await typeMessage(contents, steeringTurn.prompt);
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'the active read tool', ({main}, tool) => {
+    const status = main.querySelector('.composer-status[data-phase="working"]');
+    return status?.innerText.toLowerCase().includes(tool);
+  }, steeringTurn.tool);
+  await typeMessage(contents, station.prompt);
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'the follow-up waiting in Queue', ({composer, transcript}, followUp) =>
+    composer.value === '' && transcript.querySelector('.queued-bubble')?.innerText.includes(followUp), station.prompt);
+
+  const instruction = `Focus on: ${steeringTurn.focus}`;
+  await typeMessage(contents, instruction);
+  pressKey(contents, 'Enter');
+  const steer = await waitFor(async () => (await protocolFrames()).find(frame => frame.method === 'turn/steer'),
+    () => 'Enter did not send a steer to the active turn');
+  assert.equal(steer.params.input[0].text, instruction);
+  assert.equal((await protocolFrames()).filter(frame => frame.method === 'turn/start').length, 1,
+    'Only the original turn may start while the tool runs');
+  const release = name => writeFile(join(process.env.OMGUI_SMOKE_ROOT, name), '');
+  await release(steeringTurn.releaseTool);
+
+  await expectPage(contents, 'the next model step following the steer while the turn is still running',
+    ({composer, hasMessage, main, transcript}, reply, instruction, followUp) => {
+      const sent = [...transcript.querySelectorAll('.user-bubble:not(.queued-bubble)')];
+      return composer.value === '' && hasMessage(reply) && sent.some(bubble => bubble.innerText.includes(instruction)) &&
+        main.querySelector('.composer-status[data-phase="working"]') &&
+        transcript.querySelector('.queued-bubble')?.innerText.includes(followUp) &&
+        !sent.some(bubble => bubble.innerText.includes(followUp));
+    }, steeringTurn.nextReply(steeringTurn.focus), instruction, station.prompt);
+  await screenshot(contents, 'steer');
+  await release(steeringTurn.releaseTurn);
+
+  await expectPage(contents, 'the queued follow-up answered after the original turn ends',
+    ({hasMessage, main, transcript}, reply) => hasMessage(reply) &&
+      !transcript.querySelector('.queued-bubble') && !main.querySelector('.composer-status[data-phase="working"]'),
+    station.reply);
+  const frames = await protocolFrames();
+  const timeline = frames.filter(({method, event}) =>
+    ['turn/start', 'turn/steer', 'turn/interrupt'].includes(method) || event?.startsWith('watering-'));
+  assert.deepEqual(timeline.map(({method, event}) => method ?? event), [
+    'turn/start', 'turn/steer', 'watering-tool-completed', 'watering-model-step', 'watering-turn-completed', 'turn/start',
+  ]);
+  assert.deepEqual(timeline.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text),
+    [steeringTurn.prompt, station.prompt]);
+  assert.ok(timeline.slice(2, 5).every(frame => frame.turnId === steer.params.expectedTurnId),
+    'Tool completion and the next model step must belong to the steered turn');
+  assert.equal(timeline[3].focus, steeringTurn.focus);
+}
+
 async function exerciseFeedback(window) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
@@ -879,8 +953,8 @@ async function exerciseFeedback(window) {
   contents.paste();
   await expectPage(contents, 'a pasted attachment ready to queue', ({composer, main}) =>
     composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images'));
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'steer waiting for editing', ({transcript}) =>
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'follow-up waiting for editing', ({transcript}) =>
     transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays'));
   await typeMessage(contents, 'Keep this note too');
   await clickButton(contents, 'Edit queued message', 'transcript');
@@ -890,8 +964,8 @@ async function exerciseFeedback(window) {
   mouseClick(contents, await expectPage(contents, 'editable restored draft', ({composer, point}) => point(composer)));
   pressKey(contents, 'A', ['control']);
   await typeMessage(contents, orchard.prompt);
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'the deferred steer in a queued chat bubble while the tool runs', ({composer, main, transcript}, prompt) => {
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'a queued follow-up while the tool runs', ({composer, main, transcript}, prompt) => {
     const bubble = transcript.querySelector('.queued-bubble');
     const sent = transcript.querySelector('.user-bubble:not(.queued-bubble)');
     return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dashed' &&
@@ -908,7 +982,7 @@ async function exerciseFeedback(window) {
     /exit[^\n]*23/i.test(main.innerText) && hasMessage('One queued message was not sent') &&
     !main.querySelector('.queued-bubble, .composer-status[data-phase="working"]'));
   await screenshot(contents, 'disconnect');
-  await expectPage(contents, 'the undispatched steer returned to its composer', ({composer}, prompt) =>
+  await expectPage(contents, 'the undispatched follow-up returned to its composer', ({composer}, prompt) =>
     composer.value === prompt, orchard.prompt);
   await clickButton(contents, 'Send', 'main');
   await expectPage(contents, 'disconnected send rejected above the composer with its draft intact', ({composer, main}, prompt) => {
@@ -1038,12 +1112,12 @@ async function exercise(window, BrowserWindow, consent) {
   pressKey(contents, 'Escape');
   mouseClick(contents, await expectPage(contents, 'composer after settings', ({composer, point}) => point(composer)));
   await typeMessage(contents, activityTurn.prompt);
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'Steer waits ahead of regular follow-ups without interrupting the running turn',
-    ({composer, transcript}, steer, followup) => {
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'Ctrl+Enter queues after earlier follow-ups when Steer is the default',
+    ({composer, transcript}, followup, later) => {
       const rows = [...transcript.querySelectorAll('.queued-bubble')];
-      return !composer.value && rows.length === 2 && rows[0].innerText.includes(steer) && rows[1].innerText.includes(followup);
-    }, activityTurn.prompt, station.prompt);
+      return !composer.value && rows.length === 2 && rows[0].innerText.includes(followup) && rows[1].innerText.includes(later);
+    }, station.prompt, activityTurn.prompt);
   await screenshot(contents, 'running');
   await selectSession(contents, orchard, station);
   await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
@@ -1053,7 +1127,7 @@ async function exercise(window, BrowserWindow, consent) {
   await selectSession(contents, station, orchard, {expected: backgroundTurn.finished});
   await expectPage(contents, 'the queued prompt receives a reply', ({hasMessage}, reply) => hasMessage(reply), activityTurn.reply);
   const queuedTurns = (await protocolFrames()).filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text);
-  assert.deepEqual(queuedTurns.slice(-3), [backgroundTurn.prompt, activityTurn.prompt, station.prompt]);
+  assert.deepEqual(queuedTurns.slice(-3), [backgroundTurn.prompt, station.prompt, activityTurn.prompt]);
   await expectPage(contents, 'opening the station chat clears its done indicator', ({button, nav}, title) =>
     !button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
 
@@ -1162,6 +1236,7 @@ function runInElectron() {
         return exerciseLiveTools(window, liveToolsFlag === '--live-command' ? 'command' : 'files', tileUI);
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
+      if (steerOnly) return exerciseSteer(window);
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;

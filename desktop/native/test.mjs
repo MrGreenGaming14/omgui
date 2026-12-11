@@ -318,9 +318,10 @@ test('sent PNGs are inspectable in order without a reply, including after restar
       }
       const busy = await native.startSession(data, 'codex', stationDir);
       await native.send(data, busy, busyText);
-      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')]);
+      const {activeTurn} = JSON.parse(await native.transcript(data, busy));
+      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer', undefined, String(BigInt(activeTurn) + 1n));
       assert.equal(rejected.state, 'rejected');
-      assert.match(rejected.message, /turn is already running/);
+      assert.match(rejected.message, /selected turn has already ended/);
       assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
         'A definitively rejected prompt must not retain an unreferenced image');
       await native.interrupt(data, busy);
@@ -431,15 +432,15 @@ test('a harness exit rejects pending messages and requires reconnect before send
       assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
       assert.equal((await chat()).working, true);
       const queued = 'Check the late train next';
-      const steered = 'Check the map [Image #1]';
+      const imageFollowUp = 'Check the map [Image #1]';
       const images = [Buffer.from(png, 'base64')];
       const queue = await native.send(data, id, queued, undefined, 'queue');
-      const steer = await native.send(data, id, steered, images, 'steer');
+      const withImage = await native.send(data, id, imageFollowUp, images, 'queue');
       assert.equal(queue.state, 'queued');
-      assert.equal(steer.state, 'queued');
-      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [steered, queued]);
+      assert.equal(withImage.state, 'queued');
+      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [queued, imageFollowUp]);
       await writeFile(join(root, 'exit-harness'), '');
-      for (const {delivery} of [queue, steer]) {
+      for (const {delivery} of [queue, withImage]) {
         const result = await delivery;
         assert.equal(result.state, 'rejected');
         assert.match(result.message, /closed|exit/i);
@@ -463,7 +464,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
 
       const requests = async () => (await readFile(join(root, 'codex.jsonl'), 'utf8')).trim().split('\\n').map(line => JSON.parse(line));
       for (const mode of ['steer', 'queue']) {
-        const rejected = await native.send(data, id, steered, images, mode);
+        const rejected = await native.send(data, id, imageFollowUp, images, mode);
         assert.equal(rejected.state, 'rejected');
         assert.match(rejected.message, /reconnect.*exit status: 23/i);
       }
@@ -478,9 +479,9 @@ test('a harness exit rejects pending messages and requires reconnect before send
       assert.equal(reconnected.filter(frame => frame.method === 'thread/resume').length, 1);
       assert.deepEqual(reconnected.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text), [opening]);
       assert.deepEqual(userTexts(await chat()), [opening]);
-      assert.equal((await native.send(data, id, steered, images)).state, 'accepted');
+      assert.equal((await native.send(data, id, imageFollowUp, images)).state, 'accepted');
       const sent = (await chat()).messages.filter(message => message.role === 'user');
-      assert.deepEqual(sent.map(message => message.text), [opening, steered]);
+      assert.deepEqual(sent.map(message => message.text), [opening, imageFollowUp]);
       assert.equal((await native.sentImage(data, id, sent[1].images[0].key)).toString('base64'), png);
       process.stdout.write(id);
     } finally {
@@ -508,7 +509,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
     [feedbackTurn, 'Check the map [Image #1]', orchard.prompt]);
 });
 
-test('busy message delivery drains FIFO steers before followups on idle OMP with images', {
+test('busy OMP steers with images before completion and drains queued follow-ups in FIFO order', {
   skip: process.platform === 'win32', // The offline OMP executable uses a POSIX shebang.
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
@@ -550,16 +551,31 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
     case 'prompt': {
       const {id, message, images, streamingBehavior} = frame;
       if (message === '/rename') return answer(frame, {agentInvoked:false});
+      if (running) {
+        assert.equal(streamingBehavior, 'steer', 'No independent prompt may start before the active turn finishes');
+        appendFileSync('omp-prompts.jsonl', JSON.stringify({message, images, streamingBehavior}) + '\\n');
+        running.steers.push({id, message});
+        return answer(frame, {agentInvoked:true});
+      }
       appendFileSync('omp-prompts.jsonl', JSON.stringify({message, images, streamingBehavior}) + '\\n');
-      assert.equal(running, undefined, 'No prompt may be sent before the active turn finishes');
       assert.equal(streamingBehavior, undefined, 'Idle prompts must use ordinary delivery');
       answer(frame, {agentInvoked:true});
       emit({type:'agent_start'});
       echo(message);
       if (message === 'Open the active turn') {
-        running = id;
+        running = {id, steers: []};
+        emit({type:'tool_execution_start', toolName:'read', toolCallId:'read', args:{path:'timetable.md'}});
+        let applied = false;
         const check = setInterval(() => {
-          if (!existsSync('finish-opening')) return;
+          if (!applied && existsSync('finish-tool')) {
+            applied = true;
+            emit({type:'tool_execution_end', toolName:'read', toolCallId:'read', result:{content:[{type:'text', text:'Timetable'}]}});
+            for (const steer of running.steers) {
+              echo(steer.message);
+              finish(steer.id);
+            }
+          }
+          if (!applied || !existsSync('finish-opening')) return;
           clearInterval(check);
           running = undefined;
           finish(id);
@@ -583,7 +599,7 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
     const [addon, data, root, png] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
     const opening = 'Open the active turn';
-    const steering = 'Steer after the active turn';
+    const steering = 'Focus on the weekday timetable';
     const nextSteering = 'Second steer';
     const first = 'First queued followup';
     const second = 'Second queued followup';
@@ -605,19 +621,26 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       const admitted = [
         await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue'),
         await native.send(data, id, second, undefined, 'queue'),
-        await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer'),
-        await native.send(data, id, nextSteering, undefined, 'steer'),
       ];
-      assert.deepEqual(admitted.map(outcome => outcome.state), ['queued', 'queued', 'queued', 'queued']);
+      const turn = (await chat()).activeTurn;
+      assert.match(turn, /^[1-9][0-9]*$/);
+      const stale = await native.send(data, id, steering, undefined, 'steer', undefined, String(BigInt(turn) + 1n));
+      assert.equal(stale.state, 'rejected', 'Steer must not target whichever turn happens to be running');
+      const steered = [
+        await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer', undefined, turn),
+        await native.send(data, id, nextSteering, undefined, 'steer', undefined, turn),
+      ];
+      assert.deepEqual(admitted.map(outcome => outcome.state), ['queued', 'queued']);
+      assert.deepEqual(steered.map(outcome => outcome.state), ['accepted', 'accepted']);
       const expected = [steering, nextSteering, first, second];
       const stagedBatches = async () => (await readdir(join(data, 'sessions', id))).filter(name => name.startsWith('sent-')).sort();
       const keptBatches = await stagedBatches();
-      const cancelled = await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer');
+      const cancelled = await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue');
       assert.equal(cancelled.state, 'queued');
       assert.equal((await stagedBatches()).length, keptBatches.length + 1);
       const withDuplicate = (await chat()).messages.filter(message => message.role === 'queued');
-      assert.deepEqual(withDuplicate.filter(message => message.text === steering).map(message => message.id),
-        [admitted[2].rowId, cancelled.rowId]);
+      assert.deepEqual(withDuplicate.filter(message => message.text === first).map(message => message.id),
+        [admitted[0].rowId, cancelled.rowId]);
       await assert.rejects(native.withdrawQueuedMessage(data, 'another-session', cancelled.rowId), /can no longer be withdrawn/);
       const withdrawals = await Promise.allSettled([
         native.withdrawQueuedMessage(data, id, cancelled.rowId),
@@ -628,15 +651,27 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       assert.equal((await cancelled.delivery).state, 'withdrawn');
       assert.deepEqual(await stagedBatches(), keptBatches);
       const pending = (await chat()).messages;
-      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.text), expected);
+      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.text), [first, second]);
       assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.id),
-        [admitted[2], admitted[3], admitted[0], admitted[1]].map(outcome => outcome.rowId));
+        admitted.map(outcome => outcome.rowId));
       assert.deepEqual(pending.filter(message => message.role === 'user').map(message => message.text), [opening]);
-      assert.deepEqual((await frames()).map(frame => frame.message), [opening]);
+      assert.deepEqual((await frames()).map(frame => [frame.message, frame.streamingBehavior]), [
+        [opening, undefined], [steering, 'steer'], [nextSteering, 'steer'],
+      ]);
+      await writeFile(join(root, 'finish-tool'), '');
+      const midTurn = await waitFor(async () => {
+        const view = await chat();
+        return view.working && view.messages.some(message => message.role === 'user' && message.text === nextSteering) && view;
+      });
+      assert.deepEqual(midTurn.messages.filter(message => message.role === 'user').map(message => message.text),
+        [opening, steering, nextSteering]);
+      assert.deepEqual(midTurn.messages.filter(message => message.role === 'queued').map(message => message.text),
+        [first, second]);
+      assert.deepEqual((await frames()).map(frame => frame.message), [opening, steering, nextSteering]);
       await writeFile(join(root, 'finish-opening'), '');
       const deliveries = await Promise.all(admitted.map(outcome => outcome.delivery));
-      assert.deepEqual(deliveries.map(outcome => outcome.state), ['accepted', 'accepted', 'accepted', 'accepted']);
-      await assert.rejects(native.withdrawQueuedMessage(data, id, admitted[2].rowId), /can no longer be withdrawn/);
+      assert.deepEqual(deliveries.map(outcome => outcome.state), ['accepted', 'accepted']);
+      await assert.rejects(native.withdrawQueuedMessage(data, id, admitted[0].rowId), /can no longer be withdrawn/);
       const messages = await waitFor(async () => {
         const {messages, working} = await chat();
         return !working && messages.some(message => message.role === 'user' && message.text === second) && messages;
@@ -990,15 +1025,19 @@ test('general file attachments stage privately, keep PNG attachments separate, p
       assert.equal(view.messages[0].files[6].kind, 'Excel spreadsheet (.xlsx)');
       assert.equal(view.messages[0].files.some(entry => 'path' in entry), false);
 
-      // Busy Codex rejects an unqueued send, and its staged files must be cleaned up.
+      // A steer targeting a different turn must reject and release only its own files.
       assert.equal((await native.send(data, id, ${JSON.stringify(interruptTurn.prompt)})).state, 'accepted');
-      const rejected = await native.send(data, id, 'Should reject', undefined, undefined, [files[0]]);
+      const {activeTurn} = JSON.parse(await native.transcript(data, id));
+      const rejected = await native.send(data, id, 'Should reject', undefined, 'steer', [files[0]], String(BigInt(activeTurn) + 1n));
       assert.equal(rejected.state, 'rejected');
+      assert.match(rejected.message, /selected turn has already ended/);
       assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
 
-      // Withdrawn queued prompt with files also cleans up its staged directory.
-      const queued = await native.send(data, id, '', undefined, 'queue', [files[2]]);
+      // Normal Send during a busy turn retains the file until the follow-up is withdrawn.
+      const queued = await native.send(data, id, '', undefined, undefined, [files[2]]);
       assert.equal(queued.state, 'queued');
+      const [queuedBatch] = (await readdir(sessionDir)).filter(name => name.startsWith('files-') && !fileBatches.includes(name));
+      assert.deepEqual(await readFile(join(sessionDir, queuedBatch, '1', files[2].name)), files[2].bytes);
       const queuedView = JSON.parse(await native.transcript(data, id));
       assert.equal(queuedView.messages.find(m => m.role === 'queued').text, '1 file attachment');
       await native.withdrawQueuedMessage(data, id, queued.rowId);

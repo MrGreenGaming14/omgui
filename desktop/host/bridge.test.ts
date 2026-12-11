@@ -131,7 +131,7 @@ test('sending a prompt forwards PNG bytes and general files while preserving two
   await api.send('local-session', 'Hello');
   await api.send('local-session', '', [png]);
   await api.send('local-session', 'Next', undefined, 'queue');
-  await api.send('local-session', 'Instead', [png], 'steer');
+  await api.send('local-session', 'Instead', [png], 'steer', [ppt], '42');
   await api.send('local-session', 'Inspect', [png], 'queue', [ppt]);
   await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, 'interrupt']), /Invalid busy send mode/);
   await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', ['/tmp/image.png']]), /Invalid prompt image/);
@@ -142,7 +142,7 @@ test('sending a prompt forwards PNG bytes and general files while preserving two
     ['omgui:send', 'local-session', 'Hello'],
     ['omgui:send', 'local-session', '', [png]],
     ['omgui:send', 'local-session', 'Next', undefined, 'queue'],
-    ['omgui:send', 'local-session', 'Instead', [png], 'steer'],
+    ['omgui:send', 'local-session', 'Instead', [png], 'steer', [ppt], '42'],
     ['omgui:send', 'local-session', 'Inspect', [png], 'queue', [ppt]],
   ]);
 });

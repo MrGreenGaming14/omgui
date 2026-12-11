@@ -222,6 +222,8 @@ struct Core<F> {
 
 const FRAMES: &str = "omgui_harness::frames";
 
+type Classifier<F> = fn(&F, Json, &dyn Fn(&str) -> bool) -> Option<Incoming>;
+
 impl<F: Framing> Core<F> {
     fn send(&self, frame: &Json) -> Result<()> { self.write(frame, true) }
 
@@ -281,7 +283,12 @@ impl<F: Framing> Core<F> {
         self.state.locked().exit.error()
     }
 
+    #[cfg(test)]
     async fn dispatch(self: &Arc<Self>, line: &[u8], inbound: &Arc<dyn Inbound>) {
+        self.dispatch_with_classifier(line, inbound, |framing, msg, _| framing.classify(msg)).await;
+    }
+
+    async fn dispatch_with_classifier(self: &Arc<Self>, line: &[u8], inbound: &Arc<dyn Inbound>, classify: Classifier<F>) {
         let line = line.trim_ascii();
         if line.is_empty() {
             return;
@@ -293,7 +300,8 @@ impl<F: Framing> Core<F> {
         if self.framing.trace_frame(&msg) {
             tracing::trace!(target: FRAMES, frame = %String::from_utf8_lossy(line), "from harness");
         }
-        match self.framing.classify(msg) {
+        let incoming = classify(&self.framing, msg, &|id| self.state.locked().pending.contains_key(id));
+        match incoming {
             None => {}
             Some(Incoming::Response { id, result }) => {
                 inbound.on_response(&id, &result).await;
@@ -423,6 +431,10 @@ async fn reap_broken_stream(child: &mut proc::RpcChild, failure: Option<String>)
 
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
+        Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg))
+    }
+
+    pub(crate) fn spawn_with_classifier(cmd: Command, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>) -> Result<Self> {
         let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         let (stdin_failed, stdin_failure) = oneshot::channel();
@@ -468,14 +480,14 @@ impl<F: Framing> StdioRpc<F> {
                                         break reap_broken_stream(&mut child, Some(failure)).await;
                                     }
                                     Ok(_) => {
-                                        reader.dispatch(&line, &inbound).await;
+                                        reader.dispatch_with_classifier(&line, &inbound, classify).await;
                                         line.clear();
                                     }
                                 },
                                 status = child.wait() => {
                                     let _ = tokio::time::timeout(Duration::from_millis(150), async {
                                         while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
-                                            reader.dispatch(&line, &inbound).await;
+                                            reader.dispatch_with_classifier(&line, &inbound, classify).await;
                                             line.clear();
                                         }
                                     }).await;

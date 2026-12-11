@@ -179,8 +179,8 @@ pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender,
 /// Return custody only on a definite rejection; an uncertain send may already have landed.
 pub fn steer_notice(id: SessionId, prompt: Prompt, complete: impl FnOnce(&mut Runtime, &SessionId, bool) -> Effects + Send + 'static) -> Effects {
     Effects::job(move |app| async move {
-        // The caller checked mid-turn support. Desktop queue admission would
-        // hold this urgent notice until the very turn it needs to steer ends.
+        // Urgent Jam notices use the admitted native path; ordinary desktop
+        // follow-ups must not get ahead of the turn that owns the notice.
         let rejected = match app.send_with_delivery(id.as_str(), prompt).await {
             Ok(()) => false,
             Err(error @ DeliveryError::Rejected(_)) => {

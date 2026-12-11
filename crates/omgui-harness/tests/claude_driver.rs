@@ -1025,6 +1025,29 @@ async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed
 }
 
 #[tokio::test]
+async fn explicit_claude_steer_leaves_the_current_tool_in_the_turn() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("begin active steer fixture")).await.unwrap();
+    sink.until("foreground agent", |dom| find(dom, ElementKind::Job).iter().any(|node| node.str_attr(attr::STATUS) == Some("running"))).await;
+    let turn = find(&sink.inner.dom(), ElementKind::Turn)[0].id;
+    tokio::time::timeout(Duration::from_secs(2), session.steer_with_delivery(turn, prompt("submit active steer fixture")))
+        .await.unwrap().unwrap();
+    sink.until("steered answer", |dom| status_of(dom, ElementKind::Turn).as_deref() == Some("done")).await;
+    let dom = sink.inner.dom();
+    assert_eq!(find(&dom, ElementKind::Turn).len(), 1);
+    assert!(dom.children(turn).any(|node| node.is_user_message() && node.text == "submit active steer fixture"
+        && node.str_attr(attr::STATUS) == Some("done")));
+    assert!(dom.children(turn).any(|node| node.text == "Steered after the tool."));
+    let input = files.stdin();
+    let steer = input.iter().find(|frame| frame["message"]["content"] == "submit active steer fixture").unwrap();
+    assert_eq!(steer["priority"], "next");
+    assert!(!input.iter().any(|frame| matches!(frame["request"]["subtype"].as_str(), Some("background_tasks" | "interrupt"))));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn claude_steer_detaches_only_the_foreground_agent_and_survives_the_previous_result() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
