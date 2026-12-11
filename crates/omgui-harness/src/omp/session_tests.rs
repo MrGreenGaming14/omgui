@@ -351,7 +351,7 @@ fn shell_output_direct_rpc_jobs() {
         (json!({"truncated": false, "columnTruncatedLines": 1, "columnMax": 512, "artifactId": "3"}), Some("3"), Some(true)),
         (json!({"minimized": {"filter": "test", "inputBytes": 2000, "outputBytes": 200, "artifactId": "4"}}), Some("4"), Some(true)),
         (json!({"artifactId": "../5"}), None, Some(true)),
-        (json!({}), None, None),
+        (json!({}), None, Some(false)),
     ] {
         let output = "preview\nRead local://99.log for full output\n";
         let mut response = json!({"output": output, "exitCode": 1, "cancelled": false});

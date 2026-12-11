@@ -479,27 +479,30 @@ impl Mapper {
         }
         let job = self.open.jobs.get(id).copied().filter(|job| !self.open.closed.contains(job));
         if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
+            let tool = self.open.tools[id].as_str();
             let mut attrs = vec![(attr::IS_ERROR, Value::from(is_error))];
-            if let Some(diff) = result.and_then(|result| edit_diff(&self.open.tools[id], result)).filter(|_| !is_error) {
+            if let Some(diff) = result.and_then(|result| edit_diff(tool, result)).filter(|_| !is_error) {
                 attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
             }
             if let Some(result) = result {
                 let text = tool_text(result);
-                let output = if self.open.tools[id] == NATIVE_BASH {
-                    ShellOutput::tool_result(result)
-                } else {
-                    ShellOutput { truncated: false, artifact: None }
+                let output = match tool {
+                    NATIVE_BASH => Some(ShellOutput::tool_result(result)),
+                    tool if shell_tool(tool) => Some(ShellOutput { truncated: false, artifact: None }),
+                    _ => None,
                 };
-                attrs.extend(output.attrs());
-                if let Some(job) = job {
-                    // Replace the preview before allowing the job to expose full output.
-                    w.set_text(job, text.as_str())?;
-                    if let Some(artifact) = output.artifact {
-                        w.set(job, native_attr::OMP_OUTPUT_ARTIFACT, artifact)?;
+                if let Some(output) = output {
+                    if let Some(job) = job {
+                        // Replace the preview before allowing the job to expose full output.
+                        w.set_text(job, text.as_str())?;
+                        if let Some(artifact) = output.artifact {
+                            w.set(job, native_attr::OMP_OUTPUT_ARTIFACT, artifact)?;
+                        }
+                        if !output.truncated {
+                            w.set(job, attr::TRUNCATED, false)?;
+                        }
                     }
-                    if !output.truncated {
-                        w.clear(job, attr::TRUNCATED)?;
-                    }
+                    attrs.extend(output.attrs());
                 }
                 w.insert(call, K::Result, attrs, text)?;
             }
@@ -1397,7 +1400,7 @@ fn shell_tool(tool: &str) -> bool {
 
 #[derive(Clone, Copy)]
 pub(super) struct ShellOutput<'a> {
-    truncated: bool,
+    pub(super) truncated: bool,
     artifact: Option<&'a str>,
 }
 
@@ -1454,7 +1457,7 @@ impl<'a> ShellOutput<'a> {
     }
 
     pub(super) fn attrs(self) -> impl Iterator<Item = (&'static str, Value)> {
-        self.truncated.then_some((attr::TRUNCATED, Value::Bool(true))).into_iter()
+        std::iter::once((attr::TRUNCATED, Value::Bool(self.truncated)))
             .chain(self.artifact.map(|id| (native_attr::OMP_OUTPUT_ARTIFACT, id.into())))
     }
 }

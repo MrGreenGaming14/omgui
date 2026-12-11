@@ -375,15 +375,15 @@ impl Importer<'_> {
         };
         let ts = entry.ts;
         let is_error = message["isError"].as_bool().unwrap_or(false);
+        let content = message.get("content");
         let mut attrs: Vec<(&str, Value)> = vec![(attr::IS_ERROR, is_error.into())];
         if bash {
-            attrs.extend(ShellOutput::tool_result(message).attrs());
-            if !attrs.iter().any(|(key, _)| *key == attr::TRUNCATED) && persistence_truncated(message.get("content")) {
-                attrs.push((attr::TRUNCATED, true.into()));
-            }
+            let mut output = ShellOutput::tool_result(message);
+            output.truncated = output.truncated || persistence_truncated(content);
+            attrs.extend(output.attrs());
         }
         mark(&mut attrs, entry);
-        self.insert(call, K::Result, attrs, content_text(message.get("content")), ts)?;
+        self.insert(call, K::Result, attrs, content_text(content), ts)?;
         self.set(call, attr::STATUS, if is_error { CallStatus::Error } else { CallStatus::Done }, ts)?;
         self.set(call, attr::ENDED, message["timestamp"].as_i64().unwrap_or(ts).max(started), ts)?;
         if let Some(open) = self.turn.as_mut() {
@@ -678,16 +678,30 @@ mod tests {
     fn shell_output_native_import() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("saved.jsonl");
-        let data = concat!(
+        let mut data = String::from(concat!(
             "{\"type\":\"session\",\"version\":3,\"id\":\"saved\"}\n",
             "{\"type\":\"message\",\"id\":\"a\",\"message\":{\"role\":\"assistant\",\"content\":[",
             "{\"type\":\"toolCall\",\"name\":\"bash\",\"id\":\"raw\"},",
             "{\"type\":\"toolCall\",\"name\":\"bash\",\"id\":\"capped\"},",
+            "{\"type\":\"toolCall\",\"name\":\"bash\",\"id\":\"inline\"},",
+            "{\"type\":\"toolCall\",\"name\":\"bash\",\"id\":\"persisted\"},",
             "{\"type\":\"toolCall\",\"name\":\"read\",\"id\":\"unrelated\"}]}}\n",
             "{\"type\":\"message\",\"id\":\"b\",\"parentId\":\"a\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"raw\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"minimized view\"}],\"details\":{\"meta\":{\"minimized\":{\"filter\":\"test\",\"inputBytes\":10000,\"outputBytes\":14,\"artifactId\":\"0\"}}}}}\n",
             "{\"type\":\"message\",\"id\":\"c\",\"parentId\":\"b\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"capped\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"capped view\"}],\"details\":{\"meta\":{\"truncation\":{\"direction\":\"tail\",\"artifactId\":\"1\",\"artifactElidedBytes\":5000}}}}}\n",
             "{\"type\":\"message\",\"id\":\"d\",\"parentId\":\"c\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"unrelated\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"unrelated payload\"}],\"details\":{\"meta\":{\"truncation\":{\"direction\":\"tail\",\"artifactId\":\"2\"}}}}}\n",
-        );
+        ));
+        let inline = "complete output";
+        // A capped text block can end one unit early to avoid splitting a surrogate pair.
+        let persisted = format!("{}\n\n[Session persistence truncated large content]", "x".repeat(499_999));
+        for (id, parent_id, call_id, text) in [("e", "d", "inline", inline), ("f", "e", "persisted", persisted.as_str())] {
+            let entry = json!({
+                "type": "message", "id": id, "parentId": parent_id,
+                "message": {"role": "toolResult", "toolCallId": call_id, "toolName": NATIVE_BASH,
+                    "content": [{"type": "text", "text": text}]},
+            });
+            data.push_str(&entry.to_string());
+            data.push('\n');
+        }
         std::fs::write(&path, data).unwrap();
         let sink = MemorySink::new();
         OmpNative::import(&path, &sink).unwrap();
@@ -698,6 +712,8 @@ mod tests {
             ("minimized view", Some("0"), Some(true)),
             ("capped view", None, Some(true)),
             ("unrelated payload", None, None),
+            (inline, None, Some(false)),
+            (persisted.as_str(), None, Some(true)),
         ] {
             let result = dom.iter().find(|node| node.kind == K::Result && node.text == text).unwrap();
             assert_eq!(result.str_attr(OMP_OUTPUT_ARTIFACT), artifact);

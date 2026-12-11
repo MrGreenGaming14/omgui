@@ -35,10 +35,13 @@ fn shell_preview_offers_complete_spills_and_clipped_inline_output() {
     let mut spilled = job(1, "done", "seq 1 21000", Some(0), "short preview");
     spilled.attrs.insert(OMP_OUTPUT_ARTIFACT.into(), "7".into());
     spilled.attrs.insert(attr::TRUNCATED.into(), true.into());
-    let inline = job(2, "done", "seq 1 201", Some(0), &"line\n".repeat(201));
-    let mut incomplete = inline.clone();
+    let unknown = job(2, "done", "seq 1 201", Some(0), &"line\n".repeat(201));
+    let mut inline = unknown.clone();
+    inline.attrs.insert(attr::TRUNCATED.into(), false.into());
+    let mut incomplete = unknown.clone();
     incomplete.attrs.insert(attr::TRUNCATED.into(), true.into());
-    let short = job(3, "done", "echo line", Some(0), "line\n");
+    let mut short = job(3, "done", "echo line", Some(0), "line\n");
+    short.attrs.insert(attr::TRUNCATED.into(), false.into());
     let shows_copy = |state: &State, node: &Node, card: JobCard<'_>| {
         let mut ui = iced_test::simulator(job_view(state, &dom, node, false, card, false));
         ui.find("Copy full output").is_ok()
@@ -47,6 +50,7 @@ fn shell_preview_offers_complete_spills_and_clipped_inline_output() {
     assert!(shows_copy(&state, &spilled, local()), "a spill preview need not be app-clipped");
     assert!(!shows_copy(&state, &spilled, JobCard::Shell { copy_session: None }), "artifact belongs to a local session");
     assert!(!shows_copy(&state, &incomplete, local()), "an incomplete preview does not stand in for the original");
+    assert!(!shows_copy(&state, &unknown, local()), "missing completeness does not prove the text is inline output");
     assert!(!shows_copy(&state, &short, local()), "an ordinary short preview is not clipped");
     assert!(shows_copy(&state, &inline, local()), "the one-line preview omits earlier lines");
     state.expanded.insert(inline.id);

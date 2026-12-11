@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use iced::{Task, clipboard};
 use omgui_bus::SessionId;
-use omgui_core::{ElementKind, JobKind, JobStatus, Node, NodeId, Value, attr, schema::native_attr};
+use omgui_core::{ElementKind, JobKind, JobStatus, Node, NodeId, attr, schema::native_attr};
 use omgui_ui_core::app::{App, Message};
 
 use super::{Session, State, StateAccess as _};
@@ -41,10 +41,11 @@ fn retained_output(node: &Node) -> Result<ShellOutput<'_>, &'static str> {
         return value.as_str().filter(|id| canonical_spill_id(id)).map(ShellOutput::Artifact)
             .ok_or("Invalid OMP output artifact ID");
     }
-    if !node.text.is_empty() && matches!(node.attr(attr::TRUNCATED), None | Some(Value::Bool(false))) {
+    // Legacy journals recorded result previews and streamed job text without this attribute.
+    if !node.text.is_empty() && node.bool_attr(attr::TRUNCATED) == Some(false) {
         Ok(ShellOutput::Inline(&node.text))
     } else {
-        Err("Full command output was not retained")
+        Err("Complete command output is unavailable")
     }
 }
 
@@ -188,18 +189,20 @@ impl Artifact {
 mod tests {
     use super::*;
     use crate::sessions::Source;
-    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core::{DomWriter, MemorySink, Value};
 
     fn output_session(id: &str, file: &Path, artifact: Option<&str>, text: &str) -> (Session, NodeId) {
         let sink = MemorySink::new();
         let writer = DomWriter::new(&sink);
         let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
-            (attr::ID, omgui_core::Value::from(id)), (attr::HARNESS, omgui_harness::omp::HARNESS.into()), (attr::NODE, "local".into()),
+            (attr::ID, Value::from(id)), (attr::HARNESS, omgui_harness::omp::HARNESS.into()), (attr::NODE, "local".into()),
             (attr::CREATED, 1i64.into()), (native_attr::OMP_SESSION_FILE, file.to_str().unwrap().into()),
         ], "").unwrap();
         let mut attrs = vec![(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Done.into())];
         if let Some(id) = artifact {
             attrs.extend([(native_attr::OMP_OUTPUT_ARTIFACT, id.into()), (attr::TRUNCATED, true.into())]);
+        } else {
+            attrs.push((attr::TRUNCATED, false.into()));
         }
         let node = writer.insert(root, ElementKind::Job, attrs, text).unwrap();
         (Session::new(Source::Local, None, sink.dom()), node)

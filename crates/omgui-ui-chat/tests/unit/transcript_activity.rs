@@ -85,12 +85,13 @@ fn expanded_shell_results_offer_copy_only_when_full_output_is_available() {
 
     let long = "line of inline output\n".repeat(41);
     for (tool, text, truncated, artifact, local, expected) in [
-        ("bash", long.as_str(), false, false, true, true),
-        ("bash", long.as_str(), true, false, true, false),
-        ("bash", "complete short output", false, false, true, false),
-        ("bash", "short spill preview", true, true, true, true),
-        ("bash", "short spill preview", true, true, false, false),
-        ("read", long.as_str(), false, false, true, false),
+        ("bash", long.as_str(), Some(false), false, true, true),
+        ("bash", long.as_str(), Some(true), false, true, false),
+        ("bash", long.as_str(), None, false, true, false),
+        ("bash", "complete short output", Some(false), false, true, false),
+        ("bash", "short spill preview", Some(true), true, true, true),
+        ("bash", "short spill preview", Some(true), true, false, false),
+        ("read", long.as_str(), Some(false), false, true, false),
     ] {
         let mut dom = Dom::new();
         let mut state = State::default();
@@ -101,7 +102,7 @@ fn expanded_shell_results_offer_copy_only_when_full_output_is_available() {
         let turn = apply(&mut dom, &mut state, Draft::insert(root, ElementKind::Turn, Attrs::new(), ""));
         let call = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, tool)], ""));
         let mut attrs = Attrs::new();
-        if truncated { attrs.insert(attr::TRUNCATED.into(), true.into()); }
+        if let Some(truncated) = truncated { attrs.insert(attr::TRUNCATED.into(), truncated.into()); }
         if artifact { attrs.insert(OMP_OUTPUT_ARTIFACT.into(), "7".into()); }
         apply(&mut dom, &mut state, Draft::insert(call, ElementKind::Result, attrs, text));
         let render = |state: &State| {
@@ -112,7 +113,7 @@ fn expanded_shell_results_offer_copy_only_when_full_output_is_available() {
         };
         assert!(!render(&state), "{tool}: copy is hidden in folded rows");
         let _ = state.update(Message::Toggle(call));
-        assert_eq!(render(&state), expected, "{tool}: truncated={truncated}, artifact={artifact}, local={local}");
+        assert_eq!(render(&state), expected, "{tool}: truncated={truncated:?}, artifact={artifact}, local={local}");
     }
 }
 

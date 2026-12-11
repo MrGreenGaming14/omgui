@@ -38,7 +38,7 @@ fn shell_output_live_results_and_jobs() {
         ("bash", json!({"meta": {"limits": {"columnTruncated": {"maxColumn": 512, "unit": "bytes", "artifactId": "4"}}, "truncation": {"artifactId": "5"}}}), Some("4"), clipped),
         ("bash", json!({"meta": {"limits": {"columnTruncated": {"maxColumn": 512, "artifactId": "4", "artifactElidedBytes": 80}}, "truncation": {"artifactId": "5"}}}), None, clipped),
         ("bash", json!({"meta": {"minimized": {"filter": "test", "inputBytes": 2000, "outputBytes": 200, "artifactId": "6"}, "truncation": {"artifactId": "7"}}}), Some("6"), clipped),
-        ("bash", json!({}), None, None),
+        ("bash", json!({}), None, Some(false)),
         ("read", json!({"meta": {"truncation": {"artifactId": "8"}}}), None, None),
     ] {
         let (sink, mut mapper) = setup();
@@ -104,10 +104,10 @@ fn shell_job_streamed_preview_needs_a_final_result() {
         assert_eq!(job.str_attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
         if complete {
             assert_eq!(job.text, complete_text);
-            assert_ne!(job.bool_attr(attr::TRUNCATED), Some(true));
+            assert_eq!(job.bool_attr(attr::TRUNCATED), Some(false));
             let result = result.unwrap();
             assert_eq!(result.text, complete_text);
-            assert_eq!(result.attr(attr::TRUNCATED), None);
+            assert_eq!(result.bool_attr(attr::TRUNCATED), Some(false));
             assert_eq!(result.attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
         } else {
             assert_eq!(job.text, preview);
@@ -119,9 +119,15 @@ fn shell_job_streamed_preview_needs_a_final_result() {
         let mut replay = omgui_core::Dom::new();
         for patch in sink.patches() {
             replay.apply(&patch).unwrap();
-            if let Some(job) = replay.get(job_id).filter(|job| job.text == preview) {
-                assert_eq!(job.bool_attr(attr::TRUNCATED), Some(true));
-                assert_eq!(job.attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
+            if let Some(job) = replay.get(job_id) {
+                if job.text == preview {
+                    assert_eq!(job.bool_attr(attr::TRUNCATED), Some(true));
+                    assert_eq!(job.attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
+                }
+                if complete && job.str_attr(attr::STATUS) == Some(JobStatus::Done.as_str()) {
+                    assert_eq!(job.text, complete_text);
+                    assert_eq!(job.bool_attr(attr::TRUNCATED), Some(false));
+                }
             }
         }
     }
