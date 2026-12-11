@@ -29,11 +29,14 @@ fn feed_into(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper,
     let mut mapper = mapper(sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node);
     let w = DomWriter::new(&sink);
     for line in lines.iter().cloned() {
-        let input = match line["$"].as_str() {
-            Some("send") => Input::Sent { id: line["id"].as_str().unwrap().into(), prompt: Prompt { text: line["text"].as_str().unwrap().into(), by: "owner".into(), ..Default::default() } },
-            _ => Input::Frame(Incoming::from_json(line)),
-        };
-        mapper.apply(input, &w).unwrap();
+        if line["$"] == "send" {
+            let id = line["id"].as_str().unwrap();
+            let prompt = Prompt { text: line["text"].as_str().unwrap().into(), by: "owner".into(), ..Default::default() };
+            mapper.apply(Input::Sent { id: id.into(), prompt }, &w).unwrap();
+            mapper.acknowledge_prompt(&w, id, Some(true)).unwrap();
+        } else {
+            mapper.apply(Input::Frame(Incoming::from_json(line)), &w).unwrap();
+        }
     }
     (mapper, sink)
 }
@@ -1408,7 +1411,7 @@ async fn wait_for_omp_command(fake: &FakeProcess, command: &str, count: usize) {
 #[tokio::test]
 async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
-    script.push_str("< prompt detached\nawait-file acknowledge\n");
+    script.push_str("< prompt detached\n> {\"type\":\"command_output\",\"text\":\"command output before ACK\"}\nawait-file acknowledge\n");
     script.push_str("> {\"type\":\"response\",\"id\":\"{{detached}}\",\"command\":\"prompt\",\"success\":true,\"data\":{\"agentInvoked\":false}}\n");
     script.push_str("< prompt latest\n");
     script.push_str("> {\"type\":\"agent_start\"}\nawait-file complete-turn\n");
@@ -1422,7 +1425,7 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     let sink = Arc::new(WatchSink::default());
     let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
     let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
-    let detached = "x".repeat(256 * 1024);
+    let detached = String::from("/test ") + &"x".repeat(256 * 1024);
     let editor_files = DraftAttachments { files: vec!["notes.txt".into()], ..Default::default() };
     let mut waiter = Box::pin(session.send(Prompt {
         text: detached.clone(), by: "original author".into(), editor_files: editor_files.clone(), ..Default::default()
@@ -1446,8 +1449,9 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     let mut waiter = Box::pin(session.send(Prompt { text: "latest prompt".into(), by: "new author".into(), ..Default::default() }));
     tokio::select! {
         result = &mut waiter => panic!("an anonymous agent_start cannot acknowledge the send: {result:?}"),
-        () = sink.until("the actual turn", |dom| dom.iter().any(|n| n.is_user_message() && n.text == "latest prompt")) => {}
+        () = sink.until("the actual turn", |dom| dom.iter().any(|n| n.kind == ElementKind::Turn && n.str_attr(attr::STATUS) == Some("running"))) => {}
     }
+    assert!(sink.inner.with_dom(|dom| dom.iter().all(|n| n.text != "latest prompt")));
     drop(waiter);
     let overlap = tokio::time::timeout(Duration::from_secs(1), session.send(Prompt { text: "overlap".into(), ..Default::default() })).await.unwrap().unwrap_err();
     assert_eq!(overlap.code, Errc::Busy);
@@ -1470,6 +1474,10 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
         assert_eq!(messages.iter().map(|n| (n.text.as_str(), n.str_attr(attr::BY))).collect::<Vec<_>>(),
             [(detached.as_str(), Some("original author")), ("latest prompt", Some("new author")), ("after identified result", Some("third author"))]);
         assert_eq!(DraftAttachments::from_message(messages[0]).unwrap(), editor_files);
+        let local_turn = messages[0].parent;
+        let output = dom.iter().find(|n| n.text == "command output before ACK").unwrap();
+        assert_eq!(output.parent, local_turn);
+        assert_eq!(dom.children_of_kind(local_turn, ElementKind::Message).next().unwrap().id, messages[0].id);
         let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
         assert_eq!(turns.len(), 3);
         assert!(turns.iter().all(|n| n.str_attr(attr::STATUS) == Some("done")));
@@ -1478,6 +1486,94 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     let prompts: Vec<_> = frames.iter().filter(|f| f["type"] == "prompt").collect();
     assert_eq!(prompts.len(), 3);
     assert_eq!(prompts[1]["message"], "latest prompt");
+}
+
+#[tokio::test]
+async fn cancelled_prompt_rejected_after_unrelated_anonymous_start_is_not_journaled() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< prompt rejected
+await-file start-unrelated
+> {"type":"agent_start"}
+> {"type":"message_update","messageId":"unrelated","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"unrelated","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Unrelated work"}}
+await-file reject
+> {"type":"response","id":"{{rejected}}","command":"prompt","success":false,"error":"not accepted"}
+> {"type":"thinking_level_changed","thinkingLevel":"low"}
+await-file settle-unrelated
+> {"type":"session_settled"}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let mut waiter = Box::pin(session.send(Prompt {
+        text: "rejected text".into(), by: "rejected author".into(),
+        editor_files: DraftAttachments { files: vec!["rejected.txt".into()], ..Default::default() },
+        ..Default::default()
+    }));
+    tokio::select! {
+        result = &mut waiter => panic!("prompt settled before rejection: {result:?}"),
+        () = wait_for_omp_command(&fake, "prompt", 1) => {}
+    }
+    drop(waiter);
+
+    std::fs::write(dir.path().join("start-unrelated"), "").unwrap();
+    sink.until("the unrelated reply", |dom| dom.iter().any(|n| n.text == "Unrelated work")).await;
+    assert!(sink.inner.with_dom(|dom| dom.iter().all(|n| !n.is_user_message())));
+    std::fs::write(dir.path().join("reject"), "").unwrap();
+    sink.until("the frame after rejection", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("low")).await;
+    assert_eq!(session.state(), SessionState::Running);
+    std::fs::write(dir.path().join("settle-unrelated"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    session.shutdown().await.unwrap();
+
+    sink.inner.with_dom(|dom| {
+        let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].str_attr(attr::STATUS), Some("done"));
+        let rows: Vec<_> = dom.children_of_kind(turns[0].id, ElementKind::Message).collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "Unrelated work");
+        assert_eq!(rows[0].str_attr(attr::ROLE), Some("assistant"));
+        assert!(dom.iter().all(|n| !n.is_user_message() && n.str_attr(attr::BY) != Some("rejected author") && n.attr(attr::EDITOR_FILES).is_none()));
+    });
+}
+
+#[tokio::test]
+async fn prompt_ack_places_the_message_before_early_assistant_output() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< prompt accepted
+> {"type":"agent_start"}
+> {"type":"message_start","messageId":"echo","message":{"role":"user","content":"original"}}
+> {"type":"message_update","messageId":"answer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"answer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"answer before ACK"}}
+await-file acknowledge
+> {"type":"response","id":"{{accepted}}","command":"prompt","success":true,"data":{"agentInvoked":true}}
+> {"type":"prompt_result","status":"completed","agentInvoked":true}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let mut waiter = Box::pin(session.send(Prompt { text: "original".into(), by: "owner".into(), ..Default::default() }));
+    tokio::select! {
+        result = &mut waiter => panic!("anonymous events settled the send: {result:?}"),
+        () = sink.until("assistant output before ACK", |dom| dom.iter().any(|n| n.text == "answer before ACK")) => {}
+    }
+    assert!(sink.inner.with_dom(|dom| dom.iter().all(|n| !n.is_user_message())));
+    std::fs::write(dir.path().join("acknowledge"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(3), waiter).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    sink.inner.with_dom(|dom| {
+        let turn = dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap();
+        let rows = dom.children_of_kind(turn.id, ElementKind::Message)
+            .map(|n| (n.str_attr(attr::ROLE), n.text.as_str(), n.str_attr(attr::BY))).collect::<Vec<_>>();
+        assert_eq!(rows, [(Some("user"), "original", Some("owner")), (Some("assistant"), "answer before ACK", None)]);
+        assert_eq!(turn.str_attr(attr::STATUS), Some("done"));
+    });
+    session.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1671,6 +1767,113 @@ async fn cancelled_shell_waiter_preserves_result_and_deduplicates_interrupt() {
     status("running", "error");
     let frames = fake.received();
     assert_eq!(frames.iter().filter(|f| f["type"] == "abort_bash").count(), 1);
+}
+
+#[tokio::test]
+async fn shell_abort_rejection_after_dropped_waiter_can_be_retried() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< bash running
+< abort_bash rejected
+await-file reject-abort
+> {"type":"response","id":"{{rejected}}","command":"abort_bash","success":false,"error":"could not interrupt bash"}
+< abort_bash retry
+> {"type":"response","id":"{{retry}}","command":"abort_bash","success":true,"data":null}
+await-file finish-bash
+> {"type":"response","id":"{{running}}","command":"bash","success":true,"data":{"output":"partial output","cancelled":true}}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(session.shell("running".into(), false), async {
+            wait_for_omp_command(&fake, "bash", 1).await;
+            let mut interrupt = Box::pin(session.interrupt());
+            tokio::select! {
+                result = &mut interrupt => panic!("interrupt settled before rejection: {result:?}"),
+                () = wait_for_omp_command(&fake, "abort_bash", 1) => {}
+            }
+            drop(interrupt);
+            session.interrupt().await.unwrap();
+            std::fs::write(dir.path().join("reject-abort"), "").unwrap();
+
+            // An interrupt that beats the rejection is still deduplicated.
+            loop {
+                session.interrupt().await.unwrap();
+                if fake.received().iter().filter(|frame| frame["type"] == "abort_bash").count() == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            session.interrupt().await.unwrap();
+            std::fs::write(dir.path().join("finish-bash"), "").unwrap();
+        })
+    }).await.expect("the rejected abort should be retried and the shell should finish");
+    result.unwrap();
+    session.shutdown().await.unwrap();
+    sink.inner.with_dom(|dom| {
+        let row = dom.iter().find(|node| node.str_attr(attr::COMMAND) == Some("running")).unwrap();
+        assert_eq!((row.str_attr(attr::STATUS), row.text.as_str()), (Some("cancelled"), "partial output"));
+        assert!(row.int_attr(attr::ENDED).is_some());
+    });
+    assert_eq!(fake.received().iter().filter(|frame| frame["type"] == "abort_bash").count(), 2);
+}
+
+#[tokio::test]
+async fn stale_shell_abort_rejection_does_not_reset_the_newer_shell() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< bash first
+< abort_bash stale
+> {"type":"response","id":"{{first}}","command":"bash","success":true,"data":{"output":"finished naturally","exitCode":0,"cancelled":false}}
+< bash second
+< abort_bash current
+> {"type":"response","id":"{{current}}","command":"abort_bash","success":true,"data":null}
+await-file reject-stale-abort
+> {"type":"response","id":"{{stale}}","command":"abort_bash","success":false,"error":"original shell already finished"}
+await-file finish-bash
+> {"type":"response","id":"{{second}}","command":"bash","success":true,"data":{"output":"partial output","cancelled":true}}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (first, mut stale) = tokio::join!(session.shell("first".into(), false), async {
+            wait_for_omp_command(&fake, "bash", 1).await;
+            let mut interrupt = Box::pin(session.interrupt());
+            tokio::select! {
+                result = &mut interrupt => panic!("the old abort answered before the newer shell started: {result:?}"),
+                () = wait_for_omp_command(&fake, "abort_bash", 1) => {}
+            }
+            interrupt
+        });
+        first.unwrap();
+
+        let (second, ()) = tokio::join!(session.shell("second".into(), false), async {
+            wait_for_omp_command(&fake, "bash", 2).await;
+            session.interrupt().await.unwrap();
+            std::fs::write(dir.path().join("reject-stale-abort"), "").unwrap();
+            assert_eq!((&mut stale).await.unwrap_err().code, Errc::Rejected);
+            // The newer job already had its abort accepted.
+            session.interrupt().await.unwrap();
+            std::fs::write(dir.path().join("finish-bash"), "").unwrap();
+        });
+        second.unwrap();
+        session.interrupt().await.unwrap();
+    }).await.expect("a stale rejection should not block or repeat the newer abort");
+    session.shutdown().await.unwrap();
+    sink.inner.with_dom(|dom| {
+        for (command, status, output) in [("first", "done", "finished naturally"), ("second", "cancelled", "partial output")] {
+            let row = dom.iter().find(|node| node.str_attr(attr::COMMAND) == Some(command)).unwrap();
+            assert_eq!((row.str_attr(attr::STATUS), row.text.as_str()), (Some(status), output));
+            assert!(row.int_attr(attr::ENDED).is_some());
+        }
+    });
+    assert_eq!(fake.received().iter().filter(|frame| frame["type"] == "abort_bash").count(), 2);
 }
 
 #[tokio::test]

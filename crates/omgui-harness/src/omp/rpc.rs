@@ -731,7 +731,8 @@ impl RpcClient {
         };
         let owner = if opts.ctx.session_id.is_empty() { Owner::Job("OMP RPC".into()) } else { Owner::Session(opts.ctx.session_id.clone()) };
         track_tokio(&mut command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
-        let rpc = StdioRpc::spawn(command, OmpFrames::default(), Arc::new(inbound)).map_err(|error| fail("spawn", error))?;
+        let rpc = StdioRpc::spawn_with_classifier(command, OmpFrames::default(), Arc::new(inbound), OmpFrames::classify_with_pending)
+            .map_err(|error| fail("spawn", error))?;
         let ready = match tokio::time::timeout(opts.ready_timeout, ready_rx).await {
             Ok(Ok(ready)) => ready,
             Ok(Err(_)) => return Err(fail("ready", rpc.closed().await)),
@@ -951,11 +952,17 @@ impl Framing for OmpFrames {
     }
 
     fn classify(&self, msg: Value) -> Option<rpc::Incoming> {
+        self.classify_with_pending(msg, &|_| false)
+    }
+}
+
+impl OmpFrames {
+    fn classify_with_pending(&self, msg: Value, is_pending: &dyn Fn(&str) -> bool) -> Option<rpc::Incoming> {
         let kind = msg["type"].as_str().unwrap_or_default().to_owned();
         if kind == "rpc_chunk" {
             let pushed = self.0.locked().push(&msg).and_then(|bytes| bytes.map(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())).transpose());
             return match pushed {
-                Ok(Some(frame)) if frame["type"] != "rpc_chunk" => self.classify(frame),
+                Ok(Some(frame)) if frame["type"] != "rpc_chunk" => self.classify_with_pending(frame, is_pending),
                 Ok(Some(_)) => {
                     tracing::warn!("a reassembled frame was itself a chunk");
                     None
@@ -978,7 +985,8 @@ impl Framing for OmpFrames {
                 rpc::Incoming::Notification { method: kind, params: msg }
             }
             "response" => match msg["id"].as_str() {
-                Some(id) if !id.starts_with(PROMPT_ID_PREFIX) => {
+                // A registered RPC owns its response even when the ID resembles a detached prompt's.
+                Some(id) if !id.starts_with(PROMPT_ID_PREFIX) || is_pending(id) => {
                     rpc::Incoming::Response { id: id.to_owned(), result: rpc::v1_result(&msg) }
                 }
                 _ => rpc::Incoming::Notification { method: kind, params: msg },

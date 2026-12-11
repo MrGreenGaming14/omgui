@@ -90,11 +90,38 @@ struct SubagentJob {
 }
 
 #[derive(Debug)]
+struct PendingPrompt {
+    id: String,
+    prompt: Prompt,
+    target: Option<PromptTarget>,
+}
+
+/// A wire event can suggest a turn but cannot confirm the prompt's delivery.
+#[derive(Clone, Copy, Debug)]
+enum PromptTarget {
+    Start { turn: NodeId, echoed: bool },
+    Steer(NodeId),
+    LocalOutput(NodeId),
+}
+
+impl PromptTarget {
+    fn turn(self) -> NodeId {
+        match self {
+            Self::Start { turn, .. } | Self::Steer(turn) | Self::LocalOutput(turn) => turn,
+        }
+    }
+
+    fn is_initial(self) -> bool { !matches!(self, Self::Steer(_)) }
+    fn invokes_agent(self) -> bool { !matches!(self, Self::LocalOutput(_)) }
+}
+
+#[derive(Debug)]
 pub struct Mapper {
     ledger: TurnLedger<String>,
     open: Open,
     subagents: HashMap<String, Vec<SubagentJob>>,
     queued: VecDeque<(String, Prompt)>,
+    pending: Option<PendingPrompt>,
     turns: Vec<NodeId>,
     pub(super) todos: CurrentTodos,
     status_items: BTreeMap<String, String>,
@@ -109,13 +136,13 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
+        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), pending: None, turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
         let reply = match input {
             Input::Sent { id, prompt } => {
-                self.queued.push_back((id, prompt));
+                self.pending = Some(PendingPrompt { id, prompt, target: None });
                 None
             }
             Input::Frame(Incoming::Event(event)) => self.event(w, &event).map(|()| None)?,
@@ -148,6 +175,7 @@ impl Mapper {
     }
 
     pub(super) fn settle(&mut self, w: &DomWriter) -> Result<()> {
+        self.pending = None;
         self.queued.clear();
         let turn = self.finish(w, TurnStatus::Cancelled);
         turn.and(self.cancel_subagents(w))
@@ -181,13 +209,23 @@ impl Mapper {
 
     pub fn state(&self) -> SessionState {
         match self.ledger.state() {
-            SessionState::Idle if !self.queued.is_empty() => SessionState::Running,
+            SessionState::Idle if self.pending.is_some() || !self.queued.is_empty() => SessionState::Running,
             state => state,
         }
     }
 
-    pub fn withdraw(&mut self, id: &str) {
-        self.queued.retain(|(queued, _)| queued != id);
+    pub fn withdraw(&mut self, w: &DomWriter, id: &str) -> Result<()> {
+        if let Some(PromptTarget::LocalOutput(turn)) = self.take_pending(id).and_then(|pending| pending.target)
+            && self.turn() == Some(turn)
+        {
+            // Keep real command output, but don't leave its synthetic turn running.
+            self.finish(w, TurnStatus::Done)?;
+        }
+        Ok(())
+    }
+
+    fn take_pending(&mut self, id: &str) -> Option<PendingPrompt> {
+        self.pending.take_if(|pending| pending.id == id)
     }
 
     pub fn reset_after_rewind(&mut self) {
@@ -203,24 +241,35 @@ impl Mapper {
         w.set(node, attr::STATUS, status)
     }
 
-    fn open_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
+    fn open_turn(&mut self, w: &DomWriter, local_output: bool) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
-        let prompt = self.queued.pop_front();
         let turn = self.ledger.begin_with(w, None)?;
-        if let Some((_, p)) = &prompt {
-            w.commit(p.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())])?)?;
+        if let Some((id, prompt)) = self.queued.pop_front() {
+            journal_prompt(w, turn, &prompt, false)?;
+            self.open.echo = true;
+            self.open.prompt = Some(id);
+        } else if let Some(pending) = &mut self.pending {
+            pending.target.get_or_insert(if local_output {
+                PromptTarget::LocalOutput(turn)
+            } else {
+                PromptTarget::Start { turn, echoed: false }
+            });
         }
         w.set(turn, attr::STARTED, w.now())?;
         self.turns.push(turn);
-        self.open.echo = prompt.is_some();
-        self.open.prompt = prompt.map(|(id, _)| id);
         Ok(turn)
     }
 
     fn ensure_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
-        match self.turn() {
-            Some(turn) => Ok(turn),
-            None => self.open_turn(w),
+        if let Some(turn) = self.turn() {
+            if let Some(pending) = &mut self.pending
+                && matches!(pending.target, Some(PromptTarget::LocalOutput(node)) if node == turn)
+            {
+                pending.target = Some(PromptTarget::Start { turn, echoed: false });
+            }
+            Ok(turn)
+        } else {
+            self.open_turn(w, false)
         }
     }
 
@@ -235,10 +284,16 @@ impl Mapper {
         // must never synthesize a blank turn.
         let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. });
         // Unidentified command output must not consume a previously queued steer.
-        let local_command = command_output && self.queued.len() == 1
-            && self.queued.front().is_some_and(|(_, prompt)| prompt.text.starts_with('/'));
-        if needs_turn || local_command {
+        if needs_turn {
             self.ensure_turn(w)?;
+        } else if command_output && self.turn().is_none()
+            && match (self.queued.front(), self.pending.as_ref()) {
+                (None, Some(pending)) => pending.prompt.text.starts_with('/'),
+                (Some((_, prompt)), None) if self.queued.len() == 1 => prompt.text.starts_with('/'),
+                _ => false,
+            }
+        {
+            self.open_turn(w, true)?;
         }
         let session = self.session();
         match event {
@@ -337,15 +392,14 @@ impl Mapper {
         }
         if self.open.echo {
             self.open.echo = false;
-        } else if !self.queued.is_empty() {
-            match self.turn() {
-                Some(turn) => {
-                    let (_, prompt) = self.queued.pop_front().expect("queued prompt");
-                    w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?)?;
-                }
-                None => {
-                    self.open_turn(w)?;
-                    self.open.echo = false;
+        } else if let Some(turn) = self.turn() {
+            if let Some((_, prompt)) = self.queued.pop_front() {
+                journal_prompt(w, turn, &prompt, false)?;
+            } else if let Some(pending) = &mut self.pending {
+                match &mut pending.target {
+                    Some(PromptTarget::Start { turn: started, echoed }) if *started == turn => *echoed = true,
+                    target @ None => *target = Some(PromptTarget::Steer(turn)),
+                    _ => {}
                 }
             }
         }
@@ -1070,8 +1124,22 @@ impl Mapper {
         }
     }
 
-    pub(super) fn complete_local_prompt(&mut self, w: &DomWriter, id: &str) -> Result<()> {
-        self.prompt_result(w, Some(id), false, PromptStatus::Completed, None)
+    pub fn acknowledge_prompt(&mut self, w: &DomWriter, id: &str, agent_invoked: Option<bool>) -> Result<()> {
+        if agent_invoked == Some(false) {
+            return self.prompt_result(w, Some(id), false, PromptStatus::Completed, None);
+        }
+        let Some(PendingPrompt { id, prompt, target }) = self.take_pending(id) else { return Ok(()) };
+        if let Some(target) = target.filter(|target| target.invokes_agent()) {
+            let turn = target.turn();
+            journal_prompt(w, turn, &prompt, target.is_initial())?;
+            if let PromptTarget::Start { echoed, .. } = target && self.turn() == Some(turn) {
+                self.open.prompt = Some(id);
+                self.open.echo = !echoed;
+            }
+        } else {
+            self.queued.push_back((id, prompt));
+        }
+        Ok(())
     }
 
     fn prompt_result(&mut self, w: &DomWriter, id: Option<&str>, agent_invoked: bool, status: PromptStatus, error: Option<&PromptError>) -> Result<()> {
@@ -1080,14 +1148,29 @@ impl Mapper {
             PromptStatus::Aborted => TurnStatus::Cancelled,
             PromptStatus::Error => TurnStatus::Error,
         };
-        if let Some(index) = id.and_then(|id| self.queued.iter().position(|(queued, _)| queued == id)) {
-            let (_, prompt) = self.queued.remove(index).expect("position is in the queue");
-            let turn = w.insert(self.session(), K::Turn, [(attr::STATUS, status.as_str())], "")?;
-            w.set(turn, attr::ENDED, w.now())?;
-            self.turns.push(turn);
-            w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?)?;
-        } else if id.is_none() || self.open.prompt.as_deref() == id || (agent_invoked && self.open.prompt.is_none()) {
-            let ran_prompt = self.open.prompt.is_some();
+        let sent = id.and_then(|id| {
+            if let Some(pending) = self.take_pending(id) {
+                Some((pending.prompt, pending.target))
+            } else {
+                let index = self.queued.iter().position(|(queued, _)| queued == id)?;
+                self.queued.remove(index).map(|(_, prompt)| (prompt, None))
+            }
+        });
+        let (finish, ran_prompt) = if let Some((prompt, target)) = sent {
+            if let Some(target) = target.filter(|target| target.invokes_agent() == agent_invoked) {
+                journal_prompt(w, target.turn(), &prompt, target.is_initial())?;
+                (target.is_initial() && self.turn() == Some(target.turn()), true)
+            } else {
+                let turn = w.insert(self.session(), K::Turn, [(attr::STATUS, status.as_str())], "")?;
+                w.set(turn, attr::ENDED, w.now())?;
+                self.turns.push(turn);
+                journal_prompt(w, turn, &prompt, false)?;
+                (false, false)
+            }
+        } else {
+            (id.is_none() || self.open.prompt.as_deref() == id || (agent_invoked && self.open.prompt.is_none()), self.open.prompt.is_some())
+        };
+        if finish {
             self.finish(w, status)?;
             if ran_prompt && agent_invoked && status == TurnStatus::Done && self.rename == Rename::Idle {
                 self.rename = Rename::Due;
@@ -1100,7 +1183,10 @@ impl Mapper {
     }
 
     /// The open turn and the newest send, so a cancel can tell whether anything started since.
-    pub(super) fn mark(&self) -> (Option<NodeId>, Option<String>) { (self.turn(), self.queued.back().map(|(id, _)| id.clone())) }
+    pub(super) fn mark(&self) -> (Option<NodeId>, Option<String>) {
+        let id = self.pending.as_ref().map(|pending| &pending.id).or_else(|| self.queued.back().map(|(id, _)| id));
+        (self.turn(), id.cloned())
+    }
 
     pub(super) fn cancel_turn(&mut self, w: &DomWriter, mark: &(Option<NodeId>, Option<String>)) -> Result<()> {
         if mark.0.is_none() || self.mark() != *mark { return Ok(()) }
@@ -1179,6 +1265,14 @@ impl Mapper {
         if let Some(text) = result.map(|r| r.summary.as_str()).or(error_message) { w.set_text(id, text)?; }
         Ok(())
     }
+}
+
+fn journal_prompt(w: &DomWriter, turn: NodeId, prompt: &Prompt, first: bool) -> Result<()> {
+    let mut draft = prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?;
+    if first && let omgui_core::Draft::Insert { index, .. } = &mut draft {
+        *index = Some(0);
+    }
+    w.commit(draft).map(drop)
 }
 
 fn set_job_attr(w: &DomWriter, job: &mut SubagentJob, name: &'static str, value: Option<Value>) -> Result<()> {

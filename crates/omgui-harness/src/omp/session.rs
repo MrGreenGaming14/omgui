@@ -967,13 +967,10 @@ impl Shared {
         let result = self.update(|mapper, w| match response {
             Ok(ack) => {
                 let _ = w.set(mapper.session(), X_REWIND_ENTRY, "");
-                if ack.agent_invoked == Some(false) {
-                    mapper.complete_local_prompt(w, id)?;
-                }
-                Ok(())
+                mapper.acknowledge_prompt(w, id, ack.agent_invoked)
             }
             Err(error) => {
-                mapper.withdraw(id);
+                mapper.withdraw(w, id)?;
                 Err(error.into())
             }
         });
@@ -1076,8 +1073,8 @@ pub struct OmpSession {
 enum ShellState {
     #[default]
     Idle,
-    Running,
-    AbortRequested,
+    Running(NodeId),
+    AbortRequested(NodeId),
 }
 
 struct ShellJob<'a> {
@@ -1230,7 +1227,7 @@ impl OmpSession {
                 let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
                 mapper.apply(Input::Sent { id: id.clone(), prompt }, w)?;
                 if let Err(error) = self.client.send_prompt_as(&id, message, images, streaming_behavior) {
-                    mapper.withdraw(&id);
+                    mapper.withdraw(w, &id)?;
                     return Err(error.into());
                 }
                 Ok(())
@@ -1273,17 +1270,29 @@ impl HarnessSession for OmpSession {
         self.open()?;
         let abort = {
             let mut active = self.shared.active_shell.locked();
-            if *active == ShellState::Running {
+            if let ShellState::Running(node) = *active {
                 // Enqueue while this job is still active: abort_bash has no target ID.
                 let reply = self.client.begin_request_as(self.client.reserve_id(), Command::AbortBash)?;
-                *active = ShellState::AbortRequested;
-                Some(reply)
+                *active = ShellState::AbortRequested(node);
+                Some((node, reply))
             } else {
                 None
             }
         };
-        if let Some(reply) = abort {
-            reply.await?;
+        if let Some((node, reply)) = abort {
+            // Dropping the interrupt waiter must not drop the ACK or leave this
+            // shell permanently marked as aborting after a rejection.
+            let shared = self.shared.clone();
+            tokio::spawn(async move {
+                let result = reply.await;
+                if matches!(&result, Err(RpcError::Command { .. })) {
+                    let mut active = shared.active_shell.locked();
+                    if *active == ShellState::AbortRequested(node) {
+                        *active = ShellState::Running(node);
+                    }
+                }
+                result
+            }).await.map_err(|error| Error::new(Errc::Internal, format!("omp shell abort task failed: {error}")))??;
         }
         if self.state() == SessionState::Idle {
             return Ok(());
@@ -1445,7 +1454,7 @@ impl HarnessSession for OmpSession {
                 Ok(reply) => reply,
                 Err(error) => return ShellJob { writer, node }.finish(Err(error.into())),
             };
-            *active = ShellState::Running;
+            *active = ShellState::Running(node);
             (node, reply)
         };
         // Dropping the caller only detaches this task. The pending reply and the
@@ -1454,8 +1463,9 @@ impl HarnessSession for OmpSession {
         tokio::spawn(async move {
             let _lease = lease;
             let outcome = reply.await.and_then(crate::kit::rpc::decode).map_err(Error::from);
+            let mut active = shared.active_shell.locked();
             let result = ShellJob { writer: DomWriter::new(&*shared.sink), node }.finish(outcome);
-            *shared.active_shell.locked() = ShellState::Idle;
+            *active = ShellState::Idle;
             result
         }).await.map_err(|error| Error::new(Errc::Internal, format!("omp shell task failed: {error}")))?
     }
