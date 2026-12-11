@@ -6,6 +6,12 @@
   align-items: stretch;
   background: var(--color-background-surface);
 }
+.jam-incidents {
+  flex: none;
+  max-block-size: 40%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .jam-toolbar, .jam-run-banner, .jam-notice {
   flex: none;
   padding: var(--spacing-2) var(--spacing-3);

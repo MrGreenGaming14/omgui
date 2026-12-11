@@ -21,6 +21,12 @@ pub struct Limits {
     pub cpu_percent: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskBudget {
+    pub current: u64,
+    pub limit: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Usage {
     pub tasks: u64,
@@ -66,6 +72,8 @@ pub fn shutdown() { platform::shutdown() }
 
 pub fn snapshot() -> Snapshot { platform::snapshot() }
 
+pub fn task_budget() -> Option<TaskBudget> { platform::task_budget() }
+
 #[path = "workload/pressure.rs"]
 mod pressure;
 
@@ -109,6 +117,7 @@ mod platform {
     pub(super) fn init() -> Protection { Protection::Unavailable(REASON.into()) }
     pub(super) fn shutdown() {}
     pub(super) fn snapshot() -> Snapshot { Snapshot::unavailable(REASON) }
+    pub(super) fn task_budget() -> Option<TaskBudget> { None }
     pub(super) fn control(_: u64, _: Control) -> io::Result<()> { Err(io::Error::new(io::ErrorKind::Unsupported, REASON)) }
     pub(super) fn enroll(_: Owner) -> io::Result<Option<Enrollment>> { Ok(None) }
 }

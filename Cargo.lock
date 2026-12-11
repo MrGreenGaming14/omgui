@@ -4730,7 +4730,6 @@ dependencies = [
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
- "omgui-jam",
  "omgui-mcp",
  "omgui-models",
  "omgui-p2p",
@@ -4743,7 +4742,6 @@ dependencies = [
  "omgui-ui-chat",
  "omgui-ui-core",
  "omgui-ui-decisions",
- "omgui-ui-jam",
  "omgui-ui-kit",
  "omgui-ui-lifecycle",
  "omgui-ui-panels",
@@ -4775,6 +4773,7 @@ dependencies = [
 name = "omgui-app"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "futures",
  "omgui-bus",
  "omgui-contracts-account",
@@ -4799,6 +4798,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "zip 9.7.2",
 ]
 
 [[package]]
@@ -5320,22 +5320,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "omgui-ui-jam"
-version = "0.1.0"
-dependencies = [
- "iced",
- "omgui-contracts-base",
- "omgui-core",
- "omgui-jam",
- "omgui-settings",
- "omgui-ui-core",
- "omgui-ui-kit",
- "omgui-ui-session",
- "omgui-workspace-hack",
- "serde_json",
-]
-
-[[package]]
 name = "omgui-ui-kit"
 version = "0.1.0"
 dependencies = [
@@ -5466,7 +5450,6 @@ dependencies = [
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
- "omgui-jam",
  "omgui-p2p",
  "omgui-remote",
  "omgui-sandbox",
@@ -5530,7 +5513,6 @@ dependencies = [
  "omgui-ui-chat",
  "omgui-ui-core",
  "omgui-ui-decisions",
- "omgui-ui-jam",
  "omgui-ui-kit",
  "omgui-ui-lifecycle",
  "omgui-ui-panels",
@@ -5606,7 +5588,6 @@ dependencies = [
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
- "omgui-jam",
  "omgui-mcp",
  "omgui-p2p",
  "omgui-projects",
@@ -5620,11 +5601,9 @@ dependencies = [
  "omgui-ui-session",
  "omgui-util",
  "omgui-workspace-hack",
- "process-wrap",
  "schemars",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 

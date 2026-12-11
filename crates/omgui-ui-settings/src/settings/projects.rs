@@ -32,7 +32,7 @@ use omgui_ui_session::sessions::{self, Change, Target};
 use omgui_ui_core::watch::{PtrKey, watch};
 use omgui_ui_core::shell::picker::{Choice, picker};
 use omgui_ui_core::shell::{self, sidebar};
-use omgui_ui_core::shell::windows::jams;
+use super::jams;
 
 const OPEN_COMMAND: &str = "open:";
 const PIN_COMMAND: &str = "pin:";

@@ -241,7 +241,7 @@ pub fn key(app: &mut App, event: keyboard::Event) -> Task<Message> {
         return Task::none();
     }
     if is_escape(&event) {
-        return escape(app, &event);
+        return escape(app);
     }
     let command = app.shell.keymap.resolve(&event).cloned();
     if app.shell.palette.is_open() {
@@ -259,11 +259,10 @@ pub fn key(app: &mut App, event: keyboard::Event) -> Task<Message> {
         }
         return omgui_ui_core::commands::run(app, id.as_str());
     }
-    if let Some(task) = omgui_ui_jam::key(app, &event) { return task; }
     command.map_or_else(Task::none, |id| omgui_ui_core::commands::run(app, id.as_str()))
 }
 
-fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
+fn escape(app: &mut App) -> Task<Message> {
     if tiles::cancel_drag(app) {
         return Task::none();
     }
@@ -290,7 +289,6 @@ fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
     if app.shell.arranging_tiles {
         return tiles::update(app, omgui_ui_core::shell::tiles::Msg::ToggleArrange);
     }
-    if let Some(task) = omgui_ui_jam::key(app, event) { return task; }
     if !app.shell.layout_locked && app.shell.tiles.restore() {
         return Task::none();
     }

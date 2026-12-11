@@ -1,4 +1,4 @@
-use super::{Control, Group, Limits, Owner, Protection, Snapshot, Usage};
+use super::{Control, Group, Limits, Owner, Protection, Snapshot, TaskBudget, Usage};
 use crate::LockExt;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -71,6 +71,12 @@ pub(super) fn snapshot() -> Snapshot {
         Some(Err(reason)) => Snapshot::unavailable(reason),
         None => Snapshot::default(),
     }
+}
+
+pub(super) fn task_budget() -> Option<TaskBudget> {
+    let Some(Ok(manager)) = MANAGER.get() else { return None; };
+    let current = number(&manager.root, "pids.current").ok()?;
+    Some(TaskBudget { current, limit: manager.limits.tasks })
 }
 
 pub(super) fn control(id: u64, action: Control) -> io::Result<()> {

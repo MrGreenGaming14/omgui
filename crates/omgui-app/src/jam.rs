@@ -2,9 +2,11 @@ mod actions;
 mod api;
 pub mod board;
 pub(crate) mod exec;
+pub(crate) mod incidents;
 mod native_board;
 pub(crate) mod pings;
 pub(crate) mod runner;
+mod runs;
 mod snapshot;
 
 pub use actions::JamAction;
@@ -13,14 +15,17 @@ pub use snapshot::JamSnapshot;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use omgui_bus::SessionId;
 use omgui_contracts_harness::{Answer, Prompt};
 use omgui_contracts_base::tools::{ToolOutput, ToolSpec};
 use omgui_core::{Dom, ElementKind, Node, NodeId, TurnStatus, answer, attr};
 use omgui_jam::board::{AutoState, Board};
+use omgui_jam::run::Resolve;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use tokio::sync::mpsc;
 
 use crate::delegation::{self as interop, Effects, Runtime, Operation, Reply, Request, sessions::Change};
@@ -30,16 +35,36 @@ use board::{ChannelArgs, EditArgs, GraphArgs, GraphWriteArgs, PostArgs, ReadArgs
 #[derive(Default)]
 pub(crate) struct State {
     pings: pings::Queue,
+    incidents: incidents::Wakes,
     exec: exec::Programs,
     runs: runner::Runs,
     members: HashMap<String, String>,
+    pub(super) digests: HashMap<String, Instant>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Op {
     Titles(TitlesArgs), Read(ReadArgs), Post(PostArgs), Edit(EditArgs), Reply(ReplyArgs),
     Status(StatusArgs), Channel(ChannelArgs), Done(runner::DoneArgs),
-    Graph(GraphArgs), GraphWrite(GraphWriteArgs),
+    Graph(GraphArgs), GraphWrite(GraphWriteArgs), Incident(IncidentArgs),
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IncidentArgs {
+    run: String,
+    incident: u32,
+    action: String,
+    outcome: Option<String>,
+}
+
+fn incident_action(action: &str, outcome: Option<String>) -> Result<Resolve, String> {
+    match action {
+        "retry" => Ok(Resolve::Retry),
+        "skip" => Ok(Resolve::Skip { outcome: outcome.ok_or("Supply an outcome when skipping a node.")? }),
+        "fail" => Ok(Resolve::Fail),
+        _ => Err("Use action retry, skip or fail.".into()),
+    }
 }
 
 pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
@@ -62,8 +87,9 @@ fn board_specs(send: &BoardCaller) -> Vec<ToolSpec> {
         spec(send, "board_status", "Set your one-line status so other members can skim what you are doing. Use empty text to clear it.", Op::Status),
         spec(send, "board_channel", "Create a private channel or add members to one you can see. Use a #channel name and supply members as @labels from board_titles.", Op::Channel),
         spec(send, "jam_done", "Report your graph node's outcome and summary before ending your turn. Choose one of the outcomes in your opening prompt. Supply items if the graph needs a list for fan-out.", Op::Done),
-        spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
+        spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, open incidents, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
         spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Agent nodes may specify access: read-only (default), ask, edits, or full. The board and lead both limit access. Pass a run ID to revise a run, or omit it to start a new one when none is live. The paused flag only affects new runs. Use jam_graph to read back the graph and node states.", Op::GraphWrite),
+        spec(send, "jam_incident", "Lead only: resolve a held execution incident. Use jam_graph to find its run and incident IDs. Use action retry, skip (with a declared outcome other than failed), or fail.", Op::Incident),
     ]
 }
 
@@ -91,7 +117,7 @@ fn spec<A: DeserializeOwned + JsonSchema + Send + 'static>(send: &BoardCaller, n
 pub(crate) fn handle(app: &mut Runtime, caller: &str, op: Op) -> (Result<String, String>, Effects) {
     let mut task = Effects::none();
     let result = (|| {
-        let root = root_of(app, caller).ok_or("This session is not in a jam. The user can start one by sending jammin.\n\n0 unread")?;
+        let root = root_of(app, caller).ok_or("This session is not in a jam. The user can start one by sending jammin.")?;
         board::join(app, &root, caller)?;
         let mut result = match op {
             Op::Done(args) => runner::done(app, caller, args),
@@ -99,6 +125,11 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, op: Op) -> (Result<String,
             Op::GraphWrite(args) => runner::write_graph(app, &root, args.run.as_deref(), &args.toml, args.paused).map(|(text, effects)| {
                 task = effects;
                 text
+            }),
+            Op::Incident(_) if caller != root => Err("Only the jam lead can resolve incidents.".into()),
+            Op::Incident(args) => incident_action(&args.action, args.outcome).and_then(|action| {
+                task = runner::resolve_incident(app, &root, &args.run, args.incident, action, caller)?;
+                Ok(format!("Resolved jam incident {}#{}.", args.run, args.incident))
             }),
             op => board::handle(app, &root, caller, op),
         };
@@ -158,11 +189,13 @@ pub(crate) fn first_prompt(app: &Runtime, parent: &str) -> Option<String> {
 pub(crate) fn opening_prompt(app: &Runtime, root: &str, viewer: &str) -> Option<String> {
     let board = app.services.boards.load(root).ok()?;
     let effective = runner::effective_settings(app, root, &board).ok()?;
-    Some(introduction(&board, viewer, effective.jam.first_prompt_titles))
+    let mut text = String::new();
+    write_introduction(&mut text, &board, viewer, effective.jam.first_prompt_titles);
+    Some(text)
 }
 
-fn introduction(board: &Board, viewer: &str, max_titles: usize) -> String {
-    let mut text = INSTRUCTIONS.to_owned();
+fn write_introduction(text: &mut String, board: &Board, viewer: &str, max_titles: usize) {
+    text.push_str(INSTRUCTIONS);
     text.push_str("\n\nVisible channels:");
     for channel in board.channels_for(viewer) { let _ = write!(text, " {}", channel.name); }
     let mut titles = board.posts.iter().rev().filter(|post| board.can_see(viewer, &post.channel)).take(max_titles).peekable();
@@ -170,7 +203,6 @@ fn introduction(board: &Board, viewer: &str, max_titles: usize) -> String {
     for row in titles {
         let _ = write!(text, "\n- {} {} @{}: {}", row.channel, row.id, board.label(&row.author), row.title);
     }
-    text
 }
 
 fn keyword(text: &str) -> bool {
@@ -200,7 +232,8 @@ pub(crate) fn open(app: &mut Runtime, session: &str) -> Result<String, String> {
     Ok(root)
 }
 
-pub(crate) fn before_send(app: &mut Runtime, session: &SessionId, prompt: &mut Prompt) {
+pub(crate) fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut Prompt) {
+    if prompt.by == "jam" { return; }
     let mut first = false;
     let mut design_graph = false;
     let id = session.as_str();
@@ -229,16 +262,29 @@ pub(crate) fn before_send(app: &mut Runtime, session: &SessionId, prompt: &mut P
             Ok(effective) => effective,
             Err(error) => { app.notify(format!("Can't read jam settings: {error}")); return; }
         };
+        let unread = board.unread(id);
+        if !first && !design_graph && unread.is_empty() { return; }
+        let context = prompt.context.get_or_insert_with(String::new);
         if first {
-            prompt.text.push_str("\n\n");
-            prompt.text.push_str(&introduction(&board, id, effective.jam.first_prompt_titles));
+            if !context.is_empty() { context.push_str("\n\n"); }
+            write_introduction(context, &board, id, effective.jam.first_prompt_titles);
         }
         if design_graph {
-            prompt.text.push_str("\n\n");
-            prompt.text.push_str(LEAD_GRAPH_INSTRUCTIONS);
-            let _ = write!(prompt.text, "\nThe default program timeout for new runs is {} seconds.", effective.jam.program_timeout_secs);
+            if !context.is_empty() { context.push_str("\n\n"); }
+            context.push_str(LEAD_GRAPH_INSTRUCTIONS);
+            let _ = write!(context, "\nThe default program timeout for new runs is {} seconds.", effective.jam.program_timeout_secs);
         }
-        pings::append_unread(&mut prompt.text, &board, id, effective.jam.digest_items);
+        if !unread.is_empty() {
+            if !context.is_empty() { context.push_str("\n\n"); }
+            let now = Instant::now();
+            let interval = Duration::from_secs(effective.jam.digest_interval_secs);
+            if first || app.state.jam.digests.get(id).is_none_or(|last| now.duration_since(*last) >= interval) {
+                pings::digest(context, &unread, effective.jam.digest_items);
+                app.state.jam.digests.insert(root, now);
+            } else {
+                let _ = write!(context, "Board: {} unread (board_titles to skim)", unread.len());
+            }
+        }
     }
 }
 
@@ -262,7 +308,7 @@ fn app_approval(dom: &Dom, decision: &Node) -> bool {
     }
     matches!(interop::interop_tool(tool), Some(
         "delegate" | "task_cancel" | "task_answer" | "task_question" | "session_send" | "session_interrupt"
-        | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write"))
+        | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write" | "jam_incident"))
 }
 
 fn allow_once(app: &mut Runtime, session: &str, binding: &std::sync::Arc<dyn omgui_contracts_harness::HarnessSession>, decision: NodeId) -> Effects {
@@ -299,10 +345,11 @@ pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
         Change::Closed(session) => Some((session, AutoState::Done)),
         Change::Loaded(session) => {
             let caller = session.as_str();
-            if let Some(root) = root_of(app, caller)
-                && app.services.boards.load(&root).is_ok_and(|board| board.member(caller).is_some())
-            {
-                remember(app, &root, caller);
+            if let Some(root) = root_of(app, caller) {
+                if root == caller { incidents::raise_cards(app, caller); }
+                if app.services.boards.load(&root).is_ok_and(|board| board.member(caller).is_some()) {
+                    remember(app, &root, caller);
+                }
             }
             None
         }
@@ -319,7 +366,7 @@ pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
             && let Ok(board) = app.services.boards.load(&root)
             && board.member(caller).is_some()
         {
-            let _ = app.services.boards.status(&root, caller, None, Some(state));
+            app.services.boards.set_presence(&root, caller, state);
             if let Change::DecisionWaiting { decision, .. } = change
                 && matches!(board.permissions.as_deref(), Some("tools" | "full"))
                 && let Some(open) = app.sessions().get(caller)

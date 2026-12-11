@@ -205,6 +205,8 @@ pub(super) struct LiveProgram {
     pub exec: Exec,
     pub exit: BTreeMap<String, String>,
     pub restart: bool,
+    #[serde(default)]
+    pub faulted: bool,
 }
 
 impl LiveProgram {
@@ -276,6 +278,7 @@ impl Run {
         node.approval = None;
         node.approval_at = None;
         node.state = NodeState::Held;
+        node.waiting = None;
         self.log(Some(row), format!("{path} held for approval"));
     }
 
@@ -295,6 +298,7 @@ impl Run {
     pub fn program_dispatched(&mut self, path: &str, invocation: &ResolvedInvocation) {
         let Some(row) = self.program_row(path) else { return };
         let node = &mut self.nodes[row];
+        node.waiting = None;
         let previous = node.pending.take().or(node.invocation.take());
         if previous.as_ref().is_some_and(|pending| pending.reviewed_key() != Some(invocation.approval_key())) {
             node.approval = None;
@@ -318,8 +322,8 @@ impl Run {
         }
     }
 
-    fn program_row(&self, path: &str) -> Option<usize> {
-        self.programs.iter().find_map(|(&row, program)| (program.exec.path == path).then_some(row))
+    pub(super) fn program_row(&self, path: &str) -> Option<usize> {
+        self.programs.iter().find_map(|(&row, program)| (!program.faulted && program.exec.path == path).then_some(row))
     }
 
     pub(super) fn program_env(&self, scope: usize, path: &str, item: Option<&str>) -> Vec<(String, String)> {
