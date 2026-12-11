@@ -17,6 +17,9 @@ concurrency:
 jobs:
   checks:
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
   setup:
     if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
