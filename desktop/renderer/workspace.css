@@ -277,6 +277,7 @@ body,
 .chat-header-row {
   min-block-size: 4rem;
   padding-inline: var(--spacing-6);
+  padding-block: var(--spacing-2);
 }
 
 .chat-details {
@@ -284,6 +285,7 @@ body,
 }
 
 .chat-title {
+  min-inline-size: 0;
   font-size: var(--text-heading-3-size);
   line-height: var(--text-heading-3-leading);
   font-weight: var(--text-heading-3-weight);
@@ -323,28 +325,52 @@ body,
   background: var(--color-background-surface);
 }
 
-.composer-context,
-.composer-context-leading,
-.composer-context-trailing,
-.composer-directory,
-.composer-directory-path,
+.session-context,
+.session-context-primary,
+.session-context-leading,
+.session-context-trailing,
+.session-context-project,
+.session-context-directory,
+.session-context-folder,
+.session-context-branch,
 .composer-status,
 .composer-status-primary {
   min-inline-size: 0;
 }
 
-.composer-context-leading,
-.composer-context-trailing,
+.session-context,
+.session-context-primary,
+.session-context-leading,
+.session-context-trailing,
+.session-context-directory,
 .composer-status-primary {
   max-inline-size: 100%;
 }
 
-.composer-directory > :first-child {
+.session-context-separator {
   flex: none;
 }
 
-.composer-branch {
+.session-context-trailing {
+  flex: 0 1 auto;
+}
+
+.standalone-composer-context {
+  inline-size: min(100%, var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
+  margin-inline: auto;
+  margin-block-end: var(--spacing-2);
+}
+
+.session-context-directory > svg {
   flex: none;
+}
+
+.session-context-folder {
+  flex: 0 1 auto;
+}
+
+.session-context-branch {
+  flex: 0 1 auto;
   max-inline-size: 45%;
 }
 

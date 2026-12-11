@@ -226,7 +226,7 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
   return (
     <>
       {options?.length ? (
-        <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="above"
+        <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="below"
           containerClassName="composer-harness" options={options} value={harness} isDisabled={starting || !harness}
           placeholder="No available harness" onChange={chooseHarness} />
       ) : (
@@ -306,13 +306,67 @@ interface ConversationOptions extends QueuedControls {
   onSettled: () => void;
 }
 
+type SessionContextProps = {
+  id: string | null;
+  title?: ReactNode;
+  project?: string | null;
+  harness?: string | null;
+  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+  newSession: NewSession;
+  canStart: boolean;
+  isSummary?: boolean;
+};
+
+function SessionContext({id, title, project, harness, context, newSession, canStart, isSummary = false}: SessionContextProps) {
+  const projectName = project?.trim() || (id?.startsWith('peer:') ? 'Remote workspace' : 'Local workspace');
+  const harnessLabel = harness ? (harnessNames[harness] ?? harness) : undefined;
+  const modeLabel = context?.mode && context.mode !== 'normal'
+    ? (context.mode === 'plan' ? 'Plan mode' : context.mode)
+    : undefined;
+  const showNewControls = !id && !isSummary;
+
+  return (
+    <VStack gap={1} className="session-context" aria-label="Session context">
+      <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="session-context-primary">
+        <HStack gap={2} vAlign="center" wrap="wrap" className="session-context-leading">
+          <Text type="supporting" color="secondary" maxLines={1} className="session-context-project">{projectName}</Text>
+          {title && <Text type="supporting" color="secondary" aria-hidden="true" className="session-context-separator">/</Text>}
+          {title}
+        </HStack>
+        {(showNewControls || harnessLabel || modeLabel) && (
+          <HStack gap={2} vAlign="center" wrap="wrap" className="session-context-trailing">
+            {showNewControls ? (
+              <>
+                <HarnessPicker {...newSession} />
+                <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
+                  isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />
+              </>
+            ) : (
+              harnessLabel && <Token size="sm" label={harnessLabel} className="session-context-harness" />
+            )}
+            {modeLabel && <Token size="sm" color={context?.mode === 'plan' ? 'yellow' : 'default'} label={modeLabel} className="session-context-mode" />}
+          </HStack>
+        )}
+      </HStack>
+      {context?.cwd && (
+        <HStack gap={2} vAlign="center" className="session-context-directory">
+          <Icon icon={FolderIcon} size="sm" color="secondary" />
+          <Text type="supporting" color="secondary" maxLines={1} className="session-context-folder">{context.cwd}</Text>
+          {context.branch && <Token size="sm" label={context.branch} className="session-context-branch" />}
+        </HStack>
+      )}
+    </VStack>
+  );
+}
+
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
-    | 'project' | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
-  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+    | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   voice: ReactNode;
   voiceTrigger: ReactNode;
+  cliReady: boolean;
   canStart: boolean;
+  onModelReady: (ready: boolean) => void;
   sendBlock?: string;
   feedback?: ConversationOptions['sendFeedback'];
   sending: boolean;
@@ -324,7 +378,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, context, voice, voiceTrigger, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, voice, voiceTrigger, editor, working, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -336,8 +390,6 @@ function Composer({options, context, voice, voiceTrigger, editor, working, canSt
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
-  const [modelReady, setModelReady] = useState(false);
-  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
   const canSubmit = hasDraftContent(draft) && !sending && (id !== null || !newSession.starting);
   const images = useMemo(() => activeImages(draft), [draft]);
   const attachedFiles = draft.files;
@@ -432,26 +484,6 @@ function Composer({options, context, voice, voiceTrigger, editor, working, canSt
 
   return (
     <VStack gap={2} className="composer-area">
-      <HStack className="composer-context" gap={3} vAlign="center" hAlign="between" wrap="wrap" aria-label="Session context">
-        <HStack gap={3} vAlign="center" wrap="wrap" className="composer-context-leading">
-          {id ? <Text color="secondary">{harnessNames[harness ?? ''] ?? harness}</Text> : <HarnessPicker {...newSession} />}
-          {options.project && <Text color="secondary" maxLines={1}>{options.project}</Text>}
-        </HStack>
-        {(context?.mode || !id) && (
-          <HStack gap={3} vAlign="center" wrap="wrap" className="composer-context-trailing">
-            {context?.mode && <Text color="secondary">{context.mode === 'normal' ? 'Normal' : context.mode}</Text>}
-            {!id && <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
-              isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
-          </HStack>
-        )}
-      </HStack>
-      {context?.cwd && <HStack gap={2} vAlign="center" className="composer-directory">
-        <Icon icon={FolderIcon} size="sm" color="secondary" />
-        <StackItem size="fill" className="composer-directory-path">
-          <Text color="secondary" maxLines={1}>{context.cwd}</Text>
-        </StackItem>
-        {context.branch && <Text color="secondary" maxLines={1} className="composer-branch">{context.branch}</Text>}
-      </HStack>}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
@@ -512,7 +544,7 @@ function Composer({options, context, voice, voiceTrigger, editor, working, canSt
           <>
             <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
-              onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
+              onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               voiceTrigger={voiceTrigger} />
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
@@ -647,21 +679,22 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
   read: TranscriptRead;
   shown: boolean;
   positions: Map<string, number>;
   needsInput: boolean;
   status?: string;
+  canStart: boolean;
+  isSummary: boolean;
   composer?: ReactNode;
   decisions?: ReactNode;
 };
 
-function Conversation({options, read, shown, positions, needsInput, status, composer, decisions}: ChatProps) {
-  const {title, project, compactNav, compactNew, retry, queued, withdrawQueued} = options;
+function Conversation({options, read, shown, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
+  const {title, project, harness, newSession, compactNav, compactNew, retry, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
-  const context = project?.trim() || 'Local workspace';
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
       {data
@@ -692,10 +725,9 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
         <HStack gap={3} vAlign="center" className="chat-header-row">
           {compactNav}
           <StackItem size="fill" className="chat-details">
-            <VStack gap={0}>
-              <Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>
-              <Text type="supporting" color="secondary" maxLines={1}>{context}</Text>
-            </VStack>
+            <SessionContext id={id} title={<Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>}
+              project={project} harness={id ? harness : newSession.harness || null}
+              context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />
           </StackItem>
           {status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
@@ -755,10 +787,12 @@ export function useConversationTiles(options: ConversationOptions) {
     lastTurn.current = {id, working};
   }, [id, data, working, onSettled]);
 
+  const [modelReady, setModelReady] = useState(false);
   const decisions = data?.decisions;
   const needsInput = Boolean(decisions?.length || (working && data?.status === 'Waiting') || (!data && waiting));
   const starting = !id && newSession.starting;
-  const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
+  const cliReady = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
+  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
   const sendBlock = id
     ? options.reconnecting ? 'Wait for the session to reconnect before sending.'
       : data?.disconnect ? 'Reconnect this session before sending.'
@@ -800,10 +834,11 @@ export function useConversationTiles(options: ConversationOptions) {
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} context={data}
+      {createPortal(<Composer options={options}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
-        working={working} canStart={canStart} sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
+        working={working} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
+        sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
           canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
@@ -831,7 +866,7 @@ export function useConversationTiles(options: ConversationOptions) {
     switch (tile) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} positions={positions}
-          needsInput={needsInput} status={status}
+          needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':
@@ -841,6 +876,10 @@ export function useConversationTiles(options: ConversationOptions) {
             {shown && (
               <>
                 {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError message={readFailed} retry={options.retry} />}
+                <VStack gap={0} className="standalone-composer-context">
+                  <SessionContext id={id} project={options.project} harness={id ? options.harness : newSession.harness || null}
+                    context={data} newSession={newSession} canStart={canStart} />
+                </VStack>
                 {composerSlot}
               </>
             )}
