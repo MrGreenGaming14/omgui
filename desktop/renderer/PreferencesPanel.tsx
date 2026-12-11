@@ -5,6 +5,7 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
+import {AgentDefinitionsScreen} from './AgentDefinitionsScreen';
 import {ThemeAppearance} from './ThemeAppearance';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type BusySendMode, type DocumentKey, type DocumentRow,
   type DocumentTab, type ModelRole, type PreferencesDocument, type PreferencesProject, type PreferencesSettings,
@@ -59,6 +60,7 @@ function useResource<T>(load: () => Promise<T>) {
   const [value, setValue] = useState<T>();
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
+  const reload = useCallback(() => setAttempt(n => n + 1), []);
   useEffect(() => {
     let active = true;
     setError(undefined);
@@ -69,7 +71,7 @@ function useResource<T>(load: () => Promise<T>) {
     });
     return () => { active = false; };
   }, [attempt, load]);
-  return {value, setValue, error, reload: () => setAttempt(n => n + 1)};
+  return {value, setValue, error, reload};
 }
 
 function LoadState({error, reload}: {error?: string; reload: () => void}) {
@@ -241,7 +243,7 @@ function DocumentConfigs({tab}: {tab: DocumentTab}) {
 
 const emptySelectors: Selectors = {candidates: [], fallbacks: []};
 
-function ModelRoles() {
+export function ModelRoles({revision}: {revision?: string} = {}) {
   const fetch = useCallback(() => window.omgui.preferencesModelRoles(), []);
   const {value, setValue, error, reload} = useResource(fetch);
   const [role, setRole] = useState('default');
@@ -253,6 +255,13 @@ function ModelRoles() {
   const selected: ModelRole | undefined = value?.find(item => item.role === role);
   const before = selected ? {candidates: selected.candidates, fallbacks: selected.fallbacks} : emptySelectors;
   const fields = draft ?? {candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')};
+  const loadedRevision = useRef(revision);
+  useEffect(() => {
+    if (!draft && loadedRevision.current !== revision) {
+      loadedRevision.current = revision;
+      reload();
+    }
+  }, [draft, revision, reload]);
 
   function select(next: string, custom: boolean) {
     setRole(next);
@@ -572,7 +581,8 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
     </nav>
     <section ref={contentRef} className="preferences-content" aria-label={activeTab} tabIndex={0}>
       {page === 'Settings' ? <Settings tab={settings} /> : config === 'Model roles' ? <ModelRoles /> : config === 'Tools & MCP' ? <Tools />
-        : <DocumentConfigs key={config} tab={config === 'Rules' ? 'rules' : config === 'Agents' ? 'agents' : 'skills'} />}
+        : config === 'Agents' ? <AgentDefinitionsScreen session={null} embedded />
+        : <DocumentConfigs key={config} tab={config === 'Rules' ? 'rules' : 'skills'} />}
     </section>
   </VStack>;
 }

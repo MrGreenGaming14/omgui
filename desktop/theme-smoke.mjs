@@ -1,6 +1,113 @@
 import assert from 'node:assert/strict';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+
+async function openAppearance(window, clickButton) {
+  window.focus();
+  window.webContents.focus();
+  await clickButton(window.webContents, 'Settings', 'nav');
+  await clickButton(window.webContents, 'Appearance');
+}
+
+async function selectTheme(contents, name, {expectPage, mouseClick}) {
+  const picker = await expectPage(contents, 'theme selector', ({point}) =>
+    point([...document.querySelectorAll('dialog[open] label')].find(l => l.textContent.trim() === 'Theme')?.control));
+  mouseClick(contents, picker);
+  mouseClick(contents, await expectPage(contents, name, ({point}, label) =>
+    point([...document.querySelectorAll('[role="option"]')].find(o => o.textContent.trim() === label)), name));
+  await expectTheme(contents, name, expectPage);
+}
+
+function expectTheme(contents, name, expectPage) {
+  return expectPage(contents, `${name} theme choice`, ({visible}, label) =>
+    [...document.querySelectorAll('dialog[open] [role="combobox"]')].some(c => visible(c) && c.innerText.trim() === label), name);
+}
+
+function settledPaint(contents) {
+  return contents.executeJavaScript('Promise.all(document.getAnimations().filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a => a.finished.catch(() => {}))).then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))');
+}
+
+const configFor = slug => `version = 1\nprofile = "${slug}"\n`;
+const manifestFor = (data, slug) => join(data, 'profiles', slug, 'profile.toml');
+
+export async function seedProfileContrast(data) {
+  for (const [slug, name] of [['design', 'Design workspace'], ['research', 'Research workspace']]) {
+    await mkdir(join(data, 'profiles', slug), {recursive: true});
+    await writeFile(manifestFor(data, slug), `name = "${name}"\n[theme]\nname = "dark"\n`);
+  }
+  await writeFile(join(data, 'config.toml'), configFor('design'));
+}
+
+async function replace(path, text) {
+  await writeFile(`${path}.new`, text);
+  await rename(`${path}.new`, path);
+}
+
+function luminance(rgb) {
+  const linear = channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  return 0.2126 * linear((rgb >> 16 & 255) / 255)
+    + 0.7152 * linear((rgb >> 8 & 255) / 255)
+    + 0.0722 * linear((rgb & 255) / 255);
+}
+
+function contrast(first, second) {
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+async function measureProfile(contents, {rect, color}, theme) {
+  const parsed = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+  assert.ok(parsed, `${theme}: expected opaque profile text, got ${color}`);
+  const foreground = Number(parsed[1]) << 16 | Number(parsed[2]) << 8 | Number(parsed[3]);
+  // Only the text run is captured: the dominant pixel is the dialog surface
+  // behind the text, including any compositing by Chromium.
+  const bitmap = (await contents.capturePage(rect)).toBitmap();
+  const counts = new Map();
+  for (let i = 0; i < bitmap.length; i += 4) {
+    const rgb = bitmap.readUInt32LE(i) & 0xffffff; // NativeImage's bitmap is BGRA on Linux.
+    counts.set(rgb, (counts.get(rgb) ?? 0) + 1);
+  }
+  const [background, count] = [...counts].reduce((max, pair) => pair[1] > max[1] ? pair : max, [0, 0]);
+  assert.ok(count > bitmap.length / 8, `${theme}: expected one rendered background behind the profile text`);
+  const base = luminance(background);
+  const ratio = contrast(luminance(foreground), base);
+  const rendered = [...counts.keys()].reduce((max, pixel) => Math.max(max, contrast(luminance(pixel), base)), 1);
+  const hex = rgb => `#${rgb.toString(16).padStart(6, '0')}`;
+  const description = `${theme}: ${hex(foreground)} on ${hex(background)}; WCAG ${ratio.toFixed(2)}:1, strongest rendered pixel ${rendered.toFixed(2)}:1`;
+  console.log(description);
+  assert.ok(ratio >= 4.5 && rendered >= 4.5, description);
+  return background;
+}
+
+export async function exerciseProfileContrast(window, data, ui) {
+  const contents = window.webContents;
+  const {clickButton, expectPage, screenshot} = ui;
+  const profile = name => expectPage(contents, `active workspace profile ${name}`, ({visible}, name) => {
+    const label = [...document.querySelectorAll('dialog[open][aria-label="Settings"] p[role="status"]')]
+      .find(element => visible(element) && element.innerText === `Active profile: ${name}`);
+    if (!label) return null;
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const {left, top, right, bottom} = range.getBoundingClientRect();
+    const x = Math.floor(left), y = Math.floor(top);
+    return {color: getComputedStyle(label).color, rect: {x, y, width: Math.ceil(right) - x, height: Math.ceil(bottom) - y}};
+  }, name);
+  await openAppearance(window, clickButton);
+  const backgrounds = [];
+  for (const theme of ['Light', 'Dark']) {
+    await selectTheme(contents, theme, ui);
+    await settledPaint(contents);
+    backgrounds.push(await measureProfile(contents, await profile('Design workspace'), theme));
+    await screenshot(contents, theme.toLowerCase());
+  }
+  assert.notEqual(...backgrounds, 'Light and Dark must paint different surfaces');
+
+  await replace(manifestFor(data, 'design'), 'name = "Design studio"\n[theme]\nname = "dark"\n');
+  await profile('Design studio');
+  await replace(join(data, 'config.toml'), configFor('research'));
+  await profile('Research workspace');
+  await expectTheme(contents, 'Dark', expectPage);
+  console.log('Active workspace profile smoke passed: both stock themes meet WCAG AA; profile rename and switch update without changing the theme');
+}
 
 // Runs inside the isolated smoke profile with a live draft in a detached Composer.
 export async function exerciseTheme(window, detached, data, draft, {clickButton, expectPage, mouseClick, pressKey, screenshot}) {
@@ -12,15 +119,10 @@ export async function exerciseTheme(window, detached, data, draft, {clickButton,
   await writeFile(parent, draw('#16324a', '#23374d'));
   await writeFile(join(folder, 'smoke-child.toml'), 'name = "Smoke child"\nextends = "smoke-parent"\n');
   async function select(name) {
-    window.focus(); main.focus();
-    await clickButton(main, 'Settings', 'nav');
-    await clickButton(main, 'Appearance');
-    const picker = await expectPage(main, 'theme selector', ({point}) => point([...document.querySelectorAll('dialog[open] label')].find(l => l.textContent.trim() === 'Theme')?.control));
-    mouseClick(main, picker);
-    mouseClick(main, await expectPage(main, name, ({point}, label) => point([...document.querySelectorAll('[role="option"]')].find(o => o.textContent.trim() === label)), name));
-    await expectPage(main, 'saved theme choice', ({visible}, label) => [...document.querySelectorAll('dialog[open] [role="combobox"]')].some(c => visible(c) && c.innerText.includes(label)), name);
+    await openAppearance(window, clickButton);
+    await selectTheme(main, name, {expectPage, mouseClick});
     if (name === 'Smoke child') {
-      await main.executeJavaScript('Promise.all(document.getAnimations().filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a => a.finished.catch(() => {}))).then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))');
+      await settledPaint(main);
       await screenshot(main, 'appearance');
     }
     pressKey(main, 'Escape');

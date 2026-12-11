@@ -29,6 +29,7 @@ static CATALOG: Mutex<()> = Mutex::new(());
 struct Snapshot {
     revision: String,
     active: String,
+    profile_name: Option<String>,
     variant: &'static str,
     choices: Vec<Choice>,
     values: wire::Values,
@@ -225,9 +226,13 @@ fn read(data: &Path, dark: bool, known: Option<&str>) -> Option<Snapshot> {
     let mut notices = Vec::new();
     if settings.is_err() { notices.push("Appearance preferences could not be read; using defaults".into()); }
     let profile = source.as_ref().map_err(|e| operation_error("Read active profile", e)).and_then(ProfileSource::profile);
-    let appearance = match profile {
-        Ok((profile, warnings)) => { notices.extend(warnings); profile.appearance }
-        Err(e) => { notices.push(e.to_string()); Appearance::default() }
+    let (appearance, profile_name) = match profile {
+        Ok((profile, warnings)) => {
+            notices.extend(warnings);
+            let name = (settings.is_ok() && !profile.name.trim().is_empty()).then_some(profile.name);
+            (profile.appearance, name)
+        }
+        Err(e) => { notices.push(e.to_string()); (Appearance::default(), None) }
     };
     let catalog = CATALOG.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     notices.extend(engine::scan_themes(&themes));
@@ -247,7 +252,7 @@ fn read(data: &Path, dark: bool, known: Option<&str>) -> Option<Snapshot> {
         notice.truncate(notice.floor_char_boundary(2048));
     }
     Some(Snapshot {
-        revision, active, variant: set.variant.as_str(), choices, values: wire.values,
+        revision, active, profile_name, variant: set.variant.as_str(), choices, values: wire.values,
         overrides: wire.overrides, sources: wire.sources, recipe_slots: wire.recipe_slots, notices, assets,
     })
 }

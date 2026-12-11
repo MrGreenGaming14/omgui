@@ -8,6 +8,26 @@
   inline-size: 100%;
 }
 
+.preferences-panel.standalone-domain {
+  block-size: 100%;
+  min-block-size: 0;
+  align-content: start;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  padding: var(--spacing-3);
+}
+
+.preferences-panel fieldset.preferences-fields {
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+}
+
+.preferences-panel .preferences-fields fieldset label:has(input[type='checkbox']) {
+  display: block;
+}
+
 .preferences-panel .preferences-content,
 .preferences-panel .preferences-fields {
   display: grid;
@@ -19,6 +39,7 @@
 .preferences-panel .preferences-actions {
   display: flex;
   flex-wrap: wrap;
+  flex-direction: row;
   align-items: center;
   gap: var(--spacing-2);
 }

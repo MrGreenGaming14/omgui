@@ -3,15 +3,17 @@ use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event
 use super::todo::{self, CurrentTodos};
 use crate::kit::TurnLedger;
 use omgui_contracts_base::agent_run::RunDetails;
+use omgui_contracts_base::session_activity::omp_bash_spill;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::{TEXT, native_attr};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 
 pub const COMMANDS: &str = "available_commands_update";
+pub const COMMANDS_SINCE: &str = "x-omgui-host-omp-commands-since";
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
 const COMMAND_OUTPUT: &str = "command_output";
 /// The native task tool whose structured feed carries run results; other tools'
@@ -20,6 +22,24 @@ const TASK_TOOL: &str = "task";
 pub const RENAME: &str = "/rename";
 const RENAMED: &str = "Session renamed to ";
 const OTHER: &str = "Other (type your own)";
+
+fn commands_key(raw: &Json) -> &'static str {
+    if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
+}
+
+/// Read only the newest advertisement. An empty, malformed or foreign update
+/// invalidates older capabilities rather than falling back to them.
+pub fn latest_commands(dom: &Dom, since: NodeId) -> Option<Vec<Json>> {
+    let listed = dom.iter().filter(|node| node.id >= since && node.kind == K::Ext
+        && node.str_attr(attr::TYPE) == Some(COMMANDS)).max_by_key(|node| node.id)?;
+    if listed.str_attr(attr::HARNESS) != Some(HARNESS) { return None; }
+    let mut raw: Json = serde_json::from_str(&listed.text).ok()?;
+    let key = commands_key(&raw);
+    match raw.get_mut(key)?.take() {
+        Json::Array(commands) => Some(commands),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Rename { #[default] Idle, Due, Sent, Done }
@@ -198,6 +218,7 @@ pub struct Mapper {
     status_items: BTreeMap<String, String>,
     current_message: Option<String>,
     commands: Option<Json>,
+    pub(super) native_output_scope: String,
     titled: bool,
     rename: Rename,
     retrying: Option<NodeId>,
@@ -207,7 +228,7 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), pending: None, delivered: HashMap::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
+        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), pending: None, delivered: HashMap::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, native_output_scope: String::new(), titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
@@ -625,6 +646,14 @@ impl Mapper {
                 attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
             }
             if let Some(result) = result {
+                if self.open.tools[id] == "bash" && let Some(spill) = omp_bash_spill(result) {
+                    let marker = if spill.is_empty() || self.native_output_scope.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}:{spill}", self.native_output_scope)
+                    };
+                    attrs.push((native_attr::OMP_FULL_OUTPUT, marker.into()));
+                }
                 w.insert(call, K::Result, attrs, tool_text(result))?;
             }
             self.open.pending_calls.remove(&call);
@@ -653,12 +682,12 @@ impl Mapper {
 
     fn unknown(&mut self, w: &DomWriter, raw: &Json) -> Result<()> {
         if raw["type"] == COMMANDS {
-            let commands = raw.get("commands").cloned().unwrap_or(Json::Null);
-            if self.commands.as_ref() != Some(&commands) {
-                self.commands = Some(commands);
+            let commands = raw.get(commands_key(raw)).unwrap_or(&Json::Null);
+            if self.commands.as_ref() != Some(commands) {
                 let mut raw = raw.clone();
                 raw.sort_all_objects();
                 w.ext(self.session(), HARNESS, COMMANDS, raw)?;
+                self.commands = Some(commands.clone());
             }
         } else if raw["type"] == COMMAND_OUTPUT {
             let text = raw["text"].as_str().unwrap_or_default();

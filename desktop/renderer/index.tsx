@@ -53,6 +53,7 @@ import {buttonShortcuts, type RendererActionHost} from './buttonActions';
 import {createActionSession} from './actionSession';
 import {placedButtons} from './profilesModel';
 import {profilesStore, useProfiles} from './profilesStore';
+import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from './DomainScreens';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
@@ -109,6 +110,7 @@ function Workspace() {
   const busyMessageMode = useDesktopPreferences();
   const [picker, setPicker] = useState(false);
   const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean} | null>(null);
+  const workspacePage = useRef<HTMLDialogElement>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
     if (name !== 'Usage') setPicker(false);
@@ -167,6 +169,7 @@ function Workspace() {
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
   const [focusRequest, setFocusRequest] = useState(0);
+  const composerEditor = useRef<HTMLTextAreaElement>(null);
   const [drafts] = useState(createDraftStore);
   const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
   const [sendingSessions] = useState(() => new Set<string>());
@@ -355,7 +358,8 @@ function Workspace() {
     refreshHistory();
   }, [refreshHistory]);
 
-  const dialogOpen = Boolean(picker || page || tileAuthor || shortcutsOpen);
+  const otherDialogOpen = Boolean(picker || tileAuthor || shortcutsOpen);
+  const dialogOpen = Boolean(page) || otherDialogOpen;
 
   const workbench = useRef<TileWorkbenchCommands>(null);
   const activeProfile = useProfiles().snapshot?.active ?? null;
@@ -389,6 +393,10 @@ function Workspace() {
 
   const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId) => {
     switch (command) {
+      case 'composer.focus':
+        setPage(null);
+        if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
+        break;
       case 'session.new':
         select(null);
         break;
@@ -421,7 +429,7 @@ function Workspace() {
         setShortcutsOpen(true);
         break;
     }
-  }, [compact, id, sections, select, showPicker]);
+  }, [compact, focusEditor, id, sections, select, showPicker]);
 
   const actionHost = useRef<Omit<RendererActionHost, 'notify'>>(null!);
   const [actionSession] = useState(createActionSession);
@@ -431,16 +439,11 @@ function Workspace() {
   const topbarButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'topbar') : [], [activeProfile]);
   const composerButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'composer') : [], [activeProfile]);
 
+  // The workbench dispatches built-in shortcuts; profile button chords only fill in what they leave free.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const options = {platform: navigator.platform, dialogOpen};
-      const match = matchShortcut(event, options);
-      if (match) {
-        if (match.scope !== 'workspace') return;
-        event.preventDefault();
-        runWorkspaceCommand(match.id);
-        return;
-      }
+      if (matchShortcut(event, options)) return;
       const button = matchCustomShortcut(event, buttonBindings, options);
       if (!button) return;
       event.preventDefault();
@@ -448,7 +451,7 @@ function Workspace() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [buttonBindings, dialogOpen, runButton, runWorkspaceCommand]);
+  }, [buttonBindings, dialogOpen, runButton]);
 
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
@@ -739,6 +742,7 @@ function Workspace() {
     drafts,
     updateDraft,
     focusRequest,
+    editor: composerEditor,
     revision: operation?.revision ?? 0,
     sending: operation?.send ?? false,
     interrupting: operation?.interrupt ?? false,
@@ -787,6 +791,7 @@ function Workspace() {
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable}
         initialSessionReady={selectedId !== undefined || history.status === 'error'} commandsRef={workbench}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
+        workspacePage={workspacePage} workspaceDialogOpen={otherDialogOpen} runWorkspaceCommand={runWorkspaceCommand}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
@@ -795,6 +800,12 @@ function Workspace() {
           : tile === 'surfaces' ? <SurfacesTile sessionId={id} isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
+          : tile === 'screen.models' ? <ModelsScreen session={id} isDetached={detached} visible={visible.has(tile)}
+              harness={id ? active?.harness ?? null : harness}
+              onOpenAccounts={() => setPage({name: 'Settings', accounts: true})} />
+          : tile === 'screen.agents' ? <AgentDefinitionsScreen session={id} visible={visible.has(tile)} />
+          : tile === 'screen.workflows' ? <WorkflowsScreen session={id} visible={visible.has(tile)}
+              harness={id ? active?.harness ?? null : harness} />
           : tile === 'screen.sessions' ? (
             <SessionsScreen
               history={history}
@@ -880,7 +891,7 @@ function Workspace() {
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
       {page && (page.name === 'Settings' || page.name === 'Configs' ? (
-        <Dialog aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
+        <Dialog ref={workspacePage} aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
           onOpenChange={open => { if (!open) setPage(null); }}>
           <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
             onOpenChange={open => { if (!open) setPage(null); }} />
@@ -888,7 +899,7 @@ function Workspace() {
             initialSettings={page.accounts ? 'Accounts' : undefined} />
         </Dialog>
       ) : (
-        <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+        <Dialog ref={workspacePage} aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
           onOpenChange={open => { if (!open) setPage(null); }}>
           <div className="page-dialog-body">
             {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : <UpdatesPanel />}

@@ -14,7 +14,7 @@ import {
   type FolderEntry, type GrantRow, type PeerRow, type PeersScreen, type PeersSnapshot, type Permission,
   type ResourceRow, type RemoteSessionRow, type SharedFolderRow, type StatusLine,
 } from '../shared/peers';
-import {DecisionCard} from './DecisionCard';
+import {DecisionCards} from './DecisionCard';
 import {MessageContent} from './ConversationContent';
 import {
   arrangeContacts, chosenFolderResource, emptyGrantForm, formatBytes, folderCrumbs, grantRequest, joinFolderPath,
@@ -659,8 +659,8 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
               <MessageContent role={message.role} text={message.text} sessionId={screen.session}
                 activity={message.activity} working={transcript.working} />
             </VStack>)}
-            {transcript.decisions.map(decision => <DecisionCard key={decision.id} decision={decision}
-              onAnswer={(values, reason) => window.omgui.peersAnswerRemoteDecision(screen.id, decision.id, values, reason)} />)}
+            <DecisionCards decisions={transcript.decisions}
+              onAnswer={(decision, values, reason) => window.omgui.peersAnswerRemoteDecision(screen.id, decision, values, reason)} />
           </VStack>}
         <Card>
           <VStack gap={2}>

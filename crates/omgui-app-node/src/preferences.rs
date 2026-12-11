@@ -643,7 +643,7 @@ struct Role<'a> { role: &'a str, #[serde(flatten)] selectors: Selectors }
 #[serde(deny_unknown_fields)]
 struct RoleEdit { role: String, before: Selectors, after: Selectors }
 
-fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
+pub(crate) fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
     let config = load(&store(lease.data_dir())?)?;
     let executable = config.harness.executable(omp::HARNESS).unwrap_or_else(|| Path::new("omp"));
     Ok(OmpLaunch { executable: executable.to_path_buf().into(), ..OmpLaunch::default() })

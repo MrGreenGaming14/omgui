@@ -66,6 +66,7 @@ border_width = 3
   await writeFile(manifest, 'name = "Work"\nunknown = "keep this"\n[theme]\nname = "child"\n[theme.color]\nok = "#00ff00"\n');
   let state = await read(dir);
   assert.equal(state.active, 'child');
+  assert.equal(state.profileName, 'Work');
   assert.equal(state.variant, 'light');
   assert.equal(state.values['color.accent'], '#2060a0');
   assert.equal(state.sources['color.accent'], 'Base layer');
@@ -98,6 +99,7 @@ border_width = 3
   await edit(dir, {kind: 'save', id: 'copied', name: 'Copied', includeSizing: false, extend: false});
   state = await read(dir);
   assert.equal(state.active, 'copied');
+  assert.equal(state.profileName, 'Work', 'saving a theme does not change the active profile');
   assert.equal(state.values['color.accent'], '#2060a0');
   assert.equal(state.values['text.body'], '21');
   assert.equal(state.overrides['color.ok'], undefined);
@@ -129,6 +131,23 @@ border_width = 3
   assert.equal(state.variant, 'dark', 'choosing System clears a legacy fixed preference');
   assert.equal((await read(dir, false, state.revision)).variant, 'light');
   assert.doesNotMatch(await readFile(config, 'utf8'), /color_scheme/);
+});
+
+test('active profile status tracks the selected workspace, not fallback theme preferences', async t => {
+  const dir = await workspace(t);
+  const config = join(dir, 'config.toml');
+  const initial = await read(dir);
+  assert.equal(initial.profileName, 'Default');
+  await writeFile(config, 'version = 1\nprofile = "research"\n');
+  const missing = await read(dir, true, initial.revision);
+  assert.equal(missing.profileName, null, 'a missing profile is not Default');
+  const profile = join(dir, 'profiles', 'research');
+  await mkdir(profile, {recursive: true});
+  await writeFile(join(profile, 'profile.toml'), 'name = "Research & Notes"\n');
+  const restored = await read(dir, true, missing.revision);
+  assert.equal(restored.profileName, 'Research & Notes');
+  await writeFile(config, 'version = 1\nprofile = []\n');
+  assert.equal((await read(dir, true, restored.revision)).profileName, null, 'invalid config cannot identify the active profile');
 });
 
 test('folder assets are bounded and inert; changes in parent assets reload the child', async t => {

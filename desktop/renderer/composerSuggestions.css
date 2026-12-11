@@ -1,0 +1,74 @@
+.composer-suggestion-anchor {
+  position: relative;
+}
+
+.composer-suggestions-popup {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 0;
+  inset-block-end: calc(100% + var(--spacing-1));
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-block-size: min(calc(8 * var(--spacing-8)), var(--composer-suggestions-available-height, 0rem));
+  overflow: hidden;
+  overscroll-behavior: contain;
+  border: var(--border-width) solid var(--color-border-emphasized);
+  border-radius: var(--radius-element);
+  background: var(--color-background-popover);
+  color: var(--color-text-primary);
+}
+
+.composer-suggestions-listbox {
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.composer-suggestions-status {
+  flex: none;
+  margin: 0;
+  padding: var(--spacing-1) var(--spacing-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-suggestions-listbox + .composer-suggestions-status {
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.composer-suggestion-option {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--spacing-2);
+  padding: var(--spacing-1) var(--spacing-2);
+  cursor: pointer;
+}
+
+.composer-suggestion-option[aria-selected='true'] {
+  background: var(--color-accent-muted);
+}
+
+.composer-suggestion-option[aria-selected='false']:hover {
+  background: var(--color-background-body);
+}
+
+.composer-suggestion-option :is(.composer-suggestion-label, .composer-suggestion-description) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+  .composer-suggestion-option[aria-selected='true'] {
+    outline: thin solid Highlight;
+    outline-offset: calc(-1 * var(--border-width));
+  }
+}

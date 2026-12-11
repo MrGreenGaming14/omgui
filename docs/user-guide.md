@@ -148,7 +148,7 @@ In Electron, open **Add tile → Profiles** to list profiles, switch, duplicate,
 
 Open **Add tile → Buttons** to run and edit the profile's button bars. A **Topbar** bar appears in the chat header, a **Composer** bar beside the composer controls (the bar with ID `pinned` comes first), and a **Tile** bar in the Buttons tile itself. Buttons run their steps through the same controls as the workspace; steps Electron cannot run are listed in the editor with the reason, and Rhai scripts run only in the Rust app.
 
-In Electron, open **Settings → Appearance → Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
+In Electron, **Settings → Appearance** shows the **Active profile** by name. Use **Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
 
 Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 

@@ -1,10 +1,22 @@
 import type {Transcript} from '../shared/api';
 
+function sameCommands(before: Transcript['commands'], after: Transcript['commands']) {
+  if (before === after) return true;
+  if (!before || !after || before.length !== after.length) return false;
+  return before.every(({name, description, aliases}, i) => {
+    const other = after[i];
+    return name === other.name && description === other.description && (aliases === other.aliases
+      || (aliases !== undefined && other.aliases !== undefined && aliases.length === other.aliases.length
+        && aliases.every((alias, j) => alias === other.aliases![j])));
+  });
+}
+
 export function sameTranscript(previous: Transcript, next: Transcript) {
   const before = previous.todos;
   const after = next.todos;
   return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
     && previous.disconnect === next.disconnect
+    && sameCommands(previous.commands, next.commands)
     && (before?.length ?? 0) === (after?.length ?? 0)
     && (!before?.length || before.every(({id, text, state, phase}, index) => {
       const other = after![index];
@@ -40,7 +52,7 @@ export function latestToolPreviewId(messages: Transcript['messages'], working: b
     const {id, role, activity} = messages[i];
     if (role !== 'tool' || !activity?.preview) continue;
     const {status, preview} = activity;
-    const queued = working && status === 'pending' && preview.kind === 'command';
+    const queued = working && preview.kind === 'command' && (status === 'pending' || status === 'awaiting-approval');
     if (queuedCommand === undefined) {
       if (!queued) return id;
       queuedCommand = id;

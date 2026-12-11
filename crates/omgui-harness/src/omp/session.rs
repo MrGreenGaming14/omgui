@@ -1,5 +1,5 @@
 use super::audio;
-use super::mapper::{Input, Mapper, RENAME, Reply};
+use super::mapper::{COMMANDS_SINCE, Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
@@ -659,7 +659,10 @@ impl OmpAdapter {
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
         let queue = state.queued_messages;
         let mut mapper = Mapper::new(root).titled(titled || config.named);
+        mapper.native_output_scope = state.session_id;
         if let Some((dom, rows)) = reopened {
+            // The new reader has not advertised anything yet; older RPC capabilities are history.
+            w.set(root, COMMANDS_SINCE, dom.next_id())?;
             mapper.todos = CurrentTodos::adopt(dom);
             if let Some(rows) = rows {
                 mapper.todos.replace(&w, root, rows)?;
@@ -767,8 +770,14 @@ impl Adapter for OmpAdapter {
         if session.request::<CancellationResult>(Command::Fork { entry_id: None }).await?.cancelled {
             return fail(Errc::Protocol, "omp cancelled fork");
         }
-        if let Some(path) = session.request::<rpc::SessionState>(Command::GetState).await?.session_file {
-            DomWriter::new(&*session.shared.sink).set(root, X_SESSION_FILE, path)?;
+        let state = session.request::<rpc::SessionState>(Command::GetState).await?;
+        let w = DomWriter::new(&*session.shared.sink);
+        if let Some(path) = state.session_file {
+            w.set(root, X_SESSION_FILE, path)?;
+        }
+        if !state.session_id.is_empty() {
+            w.set(root, attr::NATIVE_ID, state.session_id.as_str())?;
+            session.shared.mapper.locked().native_output_scope = state.session_id;
         }
         Ok(Box::new(session))
     }

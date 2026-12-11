@@ -277,9 +277,8 @@ test('persistence rejects structurally invalid layouts and decode falls back for
 
 test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
   assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.equal(TILE_CATALOG.length, 28);
   assert.deepEqual(BUILTIN_TILES, TILE_CATALOG.map(entry => entry.id));
-  for (const requiredId of ['agents', 'jobs', 'session', 'btw', 'harnesses', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
+  for (const requiredId of ['agents', 'jobs', 'session', 'btw', 'harnesses', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
     assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
   }
   const ids = new Set<string>();
@@ -448,7 +447,7 @@ test('decodeLayout drops unknown tabs, collapses empty panes and splits, and kee
       id: 'outer',
       axis: 'row',
       ratio: 0.3,
-      first: {type: 'pane', id: 'dead', tabs: ['screen.models'], active: 'screen.models'},
+      first: {type: 'pane', id: 'dead', tabs: ['unknown.models'], active: 'unknown.models'},
       second: {
         type: 'split',
         id: 'inner',

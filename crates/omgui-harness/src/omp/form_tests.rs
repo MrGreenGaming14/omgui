@@ -35,3 +35,20 @@ fn html_form_edge_cases() {
         assert_eq!(got_opts, *first_opts);
     }
 }
+
+#[test]
+fn required_dropdown_placeholder_is_not_an_answer() {
+    for (placeholder, blue_selected) in [
+        ("selected", false),
+        ("disabled", false),
+        ("disabled", true),
+    ] {
+        let selected = if blue_selected { " selected" } else { "" };
+        let html = format!(r#"<select name="color" required><option value="" {placeholder}>Choose…</option><option>Red</option><option{selected}>Blue</option></select>"#);
+        let schema: Value = serde_json::from_str(&parse(&html).schema).unwrap();
+        let color = &schema["properties"]["color"];
+        assert_eq!(schema["required"], json!(["color"]));
+        assert_eq!(color["oneOf"], json!([{"const": "Red", "title": "Red"}, {"const": "Blue", "title": "Blue"}]));
+        assert_eq!(color.get("default"), blue_selected.then(|| json!("Blue")).as_ref());
+    }
+}

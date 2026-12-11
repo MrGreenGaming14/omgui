@@ -127,6 +127,10 @@ export function createOmguiBridge(
       ? invoke(requests.deleteSession, args)
       : Promise.reject(new Error('Deleting a session requires a user gesture.')),
     transcript: (...args: unknown[]) => invoke(requests.transcript, args),
+    renderMermaidPreview: (...args: unknown[]) => invoke(requests.renderMermaidPreview, args),
+    copyFullOutput: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.copyFullOutput, args)
+      : Promise.reject(new Error('Copying the full output requires a user gesture.')),
     sentImage: (...args: unknown[]) => invoke(requests.sentImage, args),
     harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
     startSession: (...args: unknown[]) => invoke(requests.startSession, args),
@@ -143,9 +147,9 @@ export function createOmguiBridge(
     saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
     grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
     runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
-    probeSessionPng: (...args: unknown[]) => invoke(requests.probeSessionPng, args),
-    readSessionPng: (...args: unknown[]) => hasUserActivation()
-      ? invoke(requests.readSessionPng, args)
+    probeSessionImage: (...args: unknown[]) => invoke(requests.probeSessionImage, args),
+    readSessionImage: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.readSessionImage, args)
       : Promise.reject(new Error('Opening a local image requires a user gesture.')),
     listNoteProjects: (...args: unknown[]) => invoke(requests.listNoteProjects, args),
     chooseNoteProject: (...args: unknown[]) => hasUserActivation()

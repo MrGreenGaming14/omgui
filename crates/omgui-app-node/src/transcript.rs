@@ -1,6 +1,9 @@
-use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, attr, current_todos};
+use std::collections::HashMap;
+
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, answer, attr, current_todos};
 use omgui_core::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
+use omgui_harness::omp::{HARNESS, mapper::{COMMANDS_SINCE, latest_commands}};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
 
@@ -8,6 +11,7 @@ use crate::{sent_files, sent_images};
 
 pub(crate) fn project(dom: &Dom) -> Value {
     let root = dom.root();
+    let approvals = collect_approvals(dom);
     let mut latest_turn = None;
     let mut working = false;
     let mut current_activity = None;
@@ -18,19 +22,19 @@ pub(crate) fn project(dom: &Dom) -> Value {
                 if node.is_open_turn() {
                     working = true;
                     for child in dom.children(node.id) {
-                        consider_activity(&mut current_activity, child);
+                        consider_activity(dom, &approvals, &mut current_activity, child);
                     }
                 }
             }
             ElementKind::Job if is_shell(node) => {
                 if node.str_attr(attr::STATUS).and_then(JobStatus::parse) == Some(JobStatus::Running) {
                     working = true;
-                    consider_activity(&mut current_activity, node);
+                    consider_activity(dom, &approvals, &mut current_activity, node);
                 }
             }
             ElementKind::Message if is_omp_retry(node) => {
                 working = true;
-                consider_activity(&mut current_activity, node);
+                consider_activity(dom, &approvals, &mut current_activity, node);
             }
             _ => {}
         }
@@ -43,7 +47,7 @@ pub(crate) fn project(dom: &Dom) -> Value {
         Some(TurnStatus::Error) => "Error",
         _ => root.and_then(|root| root.str_attr(attr::STATUS)).unwrap_or_default().trim(),
     };
-    let messages = dom.iter().filter_map(|node| project_node(dom, node)).collect();
+    let messages = dom.iter().filter_map(|node| project_node(dom, &approvals, node)).collect();
     let mut view = Map::from_iter([
         ("messages".into(), Value::Array(messages)),
         ("status".into(), Value::String(status.to_owned())),
@@ -76,6 +80,27 @@ pub(crate) fn project(dom: &Dom) -> Value {
     Value::Object(view)
 }
 
+pub(crate) fn project_commands(dom: &Dom, binding_harness: Option<&str>) -> Option<Value> {
+    if binding_harness != Some(HARNESS) { return None; }
+    let root = dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some(HARNESS))?;
+    let since = root.int_attr(COMMANDS_SINCE).and_then(|id| u64::try_from(id).ok()).unwrap_or_default();
+    let commands = latest_commands(dom, NodeId(since))?.into_iter().filter_map(|mut command| {
+        let object = command.as_object_mut()?;
+        object.get("name")?.as_str()?;
+        object.retain(|key, value| match key.as_str() {
+            "name" => true,
+            "description" => value.is_string(),
+            "aliases" => value.as_array_mut().is_some_and(|aliases| {
+                aliases.retain(Value::is_string);
+                true
+            }),
+            _ => false,
+        });
+        Some(command)
+    });
+    Some(Value::Array(commands.collect()))
+}
+
 fn project_todo(node: &Node) -> Value {
     let state = node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending);
     let mut todo = serde_json::json!({
@@ -95,18 +120,124 @@ fn is_omp_retry(node: &Node) -> bool {
         && node.str_attr(attr::STATUS) == Some(MessageStatus::Streaming.as_str())
 }
 
+#[derive(Clone, Copy)]
+enum ApprovalBlock<'a> {
+    Waiting,
+    Denied(Option<&'a str>),
+    Cancelled,
+}
+
+#[derive(Default)]
+struct ApprovalLookup<'a> {
+    linked: HashMap<NodeId, (NodeId, Option<ApprovalBlock<'a>>)>,
+    unlinked: HashMap<NodeId, Vec<&'a Node>>,
+}
+
+impl<'a> ApprovalLookup<'a> {
+    fn block(&self, call: NodeId) -> Option<ApprovalBlock<'a>> {
+        self.linked.get(&call).and_then(|&(_, block)| block)
+    }
+
+    fn overlaps_unlinked_permission(&self, call: &Node) -> bool {
+        let Some(decisions) = self.unlinked.get(&call.parent) else { return false; };
+        if self.linked.contains_key(&call.id) || call_operation(call.str_attr(attr::TOOL).unwrap_or_default()).0 != "command" {
+            return false;
+        }
+        let started = call.int_attr(attr::STARTED);
+        let ended = call.int_attr(attr::ENDED);
+        decisions.iter().any(|decision| call.id < decision.id && (decision.created == 0 ||
+            started.is_none_or(|time| time <= decision.created) && ended.is_none_or(|time| time >= decision.created)))
+    }
+
+    fn shows_live_call(&self, dom: &Dom, call: &Node) -> bool {
+        self.block(call.id).is_none() && (!self.overlaps_unlinked_permission(call)
+            || shell_output(dom, call).is_some_and(|output| !output.is_empty()))
+    }
+}
+
+fn linked_call<'a>(dom: &'a Dom, node: &Node) -> Option<&'a Node> {
+    let call = |id| dom.get(id).filter(|node| node.kind == ElementKind::Call);
+    node.int_attr(attr::CALL).and_then(|id| call(NodeId(id.try_into().ok()?)))
+        .or_else(|| call(node.parent))
+}
+
+fn collect_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
+    let mut approvals = ApprovalLookup::default();
+    let Some(root) = dom.root() else { return approvals; };
+    let owner = root.str_attr(attr::NODE);
+    let mut record = |node: &'a Node| {
+        if node.str_attr(attr::KIND) != Some(DecisionKind::Approval.as_str()) { return; }
+        let Some(call) = linked_call(dom, node) else {
+            // OMP can omit a call ID when concurrent calls share a tool. A
+            // journaled permission choice makes their execution uncertain, but
+            // is not enough to assign a denial or name a denier for any of them.
+            if root.str_attr(attr::HARNESS) == Some("omp")
+                && node.attr(attr::OPTIONS).and_then(|options| options.as_list()).is_some_and(|options| {
+                    options.iter().any(|option| option.as_str() == Some(answer::DENY))
+                        && options.iter().any(|option| matches!(option.as_str(), Some(answer::ALLOW_ONCE | answer::ALLOW_SESSION)))
+                })
+            {
+                approvals.unlinked.entry(node.parent).or_default().push(node);
+            }
+            return;
+        };
+        // Use journal IDs, not tree order: a newer decision may be nested under the call.
+        // Keep resolved allows in the lookup too, so they supersede earlier denials.
+        let entry = approvals.linked.entry(call.id).or_insert((node.id, None));
+        if node.id < entry.0 { return; }
+        let choice = node.attr(attr::ANSWER).and_then(|values| values.as_list())
+            .and_then(|values| values.first()).and_then(|value| value.as_str());
+        let block = match node.str_attr(attr::STATUS).and_then(DecisionStatus::parse) {
+            Some(DecisionStatus::Waiting) => Some(ApprovalBlock::Waiting),
+            Some(DecisionStatus::Answered) if choice == Some(answer::DENY) => {
+                let by = node.str_attr(attr::BY).and_then(|by| {
+                    if Some(by) == owner { Some("the session owner") } else { summary_line(by) }
+                });
+                Some(ApprovalBlock::Denied(by))
+            }
+            Some(DecisionStatus::Cancelled) if !matches!(choice, Some(answer::ALLOW_ONCE | answer::ALLOW_SESSION)) =>
+                Some(ApprovalBlock::Cancelled),
+            _ => None,
+        };
+        *entry = (node.id, block);
+    };
+    // Decisions can sit under the session, a turn or a call. No traversal stack
+    // is needed, and the lookups allocate only when they find an approval.
+    for node in dom.children(root.id) {
+        match node.kind {
+            ElementKind::Decision => record(node),
+            ElementKind::Turn => for child in dom.children(node.id) {
+                match child.kind {
+                    ElementKind::Decision => record(child),
+                    ElementKind::Call => dom.children_of_kind(child.id, ElementKind::Decision).for_each(&mut record),
+                    _ => {}
+                }
+            },
+            _ => {}
+        }
+    }
+    approvals
+}
+
 type LiveActivity<'a> = (u8, NodeId, &'static str, Option<&'a str>);
 
-fn consider_activity<'a>(current: &mut Option<LiveActivity<'a>>, node: &'a Node) {
+fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mut Option<LiveActivity<'a>>, node: &'a Node) {
     let (priority, kind, detail) = match node.kind {
         ElementKind::Message if is_omp_retry(node) =>
             (3, "retry", Some(node.text.strip_prefix("Retrying ").unwrap_or(&node.text))),
         ElementKind::Ext if node.str_attr(attr::HARNESS) == Some("codex") && node.str_attr(attr::TYPE) == Some("retry") =>
             (3, "retry", Some(node.text.as_str())),
-        ElementKind::Call if node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str()) =>
+        ElementKind::Call if node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())
+            && approvals.shows_live_call(dom, node) =>
             (2, "tool", node.str_attr(attr::TOOL)),
-        ElementKind::Job if node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) =>
-            (2, "tool", Some(if is_shell(node) { "shell" } else { "agent task" })),
+        ElementKind::Job if node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) => {
+            let shell = is_shell(node);
+            if shell && (!approvals.linked.is_empty() || !approvals.unlinked.is_empty())
+                && linked_call(dom, node).is_some_and(|call| !approvals.shows_live_call(dom, call)) {
+                return;
+            }
+            (2, "tool", Some(if shell { "shell" } else { "agent task" }))
+        }
         ElementKind::Message if node.is_thinking() && node.str_attr(attr::STATUS) == Some(MessageStatus::Streaming.as_str()) =>
             (1, "thinking", None),
         _ => return,
@@ -117,10 +248,10 @@ fn consider_activity<'a>(current: &mut Option<LiveActivity<'a>>, node: &'a Node)
     }
 }
 
-fn project_node(dom: &Dom, node: &Node) -> Option<Value> {
+fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node) -> Option<Value> {
     match node.kind {
         ElementKind::Message => project_message(node),
-        ElementKind::Call => Some(project_call(dom, node)),
+        ElementKind::Call => Some(project_call(dom, approvals, node)),
         ElementKind::Job if !mirrors_shell_call(dom, node) => Some(project_job(node)),
         ElementKind::Ext => project_notice(node),
         _ => None,
@@ -233,7 +364,7 @@ fn call_operation(tool: &str) -> (&str, &str, &str) {
         (&["glob", "find", "ls"], "search", "Listed", "1 pattern"),
         (&["fetch", "webfetch", "web_fetch"], "file", "Fetched", "1 page"),
         (&["websearch", "web_search"], "search", "Searched the web for", "1 query"),
-        (&["task", "agent"], "agent", "Ran", "1 agent"),
+        (&["task", "agent"], "agent", "Ran", "1 agent call"),
     ];
     OPERATIONS.iter().find_map(|&(names, kind, verb, count)| {
         names.iter().any(|name| tool.eq_ignore_ascii_case(name)).then_some((kind, verb, count))
@@ -354,7 +485,8 @@ fn summary_line(text: &str) -> Option<&str> {
     text.trim().lines().next().map(str::trim_end)
 }
 
-fn project_call(dom: &Dom, call: &Node) -> Value {
+fn project_call(dom: &Dom, approvals: &ApprovalLookup<'_>, call: &Node) -> Value {
+    let approval = approvals.block(call.id);
     let tool = call.str_attr(attr::TOOL).unwrap_or("tool");
     let mut text = tool.to_owned();
     let title = call.str_attr(attr::TITLE).filter(|title| !title.trim().is_empty() && *title != tool);
@@ -363,6 +495,8 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
         text.push_str(title);
     }
     let (kind, verb, count) = call_operation(tool);
+    let call_status = call.str_attr(attr::STATUS).and_then(CallStatus::parse);
+    let started_at = call.int_attr(attr::STARTED);
     let preview_kind = match (kind, verb) {
         ("command", _) => Some("command"),
         ("file", "Edited") => Some("edit"),
@@ -374,6 +508,7 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
     let mut has_error_text = false;
     let mut result_error = false;
     for part in dom.children(call.id) {
+        if approval.is_some() && part.kind != ElementKind::Input { continue; }
         let is_error = part.kind == ElementKind::Result && part.bool_attr(attr::IS_ERROR) == Some(true);
         result_error |= is_error;
         if part.kind == ElementKind::Result {
@@ -397,40 +532,79 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
         text.push_str(":\n");
         text.push_str(&part.text);
     }
-    let status = call.str_attr(attr::STATUS).and_then(CallStatus::parse);
-    match status {
-        Some(CallStatus::Error) if !has_error_text => text.push_str("\n\nFailed"),
-        Some(CallStatus::Cancelled) => text.push_str("\n\n[interrupted]"),
-        _ => {}
-    }
-    let preview_input = input.zip(preview_kind).map_or_else(String::new, |(part, kind)| {
+    let recorded = result.or_else(|| (!call.text.is_empty()).then_some(call.text.as_str()));
+    let overlaps_permission = approvals.overlaps_unlinked_permission(call);
+    let job_output = (approval.is_none() && kind == "command" && (overlaps_permission || recorded.is_none_or(str::is_empty)))
+        .then(|| shell_output(dom, call)).flatten().filter(|output| !output.is_empty());
+    let recorded_output = recorded.filter(|output| !output.is_empty()).or(job_output).unwrap_or_default();
+    // A failed terminal result is not proof of execution when permission
+    // could not be linked. A successful result or actual shell progress is.
+    let uncertain = overlaps_permission && call_status != Some(CallStatus::Done)
+        && job_output.is_none() && !(result.is_some() && !result_error);
+    let before_execution = approval.is_some() || uncertain || kind == "command" && (
+        call_status == Some(CallStatus::Pending)
+            || call_status == Some(CallStatus::Cancelled) && started_at.is_none() && recorded_output.is_empty()
+    );
+    let status = match approval {
+        Some(ApprovalBlock::Waiting) => Some("awaiting-approval"),
+        Some(ApprovalBlock::Denied(by)) => {
+            text.push_str("\n\nDenied");
+            if let Some(by) = by {
+                text.push_str(" by ");
+                text.push_str(by);
+            }
+            text.push_str(" — not run");
+            Some("denied")
+        }
+        Some(ApprovalBlock::Cancelled) => {
+            text.push_str("\n\n[interrupted]");
+            Some(CallStatus::Cancelled.as_str())
+        }
+        None => {
+            match call_status {
+                Some(CallStatus::Error) if !has_error_text => text.push_str("\n\nFailed"),
+                Some(CallStatus::Cancelled) => text.push_str("\n\n[interrupted]"),
+                _ => {}
+            }
+            if uncertain && call_status == Some(CallStatus::Running) { Some("pending") }
+            else if !before_execution && result_error { Some("error") }
+            else { call_status.map(CallStatus::as_str) }
+        }
+    };
+    let denied = status == Some("denied");
+    let input_kind = preview_kind.filter(|kind| !denied || *kind == "command");
+    let preview_input = input.zip(input_kind).map_or_else(String::new, |(part, kind)| {
         preview_input(kind, part).unwrap_or_else(|| {
-            if kind == "command" || status == Some(CallStatus::Pending) { String::new() } else { part.text.clone() }
+            if kind == "command" || call_status == Some(CallStatus::Pending) { String::new() } else { part.text.clone() }
         })
     });
-    let command = if kind == "command" && title.is_none() {
-        summary_line(&preview_input).map(|line| format!("Ran {line}"))
-    } else { None };
+    let command = if kind == "command" { summary_line(&preview_input) } else { None };
     let file = if matches!(preview_kind, Some("write" | "edit")) {
         input.and_then(|input| json_field(&input.text, &["path", "file_path"]))
     } else { None };
-    let label = command.unwrap_or_else(|| {
-        let target = title.or(file.as_deref()).and_then(summary_line).unwrap_or(count);
+    let target = title.or(file.as_deref()).and_then(summary_line);
+    let label = if before_execution {
+        let (noun, target) = if kind == "command" { ("Command", command.or(target)) } else { (tool, target) };
+        target.map_or_else(|| noun.to_owned(), |target| format!("{noun}: {target}"))
+    } else {
+        let target = target.or(command).unwrap_or(count);
         if verb.is_empty() { target.to_owned() } else { format!("{verb} {target}") }
-    });
-    let status = if result_error { Some("error") } else { status.map(CallStatus::as_str) };
+    };
     let mut projected = row(call, "tool", text);
-    let meta = activity(kind, &label, status, duration(call, status));
-    projected["activity"] = if let Some(preview_kind) = preview_kind {
-        let output = result.or_else(|| (!call.text.is_empty()).then_some(call.text.as_str()))
-            .or_else(|| (preview_kind == "command").then(|| shell_output(dom, call)).flatten())
-            .unwrap_or_default();
-        let started_at = call.int_attr(attr::STARTED).filter(|_| status != Some("pending"));
+    let duration_ms = if before_execution { None } else { duration(call, status) };
+    let meta = activity(kind, &label, status, duration_ms);
+    // Render denial as detail text, not as the attempted tool's output.
+    projected["activity"] = if let Some(preview_kind) = preview_kind.filter(|_| !denied) {
+        let output = if before_execution { "" } else { recorded_output };
+        let started_at = started_at.filter(|_| !before_execution && status != Some("pending"));
         let path = file.or_else(|| if preview_kind == "edit" {
             single_patch_path(&preview_input).map(str::to_owned)
         } else { None });
         with_preview(meta, preview_kind, preview_input, output, path, started_at)
     } else { meta };
+    if !before_execution && let Some(full_output) = omgui_app::session_activity::full_output_ref(dom, call) {
+        projected["activity"]["fullOutput"] = serde_json::json!(full_output);
+    }
     projected
 }
 
@@ -596,6 +770,37 @@ mod tests {
         assert_eq!(done["messages"][0]["text"], "read\n\nResult:\nError:\n[interrupted]");
     }
 
+    #[test]
+    fn omp_task_batch_labels_the_call_and_keeps_same_type_jobs_separate() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        let call = w.insert(turn, ElementKind::Call, [(attr::TOOL, Attr::from("task")), (attr::STATUS, CallStatus::Done.into())], "").unwrap();
+        let input = r#"{"agent":"builder","tasks":[{"id":"build-a","task":"Build A"},{"id":"build-b","task":"Build B"}]}"#;
+        w.insert(call, ElementKind::Input, [(attr::FORMAT, "json")], input).unwrap();
+        w.insert(call, ElementKind::Result, [(attr::IS_ERROR, false)], "Batch finished.").unwrap();
+        let [first, second] = [("build-a", JobStatus::Done), ("build-b", JobStatus::Error)].map(|(id, status)| {
+            w.insert(turn, ElementKind::Job, [
+                (attr::KIND, Attr::from(JobKind::Subagent)), (attr::CALL, call.into()), (attr::ID, id.into()),
+                (attr::AGENT, "builder".into()), (attr::STATUS, status.into()),
+            ], "").unwrap()
+        });
+        assert_eq!(sink.with_dom(project)["messages"], json!([
+            {"id":call.to_string(), "role":"tool", "text":format!("task\n\nInput:\n{input}\n\nResult:\nBatch finished."),
+                "activity":{"kind":"agent","label":"Ran 1 agent call","status":"done","durationMs":null}},
+            {"id":first.to_string(), "role":"tool", "text":"builder",
+                "activity":{"kind":"agent","label":"Agent: builder","status":"done","durationMs":null}},
+            {"id":second.to_string(), "role":"tool", "text":"builder · Failed",
+                "activity":{"kind":"agent","label":"Agent: builder","status":"error","durationMs":null}},
+        ]));
+
+        w.set(call, attr::TITLE, "Build modules").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"][0]["activity"]["label"], "Ran Build modules");
+    }
+
     fn omp_preview_fixture() -> (MemorySink, Mapper) {
         let sink = MemorySink::new();
         let root = DomWriter::new(&sink).at(1).insert(NodeId::DOCUMENT, ElementKind::Session, [
@@ -607,6 +812,55 @@ mod tests {
     fn omp_frame(sink: &MemorySink, mapper: &mut Mapper, at: i64, frame: Value) -> Value {
         mapper.apply(Input::Frame(Incoming::from_json(frame)), &DomWriter::new(sink).at(at)).unwrap();
         sink.with_dom(project)
+    }
+
+    #[test]
+    fn projects_updates_from_both_omp_command_wire_shapes() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let commands = |harness| sink.with_dom(|dom| project_commands(dom, harness));
+        let first = json!([
+            {"name":"skill:Docs/write","description":"Write docs","aliases":["Write","write-docs"]},
+            {"name":"resume"}, {"name":"branch"}
+        ]);
+        omp_frame(&sink, &mut mapper, 2, json!({"type":"available_commands_update","commands":first}));
+        assert_eq!(commands(Some(HARNESS)), Some(first));
+        assert_eq!(commands(None), None, "history is not a live command source");
+        assert_eq!(commands(Some("acp")), None);
+
+        omp_frame(&sink, &mut mapper, 3, json!({"type":"available_commands_update","availableCommands":[
+            {"name":"/MiXeD","description":7,"aliases":["Raw",7],"internal":true},
+            {"aliases":["alias-without-a-name"]}
+        ]}));
+        assert_eq!(commands(Some(HARNESS)), Some(json!([{"name":"/MiXeD","aliases":["Raw"]}])));
+        omp_frame(&sink, &mut mapper, 4, json!({"type":"available_commands_update","availableCommands":[{"name":"new"}]}));
+        assert_eq!(commands(Some(HARNESS)), Some(json!([{"name":"new"}])));
+        omp_frame(&sink, &mut mapper, 5, json!({"type":"available_commands_update","availableCommands":[]}));
+        assert_eq!(commands(Some(HARNESS)), Some(json!([])));
+    }
+
+    #[test]
+    fn does_not_project_stale_or_foreign_omp_command_advertisements() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let writer = DomWriter::new(&sink);
+        let commands = || sink.with_dom(|dom| project_commands(dom, Some(HARNESS)));
+        let frame = json!({"type":"available_commands_update","commands":[{"name":"old"}]});
+        omp_frame(&sink, &mut mapper, 2, frame.clone());
+        assert_eq!(commands(), Some(json!([{"name":"old"}])));
+
+        let (root, since) = sink.with_dom(|dom| (dom.root().unwrap().id, dom.next_id()));
+        writer.set(root, COMMANDS_SINCE, since).unwrap();
+        assert_eq!(commands(), None, "a rebound session must advertise again");
+        omp_frame(&sink, &mut Mapper::new(root), 3, frame);
+        assert_eq!(commands(), Some(json!([{"name":"old"}])));
+
+        use omgui_harness::omp::mapper::COMMANDS;
+        writer.ext(root, "acp", COMMANDS, json!({"commands":[{"name":"foreign"}]})).unwrap();
+        assert_eq!(commands(), None, "a foreign update cannot revive the prior list");
+        writer.ext(root, HARNESS, COMMANDS, "{not json").unwrap();
+        assert_eq!(commands(), None, "a malformed update invalidates the inventory");
+        writer.set(root, attr::HARNESS, "acp").unwrap();
+        writer.ext(root, HARNESS, COMMANDS, json!({"commands":[{"name":"wrong-root"}]})).unwrap();
+        assert_eq!(commands(), None);
     }
 
     fn tool_block(index: u32, kind: &str, fields: Value) -> Value {
@@ -647,6 +901,199 @@ mod tests {
         assert_eq!(finished["messages"][0]["activity"]["durationMs"], 1_000);
         assert_eq!(finished["messages"][0]["activity"]["status"], "done");
         assert_eq!(finished["messages"][0]["activity"]["preview"]["output"], "two\n");
+    }
+
+    fn omp_bash_approval(sink: &MemorySink, mapper: &mut Mapper) -> Value {
+        omp_frame(sink, mapper, 100, json!({
+            "type":"tool_execution_start","toolCallId":"cmd","toolName":"bash","args":{"command":"pwd"}
+        }));
+        omp_frame(sink, mapper, 120, json!({
+            "type":"extension_ui_request","id":"approval","method":"select",
+            "title":"Allow tool: bash\nArguments: {\"command\":\"pwd\"}",
+            "options":["Approve Once","Deny"]
+        }))
+    }
+
+    fn answer_omp_approval(sink: &MemorySink, mapper: &mut Mapper, waiting: &Value, choice: &str, by: &str) -> Value {
+        let id = NodeId(waiting["decisions"][0]["id"].as_str().unwrap().parse().unwrap());
+        let reply = omgui_contracts_harness::Answer { values: vec![choice.into()], by: by.into(), reason: None };
+        mapper.answer(id, &reply, &DomWriter::new(sink).at(200)).unwrap();
+        sink.with_dom(project)
+    }
+
+    #[test]
+    fn omp_approval_waits_without_an_execution_clock_and_denial_survives_tool_end() {
+        const OWNER_NODE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for (by, display) in [("reviewer", "reviewer"), (OWNER_NODE, "the session owner")] {
+            let (sink, mut mapper) = omp_preview_fixture();
+            let root = sink.with_dom(|dom| dom.root().unwrap().id);
+            DomWriter::new(&sink).at(1).set(root, attr::NODE, OWNER_NODE).unwrap();
+            let waiting = omp_bash_approval(&sink, &mut mapper);
+            assert_eq!(waiting["messages"][0]["activity"], json!({
+                "kind":"command","label":"Command: pwd","status":"awaiting-approval","durationMs":null,
+                "preview":{"kind":"command","input":"pwd","output":""}
+            }));
+            assert!(waiting.get("composerActivity").is_none());
+
+            let denied = answer_omp_approval(&sink, &mut mapper, &waiting, answer::DENY, by);
+            assert_eq!(denied["decisions"], json!([]));
+            assert!(denied.get("composerActivity").is_none());
+            assert_eq!(denied["messages"][0]["id"], waiting["messages"][0]["id"]);
+            assert_eq!(denied["messages"][0]["activity"], json!({
+                "kind":"command","label":"Command: pwd","status":"denied","durationMs":null
+            }));
+            let detail = denied["messages"][0]["text"].as_str().unwrap();
+            assert!(detail.ends_with(format!("Denied by {display} — not run").as_str()));
+            assert!(!detail.contains(OWNER_NODE));
+
+            let settled = omp_frame(&sink, &mut mapper, 450, json!({
+                "type":"tool_execution_end","toolCallId":"cmd","isError":true,
+                "result":{"content":[{"type":"text","text":"The tool call was rejected."}]}
+            }));
+            assert_eq!(settled["messages"], denied["messages"]);
+        }
+    }
+
+    #[test]
+    fn omp_allowed_command_projects_its_actual_output_and_timing() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let waiting = omp_bash_approval(&sink, &mut mapper);
+        let allowed = answer_omp_approval(&sink, &mut mapper, &waiting, answer::ALLOW_ONCE, "reviewer");
+        assert_eq!(allowed["messages"][0]["activity"]["status"], "running");
+        let settled = omp_frame(&sink, &mut mapper, 450, json!({
+            "type":"tool_execution_end","toolCallId":"cmd",
+            "result":{"content":[{"type":"text","text":"/workspace\n"}]}
+        }));
+        assert_eq!(settled["messages"][0]["activity"], json!({
+            "kind":"command","label":"Ran pwd","status":"done","durationMs":350,
+            "preview":{"kind":"command","input":"pwd","output":"/workspace\n","startedAt":100}
+        }));
+    }
+
+    #[test]
+    fn latest_linked_approval_and_not_tool_text_determines_which_call_was_denied() {
+        let (sink, _) = omp_preview_fixture();
+        let root = sink.with_dom(|dom| dom.root().unwrap().id);
+        let w = DomWriter::new(&sink).at(1);
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        let make_call = || {
+            let call = w.insert(turn, ElementKind::Call, [
+                (attr::TOOL, Attr::from("bash")), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, 20i64.into()),
+            ], "").unwrap();
+            w.insert(call, ElementKind::Input, [(attr::FORMAT, "text")], "cat notes.txt").unwrap();
+            call
+        };
+        let approved = make_call();
+        let unassociated = make_call();
+        let denied_attrs = [
+            (attr::KIND, Attr::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Answered.into()),
+            (attr::ANSWER, vec![answer::DENY.to_owned()].into()), (attr::TITLE, "Allow tool: bash".into()),
+        ];
+        w.insert(turn, ElementKind::Decision, denied_attrs.clone().into_iter().chain([(attr::CALL, approved.into())]), "").unwrap();
+        w.insert(turn, ElementKind::Decision, denied_attrs, "").unwrap();
+        let latest = w.insert(approved, ElementKind::Decision, [
+            (attr::KIND, Attr::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+        ], "").unwrap();
+        let waiting = sink.with_dom(project);
+        assert_eq!(waiting["messages"][0]["activity"]["status"], "awaiting-approval");
+        assert_eq!(waiting["messages"][1]["activity"]["status"], "running");
+
+        w.at(25).answer(latest, vec![answer::ALLOW_ONCE.to_owned()], "reviewer", None).unwrap();
+        for call in [approved, unassociated] {
+            w.at(50).close(call, CallStatus::Error).unwrap();
+            w.insert(call, ElementKind::Result, [(attr::IS_ERROR, true)], "permission denied").unwrap();
+        }
+        let failed = sink.with_dom(project);
+        for (index, call) in [approved, unassociated].into_iter().enumerate() {
+            let row = &failed["messages"][index];
+            assert_eq!(row["id"], call.to_string());
+            assert_eq!(row["activity"], json!({
+                "kind":"command","label":"Ran cat notes.txt","status":"error","durationMs":30,
+                "preview":{"kind":"command","input":"cat notes.txt","output":"permission denied","startedAt":20}
+            }));
+        }
+    }
+
+    #[test]
+    fn omp_ambiguous_approval_keeps_unconfirmed_calls_neutral() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        omp_frame(&sink, &mut mapper, 80, json!({
+            "type":"tool_execution_start","toolCallId":"confirmed","toolName":"bash","args":{"command":"pwd -P"}
+        }));
+        let waiting = omp_bash_approval(&sink, &mut mapper);
+        assert_eq!(waiting["decisions"].as_array().unwrap().len(), 1);
+        assert!(waiting.get("composerActivity").is_none());
+        for (index, command) in ["pwd -P", "pwd"].into_iter().enumerate() {
+            assert_eq!(waiting["messages"][index]["activity"], json!({
+                "kind":"command","label":format!("Command: {command}"),"status":"pending","durationMs":null,
+                "preview":{"kind":"command","input":command,"output":""}
+            }));
+        }
+        answer_omp_approval(&sink, &mut mapper, &waiting, answer::DENY, "reviewer");
+        let failed = omp_frame(&sink, &mut mapper, 250, json!({
+            "type":"tool_execution_end","toolCallId":"cmd","isError":true,
+            "result":{"content":[{"type":"text","text":"The tool call was rejected."}]}
+        }));
+        assert_eq!(failed["messages"][1]["activity"], json!({
+            "kind":"command","label":"Command: pwd","status":"error","durationMs":null,
+            "preview":{"kind":"command","input":"pwd","output":""}
+        }));
+        assert!(!failed["messages"][1]["text"].as_str().unwrap().contains("reviewer"));
+        let ran = omp_frame(&sink, &mut mapper, 400, json!({
+            "type":"tool_execution_update","toolCallId":"confirmed","toolName":"bash",
+            "partialResult":{"content":[{"type":"text","text":"/work\n"}]}
+        }));
+        assert_eq!(ran["messages"][0]["activity"], json!({
+            "kind":"command","label":"Ran pwd -P","status":"running","durationMs":null,
+            "preview":{"kind":"command","input":"pwd -P","output":"/work\n","startedAt":80}
+        }));
+    }
+
+    #[test]
+    fn omp2_cancelled_command_without_start_time_keeps_recorded_output() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let session = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp2".into()),
+            (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(session, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "").unwrap();
+        let call = w.insert(turn, ElementKind::Call, [
+            (attr::TOOL, Attr::from("bash")), (attr::STATUS, CallStatus::Cancelled.into()),
+        ], "").unwrap();
+        w.insert(call, ElementKind::Input, [(attr::FORMAT, "text")], "printf ok").unwrap();
+        w.insert(call, ElementKind::Result, [(attr::IS_ERROR, false)], "ok").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"][0]["activity"], json!({
+            "kind":"command","label":"Ran printf ok","status":"cancelled","durationMs":null,
+            "preview":{"kind":"command","input":"printf ok","output":"ok"}
+        }));
+    }
+
+    #[test]
+    fn omp_interruption_before_approval_or_execution_does_not_claim_commands_ran() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        omp_bash_approval(&sink, &mut mapper);
+        omp_frame(&sink, &mut mapper, 130, tool_block(0, "toolcall_start", json!({
+            "block":{"id":"unfinished","name":"bash","arguments":{},"type":"toolCall"}
+        })));
+        let pending = omp_frame(&sink, &mut mapper, 140, tool_block(0, "toolcall_delta", json!({
+            "delta":"{\"command\":\"p"
+        })));
+        assert_eq!(pending["messages"][1]["activity"], json!({
+            "kind":"command","label":"Command: p","status":"pending","durationMs":null,
+            "preview":{"kind":"command","input":"p","output":""}
+        }));
+
+        let cancelled = omp_frame(&sink, &mut mapper, 150, json!({
+            "type":"prompt_result","agentInvoked":true,"status":"aborted"
+        }));
+        assert_eq!(cancelled["decisions"], json!([]));
+        for (index, command) in ["pwd", "p"].into_iter().enumerate() {
+            assert_eq!(cancelled["messages"][index]["activity"], json!({
+                "kind":"command","label":format!("Command: {command}"),"status":"cancelled","durationMs":null,
+                "preview":{"kind":"command","input":command,"output":""}
+            }));
+        }
     }
 
     #[test]

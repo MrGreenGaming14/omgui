@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, type ShortcutEvent, type ShortcutTarget} from './keymap';
+import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
 
 function keyEvent(overrides: Partial<ShortcutEvent> = {}): ShortcutEvent {
   return {
@@ -66,6 +66,8 @@ test('isMacPlatform and formatShortcut use platform-appropriate modifiers and la
   const byId = new Map(KEYMAP.map(entry => [entry.id, entry]));
   assert.equal(formatShortcut(byId.get('session.new')!.keys, 'Win32'), 'Ctrl+N');
   assert.equal(formatShortcut(byId.get('session.new')!.keys, 'MacIntel'), '⌘N');
+  assert.equal(formatShortcut(byId.get('composer.focus')!.keys, 'Linux x86_64'), 'Ctrl+L');
+  assert.equal(formatShortcut(byId.get('composer.focus')!.keys, 'MacIntel'), '⌘L');
   assert.equal(formatShortcut(byId.get('layout.lock.toggle')!.keys, 'Linux x86_64'), 'Ctrl+Shift+L');
   assert.equal(formatShortcut(byId.get('layout.lock.toggle')!.keys, 'MacIntel'), '⇧⌘L');
   assert.equal(formatShortcut(byId.get('session.next')!.keys, 'Win32'), 'Ctrl+Tab');
@@ -117,7 +119,97 @@ test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platfor
   assert.equal(matchShortcut(keyEvent({key: '/', code: 'Slash', metaKey: true}), {platform: 'MacIntel'})?.id, 'keymap.show');
 });
 
-test('matchShortcut does not query the DOM or layout for non-shortcut keys', () => {
+test('conversation find works from the composer without taking the sidebar chord or bypassing a picker', () => {
+  const ctrlFind = {key: 'f', code: 'KeyF', ctrlKey: true, target: mockTarget({tagName: 'TEXTAREA'})};
+  assert.equal(matchShortcut(keyEvent(ctrlFind), {platform: 'Linux x86_64'})?.id, 'conversation.find');
+  assert.equal(matchShortcut(keyEvent({...ctrlFind, ctrlKey: false, metaKey: true}), {platform: 'MacIntel'})?.id, 'conversation.find');
+  assert.equal(matchShortcut(keyEvent(ctrlFind), {platform: 'MacIntel'}), null);
+  assert.equal(matchShortcut(keyEvent({...ctrlFind, shiftKey: true}))?.id, 'sidebar.search');
+  assert.equal(matchShortcut(keyEvent({...ctrlFind, target: mockTarget({docQueryMatches: ['[popover]:popover-open']})})), null);
+});
+
+test('Live Agents and project navigation shortcuts work from the composer and transcript', () => {
+  for (const tagName of ['TEXTAREA', 'SECTION']) {
+    const target = mockTarget({tagName});
+    assert.equal(matchShortcut(keyEvent({key: 'a', code: 'KeyA', altKey: true, target}))?.id, 'panel.agents');
+    assert.equal(matchShortcut(keyEvent({key: 'a', code: 'KeyA', altKey: true, ctrlKey: true, target})), null);
+    assert.equal(matchShortcut(keyEvent({key: 'PageDown', ctrlKey: true, target}))?.id, 'project.next');
+    assert.equal(matchShortcut(keyEvent({key: 'PageUp', ctrlKey: true, target}))?.id, 'project.previous');
+  }
+  const target = mockTarget({tagName: 'TEXTAREA', docQueryMatches: ['dialog[open]']});
+  assert.equal(matchShortcut(keyEvent({key: 'a', code: 'KeyA', altKey: true, target})), null);
+});
+
+test('macOS Option+A can open Live Agents from the transcript without blocking å in the composer', () => {
+  const chord = {key: 'å', code: 'KeyA', altKey: true};
+  const options = {platform: 'MacIntel'};
+  assert.equal(matchShortcut(keyEvent({...chord, target: mockTarget({tagName: 'TEXTAREA'})}), options), null);
+  assert.equal(matchShortcut(keyEvent({...chord, target: mockTarget({tagName: 'SECTION'})}), options)?.id, 'panel.agents');
+});
+
+test('composer focus is global on the platform primary modifier without taking the layout lock chord', () => {
+  const chord = {key: 'l', code: 'KeyL', target: mockTarget({tagName: 'TEXTAREA'})};
+  const ctrl = {ctrlKey: true};
+  const cmd = {metaKey: true};
+  for (const [platform, primary, other] of [
+    ['Linux x86_64', ctrl, cmd],
+    ['MacIntel', cmd, ctrl],
+  ] as const) {
+    assert.equal(matchShortcut(keyEvent({...chord, ...primary}), {platform})?.id, 'composer.focus');
+    assert.equal(matchShortcut(keyEvent({...chord, ...other}), {platform}), null);
+    assert.equal(matchShortcut(keyEvent({...chord, ...primary, shiftKey: true}), {platform})?.id, 'layout.lock.toggle');
+  }
+});
+
+test('only composer focus can pass the exact Workspace page dialog', () => {
+  const workspacePage: ShortcutDialog = {getClientRects: () => [{}]};
+  const ownerDocument = {querySelectorAll: () => [workspacePage]};
+  const focusComposer = {key: 'l', code: 'KeyL', ctrlKey: true};
+  const options = {platform: 'Linux x86_64', workspacePage};
+  for (const target of [
+    {ownerDocument},
+    {ownerDocument, closest: (selector: string) => selector.includes('dialog') ? workspacePage : null},
+  ]) {
+    const event = keyEvent({...focusComposer, target});
+    assert.equal(matchShortcut(event, options)?.id, 'composer.focus');
+    assert.equal(matchShortcut(event, {platform: options.platform}), null);
+    assert.equal(matchShortcut(event, {...options, dialogOpen: true}), null);
+    assert.equal(matchShortcut(keyEvent({...focusComposer, shiftKey: true, target}), options), null);
+    assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true, target}), options), null);
+  }
+});
+
+test('composer focus still respects nested and unrelated dialogs and open popovers', () => {
+  const workspacePage: ShortcutDialog = {getClientRects: () => [{}]};
+  const otherDialog: ShortcutDialog = {getClientRects: () => [{}]};
+  const popover = {};
+  const ownerDocument = {querySelectorAll: () => [workspacePage]};
+  const focusComposer = {key: 'l', code: 'KeyL', ctrlKey: true};
+  for (const target of [
+    // A nearer dialog at the target, even if the document list only contains the page.
+    {ownerDocument, closest: (selector: string) => selector.includes('dialog') ? otherDialog : null},
+    {ownerDocument: {querySelectorAll: () => [workspacePage, otherDialog]}},
+    {ownerDocument, closest: (selector: string) => selector.includes('[popover]:popover-open') ? popover : null},
+    {ownerDocument: {...ownerDocument, querySelector: (selector: string) => selector.includes(':popover-open') ? popover : null}},
+  ]) {
+    assert.equal(matchShortcut(keyEvent({...focusComposer, target}), {workspacePage}), null);
+  }
+
+  const pageInsideDialog: ShortcutDialog = {
+    ...workspacePage,
+    parentElement: {closest: (selector: string) => selector.includes('dialog') ? otherDialog : null},
+  };
+  const pageAsPopover: ShortcutDialog = {
+    ...workspacePage,
+    matches: selector => selector.includes(':popover-open'),
+  };
+  for (const page of [pageInsideDialog, pageAsPopover]) {
+    const target = {closest: (selector: string) => selector.includes('dialog') ? page : null};
+    assert.equal(matchShortcut(keyEvent({...focusComposer, target}), {workspacePage: page}), null);
+  }
+});
+
+test('matchShortcut does not query the DOM or layout for non-shortcut or ignored events', () => {
   const calls: string[] = [];
   const target: ShortcutTarget = {
     closest() {
@@ -140,6 +232,7 @@ test('matchShortcut does not query the DOM or layout for non-shortcut keys', () 
       },
     },
   };
+  const focusComposer = {key: 'l', code: 'KeyL', ctrlKey: true};
 
   for (const event of [
     {key: 'x', code: 'KeyX'},
@@ -147,6 +240,11 @@ test('matchShortcut does not query the DOM or layout for non-shortcut keys', () 
     {key: 'N', code: 'KeyN', shiftKey: true},
     {key: 'z', code: 'KeyZ', ctrlKey: true},
     {key: 'n', code: 'KeyN', ctrlKey: true, altKey: true},
+    {key: 'l', code: 'KeyL'},
+    {...focusComposer, defaultPrevented: true},
+    {...focusComposer, isComposing: true},
+    {...focusComposer, keyCode: 229},
+    {...focusComposer, repeat: true},
   ]) {
     assert.equal(matchShortcut(keyEvent({...event, target})), null);
   }
@@ -214,4 +312,40 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
       'tile.focus.right',
     );
   }
+});
+
+test('command palette and tile catalog use the exact primary chords without stealing editing keys', () => {
+  const linux = {platform: 'Linux x86_64'};
+  const mac = {platform: 'MacIntel'};
+  const openPalette = {key: 'k', code: 'KeyK', ctrlKey: true};
+  const openCatalog = {key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true};
+  for (const [event, id] of [[openPalette, 'palette.toggle'], [openCatalog, 'panel.catalog']] as const) {
+    assert.equal(matchShortcut(keyEvent(event), linux)?.id, id);
+    assert.equal(matchShortcut(keyEvent({...event, ctrlKey: false, metaKey: true}), mac)?.id, id);
+    assert.equal(matchShortcut(keyEvent(event), mac), null);
+    for (const target of [
+      mockTarget({tagName: 'TEXTAREA'}),
+      mockTarget({isContentEditable: true}),
+      mockTarget({closestMatches: ['.xterm']}),
+      mockTarget({docQueryMatches: ['dialog[open]']}),
+    ]) {
+      assert.equal(matchShortcut(keyEvent({...event, target}), linux), null);
+    }
+  }
+  assert.equal(matchShortcut(keyEvent({...openPalette, shiftKey: true}), linux), null);
+  assert.equal(matchShortcut(keyEvent({...openCatalog, shiftKey: false}), linux), null);
+});
+
+test('the palette chord can close its own search dialog without overriding other dialogs', () => {
+  const commandPalette: ShortcutDialog = {};
+  const target: ShortcutTarget = {
+    tagName: 'INPUT',
+    closest: () => commandPalette,
+    ownerDocument: {querySelectorAll: () => [commandPalette]},
+  };
+  const chord = keyEvent({key: 'k', ctrlKey: true, target});
+  assert.equal(matchShortcut(chord, {commandPalette})?.id, 'palette.toggle');
+  assert.equal(matchShortcut(chord), null);
+  assert.equal(matchShortcut(chord, {commandPalette, dialogOpen: true}), null);
+  assert.equal(matchShortcut(keyEvent({key: 'p', ctrlKey: true, shiftKey: true, target}), {commandPalette}), null);
 });

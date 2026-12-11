@@ -1,5 +1,5 @@
-import type {Transcript} from './api';
-import {parseSessionId, parseTranscript, type Request} from './ipc';
+import type {FullOutputRef, Transcript} from './api';
+import {parseFullOutputRef, parseSessionId, parseTranscript, type Request} from './ipc';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
 
@@ -75,6 +75,7 @@ export interface BackgroundJobItem {
   canStop: boolean;
   output: string;
   outputPreview?: string;
+  fullOutput?: FullOutputRef;
 }
 
 export interface SessionActivitySnapshot {
@@ -409,6 +410,7 @@ function parseBackgroundJobItem(value: unknown, index: number): BackgroundJobIte
     canStop: value.canStop,
     output: value.output,
     ...(value.outputPreview === undefined ? {} : {outputPreview: value.outputPreview}),
+    ...(value.fullOutput === undefined ? {} : {fullOutput: parseFullOutputRef(value.fullOutput)}),
   };
 }
 
