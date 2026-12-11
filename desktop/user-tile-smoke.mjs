@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {readFile, readdir, writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {approvalTurn, interruptTurn, orchard, seedInterruptTurn, station} from './smoke-codex.mjs';
 
@@ -49,11 +50,12 @@ function expectCount(contents, expectPage, tile, count, caption = 'Tally score')
   }, tile, `${caption}: ${count}`);
 }
 
-function expectChecklist(contents, expectPage, checklist, rows = [], draft = '') {
+function expectChecklist(contents, expectPage, checklist, rows = [], draft = '', rejected = false) {
   const description = checklist ? `the original checklist pane with draft ${JSON.stringify(draft)} and rows ${JSON.stringify(rows)}`
     : 'a read-only checklist preview';
-  return expectPage(contents, description,
-    ({author, button, name, paneFor, ready, userTileFor, visible}, checklist, selector, rows, draft) => {
+  const warning = 'Input is too long. Use less text.';
+  return expectPage(contents, `${description}${rejected ? ' and a visible length warning' : ''}`,
+    ({author, button, name, paneFor, ready, userTileFor, visible}, checklist, selector, rows, draft, warning, rejected) => {
       const mount = checklist ? userTileFor(checklist.instance) : author?.querySelector('[aria-label="Live preview"]');
       if (!visible(mount)) return false;
       if (checklist) {
@@ -68,12 +70,15 @@ function expectChecklist(contents, expectPage, checklist, rows = [], draft = '')
       if (!labeled(input, 'New item') || !labeled(checkbox, 'All done') || !add || input.value !== draft ||
           !ready(input) || input.readOnly !== !checklist || ready(checkbox) !== !!checklist ||
           ready(add) !== (!!checklist && draft !== '')) return false;
+      const message = (input.getAttribute('aria-describedby') ?? '').split(/\s+/)
+        .map(id => document.getElementById(id)).find(node => node?.textContent.trim() === warning);
+      if (rejected ? !visible(message) || getComputedStyle(message).opacity !== '1' : message) return false;
       const items = [...mount.querySelectorAll('button')].filter(item => item !== add && visible(item));
       return items.length === rows.length && items.every((item, index) => {
         const [label, tone] = rows[index];
         return ready(item) && name(item) === label && item.querySelector('[data-tone]')?.dataset.tone === tone;
       });
-    }, checklist, newItemSelector, rows, draft);
+    }, checklist, newItemSelector, rows, draft, warning, rejected);
 }
 
 function assertPrivateTextAbsent(text, hide = privateText) {
@@ -391,21 +396,34 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     await expectPage(contents, 'focus in New item', ({userTileFor}, key, selector) =>
       document.activeElement === userTileFor(key)?.querySelector(selector), instance, newItemSelector);
   }
-  const [[pointerItem], [keyboardItem]] = completedChecklist;
-  const afterPointer = [[pointerItem, 'normal']];
-  await focusNewItem();
-  await contents.insertText(pointerItem);
-  await expectChecklist(contents, expectPage, checklist, [], pointerItem);
-  await clickButton(contents, 'Add', {userTile: instance});
-  await expectChecklist(contents, expectPage, checklist, afterPointer);
-
+  const [[keyboardItem], [pointerItem]] = completedChecklist;
+  const afterEnter = [[keyboardItem, 'normal']];
   await focusNewItem();
   // Enter must use the last edit without waiting for another host view.
   await contents.insertText(keyboardItem.slice(0, -1));
   await contents.insertText(keyboardItem.slice(-1));
   pressKey(contents, 'Enter');
-  await expectChecklist(contents, expectPage, checklist, [...afterPointer, [keyboardItem, 'normal']]);
-  await clickButton(contents, keyboardItem, {userTile: instance});
+  await expectChecklist(contents, expectPage, checklist, afterEnter);
+
+  await focusNewItem();
+  const prefix = pointerItem.slice(0, -1);
+  await contents.insertText(prefix);
+  await expectChecklist(contents, expectPage, checklist, afterEnter, prefix);
+  const {clipboard} = createRequire(import.meta.url)('electron');
+  // The UTF-8 bytes and escaped quotes together exceed the serialized event budget.
+  clipboard.writeText('💬'.repeat(4_075) + '"'.repeat(24));
+  try {
+    contents.paste();
+    await expectChecklist(contents, expectPage, checklist, afterEnter, prefix, true);
+    await screenshot(contents, 'checklist-limit');
+  } finally {
+    clipboard.clear();
+  }
+  await contents.insertText(pointerItem.slice(-1));
+  await expectChecklist(contents, expectPage, checklist, afterEnter, pointerItem);
+  await clickButton(contents, 'Add', {userTile: instance});
+  await expectChecklist(contents, expectPage, checklist, [...afterEnter, [pointerItem, 'normal']]);
+  await clickButton(contents, pointerItem, {userTile: instance});
   // The unchanged fixture toggles only when select sends the correct item ID.
   await expectChecklist(contents, expectPage, checklist, completedChecklist);
 

@@ -247,13 +247,18 @@ function isTileEventValue(kind: unknown, value: unknown): kind is TileEvent['kin
   }
 }
 
+export function fitsTileEventBudget(event: TileEvent): boolean {
+  return (typeof event.value !== 'string' || event.value.length <= MAX_TILE_EVENT_BYTES) &&
+    fitsUtf8(JSON.stringify(event), MAX_TILE_EVENT_BYTES);
+}
+
 function parseTileEvent(event: unknown): TileEvent | null {
   if (event === null) return null;
   if (hasExactKeys(event, ['kind', 'id', 'value'])) {
     const { kind, id, value } = event;
     if (isEventText(id) && isTileEventValue(kind, value)) {
       const parsed = { kind, id, value };
-      if (fitsUtf8(JSON.stringify(parsed), MAX_TILE_EVENT_BYTES)) return parsed;
+      if (fitsTileEventBudget(parsed)) return parsed;
     }
   }
   throw new TypeError('Invalid user tile event');

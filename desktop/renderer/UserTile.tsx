@@ -5,6 +5,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef, type UserTileInstance} from '../shared/api';
+import {fitsTileEventBudget} from '../shared/ipc';
 import {MessageContent} from './ConversationContent';
 import './userTile.css';
 
@@ -125,6 +126,7 @@ function TileChildren({node, interaction}: TileViewProps) {
 
 function TileInput({id, props, interaction}: {id: string; props: Record<string, unknown>; interaction?: Interaction}) {
   const [draft, setDraft] = useState<{value: string; sequence: number; wasControlled: boolean}>();
+  const [rejectedDraft, setRejectedDraft] = useState<string>();
   const scriptValue = text(props.value);
   const emit = interaction?.emit;
   // A stale reply cannot replace a newer keystroke. Once acknowledged, a
@@ -132,21 +134,36 @@ function TileInput({id, props, interaction}: {id: string; props: Record<string, 
   const local = draft && interaction && (draft.sequence > interaction.acknowledged ||
     (scriptValue === undefined && !draft.wasControlled)) ? draft : undefined;
   if (draft && !local) setDraft(undefined);
+  const displayed = local?.value ?? scriptValue ?? '';
+  if (rejectedDraft !== undefined && rejectedDraft !== displayed) setRejectedDraft(undefined);
+
+  const emitInput = emit && ((kind: 'change' | 'submit', value: string) => {
+    const event = {kind, id, value};
+    if (!fitsTileEventBudget(event)) {
+      setRejectedDraft(displayed);
+      return;
+    }
+    const sequence = emit(event);
+    if (sequence !== undefined) setRejectedDraft(undefined);
+    return sequence;
+  });
 
   const label = text(props.label) ?? '';
   const inline = props.inline === true;
   const placeholder = text(props.placeholder);
   return <TextInput label={label} isLabelHidden={inline} placeholder={placeholder || (inline ? label : undefined)}
-    type={props.secret === true ? 'password' : 'text'} value={local?.value ?? scriptValue ?? ''} isReadOnly={!emit}
-    onChange={emit && (value => {
-      const sequence = emit({kind: 'change', id, value});
+    type={props.secret === true ? 'password' : 'text'} value={displayed} isReadOnly={!emitInput}
+    statusVariant="detached" status={rejectedDraft === displayed
+      ? {type: 'warning', message: 'Input is too long. Use less text.'} : undefined}
+    onChange={emitInput && (value => {
+      const sequence = emitInput('change', value);
       if (sequence !== undefined) setDraft({value, sequence, wasControlled: scriptValue !== undefined});
     })}
-    onKeyDown={emit && (event => {
+    onKeyDown={emitInput && (event => {
       if (event.key !== 'Enter' || event.defaultPrevented ||
         event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       event.preventDefault();
-      if (!event.repeat) emit({kind: 'submit', id, value: event.currentTarget.value});
+      if (!event.repeat) emitInput('submit', event.currentTarget.value);
     })} />;
 }
 
