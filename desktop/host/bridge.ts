@@ -40,6 +40,18 @@ export function createOmguiBridge(
           name === 'processManagerConfirmStop') && !hasUserActivation()) {
         return Promise.reject(new Error('Controlling a workload requires a user gesture.'));
       }
+      if (name === 'importSession' && !hasUserActivation()) {
+        return Promise.reject(new Error('Importing a session requires a user gesture.'));
+      }
+      if (name === 'exportSession' && !hasUserActivation()) {
+        return Promise.reject(new Error('Exporting a session requires a user gesture.'));
+      }
+      if (name === 'chooseProjectFolder' && !hasUserActivation()) {
+        return Promise.reject(new Error('Choosing a project folder requires a user gesture.'));
+      }
+      if (name === 'setProjectFolder' && !hasUserActivation()) {
+        return Promise.reject(new Error('Changing a project folder requires a user gesture.'));
+      }
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
