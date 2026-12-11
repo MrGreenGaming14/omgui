@@ -25,7 +25,7 @@
 
 ## Sign-in or model requests fail
 
-In Electron, finding the `omp` executable does not verify model setup. If **Start session** is disabled because there is no default model, enter a `provider/model` ID and choose **Set model**, or configure a model in `omp` and choose **Reload choices**. If the model is configured only in your project, choose **Use a project’s model settings…** and select that folder. Starting a session this way does not send a draft.
+In Electron, finding the `omp` executable does not verify model setup. If **Start session** is disabled because there is no default model, select **Choose model** in the composer, enter a `provider/model` ID, and select **Set model**. Or configure a model in `omp` and select **Reload choices**. If the model is configured only in your project, choose **Use a project’s model settings…** and select that folder. Starting a session this way does not send a draft.
 
 Open **Sign in…** from the command palette, check the selected provider and harness, and finish any browser sign-in with the intended account. With OMP, check whether the provider also works in OMP itself; if it fails there, fix that sign-in or provider setup first. If sign-out says you're still signed in through another source, check the named source locally before changing anything. Never paste a token, API key, callback URL, or one-time code into a report. See [First run](first-run.md) for initial setup.
 

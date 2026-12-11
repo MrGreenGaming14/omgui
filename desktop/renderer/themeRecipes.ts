@@ -4,7 +4,7 @@ const select = ':is(:checked, [aria-selected="true"], [aria-pressed="true"], [da
 const disable = ':is(:disabled, [aria-disabled="true"], [disabled], [data-disabled="disabled"], :has(> :is(input, textarea, button):disabled))';
 const button = ':focus-visible';
 const entry = ':focus-within';
-const rowSelected = `:is(${select}, .session-entry[data-active="true"] .session-row)`;
+const rowSelected = `:is(${select}, .session-entry[data-active="true"])`;
 const normalButton = '.astryx-button:not(.new-session, .session-row, [data-omgui-recipe])';
 
 interface RecipeTarget {
@@ -22,8 +22,10 @@ const targets: RecipeTarget[] = [
   {part: 'button.new_session', selector: '.new-session', focus: button, cut: true},
   {part: 'button.danger', selector: `:is(${normalButton})[data-variant="destructive"]`, focus: button},
   {part: 'button.secondary', selector: `:is(${normalButton})[data-variant="secondary"]`, focus: button},
-  {part: 'button.ghost', selector: `:is(${normalButton}):is([data-variant="ghost"], [data-variant="tertiary"]):not(.transcript-activity-trigger), .tile-icon`, focus: button},
-  {part: 'button.row', selector: '.session-row, .astryx-selector-option-row, .astryx-dropdown-menu-item', focus: button, selection: rowSelected},
+  {part: 'button.ghost', selector: `:is(${normalButton}):is([data-variant="ghost"], [data-variant="tertiary"]):not(.transcript-activity-trigger), .tile-icon, .astryx-selector.session-control-trigger`,
+    focus: `:is(${button}, .session-control-trigger:has(> :focus-visible, > [aria-expanded="true"]))`},
+  {part: 'button.row', selector: '.session-entry, .astryx-selector-option-row, .astryx-dropdown-menu-item',
+    focus: `:is(${button}, .session-entry:has(> .session-row:focus-visible))`, selection: rowSelected},
   {part: 'button.activity', focus: button, selection: select},
   {part: 'button.tab', selector: '.astryx-tab, .astryx-segmented-control-item', focus: button, selection: select},
   {part: 'button.flat', selector: '.transcript-activity-trigger', focus: button},
@@ -47,7 +49,7 @@ const targets: RecipeTarget[] = [
   {part: 'input.bare', selector: '.astryx-command-palette-input, .astryx-selector-search .astryx-text-input', focus: entry},
   {part: 'editor.field', selector: '.astryx-text-area-control, textarea:not(.composer-input, .astryx-text-area-control, .astryx-text-area textarea)', focus: entry},
   {part: 'editor.bare', selector: '.composer-keyword-field, .astryx-chat-composer-input:not(:has(.composer-keyword-field))', focus: entry},
-  {part: 'pick.field', selector: '.astryx-selector, .preferences-fields select', focus: ':is(:focus-within, :has([aria-expanded="true"]))'},
+  {part: 'pick.field', selector: '.astryx-selector:not(.session-control-trigger), .preferences-fields select', focus: ':is(:focus-within, :has([aria-expanded="true"]))'},
   {part: 'check.box', selector: '.astryx-checkbox-indicator, .preferences-fields input[type="checkbox"]', focus: ':is(:focus-visible, .astryx-checkbox-input:focus-within .astryx-checkbox-indicator)', selection: `:is(${select}, [data-checked="indeterminate"])`, mode: 'check'},
   {part: 'slider.rail', selector: '.astryx-slider-track', mode: 'slider-rail'},
   {part: 'slider.handle', selector: '.astryx-slider-thumb', focus: button},
@@ -180,9 +182,24 @@ function cases(target: RecipeTarget): {state: Interaction; suffix: string}[] {
   return out;
 }
 
-export function paintRecipes(values: Record<string, string>, slots: Record<string, string>, scope: string,
+export function paintRecipes(values: Record<string, string>, slots: Record<string, string>, sources: Record<string, string>, scope: string,
   hasGround: boolean, add: (selector: string, paint: Declarations) => void) {
   const parts = new Map(targets.map(({part}) => [part, readSlots(values, slots, part)]));
+  // Like Rust's bare_look: an embedded editor shares its parent's surface unless
+  // the theme explicitly paints a field. Resolve provenance through the same
+  // interaction cascade so an inherited custom focus border still works.
+  const origins = new Map<string, Slots>();
+  for (const part of ['editor.bare', 'editor.field', 'input.bare', 'input.field']) {
+    const origin: Slots = {};
+    for (const [state, style] of Object.entries(parts.get(part)!)) {
+      const fields: Style = {};
+      for (const field of ['bg', 'border', 'border_width'] as const) {
+        if (style[field] !== undefined) fields[field] = sources[`style.${part}.${state}.${field}`]?.startsWith('Built-in (') ? 'builtin' : 'authored';
+      }
+      origin[state as State] = fields;
+    }
+    origins.set(part, origin);
+  }
   // Native effective values already distinguish a built-in ground that yields
   // to decoration from an intentionally opaque recipe. Plain uses its raw slot.
   if (hasGround && hex(values['style.container.ground.base.bg']) === '#00000000') {
@@ -211,6 +228,14 @@ export function paintRecipes(values: Record<string, string>, slots: Record<strin
     const base = compose(parts, target.part, {hover: false, pressed: false, focus: false, selected: false, disabled: false});
     for (const {state, suffix} of cases(target)) {
       const style = compose(parts, target.part, state);
+      if (target.part === 'editor.bare' || target.part === 'input.bare') {
+        const origin = compose(origins, target.part, state);
+        if (origin.bg !== 'authored') style.bg = 'transparent';
+        if (origin.border !== 'authored' && origin.border_width !== 'authored') {
+          style.border = 'transparent';
+          style.border_width = '0px';
+        }
+      }
       // Padding has layout semantics in Iced: state transitions don't reflow controls.
       style.padding_x = base.padding_x;
       style.padding_y = base.padding_y;

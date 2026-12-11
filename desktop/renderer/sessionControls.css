@@ -1,14 +1,24 @@
 .session-controls {
   min-inline-size: 0;
   color: var(--color-text-secondary);
+  max-inline-size: 100%;
 }
 
-.session-controls-fields > * {
-  min-inline-size: 0;
+.conversation-composer :has(> .session-controls, > * > .session-controls) {
+  align-items: flex-start;
 }
 
-.session-control-picker {
+.session-controls-fields > :is(.session-control-picker, .session-control-trigger, .session-control-delegated) {
+  min-inline-size: min(100%, calc(2 * var(--spacing-6)));
   max-inline-size: min(100%, 16rem);
+}
+
+.session-control-trigger {
+  padding-inline: var(--spacing-1);
+}
+
+.session-control-trigger.astryx-selector {
+  gap: var(--spacing-1);
 }
 
 .session-control-value {
@@ -22,9 +32,16 @@
   padding-inline: var(--spacing-2);
 }
 
-.session-model-id-field {
-  flex: 1;
-  min-inline-size: min(100%, 12ch);
+@container conversation-pane (width >= 22rem) {
+  .conversation-composer :has(> .session-controls) {
+    flex-wrap: nowrap;
+  }
+}
+
+@container conversation-pane (width < 22rem) {
+  .session-controls-fields {
+    flex-wrap: wrap;
+  }
 }
 
 .session-controls-message {
