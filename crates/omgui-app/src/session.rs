@@ -683,8 +683,12 @@ impl Application {
         let journal = {
             let mut state = slot.state.locked();
             if state.closing { return fail(Errc::Busy, "the session is already closing"); }
-            if expected.is_some_and(|binding| !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.running, binding))) {
-                return fail(Errc::Conflict, "the selected binding was retired");
+            if let Some(binding) = expected {
+                let Some(bound) = state.bound.as_mut().filter(|bound| Arc::ptr_eq(&bound.running, binding)) else {
+                    return fail(Errc::Conflict, "the selected binding was retired");
+                };
+                // Record pending deliveries while this binding's journal is still writable.
+                bound.prompts.reject_undelivered(&bound.writer);
             }
             let journal = self.reserve_journal_close(id)?;
             state.disconnect = expected.and_then(|_| state.bound.as_ref().and_then(Bound::closed_reason));

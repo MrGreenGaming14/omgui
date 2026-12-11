@@ -5,7 +5,7 @@ use omgui_contracts_harness::{Capabilities, DeliveryError, HarnessSession, Notic
 use omgui_core::{Dom, ElementKind, JobKind, JobStatus, Node, NodeId, PatchSink, TurnStatus, attr};
 use omgui_util::error::{Errc, Error};
 
-use crate::{Application, PromptMode};
+use crate::Application;
 use super::{DelegatedSend, Effects, Runtime, finish, jam};
 
 pub(crate) type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
@@ -179,8 +179,10 @@ pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender,
 /// Return custody only on a definite rejection; an uncertain send may already have landed.
 pub fn steer_notice(id: SessionId, prompt: Prompt, complete: impl FnOnce(&mut Runtime, &SessionId, bool) -> Effects + Send + 'static) -> Effects {
     Effects::job(move |app| async move {
-        let rejected = match app.send_with_mode(id.as_str(), prompt, Some(PromptMode::Steer)).await {
-            Ok(_) => false,
+        // The caller checked mid-turn support. Desktop queue admission would
+        // hold this urgent notice until the very turn it needs to steer ends.
+        let rejected = match app.send_with_delivery(id.as_str(), prompt).await {
+            Ok(()) => false,
             Err(error @ DeliveryError::Rejected(_)) => {
                 tracing::warn!(session = id.as_str(), error = %error.into_error(), "could not steer Jam notice");
                 true
