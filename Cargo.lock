@@ -4897,7 +4897,6 @@ version = "0.1.0"
 dependencies = [
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "process-wrap",
  "rhai",
  "serde",
