@@ -2,7 +2,7 @@ use super::prose::{self, Look, Streamed};
 use super::selection::selectable;
 use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
 use iced::alignment::Vertical;
-use iced::widget::{Space, button, column, container, row, rule, span, text};
+use iced::widget::{Id, Space, button, column, container, row, rule, span, text};
 use iced::{Element, Fill, Font, Padding};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, TodoState, attr};
 use omgui_ui_kit::icons::{self, Icon};
@@ -10,6 +10,7 @@ use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{format_bytes, format_clock, format_duration};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
 use omgui_ui_kit::widgets::{code, label, plain};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 const MAX_LINES: usize = 40;
@@ -34,6 +35,7 @@ pub struct RowCtx<'a> {
     pub(super) expand_activity: bool,
     /// The session's folder; file references inside it become links.
     pub root: Option<&'a std::path::Path>,
+    pub(super) footnote_target: &'a Cell<Option<Id>>,
 }
 
 impl RowCtx<'_> {
@@ -453,7 +455,7 @@ pub(super) fn assistant<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message
     let value = cx.node.text.as_str();
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
-        Some(streamed) => prose::view(streamed, value, cx.look, cx.root),
+        Some(streamed) => prose::view(streamed, value, cx.look, cx.root, cx.footnote_target),
         None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
     let col = column![quiet.then(|| author("Assistant", cx)), body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));

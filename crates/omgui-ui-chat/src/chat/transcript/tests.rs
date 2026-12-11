@@ -68,6 +68,69 @@ fn transcript_dom(user: &str, assistant: &str, system: Option<&str>) -> Dom {
 }
 
 #[test]
+fn clicking_footnotes_scrolls_to_the_matching_reply_below_the_fold() {
+    use iced::{Event, Point, Size, mouse, window};
+    use iced_test::selector::{Candidate, Target};
+    use omgui_core::{DomWriter, MemorySink, TurnStatus, Value};
+
+    let sink = MemorySink::new();
+    let writer = DomWriter::new(&sink);
+    let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("footnotes")), (attr::HARNESS, "test".into()),
+        (attr::NODE, "test".into()), (attr::CREATED, 1i64.into()),
+    ], "").unwrap();
+    let filler = "More context before the footnote.\n".repeat(28);
+    for (title, note) in [("First reference", "First destination"), ("Second reference", "Second destination")] {
+        let turn = writer.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done.as_str())], "").unwrap();
+        let body = format!("{title}\n\n[^same]\n\n{filler}\n[^same]: {note}");
+        writer.insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant.as_str())], &body).unwrap();
+    }
+    let tail = writer.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done.as_str())], "").unwrap();
+    writer.insert(tail, ElementKind::Message, [(attr::ROLE, Role::System.as_str())], &filler).unwrap();
+    let dom = sink.dom();
+    let mut state = State::default();
+    state.load(&dom);
+    // Start at the top as when reading back through a conversation.
+    let _ = state.restore(Some(0.0));
+    let view = state.view(&dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into());
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(800.0, 300.0), view);
+    let redraw = || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+    ui.simulate([redraw()]);
+
+    for (title, note, other) in [
+        ("First reference", "First destination", "Second destination"),
+        ("Second reference", "Second destination", "First destination"),
+    ] {
+        let reference = ui.find(title).unwrap().bounds();
+        assert!(ui.find(note).unwrap().visible_bounds().is_none(), "{note} starts below the fold");
+        // Iced may expose the escaped brackets as separate spans in the same link.
+        ui.click(move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { bounds, content, .. }
+                if bounds.y > reference.y && matches!(content, "[1]" | "[" | "[1" | "1" | "1]" | "]") =>
+                    Some(Target::from(candidate)),
+            _ => None,
+        }).unwrap();
+        assert!(ui.find(note).unwrap().visible_bounds().is_some(), "click brings {note} into view");
+        assert!(ui.find(other).unwrap().visible_bounds().is_none(), "does not land on {other}");
+        ui.simulate([redraw()]);
+    }
+    let before = ui.find("Second destination").unwrap().visible_bounds().unwrap().y;
+    ui.point_at(Point::new(200.0, 100.0));
+    ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 20.0 } })]);
+    let after = ui.find("Second destination").unwrap().visible_bounds().unwrap().y;
+    assert!(after > before, "the next wheel gesture scrolls from the note");
+
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(!messages.iter().any(|m| matches!(m, Message::Link(_))), "footnote clicks must not open an external link");
+    let offsets: Vec<_> = messages.iter().filter_map(|message| match message {
+        Message::Scrolled { metrics, direct: true } => Some(metrics.offset),
+        _ => None,
+    }).collect();
+    assert!(matches!(offsets.as_slice(), [first, second, wheel] if *first > 0.0 && second > first && wheel < second),
+        "both clicks and the next wheel gesture report real user scrolls: {offsets:?}");
+}
+
+#[test]
 fn delegated_messages_are_not_user_bubbles_and_cannot_rewind() {
     use omgui_core::{DomWriter, MemorySink, TurnStatus, Value};
     let sink = MemorySink::new();

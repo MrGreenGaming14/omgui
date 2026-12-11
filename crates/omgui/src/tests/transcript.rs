@@ -68,3 +68,40 @@ fn a_rebuilt_transcript_reporting_the_top_is_scrolled_back_not_saved() {
     let _ = scrolled(&mut test, 60.0, true);
     assert_eq!(test.app.sessions().get(id.as_str()).and_then(|s| s.scroll), Some(60.0), "scrolling after the restore is the user's again");
 }
+
+#[test]
+fn markdown_footnotes_render_with_their_own_assistant_replies() {
+    use crate::app::tests::TestApp;
+    use iced::Size;
+    use omgui_core::{Draft, ElementKind, PatchSink, attr};
+    use omgui_ui_shell::shell;
+
+    let mut test = TestApp::test("omp");
+    test.session("Show two replies with footnotes.");
+    let session = test.app.sessions().active().unwrap();
+    let writer = session.writer.clone().unwrap();
+    let turn = omgui_ui_session::sessions::turns(&session.dom).last().unwrap().id;
+    let replies = [
+        ("The onsite backup", "Stored in the locked cabinet."),
+        ("The offsite backup", "Stored in the branch office."),
+    ];
+    let nodes = replies.map(|(body, note)| writer.commit(Draft::insert(turn, ElementKind::Message, [
+        (attr::ROLE, "assistant"), (attr::KIND, "text"), (attr::STATUS, "done"),
+    ], format!("{body}[^1].\n\n[^1]: {note}"))).unwrap().node);
+    test.until("both assistant replies arrive", |app| {
+        let dom = &app.sessions().active().unwrap().dom;
+        nodes.iter().all(|&node| dom.contains(node))
+    });
+
+    for variant in ["light", "dark"] {
+        test.command(&format!("theme.{variant}"));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1000.0, 780.0), shell::view(&test.app));
+        let visible_y = |ui: &mut iced_test::Simulator<'_, AppMsg>, text: &str| ui.find(text).unwrap().visible_bounds().unwrap().y;
+        let [first, second] = replies.map(|(body, note)| (visible_y(&mut ui, body), visible_y(&mut ui, note)));
+        assert!(first.0 < first.1 && first.1 < second.0 && second.0 < second.1);
+        if let Some(dir) = std::env::var_os("OMGUI_FOOTNOTE_PROOF") {
+            let path = std::path::PathBuf::from(dir).join(format!("734-{variant}.png"));
+            assert!(ui.snapshot(&test.app.shell.theme).unwrap().matches_image(path).unwrap());
+        }
+    }
+}

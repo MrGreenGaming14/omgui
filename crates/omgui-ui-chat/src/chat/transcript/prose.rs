@@ -1,10 +1,11 @@
-use super::math;
+use super::{footnotes, math};
 use super::selection::Group;
 use super::table::{Width, Wrap};
 use super::Message;
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
+use iced::widget::Id;
 use iced::widget::{button, checkbox, column, container, row, scrollable, scrollable::{Direction, Scrollbar}, space, span};
 use iced::{Color, Element, Fill, Padding};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
@@ -18,19 +19,49 @@ use std::rc::Rc;
 pub struct Streamed {
     content: markdown::Content,
     math: bool,
+    footnotes: Option<Footnotes>,
     fed: usize,
+}
+
+#[derive(Debug)]
+struct Footnotes {
+    body: String,
+    notes: Vec<Note>,
+}
+
+#[derive(Debug)]
+struct Note {
+    id: Id,
+    source: String,
+    content: markdown::Content,
+}
+
+fn parse(text: &str) -> (markdown::Content, bool) {
+    let transformed = math::preprocess(text);
+    let content = markdown::Content::parse(&hard_breaks(transformed.as_deref().unwrap_or(text)));
+    (content, transformed.is_some())
+}
+
+fn has_definition_marker(text: &str) -> bool {
+    text.split(['\r', '\n']).any(|line| {
+        line.split_once("[^").is_some_and(|(_, label)| label.contains("]:"))
+    })
 }
 
 impl Streamed {
     pub fn new(text: &str) -> Self {
-        let transformed = math::preprocess(text);
-        let (math, src) = match transformed.as_deref() {
-            Some(t) => (true, t),
-            None => (false, text),
-        };
+        let footnotes = if has_definition_marker(text) { footnotes::rewrite(text) } else { None };
+        let (content, math) = parse(footnotes.as_ref().map_or(text, |notes| &notes.body));
+        let footnotes = footnotes.map(|footnotes| Footnotes {
+            body: footnotes.body,
+            notes: footnotes.notes.into_iter().map(|source| Note {
+                id: Id::unique(), content: parse(&source).0, source,
+            }).collect(),
+        });
         Self {
-            content: markdown::Content::parse(&hard_breaks(src)),
+            content,
             math,
+            footnotes,
             fed: text.len(),
         }
     }
@@ -41,7 +72,14 @@ impl Streamed {
     }
 
     pub fn append(&mut self, text: &str, chunk: &str) {
-        let incremental = !self.math && !chunk.contains('$') && self.fed + chunk.len() == text.len() && text.ends_with(chunk);
+        let incremental = !self.math && self.footnotes.is_none() && !chunk.contains('$')
+            && self.fed + chunk.len() == text.len() && text.ends_with(chunk)
+            && (!chunk.contains(':') || {
+                // Check the physical line carried over from the previous chunk, even
+                // when the opening bracket, label, and colon arrived separately.
+                let start = text[..self.fed].rfind(['\r', '\n']).map_or(0, |index| index + 1);
+                !has_definition_marker(&text[start..])
+            });
         if incremental { self.push(chunk) } else { *self = Self::new(text) }
     }
 
@@ -90,14 +128,37 @@ impl Look {
 }
 
 /// Renders assistant markdown; with a `root`, file references inside it become links.
-pub fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>) -> Element<'a, Message> {
-    let selection = Group::default();
-    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root, cell_cap: None };
-    selection.wrap(NativeTheme::wrap(markdown::view_with(streamed.items(), look.markdown, &prose)))
+pub(super) fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>, target: &'a Cell<Option<Id>>) -> Element<'a, Message> {
+    let markdown = |selection: &Group<'a>, source: &'a str, items: &'a [Item]| {
+        let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root, cell_cap: None };
+        markdown::view_with(items, look.markdown, &prose)
+    };
+    let Some(footnotes) = &streamed.footnotes else {
+        let selection = Group::default();
+        let body = markdown(&selection, source, streamed.items());
+        return selection.wrap(NativeTheme::wrap(body));
+    };
+    let selection = Group::with_link_handler(move |url| {
+        let Some(note) = url.strip_prefix(footnotes::LINK_PREFIX)
+            .and_then(|number| number.parse::<usize>().ok())
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| footnotes.notes.get(index)) else { return false };
+        target.set(Some(note.id.clone()));
+        true
+    });
+    let body = markdown(&selection, &footnotes.body, streamed.items());
+    let title = typed_plain("Footnotes", T::Caption).class(Some(Tone::Muted));
+    let notes = column(footnotes.notes.iter().enumerate().map(|(index, note)| {
+        let label = typed_plain(format!("[{}]", index + 1), T::Body).class(Some(Tone::Muted))
+            .size(look.markdown.text_size).line_height(LineHeight::from(line(LineRole::Prose)));
+        let body = markdown(&selection, &note.source, note.content.items());
+        container(row![label, body].spacing(sp(Sp::S))).id(note.id.clone()).into()
+    })).spacing(sp(Sp::S));
+    selection.wrap(NativeTheme::wrap(column![body, column![title, notes].spacing(sp(Sp::Xs))].spacing(sp(Sp::M))))
 }
 
 struct Prose<'a> {
-    selection: Group,
+    selection: Group<'a>,
     source: &'a str,
     code_index: Cell<usize>,
     text_color: Color,
@@ -108,7 +169,7 @@ struct Prose<'a> {
 fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option<String> {
     for item in items {
         match item {
-            Item::CodeBlock { code, .. } => {
+            Item::CodeBlock { code, language, .. } if language.as_deref() != Some("math") => {
                 if *index == 0 { return Some(code); }
                 *index -= 1;
             }

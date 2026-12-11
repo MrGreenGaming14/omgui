@@ -8,14 +8,17 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone, Default)]
-pub(in crate::chat::transcript) struct Group(Rc<Shared>);
+pub(in crate::chat::transcript) struct Group<'a>(Rc<Shared<'a>>);
+
+type LinkHandler<'a> = dyn Fn(&Uri) -> bool + 'a;
 
 #[derive(Default)]
-struct Shared {
+struct Shared<'a> {
     next: Cell<usize>,
     gesture: Cell<Gesture>,
     copying: Cell<bool>,
     copied: RefCell<String>,
+    link_handler: Option<Box<LinkHandler<'a>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,14 +50,24 @@ impl Gesture {
     }
 }
 
-impl Group {
-    pub(in crate::chat::transcript) fn text<'a, T: 'a>(&self, spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: LineHeight, font: Font, table_cell: bool) -> Element<'a, Message, T> {
+impl<'a> Group<'a> {
+    pub(in crate::chat::transcript) fn with_link_handler(handler: impl Fn(&Uri) -> bool + 'a) -> Self {
+        Self(Rc::new(Shared { link_handler: Some(Box::new(handler)), ..Shared::default() }))
+    }
+
+    pub(super) fn activate_link(&self, link: Uri, shell: &mut Shell<'_, Message>) {
+        if !self.0.link_handler.as_ref().is_some_and(|handler| handler(&link)) {
+            shell.publish(Message::Link(link));
+        }
+    }
+
+    pub(in crate::chat::transcript) fn text<T: 'a>(&self, spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: LineHeight, font: Font, table_cell: bool) -> Element<'a, Message, T> {
         let block = self.0.next.get();
         self.0.next.set(block + 1);
         Element::new(Selectable { spans, size, line_height, font, block, table_cell, group: self.clone() })
     }
 
-    pub(in crate::chat::transcript) fn wrap<'a>(self, body: Element<'a, Message>) -> Element<'a, Message> {
+    pub(in crate::chat::transcript) fn wrap(self, body: Element<'a, Message>) -> Element<'a, Message> {
         Element::new(SelectionArea { body, group: self })
     }
 
@@ -74,7 +87,7 @@ impl Group {
 
 struct SelectionArea<'a> {
     body: Element<'a, Message>,
-    group: Group,
+    group: Group<'a>,
 }
 
 impl Widget<Message, Theme, Renderer> for SelectionArea<'_> {

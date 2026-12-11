@@ -1,3 +1,4 @@
+mod footnotes;
 mod links;
 mod math;
 mod prose;
@@ -118,6 +119,7 @@ pub struct State {
     known: bool,
     follow: bool,
     scroll_input: Cell<scroll::Input>,
+    footnote_target: Cell<Option<widget::Id>>,
     /// Offset to put back once the rebuilt scrollable reports in; it starts at the top.
     restoring: Option<f32>,
     look: std::cell::Cell<prose::Look>,
@@ -154,6 +156,7 @@ impl Default for State {
             known: false,
             follow: true,
             scroll_input: Cell::default(),
+            footnote_target: Cell::default(),
             restoring: None,
             look: prose::Look::new(&tokens()).into(),
             line_length: None,
@@ -343,7 +346,7 @@ impl State {
         let assistant = self.assistants.get(&item.key);
         let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
         let entry_overrides = if self.expand_activity { &self.collapsed_entries } else { &self.expanded_entries };
-        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
+        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root, footnote_target: &self.footnote_target })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
@@ -388,7 +391,7 @@ impl State {
                 direct: input.get().direct,
             })
         });
-        let transcript = Element::new(scroll::InputSource { scrollable, input });
+        let transcript = Element::new(scroll::InputSource { scrollable, input, footnote_target: &self.footnote_target });
         // A rebuilt scrollable starts at the top whatever rebuilt it; the sensor reports each mount before it draws.
         let on_mount = map.clone();
         let transcript = sensor(transcript).key(0u64).on_show(move |_| on_mount(Message::Mounted));

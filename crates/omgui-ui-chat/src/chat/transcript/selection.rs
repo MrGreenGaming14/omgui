@@ -25,7 +25,7 @@ struct Selectable<'a> {
     font: Font,
     block: usize,
     table_cell: bool,
-    group: Group,
+    group: Group<'a>,
 }
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
                     && let Some(index) = press.link
                     && inside().and_then(|at| state.paragraph.hit_span(at)) == Some(index)
                     && let Some(link) = self.spans.get(index).and_then(|s| s.link.clone()) {
-                    shell.publish(Message::Link(link));
+                    self.group.activate_link(link, shell);
                 }
             }
             Event::Keyboard(_) if self.group.copying() => {
