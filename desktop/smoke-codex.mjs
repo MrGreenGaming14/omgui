@@ -19,6 +19,10 @@ export const activityTurn = {
   reply: 'The checklist covers irrigation, shade, and soil. The first check is to record the water use in the east beds.',
 };
 export const feedbackTurn = 'Inspect the station timetable';
+export const streamingTurn = {
+  prompt: 'Report on the orchard watering check',
+  chunks: ['The east beds are ready', ' for planting.', ' The drip lines are clear', ' and the soil is moist.'],
+};
 export const interruptTurn = {
   prompt: 'Pause this route survey',
   reply: 'I have started the route survey.',
@@ -165,6 +169,13 @@ async function serve() {
           finish('completed');
         } else if (text === localImageTurn.prompt) {
           finish('completed', localImageReply(process.cwd()));
+        } else if (text === streamingTurn.prompt) {
+          for (const [index, chunk] of streamingTurn.chunks.entries()) {
+            await checkpoint(`stream-${index}`);
+            delta(chunk);
+          }
+          await checkpoint('stream-finish');
+          finish('completed', streamingTurn.chunks.join(''));
         } else if (text === feedbackTurn) {
           notify('item/reasoning/summaryTextDelta', {turnId: active.id, itemId: 'plan', delta: 'Compare arrival times.'});
           await checkpoint('read-timetable');
