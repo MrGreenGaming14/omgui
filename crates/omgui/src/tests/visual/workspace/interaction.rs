@@ -128,6 +128,79 @@ fn chord(key: &str, modifiers: iced::keyboard::Modifiers) -> [Event; 2] {
     [Event::Keyboard(pressed), iced_test::simulator::release_key(key)]
 }
 
+#[test]
+fn workspace_ctrl_l_focuses_the_welcome_composer_before_the_first_chat() {
+    use iced::keyboard::Key;
+    use iced_test::simulator::{tap_key, typewrite};
+
+    let mut test = workspace();
+    test.send(Message::from(projects::Msg::Activate("demo".into())));
+    test.send(Message::Shell(shell_state::Msg::DismissNotice));
+    let main = window::Id::unique();
+    test.app.shell.windows.main = Some(main);
+    let mut renderer = tiny_skia();
+    let redraw = || Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let (cache, _, _) = frame(&mut test, &mut renderer, Cache::new(), &[
+        Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(WORKSPACE_SIZE)), redraw(),
+    ]);
+    let primary = test.app.shell.keymap.platform().primary();
+    let (cache, _, _) = frame(&mut test, &mut renderer, cache, &chord("l", primary));
+    let typed = std::iter::once(redraw()).chain(typewrite("Review the note.")).collect::<Vec<_>>();
+    let (cache, _, _) = frame(&mut test, &mut renderer, cache, &typed);
+    let edited = std::iter::once(redraw()).chain(tap_key(Key::Named(Named::ArrowLeft), None)).chain(typewrite("s")).collect::<Vec<_>>();
+    let (cache, _, _) = frame(&mut test, &mut renderer, cache, &edited);
+    let prompt = "Review the notes.";
+    assert_eq!(chat::draft_text(&test.app, None), prompt);
+    assert!(test.app.sessions().open.is_empty(), "focus and typing must not start a session");
+    assert!(test.app.shell.notice.is_none());
+
+    // Deliver Enter through the same focused widget, but run the session-start task on Tokio.
+    let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, &mut renderer);
+    let mut messages = Vec::new();
+    let enter = std::iter::once(redraw()).chain(tap_key(Key::Named(Named::Enter), None)).collect::<Vec<_>>();
+    ui.update(&enter, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+    drop(ui);
+    for message in messages { test.send(message); }
+    test.until("the first chat receives the draft", |app| app.sessions().active().is_some_and(|session| {
+        session.dom.iter().any(|node| node.is_user_message() && node.text == prompt)
+    }));
+    assert_eq!(test.app.sessions().active().unwrap().summary().unwrap().project.as_deref(), Some("demo"));
+}
+
+#[test]
+fn workspace_ctrl_l_closes_a_screen_but_does_not_focus_a_hidden_welcome_composer() {
+    use iced_test::simulator::typewrite;
+
+    let mut test = workspace();
+    test.app.profiles_mut().profile.chat_first = false;
+    let screen = shell::show_screen(&mut test.app, "projects");
+    test.run(screen);
+    assert_eq!(test.app.shell.screen, Some("projects"));
+    let main = window::Id::unique();
+    test.app.shell.windows.main = Some(main);
+    let mut renderer = tiny_skia();
+    let redraw = || Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let (cache, _, _) = frame(&mut test, &mut renderer, Cache::new(), &[
+        Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(WORKSPACE_SIZE)), redraw(),
+    ]);
+    let primary = test.app.shell.keymap.platform().primary();
+    let (cache, _, _) = frame(&mut test, &mut renderer, cache, &chord("l", primary));
+    assert!(test.app.shell.screen.is_none(), "Ctrl/Cmd+L closes the screen before focusing Chat");
+    let typed = std::iter::once(redraw()).chain(typewrite("Folder draft")).collect::<Vec<_>>();
+    let (cache, _, _) = frame(&mut test, &mut renderer, cache, &typed);
+    assert_eq!(chat::draft_text(&test.app, None), "Folder draft");
+    assert!(test.app.shell.notice.is_none());
+
+    // A layout with a separate, inactive Composer tab has no inline editor in Chat.
+    test.app.shell.tiles = Tiles::from_layout(&Layout {
+        main: Tile::Stack { tabs: vec!["chat".into(), "composer".into()], active: 0 },
+        hidden: Vec::new(), windows: Vec::new(),
+    });
+    let _ = frame(&mut test, &mut renderer, cache, &chord("l", primary));
+    assert_eq!(test.app.shell.notice.as_deref(), Some("Start or open a session to type a prompt"));
+    assert!(test.app.sessions().open.is_empty());
+}
+
 fn composer_typing(
     test: &mut TestApp, tab: &str, opened: impl FnOnce(&mut TestApp) -> Message, expected: &str,
 ) {

@@ -512,11 +512,14 @@ pub const COMMANDS: &[Command] = &[
         let pinned = sessions::focused_chat(app).map(SessionId::from);
         if pinned.is_none() { app.shell.screen = None }
         let target = pinned.or_else(|| app.sessions().active.clone());
-        let Some(conv) = target.and_then(|id| app.chat().convs.get(&Some(id))) else {
-            app.notify("Start or open a session to type a prompt");
-            return Task::none();
-        };
-        operation::focus(conv.composer.editor.clone())
+        // The welcome editor uses the None key, but a layout can hide it.
+        if (target.is_some() || omgui_ui_core::shell::composer_visible(app))
+            && let Some(conv) = app.chat().convs.get(&target)
+        {
+            return operation::focus(conv.composer.editor.clone());
+        }
+        app.notify("Start or open a session to type a prompt");
+        Task::none()
     })
     .keys(&[(C('l'), PRIMARY)]),
     Command::new("composer.more", "Open composer More actions", "Commands", |app, _| {
