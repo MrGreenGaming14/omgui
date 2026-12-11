@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station, steeringTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
-import {exerciseTheme} from './theme-smoke.mjs';
+import {exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
@@ -25,6 +25,7 @@ const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
+const profileContrastOnly = process.argv.includes('--profile-contrast-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -105,6 +106,11 @@ async function launch() {
     const electron = join(electronPackage, 'dist', executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
+    if (profileContrastOnly) {
+      await seedProfileContrast(appData(env));
+      return await childRun('Desktop active workspace profile contrast smoke', electron,
+        ['--disable-background-networking', script, '--profile-contrast-only'], electronEnv, 15_000);
+    }
     const realOmp = !askFormOnly && fullOutputOnly && !paneSplitMenuOnly && process.env.OMGUI_SMOKE_OMP;
     if (realOmp) {
       electronEnv.OMGUI_SMOKE_REAL_OMP = '1';
@@ -1275,11 +1281,17 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = resetLayoutOnly ? undefined : interceptSessionConsent(dialog);
+    const consent = resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window);
+      if (profileContrastOnly) {
+        await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        return exerciseProfileContrast(window, appData(), {clickButton, expectPage, mouseClick, screenshot});
+      }
       if (askFormOnly || liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
         await once(window.webContents, 'did-finish-load');
