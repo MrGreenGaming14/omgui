@@ -63,6 +63,13 @@ export interface ComposerActivity {
   detail?: string;
 }
 
+export interface TranscriptTodo {
+  id: string;
+  text: string;
+  state: 'pending' | 'in_progress' | 'done' | 'blocked' | 'cancelled';
+  phase?: string;
+}
+
 export interface Transcript {
   cwd?: string;
   branch?: string;
@@ -72,6 +79,7 @@ export interface Transcript {
   working: boolean;
   disconnect?: string;
   composerActivity?: ComposerActivity;
+  todos?: TranscriptTodo[];
   decisions: PendingDecision[];
 }
 

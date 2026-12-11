@@ -27,6 +27,41 @@ import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
 
+type Todo = NonNullable<Transcript['todos']>[number];
+
+const todoStatus: Record<Todo['state'], string> = {
+  pending: 'Pending',
+  in_progress: 'In progress',
+  done: 'Done',
+  blocked: 'Blocked',
+  cancelled: 'Cancelled',
+};
+
+const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['todos']}) {
+  if (!todos?.length) return null;
+
+  const done = todos.reduce((count, todo) => count + Number(todo.state === 'done'), 0);
+  return (
+    <details className="session-todos" open>
+      <summary>
+        <Text type="supporting" weight="semibold">Session todos</Text>
+        <Text type="supporting" color="secondary"> · {done} of {todos.length} done</Text>
+      </summary>
+      <ul className="todo-list" aria-label="Session todos" role="list">
+        {todos.map(({id, text, state, phase}) => (
+          <li key={id}>
+            <Text as="p" type="supporting">{text}</Text>
+            <Text as="p" type="supporting" color="secondary">
+              <Text type="inherit" className="todo-status" data-state={state}>{todoStatus[state]}</Text>
+              {phase && <> · Phase: {phase}</>}
+            </Text>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+});
+
 interface TranscriptRead {
   id: string | null;
   data?: Transcript;
@@ -287,7 +322,7 @@ interface ConversationOptions extends QueuedControls {
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
     | 'project' | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
-  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode' | 'todos'>;
   voice: ReactNode;
   canStart: boolean;
   sendBlock?: string;
@@ -395,6 +430,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
         </StackItem>
         {context.branch && <Text color="secondary" maxLines={1} className="composer-branch">{context.branch}</Text>}
       </HStack>}
+      {id && context && <SessionTodos key={id} todos={context.todos} />}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}

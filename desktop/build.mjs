@@ -36,3 +36,5 @@ await Promise.all([
 await copyFile(new URL('renderer/index.html', desktop), new URL('dist/renderer/index.html', desktop));
 await copyFile(new URL('node_modules/@fontsource/jetbrains-mono/LICENSE', desktop),
   new URL('dist/renderer/assets/JetBrains-Mono-LICENSE.txt', desktop));
+await copyFile(new URL('node_modules/@fontsource/noto-color-emoji/LICENSE', desktop),
+  new URL('dist/renderer/assets/Noto-Color-Emoji-LICENSE.txt', desktop));

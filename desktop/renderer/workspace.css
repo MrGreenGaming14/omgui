@@ -346,6 +346,46 @@ body,
   max-inline-size: 45%;
 }
 
+.session-todos {
+  min-inline-size: 0;
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.session-todos > summary {
+  cursor: pointer;
+  padding-block: var(--spacing-1);
+}
+
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 var(--spacing-2);
+  max-block-size: min(24dvh, var(--omgui-layout-todos-height, 24dvh));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+}
+
+.todo-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  align-items: baseline;
+  column-gap: var(--spacing-3);
+  padding-block: var(--spacing-1);
+}
+
+.todo-list > li + li {
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.todo-status[data-state='done'] {
+  color: var(--omgui-color-done, var(--color-text-success));
+}
+
+.todo-status[data-state='blocked'] {
+  color: var(--color-text-warning);
+}
+
 .composer-send-actions {
   flex: none;
   margin-inline-start: auto;
@@ -508,7 +548,7 @@ body,
   border: 0;
   border-radius: var(--radius-container);
   background: var(--preview-fill);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: 'JetBrains Mono', var(--font-family-code);
   font-size: var(--text-code-size);
   font-weight: 500;
   line-height: 1.4;

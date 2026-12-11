@@ -1,4 +1,4 @@
-use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TurnStatus, attr};
+use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, attr, current_todos};
 use omgui_core::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
 use serde::{Deserialize, de::IgnoredAny};
@@ -50,6 +50,10 @@ pub(crate) fn project(dom: &Dom) -> Value {
         ("working".into(), Value::Bool(working)),
         ("decisions".into(), Value::Array(crate::decisions::pending(dom))),
     ]);
+    let todos = current_todos(dom);
+    if !todos.is_empty() {
+        view.insert("todos".into(), Value::Array(todos.into_iter().map(project_todo).collect()));
+    }
     if let Some((_, _, kind, detail)) = current_activity {
         let mut activity = serde_json::json!({ "kind": kind });
         if let Some(detail) = detail.and_then(summary_line) {
@@ -70,6 +74,19 @@ pub(crate) fn project(dom: &Dom) -> Value {
         }
     }
     Value::Object(view)
+}
+
+fn project_todo(node: &Node) -> Value {
+    let state = node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending);
+    let mut todo = serde_json::json!({
+        "id": node.id.to_string(),
+        "text": node.text,
+        "state": state.as_str(),
+    });
+    if let Some(phase) = node.str_attr(attr::PHASE) {
+        todo["phase"] = Value::String(phase.to_owned());
+    }
+    todo
 }
 
 fn is_omp_retry(node: &Node) -> bool {
@@ -700,6 +717,46 @@ mod tests {
             Some("src/notes#draft.tsx"));
         assert_eq!(single_patch_path("--- a/src/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old"), Some("src/old.ts"));
         assert_eq!(single_patch_path("*** Add File: src/new.ts\n+new\n[docs/notes.md#ABCD]\nREM"), None);
+    }
+
+    #[test]
+    fn projects_current_todos_in_dom_order() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "claude-code".into()),
+            (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        w.insert(turn, ElementKind::Todo, [(attr::STATE, TodoState::Done)], "Historical todo").unwrap();
+        w.insert(root, ElementKind::Todo, [(attr::ORIGIN, "app")], "Application plan").unwrap();
+        assert!(sink.with_dom(project).get("todos").is_none());
+
+        w.insert(turn, ElementKind::Todo, [(attr::TODO_SERIES, "task-a")], "Old task revision").unwrap();
+        let pending = w.insert(root, ElementKind::Todo, [(attr::ORIGIN, "harness")], "Pending").unwrap();
+        let active = w.insert(root, ElementKind::Todo, [
+            (attr::ORIGIN, Attr::from("harness")), (attr::STATE, TodoState::InProgress.into()), (attr::PHASE, "Build phase".into()),
+        ], "In progress").unwrap();
+        let blocked = w.insert(turn, ElementKind::Todo, [
+            (attr::TODO_SERIES, Attr::from("task-b")), (attr::STATE, TodoState::Blocked.into()),
+        ], "Blocked").unwrap();
+        let next = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        let done = w.insert(next, ElementKind::Todo, [
+            (attr::TODO_SERIES, Attr::from("task-a")), (attr::STATE, TodoState::Done.into()),
+        ], "Revised task").unwrap();
+        let cancelled = w.insert(root, ElementKind::Todo, [
+            (attr::ORIGIN, Attr::from("harness")), (attr::STATE, TodoState::Cancelled.into()),
+        ], "Cancelled").unwrap();
+
+        let view = sink.with_dom(project);
+        assert_eq!(view["todos"], json!([
+            {"id":blocked.to_string(), "text":"Blocked", "state":"blocked"},
+            {"id":pending.to_string(), "text":"Pending", "state":"pending"},
+            {"id":active.to_string(), "text":"In progress", "state":"in_progress", "phase":"Build phase"},
+            {"id":done.to_string(), "text":"Revised task", "state":"done"},
+            {"id":cancelled.to_string(), "text":"Cancelled", "state":"cancelled"},
+        ]));
+        assert_eq!(view["messages"], json!([]));
     }
 
     #[test]

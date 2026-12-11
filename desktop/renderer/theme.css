@@ -1,5 +1,19 @@
 /* Runtime recipe declarations use Astryx's stable astryx-* targets. This file
    paints app-specific surfaces and consumes their validated theme variables. */
+/* Keep text in the selected typeface. Chromium loads this offline fallback
+   only when a run needs glyphs the preceding fonts do not provide. */
+@font-face {
+  font-family: 'OMGUI Emoji';
+  src: url('@fontsource/noto-color-emoji/files/noto-color-emoji-emoji-400-normal.woff2') format('woff2');
+  font-display: swap;
+}
+
+[data-astryx-theme='neutral'] {
+  --font-family-body: Figtree, system-ui, 'OMGUI Emoji', sans-serif;
+  --font-family-heading: var(--font-family-body);
+  --font-family-code: ui-monospace, 'SF Mono', Monaco, Consolas, 'Liberation Mono', 'Courier New', 'OMGUI Emoji', monospace;
+}
+
 [data-omgui-theme] {
   --omgui-mono-style: var(--omgui-font-mono-style, normal);
   --omgui-mono-stretch: var(--omgui-font-mono-stretch, normal);
@@ -171,7 +185,7 @@
 [data-omgui-theme] .preferences-fields { max-inline-size: var(--omgui-layout-content-width, 100%); }
 [data-omgui-theme] .preferences-fields label:not(.preferences-checkbox) { min-inline-size: min(100%, var(--omgui-layout-label-column, 0px)); }
 [data-omgui-theme] .preferences-code { max-block-size: var(--omgui-layout-list-width, unset); }
-[data-omgui-theme] :is(.astryx-chat-composer-drawer, .todo-list) { max-block-size: var(--omgui-layout-todos-height, none); }
+[data-omgui-theme] .astryx-chat-composer-drawer { max-block-size: var(--omgui-layout-todos-height, none); }
 [data-omgui-theme] .astryx-chat-message-list { scroll-padding-block-end: var(--omgui-layout-composer-inset, 0px); }
 [data-omgui-theme] [data-omgui-recipe='container.activity'] {
   inline-size: var(--omgui-layout-activity-width, auto);

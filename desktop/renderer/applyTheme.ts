@@ -5,8 +5,8 @@ import {hex, length, number, paintRecipes, type Declarations} from './themeRecip
 
 type Values = ThemeSnapshot['values'];
 type Asset = ThemeSnapshot['assets'][number];
-const sans = 'system-ui, sans-serif';
-const mono = 'ui-monospace, monospace';
+const sans = 'system-ui, "OMGUI Emoji", sans-serif';
+const mono = 'ui-monospace, "OMGUI Emoji", monospace';
 const colorTokens: Record<string, string[]> = {
   ground: ['background-surface'], side: ['background-body'], card: ['background-card', 'background-popover'],
   raised: ['background-muted'], hover: ['overlay-hover', 'neutral'], pressed: ['overlay-pressed'],
