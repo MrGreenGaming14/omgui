@@ -189,18 +189,6 @@ fn workspace_at(path: &Path) -> Result<(PathBuf, Slot)> {
     Ok((path, slot))
 }
 
-/// The workspace's shared tool runtime, for launch hooks that hold only a data directory.
-/// They add servers to the same registry the Tools tile and session launches already use.
-pub(crate) async fn tools_runtime(data_dir: &Path) -> Result<Arc<crate::tools::Runtime>> {
-    let path = data_dir.to_path_buf();
-    let (_, slot) = blocking(move || workspace_at(&path)).await?;
-    let state = slot.read_owned().await;
-    if state.closed {
-        return Err(Error::from_reason("The desktop workspace has shut down"));
-    }
-    Ok(Arc::clone(&state.tools))
-}
-
 // Resolve aliases without creating a fresh data directory just to read history.
 fn canonical_dir(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {

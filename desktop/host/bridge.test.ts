@@ -359,6 +359,21 @@ test('a native gesture in a detached popup waives activation only for its own ti
   assert.equal(invoke.mock.callCount(), 2);
 });
 
+test('sandbox patch application requires activation and accepts only a retained run id', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => null);
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+
+  await assert.rejects(api.sandboxRunApply(3), /requires a user gesture/);
+  active = true;
+  await assert.rejects(api.sandboxRunApply(-1), /sandbox run/);
+  await assert.rejects(Reflect.apply(api.sandboxRunApply, undefined, [3, 'C:/other-checkout']), /expects 1 arguments/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  await api.sandboxRunApply(3);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxRunApply', 3]]);
+});
+
 test('a failing detached gesture lookup rejects instead of reaching privileged IPC', async () => {
   const invoke = mock.fn(async () => assert.fail('Unexpected asynchronous IPC'));
   const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => false, () => {

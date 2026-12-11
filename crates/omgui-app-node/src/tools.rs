@@ -9,18 +9,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use omgui_app::{host_prompts, Application};
+use omgui_app::{AppEvent, Application, host_prompts};
 use omgui_remote::{Prompt, PromptView};
 use napi::{Error, Result, Status as NapiStatus};
 use napi_derive::napi;
-use omgui_contracts_account::McpTransport;
+use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_harness::plugins::{self as harness, Action as PluginAction, ActionKind, Capability, ComponentKind, Details, Installed, Listing, Plugin, Preview};
 use omgui_harness::registry::find;
 use omgui_mcp::import::{self, Found, Outcome as ImportOutcome};
-use omgui_mcp::{Manager, Options, Registry, ServerSpec, Status};
+use omgui_mcp::{HttpHost, Manager, Options, Registry, ServerSpec, Status, ToolServer};
 use omgui_sandbox::{Availability, ProviderStatus, SandboxKind};
 use omgui_settings::app::{Config, ConfigStore, ProjectTools, RemoteHost};
-use omgui_trust::{Action as Right, IssuedRecord, Resource};
+use omgui_trust::{Action as Right, IssuedRecord, NodeIdentity, Resource, load_app_identity};
 use omgui_util::LockExt;
 use omgui_util::text::first_line;
 use serde::{Deserialize, Serialize};
@@ -54,12 +55,68 @@ enum OmpTools {
 /// One harness listing, kept for the workspace it was read in so details and previews resolve the same rows.
 type Listings = HashMap<(&'static str, bool), (PathBuf, Listing)>;
 
+/// The configured hosts whose resolution is published in the shared service.
+#[derive(Default)]
+struct HostPublication {
+    /// Allocated before SSH resolution; a lower ticket may never overwrite a higher one.
+    ticket: u64,
+    /// The highest ticket that has reached a publication decision.
+    published: u64,
+    /// The exact typed entries whose resolution is currently in the service.
+    applied: Option<BTreeMap<String, RemoteHost>>,
+    /// The warnings from that publication, kept so a cached launch or status read still shows them.
+    problems: Vec<String>,
+}
+
+/// A live session tool endpoint; the host is retained only so its listener and tokens live on.
+struct SessionEndpoint {
+    id: u64,
+    _host: HttpHost,
+    /// Dropping the endpoint stops its close watcher, which holds an Application handle.
+    cleanup: tokio::task::AbortHandle,
+}
+
+impl Drop for SessionEndpoint {
+    fn drop(&mut self) {
+        self.cleanup.abort();
+    }
+}
+
+/// One host-registry refresh: configured aliases and the hosts SSH could not resolve.
+pub(crate) struct HostRefresh {
+    pub(crate) names: Vec<String>,
+    pub(crate) problems: Vec<String>,
+}
+
+/// A provisional endpoint belongs to the exact launch that reserved it, not just its session id.
+pub(crate) struct SessionToolsLaunch {
+    runtime: Arc<Runtime>,
+    session: String,
+    id: u64,
+    committed: bool,
+}
+
+impl SessionToolsLaunch {
+    pub(crate) fn commit(mut self) { self.committed = true; }
+}
+
+impl Drop for SessionToolsLaunch {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.runtime.remove_endpoint(&self.session, self.id);
+        }
+    }
+}
+
 /// Tile state that outlives one request: the MCP registry, the SSH service, cached listings and the planned plugin action.
 #[derive(Default)]
 pub(crate) struct Runtime {
     registry: OnceCell<std::result::Result<Arc<Registry>, String>>,
     remote: std::sync::OnceLock<std::result::Result<Arc<omgui_remote::RemoteService>, String>>,
-    remote_http: OnceCell<std::result::Result<Arc<omgui_remote::RemoteHttp>, String>>,
+    /// One authenticated localhost endpoint per session that takes workspace MCP tools.
+    session_tools: Mutex<HashMap<String, SessionEndpoint>>,
+    /// Guards the final config recheck, registry replacement and cache update as one publication.
+    host_publication: Mutex<HostPublication>,
     remote_tools: std::sync::OnceLock<Vec<(String, String)>>,
     omp_tools: Mutex<OmpTools>,
     sandbox: Mutex<Option<Vec<ProviderStatus>>>,
@@ -90,54 +147,175 @@ impl Runtime {
     /// approvals use the same prompt queue and decision cards as a native harness decision.
     /// The run falls back to an in-memory audit log when the database can't be opened; it never
     /// weakens an approval or skips the audit.
-    pub(crate) fn remote_service(&self, data_dir: &Path, app: &Application) -> std::result::Result<Arc<omgui_remote::RemoteService>, String> {
+    pub(crate) fn remote_service(&self, data_dir: &Path, netd: &omgui_p2p::NetdSlot, app: &Application) -> std::result::Result<Arc<omgui_remote::RemoteService>, String> {
         self.remote.get_or_init(|| {
             let path = data_dir.join("remote-audit.db");
             let audit = omgui_remote::Audit::open(&path).unwrap_or_else(|error| {
                 eprintln!("Can't open the remote audit log {} ({error}); this run logs in memory", path.display());
                 omgui_remote::Audit::memory()
             });
+            // The first caller decides the connector, so both Tools and RemoteShell pass the
+            // workspace's peer identity instead of silently falling back to the SSH helper.
+            let identity = match load_app_identity(data_dir) {
+                Ok((identity, _)) => identity,
+                Err(_) => NodeIdentity::generate().map_err(|error| format!("Can't create a node key: {error}"))?,
+            };
             let home = omgui_util::fs::home().ok_or_else(|| "Can't find the home folder".to_owned())?;
-            Ok(app.configure_ssh(audit, omgui_remote::RemoteServiceConfig::from_home(&home), None))
+            Ok(app.configure_ssh(audit, omgui_remote::RemoteServiceConfig::from_home(&home), Some((netd.clone(), identity))))
         }).clone()
     }
 
-    /// Whether the SSH service exists yet; the first launch loads the saved hosts into it.
-    pub(crate) fn has_remote_service(&self) -> bool { self.remote.get().is_some() }
-
-    /// Teach the shared service the hosts and limits saved in the app config. Called before a
-    /// session launch and after an edit, so a live session never keeps stale limits. Returns
-    /// the hosts the SSH configuration can't resolve, for the caller to show or log.
-    pub(crate) fn refresh_hosts(&self, entries: &BTreeMap<String, RemoteHost>) -> Vec<String> {
-        match ssh() {
+    /// Teach the shared service the hosts and limits saved in the app config. Launches pass
+    /// `force = false`, so an unchanged typed config reuses the resolved hosts; an edit, removal
+    /// or explicit open passes `true`. The final config recheck, registry replacement and cache
+    /// update happen under one short publication lock, so an earlier slow resolution can never
+    /// overwrite a later one. A resolution that fails leaves no host reachable.
+    pub(crate) fn refresh_hosts(&self, data_dir: &Path, entries: &BTreeMap<String, RemoteHost>, force: bool) -> HostRefresh {
+        let names = || entries.keys().cloned().collect::<Vec<_>>();
+        let ticket = {
+            let mut publication = self.host_publication.locked();
+            if !force && publication.applied.as_ref() == Some(entries) {
+                return HostRefresh { names: names(), problems: publication.problems.clone() };
+            }
+            publication.ticket += 1;
+            publication.ticket
+        };
+        let mut problems = Vec::new();
+        let hosts = match ssh() {
             Ok(ssh) => {
                 let (hosts, failed) = omgui_remote::load(entries, &ssh);
-                if let Some(Ok(service)) = self.remote.get() {
-                    service.hosts().replace_all(hosts);
-                }
-                failed.into_iter().map(|(name, error)| format!("{name}: {error}")).collect()
+                problems.extend(failed.into_iter().map(|(name, error)| format!("{name}: {error}")));
+                hosts
             }
-            Err(error) => vec![format!("ssh: {}", error.reason)],
+            Err(error) => {
+                problems.push(format!("ssh: {}", error.reason));
+                Vec::new()
+            }
+        };
+        let mut publication = self.host_publication.locked();
+        // A refresh started after this one has already decided; never publish behind it.
+        if ticket <= publication.published {
+            return HostRefresh { names: names(), problems };
+        }
+        match self.remote.get() {
+            Some(Ok(service)) => {
+                // A concurrent edit may have replaced this config while SSH was resolving.
+                // Applying the older map would resurrect a host the edit removed.
+                match load_config(data_dir) {
+                    Ok(current) if current.remote_hosts == *entries => {
+                        service.hosts().replace_all(hosts);
+                        publication.published = ticket;
+                        publication.applied = Some(entries.clone());
+                        publication.problems = problems.clone();
+                    }
+                    // A stale snapshot must not fence another refresh that holds the current config.
+                    Ok(_) => {}
+                    Err(error) => {
+                        // Without a readable config, keep no host reachable.
+                        service.hosts().replace_all(Vec::new());
+                        publication.published = ticket;
+                        publication.applied = None;
+                        problems.push(format!("hosts: {}", error.reason));
+                        publication.problems = problems.clone();
+                    }
+                }
+            }
+            // Nothing applied this resolution; the service's first user resolves again.
+            _ => {
+                publication.published = ticket;
+                publication.applied = None;
+            }
+        }
+        HostRefresh { names: names(), problems }
+    }
+
+    /// Forget the host registry without resolving SSH again. Used when the config can no longer
+    /// be read, so a host removed or revoked beforehand is not still reachable. The ticket bump
+    /// also fences any resolution already in flight.
+    pub(crate) fn clear_hosts(&self) {
+        let mut publication = self.host_publication.locked();
+        publication.ticket += 1;
+        publication.published = publication.ticket;
+        publication.applied = None;
+        publication.problems.clear();
+        if let Some(Ok(service)) = self.remote.get() {
+            service.hosts().replace_all(Vec::new());
         }
     }
 
-    /// Start the localhost MCP endpoint that carries the same remote tools to harnesses that
-    /// take MCP servers instead of in-process host tools. One endpoint serves every session.
-    pub(crate) async fn remote_http(&self, service: &Arc<omgui_remote::RemoteService>) -> std::result::Result<Arc<omgui_remote::RemoteHttp>, String> {
-        self.remote_http.get_or_init(|| async {
-            omgui_remote::RemoteHttp::start(omgui_remote::tools(Arc::clone(service))).await
-                .map(Arc::new).map_err(|e| format!("Can't serve remote MCP tools: {e}"))
-        }).await.clone()
+    /// Start an authenticated localhost MCP endpoint holding exactly the workspace tools this
+    /// session may use. One listener per session keeps its bearer token and tool view scoped;
+    /// the endpoint lives in the workspace and is dropped on deletion or shutdown.
+    pub(crate) async fn session_tools_spec(
+        self: &Arc<Self>,
+        app: &Application,
+        session: &str,
+        tools: Vec<ToolSpec>,
+    ) -> std::result::Result<(McpServerSpec, SessionToolsLaunch), String> {
+        if session.is_empty() {
+            return Err("The session is not available for tools".to_owned());
+        }
+        let id = self.next();
+        let expected = Arc::<str>::from(session);
+        let weak = Arc::downgrade(self);
+        let matches_endpoint = {
+            let expected = Arc::clone(&expected);
+            let weak = weak.clone();
+            move |ctx: &CallCtx| {
+                ctx.session_id == *expected && weak.upgrade().is_some_and(|runtime| {
+                    runtime.session_tools.locked().get(&*expected).is_some_and(|endpoint| endpoint.id == id)
+                })
+            }
+        };
+        // Discovery is allowed during the adapter handshake. The contributed tools separately
+        // validate the live binding and current project when called.
+        let server = ToolServer::new(tools, "workspace")
+            .with_instructions("Tools this session may use. Calls follow the project's tool settings and the host's limits.")
+            .with_tool_filter(move |_, ctx| ctx.is_some_and(&matches_endpoint));
+        let host = HttpHost::start(vec![("mcp".to_owned(), server)]).await.map_err(|error| format!("Can't serve session tools: {error}"))?;
+        let token = host.token(CallCtx { session_id: session.to_owned(), ..CallCtx::default() });
+        let spec = host.spec("workspace", "mcp", &token);
+        // A closed session takes its listener and bearer token with it; a newer endpoint for the
+        // same session is left alone because the id no longer matches.
+        let mut endpoints = self.session_tools.locked();
+        if endpoints.contains_key(session) {
+            return Err("This session already has a workspace tool endpoint".to_owned());
+        }
+        let mut events = app.subscribe();
+        let cleanup_session = session.to_owned();
+        let cleanup = tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(AppEvent::Closed { session }) if session == cleanup_session => break,
+                    Ok(_) => {}
+                    // Missing an unrelated event is harmless; only a closed channel ends the watch.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => return,
+                }
+            }
+            if let Some(runtime) = weak.upgrade() {
+                runtime.remove_endpoint(&cleanup_session, id);
+            }
+        });
+        endpoints.insert(session.to_owned(), SessionEndpoint { id, _host: host, cleanup: cleanup.abort_handle() });
+        Ok((spec, SessionToolsLaunch { runtime: Arc::clone(self), session: session.to_owned(), id, committed: false }))
     }
 
-    /// Drop a deleted session's endpoint token so it can't call remote tools afterwards.
+    fn remove_endpoint(&self, session: &str, id: u64) {
+        let mut endpoints = self.session_tools.locked();
+        if endpoints.get(session).is_some_and(|endpoint| endpoint.id == id) {
+            endpoints.remove(session);
+        }
+    }
+
+    /// Drop a deleted session's endpoint, which closes its listener and bearer token.
     pub(crate) fn forget_session(&self, session: &str) {
-        if let Some(Ok(http)) = self.remote_http.get() {
-            http.forget(session);
-        }
+        self.session_tools.locked().remove(session);
     }
 
     pub(crate) async fn shutdown(&self) {
+        // Dropping every HttpHost cancels its accept loop and releases its bearer token.
+        self.session_tools.locked().clear();
         if let Some(Ok(registry)) = self.registry.get() {
             registry.manager().shutdown().await;
         }
@@ -404,15 +582,10 @@ fn hosted_servers(runtime: &Runtime, settings: &ProjectTools) -> Vec<ServerRow> 
     const BRIDGE_NOTE: Option<&str> = Some("The app serves this to its own sessions; desktop sessions don't use it yet.");
     let remote = runtime.remote_tools.get_or_init(remote_tools).iter()
         .map(|(name, about)| tool_row(settings, omgui_remote::SERVER_NAME, name.clone(), about.clone())).collect();
-    let (transport, status, error) = match runtime.remote_http.get() {
-        Some(Ok(http)) => (http.url(), "running", None),
-        Some(Err(error)) => (String::new(), "error", Some(error.clone())),
-        // Without the MCP endpoint the service still reaches harnesses that take host tools.
-        None => match runtime.remote.get() {
-            Some(Ok(_)) => (String::new(), "running", None),
-            Some(Err(error)) => (String::new(), "error", Some(error.clone())),
-            None => (String::new(), "stopped", None),
-        },
+    let (status, error) = match runtime.remote.get() {
+        Some(Ok(_)) => ("running", None),
+        Some(Err(error)) => ("error", Some(error.clone())),
+        None => ("stopped", None),
     };
     let (omp_status, omp_error, described) = match &*runtime.omp_tools.locked() {
         OmpTools::Ready(_, Ok(tools)) => ("running", None, tools.clone()),
@@ -426,7 +599,7 @@ fn hosted_servers(runtime: &Runtime, settings: &ProjectTools) -> Vec<ServerRow> 
     }).collect();
     vec![
         ServerRow {
-            name: omgui_remote::SERVER_NAME.to_owned(), transport, status, error, hosted: true, surface: false,
+            name: omgui_remote::SERVER_NAME.to_owned(), transport: String::new(), status, error, hosted: true, surface: false,
             note: Some("Served to sessions that can take remote tools; every call still follows the host's limits and asks you."),
             tools: remote,
         },
@@ -683,19 +856,6 @@ fn host_entry(form: &HostForm, existing: &BTreeMap<String, RemoteHost>) -> std::
     Ok((alias.to_owned(), host))
 }
 
-/// The workspace's shared MCP registry, for launch hooks that hold only a data directory.
-/// They must add or call servers here so a stored server never starts twice.
-#[allow(dead_code)] // The surfaces launch hook is integrated separately.
-pub(crate) async fn mcp_registry(data_dir: &Path) -> Result<Arc<Registry>> {
-    crate::runtime::tools_runtime(data_dir).await?.mcp_registry(data_dir).await.map_err(Error::from_reason)
-}
-
-/// The registry's client for a launch hook that only needs to list or call servers.
-#[allow(dead_code)] // The surfaces launch hook is integrated separately.
-pub(crate) async fn mcp_manager(data_dir: &Path) -> Result<Manager> {
-    crate::runtime::tools_runtime(data_dir).await?.mcp_manager(data_dir).await.map_err(Error::from_reason)
-}
-
 pub(crate) fn ssh() -> Result<omgui_remote::OpenSshCli> {
     let home = omgui_util::fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
     Ok(omgui_remote::OpenSshCli::new(home.join(".ssh").join("config")))
@@ -704,8 +864,16 @@ pub(crate) fn ssh() -> Result<omgui_remote::OpenSshCli> {
 /// Edit the hosts, then report any that the SSH config can't resolve, as the app does after each edit.
 fn edit_hosts(runtime: &Runtime, data_dir: &Path, change: impl FnOnce(&mut BTreeMap<String, RemoteHost>) -> std::result::Result<Option<String>, String>) -> Result<Option<String>> {
     let notice = crate::preferences::edit_app_config(data_dir, |config| change(&mut config.remote_hosts))?.map_err(Error::from_reason)?;
-    let entries = load_config(data_dir)?.remote_hosts;
-    let failed = runtime.refresh_hosts(&entries);
+    let entries = match load_config(data_dir) {
+        Ok(config) => config.remote_hosts,
+        Err(error) => {
+            // The edit is committed but its hosts can't be read back: forget the old registry
+            // rather than keep a host this edit may have removed.
+            runtime.clear_hosts();
+            return Err(error);
+        }
+    };
+    let failed = runtime.refresh_hosts(data_dir, &entries, true).problems;
     let failed = (!failed.is_empty()).then(|| format!("Some Remote hosts can't be reached as configured: {}", failed.join("; ")));
     Ok(match (notice, failed) {
         (Some(notice), Some(failed)) => Some(format!("{notice}. {failed}")),
@@ -755,8 +923,16 @@ pub(crate) async fn tools_remove_host(data_dir: String, alias: String) -> Result
     blocking(move || {
         crate::preferences::edit_app_config(lease.data_dir(), |config| config.remote_hosts.remove(&alias))?
             .map(drop).ok_or_else(|| Error::from_reason(format!("{alias} isn't a Remote host")))?;
-        for warning in runtime.refresh_hosts(&load_config(lease.data_dir())?.remote_hosts) {
-            eprintln!("A Remote host is unavailable: {warning}");
+        match load_config(lease.data_dir()) {
+            Ok(config) => {
+                for warning in runtime.refresh_hosts(lease.data_dir(), &config.remote_hosts, true).problems {
+                    eprintln!("A Remote host is unavailable: {warning}");
+                }
+            }
+            Err(error) => {
+                runtime.clear_hosts();
+                eprintln!("Could not re-read Remote hosts after removal: {}", error.reason);
+            }
         }
         Ok(())
     }).await

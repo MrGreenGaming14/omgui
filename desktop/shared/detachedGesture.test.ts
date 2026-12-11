@@ -67,6 +67,13 @@ test('native input in one popup cannot authorize another popup', () => {
 });
 
 test('each detached tile owns only its narrowed gesture actions', () => {
+  assert.equal(allowsDetachedGesture('tools', 'toolsSaveLimits'), true);
+  assert.equal(allowsDetachedGesture('sandbox', 'toolsPluginRun'), false);
+  assert.equal(allowsDetachedGesture('sandbox', 'sandboxSave'), true);
+  assert.equal(allowsDetachedGesture('sandbox', 'sandboxRunApply'), true);
+  assert.equal(allowsDetachedGesture('tools', 'sandboxRunApply'), true);
+  assert.equal(allowsDetachedGesture('surfaces', 'sandboxRunApply'), false);
+  assert.equal(allowsDetachedGesture('terminal', 'toolsAddServer'), false);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenLink'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesFrame'), false);
   for (const tile of ['peers', 'screen.peers']) {
