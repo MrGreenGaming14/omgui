@@ -343,6 +343,8 @@ fn workspace_markdown_links_open_by_keyboard_and_mouse() {
 
     const REPLY: &str = "[Orchard notes](orchard.txt) [Harbor plan](harbor.txt)";
     const DRAFT: &str = "Keep this unsent.";
+    const APPEND: &str = " More streamed text.";
+    const REPLACEMENT: &str = "[Orchard notes](harbor.txt) [Harbor plan](orchard.txt) More streamed text.";
     let capture = env::var_os("OMGUI_CHAT_LINK_FOCUS_CAPTURE_DIR").map(PathBuf::from);
     if let Some(dir) = &capture { fs::create_dir_all(dir).unwrap(); }
     let tap = |key, modifiers| {
@@ -356,6 +358,13 @@ fn workspace_markdown_links_open_by_keyboard_and_mouse() {
     let tab = tap(Named::Tab, Modifiers::empty());
     let shift_tab = tap(Named::Tab, Modifiers::SHIFT);
     let redraw = || Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let [press_enter, release_enter] = tap(Named::Enter, Modifiers::empty());
+    let reject_link_or_submit = |message: &Message| {
+        assert!(!matches!(message.feature::<chat::Msg>(),
+            Some(chat::Msg::Transcript(_, chat::transcript::Message::Link(_))
+                | chat::Msg::Composer(_, chat::composer::Message::Submit))),
+            "unexpected link activation or composer submit");
+    };
     let mut renderer = tiny_skia();
 
     for variant in [Variant::Light, Variant::Dark] {
@@ -379,6 +388,21 @@ fn workspace_markdown_links_open_by_keyboard_and_mouse() {
         test.until("the Markdown reply appears in Chat", |app| {
             app.sessions().active().unwrap().dom.get(reply).is_some_and(|n| n.text == REPLY)
         });
+        let append_text = format!("{REPLY}{APPEND}");
+        let update_reply = |test: &mut TestApp, text: &str, append: bool| {
+            let s = test.app.sessions().active().unwrap();
+            let writer = DomWriter::new(s.writer.as_deref().unwrap());
+            let expected = if append {
+                writer.append(reply, text).unwrap();
+                append_text.as_str()
+            } else {
+                writer.set_text(reply, text).unwrap();
+                text
+            };
+            test.until("the updated Markdown reply appears in Chat", |app| {
+                app.sessions().active().unwrap().dom.get(reply).is_some_and(|n| n.text == expected)
+            });
+        };
         drop(chat::unsent(&mut test.app, Some(&session), DRAFT));
         let tokens = builtin_tokens(variant);
         set_active((*tokens).clone());
@@ -466,8 +490,14 @@ fn workspace_markdown_links_open_by_keyboard_and_mouse() {
             PngEncoder::new(file).write_image(&first_image, physical.width, physical.height, ExtendedColorType::Rgba8).unwrap();
         }
         let (cache, back, _) = frame(&mut test, &mut renderer, cache, &shift_tab);
-        assert_eq!(back, Some(first), "Shift+Tab should return to the first link");
-        activate(&mut test, &mut renderer, cache, mouse::Cursor::Unavailable, &tap(Named::Enter, Modifiers::empty()), 0);
+        assert_eq!(back.as_ref(), Some(&first), "Shift+Tab should return to the first link");
+        let (cache, _, statuses) = frame_at(&mut test, &mut renderer, cache, std::slice::from_ref(&press_enter),
+            mouse::Cursor::Unavailable, reject_link_or_submit);
+        assert_eq!(statuses, [iced::event::Status::Captured], "the visible link should arm on Enter press");
+        update_reply(&mut test, APPEND, true);
+        let (cache, focused, _) = frame(&mut test, &mut renderer, cache, &[redraw()]);
+        assert_eq!(focused, Some(first), "appending prose should preserve link focus");
+        activate(&mut test, &mut renderer, cache, mouse::Cursor::Unavailable, std::slice::from_ref(&release_enter), 0);
 
         let (cache, prose) = start(&mut test, &mut renderer);
         let (cache, _) = reach_prose(&mut test, &mut renderer, cache, prose);
@@ -498,10 +528,19 @@ fn workspace_markdown_links_open_by_keyboard_and_mouse() {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         ], cursor, |_| {});
         assert_eq!(focused, Some(editor), "pressing the editor releases the link's focus");
-        let mut reject_link = |msg: &Message| {
-            assert!(!matches!(msg.feature::<chat::Msg>(), Some(chat::Msg::Transcript(_, chat::transcript::Message::Link(_)))));
-        };
-        frame_at(&mut test, &mut renderer, cache, &tap(Named::Space, Modifiers::empty()), cursor, &mut reject_link);
+        frame_at(&mut test, &mut renderer, cache, &tap(Named::Space, Modifiers::empty()), cursor, reject_link_or_submit);
+        assert_eq!(chat::draft_text(&test.app, Some(&session)), format!("{DRAFT} "));
+
+        let (cache, prose) = start(&mut test, &mut renderer);
+        let (cache, first) = reach_prose(&mut test, &mut renderer, cache, prose);
+        let (cache, _, statuses) = frame_at(&mut test, &mut renderer, cache, std::slice::from_ref(&press_enter),
+            mouse::Cursor::Unavailable, reject_link_or_submit);
+        assert_eq!(statuses, [iced::event::Status::Captured], "arm the link before replacing its target");
+        update_reply(&mut test, REPLACEMENT, false);
+        let (_, focused, _) = frame_at(&mut test, &mut renderer, cache, std::slice::from_ref(&release_enter),
+            mouse::Cursor::Unavailable, reject_link_or_submit);
+        assert_ne!(focused, Some(first), "a replacement destination is not the old focus stop");
+        assert!(tabs.iter().all(|tab| !test.app.shell.tiles.holds(tab)), "neither destination should open on release");
         assert_eq!(chat::draft_text(&test.app, Some(&session)), format!("{DRAFT} "));
     }
 }

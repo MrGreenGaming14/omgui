@@ -92,18 +92,30 @@ impl State {
         self.source.get(offset(start)..offset(end))
     }
 
-    fn rebuild_links(&mut self) {
+    fn rebuild_links(&mut self, unchanged: usize) {
         // Iced's Markdown spans retain the destination, not an opening-tag id.
         // Adjacent formatting fragments with the same destination form one stop.
-        self.links.clear();
+        let mut index = 0;
         let mut start = 0;
         for spans in self.spans.chunk_by(|a, b| a.link == b.link) {
             let end = start + spans.len();
             if spans[0].link.is_some() {
-                self.links.push(Link { id: Id::unique(), spans: start..end, regions: Vec::new(), focused: false, key: None });
+                let spans = start..end;
+                if let Some(link) = self.links.get_mut(index) {
+                    // Keep the gesture only for the same run in the unchanged prefix.
+                    if end > unchanged || link.spans != spans {
+                        link.id = Id::unique();
+                        link.spans = spans;
+                        link.unfocus();
+                    }
+                } else {
+                    self.links.push(Link { id: Id::unique(), spans, regions: Vec::new(), focused: false, key: None });
+                }
+                index += 1;
             }
             start = end;
         }
+        self.links.truncate(index);
     }
 
     fn update_link_focus(&mut self, event: &Event, bounds: Rectangle, viewport: Rectangle, shell: &mut Shell<'_, Message>) {
@@ -171,7 +183,10 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
             font: self.font, align_x: text::Alignment::Left, align_y: iced::alignment::Vertical::Top,
             wrapping: text::Wrapping::WordOrGlyph, shaping: text::Shaping::Advanced,
         };
-        let reshape = if state.spans != self.spans {
+        // Span's equality describes shaping and does not compare destinations.
+        let unchanged = state.spans.iter().zip(&self.spans)
+            .take_while(|(old, new)| old == new && old.link == new.link).count();
+        let reshape = if unchanged != state.spans.len() || unchanged != self.spans.len() {
             let source: String = self.spans.iter().map(|s| s.text.as_ref()).collect();
             if !source.starts_with(&state.source) {
                 self.group.set(Gesture::default());
@@ -182,7 +197,7 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
             state.source = source;
             state.spans = self.spans.iter().cloned().map(Span::to_static).collect();
             state.paragraph = Paragraph::with_spans(spec);
-            state.rebuild_links();
+            state.rebuild_links(unchanged);
             true
         } else {
             match state.paragraph.compare(spec.with_content(())) {
