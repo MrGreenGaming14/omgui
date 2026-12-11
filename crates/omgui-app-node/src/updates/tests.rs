@@ -37,3 +37,22 @@ async fn checking_a_published_release_discovers_the_app_offer_without_installing
     assert!(require_action(&updater, omgui_updater::APP, "999.0.0", Action::Install).is_err());
     assert!(!dir.path().join(STORE).join("versions").exists(), "discovery must not stage or activate any payload");
 }
+
+#[tokio::test]
+async fn direct_install_migrates_legacy_data_without_merging_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("loa");
+    let new = dir.path().join("omgui");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("config.toml"), "legacy settings").unwrap();
+
+    crate::migrate_legacy_data(new.to_str().unwrap().to_owned()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(new.join("config.toml")).unwrap(), "legacy settings");
+    assert!(!old.exists());
+
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("config.toml"), "other workspace").unwrap();
+    crate::migrate_legacy_data(new.to_str().unwrap().to_owned()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(new.join("config.toml")).unwrap(), "legacy settings");
+    assert_eq!(std::fs::read_to_string(old.join("config.toml")).unwrap(), "other workspace");
+}

@@ -91,8 +91,7 @@ body,
   margin-inline-start: var(--spacing-2);
 }
 
-.new-session,
-.session-row {
+.new-session {
   justify-content: flex-start;
   color: var(--color-text-primary);
   text-align: start;
@@ -157,6 +156,7 @@ body,
 .rail-group,
 .project-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(var(--spacing-1) / 2);
 }
 
@@ -169,38 +169,90 @@ body,
   padding: var(--spacing-2) var(--spacing-3) var(--spacing-1);
 }
 
-.session-row {
-  min-block-size: var(--spacing-8);
-  padding-inline: var(--spacing-3);
+.session-entry {
+  min-inline-size: 0;
+  padding-inline: var(--spacing-2);
+  border-radius: var(--radius-element);
 }
 
-.pinned-project-row {
+.session-entry:hover {
+  background-color: var(--color-overlay-hover);
+}
+
+.session-entry[data-active='true'] {
+  background-color: var(--color-accent-muted);
+}
+
+.session-entry .session-row {
+  flex: 1 1 0;
+  align-self: stretch;
+  min-inline-size: 0;
   block-size: auto;
+  min-block-size: var(--spacing-8);
+  justify-content: flex-start;
+  padding-inline: 0;
   padding-block: var(--spacing-1);
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  border-radius: inherit;
 }
 
-@media (hover: hover) {
-  .session-entry:not(:hover):not(:focus-within) .session-pin {
+.sidebar-row-actions,
+.sidebar-row-status {
+  flex: none;
+}
+
+.sidebar-row-actions {
+  margin-inline-start: var(--spacing-1);
+}
+
+.session-entry .sidebar-row-action {
+  box-sizing: border-box;
+  flex: 0 0 var(--spacing-6);
+  inline-size: var(--spacing-6);
+  block-size: var(--spacing-6);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+}
+
+.session-entry .sidebar-action-toggle {
+  display: none;
+  order: 1;
+}
+
+.sidebar-row-status {
+  padding-inline-start: var(--spacing-1);
+}
+
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  /* Keep the actions in the tab order; focusing any of them reveals the row. */
+  .session-entry:not(:hover, :has(:focus-visible)) .sidebar-row-actions {
+    max-inline-size: 0;
+    margin-inline-start: 0;
+    overflow: clip;
     opacity: 0;
+    pointer-events: none;
   }
 }
 
-.session-row[aria-current='true'],
-.project-row[data-active='true'] {
-  background: var(--color-accent-muted);
+@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+  /* One touch disclosure instead of permanently showing every action. */
+  .session-entry .sidebar-action-toggle {
+    display: inline-flex;
+    margin-inline-start: var(--spacing-1);
+  }
+
+  .session-entry:not([data-actions-open]) .sidebar-row-actions {
+    display: none;
+  }
 }
 
 .session-row > *,
 .row-label {
   inline-size: 100%;
   min-inline-size: 0;
-}
-
-.folder-icon {
-  flex: none;
-  inline-size: var(--spacing-4);
-  block-size: var(--spacing-4);
-  color: var(--color-icon-secondary);
 }
 
 .project-sessions {
@@ -252,12 +304,35 @@ body,
 .composer-area {
   inline-size: min(100%, 43.75rem);
   margin-inline: auto;
-  padding-block-end: var(--spacing-1);
+  padding-block-end: var(--spacing-2);
 }
 
 .composer-images {
   max-block-size: 24dvh;
   overflow-y: auto;
+  padding: var(--spacing-1);
+}
+
+.composer-image,
+.sent-image-border {
+  border: thin solid var(--prompt-image-color);
+  border-radius: var(--radius-element);
+  color: var(--prompt-image-color);
+}
+
+.composer-image {
+  inline-size: min(100%, calc(7 * var(--spacing-4)));
+}
+
+.composer-image-header {
+  inline-size: 100%;
+  justify-content: space-between;
+}
+
+.composer-image-preview {
+  inline-size: 100%;
+  block-size: calc(2 * var(--spacing-6));
+  object-fit: contain;
 }
 
 .chat-empty {
@@ -270,49 +345,46 @@ body,
   overflow-wrap: anywhere;
 }
 
-.conversation-composer .composer-input {
-  display: block;
-  inline-size: 100%;
-  min-block-size: 2.55lh;
-  max-block-size: min(9lh, 33dvh);
-  field-sizing: content;
-  resize: none;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--color-text-primary);
-  font: inherit;
-  line-height: var(--text-body-leading);
-  overflow-y: auto;
+.user-bubble.queued-bubble {
+  margin-inline-end: var(--spacing-3);
+  outline: var(--border-width) dashed currentColor;
+  outline-offset: calc(-1 * var(--border-width));
 }
 
-.conversation-composer:focus-within {
-  border-radius: var(--radius-chat);
-  outline: thin solid var(--color-info);
+.conversation-composer {
+  --composer-frame-inset: var(--spacing-4);
+  --composer-input-lines: 3lh;
+}
+
+.conversation-composer > :has(.composer-keyword-field) {
+  padding: calc(var(--composer-frame-inset) - var(--border-width));
+  border-color: var(--color-border);
+  border-radius: var(--radius-page);
+}
+
+.conversation-composer > :has(.composer-keyword-field):is(:hover, :focus-within) {
+  box-shadow: none;
+}
+
+.conversation-composer > :has(.composer-input:focus) {
+  border-color: var(--color-border-control);
+  /* Keep Astryx's keyboard focus indicator, but paint it over the same edge. */
+  outline-offset: calc(-1 * var(--focus-outline-width));
 }
 
 .composer-meta {
   min-inline-size: 0;
 }
 
-.harness-picker {
+.composer-harness {
   min-inline-size: 0;
   max-inline-size: 100%;
-  min-block-size: var(--spacing-8);
-  padding-inline: var(--spacing-2);
-  border: thin solid var(--color-border);
-  border-radius: var(--radius-element);
-  background: var(--color-background-card);
-  color: var(--color-text-primary);
-  font: inherit;
 }
 
-.harness-picker:focus-visible {
-  outline: thin solid var(--color-info);
-}
-
-.harness-picker:disabled {
-  color: var(--color-text-secondary);
+.harness-recovery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .action-error,
@@ -331,6 +403,11 @@ body,
 }
 
 @container conversation-pane (width < 28rem) {
+  .conversation-composer {
+    --composer-frame-inset: var(--spacing-3);
+    --composer-input-lines: 2.5lh;
+  }
+
   .chat-header-row {
     gap: var(--spacing-1);
   }
@@ -338,13 +415,183 @@ body,
   .chat-status {
     max-inline-size: 20%;
   }
+}
 
-  .composer-shortcuts {
-    position: absolute;
-    inline-size: 0.0625rem;
-    block-size: 0.0625rem;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
+.transcript-activity {
+  min-inline-size: 0;
+}
+
+/* Keep the regular message rhythm, but use a tight gap inside an activity run. */
+.transcript-activity + .transcript-activity {
+  margin-block-start: calc(var(--spacing-1) - var(--spacing-4));
+}
+
+.transcript-activity > .transcript-activity-trigger {
+  align-self: start;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: var(--spacing-6);
+  padding-block: var(--spacing-0);
+  padding-inline: var(--spacing-2);
+}
+
+.transcript-activity[data-status='error'] .transcript-activity-status {
+  color: var(--color-text-error);
+}
+
+.transcript-activity-detail {
+  min-inline-size: 0;
+  margin-inline-start: var(--spacing-8);
+  padding-inline-start: var(--spacing-2);
+  border-inline-start: thin solid var(--color-border);
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+.transcript-activity-detail:has(.transcript-activity-preview) {
+  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 6%);
+  --preview-add: var(--color-text-success);
+  --preview-remove: var(--color-text-error);
+  --preview-ink-shift: -0.035;
+  position: relative;
+  padding: var(--spacing-2) 0;
+  border: 0;
+  border-radius: var(--radius-container);
+  background: var(--preview-fill);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: var(--text-code-size);
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-ligatures: none;
+}
+
+[data-theme='dark'] .transcript-activity-detail:has(.transcript-activity-preview) {
+  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 16%);
+  --preview-ink-shift: 0.045;
+}
+
+.transcript-file-header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding-inline: var(--spacing-2);
+  margin-block-end: var(--spacing-1);
+  color: var(--color-text-primary);
+}
+
+/* Truncate the directory end first; keep the filename visible in narrow tiles. */
+.transcript-file-header samp {
+  direction: rtl;
+  text-align: start;
+  font: inherit;
+  color: var(--color-syntax-function);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.transcript-file-counts {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.transcript-file-counts [data-count='added'] { color: var(--preview-add); }
+.transcript-file-counts [data-count='removed'] { color: var(--preview-remove); }
+
+.transcript-file-header + .transcript-activity-preview {
+  max-block-size: 9lh;
+}
+
+.transcript-activity-detail:has(.transcript-command-clock) {
+  margin-block-end: var(--spacing-2);
+}
+
+.transcript-command-clock {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: var(--spacing-3);
+  transform: translateY(50%);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding-inline: var(--spacing-1);
+  border-radius: var(--radius-element);
+  background: var(--color-background-body);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.transcript-activity-preview {
+  min-inline-size: 0;
+  max-block-size: 10lh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  color: var(--color-text-primary);
+}
+
+[data-omgui-theme] .transcript-activity-detail .transcript-activity-preview {
+  /* Keep wheel, touch and keyboard scrolling without a blank scrollbar gutter. */
+  scrollbar-width: none;
+}
+
+.transcript-activity-preview-input,
+.transcript-activity-preview-output {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  min-block-size: 1lh;
+  flex: none;
+  overflow: visible;
+  white-space: normal;
+  tab-size: 4;
+}
+
+.transcript-activity-preview-input + .transcript-activity-preview-output {
+  margin-block-start: var(--spacing-1);
+}
+
+.transcript-activity .transcript-activity-detail .transcript-activity-preview :is(pre, code) {
+  font: inherit;
+}
+
+/* Adjust glyph paint only. Token hues still come from the active theme. */
+.transcript-activity-preview :is(code, [class^='astryx-token-']) {
+  -webkit-text-fill-color: oklch(from currentColor calc(l + var(--preview-ink-shift)) calc(c * 1.45) h);
+}
+
+.transcript-activity-preview > pre > code {
+  display: block;
+  padding-inline: var(--spacing-2);
+  min-block-size: 1lh;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+.transcript-activity-preview [data-diff='added'] {
+  --diff-ink: var(--preview-add);
+}
+
+.transcript-activity-preview [data-diff='removed'] {
+  --diff-ink: var(--preview-remove);
+}
+
+.transcript-activity-preview [data-diff] {
+  color: var(--diff-ink);
+  background: color-mix(in srgb, var(--diff-ink) 12%, transparent);
+}
+
+.transcript-activity-preview [data-diff-fragment] {
+  background: color-mix(in srgb, var(--diff-ink) 20%, transparent);
 }

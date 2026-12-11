@@ -9,7 +9,10 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+base64 = "0.22"
+fontdb = "0.23"
 futures.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 napi = { version = "3", features = ["tokio_rt"] }
 napi-derive = "3"
 omgui-app = { path = "../omgui-app" }
@@ -21,16 +24,22 @@ omgui-models = { path = "../omgui-models" }
 omgui-projects = { path = "../omgui-projects" }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
+omgui-theme = { path = "../omgui-theme" }
 omgui-tile-api = { path = "../omgui-tile-api" }
+omgui-trust = { path = "../omgui-trust" }
 omgui-updater = { path = "../omgui-updater" }
 omgui-util.workspace = true
+resvg = { version = "0.45", default-features = false }
+roxmltree = "0.20"
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 tempfile.workspace = true
 tokio.workspace = true
+toml = "1.2"
 toml_edit = { version = "0.25", features = ["serde"] }
+ttf-parser = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

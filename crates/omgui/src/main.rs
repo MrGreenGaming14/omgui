@@ -29,18 +29,8 @@ fn main() -> ExitCode {
         eprintln!("cannot start shell: {error}");
         return ExitCode::FAILURE;
     }
-    if matches!(subcommand, Some("omp-bridge" | "mcp-bridge")) {
-        return match tokio::runtime::Runtime::new() {
-            Ok(runtime) if subcommand == Some("mcp-bridge") => match runtime.block_on(omgui_mcp::run_loa_bridge()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => { eprintln!("mcp-bridge: {error}"); ExitCode::FAILURE }
-            },
-            Ok(runtime) => runtime.block_on(omgui_mcp::bridge::run_cli(std::env::args().skip(2))),
-            Err(error) => {
-                eprintln!("bridge: can't start the async runtime: {error}");
-                ExitCode::FAILURE
-            }
-        };
+    if let Some(command @ ("omp-bridge" | "mcp-bridge")) = subcommand {
+        return omgui_mcp::run_bridge_command(command, std::env::args().skip(2));
     }
     if let Some(code) = hand_off() {
         return code;

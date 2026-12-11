@@ -7,8 +7,12 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {approvalId, approvalTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
+import {exerciseTheme} from './theme-smoke.mjs';
+import {exerciseLiveTools} from './live-tools-smoke.mjs';
+
+const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files'].includes(flag));
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -67,24 +71,37 @@ async function launch() {
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
-    const fixture = fileURLToPath(new URL('./smoke-codex.mjs', import.meta.url));
+    const harness = liveToolsFlag ? 'omp' : 'codex';
+    const fixture = fileURLToPath(new URL(liveToolsFlag ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
     await Promise.all([
       symlink(process.execPath, join(env.PATH, 'node')),
-      writeFile(join(env.PATH, 'codex'), `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`, {mode: 0o700}),
+      writeFile(join(env.PATH, harness), `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`, {mode: 0o700}),
     ]);
-    await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
+    if (!liveToolsFlag) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
     await writeFile(protocolLog(root), '');
     const electron = join(electronPackage, 'dist', executable);
-    const electronArgs = ['--disable-background-networking', script];
+    const tilesOnly = process.argv.includes('--user-tiles-only');
+    const themeOnly = process.argv.includes('--themes-only');
+    const feedbackOnly = process.argv.includes('--session-feedback-only');
+    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', '--session-feedback-only', liveToolsFlag, '--dark'].includes(flag))];
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
-    await childRun('Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
+    await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
+    if (liveToolsFlag) {
+      console.log(`Desktop ${liveToolsFlag.slice(2)} preview smoke passed`);
+      return;
+    }
     const frames = await protocolFrames(root);
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
-    const stopped = frames.filter(frame => frame.event === 'stdin-closed').map(frame => frame.threadId);
-    assert.deepEqual(stopped.sort(), resumed.sort(), 'Desktop quit must close both resumed harnesses');
+    const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
+    assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
+    if (themeOnly || feedbackOnly) return;
     await childRun('Desktop user tile restart smoke', electron,
       [...electronArgs, '--user-tile-restart'], electronEnv, 12_000);
     assert.deepEqual(await protocolFrames(root), frames, 'Reading restored tiles must not launch or contact a harness');
+    if (tilesOnly) {
+      console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and restart');
+      return;
+    }
     console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, approval denial, tiling, detached windows, layout persistence, compact navigation, user tile authoring and permissions, and harness shutdown');
   } finally {
     await rm(temporary, {recursive: true, force: true});
@@ -160,7 +177,9 @@ function inPage(action, args) {
     (element.getAttribute('aria-label') ?? [...element.labels].flatMap(node => [...node.childNodes])
       .filter(node => node !== element).map(node => node.textContent).join(' ')).trim() === label);
   const composer = [...document.querySelectorAll('textarea[aria-label="Message"]')].find(visible);
-  const harness = main?.querySelector('select[aria-label="Harness"]');
+  const harness = main?.querySelector('.composer-harness [role="combobox"]');
+  const sessionPicker = title => [...(main?.querySelectorAll('[aria-label="Session controls"] label') ?? [])]
+    .find(label => label.textContent.trim() === title)?.control;
   const transcript = main?.querySelector('[role="log"][aria-label="Transcript"]');
   const hasMessage = text => visible(transcript) && transcript.innerText.includes(text);
   const headingIs = title => [...(main?.querySelectorAll('h1, [role="heading"][aria-level="1"]') ?? [])]
@@ -185,7 +204,7 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneRect, point, ready, tabFor, transcript, userTileFor, visible}, ...args);
+    paneFor, paneRect, point, ready, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -389,6 +408,7 @@ async function exerciseTiling(window, BrowserWindow) {
   await expectPage(contents, 'chat and a dock placeholder without a duplicate Composer',
     ({button, composer, hasMessage, paneFor, ready}, reply) => !composer && hasMessage(reply) &&
       ready(button('Show window', paneFor('composer') ?? null)), reply);
+  await exerciseTheme(window, detached, appData(), draft, {clickButton, expectPage, mouseClick, pressKey, screenshot});
   detached.focus();
   detached.webContents.focus();
   await clickButton(detached.webContents, 'Return to workspace');
@@ -466,8 +486,92 @@ async function exerciseTiling(window, BrowserWindow) {
 }
 
 const tileUI = {
-  appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, selectSession, typeMessage, waitFor,
+  appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage, waitFor,
 };
+
+async function exerciseFeedback(window) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  window.focus();
+  contents.focus();
+  window.setContentSize(1280, 800);
+  await selectSession(contents, station, orchard);
+  await typeMessage(contents, feedbackTurn);
+  pressKey(contents, 'Enter');
+  const statusIncludes = (page, term) =>
+    page.main.querySelector('.composer-status')?.innerText.toLowerCase().includes(term);
+  const advance = name => writeFile(join(process.env.OMGUI_SMOKE_ROOT, name), '');
+  await expectPage(contents, 'active reasoning at the composer', statusIncludes, 'thinking');
+  assert.ok(!await evaluate(contents, ({main}) => main.querySelector('.conversation-composer')?.innerText.includes('Message accepted by the session.')));
+  await screenshot(contents, 'thinking');
+  await advance('read-timetable');
+  await expectPage(contents, 'the running tool at the composer', statusIncludes, 'read');
+  await typeMessage(contents, 'Skip this follow-up');
+  pressKey(contents, 'Enter');
+  await clickButton(contents, 'Cancel queued message', 'transcript');
+  await expectPage(contents, 'cancel removes only the pending message', ({composer, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && !composer.value);
+  mouseClick(contents, await expectPage(contents, 'composer ready for another follow-up', ({composer, point}) => point(composer)));
+  await typeMessage(contents, 'Compare the weekdays');
+  const {clipboard, ClipboardItem, nativeImage} = require('electron');
+  const png = nativeImage.createFromBitmap(Buffer.from([0, 0, 255, 255]), {width: 1, height: 1}).toPNG();
+  await clipboard.write([new ClipboardItem({'image/png': new Blob([png], {type: 'image/png'})})]);
+  contents.paste();
+  await expectPage(contents, 'a pasted attachment ready to queue', ({composer, main}) =>
+    composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images'));
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'steer waiting for editing', ({transcript}) =>
+    transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays'));
+  await typeMessage(contents, 'Keep this note too');
+  await clickButton(contents, 'Edit queued message', 'transcript');
+  await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && composer.value.includes('Compare the weekdays') &&
+    composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images') && composer.value.includes('Keep this note too'));
+  mouseClick(contents, await expectPage(contents, 'editable restored draft', ({composer, point}) => point(composer)));
+  pressKey(contents, 'A', ['control']);
+  await typeMessage(contents, orchard.prompt);
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'the deferred steer in a queued chat bubble while the tool runs', ({composer, main, transcript}, prompt) => {
+    const bubble = transcript.querySelector('.queued-bubble');
+    const sent = transcript.querySelector('.user-bubble:not(.queued-bubble)');
+    return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dashed' &&
+      sent && bubble.getBoundingClientRect().right < sent.getBoundingClientRect().right &&
+      bubble.innerText.includes('Queued') && bubble.innerText.includes(prompt) &&
+      /read/i.test(main.querySelector('.composer-status')?.innerText);
+  }, orchard.prompt);
+  await screenshot(contents, 'queued');
+  await advance('retry-provider');
+  await expectPage(contents, 'provider retry at the composer', statusIncludes, 'retry');
+  await screenshot(contents, 'retry');
+  await advance('exit-harness');
+  await expectPage(contents, 'the exit cause and undelivered queue, without a stale activity spinner', ({main, hasMessage}) =>
+    /exit[^\n]*23/i.test(main.innerText) && hasMessage('One queued message was not sent') &&
+    !main.querySelector('.queued-bubble, .composer-status[data-phase="working"]'));
+  await screenshot(contents, 'disconnect');
+  await expectPage(contents, 'the undispatched steer returned to its composer', ({composer}, prompt) =>
+    composer.value === prompt, orchard.prompt);
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'disconnected send rejected above the composer with its draft intact', ({composer, main}, prompt) => {
+    const frame = composer.closest('.conversation-composer');
+    const alerts = [...main.querySelectorAll('.composer-area .action-error')];
+    return composer.value === prompt && alerts.some(alert => /message not sent\.[^\n]*reconnect/i.test(alert.textContent)) &&
+      alerts.every(alert => alert.getBoundingClientRect().bottom <= frame.getBoundingClientRect().top);
+  }, orchard.prompt);
+  await screenshot(contents, 'send-error');
+  assert.equal((await protocolFrames()).filter(frame => frame.method === 'thread/resume').length, 1,
+    'Sending while disconnected must not resume the harness');
+  await clickButton(contents, 'Reconnect', 'main');
+  await expectPage(contents, 'reconnected, with the restored draft still unsent', ({button, composer, main, ready}, prompt) =>
+    composer.value === prompt && !button('Reconnect', main) && !main.innerText.includes('Session disconnected:') &&
+    !button('Reconnecting…', main) && ready(button('Send', main)), orchard.prompt);
+  assert.equal((await protocolFrames()).filter(frame => frame.method === 'turn/start').length, 1,
+    'Reconnecting must not send the restored draft');
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'explicit resend answered', ({hasMessage}, reply) => hasMessage(reply), orchard.reply);
+  const turns = (await protocolFrames()).filter(frame => frame.method === 'turn/start');
+  assert.deepEqual(turns.map(frame => frame.params.input[0].text), [feedbackTurn, orchard.prompt],
+    'Recovery must not silently replay an uncertain send or the lost follow-up');
+}
 
 async function exercise(window, BrowserWindow, consent) {
   const contents = window.webContents;
@@ -479,8 +583,53 @@ async function exercise(window, BrowserWindow, consent) {
 
   await selectSession(contents, orchard, station);
   await viewport(window, 1280, 800, false);
+  await expectPage(contents, 'the saved model named in the composer without an inline ID field', ({button, main, ready, visible}) =>
+    ready(button('Model: Offline Smoke', main)) && !visible(document.querySelector('input[name="model"]')) && !button('Set model'));
+  await clickButton(contents, 'Model: Offline Smoke', 'main');
+  await expectPage(contents, 'the model entry opens with keyboard focus', () => document.activeElement.matches('input[name="model"]'));
+  pressKey(contents, 'Escape');
+  await expectPage(contents, 'Escape dismisses model entry and returns focus to the model control', ({button, main, visible}) =>
+    document.activeElement === button('Model: Offline Smoke', main) && !visible(document.querySelector('input[name="model"]')));
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'Enter reopens the focused model control', () => document.activeElement.matches('input[name="model"]'));
+  await contents.insertText('offline-alternate');
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'a typed model ID updates the compact control and closes the entry', ({button, main, ready, visible}) =>
+    ready(button('Model: Offline Alternate', main)) && !visible(document.querySelector('input[name="model"]')));
+  await clickButton(contents, 'Model: Offline Alternate', 'main');
+  await clickButton(contents, 'Undo change');
+  await expectPage(contents, 'cancel restores the saved model', ({button, main, ready}) => ready(button('Model: Offline Smoke', main)));
+  async function clickStationAction(action) {
+    const row = await expectPage(contents, 'the station session row', ({button, nav, point}, title) => {
+      const toggle = button(`Session actions: ${title}`, nav);
+      const disclosure = point(toggle);
+      if (disclosure) return {disclosure, expanded: toggle.getAttribute('aria-expanded') === 'true'};
+      const hover = point(button(title, nav));
+      return hover && {hover};
+    }, station.prompt);
+    if (row.disclosure) {
+      if (!row.expanded) mouseClick(contents, row.disclosure);
+    } else {
+      contents.sendInputEvent({type: 'mouseMove', ...row.hover});
+    }
+    await clickButton(contents, `${action}: ${station.prompt}`, 'nav');
+  }
+  await clickStationAction('Pin session');
+  await expectPage(contents, 'the station chat in Pinned without changing the active chat',
+    ({button, headingIs, nav}, pinned, active) =>
+      headingIs(active) && !!button(pinned, nav.querySelector('section[aria-label="Pinned"]')),
+    station.prompt, orchard.prompt);
+  await clickStationAction('Unpin session');
+  await expectPage(contents, 'the station chat back in Recents', ({button, nav}, title) =>
+    !!button(title, nav.querySelector('section[aria-label="Recents"]')), station.prompt);
+  await clickStationAction('Delete session');
+  await expectPage(contents, 'delete confirmation before touching history', ({button, point}) =>
+    point(button('Cancel', document.querySelector('dialog[open][aria-label="Delete session"]'))));
+  await clickButton(contents, 'Cancel');
+  await expectPage(contents, 'the cancelled deletion preserves the station chat', ({button, nav}, title) =>
+    !document.querySelector('dialog[open][aria-label="Delete session"]') && !!button(title, nav), station.prompt);
   for (const title of ['Usage', 'Updates', 'Configs', 'Settings']) {
-    await clickButton(contents, title, 'nav');
+    await clickButton(contents, title === 'Usage' ? 'Details' : title, 'nav');
     await expectPage(contents, `the ${title} workspace panel`, ({button, point}, title) => {
       const panel = document.querySelector(`dialog[open][aria-label="${title}"]`);
       return panel && point(button('Close', panel));
@@ -497,7 +646,10 @@ async function exercise(window, BrowserWindow, consent) {
   pressKey(contents, 'Enter');
   await expectPage(contents, 'a live reply and enabled Interrupt', ({button, hasMessage, main, ready}, prompt, reply) =>
     hasMessage(prompt) && hasMessage(reply) && ready(button('Interrupt', main)), interruptTurn.prompt, interruptTurn.reply);
-  await clickButton(contents, 'Interrupt', 'main');
+  await expectPage(contents, 'a focused working composer offering Escape to interrupt', ({composer, main, visible}) =>
+    composer === document.activeElement && composer.getAttribute('aria-keyshortcuts')?.split(' ').includes('Escape') &&
+    visible(main.querySelector('.conversation-composer .composer-status[data-phase="working"]')));
+  pressKey(contents, 'Escape');
   await expectPage(contents, 'the interrupted turn to return to idle', ({button, composer, hasMessage, main, ready, visible}, reply) =>
     hasMessage(reply) && ready(composer) && !button('Interrupt', main) &&
     [...main.querySelectorAll('[role="status"]')].some(status => visible(status) && status.textContent.trim() === 'Interrupted'),
@@ -508,15 +660,62 @@ async function exercise(window, BrowserWindow, consent) {
   assert.equal(interrupted.find(frame => frame.method === 'turn/start')?.params.input[0].text, interruptTurn.prompt);
   assert.equal(interrupted.find(frame => frame.method === 'turn/interrupt')?.params.threadId, stationResume.params.threadId);
 
+  await typeMessage(contents, backgroundTurn.prompt);
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'the station chat running indicator', ({button, hasMessage, nav}, title, reply) =>
+    hasMessage(reply) && !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Running"]'), station.prompt, backgroundTurn.reply);
+  await typeMessage(contents, station.prompt);
+  await screenshot(contents, 'busy-queue');
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'queued bubble without a duplicate composer notice', ({button, composer, main, ready, transcript}, prompt) =>
+    composer.value === '' && ready(button('Interrupt', main)) && transcript.querySelector('.queued-bubble')?.innerText.includes(prompt) &&
+    !main.querySelector('.conversation-composer')?.innerText.includes('Message queued for delivery.'), station.prompt);
+  await clickButton(contents, 'Settings', 'nav');
+  mouseClick(contents, await expectPage(contents, 'Steer setting', ({point}) =>
+    point([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Steer'))));
+  await expectPage(contents, 'composer follows saved Steer setting', ({button, main}) => !!button('Steer', main));
+  await screenshot(contents, 'busy-settings');
+  pressKey(contents, 'Escape');
+  mouseClick(contents, await expectPage(contents, 'composer after settings', ({composer, point}) => point(composer)));
+  await typeMessage(contents, activityTurn.prompt);
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'Steer waits ahead of regular follow-ups without interrupting the running turn',
+    ({composer, transcript}, steer, followup) => {
+      const rows = [...transcript.querySelectorAll('.queued-bubble')];
+      return !composer.value && rows.length === 2 && rows[0].innerText.includes(steer) && rows[1].innerText.includes(followup);
+    }, activityTurn.prompt, station.prompt);
+  await screenshot(contents, 'running');
+  await selectSession(contents, orchard, station);
+  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
+  await expectPage(contents, 'a completed background session marked done', ({button, nav}, title) =>
+    !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
+  await screenshot(contents, 'done');
+  await selectSession(contents, station, orchard, {expected: backgroundTurn.finished});
+  await expectPage(contents, 'the queued prompt receives a reply', ({hasMessage}, reply) => hasMessage(reply), activityTurn.reply);
+  const queuedTurns = (await protocolFrames()).filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text);
+  assert.deepEqual(queuedTurns.slice(-3), [backgroundTurn.prompt, activityTurn.prompt, station.prompt]);
+  await expectPage(contents, 'opening the station chat clears its done indicator', ({button, nav}, title) =>
+    !button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
+
   await expectPage(contents, 'a live model picker populated by Codex',
-    ({main, ready}) => ready(main.querySelector('.session-controls [role="combobox"]')));
+    ({ready, sessionPicker}) => ready(sessionPicker('Model')));
 
   await clickButton(contents, 'New session', 'nav');
   await expectPage(contents, 'the new workspace with Codex available, an enabled Start session, and no old transcript',
     ({button, composer, harness, hasMessage, headingIs, main, ready}, oldReply) =>
-      headingIs('New session') && ready(harness) && [...harness.options].some(option => option.value === 'codex') &&
+      headingIs('New session') && ready(harness) && harness.innerText.trim() === 'Codex' &&
       ready(button('Start session', main)) && ready(composer) && document.activeElement === composer && !hasMessage(oldReply),
     station.reply);
+  mouseClick(contents, await expectPage(contents, 'a model picker directly in the New composer',
+    ({composer, point, sessionPicker}) => {
+      const picker = sessionPicker('Model');
+      return composer?.closest('.conversation-composer')?.contains(picker) ? point(picker) : null;
+    }));
+  mouseClick(contents, await expectPage(contents, 'the alternate draft model', ({point, visible}) =>
+    point([...document.querySelectorAll('[role="option"]')].find(option =>
+      visible(option) && option.innerText.includes('Alternate smoke model')))));
+  mouseClick(contents, await expectPage(contents, 'the message composer after choosing a draft model',
+    ({composer, point}) => point(composer)));
   await typeMessage(contents, 'An unsent draft for a new workspace');
   await selectSession(contents, orchard, station);
   await expectPage(contents, 'a clean saved-session composer after leaving the New draft', ({composer}) => composer.value === '');
@@ -524,26 +723,17 @@ async function exercise(window, BrowserWindow, consent) {
   await expectPage(contents, 'the independent New draft to be restored',
     ({composer}, draft) => document.activeElement === composer && composer.value === draft,
     'An unsent draft for a new workspace');
+  await expectPage(contents, 'the chosen model restored with the New draft',
+    ({sessionPicker}) => sessionPicker('Model')?.innerText.trim() === 'Alternate smoke model');
   await selectSession(contents, orchard, station);
   const beforeModelPick = await protocolFrames();
-  const picker = await expectPage(contents, 'available model controls for the saved session', ({main, point}) => {
-    const field = point(main.querySelector('input[aria-label="Model ID"]'));
-    const combo = point(main.querySelector('.session-controls [role="combobox"]'));
-    return field ? {location: field, manual: true} : combo ? {location: combo, manual: false} : null;
-  });
-  mouseClick(contents, picker.location);
-  if (picker.manual) {
-    await contents.insertText('offline-alternate');
-    await clickButton(contents, 'Set model', 'main');
-  } else {
-    mouseClick(contents, await expectPage(contents, 'the alternate Codex model', ({point, visible}) =>
-      point([...document.querySelectorAll('[role="option"]')].find(option =>
-        visible(option) && option.innerText.includes('Alternate smoke model')))));
-  }
-  await expectPage(contents, 'the orchard model queued for its next launch', ({main}) => {
-    const controls = main.querySelector('.session-controls');
-    return controls?.innerText.includes('applies when this session resumes');
-  });
+  mouseClick(contents, await expectPage(contents, 'the model picker for the saved session',
+    ({point, sessionPicker}) => point(sessionPicker('Model'))));
+  mouseClick(contents, await expectPage(contents, 'the alternate Codex model', ({point, visible}) =>
+    point([...document.querySelectorAll('[role="option"]')].find(option =>
+      visible(option) && option.innerText.includes('Alternate smoke model')))));
+  await expectPage(contents, 'the orchard picker displays the pending model', ({sessionPicker}) =>
+    sessionPicker('Model')?.innerText.trim() === 'Alternate smoke model');
   mouseClick(contents, await expectPage(contents, 'the message composer after choosing a model', ({composer, point}) => point(composer)));
   assert.deepEqual(await protocolFrames(), beforeModelPick, 'Choosing a model for a saved session must not contact a harness');
 
@@ -555,25 +745,42 @@ async function exercise(window, BrowserWindow, consent) {
       hasMessage(prompt) && hasMessage(partial) && !hasMessage(remainder.trim()) &&
       hasMessage(command) && ready(button('Deny', transcript)),
     approvalTurn.prompt, approvalTurn.partial, approvalTurn.command, approvalTurn.remainder);
+  await expectPage(contents, 'a decision wait has no misleading Escape hint', ({composer, main, visible}) =>
+    visible(main.querySelector('.conversation-composer .composer-status[data-phase="waiting"]')) &&
+    !main.querySelector('.composer-interrupt-hint') && !composer.getAttribute('aria-keyshortcuts'));
+  const blockedDraft = 'This draft must not be sent while a decision is pending';
+  await typeMessage(contents, blockedDraft);
+  await clickButton(contents, 'Steer', 'main');
+  await expectPage(contents, 'a blocked submit is acknowledged without clearing the draft', ({composer, main}, draft) =>
+    composer.value === draft && main.querySelector('.composer-area .action-error')?.innerText.includes('Answer the pending decision'),
+    blockedDraft);
   await clickButton(contents, 'Deny', 'transcript');
-  await expectPage(contents, 'the completed reply, resolved approval, and cleared composer',
-    ({button, composer, hasMessage, main, ready, transcript}, partial, remainder) =>
+  await expectPage(contents, 'the completed reply, resolved approval, and unsent draft',
+    ({button, composer, hasMessage, main, ready, transcript}, partial, remainder, draft) =>
       hasMessage(partial) && hasMessage(remainder.trim()) &&
-      !button('Deny', transcript) && !button('Interrupt', main) && ready(composer) && composer.value === '',
-    approvalTurn.partial, approvalTurn.remainder);
+      !button('Deny', transcript) && !button('Interrupt', main) && ready(composer) && composer.value === draft,
+    approvalTurn.partial, approvalTurn.remainder, blockedDraft);
+  mouseClick(contents, await expectPage(contents, 'the retained draft is editable', ({composer, point}) => point(composer)));
+  pressKey(contents, 'A', ['control']);
+  pressKey(contents, 'Backspace');
+  await expectPage(contents, 'the deliberately cleared draft', ({composer}) => composer.value === '');
   const replied = (await protocolFrames()).slice(interrupted.length);
   const orchardResume = replied.find(frame => frame.method === 'thread/resume');
   assert.equal(orchardResume?.params.cwd, join(process.env.OMGUI_SMOKE_ROOT, 'orchard'));
   assert.equal(orchardResume?.params.model, 'offline-alternate');
-  assert.equal(replied.find(frame => frame.method === 'turn/start')?.params.input[0].text, approvalTurn.prompt);
-  assert.equal(replied.find(frame => frame.method === 'turn/start')?.params.model, 'offline-alternate');
+  const approvalStart = replied.find(frame => frame.method === 'turn/start' && frame.params.input[0].text === approvalTurn.prompt);
+  assert.equal(approvalStart?.params.threadId, orchardResume.params.threadId);
+  assert.equal(approvalStart?.params.model, 'offline-alternate');
   assert.deepEqual(replied.find(frame => frame.id === approvalId)?.result, {decision: 'decline'});
+  assert.ok(!replied.some(frame => frame.method === 'turn/start' && frame.params.input[0].text === blockedDraft),
+    'Resolving a pending decision must not dispatch a blocked draft');
   await exerciseTiling(window, BrowserWindow);
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
 function runInElectron() {
   const {app, BrowserWindow, dialog, Menu} = require('electron');
+  if (liveToolsFlag) require('electron').nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -584,6 +791,15 @@ function runInElectron() {
     const consent = interceptSessionConsent(dialog);
     const checkpoint = join(root, 'user-tile-smoke.json');
     async function run(window) {
+      if (liveToolsFlag) {
+        dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
+        await once(window.webContents, 'did-finish-load');
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseLiveTools(window, liveToolsFlag === '--live-command' ? 'command' : 'files', tileUI);
+      }
+      if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;
         await once(contents, 'did-finish-load');
@@ -593,7 +809,32 @@ function runInElectron() {
         window.setContentSize(1280, 800);
         await exerciseUserTileRestart(window, consent, tileUI, JSON.parse(await readFile(checkpoint, 'utf8')));
       } else {
-        const instances = await exercise(window, BrowserWindow, consent);
+        let instances;
+        if (process.argv.includes('--user-tiles-only') || process.argv.includes('--themes-only')) {
+          const contents = window.webContents;
+          await once(contents, 'did-finish-load');
+          assert.equal(contents.getURL(), renderer.href);
+          window.focus();
+          contents.focus();
+          window.setContentSize(1280, 800);
+          await selectSession(contents, orchard, station);
+          await clickButton(contents, 'Arrange layout', {pane: 'chat'});
+          await clickButton(contents, 'Split vertically', 'menu');
+          await clickButton(contents, 'Composer', 'menu');
+          if (process.argv.includes('--themes-only')) {
+            const draft = 'Keep this unsent draft while editing the theme';
+            const input = await expectPage(contents, 'visible composer', ({composer, point}) => point(composer));
+            mouseClick(contents, input);
+            await typeMessage(contents, draft);
+            await clickButton(contents, 'Open in a window', {pane: 'composer'});
+            const detached = await waitFor(() => BrowserWindow.getAllWindows().find(other => other !== window), () => 'Missing detached composer');
+            await exerciseTheme(window, detached, appData(), draft, {clickButton, expectPage, mouseClick, pressKey, screenshot});
+            return;
+          }
+          instances = await exerciseUserTiles(window, BrowserWindow, consent, tileUI);
+        } else {
+          instances = await exercise(window, BrowserWindow, consent);
+        }
         await writeFile(checkpoint, JSON.stringify(instances));
       }
     }

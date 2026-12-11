@@ -1,0 +1,41 @@
+import type {Transcript} from '../shared/api';
+
+export function sameTranscript(previous: Transcript, next: Transcript) {
+  return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
+    && previous.disconnect === next.disconnect
+    && previous.composerActivity?.kind === next.composerActivity?.kind
+    && previous.composerActivity?.detail === next.composerActivity?.detail
+    && previous.messages.length === next.messages.length
+    && previous.messages.every((message, index) => {
+      const other = next.messages[index];
+      const a = message.activity;
+      const b = other.activity;
+      return message.id === other.id && message.role === other.role && message.text === other.text
+        && a?.kind === b?.kind && a?.label === b?.label && a?.status === b?.status && a?.durationMs === b?.durationMs
+        && a?.preview?.kind === b?.preview?.kind && a?.preview?.input === b?.preview?.input
+        && a?.preview?.path === b?.preview?.path
+        && a?.preview?.output === b?.preview?.output && a?.preview?.startedAt === b?.preview?.startedAt
+        && message.images?.length === other.images?.length
+        && (!message.images || message.images.every((image, i) =>
+          image.key === other.images![i].key && image.label === other.images![i].label));
+    })
+    && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
+}
+
+export function latestToolPreviewId(messages: Transcript['messages'], working: boolean) {
+  let queuedCommand: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const {id, role, activity} = messages[i];
+    if (role !== 'tool' || !activity?.preview) continue;
+    const {status, preview} = activity;
+    const queued = working && status === 'pending' && preview.kind === 'command';
+    if (queuedCommand === undefined) {
+      if (!queued) return id;
+      queuedCommand = id;
+    } else if (!queued && (status === 'pending' || status === 'running' || status === 'streaming')) {
+      // A queued shell call must not hide output or file changes already streaming in a parallel call.
+      return id;
+    }
+  }
+  return queuedCommand;
+}

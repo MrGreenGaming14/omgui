@@ -1834,6 +1834,12 @@ impl HarnessSession for ClaudeSession {
         self.shared.mapper.locked().state()
     }
 
+    fn disconnect_reason(&self) -> Option<String> { self.rpc.disconnect_reason() }
+
+    async fn wait_closed(&self) {
+        let _ = self.shared.state.subscribe().wait_for(|state| *state == SessionState::Closed).await;
+    }
+
     fn has_pending_input(&self) -> bool {
         // A consumed steer may already have opened its next turn ahead of desktop feed delivery.
         matches!(self.state(), SessionState::Running | SessionState::Waiting)

@@ -9,7 +9,7 @@ use omgui_contracts_harness::SessionConfig;
 use omgui_core::attr;
 use omgui_settings::app::{ConfigStore, UpdateChannel, UpdaterSettings};
 use omgui_updater::model::{GateReport, InstalledStatus, ProductKind, ProductStatus, SignatureStatus, Verdict};
-use omgui_updater::{Installed, TurnGate, Updater, UpdaterConfig, default_products};
+use omgui_updater::{APP, ELECTRON_RELEASE_SUPPORTED, Installed, TurnGate, Updater, UpdaterConfig, default_products};
 use semver::Version;
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -17,8 +17,8 @@ use tokio::sync::Mutex;
 use crate::operation_error;
 use crate::runtime::{Lease, blocking, exclusive};
 
-// Iced can apply pending swaps on startup, and its app artifacts are not Electron builds.
-// Keep activation and staging state separate even when both clients use the same app data.
+// Do not share the Iced updater's pending swaps or reuse its staged payloads.
+// An Iced launcher can still activate the first Electron release in its own store.
 const STORE: &str = "electron-updates";
 const BUILD: &str = env!("CARGO_PKG_VERSION");
 
@@ -71,7 +71,9 @@ fn open(data: &Path, settings: Settings) -> Result<Cached> {
         }
         if product.kind == ProductKind::App {
             product.prereleases = settings.updater.channel == UpdateChannel::Nightly;
-            product.asset = None; // Discover release metadata only, not the incompatible payload.
+            if !ELECTRON_RELEASE_SUPPORTED {
+                product.asset = None;
+            }
         }
     }
     let mut config = UpdaterConfig::new(data.join(STORE), products);
@@ -95,7 +97,15 @@ enum Action { Download, Install }
 
 fn blocked(product: &ProductStatus) -> Option<&'static str> {
     if product.kind == ProductKind::App {
-        Some("Published Oh My GUI releases do not include an Electron build. This desktop cannot install them.")
+        if !ELECTRON_RELEASE_SUPPORTED {
+            Some("Desktop updates are available only for Linux and Windows x64.")
+        } else if product.offer.as_ref().is_some_and(|release| release.artifact.as_ref().is_none_or(|artifact| {
+            artifact.checksum.is_none() || (artifact.attestation_url.is_none() && artifact.signature_url.is_none())
+        })) {
+            Some("This release has no authenticated desktop download for this platform.")
+        } else {
+            None
+        }
     } else if product.id == "opencode" {
         Some("The OpenCode adapter connects to a server. Update the OpenCode server separately.")
     } else if managed_harness(&product.id).is_none() {
@@ -254,12 +264,57 @@ pub(crate) async fn updates_download(data_dir: String, id: String, expected: Str
     let _operation = slot.operation.lock().await;
     let (updater, channel, interval, warnings) = slot.updater(lease.data_dir()).await?;
     require_action(&updater, &id, &expected, Action::Download)?;
-    updater.stage(&id).await.map_err(|e| operation_error("Download update", e))?;
+    if id == APP {
+        let version = expected_version(&expected)?;
+        updater.stage_electron_app(&version).await.map_err(|e| operation_error("Download desktop update", e))?;
+    } else {
+        updater.stage(&id).await.map_err(|e| operation_error("Download update", e))?;
+    }
     snapshot(updater, channel, interval, warnings).await
+}
+
+fn expected_version(expected: &str) -> Result<Version> {
+    Version::parse(expected).map_err(|e| Error::new(Status::InvalidArg, format!("Invalid update version: {e}")))
+}
+
+#[napi]
+pub(crate) async fn updates_install_app(data_dir: String, expected: String) -> Result<String> {
+    let lease = Lease::acquire(data_dir).await?;
+    let slot = lease.updates();
+    let _operation = slot.operation.lock().await;
+    let (updater, _, _, warnings) = slot.updater(lease.data_dir()).await?;
+    require_action(&updater, APP, &expected, Action::Install)?;
+    if !warnings.is_empty() {
+        return Err(Error::from_reason("Correct the invalid updater trusted keys before installing updates."));
+    }
+    let exe = updater.install_electron_app(&expected_version(&expected)?).await
+        .map_err(|e| operation_error("Install desktop update", e))?;
+    executable_path(exe)
+}
+
+#[napi]
+pub(crate) async fn updates_app_handoff(data_dir: String) -> Result<Option<String>> {
+    if !ELECTRON_RELEASE_SUPPORTED {
+        return Ok(None);
+    }
+    let lease = Lease::acquire(data_dir).await?;
+    let (updater, ..) = lease.updates().updater(lease.data_dir()).await?;
+    blocking(move || {
+        updater.electron_handoff().map_err(|e| operation_error("Start installed desktop update", e))?
+            .map(executable_path).transpose()
+    }).await
+}
+
+fn executable_path(exe: PathBuf) -> Result<String> {
+    // On Windows canonicalize returns a verbatim path, which Electron can launch.
+    exe.into_os_string().into_string().map_err(|_| Error::from_reason("The update executable path is not valid Unicode."))
 }
 
 #[napi]
 pub(crate) async fn updates_install(data_dir: String, id: String, expected: String) -> Result<String> {
+    if id == APP {
+        return Err(Error::new(Status::InvalidArg, "Desktop updates require the desktop restart flow."));
+    }
     exclusive(data_dir, move |data, app, slot| async move {
         // An existing binding may still need its executable or launch delegated work. The
         // workspace write lease also excludes concurrent foreground starts and resumes.

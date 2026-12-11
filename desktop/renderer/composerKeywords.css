@@ -1,0 +1,129 @@
+@property --composer-keyword-phase {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.composer-keyword-field {
+  position: relative;
+  min-inline-size: 0;
+}
+
+/* The mirror is the same text viewport with painted spans instead of a caret. */
+.composer-keyword-field :is(.composer-input, .composer-keyword-mirror) {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--spacing-1);
+  border: 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-body);
+  font-size: var(--text-body-size);
+  font-weight: var(--text-body-weight);
+  line-height: var(--text-body-leading);
+  /* Letter-sized paint spans must not change shaping across highlight boundaries. */
+  font-kerning: none;
+  font-variant-ligatures: none;
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.composer-keyword-field .composer-input {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+  min-block-size: var(--composer-input-lines);
+  max-block-size: min(9lh, 33dvh);
+  field-sizing: content;
+  resize: none;
+  outline: none;
+  background: transparent;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.composer-keyword-mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.composer-keyword {
+  color: inherit;
+  background: none;
+}
+
+.composer-mention {
+  color: var(--omgui-color-mention, var(--color-text-info));
+  background: none;
+}
+
+.composer-image-token {
+  color: var(--prompt-image-color);
+  background: none;
+}
+
+.composer-keyword-mirror .composer-image-token {
+  /* Keep textarea hit testing and wrapping aligned with the mirror. */
+  -webkit-text-stroke: 0.015em currentColor;
+}
+
+.sent-image-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sent-image-text .composer-image-token {
+  font-weight: var(--font-weight-semibold);
+}
+
+[data-image-color='1'] { --prompt-image-color: var(--color-text-orange); }
+[data-image-color='2'] { --prompt-image-color: var(--color-text-blue); }
+[data-image-color='3'] { --prompt-image-color: var(--color-text-purple); }
+[data-image-color='4'] { --prompt-image-color: var(--color-text-green); }
+[data-image-color='5'] { --prompt-image-color: var(--color-text-pink); }
+
+.composer-keyword > b {
+  /* Match the Rust shimmer's 14 color stops without changing glyph advances. */
+  --composer-ink-stop: calc(round(down, mod(var(--composer-ink-offset) + var(--composer-keyword-phase), 1) * 14, 1) / 14);
+  --composer-ink: hsl(
+    calc(var(--composer-ink-hue) + var(--composer-ink-stop) * var(--composer-ink-hue-range))
+    90%
+    calc((var(--composer-ink-light) + var(--composer-ink-stop) * var(--composer-ink-light-range)) * 1%)
+  );
+  color: light-dark(
+    color-mix(in srgb, var(--color-text-primary) 65%, var(--composer-ink)),
+    color-mix(in srgb, var(--color-text-primary) 40%, var(--composer-ink))
+  );
+  font-weight: inherit;
+  -webkit-text-stroke: 0.015em currentColor;
+}
+
+@media (forced-colors: none) {
+  .composer-keyword-field[data-highlights] .composer-input {
+    color: transparent;
+    caret-color: var(--color-text-primary);
+  }
+
+  .composer-keyword-field[data-highlights] .composer-input::selection {
+    color: HighlightText;
+    background-color: Highlight;
+  }
+}
+
+@media (forced-colors: active) {
+  .composer-keyword-mirror { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .composer-keyword-field:focus-within .composer-keyword-mirror:has(.composer-keyword) {
+    /* Rust's default shimmer cycle and phase count. */
+    animation: composer-keyword-shimmer 1800ms steps(56) infinite;
+  }
+}
+
+@keyframes composer-keyword-shimmer {
+  to { --composer-keyword-phase: 1; }
+}

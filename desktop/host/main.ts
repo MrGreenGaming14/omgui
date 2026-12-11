@@ -1,3 +1,5 @@
+import type {BusySendMode} from '../shared/preferences';
+import {workspaceBranch} from './workspaceBranch';
 import { app, BrowserWindow, dialog, ipcMain, Menu, session, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -6,6 +8,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
+import type {DeliveryOutcome, SendOutcome} from '../shared/api';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
@@ -20,29 +23,47 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
+import {registerJam, type JamNative} from './jam';
+import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative {
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
+  listProjectPins(dataDir: string): Promise<string[]>;
+  setProjectPinned(dataDir: string, project: string, pinned: boolean): Promise<void>;
+  renameProject(dataDir: string, from: string, to: string): Promise<void>;
+  deleteProject(dataDir: string, project: string): Promise<void>;
+  renameSession(dataDir: string, id: string, title: string): Promise<void>;
+  moveSession(dataDir: string, id: string, project?: string): Promise<void>;
+  deleteSession(dataDir: string, id: string): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
-  startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
+  startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
+  reconnectSession(dataDir: string, id: string): Promise<void>;
+  projectSessionFolder(dataDir: string, project: string): Promise<string | null | undefined>;
   listNoteProjects(dataDir: string): Promise<string>;
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
   saveProjectNote(dataDir: string, project: string, revision: string, text: string, shared: boolean): Promise<string>;
-  send(dataDir: string, id: string, text: string, images?: Buffer[]): Promise<void>;
+  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode):
+    Promise<Exclude<SendOutcome, {state: 'queued'}> | {state: 'queued'; rowId: string; delivery: Promise<DeliveryOutcome>}>;
+  withdrawQueuedMessage(dataDir: string, id: string, rowId: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
-  userTiles(dataDir: string): Promise<string>;
+  userTiles(dataDir: string, revision: string | null): Promise<string | null | undefined>;
+  userTilePreview(source: string, sessionRead: boolean): Promise<string>;
   saveUserTile(dataDir: string, definitionJson: string): Promise<void>;
   reviewUserTile(dataDir: string, id: string): Promise<string>;
   grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
-  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null): Promise<string>;
+  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null, revision: string): Promise<string>;
   probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
   readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
+  updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
+  migrateLegacyData(dataDir: string): Promise<void>;
+  initWorkload(): string | null;
+  shutdownWorkload(): void;
   shutdown?(dataDir: string): Promise<void>;
 }
 
@@ -128,13 +149,36 @@ async function start(): Promise<void> {
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "reconnectSession",
+    "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
+    "renameProject", "deleteProject",
     "interrupt", "answer",
-    "probeSessionPng", "readSessionPng",
+    "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
+  await native.migrateLegacyData(dataDir);
+  // A shortcut may still point at the initial install. Electron's relaunch
+  // helper waits until this process exits and releases the instance lock.
+  function relaunch(executable: string) {
+    app.relaunch({execPath: executable, args: process.argv.slice(1)});
+    app.quit();
+  }
+  if (app.isPackaged) {
+    const installed = await native.updatesAppHandoff(dataDir).catch(error => {
+      console.error("Unable to start the installed desktop update; using this build:", error);
+      return null;
+    });
+    if (installed) {
+      relaunch(installed);
+      return;
+    }
+  }
+  const workloadWarning = native.initWorkload();
+  if (workloadWarning) console.warn(workloadWarning);
 
   let quitState: "running" | "stopping" | "stopped" = "running";
+  let restartExecutable: string | undefined;
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
     if (quitState === "stopped") return;
@@ -149,9 +193,12 @@ async function start(): Promise<void> {
         console.error("Unable to shut down Oh My GUI Desktop:", error);
         app.exit(1);
         return;
+      } finally {
+        native.shutdownWorkload();
       }
       quitState = "stopped";
-      app.quit();
+      if (restartExecutable) relaunch(restartExecutable);
+      else app.quit();
     })();
   });
 
@@ -192,9 +239,14 @@ async function start(): Promise<void> {
   }
   registerSessionControls(handle, native, dataDir);
   registerVoice(handle, native, dataDir);
-  registerUpdates(handle, native, dataDir);
+  registerUpdates(handle, native, dataDir, executable => {
+    restartExecutable = executable;
+    app.quit();
+  });
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  const bindWindowTheme = registerTheme(handle, native, dataDir);
+  registerJam(handle, native, dataDir);
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
   // The IPC parser already checked the destination in both preload and main.
@@ -217,12 +269,57 @@ async function start(): Promise<void> {
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
-  handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
+  handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
+  handle(requests.setProjectPinned, (_window, project, pinned) => native.setProjectPinned(dataDir, project, pinned));
+  handle(requests.renameProject, (_window, from, to) => native.renameProject(dataDir, from, to));
+  handle(requests.deleteProject, (_window, project) => native.deleteProject(dataDir, project));
+  handle(requests.renameSession, (_window, id, title) => native.renameSession(dataDir, id, title));
+  handle(requests.moveSession, (_window, id, project) => native.moveSession(dataDir, id, project ?? undefined));
+  handle(requests.deleteSession, (_window, id) => native.deleteSession(dataDir, id));
+  handle(requests.transcript, async (_window, id) => {
+    const view = parseTranscript(await native.transcript(dataDir, id));
+    if (view.cwd) view.branch = await workspaceBranch(view.cwd);
+    return view;
+  });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
-  handle(requests.send, (_window, id, text, images = undefined) => images === undefined
-    ? native.send(dataDir, id, text)
-    : native.send(dataDir, id, text, images.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength))));
+  handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
+  const deliveries = new WeakMap<BrowserWindow, Map<string, {
+    session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;
+  }>>();
+  handle(requests.send, async (window, id, text, images = undefined, mode = undefined): Promise<SendOutcome> => {
+    const result = await native.send(dataDir, id, text,
+      images?.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength)), mode);
+    if (result.state !== 'queued') return result;
+    const receipt = randomUUID();
+    let pending = deliveries.get(window);
+    if (!pending) deliveries.set(window, pending = new Map());
+    const outcome = result.delivery.catch((): DeliveryOutcome => ({
+      state: 'unconfirmed', message: 'The delivery receipt was lost.',
+    }));
+    pending.set(receipt, {session: id, rowId: result.rowId, outcome, claimed: false});
+    return {state: 'queued', receipt, rowId: result.rowId};
+  });
+  handle(requests.awaitDelivery, async (window, id, receipt): Promise<DeliveryOutcome> => {
+    const pending = deliveries.get(window);
+    const delivery = pending?.get(receipt);
+    if (!pending || delivery?.session !== id || delivery.claimed) {
+      throw new Error('This delivery receipt is not available for the session.');
+    }
+    delivery.claimed = true;
+    try {
+      return await delivery.outcome;
+    } finally {
+      pending.delete(receipt);
+    }
+  });
+  handle(requests.withdrawQueuedMessage, async (window, id, receipt) => {
+    const delivery = deliveries.get(window)?.get(receipt);
+    if (delivery?.session !== id) throw new Error('Queued message can no longer be withdrawn');
+    await native.withdrawQueuedMessage(dataDir, id, delivery.rowId);
+    // The native receipt settles only after staged attachments have been cleaned up.
+    await delivery.outcome;
+  });
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
   handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
   handle(requests.loadLayout, async () => {
@@ -235,10 +332,15 @@ async function start(): Promise<void> {
     return write;
   });
 
-  handle(requests.userTiles, async () => parseUserTiles(await native.userTiles(dataDir)));
+  handle(requests.userTiles, async (_window, revision) => {
+    const catalog = await native.userTiles(dataDir, revision);
+    return catalog == null ? null : parseUserTiles(catalog);
+  });
+  handle(requests.userTilePreview, async (_window, source, sessionRead) =>
+    parseTileNode(await native.userTilePreview(source, sessionRead)));
   handle(requests.saveUserTile, (_window, definition) => native.saveUserTile(dataDir, JSON.stringify(definition)));
-  handle(requests.runUserTile, async (_window, instance, selectedSession, event) =>
-    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event))));
+  handle(requests.runUserTile, async (_window, instance, selectedSession, event, revision) =>
+    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event), revision)));
 
   let reviewingUserTile = false;
   handle(requests.grantUserTile, async (window, id, allow) => {
@@ -299,13 +401,17 @@ async function start(): Promise<void> {
   });
 
   let startingSession = false;
-  handle(requests.startSession, async (window, harness, choices = undefined) => {
+  handle(requests.startSession, async (window, harness, choices = undefined, project = undefined) => {
     if (startingSession) throw new Error("A new session is already being started");
     startingSession = true;
     try {
-      const cwd = await chooseFolder(window);
+      const frame = window.webContents.mainFrame;
+      const configuredFolder = project ? await native.projectSessionFolder(dataDir, project) : null;
+      if (quitState !== "running" || window.isDestroyed()) return "";
+      requireMainWindow({sender: window.webContents, senderFrame: frame});
+      const cwd = configuredFolder ?? await chooseFolder(window);
       if (cwd === null) return "";
-      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices)));
+      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices), project));
     } finally {
       startingSession = false;
     }
@@ -335,12 +441,14 @@ async function start(): Promise<void> {
       },
     });
     mainWindow = window;
+    bindWindowTheme(window, false);
     bindProjectTools(window);
     window.on("closed", () => { mainWindow = undefined; });
     const contents = window.webContents;
     restrictNavigation(contents);
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
+    let detachedUserTiles = 0;
     const authorize = requests.authorizeTileWindow;
     contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
       let frameName: string | null = null;
@@ -371,11 +479,19 @@ async function start(): Promise<void> {
           // Electron has already created this about:blank WebContents in the
           // opener's partition. Attach controls before returning it to Chromium.
           const child = new BrowserWindow(options);
+          bindWindowTheme(child, true);
           const childContents = child.webContents;
           restrictNavigation(childContents);
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));
           detached.add(tile);
-          child.on("closed", () => { detached.delete(tile); });
+          const userTile = tile.startsWith("user:");
+          // Detached tile content is a portal owned by the workspace renderer.
+          // Keep live updates running when only a detached window is visible.
+          if (userTile && ++detachedUserTiles === 1) contents.setBackgroundThrottling(false);
+          child.on("closed", () => {
+            detached.delete(tile);
+            if (userTile && --detachedUserTiles === 0 && !contents.isDestroyed()) contents.setBackgroundThrottling(true);
+          });
           return childContents;
         },
       };

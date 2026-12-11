@@ -1,3 +1,4 @@
+import type {BusySendMode} from './preferences';
 import type {FeatureApi} from './features';
 import type {LocalPngStatus} from './localPng';
 import type {ProjectNote} from './notes';
@@ -16,6 +17,8 @@ export interface SessionRow {
   harness: string | null;
   node: string;
   waiting: boolean;
+  working?: boolean;
+  done?: boolean;
   bound: boolean;
   updated: number;
 }
@@ -35,10 +38,36 @@ export interface SentImage {
   label: string;
 }
 
+export interface TranscriptActivityPreview {
+  kind: 'command' | 'edit' | 'write';
+  input: string;
+  output: string;
+  path?: string;
+  startedAt?: number;
+}
+
+export interface TranscriptActivity {
+  kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
+  label: string;
+  status: 'pending' | 'running' | 'streaming' | 'done' | 'error' | 'cancelled' | null;
+  durationMs: number | null;
+  preview?: TranscriptActivityPreview;
+}
+
+export interface ComposerActivity {
+  kind: 'thinking' | 'tool' | 'retry';
+  detail?: string;
+}
+
 export interface Transcript {
-  messages: { id: string; role: string; text: string; images?: SentImage[] }[];
+  cwd?: string;
+  branch?: string;
+  mode?: string;
+  messages: { id: string; role: string; text: string; images?: SentImage[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;
+  disconnect?: string;
+  composerActivity?: ComposerActivity;
   decisions: PendingDecision[];
 }
 
@@ -74,6 +103,13 @@ export interface UserTileInput {
 export interface UserTileDef extends UserTileInput {
   multiple: boolean;
   granted: boolean;
+  revision: string;
+}
+
+export interface UserTileCatalog {
+  revision: string;
+  definitions: UserTileDef[];
+  notices: string[];
 }
 
 export interface TileNode {
@@ -89,24 +125,42 @@ export interface TileEvent {
   value: unknown;
 }
 
+export type DeliveryOutcome =
+  | {state: 'accepted'}
+  | {state: 'withdrawn'}
+  | {state: 'rejected' | 'unconfirmed'; message: string};
+
+export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
+
 export interface OmguiApi extends FeatureApi {
   listSessions(): Promise<SessionRow[]>;
   listSessionPins(): Promise<string[]>;
   setSessionPinned(id: string, pinned: boolean): Promise<void>;
+  listProjectPins(): Promise<string[]>;
+  setProjectPinned(project: string, pinned: boolean): Promise<void>;
+  renameProject(from: string, to: string): Promise<void>;
+  deleteProject(project: string): Promise<void>;
+  renameSession(id: string, title: string): Promise<void>;
+  moveSession(id: string, project: string | null): Promise<void>;
+  deleteSession(id: string): Promise<void>;
   transcript(id: string): Promise<Transcript>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
-  startSession(harness: string, choices?: SessionLaunchChoices): Promise<string>;
-  send(id: string, text: string, images?: Uint8Array[]): Promise<void>;
+  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
+  reconnectSession(id: string): Promise<void>;
+  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode): Promise<SendOutcome>;
+  awaitDelivery(id: string, receipt: string): Promise<DeliveryOutcome>;
+  withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
   loadLayout(): Promise<unknown>;
   saveLayout(state: unknown): Promise<void>;
   authorizeTileWindow(tile: Tile): string | null;
-  userTiles(): Promise<UserTileDef[]>;
+  userTiles(revision: string | null): Promise<UserTileCatalog | null>;
+  userTilePreview(source: string, sessionRead: boolean): Promise<TileNode>;
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
-  runUserTile(instance: string, session: string | null, event: TileEvent | null): Promise<TileNode>;
+  runUserTile(instance: string, session: string | null, event: TileEvent | null, revision: string): Promise<TileNode>;
   probeSessionPng(id: string, destination: string): Promise<LocalPngStatus>;
   readSessionPng(id: string, destination: string): Promise<Uint8Array | null>;
   listNoteProjects(): Promise<string[]>;

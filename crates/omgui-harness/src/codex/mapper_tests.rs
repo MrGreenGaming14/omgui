@@ -32,3 +32,35 @@ fn current_todos_replace_only_codex_owned_rows_after_attach() {
     let remaining: Vec<_> = dom.children_of_kind(root, E::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
     assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
 }
+
+#[test]
+fn retry_notice_updates_until_codex_resumes_output_or_finishes() {
+    let sink = MemorySink::new();
+    let w = DomWriter::new(&sink);
+    let config = SessionConfig { session_id: "session".into(), ..SessionConfig::default() };
+    let mut mapper = Mapper::start(&config, "thread", None, &w).unwrap();
+    let handle = |mapper: &mut Mapper, method, params: Json| {
+        mapper.handle(None, method, &params, &w).unwrap();
+    };
+    let report_retry = |mapper: &mut Mapper, turn, message| {
+        handle(mapper, "error", json!({"turnId":turn,"willRetry":true,"error":{"message":message}}));
+    };
+    let retries = || sink.dom().iter().filter(|n| n.str_attr(attr::TYPE) == Some("retry"))
+        .map(|n| n.text.clone()).collect::<Vec<_>>();
+
+    handle(&mut mapper, "turn/started", json!({"turn":{"id":"turn"}}));
+    handle(&mut mapper, "item/started", json!({"turnId":"turn","item":{"id":"reply","type":"agentMessage"}}));
+    report_retry(&mut mapper, "turn", "Reconnecting… 1/3");
+    report_retry(&mut mapper, "turn", "Reconnecting… 2/3");
+    report_retry(&mut mapper, "previous-turn", "Stale error");
+    handle(&mut mapper, "thread/tokenUsage/updated", json!({"turnId":"turn","tokenUsage":{"last":{}}}));
+    assert_eq!(retries(), ["Reconnecting… 2/3"]);
+
+    handle(&mut mapper, "item/agentMessage/delta", json!({"turnId":"turn","itemId":"reply","delta":"I found it."}));
+    assert!(retries().is_empty());
+
+    report_retry(&mut mapper, "turn", "Connection interrupted again");
+    handle(&mut mapper, "turn/completed", json!({"turn":{"id":"turn","status":"failed","error":{"message":"Retries exhausted"}}}));
+    assert!(retries().is_empty());
+    assert!(sink.dom().iter().any(|n| n.str_attr(attr::TYPE) == Some("error") && n.text == "Retries exhausted"));
+}

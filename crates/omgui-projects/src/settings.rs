@@ -193,43 +193,52 @@ impl FileSettingsStore {
         unreachable!()
     }
 
-    pub(crate) fn plan_rename(&self, from: &str, to: &str, has_sessions: bool) -> Result<SettingsRename> {
-        let source = [self.file(from, SETTINGS), self.file(from, NOTES)];
-        let mut kinds = [None; 2];
+    /// Use exact directory entries, not path lookup alone: on a case-insensitive
+    /// filesystem a differently cased session-only project can coexist logically.
+    pub(crate) fn project_files(&self, project: &str) -> Result<[Option<PathBuf>; 2]> {
+        let paths = [self.file(project, SETTINGS), self.file(project, NOTES)];
+        let mut files = [None, None];
         for entry in self.entries()? {
             let entry = entry?;
             let name = entry.file_name();
-            if let Some(i) = source.iter().position(|p| p.file_name() == Some(name.as_os_str())) {
-                kinds[i] = Some(entry.file_type()?);
+            if let Some(i) = paths.iter().position(|p| p.file_name() == Some(name.as_os_str())) {
+                let kind = entry.file_type()?;
+                let path = entry.path();
+                if !kind.is_file() && !kind.is_symlink() {
+                    return Err(at(&path, Errc::InvalidArgument, "not a project file"));
+                }
+                files[i] = Some(path);
             }
         }
-        if !has_sessions && !kinds[0].is_some_and(|kind| kind.is_file()) {
+        Ok(files)
+    }
+
+    pub(crate) fn plan_rename(&self, from: &str, to: &str, has_sessions: bool) -> Result<SettingsRename> {
+        let [settings, notes] = self.project_files(from)?;
+        if !has_sessions && settings.is_none() && notes.is_none() {
             return Err(Error::new(Errc::NotFound, format!("project {from} not found")));
         }
         if from == to {
             return Ok(SettingsRename([None, None]));
         }
-        let target = [self.file(to, SETTINGS), self.file(to, NOTES)];
-        for path in &target {
+        let targets = [self.file(to, SETTINGS), self.file(to, NOTES)];
+        for path in &targets {
+            if path.file_name().unwrap().len() > 255 {
+                return Err(Error::new(Errc::InvalidArgument, "Invalid project name: it is too long"));
+            }
             if exists(path)? {
                 return Err(at(path, Errc::AlreadyExists, format_args!("a project named {to} already exists")));
             }
         }
-        let mut files = [None, None];
-        for (i, ((from, to), kind)) in source.into_iter().zip(target).zip(kinds).enumerate() {
-            if let Some(kind) = kind {
-                if !kind.is_file() && !kind.is_symlink() {
-                    return Err(at(&from, Errc::InvalidArgument, "not a project file"));
-                }
-                files[i] = Some((from, to));
-            }
-        }
-        Ok(SettingsRename(files))
+        let [settings_target, notes_target] = targets;
+        Ok(SettingsRename([settings.map(|from| (from, settings_target)), notes.map(|from| (from, notes_target))]))
     }
 
-    pub(crate) fn remove(&self, project: &str) -> Result<()> {
-        remove_file(&self.file(project, NOTES))?;
-        remove_file(&self.file(project, SETTINGS))
+    pub(crate) fn remove(&self, [settings, notes]: [Option<PathBuf>; 2]) -> Result<()> {
+        for path in [notes, settings].into_iter().flatten() {
+            remove_file(&path)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn load_notes(&self, project: &str) -> Result<Notes> {

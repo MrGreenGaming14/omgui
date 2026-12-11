@@ -23,8 +23,8 @@ pub enum RpcError {
     NotFound(String),
     #[error("harness i/o failed: {0}")]
     Io(#[from] std::io::Error),
-    #[error("the harness exited ({}){}", status.map_or_else(|| "unknown status".to_owned(), |s| s.to_string()), if stderr.is_empty() { String::new() } else { format!(": {stderr}") })]
-    Exited { status: Option<ExitStatus>, stderr: String },
+    #[error("{}{}", exit_reason(status.as_ref(), stream_failure.as_deref()), if stderr.is_empty() { String::new() } else { format!(": {stderr}") })]
+    Exited { status: Option<ExitStatus>, stderr: String, stream_failure: Option<String> },
     #[error("the harness offers RPC protocol versions {offered:?}, this client supports {min}..={max}")]
     Version { offered: Vec<u32>, min: u32, max: u32 },
     #[error("RPC protocol error: {0}")]
@@ -72,11 +72,21 @@ impl From<RpcError> for Error {
     }
 }
 
+fn exit_reason(status: Option<&ExitStatus>, stream_failure: Option<&str>) -> String {
+    match (status, stream_failure) {
+        (Some(status), Some(failure)) => format!("{failure} ({status})"),
+        (None, Some(failure)) => failure.to_owned(),
+        (Some(status), None) => format!("the harness exited ({status})"),
+        (None, None) => "the harness exited (unknown status)".to_owned(),
+    }
+}
+
 /// A startup failure names the stage and keeps codes, statuses and versions, never the child's output.
 pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
     let detail = match &error {
         RpcError::NotFound(_) => "the executable was not found".to_owned(),
         RpcError::Io(io) => format!("i/o failed ({:?})", io.kind()),
+        RpcError::Exited { status, stream_failure: Some(failure), .. } => exit_reason(status.as_ref(), Some(failure)),
         RpcError::Exited { status: Some(status), .. } => format!("it exited ({status})"),
         RpcError::Exited { status: None, .. } => "it exited".to_owned(),
         RpcError::Version { offered, min, max } => format!("it offers RPC protocol versions {offered:?} but this client supports {min}..={max}"),
@@ -170,11 +180,12 @@ pub fn decode<T: DeserializeOwned>(data: Json) -> Result<T> {
 struct Exit {
     status: Option<ExitStatus>,
     stderr: String,
+    stream_failure: Option<String>,
 }
 
 impl Exit {
     fn error(&self) -> RpcError {
-        RpcError::Exited { status: self.status, stderr: self.stderr.clone() }
+        RpcError::Exited { status: self.status, stderr: self.stderr.clone(), stream_failure: self.stream_failure.clone() }
     }
 }
 
@@ -384,30 +395,42 @@ async fn wait_with_writer<T>(writer: impl Future<Output = ()>, status: impl Futu
 async fn finish_transport<F: Framing>(
     core: &Core<F>,
     writer: impl Future<Output = ()>,
-    status: impl Future<Output = Option<ExitStatus>>,
+    status: impl Future<Output = (Option<ExitStatus>, Option<String>)>,
     stderr: impl Future<Output = String>,
 ) -> Exit {
-    let status = wait_with_writer(writer, async {
-        let status = status.await;
+    let (status, stream_failure) = wait_with_writer(writer, async {
+        let outcome = status.await;
         // Mark the drain before dropping the writer's receiver. New requests
         // can wait for diagnostics without queuing bytes that will never be sent.
         core.state.locked().exit = ExitState::Draining;
-        status
+        outcome
     }).await;
     let stderr = core.framing.exit_stderr(stderr.await);
-    let exit = Exit { status, stderr };
+    let exit = Exit { status, stderr, stream_failure };
     core.exited(&exit);
     exit
+}
+
+async fn reap_broken_stream(child: &mut proc::RpcChild, failure: Option<String>) -> (std::io::Result<ExitStatus>, Option<String>) {
+    // Most EOFs are ordinary process exits. Give the process a moment to supply its
+    // real exit status, but don't leave requests waiting on a process without RPC.
+    if let Ok(status) = tokio::time::timeout(Duration::from_millis(150), child.wait()).await {
+        return (status, failure);
+    }
+    child.stop();
+    (child.wait().await, failure.or_else(|| Some("the harness output stream closed".into())))
 }
 
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
         let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (stdin_failed, stdin_failure) = oneshot::channel();
         let writer = async move {
             while let Some(line) = lines.recv().await {
-                if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
-                    break;
+                if let Err(error) = async { stdin.write_all(&line).await?; stdin.flush().await }.await {
+                    let _ = stdin_failed.send(format!("writing to the harness input failed ({:?})", error.kind()));
+                    return;
                 }
             }
         };
@@ -416,39 +439,57 @@ impl<F: Framing> StdioRpc<F> {
         let (kill, kill_rx) = oneshot::channel();
         let reader = core.clone();
         tokio::spawn(async move {
-            let status = async { tokio::select! {
-                biased;
-                _ = kill_rx => {
-                    child.stop();
-                    child.wait().await
-                }
-                // Keep forced shutdown selectable while dispatch waits for a bounded receiver,
-                // including while draining the last frames after a normal exit.
-                status = async {
-                    let mut stdout = BufReader::new(stdout);
-                    let mut line = Vec::with_capacity(4096);
-                    loop {
-                        tokio::select! {
-                            read = stdout.read_until(b'\n', &mut line) => match read {
-                                Ok(0) | Err(_) => break child.wait().await,
-                                Ok(_) => {
-                                    reader.dispatch(&line, &inbound).await;
-                                    line.clear();
-                                }
-                            },
-                            status = child.wait() => {
-                                let _ = tokio::time::timeout(Duration::from_millis(150), async {
-                                    while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
+            let status = async {
+                let stdin_failure = async {
+                    match stdin_failure.await {
+                        Ok(failure) => failure,
+                        // Dropping the sender after an orderly stdin close isn't a failure.
+                        Err(_) => std::future::pending().await,
+                    }
+                };
+                let (status, failure) = tokio::select! {
+                    biased;
+                    _ = kill_rx => {
+                        child.stop();
+                        (child.wait().await, None)
+                    }
+                    failure = stdin_failure => reap_broken_stream(&mut child, Some(failure)).await,
+                    // Keep forced shutdown selectable while dispatch waits for a bounded receiver,
+                    // including while draining the last frames after a normal exit.
+                    status = async {
+                        let mut stdout = BufReader::new(stdout);
+                        let mut line = Vec::with_capacity(4096);
+                        loop {
+                            tokio::select! {
+                                read = stdout.read_until(b'\n', &mut line) => match read {
+                                    Ok(0) => break reap_broken_stream(&mut child, None).await,
+                                    Err(error) => {
+                                        let failure = format!("reading the harness output failed ({:?})", error.kind());
+                                        break reap_broken_stream(&mut child, Some(failure)).await;
+                                    }
+                                    Ok(_) => {
                                         reader.dispatch(&line, &inbound).await;
                                         line.clear();
                                     }
-                                }).await;
-                                break status;
+                                },
+                                status = child.wait() => {
+                                    let _ = tokio::time::timeout(Duration::from_millis(150), async {
+                                        while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
+                                            reader.dispatch(&line, &inbound).await;
+                                            line.clear();
+                                        }
+                                    }).await;
+                                    break (status, None);
+                                }
                             }
                         }
-                    }
-                } => status,
-            }.ok() };
+                    } => status,
+                };
+                match status {
+                    Ok(status) => (Some(status), failure),
+                    Err(error) => (None, failure.or_else(|| Some(format!("waiting for the harness process failed ({:?})", error.kind())))),
+                }
+            };
             let stderr = async {
                 let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
                 stderr.joined().trim().to_owned()
@@ -486,6 +527,10 @@ impl<F: Framing> StdioRpc<F> {
 
     pub fn has_exited(&self) -> bool {
         self.exit.borrow().is_some()
+    }
+
+    pub fn disconnect_reason(&self) -> Option<String> {
+        self.exit.borrow().as_ref().map(|exit| exit_reason(exit.status.as_ref(), exit.stream_failure.as_deref()))
     }
 
     pub async fn closed(&self) -> RpcError {

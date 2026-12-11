@@ -16,6 +16,7 @@ const row: SessionRow = {
   harness: null,
   node: 'local',
   waiting: false,
+  working: false,
   bound: true,
   updated: -1,
 };
@@ -41,20 +42,27 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.listSessionPins, ['/tmp/session-store']],
     [requests.setSessionPinned, [row.id]],
     [requests.setSessionPinned, [row.id, false, '/tmp/session-store']],
+    [requests.renameSession, [row.id, 'Name', '/tmp/session-store']],
+    [requests.moveSession, [row.id]],
+    [requests.deleteSession, [row.id, '/tmp/session-store']],
     [requests.harnesses, [undefined]],
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', [], '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], 'queue', '/tmp/session-store']],
+    [requests.reconnectSession, [row.id, 'do not send this draft']],
+    [requests.awaitDelivery, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
+    [requests.withdrawQueuedMessage, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
     [requests.interrupt, []],
     [requests.answer, [row.id, '1', ['deny'], '', '/tmp/session-store']],
     [requests.loadLayout, ['/tmp/layout.json']],
     [requests.saveLayout, [{}, '/tmp/layout.json']],
     [requests.authorizeTileWindow, ['sidebar', 'file:///elsewhere/index.html']],
-    [requests.userTiles, ['/tmp/tile-store']],
+    [requests.userTiles, [null, '/tmp/tile-store']],
+    [requests.userTilePreview, ['fn view(s, c) { 0 }', true, '/tmp/tile-store']],
     [requests.saveUserTile, [{}, '/tmp/tile-store']],
     [requests.grantUserTile, ['counter', true, 'renderer-supplied-review']],
-    [requests.runUserTile, ['counter', null, null, '/tmp/tile-store']],
+    [requests.runUserTile, ['counter', null, null, 'a'.repeat(64), '/tmp/tile-store']],
   ] as const;
   for (const [request, args] of unexpected) {
     assert.throws(() => request.parse(args), /arguments/);
@@ -139,10 +147,25 @@ test('rejects empty, oversized and nonlocal IDs on session requests', () => {
     'remote:peer:session', 'session\n', 'x'.repeat(129)]) {
     assert.throws(() => requests.transcript.parse([id]), /session ID/);
     assert.throws(() => requests.send.parse([id, 'Hello']), /session ID/);
+    assert.throws(() => requests.reconnectSession.parse([id]), /session ID/);
     assert.throws(() => requests.interrupt.parse([id]), /session ID/);
     assert.throws(() => requests.setSessionPinned.parse([id, true]), /session ID/);
+    assert.throws(() => requests.renameSession.parse([id, 'Name']), /session ID/);
+    assert.throws(() => requests.moveSession.parse([id, null]), /session ID/);
+    assert.throws(() => requests.deleteSession.parse([id]), /session ID/);
   }
   assert.deepEqual(requests.transcript.parse(['hello-1_2.v3']), ['hello-1_2.v3']);
+});
+
+test('delivery lookup and withdrawal require a session and the exact opaque receipt, not a path or row ID', () => {
+  const receipt = 'aabbccdd-eeff-0000-1111-222233334444';
+  for (const request of [requests.awaitDelivery, requests.withdrawQueuedMessage]) {
+    assert.deepEqual(request.parse([row.id, receipt]), [row.id, receipt]);
+    assert.throws(() => request.parse(['../session', receipt]), /session ID/);
+    for (const invalid of [null, '', '../delivery', 'queue:1', `${receipt}\n`]) {
+      assert.throws(() => request.parse([row.id, invalid]), /Invalid delivery receipt/);
+    }
+  }
 });
 
 test('session pins require an explicit boolean and preserve unpin requests', () => {
@@ -153,11 +176,22 @@ test('session pins require an explicit boolean and preserve unpin requests', () 
   }
 });
 
+test('session titles are bounded and moves distinguish detaching from an invalid project', () => {
+  assert.deepEqual(requests.renameSession.parse([row.id, '  Orchard diary  ']), [row.id, 'Orchard diary']);
+  for (const title of ['', ' \t ', 'a\nb', '🌳'.repeat(1025)]) {
+    assert.throws(() => requests.renameSession.parse([row.id, title]), /session title/);
+  }
+  assert.deepEqual(requests.moveSession.parse([row.id, null]), [row.id, null]);
+  assert.deepEqual(requests.moveSession.parse([row.id, 'Release / plan']), [row.id, 'Release / plan']);
+  assert.throws(() => requests.moveSession.parse([row.id, '']), /project name/);
+});
+
 test('rejects project paths and oversized or malformed harness names', () => {
   for (const harness of [null, '', '/tmp/omp', 'C:\\omp', '../omp', 'o mp', 'omp\n', 'x'.repeat(65)]) {
     assert.throws(() => requests.startSession.parse([harness]), /harness ID/);
   }
   assert.deepEqual(requests.startSession.parse(['omp2']), ['omp2']);
+  assert.deepEqual(requests.startSession.parse(['omp2', undefined, 'Release / plan']), ['omp2', undefined, 'Release / plan']);
 });
 
 test('rejects invalid message text without trimming a valid draft', () => {
@@ -244,6 +278,57 @@ test('projects transcript data and rejects malformed messages or status', () => 
   }
 });
 
+test('transcript activities preserve ordered summaries and distinguish unknown from a zero duration', () => {
+  const read = {id: '1', role: 'tool', text: 'read\n\nResult:\nFull file content',
+    activity: {kind: 'file', label: 'Read 1 file', status: 'done', durationMs: 0}};
+  const thought = {id: '2', role: 'reasoning', text: 'Private to the expanded row',
+    activity: {kind: 'thought', label: 'Thought', status: null, durationMs: null}};
+  const transcript = {status: '', working: false, decisions: []};
+  const parse = (activity: unknown) => parseTranscript(JSON.stringify({
+    ...transcript, messages: [{...read, activity}, thought],
+  }));
+  assert.deepEqual(parse({...read.activity, raw: {path: '/private'}}), {...transcript, messages: [read, thought]});
+  for (const invalid of [{kind: 'markdown'}, {status: 'success'}, {durationMs: -1}, {durationMs: '4'}]) {
+    assert.throws(() => parse({...read.activity, ...invalid}), /Invalid transcript activity/);
+  }
+});
+
+test('transcript previews preserve literal input, streamed output, file paths and actual start timestamps', () => {
+  const command = {kind: 'command', input: "printf '<tool>\\n'", output: '<tool>\n', startedAt: 1_771_236_000_000};
+  const edit = {kind: 'edit', input: '*** Update File: notes.md\n-old\n+new', output: ''};
+  const write = {kind: 'write', input: 'Title\n\nText', output: '', path: 'orchard.ts'};
+  const call = (preview: unknown) => ({
+    id: 'call', role: 'tool', text: '',
+    activity: {kind: 'tool', label: 'Call', status: 'pending', durationMs: null, preview},
+  });
+  const base = {status: '', working: true, decisions: []};
+  const parse = (...previews: unknown[]) => parseTranscript(JSON.stringify({
+    ...base, messages: previews.map(call),
+  }));
+  assert.deepEqual(parse({...command, raw: ['not public']}, edit, write), {
+    ...base, messages: [call(command), call(edit), call(write)],
+  });
+  for (const invalid of [
+    null, [], {...command, kind: 'read'}, {...command, input: null}, {...command, output: []},
+    {...command, startedAt: null}, {...command, startedAt: -1}, {...command, startedAt: 1.5},
+    {...command, startedAt: Number.MAX_SAFE_INTEGER + 1}, {...write, path: {}},
+  ]) {
+    assert.throws(() => parse(invalid), /Invalid transcript activity preview/);
+  }
+});
+
+test('composer activity is independent from historical transcript messages', () => {
+  const transcript = {status: 'Running', working: true, messages: [], decisions: []};
+  const parse = (composerActivity: unknown) => parseTranscript(JSON.stringify({...transcript, composerActivity}));
+  const retry = {kind: 'retry', detail: 'Connection reset (attempt 2/3)'};
+  assert.deepEqual(parse({...retry, internal: 'not for display'}), {...transcript, composerActivity: retry});
+  assert.equal(parse({kind: 'thinking'}).composerActivity?.kind, 'thinking');
+  assert.equal(parse(undefined).composerActivity, undefined);
+  for (const activity of [null, {kind: 'unknown'}, {kind: 'tool', detail: 3}]) {
+    assert.throws(() => parse(activity), /Invalid composer activity/);
+  }
+});
+
 test('transcript images retain journal order, not local paths or bytes', () => {
   const first = {key: 'a'.repeat(24) + '1', label: 'Image 1'};
   const second = {key: null, label: 'Image 2'};
@@ -289,7 +374,7 @@ test('rejects malformed native session lists and rows', () => {
   }
   for (const wrongField of [
     { id: 1 }, { title: null }, { project: false }, { harness: {} }, { node: null },
-    { waiting: 'false' }, { bound: 1 }, { updated: '1' }, { updated: 1.5 },
+    { waiting: 'false' }, { working: 'true' }, { bound: 1 }, { updated: '1' }, { updated: 1.5 },
   ]) {
     const json = JSON.stringify([{ ...row, seq: 0, ...wrongField }]);
     assert.throws(() => parseSessionRows(json), `accepted ${json}`);
@@ -300,7 +385,7 @@ test('rejects malformed native session lists and rows', () => {
 });
 
 test('projects only renderer fields while accepting the maximum native sequence', () => {
-  const named = { ...row, id: 'second', project: 'work', harness: 'example' };
+  const named = { ...row, id: 'second', project: 'work', harness: 'example', working: true };
   const json = `[${withWireSeq('18446744073709551615')},${JSON.stringify({ ...named, seq: 0 })}]`;
   assert.deepEqual(parseSessionRows(json), [row, named]);
   assert.deepEqual(parseSessionRows('[]'), []);
@@ -308,6 +393,7 @@ test('projects only renderer fields while accepting the maximum native sequence'
 
 const instance = 'user:counter:00000000-0000-4000-8000-000000000001';
 const definition = { id: 'counter', title: 'Counter', source: '  fn init(p, s) { 0 }\n', sessionRead: false };
+const tileRevision = 'a'.repeat(64);
 
 test('a user tile instance survives storage and can use the existing one-time popup policy', () => {
   const withTile = {
@@ -329,11 +415,12 @@ test('rejects filesystem-like, builtin, and ambiguous user tile instance IDs', (
     instance.replace('counter', 'com1'), instance.replace('counter', 'a'.repeat(65)),
     `${instance}\n`, instance.replace('4000', 'ABCD'), 'user:counter:1', instance.replace('counter', 'other:counter'),
   ]) {
-    assert.throws(() => requests.runUserTile.parse([id, null, null]), /Invalid user tile instance/);
+    assert.throws(() => requests.runUserTile.parse([id, null, null, tileRevision]), /Invalid user tile instance/);
     if (id !== 'chat') assert.throws(() => requests.authorizeTileWindow.parse([id]), /Invalid desktop tile/);
   }
-  assert.throws(() => requests.runUserTile.parse([instance, '../other', null]), /Invalid session ID/);
-  assert.deepEqual(requests.runUserTile.parse([instance, null, null]), [instance, null, null]);
+  assert.throws(() => requests.runUserTile.parse([instance, '../other', null, tileRevision]), /Invalid session ID/);
+  assert.throws(() => requests.runUserTile.parse([instance, null, null, '42']), /Invalid user tile revision/);
+  assert.deepEqual(requests.runUserTile.parse([instance, null, null, tileRevision]), [instance, null, null, tileRevision]);
 });
 
 test('save cannot include grants or paths; grant accepts only a definition ID and explicit boolean', () => {
@@ -359,7 +446,7 @@ test('checks source and title UTF-8 bounds without rewriting source', () => {
 
 test('only accepts bounded v1 control events, never host-generated session or effect events', () => {
   const valid = { kind: 'sort', id: 'items', value: { column: 'status', desc: true } };
-  assert.deepEqual(requests.runUserTile.parse([instance, row.id, valid]), [instance, row.id, valid]);
+  assert.deepEqual(requests.runUserTile.parse([instance, row.id, valid, tileRevision]), [instance, row.id, valid, tileRevision]);
   for (const event of [
     { kind: 'session', id: 'session', value: { session: row.id } },
     { kind: 'effect_result', id: 'read', value: null },
@@ -370,16 +457,30 @@ test('only accepts bounded v1 control events, never host-generated session or ef
     { kind: 'change', id: 'draft', value: '\t'.repeat(9_000) },
     { kind: 'expand', id: 'tree', value: { id: 'row', open: true, extra: true } },
   ]) {
-    assert.throws(() => requests.runUserTile.parse([instance, row.id, event]), /Invalid user tile event/);
+    assert.throws(() => requests.runUserTile.parse([instance, row.id, event, tileRevision]), /Invalid user tile event/);
   }
 });
 
 test('does not expose the host review binding or undeclared native definition fields', () => {
-  const publicDefinition = { ...definition, multiple: true, granted: false };
-  const review = { ...publicDefinition, opaque: 'native-only binding' };
+  const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
+  const review = { ...publicDefinition, grant_revision: 'b'.repeat(64) };
   assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
-  assert.deepEqual(parseUserTiles(JSON.stringify([review])), [publicDefinition]);
-  assert.throws(() => parseUserTiles(JSON.stringify(new Array(65).fill(publicDefinition))), /Invalid native user tile list/);
+  const catalog = {revision: '1', definitions: [publicDefinition], notices: []};
+  assert.deepEqual(parseUserTiles(JSON.stringify({...catalog, definitions: [review]})), catalog);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, definitions: new Array(65).fill(publicDefinition)})),
+    /Invalid native user tile catalog/);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, notices: ['a'.repeat(1025)]})),
+    /Invalid native user tile catalog/);
+});
+
+test('preview accepts only bounded source and a capability declaration, never session access', () => {
+  assert.deepEqual(requests.userTilePreview.parse([definition.source, true]), [definition.source, true]);
+  for (const args of [
+    [' ', true], ['💬'.repeat(16_385), true], [definition.source, {session: row.id, granted: true}],
+  ]) {
+    assert.throws(() => requests.userTilePreview.parse(args), /Invalid user tile preview/);
+  }
+  assert.throws(() => requests.userTiles.parse(['/tmp/tile-store']), /Invalid user tile catalog revision/);
 });
 
 test('rejects malformed or unbounded tile views before forwarding them', () => {

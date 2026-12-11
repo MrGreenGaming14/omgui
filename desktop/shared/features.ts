@@ -1,14 +1,16 @@
+import {jamRequests, type JamApi} from './jam';
 import {preferencesRequests, type PreferencesApi} from './preferences';
 import {projectToolsRequests, type ProjectToolsApi} from './projectTools';
 import {sessionControlsRequests, type SessionControlsApi} from './sessionControls';
 import {updatesRequests, type UpdatesApi} from './updates';
 import {usageRequests, type UsageApi} from './usage';
 import {voiceRequests, type VoiceApi} from './voice';
+import {themeRequests, type ThemeApi} from './theme';
 import type {Request} from './ipc';
 
-export type FeatureApi = PreferencesApi & ProjectToolsApi & SessionControlsApi & UpdatesApi & UsageApi & VoiceApi;
+export type FeatureApi = JamApi & PreferencesApi & ProjectToolsApi & SessionControlsApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi;
 
 export const features = {
   ...preferencesRequests, ...sessionControlsRequests, ...updatesRequests, ...usageRequests, ...voiceRequests,
-  ...projectToolsRequests,
+  ...projectToolsRequests, ...jamRequests, ...themeRequests,
 } satisfies {[K in keyof FeatureApi]: Request<Parameters<FeatureApi[K]>>};

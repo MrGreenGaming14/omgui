@@ -1,9 +1,10 @@
-import {useLayoutEffect, useRef, useState} from 'react';
+import {Fragment, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {assertTerminalCommand, terminalOutputLimit, type TerminalSnapshot} from '../shared/projectTerminal';
+import {terminalRuns} from './terminalPalette';
 
 const pollMs = 200;
 type Phase = 'idle' | 'starting' | 'running' | 'stopping';
@@ -18,6 +19,7 @@ export function TerminalPanel({session, project}: {session: string; project: str
   const [command, setCommand] = useState('');
   const [writing, setWriting] = useState(false);
   const [output, setOutput] = useState(emptyOutput);
+  const runs = useMemo(() => terminalRuns(output.text), [output.text]);
   const active = useRef<Request | null>(null);
   const commandInput = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLPreElement>(null);
@@ -142,19 +144,23 @@ export function TerminalPanel({session, project}: {session: string; project: str
       <Text type="supporting" color="inherit" wordBreak="break-word">{error}</Text>
     </VStack>}
     {output.truncated && <Text type="supporting">Older terminal output was omitted.</Text>}
-    {(phase === 'running' || output.text) && <pre ref={transcript} tabIndex={0} aria-label="Terminal output" role="region"
+    {(phase === 'running' || output.text) && <pre ref={transcript} tabIndex={0} className="terminal-output" aria-label="Terminal output" role="region"
       onScroll={event => {
         const {scrollTop, scrollHeight, clientHeight} = event.currentTarget;
         followsOutput.current = scrollHeight - scrollTop - clientHeight <= 1;
       }} style={{flex: '1 1 auto', minHeight: 'var(--spacing-8)', overflow: 'auto', margin: 0, padding: 'var(--spacing-2)',
-        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'var(--color-background-surface)'}}>{output.text}</pre>}
+        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', background: 'var(--color-background-surface)'}}>
+      {typeof runs === 'string' ? runs : runs.map(({text, fg, bg}, i) => fg || bg
+        ? <Text key={i} type="inherit" color="inherit" style={{color: fg, backgroundColor: bg}}>{text}</Text>
+        : <Fragment key={i}>{text}</Fragment>)}
+    </pre>}
     {phase === 'running' && <form onSubmit={event => { event.preventDefault(); void submit(); }} onKeyDown={event => {
       if (event.target !== commandInput.current || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
       event.preventDefault();
       if (!event.repeat) void submit();
     }}>
       <VStack gap={2} align="start">
-        <TextArea ref={commandInput} label="Command" width="100%" rows={1} value={command}
+        <TextArea ref={commandInput} label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command}
           enterKeyHint="go" hasAutoCorrect={false} hasSpellCheck={false} autoCapitalize="none"
           onChange={value => { setCommand(value); setError(''); }} />
         <Button type="submit" label="Run command" size="sm" isLoading={writing} isDisabled={writing || !command.trim()} />

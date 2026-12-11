@@ -4805,7 +4805,10 @@ dependencies = [
 name = "omgui-app-node"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "fontdb",
  "futures",
+ "image",
  "napi",
  "napi-build",
  "napi-derive",
@@ -4818,9 +4821,13 @@ dependencies = [
  "omgui-projects",
  "omgui-session",
  "omgui-settings",
+ "omgui-theme",
  "omgui-tile-api",
+ "omgui-trust",
  "omgui-updater",
  "omgui-util",
+ "resvg",
+ "roxmltree",
  "rustix 1.1.6",
  "semver",
  "serde",
@@ -4828,7 +4835,9 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "tokio",
+ "toml",
  "toml_edit",
+ "ttf-parser",
  "windows-sys 0.61.2",
 ]
 
@@ -5188,6 +5197,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-theme"
+version = "0.1.0"
+dependencies = [
+ "iced_core",
+ "image",
+ "omgui-settings",
+ "omgui-util",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "omgui-tile-api"
 version = "0.1.0"
 dependencies = [
@@ -5322,6 +5346,7 @@ dependencies = [
  "iced_test",
  "image",
  "omgui-settings",
+ "omgui-theme",
  "omgui-util",
  "omgui-workspace-hack",
  "similar",
@@ -5702,6 +5727,7 @@ dependencies = [
  "bit-set",
  "bit-vec",
  "bitflags 2.13.2",
+ "bytemuck",
  "byteorder",
  "bytes",
  "cc",
@@ -5756,6 +5782,7 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "reqwest",
+ "resvg",
  "rustix 1.1.6",
  "schemars",
  "semver",
@@ -5788,6 +5815,7 @@ dependencies = [
  "ttf-parser",
  "typenum",
  "unicode-normalization",
+ "usvg",
  "uuid",
  "wayland-backend",
  "windows 0.62.2",

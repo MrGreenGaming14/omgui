@@ -1,8 +1,8 @@
 import {Button} from '@astryxdesign/core/Button';
 import {Stack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import type {TileEvent, TileNode, UserTileDef, UserTileInstance} from '../shared/api';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import {MAX_USER_TILE_SOURCE_BYTES, type TileEvent, type TileNode, type UserTileDef, type UserTileInstance} from '../shared/api';
 import {MessageContent} from './ConversationContent';
 import './userTile.css';
 
@@ -26,7 +26,7 @@ const ready = Promise.resolve(true);
 // send a different session or event to the same native instance.
 const inFlight = new Map<UserTileInstance, Promise<boolean>>();
 
-function startRunner(instance: UserTileInstance, session: string | null, publish: (view: View) => void,
+function startRunner(instance: UserTileInstance, session: string | null, revision: string, publish: (view: View) => void,
   reportBackpressure: (full: boolean) => void): Runner {
   const queue: TileEvent[] = [];
   let timer: number | undefined;
@@ -39,7 +39,7 @@ function startRunner(instance: UserTileInstance, session: string | null, publish
     const request = (inFlight.get(instance) ?? ready).then(async () => {
       if (disposed) return false;
       try {
-        const node = await window.omgui.runUserTile(instance, session, event);
+        const node = await window.omgui.runUserTile(instance, session, event, revision);
         if (!disposed) publish({node});
         return true;
       } catch (error) {
@@ -211,14 +211,14 @@ export function UserTileBody({definition, instance, session, revision}: {
   const refreshRevision = selected === null ? undefined : revision;
   // Tag results with a render scope so an old view never renders during the
   // commit that changes permission, script, or selected session.
-  const scope = useMemo(() => ({instance, selected}),
-    [instance, selected, definition.source, definition.title, definition.granted, definition.sessionRead, refreshRevision]);
+  const scope = useMemo(() => ({instance, selected, revision: definition.revision}),
+    [instance, selected, definition.revision, definition.granted, refreshRevision]);
   const runner = useRef<Runner | null>(null);
   const [result, setResult] = useState<{scope: typeof scope; view: View} | null>(null);
   const [backpressure, setBackpressure] = useState<typeof scope | null>(null);
 
   useLayoutEffect(() => {
-    const active = startRunner(scope.instance, scope.selected, view => setResult({scope, view}),
+    const active = startRunner(scope.instance, scope.selected, scope.revision, view => setResult({scope, view}),
       full => setBackpressure(full ? scope : null));
     runner.current = active;
     return () => {
@@ -240,4 +240,47 @@ export function UserTileBody({definition, instance, session, revision}: {
       ) : <TileView node={view.node} emit={selected === null ? event => runner.current?.emit(event) : undefined} />}
     </VStack>
   );
+}
+
+const previewDelayMs = 250;
+const previewEncoder = new TextEncoder();
+
+export function UserTilePreview({source, sessionRead}: {source: string; sessionRead: boolean}) {
+  const draft = useMemo(() => ({source, sessionRead}), [source, sessionRead]);
+  const [result, setResult] = useState<{draft: typeof draft; view: View} | null>(null);
+  const inProgress = useRef(Promise.resolve());
+  const available = useMemo(() => source.length <= MAX_USER_TILE_SOURCE_BYTES && !!source.trim() &&
+    previewEncoder.encode(source).byteLength <= MAX_USER_TILE_SOURCE_BYTES, [source]);
+
+  useEffect(() => {
+    if (!available) return;
+    let disposed = false;
+    const timer = window.setTimeout(() => {
+      // Serialize preview jobs so rapid edits cannot pile up native compiles.
+      inProgress.current = inProgress.current.then(async () => {
+        if (disposed) return;
+        let view: View;
+        try {
+          view = {node: await window.omgui.userTilePreview(draft.source, draft.sessionRead)};
+        } catch (error) {
+          view = {error: error instanceof Error ? error.message : String(error)};
+        }
+        if (!disposed) setResult({draft, view});
+      });
+    }, previewDelayMs);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [available, draft]);
+
+  const view = result?.draft === draft ? result.view : null;
+  return <VStack as="section" aria-label="Live preview" className="user-tile-preview" gap={2} padding={3}>
+    <h3>Live preview</h3>
+    <p>Shows the draft’s initial view without session data or interactive controls.</p>
+    {!available ? <p>Enter Rhai source within the size limit to see a preview.</p>
+      : !view ? <p role="status">Updating preview…</p>
+      : 'error' in view ? <p className="user-tile-error" role="alert">Could not preview tile: {view.error}</p>
+      : <VStack className="user-tile-body" gap={2} padding={3}><TileView node={view.node} /></VStack>}
+  </VStack>;
 }

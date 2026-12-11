@@ -1,7 +1,7 @@
 import {readFileSync, writeFileSync} from 'node:fs';
 import {neutralTheme} from '@astryxdesign/theme-neutral/built';
 
-const output = new URL('../crates/omgui-ui-kit/src/theme/astryx.rs', import.meta.url);
+const output = new URL('../crates/omgui-theme/src/astryx.rs', import.meta.url);
 const version = JSON.parse(readFileSync(new URL('../node_modules/@astryxdesign/theme-neutral/package.json', import.meta.url))).version;
 const coreCss = readFileSync(new URL(import.meta.resolve('@astryxdesign/core/astryx.css')), 'utf8');
 const tokens = neutralTheme.tokens;

@@ -74,7 +74,7 @@ export function previousVisibleSession({pinned, projects, recent}: SessionSectio
 export type HistoryState =
   | { status: 'loading' }
   | { status: 'ready'; rows: SessionRow[] }
-  | { status: 'error'; rows?: SessionRow[] };
+  | { status: 'error'; detail: string; rows?: SessionRow[] };
 
 export function createSessionHistoryLoader(
   listSessions: () => Promise<SessionRow[]>,
@@ -82,18 +82,58 @@ export function createSessionHistoryLoader(
 ) {
   let generation = 0;
   let rows: SessionRow[] | undefined;
+  let selection: string | null = null;
+  let failure: string | undefined;
+
+  function publishRows(current: SessionRow[]) {
+    publish(failure === undefined ? {status: 'ready', rows: current} : {status: 'error', detail: failure, rows: current});
+  }
+
+  function markSeen(id: string | null) {
+    selection = id;
+    if (id === null || !rows?.some(row => row.id === id && row.done)) return;
+    rows = rows.map(row => row.id === id ? {...row, done: false} : row);
+    publishRows(rows);
+  }
+
+  function remove(id: string) {
+    generation++;
+    if (!rows?.some(row => row.id === id)) return;
+    rows = rows.filter(row => row.id !== id);
+    publishRows(rows);
+  }
 
   async function refresh({background = false} = {}) {
     const request = ++generation;
     if (!background) publish({status: 'loading'});
 
     try {
-      const next = await listSessions();
+      let next = await listSessions();
       if (request !== generation) return;
+      if (rows && (next.some(row => row.bound) || rows.some(row => row.working || row.done))) {
+        const previous = new Map(rows.map(row => [row.id, row]));
+        for (let index = 0, copied = false; index < next.length; index++) {
+          const row = next[index];
+          const before = previous.get(row.id);
+          // A short turn may end before a history read sees its running state.
+          if (row.id === selection || !row.bound || row.working || !before ||
+              !(before.done || before.working || row.updated > before.updated)) continue;
+          if (!copied) {
+            next = next.slice();
+            copied = true;
+          }
+          next[index] = {...row, done: true};
+        }
+      }
       rows = next;
-      publish({status: 'ready', rows});
-    } catch {
-      if (request === generation) publish(rows ? {status: 'error', rows} : {status: 'error'});
+      failure = undefined;
+      publishRows(rows);
+    } catch (error) {
+      if (request === generation) {
+        failure = error instanceof Error ? error.message : '';
+        if (rows) publishRows(rows);
+        else publish({status: 'error', detail: failure});
+      }
     }
   }
 
@@ -102,5 +142,5 @@ export function createSessionHistoryLoader(
     generation++;
   }
 
-  return { refresh, cancel };
+  return { refresh, cancel, markSeen, remove };
 }

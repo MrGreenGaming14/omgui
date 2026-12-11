@@ -1,12 +1,16 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {createContext, isValidElement, memo, type ReactNode, useContext, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
+import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
-import {VStack} from '@astryxdesign/core/Layout';
+import {Icon} from '@astryxdesign/core/Icon';
+import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {Text} from '@astryxdesign/core/Text';
+import type {TranscriptActivity} from '../shared/api';
 import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
 import {ImageInspector} from './ImageInspector';
+import {ToolPreview} from './ToolPreview';
+import {filePreviewLineCounts} from './toolPreviewModel';
 
 const SessionContext = createContext<string | undefined>(undefined);
 const unavailable = {
@@ -135,12 +139,121 @@ function Output({role, text}: {role: 'tool' | 'reasoning'; text: string}) {
   );
 }
 
-export const MessageContent = memo(function MessageContent({role, text, sessionId}: {role: string; text: string; sessionId?: string}) {
+function FileIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" {...props}>
+    <path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" />
+  </svg>;
+}
+
+function TerminalIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m7 9 3 3-3 3 M13 15h4" />
+  </svg>;
+}
+
+const activityIcons = {
+  file: FileIcon, search: 'search', command: TerminalIcon, agent: 'info', tool: 'wrench', thought: 'moreHorizontal',
+} as const;
+
+const countTitles = {
+  write: 'Lines in the write content',
+  request: 'Line changes requested by the edit',
+  diff: 'Line changes shown in the tool output',
+};
+
+function formatDuration(ms: number) {
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function useActivityDuration({status, durationMs, preview}: TranscriptActivity, working: boolean, commandFooter: boolean) {
+  const active = working && (status === 'running' || status === 'streaming');
+  const startedAt = active && durationMs === null ? preview?.startedAt : undefined;
+  const [clock, setClock] = useState<{startedAt: number; ms: number}>();
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    const start = startedAt;
+    const interval = commandFooter ? 100 : 1000;
+    let timer: number;
+    function tick() {
+      const age = Math.max(0, Date.now() - start);
+      setClock({startedAt: start, ms: age - age % interval});
+      timer = window.setTimeout(tick, interval - age % interval);
+    }
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [startedAt, commandFooter]);
+
+  const elapsed = durationMs ?? (clock && clock.startedAt === startedAt ? clock.ms : null);
+  if (elapsed === null) return null;
+  return commandFooter && elapsed < 60_000 ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : formatDuration(elapsed);
+}
+
+function ActivityRow({activity, text, autoExpandPreview, working}: {
+  activity: TranscriptActivity; text: string; autoExpandPreview: boolean; working: boolean;
+}) {
+  const {kind, label, status, preview} = activity;
+  const id = useId();
+  const [manualExpansion, setManualExpansion] = useState<boolean>();
+  const expanded = manualExpansion ?? Boolean(autoExpandPreview && preview);
+  const live = working && (status === 'pending' || status === 'running' || status === 'streaming');
+  const statusText = status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
+    : status === 'error' ? 'failed'
+    : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
+    ? status : null;
+  const commandFooter = expanded && preview?.kind === 'command';
+  const duration = useActivityDuration(activity, working, commandFooter);
+  const headerDuration = !commandFooter && duration;
+  const filePreview = expanded && preview?.path && preview.kind !== 'command' ? preview : undefined;
+  const counts = filePreview && filePreviewLineCounts(filePreview, status);
+
+  return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}
+    data-preview-kind={preview?.kind}>
+    <Button size="sm" variant="ghost" className="transcript-activity-trigger"
+      label={[label, statusText, headerDuration].filter(Boolean).join(' · ')}
+      aria-expanded={expanded} aria-controls={id} onClick={() => setManualExpansion(!expanded)}
+      icon={<Icon icon={activityIcons[kind]} color={status === 'error' ? 'error' : 'secondary'} size="sm" />}
+      endContent={<HStack as="span" gap={2} vAlign="center">
+        {statusText && <Text type="supporting" color="secondary" className="transcript-activity-status">{statusText}</Text>}
+        {headerDuration && <Text type="supporting" color="secondary" className="transcript-activity-duration"
+          hasTabularNumbers>{headerDuration}</Text>}
+        <Icon icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />
+      </HStack>}>
+      <Text type="supporting" color="secondary">{label}</Text>
+    </Button>
+    <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
+      {filePreview && <header className="transcript-file-header">
+        <Icon icon={FileIcon} size="xsm" />
+        <strong>{filePreview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
+        <samp title={filePreview.path}><bdi>{filePreview.path}</bdi></samp>
+        {counts && (counts.added || counts.removed) ? <span className="transcript-file-counts" title={countTitles[counts.source]}>
+          {counts.added ? <span data-count="added">+{counts.added}</span> : null}
+          {counts.added && counts.removed ? ' ' : null}
+          {counts.removed ? <span data-count="removed">-{counts.removed}</span> : null}
+        </span> : null}
+      </header>}
+      {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
+        : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
+      {commandFooter && duration && <footer className="transcript-command-clock" aria-label="Command execution time">
+        execute · <Icon icon="clock" size="xsm" /><time className="transcript-activity-duration">{duration}</time>
+      </footer>}
+    </section>
+  </VStack>;
+}
+
+export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false}: {
+  role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
+}) {
   if (role === 'assistant') {
     return <SessionContext.Provider value={sessionId}>
       <Markdown headingLevelStart={4} components={markdownComponents}>{text}</Markdown>
     </SessionContext.Provider>;
   }
-  if (role === 'tool' || role === 'reasoning') return <Output role={role} text={text} />;
+  if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;
   return <Text as="p" display="block" style={plainStyle}>{text}</Text>;
 });

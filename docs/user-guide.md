@@ -7,7 +7,9 @@
 - Use the folder picker to set the working folder for new chats. To keep related sessions together, use **+** beside **Projects** in the sidebar, or open an existing project from the list. A project groups sessions and can have its own folder, instructions and ideas. Changing the workspace folder is not a way to move a running harness. Deleting a project removes its project settings and leaves its sessions outside any project.
 - Start a **New session** with Ctrl/Cmd+N. Use the sidebar search, **Pinned** and **Recents** to find and reopen a conversation; use **Pin session** in the palette to keep one handy. On a project page, **OMP terminal history** lists matching saved terminal conversations when available. Open a row to import it into the project. Its **Delete** action deletes the terminal conversation, not just a shortcut to it.
 - Use the **Session tree** tile to navigate related conversations. **Fork session** starts a separate branch; **Rewind** on a user message goes back to an earlier point. Read the rewind dialog before confirming; don't rely on a conversation rewind to reverse external changes. **Import native session…** and **Export session as native file** are for supported harness formats, not general transcript conversion. See [Data and backups](data.md) before deleting or moving history.
-- Press Enter while a session is busy to queue a follow-up for its next turn. To send guidance to the current turn instead, use **`/steer <message>`**. The command is available only while that session is running a turn and its harness supports steering.
+- In Electron, **Settings → General → Messages while busy** chooses what Enter does during a turn. **Queue** (the default) adds a follow-up. **Steer** puts guidance ahead of regular follow-ups. Both appear as queued messages and wait for the running turn to finish; neither interrupts it. **Ctrl+Enter** uses the other mode for just that message. Use **Stop** to interrupt the turn.
+- On a queued bubble, choose **Edit** to take the message out of the queue and return it to the composer with its attachments. Any newer draft text stays there too. Choose **Cancel** to discard only that queued message. Neither action stops the running turn.
+- In Electron chat, the latest command, edit or write opens automatically. Its shaded preview reveals incoming text token by token. Long lines end visually in an ellipsis rather than wrapping; the underlying output is unchanged. Command elapsed time stops when execution finishes. Select an activity row to collapse it or inspect an earlier call.
 
 ## Approvals and declines
 
@@ -40,6 +42,10 @@ Task counts are separate emergency limits, not a measure of memory pressure. `OM
 **Protection unavailable** means no limits are active. This includes Windows, macOS, and Linux sessions without delegation. Remote hosts, VM guests and external daemons such as Docker are outside the local budget.
 
 ## Jams
+
+In Electron, select a conversation and choose **Add tile → Jam**. **Board** shows channels, threads, and member status. Open a thread to read and reply, use **New post** to start one, or filter by unread posts and mentions. **Graph** shows dependencies on a zoomable canvas, run activity, and an outline. Use the header to pause, resume, cancel, or run the graph again. Both views update while open. Choose **Jam Board** and **Jam Graph** as separate tiles to keep them side by side.
+
+Drag a graph node to save its position for that run. Click a node to inspect its definition: the agent and prompt, the program and its arguments, the shell command, or the referenced graph. Run status and outcome are shown separately.
 
 Put the word `jammin` in a prompt to start a **jam** for that session. It is highlighted while you type. A jam gives the session, every agent it delegates to (at any depth) and you one shared board. Agents read it and post to it with the `board_*` tools, so they can see each other's work without sending messages up and down the delegation tree. The **Jam** chip in the composer bar shows the most urgent thing first: approvals waiting, then unread posts and mentions of you. Click it to go where you're needed, or use its menu (**Open board**, **Next mention**, **Open graph**, **Mark all read**). In the palette, use **Open Jam board** or **Open Jam graph**.
 
@@ -128,7 +134,7 @@ For assistant Markdown, a PNG image reference and an ordinary link to the same P
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.
 
-In Electron, **Settings → Appearance → Theme** defaults to **Follow system**. Choose **Light** or **Dark** to change only the app; the choice persists after restart.
+In Electron, open **Settings → Appearance → Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
 
 Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
@@ -142,7 +148,7 @@ name = "Harbor"
 accent = "#8ac7ff"
 ```
 
-After the theme list refreshes, choose **Theme: Harbor** in the palette. If the profile already overrides the accent, reset that override in **Appearance** to see the file's value. **Export resolved theme** saves a theme with the current resolved values. See [Themes](themes.md) for the full schema and theme assets.
+Choose **Harbor** in Electron's Theme selector (or **Theme: Harbor** in the Rust command palette). If the profile already overrides the accent, reset that override in **Appearance** to see the file's value. **Export resolved theme** saves the current resolved values. See [Themes](themes.md) for the schema, assets and inheritance rules.
 
 ### Try a harmless shell button and its import prompt
 

@@ -9,12 +9,15 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
+import {PlusIcon} from './SidebarIcons';
 import {Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
-import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
-import {useConversationTiles} from './Conversation';
+import {JamPanel} from './JamPanel';
+import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
+import {useConversationTiles, type QueuedAction} from './Conversation';
+import type {BusySendMode} from '../shared/preferences';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {Sidebar, type SidebarPage} from './Sidebar';
@@ -28,22 +31,25 @@ import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
+import './theme.css';
+import {attachTheme} from './liveTheme';
 
 type SessionKey = string | null;
-type Operation = 'send' | 'interrupt';
+type SendFeedback = {message: string; failed?: boolean};
+type QueuedSubmission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
 interface OperationState {
   send?: boolean;
   interrupt?: boolean;
+  reconnect?: boolean;
   error?: string;
+  sendFeedback?: SendFeedback;
+  deliveryFailure?: SendFeedback;
   revision?: number;
 }
-type TileCatalog = {status: 'loading' | 'ready' | 'error'; definitions: UserTileDef[]};
+type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
+const tileRefreshMs = 1_000;
 const noRows: SessionRow[] = [];
-const newSessionIcon = (
-  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <path d="M12 5v14M5 12h14" />
-  </svg>
-);
+const newSessionIcon = <Icon icon={PlusIcon} size="sm" />;
 const manageTilesIcon = (
   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
     <path d="M6 4 2 8l4 4m4-8 4 4-4 4" />
@@ -76,94 +82,137 @@ function explain(message: string, error: unknown) {
 
 function Workspace() {
   const compact = useCompact();
-  useDesktopPreferences();
+  const busyMessageMode = useDesktopPreferences();
   const [picker, setPicker] = useState(false);
-  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection} | null>(null);
+  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection; rules?: boolean} | null>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
     if (name !== 'Usage') setPicker(false);
     setPage({name, selection});
   }, []);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
-  const [{refresh, cancel}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
+  const [{refresh, cancel, markSeen, remove}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
   const [pins, setPins] = useState<Set<string> | null>(null);
+  const [projectPins, setProjectPins] = useState<Set<string> | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [projectNames, setProjectNames] = useState<string[]>([]);
+  const [projectListError, setProjectListError] = useState(false);
+  const projectListRequest = useRef(0);
+  const loadProjects = useCallback(async () => {
+    const request = ++projectListRequest.current;
+    try {
+      const names = await window.omgui.listNoteProjects();
+      if (request !== projectListRequest.current) return;
+      setProjectNames(names);
+      setProjectListError(false);
+    } catch {
+      if (request === projectListRequest.current) setProjectListError(true);
+    }
+  }, []);
   const loadPins = useCallback(async () => {
     try {
-      setPins(new Set(await window.omgui.listSessionPins()));
+      const [sessions, projects] = await Promise.all([window.omgui.listSessionPins(), window.omgui.listProjectPins()]);
+      setPins(new Set(sessions));
+      setProjectPins(new Set(projects));
       setPinError(null);
     } catch {
-      setPinError('Could not load session pins.');
+      setPinError('Could not load pins.');
     }
   }, []);
   useEffect(() => { void loadPins(); }, [loadPins]);
-  const changePin = useCallback(async (session: string, pinned: boolean) => {
+  const changePin = useCallback(async (kind: 'session' | 'project', name: string, pinned: boolean) => {
     try {
-      await window.omgui.setSessionPinned(session, pinned);
-      setPins(current => {
+      if (kind === 'session') await window.omgui.setSessionPinned(name, pinned);
+      else await window.omgui.setProjectPinned(name, pinned);
+      const update = kind === 'session' ? setPins : setProjectPins;
+      update(current => {
         const next = new Set(current);
-        if (pinned) next.add(session);
-        else next.delete(session);
+        if (pinned) next.add(name);
+        else next.delete(name);
         return next;
       });
       setPinError(null);
     } catch {
-      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the session.`);
+      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the ${kind}.`);
     }
   }, []);
   const [created, setCreated] = useState<SessionRow>();
   const [id, setId] = useState<SessionKey>(null);
+  const [newProject, setNewProject] = useState<string>();
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
   const [focusRequest, setFocusRequest] = useState(0);
   const [drafts, setDrafts] = useState(new Map<SessionKey, Draft>());
   const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
+  const [sendingSessions] = useState(() => new Set<string>());
+  const [queued, setQueued] = useState(() => new Map<string, Map<string, QueuedSubmission>>());
+  const pendingDeliveries = useRef(queued);
+  const launching = useRef(false);
   const [harnesses, setHarnesses] = useState<HarnessChoice[] | null>(null);
   const [preferredHarness, setHarness] = useState('');
   const [loadFailed, setLoadFailed] = useState(false);
   const [harnessRequest, requestHarnesses] = useState(0);
   const [starting, setStarting] = useState(false);
-  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: []});
+  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], notices: []});
   const tileRequest = useRef(0);
+  const tileRevision = useRef<string | null>(null);
   const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
 
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
-    setTileCatalog(current => current.status === 'loading' ? current : {...current, status: 'loading'});
     try {
-      const definitions = await window.omgui.userTiles();
-      if (request === tileRequest.current) setTileCatalog({status: 'ready', definitions});
+      const catalog = await window.omgui.userTiles(tileRevision.current);
+      if (catalog && request === tileRequest.current) {
+        tileRevision.current = catalog.revision;
+        setTileCatalog({status: 'ready', definitions: catalog.definitions, notices: catalog.notices});
+      }
     } catch (error) {
-      if (request === tileRequest.current) setTileCatalog({status: 'error', definitions: []});
+      if (request === tileRequest.current) {
+        tileRevision.current = null;
+        setTileCatalog(current => current.status === 'error' ? current : {status: 'error', definitions: [], notices: []});
+      }
       throw error;
     }
   }, []);
   const retryTiles = useCallback(() => { void reloadTiles().catch(() => {}); }, [reloadTiles]);
-  const invalidateTiles = useCallback(() => {
-    tileRequest.current++;
-    setTileCatalog(current => current.status === 'loading' ? current : {...current, status: 'loading'});
-  }, []);
   function showTileAuthor(initial?: TileAuthorStart) {
     if (tileCatalog.status === 'error') retryTiles();
     setTileAuthor({initial});
   }
 
   useEffect(() => {
-    retryTiles();
-    return () => { tileRequest.current++; };
-  }, [retryTiles]);
+    let timer: number | undefined;
+    let disposed = false;
+    async function refresh() {
+      try {
+        await reloadTiles();
+      } catch {
+        // Keep watching so an unavailable profile can recover without a restart.
+      } finally {
+        if (!disposed) timer = window.setTimeout(() => void refresh(), tileRefreshMs);
+      }
+    }
+    void refresh();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      tileRequest.current++;
+    };
+  }, [reloadTiles]);
 
   const focusEditor = useCallback(() => {
     setFocusRequest(request => request + 1);
   }, []);
 
-  const select = useCallback((session: SessionKey) => {
+  const select = useCallback((session: SessionKey, project?: string) => {
     didSelectInitial.current = true;
     navigation.current++;
+    markSeen(session);
     setId(session);
+    setNewProject(project);
     setPicker(false);
     focusEditor();
-  }, [focusEditor]);
+  }, [focusEditor, markSeen]);
 
   const refreshHistory = useCallback(() => { void refresh({background: true}); }, [refresh]);
   const selectFromRail = useCallback((session: SessionKey) => {
@@ -174,12 +223,15 @@ function Workspace() {
 
   useEffect(() => {
     void refresh();
-    window.addEventListener('focus', refreshHistory);
+    void loadProjects();
+    const refreshSidebar = () => { refreshHistory(); void loadProjects(); };
+    window.addEventListener('focus', refreshSidebar);
     return () => {
-      window.removeEventListener('focus', refreshHistory);
+      window.removeEventListener('focus', refreshSidebar);
+      projectListRequest.current++;
       cancel();
     };
-  }, [refresh, refreshHistory, cancel]);
+  }, [refresh, refreshHistory, cancel, loadProjects]);
 
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
@@ -211,6 +263,20 @@ function Workspace() {
   }, [compact]);
 
   const historyRows = history.status === 'loading' ? noRows : history.rows ?? noRows;
+  const watchHistory = Boolean(operations.get(id)?.send) || historyRows.some(row => row.working || operations.get(row.id)?.send);
+  useEffect(() => {
+    if (!watchHistory) return;
+    let stopped = false;
+    let timer: number;
+    const schedule = () => {
+      timer = window.setTimeout(async () => {
+        await refresh({background: true});
+        if (!stopped) schedule();
+      }, document.hidden ? 2500 : 600);
+    };
+    schedule();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [watchHistory, refresh]);
   const rows = useMemo(() => created && !historyRows.some(row => row.id === created.id)
     ? [created, ...historyRows] : historyRows, [created, historyRows]);
   const [search, setSearch] = useState('');
@@ -220,8 +286,35 @@ function Workspace() {
   }, []);
   const terms = useMemo(() => search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), [search]);
   const searching = terms.length > 0;
-  const groups = useMemo(() => groupSessions(rows, terms, pins), [rows, terms, pins]);
-  const sections = useMemo(() => sessionSections(groups, searching, expanded, id), [groups, searching, expanded, id]);
+  const active = rows.find(row => row.id === id);
+  const selectedProject = id === null ? newProject : active?.project?.trim();
+  const groups = useMemo(() => {
+    const groups = groupSessions(rows, terms, pins);
+    for (const row of groups.pinned) {
+      const project = row.project?.trim();
+      if (project && !groups.projects.has(project)) groups.projects.set(project, []);
+    }
+    for (const project of projectNames) {
+      if (groups.projects.has(project)) continue;
+      const name = project.toLocaleLowerCase();
+      if (terms.every(term => name.includes(term))) groups.projects.set(project, []);
+    }
+    return groups;
+  }, [rows, terms, pins, projectNames]);
+  const sections = useMemo(() => {
+    const result = sessionSections(groups, searching, expanded, id);
+    if (selectedProject) {
+      const selected = result.projects.find(entry => entry.project === selectedProject);
+      if (selected && !selected.active) {
+        selected.active = true;
+        selected.open = searching || (expanded.get(selectedProject) ?? true);
+      }
+    }
+    if (projectPins?.size) {
+      result.projects.sort((a, b) => Number(projectPins.has(b.project)) - Number(projectPins.has(a.project)));
+    }
+    return result;
+  }, [groups, searching, expanded, id, projectPins, selectedProject]);
 
   const workspaceShortcut = useCallback((event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
@@ -245,15 +338,49 @@ function Workspace() {
     return () => window.removeEventListener('keydown', workspaceShortcut);
   }, [workspaceShortcut]);
 
-  const active = rows.find(row => row.id === id);
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
   const draft = drafts.get(id) ?? emptyDraft;
   const operation = operations.get(id);
 
-  function patchOperation(session: SessionKey, update: (current: OperationState) => OperationState) {
+  const patchOperation = useCallback((session: SessionKey, update: (current: OperationState) => OperationState) => {
     setOperations(current => new Map(current).set(session, update(current.get(session) ?? {})));
-  }
+  }, []);
+
+  const updateQueue = useCallback((session: string, change?: (queue: Map<string, QueuedSubmission>) => void) => {
+    const current = pendingDeliveries.current;
+    if (!change && !current.has(session)) return;
+    const next = new Map(current);
+    if (change) {
+      const queue = new Map(current.get(session));
+      change(queue);
+      if (queue.size) next.set(session, queue);
+      else next.delete(session);
+    } else {
+      next.delete(session);
+    }
+    pendingDeliveries.current = next;
+    setQueued(next);
+  }, []);
+
+  const withdrawQueued = useCallback(async (session: string, rowId: string, action: QueuedAction) => {
+    const item = pendingDeliveries.current.get(session)?.get(rowId);
+    if (!item || item.withdrawal) return;
+    const withdrawing = {...item, withdrawal: {action, navigation: navigation.current}};
+    updateQueue(session, queue => queue.set(rowId, withdrawing));
+    patchOperation(session, current => ({...current, error: undefined}));
+    try {
+      await window.omgui.withdrawQueuedMessage(session, item.receipt);
+    } catch (error) {
+      if (pendingDeliveries.current.get(session)?.get(rowId) === withdrawing) {
+        updateQueue(session, queue => queue.set(rowId, item));
+      }
+      patchOperation(session, current => ({
+        ...current, revision: (current.revision ?? 0) + 1,
+        error: explain(`Could not ${action} the queued message.`, error),
+      }));
+    }
+  }, [patchOperation, updateQueue]);
 
   function updateDraft(value: Draft) {
     didSelectInitial.current = true;
@@ -269,49 +396,117 @@ function Workspace() {
     patchOperation(session, current => ({...current, revision: (current.revision ?? 0) + 1}));
   }
 
-  async function run(session: string, kind: Operation, callback: () => Promise<void>, onFailure?: () => void) {
-    patchOperation(session, current => ({...current, [kind]: true, error: undefined}));
+  async function interruptSession(session: string) {
+    patchOperation(session, current => ({...current, interrupt: true, error: undefined}));
     try {
-      await callback();
+      await window.omgui.interrupt(session);
     } catch (error) {
-      onFailure?.();
-      patchOperation(session, current => ({...current, error: explain(kind === 'send'
-        ? 'Could not send the message.' : 'Could not interrupt the session.', error)}));
+      patchOperation(session, current => ({...current, error: explain('Could not interrupt the session.', error)}));
     } finally {
-      patchOperation(session, current => ({...current, [kind]: false}));
-      invalidate(session);
+      patchOperation(session, current => ({...current, interrupt: false, revision: (current.revision ?? 0) + 1}));
       refreshHistory();
     }
   }
 
-  async function send(session: string, submitted: Draft) {
+  async function reconnectSession(session: string) {
+    patchOperation(session, current => ({...current, reconnect: true, error: undefined, sendFeedback: undefined}));
+    try {
+      await window.omgui.reconnectSession(session);
+    } catch (error) {
+      patchOperation(session, current => ({...current, error: explain('Could not reconnect the session.', error)}));
+    } finally {
+      patchOperation(session, current => ({...current, reconnect: false, revision: (current.revision ?? 0) + 1}));
+      refreshHistory();
+    }
+  }
+
+  function takeDraft(session: SessionKey, submitted: Draft) {
     setDrafts(current => {
       if (current.get(session) !== submitted) return current;
       const next = new Map(current);
       next.delete(session);
       return next;
     });
-    await run(session, 'send', () => deliverDraft(session, submitted), () => {
-      setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
-    });
+  }
+
+  function bringBackDraft(session: SessionKey, submitted: Draft) {
+    setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
+  }
+
+  function finishDelivery(session: string, submitted: Draft, result: DeliveryOutcome, wasQueued = false) {
+    let feedback: SendFeedback | undefined;
+    switch (result.state) {
+      case 'rejected':
+        bringBackDraft(session, submitted);
+        feedback = {failed: true, message: `Message not sent. ${result.message} Your draft was restored.`};
+        break;
+      case 'unconfirmed':
+        feedback = {failed: true, message: `Could not confirm delivery. ${result.message} Check the conversation before sending again.`};
+        break;
+      case 'accepted':
+      case 'withdrawn':
+        break;
+    }
+    patchOperation(session, current => ({
+      ...current, revision: (current.revision ?? 0) + 1,
+      ...(wasQueued ? {deliveryFailure: feedback ?? current.deliveryFailure} : {send: false, sendFeedback: feedback}),
+    }));
+    refreshHistory();
+  }
+
+  async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
+    if (sendingSessions.has(session) || !submitted.text.trim()) return;
+    sendingSessions.add(session);
+    patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined}));
+    takeDraft(session, submitted);
+    const result = await deliverDraft(session, submitted, mode);
+    const active = sendingSessions.delete(session);
+    if (result.state !== 'queued') {
+      if (active) finishDelivery(session, submitted, result);
+      return;
+    }
+    const {receipt, rowId} = result;
+    const delivery = window.omgui.awaitDelivery(session, receipt).catch((error): DeliveryOutcome => ({
+      state: 'unconfirmed', message: explain('The delivery receipt was lost.', error),
+    }));
+    if (!active) return;
+    updateQueue(session, queue => queue.set(rowId, {receipt, draft: submitted}));
+    patchOperation(session, current => ({...current, send: false, revision: (current.revision ?? 0) + 1}));
+    refreshHistory();
+    const outcome = await delivery;
+    const item = pendingDeliveries.current.get(session)?.get(rowId);
+    if (!item) return;
+    updateQueue(session, queue => queue.delete(rowId));
+    if (outcome.state === 'withdrawn' && item.withdrawal?.action === 'edit') {
+      bringBackDraft(session, item.draft);
+      if (navigation.current === item.withdrawal.navigation) focusEditor();
+    }
+    finishDelivery(session, item.draft, outcome, true);
   }
 
   async function start(sendDraft: boolean) {
-    if (!harness || starting) return;
+    if (!harness || launching.current || (sendDraft && !draft.text.trim())) return;
+    launching.current = true;
     didSelectInitial.current = true;
     const request = navigation.current;
-    patchOperation(null, current => ({...current, error: undefined}));
+    const submitted = sendDraft ? draft : undefined;
+    if (submitted) takeDraft(null, submitted);
+    patchOperation(null, current => ({...current, error: undefined, sendFeedback: undefined}));
     setStarting(true);
     try {
       const choices = sessionLaunchChoices(harness);
-      const session = await window.omgui.startSession(harness, choices);
+      const session = await window.omgui.startSession(harness, choices, newProject);
       const stillHere = navigation.current === request;
       if (!session) {
+        if (submitted) {
+          bringBackDraft(null, submitted);
+          patchOperation(null, current => ({...current, sendFeedback: {message: 'Session not started. Your message remains in the draft.'}}));
+        }
         if (stillHere) focusEditor();
         return;
       }
       clearSessionLaunchChoices(harness, choices);
-      setCreated({id: session, title: 'New session', project: null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
+      setCreated({id: session, title: 'New session', project: newProject ?? null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
       setDrafts(current => {
         const latest = current.get(null);
         if ((!stillHere && latest !== draft) || !latest) return current;
@@ -322,11 +517,18 @@ function Workspace() {
       });
       if (stillHere) select(session);
       refreshHistory();
-      if (sendDraft) void send(session, draft);
+      if (submitted) void send(session, submitted);
     } catch (error) {
-      patchOperation(null, current => ({...current, error: explain('Could not start the session.', error)}));
+      if (submitted) {
+        bringBackDraft(null, submitted);
+        patchOperation(null, current => ({...current, sendFeedback: {failed: true,
+          message: explain('Session did not start. Your message was not sent.', error)}}));
+      } else {
+        patchOperation(null, current => ({...current, error: explain('Could not start the session.', error)}));
+      }
       if (navigation.current === request) focusEditor();
     } finally {
+      launching.current = false;
       setStarting(false);
     }
   }
@@ -339,7 +541,49 @@ function Workspace() {
   const sidebarProps = {
     history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,
     selection: id, newSessionIcon,
-    pins, pinError, onPin: changePin, onRetryPins: loadPins,
+    pins, pinError, projectPins, onRetryPins: loadPins,
+    projectListError, onRetryProjects: loadProjects,
+    onPin: (session: string, pinned: boolean) => changePin('session', session, pinned),
+    onPinProject: (project: string, pinned: boolean) => changePin('project', project, pinned),
+    onNewInProject: (project: string) => select(null, project),
+    onProjectChanged: (project: string, renamedTo?: string) => {
+      setExpanded(current => {
+        const wasOpen = current.get(project);
+        if (wasOpen === undefined) return current;
+        const next = new Map(current);
+        next.delete(project);
+        if (renamedTo) next.set(renamedTo, wasOpen);
+        return next;
+      });
+      setNewProject(current => current === project ? renamedTo : current);
+      setCreated(current => current?.project?.trim() === project ? {...current, project: renamedTo ?? null} : current);
+      refreshHistory();
+      void loadPins();
+      void loadProjects();
+    },
+    onSessionChanged: (kind: 'rename' | 'move' | 'delete', session: string) => {
+      if (kind === 'delete') {
+        sendingSessions.delete(session);
+        updateQueue(session);
+        remove(session);
+        setCreated(current => current?.id === session ? undefined : current);
+        setPins(current => {
+          if (!current?.has(session)) return current;
+          const next = new Set(current);
+          next.delete(session);
+          return next;
+        });
+        setDrafts(current => {
+          if (!current.has(session)) return current;
+          const next = new Map(current);
+          next.delete(session);
+          return next;
+        });
+        if (id === session) select(null);
+      }
+      if (kind !== 'rename') void loadProjects();
+      refreshHistory();
+    },
     onSelect: selectFromRail,
     onRetry: refreshHistory,
     onOpenPage: openPage,
@@ -348,8 +592,9 @@ function Workspace() {
   const conversation = useConversationTiles({
     id,
     title: active ? sessionTitle(active) : id ? 'Session' : 'New session',
-    project: active?.project,
+    project: id === null ? newProject : active?.project,
     harness: id ? active?.harness : harness,
+    openRules: () => setPage({name: 'Configs', rules: true}),
     waiting: active?.waiting ?? false,
     draft,
     updateDraft,
@@ -358,12 +603,20 @@ function Workspace() {
     revision: operation?.revision ?? 0,
     sending: operation?.send ?? false,
     interrupting: operation?.interrupt ?? false,
+    reconnecting: operation?.reconnect ?? false,
     error: operation?.error,
+    sendFeedback: operation?.deliveryFailure ?? operation?.sendFeedback,
     newSession: {harness, harnesses, loadFailed, starting,
       chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
       retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)},
-    send: () => { if (id) void send(id, draft); },
-    interrupt: () => { if (id) void run(id, 'interrupt', () => window.omgui.interrupt(id)); },
+    busyMessageMode,
+    send: mode => { if (id) void send(id, draft, mode); },
+    queued: id ? queued.get(id) : undefined,
+    withdrawQueued,
+    sendBlocked: reason => patchOperation(id, current => ({...current, deliveryFailure: undefined,
+      sendFeedback: {failed: true, message: `Message not sent. ${reason} Your draft is unchanged.`}})),
+    reconnect: () => { if (id) void reconnectSession(id); },
+    interrupt: () => { if (id) void interruptSession(id); },
     answer: async (decision, values, reason) => {
       if (!id) return;
       await window.omgui.answer(id, decision, values, reason);
@@ -395,6 +648,8 @@ function Workspace() {
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
+            ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}
@@ -402,14 +657,15 @@ function Workspace() {
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
       {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setPage(null); }}>
-        {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} />}
+        {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} />}
         <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
       </Dialog>}
-      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} initial={tileAuthor.initial}
-        onMutationStart={invalidateTiles} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
+      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} catalogNotices={tileCatalog.notices}
+        initial={tileAuthor.initial} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
       {conversation.portals}
     </div>
   );
 }
 
+attachTheme(document.documentElement);
 createRoot(document.getElementById('root')!).render(<Workspace />);

@@ -1,7 +1,5 @@
 name: nightly
-# Publishes the release archives ci.yml's package jobs built, once the whole CI
-# run has passed: a nightly prerelease for a pull request merged into main, or
-# a stable release when ci.yml is dispatched on main with `publish`.
+# Attest and publish the archives built by release.yml on main after its CI passes.
 #
 # Keep this file's name. Installed apps accept only build attestations whose
 # certificate names .github/workflows/nightly.yml@refs/heads/main
@@ -119,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$CHANNEL" = nightly ]; then
-            flags=(--prerelease --title "Nightly ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})")
+            flags=(--prerelease --title "Nightly ${VERSION##*-nightly.} (${GITHUB_SHA::7})")
           else
             flags=(--latest --title "v$VERSION")
             if [ "$DRAFT" = true ]; then flags+=(--draft); fi

@@ -17,18 +17,18 @@ Each release provides one archive per platform:
 | `omgui-linux-x64.tar.gz` | Linux x64 |
 | `omgui-windows-x64.tar.gz` | Windows x64 |
 
-Every archive contains three executables that are meant to stay together: `omgui`, `omgui-sandbox-stub`, and `omgui-netd`. Each archive ships with a `.sha256` checksum sidecar and a `.sigstore.json` Sigstore attestation. Verify the checksum and the attestation before opening the archive — the [install guide](docs/install.md) walks through download, verification, and extraction. Older nightlies are pruned automatically, so pick the newest one.
+The archive contains the Electron desktop, its runtime and resources, and native helpers. Extract the **entire archive** into one directory. Each archive ships with a `.sha256` checksum and a `.sigstore.json` attestation. Verify both before extracting it; the [install guide](docs/install.md) gives commands for each platform.
 
 ## Quickstart
 
 1. **Download and verify** the archive for your platform before extracting it. Follow [Install](docs/install.md) for desktop requirements and both verification checks.
-2. **Launch `omgui`** from a graphical desktop session. Keep all three executables together.
+2. **Launch `omgui`** (`omgui.exe` on Windows) from the extracted directory. Do not move the executable away from its runtime files.
 3. **Set up a harness and start a chat.** Follow [First run](docs/first-run.md) to install OMP, sign in to a model provider, open a project, and try Files and Terminal.
 4. If you get stuck, see [Troubleshooting](docs/troubleshooting.md).
 
 ## Build from source
 
-To build the app and both companions from a checkout instead of downloading a release, follow [Build from source](docs/install.md#build-from-source).
+To build the same Electron archive from a checkout, follow [Build from source](docs/install.md#build-from-source).
 
 ## Documentation
 

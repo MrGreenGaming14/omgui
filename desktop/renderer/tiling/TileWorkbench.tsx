@@ -14,11 +14,13 @@ import './tiling.css';
 const titles: Record<BuiltinTile, string> = {
   sidebar: 'Sidebar', chat: 'Chat', composer: 'Composer', decisions: 'Decisions', notes: 'Notes',
   files: 'Files', terminal: 'Terminal', diff: 'Diff',
+  jam: 'Jam', 'jam.board': 'Jam Board', 'jam.graph': 'Jam Graph',
 };
 type GlyphName = IconName | 'plus' | 'maximize' | 'restore' | 'chat' | 'lock' | 'script' | 'notes' | 'folder';
 const icons: Record<BuiltinTile, GlyphName> = {
   sidebar: 'viewColumns', chat: 'chat', composer: 'arrowUp', decisions: 'checkDouble', notes: 'notes',
   files: 'folder', terminal: 'script', diff: 'viewColumns',
+  jam: 'folder', 'jam.board': 'chat', 'jam.graph': 'viewColumns',
 };
 const paneMinPixels = 50;
 
@@ -104,7 +106,8 @@ function Glyph({name}: {name: GlyphName}) {
     : name === 'folder' ? 'M2 4h4l1.5 2H14v7H2z'
     : name === 'notes' ? 'M3 2h7l3 3v9H3zM10 2v4h3M5.5 8h5M5.5 11h5'
     : name === 'script' ? 'M6 4 2 8l4 4m4-8 4 4-4 4' : undefined;
-  if (path) return <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>;
+  if (path) return <svg data-omgui-icon={name === 'restore' ? 'minimize' : name === 'script' ? 'file-code' : name === 'notes' ? 'file-text' : name}
+    viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>;
   return <Icon icon={name as IconName} size="sm" aria-hidden="true" />;
 }
 

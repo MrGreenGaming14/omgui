@@ -84,7 +84,7 @@ impl OpenCodeAdapter {
         let events = client.endpoint(Method::GET, "/event", None).await?;
         let mapper = Mutex::new(mapper(&client, &DomWriter::new(&*sink)).await?);
         let mode = Mutex::new(config.mode.unwrap_or(SessionMode::Normal));
-        let inner = Arc::new(Inner { client, sink, mapper, notify: Notify::new(), context: config.context, mode, closed: AtomicBool::new(false) });
+        let inner = Arc::new(Inner { client, sink, mapper, notify: Notify::new(), context: config.context, mode, closed: AtomicBool::new(false), failure: Mutex::default() });
         let worker = tokio::spawn(read_events(inner.clone(), events));
         Ok(Box::new(OpenCodeSession { inner, worker }))
     }
@@ -203,6 +203,7 @@ struct Inner {
     context: Option<String>,
     mode: Mutex<SessionMode>,
     closed: AtomicBool,
+    failure: Mutex<Option<String>>,
 }
 
 impl Inner {
@@ -237,14 +238,11 @@ impl Inner {
 
 async fn read_events(inner: Arc<Inner>, mut events: Response) {
     let (mut buf, mut data) = (Vec::new(), None::<String>);
-    loop {
+    let reason = loop {
         let chunk = match events.chunk().await {
             Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
-            Err(error) => {
-                tracing::error!(%error, "OpenCode event stream failed");
-                break;
-            }
+            Ok(None) => break "the OpenCode event stream ended".to_owned(),
+            Err(error) => break format!("the OpenCode event stream failed: {}", error.without_url()),
         };
         buf.extend_from_slice(&chunk);
         let mut start = 0;
@@ -268,9 +266,13 @@ async fn read_events(inner: Arc<Inner>, mut events: Response) {
             }
         }
         buf.drain(..start);
-    }
+    };
+    *inner.failure.locked() = Some(reason);
     inner.closed.store(true, Ordering::Relaxed);
     inner.notify.notify_waiters();
+    if let Err(error) = inner.write(Mapper::cancel_turn) {
+        tracing::warn!(%error, "could not settle the OpenCode journal after losing its event stream");
+    }
 }
 
 struct OpenCodeSession {
@@ -393,6 +395,17 @@ impl HarnessSession for OpenCodeSession {
 
     fn state(&self) -> SessionState {
         if self.inner.closed.load(Ordering::Relaxed) { SessionState::Closed } else { self.inner.mapper.locked().state() }
+    }
+
+    fn disconnect_reason(&self) -> Option<String> { self.inner.failure.locked().clone() }
+
+    async fn wait_closed(&self) {
+        loop {
+            let mut notified = std::pin::pin!(self.inner.notify.notified());
+            notified.as_mut().enable();
+            if self.inner.closed.load(Ordering::Relaxed) { return; }
+            notified.await;
+        }
     }
 
     async fn wait_idle(&self) -> Result<()> {

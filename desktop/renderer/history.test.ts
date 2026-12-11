@@ -80,7 +80,7 @@ test('a failed history read can be retried to recover the session list', async (
   }, state => states.push(state));
 
   await loader.refresh();
-  assert.deepEqual(states.splice(0), [{ status: 'loading' }, { status: 'error' }]);
+  assert.deepEqual(states.splice(0), [{ status: 'loading' }, { status: 'error', detail: 'History unavailable' }]);
 
   fail = false;
   const retry = loader.refresh();
@@ -102,5 +102,44 @@ test('a background read failure leaves the last usable session rows available', 
   const refresh = loader.refresh({background: true});
   assert.deepEqual(states.at(-1), { status: 'ready', rows: [row] });
   await refresh;
-  assert.deepEqual(states.at(-1), { status: 'error', rows: [row] });
+  assert.deepEqual(states.at(-1), { status: 'error', detail: 'History unavailable', rows: [row] });
+});
+
+test('a deleted session does not return when a history request settles later or a reread fails', async () => {
+  let response = Promise.resolve([row]);
+  const states: HistoryState[] = [];
+  const loader = createSessionHistoryLoader(() => response, state => states.push(state));
+  await loader.refresh();
+  response = setImmediate([row]);
+  const stale = loader.refresh({background: true});
+  loader.remove(row.id);
+  await stale;
+  assert.deepEqual(states.at(-1), {status: 'ready', rows: []});
+  response = Promise.reject(new Error('History unavailable'));
+  await loader.refresh({background: true});
+  assert.deepEqual(states.at(-1), {status: 'error', detail: 'History unavailable', rows: []});
+});
+
+test('only unseen completions get a done marker until the session is opened', async () => {
+  const selected = {...row, id: 'selected', bound: true, working: true};
+  const background = {...selected, id: 'background'};
+  const old = {...row, id: 'old'};
+  const quick = {...background, id: 'quick', working: false};
+  const dropped = {...background, id: 'dropped'};
+  let response = [selected, background, old, quick, dropped];
+  let state: HistoryState = {status: 'loading'};
+  const loader = createSessionHistoryLoader(async () => response, value => { state = value; });
+  const done = () => 'rows' in state ? state.rows?.filter(session => session.done).map(session => session.id) : [];
+
+  loader.markSeen(selected.id);
+  await loader.refresh();
+  assert.deepEqual(done(), []);
+  response = response.map(session => session.id === old.id ? session
+    : {...session, working: false, bound: session.id !== dropped.id, updated: 1});
+  await loader.refresh({background: true});
+  assert.deepEqual(done(), [background.id, quick.id]);
+  loader.markSeen(background.id);
+  assert.deepEqual(done(), [quick.id]);
+  await loader.refresh({background: true});
+  assert.deepEqual(done(), [quick.id]);
 });

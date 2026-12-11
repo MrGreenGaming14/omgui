@@ -1,0 +1,296 @@
+/* Runtime recipe declarations use Astryx's stable astryx-* targets. This file
+   paints app-specific surfaces and consumes their validated theme variables. */
+[data-omgui-theme] {
+  --omgui-mono-style: var(--omgui-font-mono-style, normal);
+  --omgui-mono-stretch: var(--omgui-font-mono-stretch, normal);
+}
+
+[data-omgui-theme] :is(.workspace, .detached-tile) {
+  font-family: var(--font-family-body);
+  font-size: var(--text-body-size);
+  font-weight: var(--text-body-weight);
+  font-style: var(--omgui-font-body-style, normal);
+  font-stretch: var(--omgui-font-body-stretch, normal);
+  line-height: var(--text-body-leading);
+}
+
+[data-omgui-theme] :is(.astryx-text[data-type='body'], .astryx-chat-message .astryx-markdown) {
+  font-style: var(--omgui-font-body-style, normal);
+  font-stretch: var(--omgui-font-body-stretch, normal);
+}
+
+[data-omgui-theme] :is(.astryx-heading, h3, h4, h5, h6, .chat-title) {
+  font-family: var(--font-family-heading);
+  font-style: var(--omgui-font-heading-style, normal);
+  font-stretch: var(--omgui-font-heading-stretch, normal);
+}
+
+[data-omgui-theme] :is(.astryx-heading[data-level='1'], .astryx-heading[data-level='2'], h1, h2, .astryx-dialog-header-title-block) {
+  font-family: var(--omgui-font-title, var(--font-family-heading));
+  font-style: var(--omgui-font-title-style, normal);
+  font-stretch: var(--omgui-font-title-stretch, normal);
+}
+
+[data-omgui-theme] :is(.astryx-text[data-type='label'], .astryx-button, .astryx-field-label, .tile-tab, .astryx-tab) {
+  font-family: var(--omgui-font-label, var(--font-family-body));
+  font-style: var(--omgui-font-label-style, normal);
+  font-stretch: var(--omgui-font-label-stretch, normal);
+}
+
+[data-omgui-theme] :is(.astryx-text[data-type='supporting'], .astryx-chat-message-metadata, .astryx-badge) {
+  font-family: var(--omgui-font-caption, var(--font-family-body));
+  font-style: var(--omgui-font-caption-style, normal);
+  font-stretch: var(--omgui-font-caption-stretch, normal);
+}
+
+[data-omgui-theme] :is(pre, code, .preferences-code, .user-tile-source, .astryx-code-block, .astryx-codeeditor) {
+  font-family: var(--font-family-code);
+  font-size: var(--text-code-size);
+  font-style: var(--omgui-mono-style);
+  font-stretch: var(--omgui-mono-stretch);
+  font-weight: var(--text-code-weight);
+  line-height: var(--omgui-line-code, var(--text-code-leading));
+}
+
+[data-omgui-theme] .terminal-output { line-height: var(--omgui-line-terminal, var(--text-code-leading)); }
+[data-omgui-theme] .terminal-command textarea {
+  font-family: var(--font-family-code);
+  font-size: var(--text-code-size);
+  font-style: var(--omgui-mono-style);
+  font-stretch: var(--omgui-mono-stretch);
+  font-weight: var(--text-code-weight);
+  line-height: var(--omgui-line-terminal, var(--text-code-leading));
+  caret-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
+}
+[data-omgui-theme] .astryx-chat-message :is(.astryx-markdown, .astryx-markdown p, .user-bubble p) {
+  line-height: var(--omgui-line-prose, var(--text-body-leading));
+}
+[data-omgui-theme] .astryx-code-block { --color-syntax-background: var(--color-background-surface); }
+
+/* Astryx also ships these targets via a runtime <style>; Electron's CSP
+   refuses that tag, so provide the trusted highlight paint in the bundle. */
+.astryx-code-block code::highlight(astryx-keyword), .astryx-codeeditor code::highlight(astryx-keyword),
+.astryx-token-keyword { color: var(--color-syntax-keyword); }
+.astryx-code-block code::highlight(astryx-string), .astryx-codeeditor code::highlight(astryx-string),
+.astryx-token-string { color: var(--color-syntax-string); }
+.astryx-code-block code::highlight(astryx-comment), .astryx-codeeditor code::highlight(astryx-comment),
+.astryx-token-comment { color: var(--color-syntax-comment); }
+.astryx-code-block code::highlight(astryx-number), .astryx-codeeditor code::highlight(astryx-number),
+.astryx-token-number { color: var(--color-syntax-number); }
+.astryx-code-block code::highlight(astryx-function), .astryx-codeeditor code::highlight(astryx-function),
+.astryx-token-function { color: var(--color-syntax-function); }
+.astryx-code-block code::highlight(astryx-type), .astryx-codeeditor code::highlight(astryx-type),
+.astryx-token-type { color: var(--color-syntax-type); }
+.astryx-code-block code::highlight(astryx-tag), .astryx-codeeditor code::highlight(astryx-tag),
+.astryx-token-tag { color: var(--color-syntax-tag); }
+.astryx-code-block code::highlight(astryx-attribute), .astryx-codeeditor code::highlight(astryx-attribute),
+.astryx-token-attribute { color: var(--color-syntax-attribute); }
+.astryx-code-block code::highlight(astryx-property), .astryx-codeeditor code::highlight(astryx-property),
+.astryx-token-property { color: var(--color-syntax-property); }
+.astryx-code-block code::highlight(astryx-operator), .astryx-codeeditor code::highlight(astryx-operator),
+.astryx-token-operator { color: var(--color-syntax-operator); }
+.astryx-code-block code::highlight(astryx-constant), .astryx-codeeditor code::highlight(astryx-constant),
+.astryx-token-constant { color: var(--color-syntax-constant); }
+.astryx-code-block code::highlight(astryx-punctuation), .astryx-codeeditor code::highlight(astryx-punctuation),
+.astryx-token-punctuation { color: var(--color-syntax-punctuation); }
+.astryx-code-block code::highlight(astryx-variable), .astryx-codeeditor code::highlight(astryx-variable),
+.astryx-token-variable { color: var(--color-syntax-variable); }
+
+[data-omgui-theme] .preferences-fields input[type='checkbox'] {
+  appearance: none;
+  inline-size: 1em;
+  block-size: 1em;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+[data-omgui-theme] .preferences-fields input[type='checkbox']:checked::before {
+  content: '';
+  inline-size: 65%;
+  block-size: 55%;
+  background-color: var(--omgui-check-fg, var(--color-on-accent));
+  clip-path: polygon(0 45%, 20% 30%, 42% 59%, 82% 5%, 100% 22%, 42% 100%);
+}
+@media (forced-colors: active) {
+  [data-omgui-theme] .preferences-fields input[type='checkbox'] { appearance: auto; }
+  [data-omgui-theme] .preferences-fields input[type='checkbox']::before { display: none; }
+}
+[data-omgui-theme] .astryx-link { color: var(--color-text-info); }
+[data-omgui-theme] .tile-pane[data-drop]::after {
+  border-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
+  background: color-mix(in srgb, var(--color-info) calc(100% * var(--omgui-alpha-tint, .2)), transparent);
+}
+
+[data-omgui-theme] .sidebar-list {
+  /* The rail belongs to the viewport, so it does not scroll with the labels. */
+  border-inline-start: var(--omgui-rail-width, 0px) solid var(--omgui-rail-color, transparent);
+  padding-inline-start: var(--omgui-rail-gap, 0px);
+}
+[data-omgui-theme] .new-session :is(svg, .astryx-icon) { background: var(--omgui-icon-paint, transparent); color: inherit; }
+[data-omgui-theme] .sidebar-row-status { --color-text-success: var(--omgui-color-done, var(--color-success)); }
+[data-omgui-theme] .session-search input { color: inherit; }
+[data-omgui-theme] .composer-keyword-field[data-highlights] .composer-input { color: transparent; }
+[data-omgui-theme] .composer-keyword-field :is(.composer-input, .composer-keyword-mirror) {
+  font-style: var(--omgui-font-body-style, normal);
+  font-stretch: var(--omgui-font-body-stretch, normal);
+  line-height: var(--text-body-leading);
+}
+[data-omgui-theme] .astryx-slider-thumb { background-color: var(--omgui-color-effort-handle, var(--color-accent)); }
+[data-omgui-theme] .tile-icon:disabled { opacity: var(--omgui-alpha-disabled, .4); }
+[data-omgui-theme] :is(.astryx-icon[data-color='secondary'], .local-dot) { opacity: var(--omgui-alpha-muted, 1); }
+[data-omgui-theme] [data-image-color='1'] { --prompt-image-color: var(--omgui-color-chip-1, var(--color-text-orange)); }
+[data-omgui-theme] [data-image-color='2'] { --prompt-image-color: var(--omgui-color-chip-2, var(--color-text-blue)); }
+[data-omgui-theme] [data-image-color='3'] { --prompt-image-color: var(--omgui-color-chip-3, var(--color-text-purple)); }
+[data-omgui-theme] [data-image-color='4'] { --prompt-image-color: var(--omgui-color-chip-4, var(--color-text-green)); }
+[data-omgui-theme] [data-image-color='5'] { --prompt-image-color: var(--omgui-color-chip-5, var(--color-text-pink)); }
+
+/* The profile's explicit reading width has priority over a theme's default. */
+[data-omgui-theme] :is(.composer-area, .pane-session-title) {
+  inline-size: min(100%, var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
+}
+[data-omgui-theme] .astryx-dialog .session-sidebar { inline-size: min(100%, var(--omgui-layout-nav-width, 100%)); }
+[data-omgui-theme] .chat-header-row { min-block-size: var(--omgui-layout-bar-height, 4rem); }
+[data-omgui-theme] .tile-bar { min-block-size: var(--omgui-layout-tile-bar-height, var(--spacing-12)); }
+[data-omgui-theme] .detached-tile-header {
+  min-block-size: var(--omgui-layout-tile-bar-height, var(--spacing-8));
+  background-color: var(--omgui-window-caption-bg, var(--color-background-body));
+  color: var(--omgui-window-caption-fg, var(--color-text-primary));
+  border-color: var(--omgui-window-border, var(--color-border));
+}
+[data-omgui-theme] .tile-popover { max-inline-size: var(--omgui-layout-popup-width, 100%); }
+[data-omgui-theme] :is(.astryx-popover, .astryx-trigger-menu) {
+  max-inline-size: min(calc(100vw - 2 * var(--spacing-2)), var(--omgui-layout-popup-width, 100vw));
+  max-block-size: min(calc(100dvh - 2 * var(--spacing-2)), var(--omgui-layout-tall-height, 100dvh));
+}
+[data-omgui-theme] .astryx-dialog[data-variant='standard'] { max-inline-size: min(100dvw, var(--omgui-layout-dialog-width, 100dvw)); }
+[data-omgui-theme] .astryx-dialog:has(.preferences-panel) {
+  inline-size: min(100dvw, var(--omgui-layout-window-width, 100dvw));
+  max-inline-size: 100dvw;
+  max-block-size: min(100dvh, var(--omgui-layout-window-height, 100dvh));
+}
+[data-omgui-theme] .preferences-fields { max-inline-size: var(--omgui-layout-content-width, 100%); }
+[data-omgui-theme] .preferences-fields label:not(.preferences-checkbox) { min-inline-size: min(100%, var(--omgui-layout-label-column, 0px)); }
+[data-omgui-theme] .preferences-code { max-block-size: var(--omgui-layout-list-width, unset); }
+[data-omgui-theme] :is(.astryx-chat-composer-drawer, .todo-list) { max-block-size: var(--omgui-layout-todos-height, none); }
+[data-omgui-theme] .astryx-chat-message-list { scroll-padding-block-end: var(--omgui-layout-composer-inset, 0px); }
+[data-omgui-theme] [data-omgui-recipe='container.activity'] {
+  inline-size: var(--omgui-layout-activity-width, auto);
+}
+[data-omgui-theme] [data-omgui-recipe='container.activity'][data-icons-only] {
+  inline-size: var(--omgui-layout-activity-icon-width, auto);
+}
+[data-omgui-theme] :is(.chat-layout, .tile-tabs, .sidebar-list, .terminal-output, .preferences-fields textarea, .astryx-stack) {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+[data-omgui-theme] :is(.chat-layout, .tile-tabs, .sidebar-list, .terminal-output, .preferences-fields textarea, .astryx-stack)::-webkit-scrollbar {
+  inline-size: var(--omgui-layout-scrollbar-width, 6px);
+  block-size: var(--omgui-layout-scrollbar-width, 6px);
+  width: var(--omgui-layout-scrollbar-width, 6px);
+  height: var(--omgui-layout-scrollbar-width, 6px);
+}
+
+/* The face, not the focus hitbox, is clipped for diagonal tab/button corners. */
+[data-omgui-theme] :is(.tile-tab, .new-session, [data-omgui-recipe='tile.tab'], [data-omgui-recipe='button.new_session']) {
+  position: relative;
+  isolation: isolate;
+}
+[data-omgui-theme] :is(.tile-tab, .new-session, [data-omgui-recipe='tile.tab'], [data-omgui-recipe='button.new_session'])::before,
+[data-omgui-theme] :is(.tile-tab, .new-session, [data-omgui-recipe='tile.tab'], [data-omgui-recipe='button.new_session'])::after {
+  content: var(--omgui-cut-content, none);
+  display: block;
+  position: absolute;
+  inset: 0;
+  clip-path: var(--omgui-cut-shape, none);
+  pointer-events: none;
+  z-index: -1;
+}
+[data-omgui-theme] :is(.tile-tab, .new-session, [data-omgui-recipe='tile.tab'], [data-omgui-recipe='button.new_session'])::before {
+  inset: calc(-1 * var(--omgui-cut-width, 0px));
+  background: var(--omgui-cut-border, transparent);
+}
+[data-omgui-theme] :is(.tile-tab, .new-session, [data-omgui-recipe='tile.tab'], [data-omgui-recipe='button.new_session'])::after {
+  background: var(--omgui-cut-bg, transparent);
+}
+
+/* Ground layers: palette colour, gradient, local image, pattern, contrast tint. */
+[data-omgui-ground] .tile-workbench { background-color: transparent; }
+:is([data-omgui-ground='window'] :is(.workspace, .detached-tile), [data-omgui-ground='tile'] :is(.tile-viewport, .detached-tile-body)) {
+  position: relative;
+  isolation: isolate;
+  background-image: var(--omgui-ground-gradient, none);
+}
+:is([data-omgui-ground='window'] :is(.workspace, .detached-tile), [data-omgui-ground='tile'] :is(.tile-viewport, .detached-tile-body))::before,
+:is([data-omgui-ground='window'] :is(.workspace, .detached-tile), [data-omgui-ground='tile'] :is(.tile-viewport, .detached-tile-body))::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+:is([data-omgui-ground='window'] :is(.workspace, .detached-tile), [data-omgui-ground='tile'] :is(.tile-viewport, .detached-tile-body))::before {
+  background-image: var(--omgui-ground-image, none);
+  background-repeat: var(--omgui-ground-repeat, no-repeat);
+  background-position: var(--omgui-ground-align, center);
+  background-size: var(--omgui-ground-size, cover);
+  opacity: var(--omgui-ground-opacity, 1);
+}
+:is([data-omgui-ground='window'] :is(.workspace, .detached-tile), [data-omgui-ground='tile'] :is(.tile-viewport, .detached-tile-body))::after {
+  background-image: var(--omgui-ground-tint, none), var(--omgui-ground-pattern, none);
+  background-size: 100% 100%, var(--omgui-ground-pattern-size, auto);
+}
+
+[data-omgui-theme] svg:is(.astryx-icon, [data-omgui-icon], .tile-tab svg, .tile-icon svg),
+[data-omgui-theme] .astryx-icon svg {
+  scale: var(--omgui-icon-scale, 1);
+  stroke-width: var(--omgui-icon-stroke, revert-layer);
+}
+[data-omgui-theme] :is([data-omgui-icon], svg[class*='lucide-']) {
+  mask: var(--omgui-icon-mask, none) center / contain no-repeat;
+  background-color: var(--omgui-icon-paint, transparent);
+}
+[data-omgui-theme] :is([data-omgui-icon], svg[class*='lucide-']) > * {
+  visibility: var(--omgui-icon-fallback, visible);
+}
+[data-omgui-theme] .astryx-spinner { --spinner-color: var(--omgui-color-loader, var(--color-accent)); }
+[data-omgui-theme] :is(.astryx-spinner:not(:has(.astryx-text)), .astryx-spinner > span:first-child) > span:has(> svg) {
+  scale: var(--omgui-icon-scale, 1);
+  mask: var(--omgui-spinner-mask, none) center / contain no-repeat;
+  background: var(--omgui-spinner-paint, none);
+}
+[data-omgui-theme] :is(.astryx-spinner:not(:has(.astryx-text)), .astryx-spinner > span:first-child) > svg,
+[data-omgui-theme] :is(.astryx-spinner:not(:has(.astryx-text)), .astryx-spinner > span:first-child) > span:has(> svg) > svg {
+  visibility: var(--omgui-spinner-fallback, visible);
+}
+
+/* The explicit preference takes precedence over OS motion; neither is a theme value. */
+[data-omgui-theme]:not([data-omgui-reduce-motion='true']) :is(.astryx-spinner:not(:has(.astryx-text)), .astryx-spinner > span:first-child) > span:has(> svg) {
+  animation: var(--omgui-motion-rotor, omgui-theme-spin) var(--omgui-motion-cycle, 1800ms) steps(var(--omgui-motion-steps, 20)) infinite;
+}
+[data-omgui-theme]:not([data-omgui-reduce-motion='true']) .composer-status[data-phase='working'] .composer-working-label {
+  background-image: linear-gradient(90deg, var(--omgui-color-shimmer-base, currentColor), var(--omgui-color-shimmer-mid, currentColor),
+    var(--omgui-color-shimmer-peak, currentColor), var(--omgui-color-shimmer-mid, currentColor), var(--omgui-color-shimmer-base, currentColor));
+  background-repeat: no-repeat;
+  background-size: var(--omgui-motion-band, 3ch) 100%;
+  background-color: var(--omgui-color-shimmer-base, var(--color-text-secondary));
+  background-clip: text;
+  color: transparent;
+  animation: omgui-theme-shimmer var(--omgui-motion-cycle, 1800ms) steps(var(--omgui-motion-steps, 20)) infinite;
+}
+[data-omgui-theme][data-omgui-reduce-motion='true'] .composer-working-label { color: var(--omgui-color-shimmer-base, var(--color-text-secondary)); }
+@media (prefers-reduced-motion: reduce) {
+  [data-omgui-theme]:not([data-omgui-reduce-motion]) .composer-working-label {
+    animation: none !important;
+    background-image: none !important;
+    color: var(--omgui-color-shimmer-base, var(--color-text-secondary)) !important;
+  }
+  [data-omgui-theme]:not([data-omgui-reduce-motion]) .astryx-spinner span:has(> svg) { animation: none !important; }
+}
+@media (forced-colors: active) {
+  [data-omgui-theme] .composer-working-label { color: CanvasText !important; animation: none !important; }
+}
+@keyframes omgui-theme-shimmer {
+  from { background-position: calc(-1 * var(--omgui-motion-band, 3ch)) center; }
+  to { background-position: calc(100% + var(--omgui-motion-band, 3ch)) center; }
+}
+@keyframes omgui-theme-spin { to { rotate: var(--omgui-motion-spin, 2turn); } }

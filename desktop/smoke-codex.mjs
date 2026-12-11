@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import {appendFileSync, readFileSync, writeFileSync} from 'node:fs';
+import {appendFileSync, existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 export const orchard = {
@@ -12,6 +13,11 @@ export const station = {
   prompt: 'Map the station routes',
   reply: 'Use the north entrance as the reference point, then compare the two paths to the platforms.',
 };
+export const activityTurn = {
+  prompt: 'Review the orchard checklist',
+  reply: 'The checklist covers irrigation, shade, and soil. The first check is to record the water use in the east beds.',
+};
+export const feedbackTurn = 'Inspect the station timetable';
 export const interruptTurn = {
   prompt: 'Pause this route survey',
   reply: 'I have started the route survey.',
@@ -19,6 +25,12 @@ export const interruptTurn = {
 export const seedInterruptTurn = {
   prompt: 'Pause this seed turn',
   reply: 'The seed turn is ready to stop.',
+};
+export const backgroundTurn = {
+  prompt: 'Continue the survey in the background',
+  reply: 'I have started counting the stops.',
+  finished: 'The survey is complete.',
+  release: 'finish-background-survey',
 };
 export const approvalTurn = {
   prompt: 'What should we check before planting?',
@@ -105,11 +117,60 @@ async function serve() {
         if (images.length) {
           // Receipt is enough: do not emit any assistant content for attachment tests.
           finish('completed');
+        } else if (text === feedbackTurn) {
+          async function checkpoint(name) {
+            for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
+              assert.ok(attempt < 600, `Feedback check never reached ${name}`);
+              await delay(25);
+            }
+          }
+          notify('item/reasoning/summaryTextDelta', {turnId: active.id, itemId: 'plan', delta: 'Compare arrival times.'});
+          await checkpoint('read-timetable');
+          notify('item/completed', {turnId: active.id, item: {id: 'plan', type: 'reasoning', summary: ['Compare arrival times.']}});
+          const item = {id: 'read', type: 'dynamicToolCall', tool: 'read', arguments: {path: 'timetable.md'}};
+          notify('item/started', {turnId: active.id, item});
+          await checkpoint('retry-provider');
+          notify('item/completed', {turnId: active.id, item: {...item, success: true, contentItems: []}});
+          notify('error', {turnId: active.id, willRetry: true, error: {message: 'Connection to the provider timed out'}});
+          await checkpoint('exit-harness');
+          appendFileSync(log, `${JSON.stringify({event: 'unexpected-exit', threadId})}\n`);
+          process.exit(23);
+        } else if (text === activityTurn.prompt) {
+          const call = (item, elapsed, result) => {
+            const startedAtMs = Date.now();
+            notify('item/started', {turnId: active.id, item: {...item, startedAtMs}});
+            notify('item/completed', {turnId: active.id, item: {...item, ...result, completedAtMs: startedAtMs + elapsed}});
+          };
+          call({id: 'checklist-read', type: 'dynamicToolCall', tool: 'read', arguments: {path: 'orchard-checklist.md'}}, 4, {
+            success: true,
+            contentItems: Array.from({length: 20}, (_, index) => ({
+              type: 'inputText', text: `Bed ${index + 1}: record water use, shade, and soil moisture.`,
+            })),
+          });
+          call({id: 'checklist-search', type: 'dynamicToolCall', tool: 'grep', arguments: {pattern: 'water use', path: 'orchard-checklist.md'}}, 8, {
+            success: true, contentItems: [{type: 'inputText', text: 'orchard-checklist.md:1:Bed 1: record water use'}],
+          });
+          notify('item/completed', {turnId: active.id, item: {
+            id: 'checklist-thought', type: 'reasoning', summary: ['I should verify the irrigation note before reporting the result.'],
+          }});
+          call({id: 'checklist-command', type: 'commandExecution', command: 'wc -l orchard-checklist.md', cwd: process.cwd()}, 12, {
+            status: 'completed', exitCode: 0, aggregatedOutput: '20 orchard-checklist.md\n',
+          });
+          finish('completed', activityTurn.reply);
         } else if (text === approvalTurn.prompt) {
           delta(approvalTurn.partial);
           emit({id: approvalId, method: 'item/commandExecution/requestApproval', params: {
             threadId, turnId: active.id, itemId: 'planting-notes', command: approvalTurn.command,
           }});
+        } else if (text === backgroundTurn.prompt) {
+          delta(backgroundTurn.reply);
+          const release = join(root, backgroundTurn.release);
+          for (let attempt = 0; !existsSync(release); attempt++) {
+            assert.ok(attempt < 300, 'Background survey was never released');
+            await delay(25);
+          }
+          delta(`\n\n${backgroundTurn.finished}`);
+          finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
         } else {
           const entry = [orchard, station, interruptTurn, seedInterruptTurn].find(candidate => candidate.prompt === text);
           assert.ok(entry, `Unexpected prompt: ${text}`);

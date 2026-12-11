@@ -32,7 +32,7 @@ function NotesError({children}: {children: string}) {
   </VStack>;
 }
 
-export function NotesPanel({project}: {project: string | null}) {
+export function NotesPanel({project, onClose}: {project: string | null; onClose?: () => void}) {
   const [selected, setSelected] = useState<string | null>(null);
   const [projects, setProjects] = useState<string[]>([]);
   const [listError, setListError] = useState<string>();
@@ -162,6 +162,9 @@ export function NotesPanel({project}: {project: string | null}) {
           {note?.error && <NotesError>{note.error}</NotesError>}
         </>}
       </>}
+      {onClose && <HStack hAlign="end">
+        <Button label="Close" isDisabled={locked || choosing} onClick={onClose} />
+      </HStack>}
     </VStack>
   );
 }

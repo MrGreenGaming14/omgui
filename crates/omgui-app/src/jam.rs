@@ -1,11 +1,15 @@
+mod actions;
 mod api;
 pub mod board;
 pub(crate) mod exec;
 mod native_board;
 pub(crate) mod pings;
 pub(crate) mod runner;
+mod snapshot;
 
+pub use actions::JamAction;
 pub use runner::DoneArgs;
+pub use snapshot::JamSnapshot;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
