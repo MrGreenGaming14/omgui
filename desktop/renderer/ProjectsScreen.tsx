@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -8,7 +8,9 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import type {ProjectOverview, ProjectSettingsEdit, ProjectSummary} from '../shared/projects';
+import type {ChosenProjectFolder, ProjectOverview, ProjectSettingsEdit, ProjectSummary} from '../shared/projects';
+import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from './HistoryList';
+import {errorMessage} from './sessionActivityModel';
 import {ProjectActionDialog, type ProjectAction} from './ProjectActionDialog';
 import {
   addPinnedFile,
@@ -38,16 +40,21 @@ type ScreenMode =
   | {kind: 'create'}
   | {kind: 'detail'; project: string};
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
-
-function ErrorNote({children}: {children: string}) {
-  return (
-    <VStack role="alert" style={{color: 'var(--color-text-error)'}}>
-      <Text type="supporting" color="inherit">{children}</Text>
-    </VStack>
-  );
+function useProjectTask(setError: (message?: string) => void) {
+  const [busy, setBusy] = useState(false);
+  async function run(task: () => Promise<void>, prefix = '') {
+    if (busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await task();
+    } catch (error) {
+      setError(prefix + errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return [busy, run] as const;
 }
 
 export function ProjectsScreen({
@@ -62,18 +69,16 @@ export function ProjectsScreen({
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string>();
-  const [query, setQuery] = useState('');
-  const [now, setNow] = useState(() => Date.now());
+  const {query, setQuery, filtered, now} = useHistoryList(projects, projectPins, filterProjects);
   const [action, setAction] = useState<ProjectAction>();
 
   // Create form state
   const [newName, setNewName] = useState('');
-  const [newFolder, setNewFolder] = useState('');
-  const [newFolderToken, setNewFolderToken] = useState<string | null>(null);
+  const [newFolder, setNewFolder] = useState<ChosenProjectFolder | null>(null);
   const [newInstructions, setNewInstructions] = useState('');
-  const [choosingFolder, setChoosingFolder] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string>();
+  const [choosingFolder, chooseFolder] = useProjectTask(setCreateError);
+  const [creating, createProject] = useProjectTask(setCreateError);
 
   // Overview detail state
   const [overview, setOverview] = useState<ProjectOverview | null>(null);
@@ -82,21 +87,16 @@ export function ProjectsScreen({
   const [draft, setDraft] = useState<ProjectSettingsEdit | null>(null);
   const [newPinPath, setNewPinPath] = useState('');
   const [newPinNote, setNewPinNote] = useState('');
-  const [savingSettings, setSavingSettings] = useState(false);
   const [settingsError, setSettingsError] = useState<string>();
-  const [changingFolder, setChangingFolder] = useState(false);
+  const [savingSettings, saveSettings] = useProjectTask(setSettingsError);
+  const [changingFolder, changeFolder] = useProjectTask(setSettingsError);
   const [togglingSessionId, setTogglingSessionId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deletingProject, setDeletingProject] = useState(false);
+  const [deletingProject, deleteProject] = useProjectTask(setSettingsError);
 
   const listRequest = useRef(0);
   const overviewRequest = useRef(0);
   const draftDirtyRef = useRef(false);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const loadProjects = useCallback(async () => {
     const request = ++listRequest.current;
@@ -114,7 +114,7 @@ export function ProjectsScreen({
     }
   }, []);
 
-  const loadOverview = useCallback(async (project: string, {resetDraft = false} = {}) => {
+  const loadOverview = useCallback(async (project: string) => {
     const request = ++overviewRequest.current;
     setOverviewLoading(true);
     setOverviewError(undefined);
@@ -122,9 +122,7 @@ export function ProjectsScreen({
       const next = await window.omgui.projectOverview(project);
       if (request !== overviewRequest.current) return;
       setOverview(next);
-      if (resetDraft || !draftDirtyRef.current) {
-        setDraft(draftFromOverview(next));
-      }
+      if (!draftDirtyRef.current) setDraft(draftFromOverview(next));
     } catch (error) {
       if (request === overviewRequest.current) {
         setOverviewError(`Can't load project ${project}: ${errorMessage(error)}`);
@@ -134,31 +132,19 @@ export function ProjectsScreen({
     }
   }, []);
 
+  const selectedProject = mode.kind === 'detail' ? mode.project : null;
   useEffect(() => {
-    void loadProjects();
-    if (mode.kind === 'detail') {
-      void loadOverview(mode.project);
-    }
-  }, [loadOverview, loadProjects, mode.kind === 'detail' ? mode.project : '', revision]);
-
-  useEffect(() => {
-    const onFocus = () => {
+    function refresh() {
       void loadProjects();
-      if (mode.kind === 'detail') {
-        void loadOverview(mode.project);
-      }
-    };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [loadOverview, loadProjects, mode]);
+      if (selectedProject !== null) void loadOverview(selectedProject);
+    }
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [loadOverview, loadProjects, selectedProject, revision]);
 
   const dirty = Boolean(overview && draft && isProjectSettingsDirty(overview, draft));
   draftDirtyRef.current = dirty;
-
-  const filteredProjects = useMemo(
-    () => filterProjects(projects, query, projectPins),
-    [projectPins, projects, query],
-  );
 
   function openProjectDetail(project: string) {
     setOverview(null);
@@ -173,84 +159,57 @@ export function ProjectsScreen({
 
   function startNewProject() {
     setNewName('');
-    setNewFolder('');
-    setNewFolderToken(null);
+    setNewFolder(null);
     setNewInstructions('');
     setCreateError(undefined);
     setMode({kind: 'create'});
   }
 
-  async function pickNewProjectFolder() {
-    if (choosingFolder || creating) return;
-    setChoosingFolder(true);
-    setCreateError(undefined);
-    try {
+  function pickNewProjectFolder() {
+    if (creating) return;
+    return chooseFolder(async () => {
       const chosen = await window.omgui.chooseProjectFolder();
-      if (chosen !== null) {
-        setNewFolder(chosen.folder);
-        setNewFolderToken(chosen.token);
-      }
-    } catch (error) {
-      setCreateError(errorMessage(error));
-    } finally {
-      setChoosingFolder(false);
-    }
+      if (chosen) setNewFolder(chosen);
+    });
   }
 
-  async function submitCreateProject() {
-    if (!canCreateProject(newName, newFolder, newFolderToken, creating) || newFolderToken === null) return;
-    setCreating(true);
-    setCreateError(undefined);
-    try {
-      const createdName = await window.omgui.createProject({
-        name: newName,
-        token: newFolderToken,
-        instructions: newInstructions,
-      });
-      setNewFolder('');
-      setNewFolderToken(null);
+  const canSubmit = canCreateProject(newName, newFolder?.folder ?? '', newFolder?.token ?? null, creating);
+  function submitCreateProject() {
+    if (!canSubmit || !newFolder) return;
+    return createProject(async () => {
+      let createdName: string;
+      try {
+        createdName = await window.omgui.createProject({
+          name: newName,
+          token: newFolder.token,
+          instructions: newInstructions,
+        });
+      } finally {
+        setNewFolder(null);
+      }
       onProjectChanged(createdName, createdName);
       await loadProjects();
       openProjectDetail(createdName);
-    } catch (error) {
-      setNewFolder('');
-      setNewFolderToken(null);
-      setCreateError(errorMessage(error));
-    } finally {
-      setCreating(false);
-    }
+    });
   }
 
-  async function handleChangeFolder(project: string) {
-    if (changingFolder) return;
-    setChangingFolder(true);
-    setSettingsError(undefined);
-    try {
+  function handleChangeFolder(project: string) {
+    return changeFolder(async () => {
       const folder = await window.omgui.setProjectFolder(project);
       if (folder !== null) {
         onProjectChanged(project, project);
         await Promise.all([loadProjects(), loadOverview(project)]);
       }
-    } catch (error) {
-      setSettingsError(`Can't change the folder of ${project}: ${errorMessage(error)}`);
-    } finally {
-      setChangingFolder(false);
-    }
+    }, `Can't change the folder of ${project}: `);
   }
 
-  async function handleSaveSettings(project: string) {
-    if (!draft || savingSettings || !dirty) return;
-    setSavingSettings(true);
-    setSettingsError(undefined);
-    try {
+  function handleSaveSettings(project: string) {
+    if (!draft || !dirty) return;
+    return saveSettings(async () => {
       const updated = await window.omgui.saveProjectSettings(project, draft);
       setOverview(updated);
       setDraft(draftFromOverview(updated));
-    } catch (error) {
-      setSettingsError(errorMessage(error));
-    } finally {
-      setSavingSettings(false);
-    }
+    });
   }
 
   function handleRevertSettings() {
@@ -282,11 +241,8 @@ export function ProjectsScreen({
     }
   }
 
-  async function handleDeleteProject(project: string) {
-    if (deletingProject) return;
-    setDeletingProject(true);
-    setSettingsError(undefined);
-    try {
+  function handleDeleteProject(project: string) {
+    return deleteProject(async () => {
       await window.omgui.deleteProject(project);
       setConfirmDelete(false);
       setOverview(null);
@@ -294,15 +250,10 @@ export function ProjectsScreen({
       setMode({kind: 'list'});
       onProjectChanged(project);
       await loadProjects();
-    } catch (error) {
-      setSettingsError(`Can't delete project ${project}: ${errorMessage(error)}`);
-    } finally {
-      setDeletingProject(false);
-    }
+    }, `Can't delete project ${project}: `);
   }
 
   if (mode.kind === 'create') {
-    const canSubmit = canCreateProject(newName, newFolder, newFolderToken, creating);
     return (
       <VStack as="section" aria-label="New project" className="standalone-projects" gap={3}>
         <HStack gap={2} align="center" justify="between" wrap="wrap">
@@ -328,7 +279,7 @@ export function ProjectsScreen({
                   <TextInput
                     label="Folder"
                     placeholder="Choose a folder…"
-                    value={newFolder}
+                    value={newFolder?.folder ?? ''}
                     isReadOnly
                     width="100%"
                   />
@@ -360,7 +311,7 @@ export function ProjectsScreen({
                 Optional. Given to every chat in this project, like a CLAUDE.md for the whole project.
               </Text>
             </VStack>
-            {createError && <ErrorNote>{createError}</ErrorNote>}
+            {createError && <ListNotice error>{createError}</ListNotice>}
             <HStack gap={2} hAlign="end" wrap="wrap">
               <Button label="Cancel" size="sm" variant="ghost" isDisabled={creating} onClick={() => setMode({kind: 'list'})} />
               <Button
@@ -378,9 +329,22 @@ export function ProjectsScreen({
     );
   }
 
+  const dialog = action && (
+    <ProjectActionDialog
+      action={action}
+      onChanged={(project, renamedTo) => {
+        onProjectChanged(project, renamedTo);
+        if (mode.kind === 'detail') {
+          setMode(renamedTo ? {kind: 'detail', project: renamedTo} : {kind: 'list'});
+        }
+        void loadProjects();
+      }}
+      onClose={() => setAction(undefined)}
+    />
+  );
+
   if (mode.kind === 'detail') {
     const projectName = mode.project;
-    const isPinned = Boolean(projectPins?.has(projectName));
     const sessionsCount = overview?.sessions.length ?? null;
     const statusText = settingsError
       ? settingsError
@@ -415,13 +379,7 @@ export function ProjectsScreen({
           </VStack>
           <HStack gap={2} align="center" wrap="wrap">
             <Button label="New chat" size="sm" variant="primary" onClick={() => onNewInProject(projectName)} />
-            <Button
-              label={isPinned ? 'Unpin' : 'Pin'}
-              size="sm"
-              variant="secondary"
-              isDisabled={!projectPins}
-              onClick={() => void onPinProject(projectName, !isPinned)}
-            />
+            <PinButton id={projectName} pinned={projectPins?.has(projectName)} onPin={onPinProject} variant="secondary" />
             <Button label="Rename…" size="sm" variant="secondary" onClick={() => setAction({kind: 'rename', project: projectName})} />
             <Button label="Refresh" size="sm" variant="ghost" isLoading={overviewLoading} onClick={() => void loadOverview(projectName)} />
           </HStack>
@@ -429,7 +387,7 @@ export function ProjectsScreen({
 
         {overviewError && (
           <VStack gap={2} hAlign="start">
-            <ErrorNote>{overviewError}</ErrorNote>
+            <ListNotice error>{overviewError}</ListNotice>
             <Button label="Retry" size="sm" variant="secondary" onClick={() => void loadOverview(projectName)} />
           </VStack>
         )}
@@ -534,10 +492,7 @@ export function ProjectsScreen({
                 </VStack>
 
                 <HStack gap={2} align="center" justify="between" wrap="wrap">
-                  <VStack role={settingsError ? 'alert' : 'status'}
-                    style={settingsError ? {color: 'var(--color-text-error)'} : undefined}>
-                    <Text type="supporting" color={settingsError ? 'inherit' : 'secondary'}>{statusText}</Text>
-                  </VStack>
+                  <ListNotice error={!!settingsError}>{statusText}</ListNotice>
                   <HStack gap={2}>
                     <Button
                       label="Revert"
@@ -583,7 +538,7 @@ export function ProjectsScreen({
                               <Text weight="semibold">{title}</Text>
                               <Text type="supporting" color="secondary"
                                 style={status.tone === 'warn' ? {color: 'var(--color-text-warning)'} : undefined}>
-                                {formatProjectSessionMeta(session, now)}
+                                {formatProjectSessionMeta(session, now, status)}
                               </Text>
                               {session.digestSummary && (
                                 <Text type="supporting" color="secondary">{session.digestSummary}</Text>
@@ -639,105 +594,53 @@ export function ProjectsScreen({
           </>
         )}
 
-        {action && (
-          <ProjectActionDialog
-            action={action}
-            onChanged={(project, renamedTo) => {
-              onProjectChanged(project, renamedTo);
-              if (renamedTo) {
-                setMode({kind: 'detail', project: renamedTo});
-              } else {
-                setMode({kind: 'list'});
-              }
-              void loadProjects();
-            }}
-            onClose={() => setAction(undefined)}
-          />
-        )}
+        {dialog}
       </VStack>
     );
   }
 
   return (
     <VStack as="section" aria-label="Projects" className="standalone-projects" gap={3}>
-      <HStack gap={2} align="center" justify="between" wrap="wrap">
-        <HStack gap={2} align="center">
-          <Heading level={2}>Projects</Heading>
-          <Badge label={projects.length} />
-        </HStack>
-        <HStack gap={2} align="center" wrap="wrap">
-          <Button label="New project" size="sm" variant="primary" onClick={startNewProject} />
-          <Button label="Refresh" size="sm" variant="ghost" isLoading={listLoading} onClick={() => void loadProjects()} />
-        </HStack>
-      </HStack>
+      <ListHeader title="Projects" count={projects.length} onRefresh={loadProjects} loading={listLoading}>
+        <Button label="New project" size="sm" variant="primary" onClick={startNewProject} />
+      </ListHeader>
 
-      <TextInput
-        label="Search projects"
-        isLabelHidden
+      <HistoryList
+        title="Projects"
         placeholder="Filter projects by name or folder…"
-        value={query}
-        width="100%"
-        onChange={setQuery}
-      />
-
-      {listError && (
-        <HStack gap={2} align="center" wrap="wrap">
-          <ErrorNote>{listError}</ErrorNote>
-          <Button label="Retry" size="sm" variant="secondary" onClick={() => void loadProjects()} />
-        </HStack>
-      )}
-
-      {listLoading && projects.length === 0 ? (
-        <Text role="status" type="supporting" color="secondary">Loading projects…</Text>
-      ) : filteredProjects.length === 0 ? (
-        <Text color="secondary">
-          {query.trim() ? 'No matching projects.' : 'No projects yet.'}
-        </Text>
-      ) : (
-        <List edge="flush" density="compact" hasDividers>
-          {filteredProjects.map(project => {
-            const isPinned = Boolean(projectPins?.has(project.name));
-            return (
-              <ListItem
-                key={project.name}
-                label={
-                  <HStack gap={2} align="center">
-                    <Text weight="semibold">{project.name}</Text>
-                    {isPinned && <Text type="supporting" color="secondary">Pinned</Text>}
-                  </HStack>
-                }
-                description={formatProjectSummaryMeta(project, now)}
-                endContent={
-                  <HStack gap={1} align="center" wrap="wrap">
-                    <Button label="Open" size="sm" variant="secondary" onClick={() => openProjectDetail(project.name)} />
-                    <Button label="New chat" size="sm" variant="ghost" onClick={() => onNewInProject(project.name)} />
-                    <Button
-                      label={isPinned ? 'Unpin' : 'Pin'}
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={!projectPins}
-                      onClick={() => void onPinProject(project.name, !isPinned)}
-                    />
-                    <Button label="Rename…" size="sm" variant="ghost" onClick={() => setAction({kind: 'rename', project: project.name})} />
-                    <Button label="Delete…" size="sm" variant="ghost" onClick={() => setAction({kind: 'delete', project: project.name})} />
-                  </HStack>
-                }
-              />
-            );
-          })}
-        </List>
-      )}
-
-      {action && (
-        <ProjectActionDialog
-          action={action}
-          onChanged={(project, renamedTo) => {
-            onProjectChanged(project, renamedTo);
-            void loadProjects();
-          }}
-          onClose={() => setAction(undefined)}
-        />
-      )}
+        query={query}
+        setQuery={setQuery}
+        loading={listLoading && projects.length === 0}
+        error={listError}
+        onRetry={loadProjects}
+      >
+        {filtered.map(project => {
+          const {name} = project;
+          const isPinned = projectPins?.has(name);
+          return (
+            <ListItem
+              key={name}
+              label={
+                <HStack gap={2} align="center">
+                  <Text weight="semibold">{name}</Text>
+                  {isPinned && <Text type="supporting" color="secondary">Pinned</Text>}
+                </HStack>
+              }
+              description={formatProjectSummaryMeta(project, now)}
+              endContent={
+                <HStack gap={1} align="center" wrap="wrap">
+                  <Button label="Open" size="sm" variant="secondary" onClick={() => openProjectDetail(name)} />
+                  <Button label="New chat" size="sm" variant="ghost" onClick={() => onNewInProject(name)} />
+                  <PinButton id={name} pinned={isPinned} onPin={onPinProject} />
+                  <Button label="Rename…" size="sm" variant="ghost" onClick={() => setAction({kind: 'rename', project: name})} />
+                  <Button label="Delete…" size="sm" variant="ghost" onClick={() => setAction({kind: 'delete', project: name})} />
+                </HStack>
+              }
+            />
+          );
+        })}
+      </HistoryList>
+      {dialog}
     </VStack>
   );
 }
