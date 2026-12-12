@@ -101,6 +101,24 @@ fn routing_matches_editor_order_and_parse_failures() {
 }
 
 #[test]
+fn draft_selection_only_matches_regular_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ignored = tmp.path().join("agents/ignored.md");
+    let project = tmp.path().join("project");
+    let local = project.join(".omp/agents");
+    std::fs::create_dir_all(&ignored).unwrap();
+    std::fs::create_dir_all(&local).unwrap();
+    let draft = local.join("scout.md.disabled");
+    std::fs::write(&draft, SCOUT).unwrap();
+
+    // Select the first candidate, not the first Markdown-shaped entry.
+    let (selected, complete) = find_path(tmp.path(), Some(&project), |_| true).unwrap();
+    assert_eq!(selected, draft);
+    std::fs::remove_dir(ignored).unwrap();
+    assert!(complete());
+}
+
+#[test]
 fn discovery_does_not_relist_after_a_concurrent_disable() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

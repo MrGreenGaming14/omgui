@@ -155,6 +155,17 @@ test('draft lookup keeps listing problems separate from selected file errors', u
     await assert.rejects(read(), /Changed on disk/);
     await writeFile(user, 'broken');
     await assert.rejects(read(), /Changed on disk/);
+    // Even when no sibling could be listed, denied metadata still matters.
+    await chmod(agents, 0o700);
+    await rm(join(agents, 'broken.md'));
+    await mkdir(join(agents, 'ignored.md'));
+    await symlink(user, join(agents, 'ignored.md.disabled'));
+    await assert.rejects(read(), /Parse agent definition:.*first line/);
+    await writeFile(user, Buffer.from([0xff]));
+    await chmod(agents, 0o400);
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, 'broken');
+    await assert.rejects(read(), /Changed on disk/);
     await chmod(agents, 0);
     await assert.rejects(read(), /Changed on disk/);
     await writeFile(user, Buffer.from([0xff]));
