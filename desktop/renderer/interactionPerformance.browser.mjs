@@ -509,6 +509,7 @@ if (process.versions.electron) {
     assert.equal(await run('roleHits'), hits + 1);
     assert.equal(await run(`$('#configs').querySelectorAll('textarea')[1].value`), 'test/b');
     await run(`modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
+    await run(`modelInput().closest('details').querySelector('summary').click(); settle()`);
     const hideReload = async () => {
       await run(`window.held = Promise.withResolvers(); modelButton('Reload model settings').click(); until(() => held.started)`);
       models.hide();
@@ -562,7 +563,13 @@ if (process.versions.electron) {
       await run(`window.failRead = false`);
     }
 
-    await run(`modelButton('Add custom provider').click(); until(() => modelButton('Save provider'))`);
+    await run(`modelButton('Providers').click(); until(() => child.document.body.textContent.includes('Custom providers'))`);
+    await run(`modelButton('Add provider').click(); until(() => modelButton('Save provider'))`);
+    assert.equal(await run(`!!modelButton('Save model role') || !!modelButton('Save Codex defaults')`), false);
+    await run(`edit(() => type(modelButton('Save provider').form.querySelector('input'), 'lab'));
+      edit(() => type(modelButton('Save provider').form.querySelector('textarea'), 'team/model, second'));
+      until(() => child.document.body.textContent.includes('lab/team/model'))`);
+    assert.equal(await run(`modelButton('Save provider').form.querySelector('select').value`), 'openai-completions');
     await run(`edit(() => {
       const form = modelButton('Save provider').form;
       const auth = form.querySelectorAll('select')[1];
@@ -577,7 +584,15 @@ if (process.versions.electron) {
     assert.match(await run('child.document.body.textContent'), /settings unavailable/);
     await run(`window.failRead = false; window.modelStamp = 'repaired'; tickModels(); until(() => !modelButton('Retry'))`);
     assert.equal(await run(`child.document.querySelector('input[placeholder="LOCAL_API_KEY"]').value`), 'LAB_KEY');
-    await run(`modelButton('Save provider').form.querySelector('button[type="button"]').click(); settle()`);
+    await run(`modelButton('Cancel').click(); until(() => modelButton('Catalog'))`);
+    await run(`modelButton('Catalog').click(); until(() => child.document.querySelector('input[type=search]'))`);
+    await run(`edit(() => type(child.document.querySelector('input[type=search]'), 'unmatched'));
+      until(() => modelButton('Clear search'))`);
+    await run(`modelButton('Add provider').click(); until(() => modelButton('Save provider'))`);
+    await run(`modelButton('Cancel').click(); until(() => modelButton('Clear search'))`);
+    assert.equal(await run(`child.document.querySelector('input[type=search]').value`), 'unmatched');
+    await run(`modelButton('Clear search').click(); until(() => modelButton('Use example:model'))`);
+    await run(`modelButton('Providers').click(); until(() => child.document.body.textContent.includes('Custom providers'))`);
 
     await run(`window.pendingSelection = Promise.withResolvers(); modelButton('Catalog').click(); until(() => pendingSelection.started)`);
     models.hide();
@@ -954,7 +969,8 @@ if (process.versions.electron) {
           {createPortal(<ModelsScreen session={session} harness={harness} isDetached/>, child.document.body)}
           {configs && <section id="configs"><ModelRoles/></section>}
         </>));
-        window.modelButton = label => [...child.document.querySelectorAll('button')].find(button => button.textContent.trim() === label);
+        window.modelButton = label => [...child.document.querySelectorAll('button')].find(button =>
+          button.textContent.trim() === label || button.getAttribute('aria-label') === label);
         window.modelInput = () => modelButton('Save Codex defaults')?.form.querySelector('input');
         window.roleReads = 0;
         window.roleHits = 0;
