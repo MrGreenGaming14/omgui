@@ -78,6 +78,31 @@
   line-height: var(--omgui-line-terminal, var(--text-code-leading));
   caret-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
 }
+/* Keep the reading column and workspace fonts at their theme sizes. Only the
+   transcript's typography tokens are scaled, including Markdown and code. */
+.chat-layout {
+  --omgui-chat-body-size: var(--text-body-size);
+  --omgui-chat-supporting-size: var(--text-supporting-size);
+  --omgui-chat-code-size: var(--text-code-size);
+  --omgui-chat-heading-1-size: var(--text-heading-1-size);
+  --omgui-chat-heading-2-size: var(--text-heading-2-size);
+  --omgui-chat-heading-3-size: var(--text-heading-3-size);
+  --omgui-chat-heading-4-size: var(--text-heading-4-size);
+  --omgui-chat-heading-5-size: var(--text-heading-5-size);
+  --omgui-chat-heading-6-size: var(--text-heading-6-size);
+}
+.chat-layout .astryx-chat-message-list {
+  --text-body-size: calc(var(--omgui-chat-body-size) * var(--omgui-chat-text-scale, 1));
+  --text-supporting-size: calc(var(--omgui-chat-supporting-size) * var(--omgui-chat-text-scale, 1));
+  --text-code-size: calc(var(--omgui-chat-code-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-1-size: calc(var(--omgui-chat-heading-1-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-2-size: calc(var(--omgui-chat-heading-2-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-3-size: calc(var(--omgui-chat-heading-3-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-4-size: calc(var(--omgui-chat-heading-4-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-5-size: calc(var(--omgui-chat-heading-5-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-6-size: calc(var(--omgui-chat-heading-6-size) * var(--omgui-chat-text-scale, 1));
+}
+
 [data-omgui-theme] .astryx-chat-message :is(.astryx-markdown, .astryx-markdown p, .user-bubble p, .voice-message-text) {
   line-height: var(--omgui-line-prose, var(--text-body-leading));
 }

@@ -21,11 +21,12 @@ function mockTarget(opts: {
   tagName?: string;
   isContentEditable?: boolean;
   closestMatches?: string[];
-  docQueryMatches?: string[];
+  docHasOpenPopover?: boolean;
+  docDialogMatches?: string[];
   docRendered?: boolean;
 } = {}): ShortcutTarget {
   const closestSet = opts.closestMatches ?? [];
-  const docSet = opts.docQueryMatches ?? [];
+  const docDialogs = opts.docDialogMatches ?? [];
   const rects = opts.docRendered === false ? [] : [{}];
   return {
     tagName: opts.tagName ?? 'DIV',
@@ -35,10 +36,10 @@ function mockTarget(opts: {
     },
     ownerDocument: {
       querySelector(selector: string) {
-        return docSet.some(token => selector.includes(token)) ? {} : null;
+        return opts.docHasOpenPopover && selector.includes(':popover-open') ? {} : null;
       },
       querySelectorAll(selector: string) {
-        return docSet.some(token => selector.includes(token)) ? [{getClientRects: () => rects}] : [];
+        return docDialogs.some(token => selector.includes(token)) ? [{getClientRects: () => rects}] : [];
       },
     },
   };
@@ -119,13 +120,91 @@ test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platfor
   assert.equal(matchShortcut(keyEvent({key: '/', code: 'Slash', metaKey: true}), {platform: 'MacIntel'})?.id, 'keymap.show');
 });
 
+test('primary+1 selects the first session from the platform key, any layout, and the search field', () => {
+  const search = mockTarget({tagName: 'INPUT'});
+  const first = {key: '1', code: 'Digit1', ctrlKey: true, target: search};
+  assert.equal(matchShortcut(keyEvent(first), {platform: 'Linux x86_64'})?.id, 'session.first');
+  assert.equal(matchShortcut(keyEvent({...first, ctrlKey: false, metaKey: true}), {platform: 'MacIntel'})?.id, 'session.first');
+  assert.equal(matchShortcut(keyEvent(first), {platform: 'MacIntel'}), null);
+  // AZERTY types & on Digit1.
+  assert.equal(matchShortcut(keyEvent({...first, key: '&'}), {platform: 'Linux x86_64'})?.id, 'session.first');
+  assert.equal(matchShortcut(keyEvent({...first, key: '!', shiftKey: true}), {platform: 'Linux x86_64'}), null);
+  assert.equal(matchShortcut(keyEvent({...first, key: '1', altKey: true}), {platform: 'Linux x86_64'}), null);
+});
+
+test('a shown popover that is not a modal or picker layer does not block shortcuts', () => {
+  // The document always has the toast viewport's manual popover shell open, and may have a tooltip;
+  // only a light-dismiss or semantic picker popover may block.
+  const pickerTokens = ['[popover="auto"]', '[role="listbox"]', '[role="menu"]', '.astryx-popover', '.astryx-trigger-menu'];
+  function documentWith(picker: string | null): ShortcutTarget {
+    return {
+      tagName: 'DIV',
+      closest: () => null,
+      ownerDocument: {
+        querySelector: selector => selector.startsWith('[popover]:popover-open') && (
+          picker === null ? !selector.includes(':is(') : selector.includes(picker)
+        ) ? {} : null,
+        querySelectorAll: () => [],
+      },
+    };
+  }
+  const chords = [
+    {key: 'Tab', code: 'Tab', ctrlKey: true},
+    {key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true},
+    {key: 'k', code: 'KeyK', ctrlKey: true},
+    {key: '1', code: 'Digit1', ctrlKey: true},
+  ];
+  for (const chord of chords) {
+    assert.ok(matchShortcut(keyEvent({...chord, target: documentWith(null)}), {platform: 'Linux x86_64'}));
+    for (const picker of pickerTokens) {
+      assert.equal(matchShortcut(keyEvent({...chord, target: documentWith(picker)}), {platform: 'Linux x86_64'}), null);
+    }
+  }
+});
+
+test('only the first-session chord passes the exact compact Sessions picker', () => {
+  const sessionsPicker: ShortcutDialog = {getClientRects: () => [{}]};
+  const otherDialog: ShortcutDialog = {getClientRects: () => [{}]};
+  const dialogs = (...open: ShortcutDialog[]) => ({
+    querySelectorAll: (selector: string) => selector.includes('dialog[open]') ? open : [],
+  });
+  const inPicker: ShortcutTarget = {tagName: 'INPUT', closest: () => sessionsPicker, ownerDocument: dialogs(sessionsPicker)};
+  const first = {key: '1', code: 'Digit1', ctrlKey: true};
+  const options = {platform: 'Linux x86_64', dialogOpen: true, sessionsPicker};
+
+  assert.equal(matchShortcut(keyEvent({...first, target: inPicker}), options)?.id, 'session.first');
+  assert.equal(matchShortcut(keyEvent({...first, target: inPicker}), {...options, sessionsPicker: undefined}), null);
+  // Ordinary picker behavior: every other shortcut stays blocked.
+  for (const chord of [
+    {key: 'Tab', code: 'Tab', ctrlKey: true},
+    {key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true},
+    {key: 'n', code: 'KeyN', ctrlKey: true},
+    {key: 'l', code: 'KeyL', ctrlKey: true},
+  ]) {
+    assert.equal(matchShortcut(keyEvent({...chord, target: inPicker}), options), null);
+  }
+
+  for (const target of [
+    // A nested dialog or picker inside the Sessions picker.
+    {...inPicker, closest: () => otherDialog},
+    {...inPicker, closest: (selector: string) => selector.includes(':popover-open') ? {} : null},
+    // An unrelated dialog or picker elsewhere in the document.
+    {...inPicker, ownerDocument: dialogs(sessionsPicker, otherDialog)},
+    {...inPicker, ownerDocument: {...dialogs(sessionsPicker), querySelector: (selector: string) => selector.includes(':popover-open') ? {} : null}},
+    // A target outside the picker while it is open.
+    {...inPicker, closest: () => null},
+  ]) {
+    assert.equal(matchShortcut(keyEvent({...first, target}), options), null);
+  }
+});
+
 test('conversation find works from the composer without taking the sidebar chord or bypassing a picker', () => {
   const ctrlFind = {key: 'f', code: 'KeyF', ctrlKey: true, target: mockTarget({tagName: 'TEXTAREA'})};
   assert.equal(matchShortcut(keyEvent(ctrlFind), {platform: 'Linux x86_64'})?.id, 'conversation.find');
   assert.equal(matchShortcut(keyEvent({...ctrlFind, ctrlKey: false, metaKey: true}), {platform: 'MacIntel'})?.id, 'conversation.find');
   assert.equal(matchShortcut(keyEvent(ctrlFind), {platform: 'MacIntel'}), null);
   assert.equal(matchShortcut(keyEvent({...ctrlFind, shiftKey: true}))?.id, 'sidebar.search');
-  assert.equal(matchShortcut(keyEvent({...ctrlFind, target: mockTarget({docQueryMatches: ['[popover]:popover-open']})})), null);
+  assert.equal(matchShortcut(keyEvent({...ctrlFind, target: mockTarget({docHasOpenPopover: true})})), null);
 });
 
 test('Live Agents and project navigation shortcuts work from the composer and transcript', () => {
@@ -136,7 +215,7 @@ test('Live Agents and project navigation shortcuts work from the composer and tr
     assert.equal(matchShortcut(keyEvent({key: 'PageDown', ctrlKey: true, target}))?.id, 'project.next');
     assert.equal(matchShortcut(keyEvent({key: 'PageUp', ctrlKey: true, target}))?.id, 'project.previous');
   }
-  const target = mockTarget({tagName: 'TEXTAREA', docQueryMatches: ['dialog[open]']});
+  const target = mockTarget({tagName: 'TEXTAREA', docDialogMatches: ['dialog[open]']});
   assert.equal(matchShortcut(keyEvent({key: 'a', code: 'KeyA', altKey: true, target})), null);
 });
 
@@ -274,7 +353,7 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
     null,
   );
   assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({docQueryMatches: ['dialog[open]']})}), {platform: 'Win32'}),
+    matchShortcut(keyEvent({...newSession, target: mockTarget({docDialogMatches: ['dialog[open]']})}), {platform: 'Win32'}),
     null,
   );
   assert.equal(
@@ -283,11 +362,11 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
   );
   // Astryx keeps closed pickers in the DOM; an unrendered one must not block shortcuts.
   assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({docQueryMatches: ['.astryx-popover'], docRendered: false})}), {platform: 'Win32'})?.id,
+    matchShortcut(keyEvent({...newSession, target: mockTarget({docDialogMatches: ['.astryx-popover'], docRendered: false})}), {platform: 'Win32'})?.id,
     'session.new',
   );
   assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({docQueryMatches: ['.astryx-popover']})}), {platform: 'Win32'}),
+    matchShortcut(keyEvent({...newSession, target: mockTarget({docDialogMatches: ['.astryx-popover']})}), {platform: 'Win32'}),
     null,
   );
 
@@ -327,7 +406,7 @@ test('command palette and tile catalog use the exact primary chords without stea
       mockTarget({tagName: 'TEXTAREA'}),
       mockTarget({isContentEditable: true}),
       mockTarget({closestMatches: ['.xterm']}),
-      mockTarget({docQueryMatches: ['dialog[open]']}),
+      mockTarget({docDialogMatches: ['dialog[open]']}),
     ]) {
       assert.equal(matchShortcut(keyEvent({...event, target}), linux), null);
     }

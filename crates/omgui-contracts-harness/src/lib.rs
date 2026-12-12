@@ -397,6 +397,16 @@ pub trait Adapter: Send + Sync {
 
     fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
 
+    /// An adapter-level restriction on both using app interop tools and being a
+    /// delegation target. User preferences cannot override this restriction.
+    fn interop_restriction(&self) -> Option<&'static str> { None }
+
+    /// Whether this adapter can ever enforce a delegation ceiling; a later
+    /// executable probe may still show that no access level is available.
+    fn can_be_delegation_target(&self) -> bool {
+        self.interop_restriction().is_none() && !self.delegation_access().is_empty()
+    }
+
     /// Files in or above `cwd` that this harness would load and run at startup without asking
     /// (hooks, MCP servers). A delegated launch shows them to the user and waits for approval.
     fn launch_review(&self, _cwd: &Path) -> Result<Vec<LaunchReviewFile>> { Ok(Vec::new()) }

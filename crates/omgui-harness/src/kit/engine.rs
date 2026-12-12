@@ -103,6 +103,7 @@ pub struct Dialect<M: 'static> {
     pub probe: Probe,
     /// Access ceilings the harness can enforce for a delegated child; empty means it can't be a delegation target.
     pub delegation_access: &'static [AccessLevel],
+    pub interop_restriction: Option<&'static str>,
     /// Files a delegated launch must show the user first; see `Adapter::launch_review`.
     pub launch_review: fn(&Path) -> Result<Vec<LaunchReviewFile>>,
 }
@@ -490,6 +491,10 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
 
     fn delegation_access(&self) -> &'static [AccessLevel] {
         self.dialect.delegation_access
+    }
+
+    fn interop_restriction(&self) -> Option<&'static str> {
+        self.dialect.interop_restriction
     }
 
     fn launch_review(&self, cwd: &Path) -> Result<Vec<LaunchReviewFile>> {

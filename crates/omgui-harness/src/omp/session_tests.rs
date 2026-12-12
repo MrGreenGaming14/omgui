@@ -324,6 +324,18 @@ fn rpc_commands_and_picker_mapping() {
 }
 
 #[test]
+fn rpc_session_effort_preserves_auto_over_the_effective_level() {
+    let state: rpc::SessionState = serde_json::from_value(json!({
+        "sessionId": "s", "configuredThinkingLevel": "auto", "thinkingLevel": "high"
+    })).unwrap();
+    assert_eq!(state.configured_effort(), Some("auto"));
+    let legacy: rpc::SessionState = serde_json::from_value(json!({
+        "sessionId": "s", "thinkingLevel": "medium"
+    })).unwrap();
+    assert_eq!(legacy.configured_effort(), Some("medium"));
+}
+
+#[test]
 fn omp_commands_serialize_and_results_deserialize() {
     let cases: &[(Command, Json)] = &[
         (Command::SetModel { provider: "openai".into(), model_id: "gpt-5".into(), role: None }, json!({"type":"set_model","provider":"openai","modelId":"gpt-5"})),

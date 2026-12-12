@@ -40,6 +40,13 @@ export const KEYMAP = [
     global: true,
   },
   {
+    id: 'session.first',
+    label: 'First visible session',
+    keys: {key: '1', code: 'Digit1', modifiers: ['primary']},
+    scope: 'workspace',
+    global: true,
+  },
+  {
     id: 'project.next',
     label: 'First session in next project',
     keys: {key: 'PageDown', code: 'PageDown', modifiers: ['primary']},
@@ -222,6 +229,8 @@ export interface MatchShortcutOptions {
   readonly dialogOpen?: boolean;
   readonly workspacePage?: ShortcutDialog | null;
   readonly commandPalette?: ShortcutDialog | null;
+  /** The compact Sessions picker; only `session.first` passes it, from inside it. */
+  readonly sessionsPicker?: ShortcutDialog | null;
 }
 
 export function isMacPlatform(platform: string): boolean {
@@ -257,7 +266,15 @@ export function formatShortcut(keys: KeyChord, platform = ''): string {
   return out + (keys.key.length === 1 ? keys.key.toUpperCase() : keys.key);
 }
 
-const openPopoverSelector = '[popover]:popover-open';
+// An open popover blocks shortcuts only when it is a modal or picker layer: a native light-dismiss
+// popover, or a manual one that is a dialog, menu, listbox, Astryx popover or trigger menu. Open
+// popovers that take no input stay out: Astryx's ToastViewport keeps its unlabelled `popover="manual"`
+// shell shown for as long as it is mounted, tooltips, and exit copies left `inert` or `aria-hidden`.
+const pickerRoles = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+const openPopoverSelector =
+  `[popover]:popover-open:is([popover="auto"], [popover=""], ${pickerRoles}, :has(${pickerRoles}), ` +
+  '.astryx-popover, .astryx-trigger-menu)' +
+  ':not([role="tooltip"], .astryx-tooltip, [inert], [aria-hidden="true"])';
 const targetOverlaySelector =
   `${openPopoverSelector}, dialog, [role="dialog"], [role="alertdialog"], .astryx-dialog, .astryx-popover:not(.astryx-tooltip)`;
 // Astryx keeps closed popups (e.g. the composer's model and role pickers) in the DOM without any
@@ -342,16 +359,19 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
   let restrictedTarget: boolean | undefined;
   for (const entry of KEYMAP) {
     if (!matchesChord(event, entry.keys, mac)) continue;
-    if (options.dialogOpen) return null;
+    // The palette chord can close its own dialog, and the first-session chord works in the compact
+    // Sessions picker, each only from a target whose nearest overlay is exactly that dialog.
+    const exception = entry.id === 'palette.toggle' ? options.commandPalette
+      : entry.id === 'session.first' ? options.sessionsPicker : undefined;
+    const exceptionDialog = exception && asShortcutTarget(event.target)?.closest?.(targetOverlaySelector) === exception
+      ? exception : undefined;
+    if (options.dialogOpen && !(entry.id === 'session.first' && exceptionDialog)) return null;
     // macOS Option transforms letter keys into text, e.g. Option+A types å.
     const optionText = mac && event.altKey && !event.ctrlKey && !event.metaKey &&
       entry.keys.key.length === 1 && event.key.toLowerCase() !== entry.keys.key;
-    const commandPalette = entry.id === 'palette.toggle' && options.commandPalette &&
-      asShortcutTarget(event.target)?.closest?.(targetOverlaySelector) === options.commandPalette
-      ? options.commandPalette : undefined;
-    if (!commandPalette && (!entry.global || optionText) &&
+    if (!exceptionDialog && (!entry.global || optionText) &&
       (restrictedTarget ??= isEditableOrTerminalTarget(event.target))) continue;
-    const ignoredDialog = entry.id === 'composer.focus' ? options.workspacePage : commandPalette;
+    const ignoredDialog = entry.id === 'composer.focus' ? options.workspacePage : exceptionDialog;
     return isDialogOrPickerOpen(event.target, ignoredDialog) ? null : entry;
   }
   return null;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {SessionRow} from '../shared/api';
 import {groupSessions, sessionSections} from './history';
-import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
+import {firstVisibleSession, nextVisibleSession, stepProjectSession} from './sessionNavigation';
 
 const baseRow: SessionRow = {
   id: 'session-id',
@@ -35,6 +35,39 @@ test('nextVisibleSession steps forward across pinned, open projects, and recents
   assert.equal(nextVisibleSession(single, recent.id), undefined);
   const empty = sessionSections(groupSessions([], [], null), false, expanded, null);
   assert.equal(nextVisibleSession(empty, null), undefined);
+});
+
+test('firstVisibleSession follows sidebar order and skips reselecting the first row', () => {
+  const pin = {...baseRow, id: 'pin', title: 'Pinned'};
+  const collapsed = {...baseRow, id: 'collapsed', title: 'Collapsed', project: 'A'};
+  const shown = {...baseRow, id: 'shown', title: 'Shown', project: 'B'};
+  const recent = {...baseRow, id: 'recent', title: 'Recent'};
+  const expanded = new Map([['A', false], ['B', true]]);
+  const all = sessionSections(groupSessions([recent, collapsed, shown, pin], [], new Set([pin.id])), false, expanded, recent.id);
+  assert.equal(firstVisibleSession(all, recent.id), pin.id);
+  assert.equal(firstVisibleSession(all, collapsed.id), pin.id);
+  assert.equal(firstVisibleSession(all, null), pin.id);
+  assert.equal(firstVisibleSession(all, pin.id), undefined);
+
+  // Without pins, a collapsed project is skipped for the first open one.
+  const unpinned = sessionSections(groupSessions([recent, collapsed, shown], [], null), false, expanded, recent.id);
+  assert.equal(firstVisibleSession(unpinned, recent.id), shown.id);
+  // Open projects count in the order the sidebar shows them (e.g. after pinned projects sort first).
+  const bothOpen = sessionSections(groupSessions([recent, collapsed, shown], [], null), false, new Map(), recent.id);
+  for (const entry of bothOpen.projects) entry.open = true;
+  assert.equal(firstVisibleSession(bothOpen, recent.id), collapsed.id);
+  bothOpen.projects.reverse();
+  assert.equal(firstVisibleSession(bothOpen, recent.id), shown.id);
+
+  // A search opens every project; the first match wins whether the selection is filtered out or below it.
+  const terms = ['shown'];
+  const filtered = sessionSections(groupSessions([recent, collapsed, shown], terms, null), true, expanded, recent.id);
+  assert.equal(firstVisibleSession(filtered, recent.id), shown.id);
+  const searchAll = sessionSections(groupSessions([recent, collapsed, shown], [], null), true, expanded, shown.id);
+  assert.equal(firstVisibleSession(searchAll, shown.id), collapsed.id);
+
+  assert.equal(firstVisibleSession(sessionSections(groupSessions([recent], [], null), false, expanded, null), null), recent.id);
+  assert.equal(firstVisibleSession(sessionSections(groupSessions([], ['none'], null), true, expanded, null), null), undefined);
 });
 
 test('stepProjectSession selects the first session of the next or previous non-empty project group', () => {

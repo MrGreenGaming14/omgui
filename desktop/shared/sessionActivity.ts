@@ -37,6 +37,7 @@ export interface AgentItem {
   nodeId: number;
   id?: string;
   childSessionId?: string;
+  harness?: string;
   presence: AgentPresence;
   title: string;
   fullTitle?: string;
@@ -346,7 +347,7 @@ function parseAgentDetails(value: unknown): AgentDetailsView | undefined {
 function parseAgentItem(value: unknown, index: number): AgentItem {
   if (!isPlainRecord(value) || !isAgentPresence(value.presence) || !isActivityTone(value.tone) ||
       typeof value.title !== 'string' || !optionalString(value.fullTitle) ||
-      !optionalString(value.id) || !optionalString(value.childSessionId) ||
+      !optionalString(value.id) || !optionalString(value.childSessionId) || !optionalString(value.harness) ||
       typeof value.statusLabel !== 'string' || typeof value.running !== 'boolean' ||
       typeof value.pending !== 'boolean' || typeof value.waitingForInput !== 'boolean' ||
       typeof value.waitingOn !== 'boolean' || !optionalString(value.delegatedAccess) ||
@@ -361,6 +362,7 @@ function parseAgentItem(value: unknown, index: number): AgentItem {
     nodeId: parseNodeId(value.nodeId),
     ...(value.id === undefined ? {} : {id: value.id}),
     ...(value.childSessionId === undefined ? {} : {childSessionId: parseSessionId(value.childSessionId)}),
+    ...(value.harness === undefined ? {} : {harness: value.harness}),
     presence: value.presence,
     title: value.title,
     ...(value.fullTitle === undefined ? {} : {fullTitle: value.fullTitle}),

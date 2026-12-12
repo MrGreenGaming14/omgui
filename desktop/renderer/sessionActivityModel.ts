@@ -8,6 +8,7 @@ import type {
   BtwSnapshot,
   HarnessAvailabilityStatus,
   HarnessDiagnostic,
+  SessionActivitySnapshot,
   SessionTreeRow,
 } from '../shared/sessionActivity';
 
@@ -142,6 +143,28 @@ export function useSessionSnapshot<T>(
   }, [sessionId, shown, load, scope, pollInterval]);
 
   return {current, refresh, updateSnapshot};
+}
+
+const loadActivity = (id: string) => window.omgui.sessionActivity(id);
+
+function affectsAgents(
+  snapshot: SessionActivitySnapshot | undefined,
+  changed: readonly string[],
+  removed: readonly string[],
+): boolean {
+  if (!snapshot) return changed.length > 0 || removed.length > 0;
+  return snapshot.agents.some(({childSessionId: id}) => id !== undefined
+    && (changed.includes(id) || removed.includes(id)));
+}
+
+function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): number | undefined {
+  // A bound child's driver can change its pending-input state without a journal event.
+  if (snapshot?.agents.some(agent => agent.childSessionId && agent.presence !== 'asleep')) return 2_500;
+}
+
+export function useSessionActivity(sessionId: string | null, shown: boolean, includeChildState = true) {
+  return useSessionSnapshot(sessionId, shown, loadActivity,
+    includeChildState ? affectsAgents : 'selected', includeChildState ? pollDelegatedPresence : undefined);
 }
 
 // Async actions must not change the workbench selection after their panel has gone away.

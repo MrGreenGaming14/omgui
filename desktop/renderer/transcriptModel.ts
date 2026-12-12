@@ -17,6 +17,7 @@ export function sameTranscript(previous: Transcript, next: Transcript) {
   const after = next.todos;
   return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
     && previous.activeTurn === next.activeTurn && previous.disconnect === next.disconnect
+    && previous.model === next.model
     && sameCommands(previous.commands, next.commands)
     && (before?.length ?? 0) === (after?.length ?? 0)
     && (!before?.length || before.every(({id, text, state, phase}, index) => {

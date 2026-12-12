@@ -100,11 +100,20 @@ export function limitsConfirmation(alias: string, limits: HostLimits): Confirmat
 }
 
 export function sandboxConfirmation(settings: SandboxSettings): Confirmation {
-  const hosts = settings.sshHosts.length ? settings.sshHosts.join(', ') : 'no SSH hosts';
+  const file = (path: string) => path ? dialogText(path) : 'not set';
   return {
-    title: 'Give the sandbox more access?',
-    message: 'Save these sandbox permissions?',
-    detail: `Image: ${dialogText(settings.dockerImage || 'the default image')}\nNetwork access: ${settings.dockerNetwork ? 'yes' : 'no'}\nSSH hosts: ${dialogText(hosts)}`,
+    title: 'Review sandbox settings',
+    message: 'Use these images and guest files for future sandbox sessions?',
+    detail: [
+      `Docker image: ${dialogText(settings.dockerImage || 'the default image')}`,
+      `Docker network access: ${settings.dockerNetwork ? 'yes' : 'no'}`,
+      `Firecracker kernel: ${file(settings.firecrackerKernel)}`,
+      `Firecracker root filesystem: ${file(settings.firecrackerRootfs)}`,
+      `QEMU disk: ${file(settings.vmDisk)}`,
+      `QEMU kernel: ${file(settings.vmKernel)}`,
+      'Virtual machine network access: no',
+      `SSH hosts (not used by Electron): ${dialogText(settings.sshHosts.join(', ') || 'none')}`,
+    ].join('\n'),
     button: 'Save settings',
   };
 }
@@ -240,7 +249,7 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   handle(requests.toolsOpenAgyMarketplace, () => openExternal(AGY_MARKETPLACE));
   handle(requests.sandboxSnapshot, async (_window, recheck) => json<SandboxSnapshot>(await native.sandboxSnapshot(dataDir, recheck)));
   handle(requests.sandboxSave, async (window, settings) => {
-    if ((settings.dockerNetwork || settings.sshHosts.length > 0) && !await confirm(window, sandboxConfirmation(settings))) return null;
+    if (!await confirm(window, sandboxConfirmation(settings))) return null;
     const saved = await native.sandboxSave(dataDir, JSON.stringify(settings));
     return saved === null || saved === undefined ? null : json<SandboxSnapshot>(saved);
   });
