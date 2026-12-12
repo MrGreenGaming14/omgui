@@ -284,6 +284,61 @@
   background-size: 100% 100%, var(--omgui-ground-pattern-size, auto);
 }
 
+/* Frost the pane once. Rows, code and nested cards borrow the light through
+   their recipe tints rather than each creating a compositing layer. */
+[data-omgui-glass] {
+  --omgui-glass-frost: blur(var(--spacing-5)) saturate(1.18);
+  --omgui-glass-sheen: linear-gradient(155deg,
+    color-mix(in srgb, var(--color-text-primary) 8%, transparent), transparent 52%,
+    color-mix(in srgb, var(--color-accent) 4%, transparent));
+  --omgui-glass-light:
+    radial-gradient(ellipse 86% 98% at 105% 112%, transparent 57%,
+      color-mix(in srgb, var(--color-accent) 19%, transparent) 72%, transparent 77%),
+    radial-gradient(ellipse 78% 116% at -8% -14%, transparent 55%,
+      color-mix(in srgb, var(--color-syntax-keyword) 23%, transparent) 70%, transparent 77%),
+    radial-gradient(ellipse 58% 64% at 4% -8%, color-mix(in srgb, var(--color-syntax-keyword) 36%, transparent), transparent),
+    radial-gradient(ellipse 52% 78% at 103% 36%, color-mix(in srgb, var(--color-accent) 32%, transparent), transparent),
+    radial-gradient(ellipse 56% 54% at 38% 112%, color-mix(in srgb, var(--color-syntax-function) 30%, transparent), transparent);
+}
+[data-omgui-glass]:not([data-omgui-ground='tile']) :is(.workspace, .detached-tile),
+[data-omgui-glass][data-omgui-ground='tile'] :is(.tile-viewport, .detached-tile-body) {
+  background-image: var(--omgui-glass-light), var(--omgui-ground-gradient, none);
+}
+[data-omgui-glass] :is(.tile-workbench, .composer-area) {
+  background-color: transparent;
+}
+[data-omgui-glass] :is(.tile-mount, .preferences-panel) {
+  --color-background-surface: color-mix(in srgb, var(--omgui-glass-base) 58%, transparent);
+}
+[data-omgui-glass] :is(.astryx-button, .astryx-selector):is(:disabled, [aria-disabled='true'], [data-disabled='disabled']) {
+  opacity: var(--omgui-alpha-disabled);
+}
+[data-omgui-glass] :is(.tile-pane, .detached-tile-body) {
+  background-color: color-mix(in srgb, var(--color-background-surface) 32%, transparent);
+  backdrop-filter: var(--omgui-glass-frost);
+}
+[data-omgui-glass] .tile-pane {
+  border-radius: var(--radius-container);
+  outline: thin solid var(--color-border);
+  outline-offset: calc(-1 * var(--border-width));
+}
+[data-omgui-glass] .tile-pane[data-focused='true'] {
+  outline-color: var(--color-border-emphasized);
+}
+[data-omgui-glass] .tile-separator:not(:hover, :focus-visible, [data-resizing='true']) {
+  background: transparent;
+}
+[data-omgui-glass] :is(.tile-bar, .detached-tile-header, .session-sidebar, .chat-header,
+    .astryx-card, .user-bubble, [data-omgui-recipe='container.card']) {
+  background-image: var(--omgui-glass-sheen);
+}
+[data-omgui-glass] :is(.astryx-dialog, .astryx-popover, .astryx-trigger-menu, .tile-popover,
+    .workbench-command-picker, .composer-suggestions-popup,
+    .astryx-chat-composer > :has(.composer-keyword-field, .astryx-chat-composer-input, textarea):not(.astryx-chat-composer-drawer)) {
+  background-image: var(--omgui-glass-sheen);
+  backdrop-filter: var(--omgui-glass-frost);
+}
+
 [data-omgui-theme] svg:is(.astryx-icon, [data-omgui-icon], .tile-tab svg, .tile-icon svg),
 [data-omgui-theme] .astryx-icon svg {
   scale: var(--omgui-icon-scale, 1);

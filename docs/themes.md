@@ -8,6 +8,8 @@ The built-in light and dark themes use [Astryx Neutral](https://github.com/meta/
 
 In Electron, open **Settings → Appearance**. Select a theme, inspect a token to see where its value comes from, or override it for the active profile. The workspace and detached tiles repaint in place; changes to a parent theme or its bundled assets do not require a restart. A window's **initial** size applies only when it opens, so changing a theme doesn't resize a window you're working in. Native caption colours and backdrop materials depend on the Windows version; Linux does not support Electron's whole-window opacity control.
 
+Choose **Aurora Glass** for a dark workspace with frosted panes, cool highlights and a shared gradient behind the tiles. The window itself stays opaque. **Plain background** keeps the palette but removes the glass and gradient. Electron also uses solid surfaces when the system requests reduced transparency or forced colors, or when backdrop blur is unavailable.
+
 ## Where theme files live
 
 Put themes in `<data>/themes/`. `<data>` is:
@@ -44,7 +46,7 @@ Ground images and custom icons live in the folder the same way fonts do:
 `window.ground.image` paths resolve inside `<id>/images/`; `set = "custom"` loads `<id>/icons/<name>.svg` where present. Custom icons must be single-colour: the theme's tint replaces their colours, so multi-colour artwork won't render as intended. Icon licences in shared themes are the author's responsibility, the same way as fonts.
 ### Theme id
 
-The id is the file name without `.toml`, or the folder name. It may contain only lowercase ASCII letters, digits and `-`. It can't be `dark`, `light` or `system`, which are the built-in themes. Files with a bad id are skipped with a notice.
+The id is the file name without `.toml`, or the folder name. It may contain only lowercase ASCII letters, digits and `-`. The built-in ids `dark`, `light`, `system` and `omgui-aurora-glass` are reserved. Files with a bad id are skipped with a notice.
 
 ### Required and optional top-level keys
 
@@ -53,7 +55,7 @@ The id is the file name without `.toml`, or the folder name. It may contain only
 | `base` | yes | `"dark"` or `"light"`. The built-in theme whose values fill every key you don't set. |
 | `extends` | no | Another *user* theme's id. Its values — starting from the built-in `base` at the root of the chain — fill every key you don't set. |
 | `name` | no | The name shown in the theme list. Defaults to the id. |
-A theme sets `base` or `extends`, never both; setting both is an error and the theme is skipped with a notice. `extends` can't name `dark`, `light` or `system`. A missing parent, a reference cycle (one notice naming each theme in it), or a chain deeper than 8 layers skips the theme with a notice. Editing a parent hot-reloads its children; deleting one breaks them, so the delete confirmation names them. Folder assets (fonts, images, icons) resolve relative to the theme that names them, and fonts from every theme in the chain load.
+A theme sets `base` or `extends`, never both; setting both is an error and the theme is skipped with a notice. `extends` can't name a built-in theme. A missing parent, a reference cycle (one notice naming each theme in it), or a chain deeper than 8 layers skips the theme with a notice. Editing a parent hot-reloads its children; deleting one breaks them, so the delete confirmation names them. Folder assets (fonts, images, icons) resolve relative to the theme that names them, and fonts from every theme in the chain load.
 
 ### Hot reload
 
@@ -108,7 +110,8 @@ Settings for the window itself. They apply to the main window and every detached
 | `caption.bg` | `"system"` | colour value or `"system"` | Caption bar background on Windows 11. Some builds may ignore it (confirmed on build 26300). On Windows 10 an opted-in dark theme sets the dark caption mode instead. |
 | `caption.fg` | `"system"` | colour value or `"system"` | Caption title colour (Windows 11 only). |
 | `border` | `"system"` | colour value or `"system"` | Window border colour (Windows 11 only). |
-| `plain` | `false` | `true` or `false` | Plain background: ignore `window.ground`, `opacity` and `backdrop`. Normally a profile override. |
+| `glass` | `false` | `true` or `false` | In Electron, frost the panes and floating controls, tint surfaces and add soft light over the ground. Use opaque surface colours for the solid fallback. |
+| `plain` | `false` | `true` or `false` | Plain background: ignore `window.ground`, `glass`, `opacity` and `backdrop`. Normally a profile override. |
 
 For `caption.bg`, `caption.fg` and `border`, `system` keeps the native colour.
 
@@ -554,7 +557,7 @@ The **Appearance** tile shows the active theme's values and lets you override th
 - **Save as theme…** writes a new theme from the active theme plus your overrides, switches to it, and clears the overrides it copied. Colour, radius, alpha and style overrides are always included. **Include fonts and sizing** (on by default) also moves profile overrides for `font`, `text`, `space`, `scale`, `layout` and `line` into the theme. Turn it off to leave these overrides in the profile. Values and bundled fonts already in the active theme are copied either way. **Extend the current theme** writes `extends = "<active user theme id>"` plus only your moved overrides, and is available when the active theme is a user theme.
 - **Export resolved theme** writes a new theme with the current values, including profile overrides and any bundled theme fonts. It leaves the active theme and profile unchanged. You can also run it from the command palette.
 - **Your themes** lists user themes, with **Delete**. Deleting a folder theme removes its folder and fonts. Children are listed as extending their parent, and the delete confirmation names a theme's children so you know what breaks.
-- **Plain background** turns off the ground image, gradient, pattern, window opacity and backdrop for the current profile, without editing the theme.
+- **Plain background** turns off glass, the ground image, gradient, pattern, window opacity and backdrop for the current profile, without editing the theme.
 - **Reduce motion** controls animation: **System** (default) follows the OS setting, **On** disables shimmer sweeps, spinner spin, hover transitions and smooth scrolling, **Off** always animates. It is an app setting, not part of a theme, and overrides every `motion.*` key.
 
 ## Sharing a theme
@@ -828,7 +831,7 @@ Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`,
 Alpha: `alpha.muted`, `alpha.disabled`, `alpha.tint`, `alpha.hover`.
 
 Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.scrollbar.width`, `layout.todos.height`.
-Window: `window.opacity`, `window.backdrop`, `window.caption.bg`, `window.caption.fg`, `window.border`, `window.plain`.
+Window: `window.opacity`, `window.backdrop`, `window.caption.bg`, `window.caption.fg`, `window.border`, `window.glass`, `window.plain`.
 
 Ground (aliases `ground.*` accepted per key): `window.ground.image`, `window.ground.fit`, `window.ground.align`, `window.ground.opacity`, `window.ground.tint`, `window.ground.attach`, `window.ground.min_contrast`, `window.ground.gradient.angle`, `window.ground.gradient.stops`, `window.ground.pattern.kind`, `window.ground.pattern.color`, `window.ground.pattern.spacing`, `window.ground.pattern.size`, `window.ground.pattern.seed`.
 

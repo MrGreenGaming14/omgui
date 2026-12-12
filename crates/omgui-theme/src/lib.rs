@@ -17,7 +17,7 @@ pub use icon_names::ICONS;
 pub use user::{MAX_THEMES, SIZING_KINDS, UserTheme, asset_paths, delete_theme, export_theme, export_theme_named, local_metadata, local_paths, read_local, save_as_theme, save_as_theme_named, scan_themes, theme_chain, theme_children, theme_choices, theme_font_files, theme_value, themes_stamp, user_themes};
 
 use iced::Theme;
-use omgui_settings::app::Appearance;
+use omgui_settings::app::{Appearance, ThemeRef};
 use omgui_util::error::{Errc, Error};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -118,7 +118,12 @@ impl ColorRole {
     }
 }
 
-pub const THEMES: &[(&str, &str, &[Variant])] = &[("dark", "Dark", &[Variant::Dark]), ("light", "Light", &[Variant::Light]), ("system", "System", &[Variant::Dark, Variant::Light])];
+pub const THEMES: &[(&str, &str, &[Variant])] = &[
+    ("dark", "Dark", &[Variant::Dark]),
+    ("light", "Light", &[Variant::Light]),
+    (ThemeRef::SYSTEM, "System", &[Variant::Dark, Variant::Light]),
+    (ThemeRef::AURORA_GLASS, "Aurora Glass", &[Variant::Dark]),
+];
 
 pub fn resolve(a: &Appearance, preferred: Variant) -> (TokenSet, Vec<Error>) {
     resolve_traced(a, preferred, |_, _, _| {})
@@ -132,11 +137,11 @@ pub fn resolve_traced(
 ) -> (TokenSet, Vec<Error>) {
     let mut errors = Vec::new();
     let id = a.theme.as_str();
-    let mut set = if let Some(theme) = user::user_theme(id) {
-        let chain = user::theme_chain(id);
+    let chain = user::theme_layers(id);
+    let mut set = if let Some(theme) = chain.last() {
         let mut base = (*builtin::tokens(theme.base)).clone();
         let mut fonts: Vec<PathBuf> = Vec::new();
-        for t in &chain {
+        for t in chain.iter() {
             fonts.extend(t.fonts.iter().cloned());
         }
         fonts.sort_unstable();
@@ -144,7 +149,7 @@ pub fn resolve_traced(
         base.fonts = fonts;
         // Chain layers apply root first, active theme last, so a child's keys win over its parents';
         // each layer resolves its image/icon paths against its own folder.
-        for t in &chain {
+        for t in chain.iter() {
             errors.extend(base.apply_table_traced(&t.table, t.folder.as_deref(), |set, key| declared(set, Some(t), key)));
         }
         base

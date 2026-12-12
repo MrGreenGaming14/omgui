@@ -248,7 +248,7 @@ function ground(values: Values, assets: ThemeSnapshot['assets'], out: Declaratio
 }
 
 interface Font {asset: Asset; face: FontFace}
-interface Applied {id: string; scheme: string | null; sheet?: CSSStyleSheet; fonts: Font[]}
+interface Applied {id: string; scheme: string | null; sheet?: CSSStyleSheet; fonts: Font[]; glass?: MediaQueryList}
 const applied = new WeakMap<HTMLElement, Applied>();
 let nextScope = 0;
 
@@ -280,6 +280,7 @@ function syncFonts(root: HTMLElement, state: Applied, assets: ThemeSnapshot['ass
 export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
   const doc = root.ownerDocument;
   let state = applied.get(root);
+  if (state?.glass) state.glass.onchange = null;
   if (!snapshot) {
     if (!state) return;
     const sheet = state.sheet;
@@ -287,6 +288,7 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
     syncFonts(root, state, []);
     root.removeAttribute('data-omgui-theme');
     root.removeAttribute('data-omgui-ground');
+    root.removeAttribute('data-omgui-glass');
     if (state.scheme === null) root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', state.scheme);
     applied.delete(root);
@@ -311,7 +313,23 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
   };
   const {values, assets} = snapshot;
   const base = tokens(values);
-  const attach = ground(values, assets, base);
+  // Restore the original palette and raw recipe slots when compositing is off.
+  // Each detached portal document tracks its own OS preference.
+  const requested = values['window.glass'] === 'true' && values['window.plain'] !== 'true';
+  const view = doc.defaultView;
+  if (requested && view?.CSS.supports('backdrop-filter', 'blur(1em)')) {
+    state.glass ??= view.matchMedia('(prefers-reduced-transparency: no-preference) and (forced-colors: none)');
+    state.glass.onchange = () => applyTheme(snapshot, root);
+  }
+  const glass = requested && state.glass?.matches === true;
+  const attach = requested && !glass ? undefined : ground(values, assets, base);
+  if (glass) {
+    if (base['--color-background-surface']) base['--omgui-glass-base'] = base['--color-background-surface'];
+    for (const [name, amount] of [['body', 58], ['card', 64], ['muted', 60], ['popover', 84]] as const) {
+      const key = `--color-background-${name}`;
+      if (base[key]) base[key] = `color-mix(in srgb, ${base[key]} ${amount}%, transparent)`;
+    }
+  }
   base['color-scheme'] = snapshot.variant === 'dark' ? 'dark' : 'light';
   if (values['icon.set'] === 'custom') {
     for (const name of fixedIcons) {
@@ -326,7 +344,7 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
     }
   }
   add(scope, base);
-  paintRecipes(values, snapshot.recipeSlots ?? values, snapshot.sources, scope, attach !== undefined, add);
+  paintRecipes(values, snapshot.recipeSlots ?? values, snapshot.sources, scope, {hasGround: !!attach, glass}, add);
   // Keep Astryx's compact intrinsic popovers for the stock layout. An explicit
   // different width can make the picker wider as well as narrow it.
   const popup = base['--omgui-layout-popup-width'];
@@ -349,6 +367,7 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
   state.sheet = sheet;
   root.setAttribute('data-omgui-theme', state.id);
   root.setAttribute('data-theme', snapshot.variant === 'dark' ? 'dark' : 'light');
+  root.toggleAttribute('data-omgui-glass', glass);
   if (attach) root.setAttribute('data-omgui-ground', attach);
   else root.removeAttribute('data-omgui-ground');
 }

@@ -433,6 +433,7 @@ pub struct ThemeRef(pub String);
 
 impl ThemeRef {
     pub const SYSTEM: &str = "system";
+    pub const AURORA_GLASS: &str = "omgui-aurora-glass";
     pub fn as_str(&self) -> &str { &self.0 }
 }
 

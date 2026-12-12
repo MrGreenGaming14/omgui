@@ -1,6 +1,6 @@
 import type {ThemeSnapshot} from '../shared/theme';
 
-const builtIns = {system: true, light: true, dark: true};
+const builtIns = {system: true, light: true, dark: true, 'omgui-aurora-glass': true};
 export const isUserTheme = (id: string) => !Object.hasOwn(builtIns, id);
 type Choices = ThemeSnapshot['choices'];
 

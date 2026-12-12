@@ -522,30 +522,35 @@ fn flat_theme_file_exports_as_before_and_wins_over_a_folder() {
 
 #[test]
 fn builtin_themes_are_never_exported_or_imported() {
-    let (tmp_a, store_a) = store();
-    let p = Profile {
-        name: "Builtin".to_owned(),
-        appearance: Appearance { theme: ThemeRef("dark".to_owned()), overrides: toml::Table::new() },
-        ..Profile::default()
-    };
-    let slug = store_a.create("Builtin", &p).unwrap();
-    fs::create_dir_all(themes_dir(&tmp_a)).unwrap();
-    fs::write(themes_dir(&tmp_a).join("dark.toml"), b"shadow").unwrap();
-    let zip_path = tmp_a.path().join("builtin.omgui-profile");
-    let notices = store_a.export(&slug, &zip_path).unwrap();
-    assert!(notices.is_empty(), "{notices:?}");
+    for id in ["dark", "omgui-aurora-glass"] {
+        let (tmp_a, store_a) = store();
+        let p = Profile {
+            name: "Builtin".to_owned(),
+            appearance: Appearance { theme: ThemeRef(id.to_owned()), overrides: toml::Table::new() },
+            ..Profile::default()
+        };
+        let slug = store_a.create("Builtin", &p).unwrap();
+        fs::create_dir_all(themes_dir(&tmp_a)).unwrap();
+        fs::write(themes_dir(&tmp_a).join(format!("{id}.toml")), b"shadow").unwrap();
+        let zip_path = tmp_a.path().join("builtin.omgui-profile");
+        let notices = store_a.export(&slug, &zip_path).unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
 
-    let (tmp_b, store_b) = store();
-    let evil_zip = tmp_b.path().join("evil.omgui-profile");
-    fs::write(&evil_zip, write_archive(&[
-        ("profile.toml", b"name = \"Dark\"\nversion = 1\n[theme]\nname = \"dark\"\n"),
-        ("themes/dark.toml", b"shadow"),
-    ])).unwrap();
-    let (slug2, notices) = store_b.import(&evil_zip).unwrap();
-    assert_eq!(slug2, "dark");
-    assert!(notices.iter().any(|n| n.contains("dark")), "{notices:?}");
-    assert!(!themes_dir(&tmp_b).exists());
-    assert_eq!(store_b.load(&slug2).unwrap().appearance.theme.0, "dark");
+        let (tmp_b, store_b) = store();
+        let (imported, notices) = store_b.import(&zip_path).unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(store_b.load(&imported).unwrap().appearance.theme.0, id);
+
+        let evil_zip = tmp_b.path().join("evil.omgui-profile");
+        fs::write(&evil_zip, write_archive(&[
+            ("profile.toml", format!("name = \"Shadow\"\nversion = 1\n[theme]\nname = \"{id}\"\n").as_bytes()),
+            (&format!("themes/{id}.toml"), b"shadow"),
+        ])).unwrap();
+        let (imported, notices) = store_b.import(&evil_zip).unwrap();
+        assert!(notices.iter().any(|n| n.contains(id)), "{notices:?}");
+        assert!(!themes_dir(&tmp_b).exists());
+        assert_eq!(store_b.load(&imported).unwrap().appearance.theme.0, id);
+    }
 }
 #[test]
 fn folder_theme_with_images_and_icons_round_trips() {

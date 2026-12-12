@@ -1,0 +1,142 @@
+name = "Aurora Glass"
+base = "dark"
+
+[window]
+glass = true
+
+[window.ground.gradient]
+angle = 137
+stops = [
+    ["#1c2045", 0.0],
+    ["#343365", 0.27],
+    ["#26335a", 0.50],
+    ["#1b4b57", 0.79],
+    ["#123940", 1.0],
+]
+
+[color]
+# Opaque bases stay legible without renderer blur.
+ground = "#0b1428"
+side = "#101a30"
+card = "#131d34"
+raised = "#19253e"
+hover = "#b7d5ff19"
+pressed = "#a3ceff2e"
+selected = "#2a3e62"
+line = "#a9caff2e"
+"line.strong" = "#a8bcf05c"
+"line.control" = "#7d93bc"
+
+text = "#edf4ff"
+"text.2" = "#b8c9e3"
+"text.3" = "#9eafcb"
+"text.disabled" = "#a0afca"
+accent = "#91f1db"
+"on.accent" = "#0b292c"
+focus = "#b7c7ff"
+info = "#9ed6ff"
+mention = "info"
+"cursor.ring" = "accent"
+"effort.handle" = "#bcfaed"
+
+ok = "#a7e6a1"
+warn = "#f6cf91"
+"warn.fill" = "#362b24"
+"on.warn.fill" = "#ffe1ad"
+danger = "#ffa5b6"
+"danger.fill" = "#38243a"
+"on.danger.fill" = "#ffc7d2"
+"diff.added" = "#79e6a323"
+"diff.removed" = "#ff85a625"
+scrim = "#050917ba"
+shadow = "#0206139c"
+
+"chip.1" = "#a7c2ff"
+"chip.2" = "#86e7f2"
+"chip.3" = "#ceaaff"
+"chip.4" = "#a6edbd"
+"chip.5" = "#f4a9c8"
+
+"syntax.comment" = "#9aabc8"
+"syntax.variable" = "#dfeafa"
+"syntax.string" = "#abe5a9"
+"syntax.type" = "#8ee1ed"
+"syntax.function" = "#a9c6ff"
+"syntax.keyword" = "#ceaeff"
+"syntax.support" = "#8de6c7"
+"syntax.constant" = "#f4acc6"
+"syntax.number" = "#f9cf95"
+
+"term.0" = "#0a1020"
+"term.1" = "#f4869e"
+"term.2" = "#a1d89d"
+"term.3" = "#eac079"
+"term.4" = "#94afff"
+"term.5" = "#c4a0f3"
+"term.6" = "#76d9da"
+"term.7" = "#c4d3ea"
+"term.8" = "#8395b5"
+"term.9" = "#ffafbd"
+"term.10" = "#bbf3ad"
+"term.11" = "#ffe1a8"
+"term.12" = "#bacdff"
+"term.13" = "#e2bdff"
+"term.14" = "#a3f3f3"
+"term.15" = "#f3f8ff"
+
+[alpha]
+disabled = 0.82
+
+[radius]
+chip = 7
+card = 14
+composer = 26
+
+# Keep the built-in ground recipe so it yields to the window gradient.
+[style.container.raised.base]
+border = "#b9b8ff38"
+
+[style.container.popup.base]
+bg = "#15203a"
+border = "#bbcbff60"
+shadow_y = 8
+shadow_blur = 26
+
+[style.container.well.base]
+bg = "#0c1529"
+border = "#a5c3f538"
+
+[style.container.composer.base]
+bg = "#17243f"
+border = "#9de8e261"
+shadow = "shadow"
+shadow_y = 6
+shadow_blur = 22
+
+[style.button.new_session.base]
+bg = "info@0.85"
+fg = "on.accent"
+
+[style.button.new_session.hover]
+bg = "info"
+
+[style.button.new_session.pressed]
+bg = "info@0.8"
+
+[style.button.secondary.hover]
+border = "info@0.75"
+
+[style.button.ghost.hover]
+fg = "accent"
+
+[style.button.row.selected_hover]
+bg = "#344e72"
+
+[style.button.tab.selected]
+fg = "accent"
+
+[style.button.tab.selected_hover]
+bg = "#344e72"
+
+[style.progress.fill.base]
+bg = "accent"

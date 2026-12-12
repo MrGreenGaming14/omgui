@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
-import {exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
+import {exerciseAurora, exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
@@ -2159,6 +2159,7 @@ function runInElectron() {
           contents.focus();
           window.setContentSize(1280, 800);
           await selectSession(contents, orchard, station);
+          if (process.argv.includes('--themes-only')) await exerciseAurora(window, {clickButton, expectPage, mouseClick, pressKey, screenshot});
           await clickButton(contents, 'Arrange layout', {pane: 'chat'});
           await clickButton(contents, 'Split vertically', 'menu');
           await clickButton(contents, 'Composer', 'menu');

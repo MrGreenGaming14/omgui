@@ -1,6 +1,7 @@
 use super::tokens::{TokenSet, color_value, export_font, flatten, override_value};
 use super::{ColorRole, THEMES, TextRole, Variant, builtin_tokens, resolve};
 use omgui_settings::app::{Appearance, ThemeRef};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -10,8 +11,9 @@ use std::time::SystemTime;
 
 #[cfg(any(test, feature = "testing"))]
 use std::cell::RefCell;
+use std::sync::LazyLock;
 #[cfg(not(any(test, feature = "testing")))]
-use std::sync::{LazyLock, RwLock};
+use std::sync::RwLock;
 
 /// Override kinds `save_as_theme` always moves into the new theme.
 const LOOK_KINDS: &[&str] = &["color", "radius", "alpha", "style"];
@@ -69,25 +71,36 @@ fn set_users(v: Option<Vec<UserTheme>>) {
 
 pub fn user_themes() -> Vec<UserTheme> { with_users(<[UserTheme]>::to_vec) }
 
-pub(super) fn user_theme(id: &str) -> Option<UserTheme> { with_users(|themes| themes.iter().find(|t| t.id == id).cloned()) }
-/// The chain of themes `id` inherits from, root (deepest ancestor) first, active theme last.
-pub fn theme_chain(id: &str) -> Vec<UserTheme> {
-    with_users(|themes| {
-        let ext_of: HashMap<&str, Option<&str>> = themes.iter().map(|t| (t.id.as_str(), t.extends.as_deref())).collect();
-        let mut chain: Vec<UserTheme> = Vec::new();
+fn builtin_layer(id: &str) -> Option<&'static UserTheme> {
+    static AURORA_GLASS: LazyLock<UserTheme> = LazyLock::new(|| {
+        let mut table: toml::Table = toml::from_str(include_str!("aurora-glass.toml"))
+            .expect("valid Aurora Glass theme TOML");
+        let Some(toml::Value::String(name)) = table.remove("name") else { panic!("missing Aurora Glass theme name") };
+        let base = table.remove("base").as_ref().and_then(toml::Value::as_str).and_then(Variant::parse)
+            .expect("valid Aurora Glass base variant");
+        UserTheme { id: ThemeRef::AURORA_GLASS.into(), name, base, table, fonts: Vec::new(), folder: None, extends: None }
+    });
+    (id == ThemeRef::AURORA_GLASS).then(|| &*AURORA_GLASS)
+}
+
+/// The chain of theme layers, root first and active theme last.
+pub fn theme_chain(id: &str) -> Vec<UserTheme> { theme_layers(id).into_owned() }
+
+pub(super) fn theme_layers(id: &str) -> Cow<'static, [UserTheme]> {
+    if let Some(theme) = builtin_layer(id) { return Cow::Borrowed(std::slice::from_ref(theme)); }
+    Cow::Owned(with_users(|themes| {
+        let find = |id| themes.iter().find(|t| t.id == id);
+        let mut chain = Vec::new();
         let mut seen = HashSet::new();
-        let mut cur = Some(id);
-        while let Some(c) = cur {
-            if !seen.insert(c) { break }
-            match themes.iter().find(|t| t.id == c) {
-                Some(t) => chain.push(t.clone()),
-                None => break,
-            }
-            cur = ext_of.get(c).copied().flatten();
+        let mut cur = find(id);
+        while let Some(theme) = cur {
+            if !seen.insert(&theme.id) { break }
+            chain.push(theme.clone());
+            cur = theme.extends.as_deref().and_then(find);
         }
         chain.reverse();
         chain
-    })
+    }))
 }
 
 /// Ids of user themes that extend `id` directly or transitively, sorted.
@@ -120,8 +133,9 @@ pub fn theme_choices() -> Vec<(String, String)> {
 /// Every font file the scanned user themes ship.
 pub fn theme_font_files() -> Vec<PathBuf> { with_users(|themes| themes.iter().flat_map(|t| &t.fonts).cloned().collect()) }
 
-/// The value user theme `id` sets for the dotted `key`, if it sets one.
+/// The value theme `id` sets for the dotted `key`, if it sets one.
 pub fn theme_value(id: &str, key: &str) -> Option<toml::Value> {
+    if let Some(theme) = builtin_layer(id) { return override_value(&theme.table, key).cloned(); }
     with_users(|themes| themes.iter().find(|t| t.id == id).and_then(|t| override_value(&t.table, key).cloned()))
 }
 
@@ -484,17 +498,18 @@ pub fn save_as_theme_named(dir: &Path, id: &str, name: &str, current: &Appearanc
         LOOK_KINDS.contains(&kind) || (include_sizing && SIZING_KINDS.contains(&kind))
     };
     let (final_set, _) = resolve(current, variant);
-    let chain = theme_chain(current.theme.as_str());
-    let extend = extend && !chain.is_empty();
+    let id_to_copy = current.theme.as_str();
+    let chain = theme_layers(id_to_copy);
+    let extend = extend && !chain.is_empty() && !THEMES.iter().any(|(builtin, ..)| *builtin == id_to_copy);
     if extend && chain.len() >= 8 { return Err(Error::new(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
     let theme_only = (!chain.is_empty()).then(|| {
         resolve(&Appearance { theme: current.theme.clone(), ..Appearance::default() }, variant).0
     });
     let mut table = toml::Table::new();
     if extend {
-        table.insert("extends".into(), toml::Value::String(current.theme.as_str().to_owned()));
+        table.insert("extends".into(), toml::Value::String(id_to_copy.to_owned()));
     } else if !chain.is_empty() {
-        for theme in &chain {
+        for theme in chain.iter() {
             let mut flat = Vec::new();
             flatten("", &theme.table, &mut flat);
             for (k, v) in flat {

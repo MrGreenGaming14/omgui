@@ -82,6 +82,24 @@ if (process.versions.electron) {
     assert.equal(await run(`paint('.tile-tab').borderTopColor`), 'rgb(197, 185, 48)', 'unrelated hover border survives selection');
     await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover', 'active']});
     assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(78, 98, 12)', 'pressed fill wins over selection');
+    await run('glass(false); settle()');
+    assert.match(await run(`paint(${composer}).backdropFilter`), /blur/);
+    assert.match(await run(`paint('.workspace').backgroundImage`), /radial-gradient/);
+    assert.equal(await run(`paint('.astryx-code-block').backdropFilter`), 'none');
+    const transparency = async value => {
+      await debuggerApi.sendCommand('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-transparency', value}]});
+      await run('settle()');
+    };
+    await transparency('reduce');
+    assert.equal(await run(`paint('.workspace').backgroundImage`), 'none');
+    assert.equal(await run(`paint('.tile-viewport').backgroundColor`), 'rgb(16, 16, 16)');
+    assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(33, 43, 53)');
+    assert.equal(await run(`paint(${composer}).backdropFilter`), 'none');
+    await transparency('no-preference');
+    assert.match(await run(`paint(${composer}).backdropFilter`), /blur/);
+    await run('glass(true); settle()');
+    assert.equal(await run(`paint(${composer}).backdropFilter`), 'none');
+    assert.equal(await run(`paint('.workspace').backgroundImage`), 'none');
     debuggerApi.detach();
     await run(`document.documentElement.style.setProperty('--omgui-chat-width', '300px')`);
     assert.equal(await run(`paint('.astryx-chat-message-list').width`), '300px', 'explicit profile width wins over theme default');
@@ -195,6 +213,8 @@ if (process.versions.electron) {
             .map(animation => animation.finished.catch(() => {})));
           return true;
         };
+        window.glass = plain => applyTheme({...snapshot, values: {...snapshot.values, 'window.glass': 'true',
+          'window.plain': String(plain)}}, root);
         window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true',
           'color.ground': '#ffffff', 'color.warn': '#836700'},
           assets: [{kind: 'icon', name: 'search', url: 'https://invalid.test/glyph.png'}],
