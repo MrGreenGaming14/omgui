@@ -98,6 +98,8 @@ struct State {
 pub(crate) struct DecisionWatch {
     binding: Weak<dyn HarnessSession>,
     writer: Weak<SessionWriter>,
+    first_request: NodeId,
+    end_requests: OnceLock<NodeId>,
     delegated: bool,
     pub(crate) released: tokio::sync::Notify,
 }
@@ -105,6 +107,14 @@ pub(crate) struct DecisionWatch {
 impl DecisionWatch {
     fn is_binding(&self, binding: &Arc<dyn HarnessSession>) -> bool { std::ptr::addr_eq(self.binding.as_ptr(), Arc::as_ptr(binding)) }
     fn is_writer(&self, writer: &Arc<SessionWriter>) -> bool { self.writer.as_ptr() == Arc::as_ptr(writer) }
+
+    pub(crate) fn retire(&self, next: NodeId) {
+        let _ = self.end_requests.set(next);
+    }
+
+    fn includes(&self, id: NodeId) -> bool {
+        id >= self.first_request && self.end_requests.get().is_none_or(|&end| id < end)
+    }
 }
 
 struct Watch {
@@ -302,11 +312,14 @@ impl Drop for DispatchClaim {
 
 impl Application {
     /// Only binding installation can create or replace a watch.
-    pub(crate) fn install_decision_watch(&self, id: &str, binding: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>, delegated: bool) -> Arc<DecisionWatch> {
+    pub(crate) fn install_decision_watch(&self, id: &str, binding: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>,
+        delegated: bool, first_request: NodeId) -> Arc<DecisionWatch>
+    {
         let decisions = &self.0.decisions;
         decisions.runtime.get_or_init(Handle::current);
         let origin = Arc::new(DecisionWatch {
             binding: Arc::downgrade(binding), writer: Arc::downgrade(writer), delegated, released: Default::default(),
+            first_request, end_requests: OnceLock::new(),
         });
         let mut state = decisions.state.locked();
         state.policy(self);
@@ -336,7 +349,7 @@ impl Application {
                 if !live { entry.stop_timer(); }
                 live
             });
-            for node in dom.iter().filter(|node| node.is_waiting_decision()) {
+            for node in dom.iter().filter(|node| node.is_waiting_decision() && (origin.includes(node.id) || !harness_request(node))) {
                 let entry = watch.entries.entry(node.id).or_insert_with(|| Entry::new(node.created, now));
                 if matches!(entry.phase, Phase::Claimed { .. } | Phase::Submitted) { continue; }
                 let due = Decision::from_node(dom, node).and_then(|decision| entry.answer_at(&decision, policy.as_ref().unwrap(), delegated))
@@ -350,19 +363,17 @@ impl Application {
             }
         });
     }
+}
 
-    /// Settle a closing binding's waiting decisions before its journal closes, so a card never
-    /// outlives the harness that could answer it. Only this binding's journal is touched, the write
-    /// is serialized with in-flight answers through its answer lock, and decisions orchestration or
-    /// a host prompt owns are left to their owners.
-    pub(crate) async fn settle_closing_decisions(&self, id: &str, writer: &Arc<SessionWriter>, answers: &Arc<AsyncMutex<()>>) {
+impl DecisionWatch {
+    pub(crate) async fn settle(&self, id: &str, writer: &SessionWriter, answers: &AsyncMutex<()>) {
         let _serial = answers.lock().await;
-        let (harness, decisions) = writer.with_dom(|dom| {
-            let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or("The harness").to_owned();
-            let decisions = dom.iter().filter(|node| harness_request(node)).map(|node| node.id).collect::<Vec<_>>();
-            (harness, decisions)
-        });
-        let reason = format!("{harness} stopped before this was answered");
+        let Some((reason, decisions)) = writer.with_dom(|dom| {
+            let decisions = dom.iter().filter(|node| self.includes(node.id) && harness_request(node)).map(|node| node.id).collect::<Vec<_>>();
+            if decisions.is_empty() { return None; }
+            let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or("The harness");
+            Some((format!("{harness} stopped before this was answered"), decisions))
+        }) else { return };
         for decision in decisions {
             // An answer or the harness itself may have settled it since the scan; only a still
             // waiting request of this binding is written, and the reason never replaces an answer's.
@@ -375,14 +386,16 @@ impl Application {
                 continue;
             }
             if writer.with_dom(|dom| dom.get(decision).is_some_and(harness_request)) {
-                let closed = DomWriter::new(writer.as_ref()).close(decision, DecisionStatus::Cancelled);
+                let closed = DomWriter::new(writer).close(decision, DecisionStatus::Cancelled);
                 if let Err(error) = closed {
                     tracing::warn!(%id, decision = decision.0, %error, "could not close the decision of a closing binding");
                 }
             }
         }
     }
+}
 
+impl Application {
     /// Stop watching only the binding and journal that actually closed.
     pub(crate) fn forget_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) {
         let mut state = self.0.decisions.state.locked();
@@ -458,6 +471,9 @@ impl Application {
         let writer = origin.writer.upgrade().ok_or_else(|| Error::new(Errc::Closed, "the selected journal is no longer open"))?;
         writer.with_dom(|dom| {
             let node = waiting(dom, decision)?;
+            if !origin.includes(node.id) && harness_request(node) {
+                return Err(Error::new(Errc::Conflict, "the decision belongs to a retired binding"));
+            }
             let source = match manual {
                 Some(answer) => Source::Manual { captured: capture(dom, node)?, request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer },
                 None => Source::Plan,

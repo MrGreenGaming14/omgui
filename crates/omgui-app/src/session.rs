@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Poll, Waker};
 use std::time::Duration;
@@ -28,6 +29,41 @@ use prompt_queue::PromptQueue;
 
 pub type Retirement = Shared<BoxFuture<'static, Result<()>>>;
 
+struct Retiring {
+    shutdown: Retirement,
+    writer: Weak<SessionWriter>,
+    next_request: NodeId,
+}
+
+/// A managed producer can finish its journal writes after retirement, but
+/// cannot open another turn or ask the replacement to answer its requests.
+struct BindingSink {
+    writer: Arc<SessionWriter>,
+    retired: Mutex<bool>,
+}
+
+impl BindingSink {
+    fn new(writer: &Arc<SessionWriter>) -> Arc<Self> {
+        Arc::new(Self { writer: writer.clone(), retired: Mutex::new(false) })
+    }
+}
+
+impl PatchSink for BindingSink {
+    fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
+        let _admission = if matches!(draft, Draft::Insert { kind: ElementKind::Turn | ElementKind::Decision, .. }) {
+            let retired = self.retired.locked();
+            if *retired { return fail(Errc::Closed, "the harness binding was retired"); }
+            Some(retired)
+        } else { None };
+        self.writer.commit_at(draft, ts)
+    }
+}
+
+struct ManagedLaunch {
+    ordinary: SessionConfig,
+    sink: Arc<BindingSink>,
+}
+
 #[derive(Default)]
 pub(super) struct Sessions {
     pub(super) slots: HashMap<String, Arc<Slot>>,
@@ -45,7 +81,7 @@ pub(super) struct Slot {
 #[derive(Default)]
 struct SlotState {
     bound: Option<Bound>,
-    retiring: Option<Retirement>,
+    retiring: Option<Retiring>,
     starting_hooks: Option<omgui_session::hooks::TurnHooks>,
     /// Staged under the launch lane; retained only while its binding is current.
     lsp: Option<Arc<crate::delegation::Route>>,
@@ -58,9 +94,9 @@ struct SlotState {
 struct Bound {
     running: Arc<dyn HarnessSession>,
     writer: Arc<SessionWriter>,
-    /// The effective launch configuration in Normal mode, for a later verified relaunch.
-    ordinary: Option<SessionConfig>,
+    managed: Option<ManagedLaunch>,
     decisions: Arc<DecisionWatch>,
+    orchestration_revision: Arc<AtomicU64>,
     turn_policy: Arc<Mutex<TurnPolicy>>,
     answer: Arc<AsyncMutex<()>>,
     prompts: PromptQueue,
@@ -71,6 +107,16 @@ struct Bound {
 }
 
 impl Bound {
+    fn stop_requests(&self) {
+        if let Some(launch) = &self.managed { *launch.sink.retired.locked() = true; }
+    }
+
+    async fn settle(&mut self, id: &str, delete: bool) {
+        self.stop_requests();
+        if !delete { self.prompts.reject_undelivered(&self.writer); }
+        self.decisions.settle(id, &self.writer, &self.answer).await;
+    }
+
     fn closed_reason(&self) -> Option<String> {
         (self.running.state() == SessionState::Closed).then(|| {
             self.running.disconnect_reason().unwrap_or_else(|| "The harness connection closed.".into())
@@ -94,6 +140,10 @@ enum PromptTarget<'a> {
 }
 
 impl SlotState {
+    fn unused(&self) -> bool {
+        !self.closing && self.bound.is_none() && self.retiring.is_none() && self.disconnect.is_none()
+    }
+
     fn binding(&self) -> Option<&Arc<dyn HarnessSession>> {
         if self.closing { return None; }
         self.bound.as_ref().filter(|b| b.running.state() != SessionState::Closed).map(|b| &b.running)
@@ -145,7 +195,7 @@ impl Drop for CloseSession {
         drop(self.journal.take());
         state.closing = false;
         if let Some(observer) = state.resume_observer.take() { observer.wake(); }
-        if Arc::strong_count(&self.slot) == 2 && state.bound.is_none() && state.retiring.is_none() && state.disconnect.is_none() {
+        if Arc::strong_count(&self.slot) == 2 && state.unused() {
             sessions.slots.remove(&self.id);
         }
     }
@@ -165,14 +215,15 @@ impl CloseSession {
         // Cancel and await integration work (for example a sandbox worker) before the binding's
         // transport goes away, so work a detached harness task started can't outlive the session.
         self.app.run_close_hooks(&self.id).await;
+        let retired = match retiring {
+            Some(previous) => previous.shutdown.await,
+            None => Ok(()),
+        };
         let shutdown = if let Some(mut bound) = bound {
-            if !delete { bound.prompts.reject_undelivered(&bound.writer); }
-            self.app.settle_closing_decisions(&self.id, &bound.writer, &bound.answer).await;
+            bound.settle(&self.id, delete).await;
             self.app.forget_decisions(&self.id, &bound.decisions);
             if interrupt { let _ = tokio::time::timeout(Duration::from_secs(5), bound.running.interrupt()).await; }
             bound.running.shutdown().await
-        } else if let Some(retiring) = retiring {
-            retiring.await
         } else {
             Ok(())
         };
@@ -184,7 +235,7 @@ impl CloseSession {
         if result.as_ref().is_ok_and(|closed| *closed) {
             self.app.publish(AppEvent::Closed { session: self.id.clone() });
         }
-        result.and(shutdown)
+        result.and(retired).and(shutdown)
     }
 }
 
@@ -200,6 +251,14 @@ impl Application {
     }
 
     pub fn binding(&self, id: &str) -> Option<Arc<dyn HarnessSession>> { self.existing_slot(id)?.binding() }
+
+    pub(crate) fn orchestration_revision(&self, id: &str) -> Option<(Arc<SessionWriter>, Arc<AtomicU64>)> {
+        let slot = self.existing_slot(id)?;
+        let state = slot.state.locked();
+        state.binding()?;
+        let bound = state.bound.as_ref()?;
+        Some((bound.writer.clone(), bound.orchestration_revision.clone()))
+    }
 
     /// An observed loss of the live harness, retained until a replacement actually binds.
     pub fn session_disconnect(&self, id: &str) -> Option<String> { self.existing_slot(id)?.disconnect_reason() }
@@ -340,7 +399,8 @@ impl Application {
             self.add_project_context(&mut config).await;
             let ordinary = self.stage_binding(harness, &mut config, app_plan).await?;
             let ceiling = config.delegated_access;
-            let running = reg.adapter.start(config, writer.clone()).await?;
+            let sink = BindingSink::new(&writer);
+            let running = reg.adapter.start(config, sink.clone()).await?;
             let admission = persist_ceiling(self, &id, &writer, ceiling, creation.as_ref())
                 .and_then(|()| session_controls::record_launch_approval(&writer, saved_approval.as_ref()))
                 .and_then(|()| if app_plan { plan::begin(&writer.with_dom(Dom::clone), writer.as_ref()).map(drop) } else { Ok(()) });
@@ -348,7 +408,7 @@ impl Application {
                 let _ = running.shutdown().await;
                 return Err(error);
             }
-            Ok((Arc::from(running), creation, Some(ordinary)))
+            Ok((Arc::from(running), creation, Some(ManagedLaunch { ordinary, sink })))
         }).await
     }
 
@@ -402,7 +462,8 @@ impl Application {
             if interop { self.prepare_native_interop(&harness, &mut config).await?; }
             let ordinary = self.stage_binding(&harness, &mut config, app_plan).await?;
             let selected_role = pending_model.then(|| config.model_role.clone()).flatten();
-            let running = reg.adapter.resume(config, &dom, live.writer.clone()).await?;
+            let sink = BindingSink::new(&live.writer);
+            let running = reg.adapter.resume(config, &dom, sink.clone()).await?;
             if app_plan && !running.plan_only() {
                 let _ = running.shutdown().await;
                 return fail(Errc::Unsupported, "the harness didn't apply the requested Plan restriction");
@@ -424,7 +485,7 @@ impl Application {
                     return Err(error);
                 }
             }
-            Ok((Arc::from(running), None, Some(ordinary)))
+            Ok((Arc::from(running), None, Some(ManagedLaunch { ordinary, sink })))
         }).await
     }
 
@@ -435,7 +496,7 @@ impl Application {
     }
 
     async fn launch_inner(&self, id: &str, expected: Option<&Arc<SessionWriter>>, reuse: bool, expect_plan: Option<bool>,
-        start: impl Future<Output = Result<(Arc<dyn HarnessSession>, Option<Creating>, Option<SessionConfig>)>>
+        start: impl Future<Output = Result<(Arc<dyn HarnessSession>, Option<Creating>, Option<ManagedLaunch>)>>
     ) -> Result<Arc<dyn HarnessSession>> {
         let slot = self.slot(id)?;
         let _lane = slot.lane.write().await;
@@ -445,7 +506,7 @@ impl Application {
     /// The callers hold the slot's exclusive lane. `expect_plan` is the restriction the app asked
     /// for; the binding is accepted only when the process itself reports it.
     async fn launch_locked(&self, slot: &Arc<Slot>, id: &str, expected: Option<&Arc<SessionWriter>>, reuse: bool, expect_plan: Option<bool>,
-        start: impl Future<Output = Result<(Arc<dyn HarnessSession>, Option<Creating>, Option<SessionConfig>)>>
+        start: impl Future<Output = Result<(Arc<dyn HarnessSession>, Option<Creating>, Option<ManagedLaunch>)>>
     ) -> Result<Arc<dyn HarnessSession>> {
         verify_writer(self, id, expected)?;
         let (retiring, closed) = {
@@ -457,13 +518,12 @@ impl Application {
             if let Some(bound) = &state.bound {
                 state.disconnect = bound.closed_reason();
             }
-            (state.retiring.clone(), state.bound.take())
+            (state.retiring.as_ref().map(|old| old.shutdown.clone()), state.bound.take())
         };
         // A replacement binding starts after the previous one's integration work has stopped.
         self.run_close_hooks(id).await;
         if let Some(mut closed) = closed {
-            closed.prompts.reject_undelivered(&closed.writer);
-            self.settle_closing_decisions(id, &closed.writer, &closed.answer).await;
+            closed.settle(id, false).await;
             self.forget_decisions(id, &closed.decisions);
             self.forget_host_prompts(id);
             let _ = closed.running.shutdown().await;
@@ -486,7 +546,7 @@ impl Application {
             }
         }
         let clear_staged = ClearStagedLaunch(slot);
-        let (running, creation, ordinary) = match start.await {
+        let (running, creation, managed) = match start.await {
             Ok(launch) => launch,
             Err(error) => {
                 drop(clear_staged);
@@ -499,7 +559,7 @@ impl Application {
             let _ = running.shutdown().await;
             return fail(Errc::Unsupported, "the harness didn't apply the requested Plan restriction");
         }
-        if let Err(error) = self.bind_slot(id, slot, Arc::clone(&running), creation, ordinary) {
+        if let Err(error) = self.bind_slot(id, slot, Arc::clone(&running), creation, managed) {
             drop(clear_staged);
             let _ = running.shutdown().await;
             if self.library().live(id).is_none() { self.prune_slot(id, slot); }
@@ -513,19 +573,21 @@ impl Application {
         let mut sessions = self.0.sessions.locked();
         if Arc::strong_count(slot) == 2 && sessions.slots.get(id).is_some_and(|current| Arc::ptr_eq(current, slot)) {
             let state = slot.state.locked();
-            if !state.closing && state.bound.is_none() && state.retiring.is_none() && state.disconnect.is_none() {
+            if state.unused() {
                 sessions.slots.remove(id);
             }
         }
     }
 
+    /// An externally started harness owns its sink. Its caller must stop
+    /// producing new requests when retiring it, before starting a replacement.
     pub fn bind(&self, id: &str, running: Arc<dyn HarnessSession>) -> Result<()> {
         let slot = self.slot(id)?;
         let _lane = slot.lane.try_write().map_err(|_| Error::new(Errc::Busy, "the session is changing bindings"))?;
         self.bind_slot(id, &slot, running, None, None)
     }
 
-    fn bind_slot(&self, id: &str, slot: &Slot, running: Arc<dyn HarnessSession>, creation: Option<Creating>, ordinary: Option<SessionConfig>) -> Result<()> {
+    fn bind_slot(&self, id: &str, slot: &Slot, running: Arc<dyn HarnessSession>, creation: Option<Creating>, managed: Option<ManagedLaunch>) -> Result<()> {
         self.start_orchestration();
         self.start_host_prompts();
         let mut state = slot.state.locked();
@@ -549,13 +611,23 @@ impl Application {
                 (live.writer, live.reviews)
             }
         };
-        let ((seq, delegated), revisions) = writer.watch(|dom| {
+        let first_request = state.retiring.as_ref().filter(|old| old.writer.as_ptr() == Arc::as_ptr(&writer))
+            .map_or(NodeId::DOCUMENT, |old| old.next_request);
+        let ((seq, delegated, orchestration_revision), revisions) = writer.watch(|dom| {
             let root = dom.root();
             let delegated = root.is_some_and(|node| node.attr(attr::DELEGATED_ACCESS).is_some());
-            ((dom.seq(), delegated), order.clone())
-        }, Change::project, Revision::apply);
+            let revision = Arc::new(AtomicU64::new(dom.seq()));
+            ((dom.seq(), delegated, revision.clone()), (order.clone(), revision))
+        }, Change::project, |batch: &mut Revision, (order, revision), dom, patches, changes| {
+            // Consumers compare this marker under the same writer lock. Appends
+            // cannot change turn or decision membership, even across drains.
+            if patches.iter().any(|p| !matches!(p.op, Op::Append { .. })) {
+                revision.store(dom.seq(), Ordering::Relaxed);
+            }
+            batch.apply(order, dom, patches, changes);
+        });
         let (begin, ready) = tokio::sync::oneshot::channel();
-        let decisions = self.install_decision_watch(id, &running, &writer, delegated);
+        let decisions = self.install_decision_watch(id, &running, &writer, delegated, first_request);
         let prompts = PromptQueue::default();
         let observer = BindingObserver {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
@@ -583,7 +655,10 @@ impl Application {
             spawn_btw_observer(Arc::clone(&running), Arc::clone(&btw), rx)
         });
         state.disconnect = None;
-        state.bound = Some(Bound { running: running.clone(), writer, ordinary, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts, btw, btw_observer });
+        state.bound = Some(Bound {
+            running: running.clone(), writer, managed, decisions, orchestration_revision, turn_policy: Arc::new(Mutex::new(policy)),
+            observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts, btw, btw_observer,
+        });
         drop(state);
         self.publish(AppEvent::Bound { session: id.to_owned() });
         let _ = begin.send(());
@@ -603,18 +678,24 @@ impl Application {
         state.lsp = None;
         state.disconnect = bound.closed_reason();
         let decisions = Arc::clone(&bound.decisions);
-        let app = self.clone();
+        // Seal before returning the deferred shutdown. A replacement can
+        // already have emitted requests by the time it calls bind().
+        bound.stop_requests();
+        let writer = Arc::downgrade(&bound.writer);
+        let next_request = bound.writer.with_dom(Dom::next_id);
+        decisions.retire(next_request);
+        let previous = state.retiring.take();
         let session = id.to_owned();
         let hooks = self.take_close_hooks(id);
-        // Settlement is part of the shared retirement, so a replacement launch, which waits for it,
-        // can neither start before this binding's decisions are settled nor have its own settled.
+        // A direct replacement may itself retire before its predecessor
+        // finishes. Keep the entire shutdown obligation on the slot.
         let retire = async move {
+            if let Some(previous) = previous { let _ = previous.shutdown.await; }
             futures::future::join_all(hooks.into_iter().map(|hook| hook())).await;
-            bound.prompts.reject_undelivered(&bound.writer);
-            app.settle_closing_decisions(&session, &bound.writer, &bound.answer).await;
+            bound.settle(&session, false).await;
             bound.running.shutdown().await
         }.boxed().shared();
-        state.retiring = Some(retire.clone());
+        state.retiring = Some(Retiring { shutdown: retire.clone(), writer, next_request });
         drop(state);
         self.forget_decisions(id, &decisions);
         self.forget_host_prompts(id);
@@ -626,8 +707,7 @@ impl Application {
         self.run_close_hooks(id).await;
         let closed = self.existing_slot(id).and_then(|slot| slot.state.locked().bound.take());
         if let Some(mut bound) = closed {
-            bound.prompts.reject_undelivered(&bound.writer);
-            self.settle_closing_decisions(id, &bound.writer, &bound.answer).await;
+            bound.settle(id, false).await;
             self.forget_decisions(id, &bound.decisions);
             self.forget_host_prompts(id);
             self.publish(AppEvent::Unbound { session: id.to_owned() });
@@ -973,7 +1053,10 @@ impl Application {
             if state.closing { return fail(Errc::Closed, "the session is closing"); }
             let mut bound = state.bound.take_if(|bound| Arc::ptr_eq(&bound.running, running))
                 .ok_or_else(|| missing_binding(id))?;
-            let base = bound.ordinary.take();
+            let base = bound.managed.take().map(|managed| {
+                *managed.sink.retired.locked() = true;
+                managed.ordinary
+            });
             drop(self.retire_locked(id, state, bound));
             base
         };
@@ -1016,8 +1099,9 @@ impl Application {
             }
             self.stage_turn_hooks(harness, &mut config);
             self.stage_btw_events(harness, &mut config);
-            let running = reg.adapter.resume(config, &dom, live.writer.clone()).await?;
-            Ok((Arc::from(running), None, Some(ordinary)))
+            let sink = BindingSink::new(&live.writer);
+            let running = reg.adapter.resume(config, &dom, sink.clone()).await?;
+            Ok((Arc::from(running), None, Some(ManagedLaunch { ordinary, sink })))
         };
         self.launch_locked(slot, id, None, false, Some(plan), start).await.map(drop)
     }

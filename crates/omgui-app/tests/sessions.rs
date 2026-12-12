@@ -263,6 +263,32 @@ async fn a_retired_observer_cannot_publish_over_a_replacement_on_the_same_writer
 }
 
 #[tokio::test]
+async fn deferred_retirement_settles_only_its_own_requests_on_a_shared_writer() {
+    let (data, app) = application();
+    let id = "direct-replacement";
+    let config = SessionConfig { session_id: id.into(), cwd: data.path().into(), ..Default::default() };
+    let first = app.start("scripted", config.clone()).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    app.send(id, prompt("ask")).await.unwrap();
+    let old = writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval()).unwrap().id);
+    let retiring = app.retire(id, &first).unwrap();
+    let next = ScriptedAdapter::new("scripted").resume(config, &writer.with_dom(Dom::clone), writer.clone()).await.unwrap();
+    next.send(prompt("ask")).await.unwrap();
+    app.bind(id, Arc::from(next)).unwrap();
+    assert_eq!(first.send(prompt("ask")).await.unwrap_err().code, Errc::Closed);
+    let new = writer.with_dom(|dom| dom.iter().find(|node| node.id != old && node.is_waiting_approval()).unwrap().id);
+    assert_eq!(app.answer(id, old, decide(answer::ALLOW_ONCE)).await.unwrap_err().code, Errc::Conflict);
+    retiring.await.unwrap();
+    writer.with_dom(|dom| {
+        assert_eq!(dom.get(old).unwrap().str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()));
+        assert!(dom.get(new).unwrap().is_waiting_approval());
+        assert_eq!(dom.get(new).unwrap().str_attr(attr::REASON), None);
+    });
+    app.answer(id, new, decide(answer::DENY)).await.unwrap();
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn retiring_a_busy_binding_rejects_queued_input_before_rebinding() {
     let (data, app) = application();
     let id = "retiring";
