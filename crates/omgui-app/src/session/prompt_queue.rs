@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omgui_core::{Role, Value};
@@ -23,11 +24,6 @@ pub enum PromptDelivery {
     Sent,
     /// Accepted into this binding's queue. The receiver reports dispatch, withdrawal,
     /// or a definite rejection if the session closes before dispatch.
-    Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
-}
-
-pub(super) enum Admission {
-    Send(Prompt),
     Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
 }
 
@@ -67,8 +63,9 @@ impl Drop for PromptQueue {
     }
 }
 
-pub(super) fn busy(running: &dyn HarnessSession, writer: &SessionWriter) -> bool {
-    running.state() != SessionState::Idle || running.has_pending_input() || writer.with_dom(dom_busy)
+fn wait_reason(running: &dyn HarnessSession, writer: &SessionWriter) -> Option<Drain> {
+    if running.state() != SessionState::Idle { return Some(Drain::WaitHarness); }
+    (running.has_pending_input() || writer.with_dom(dom_busy)).then_some(Drain::WaitJournal)
 }
 
 impl Application {
@@ -103,12 +100,13 @@ impl Application {
         true
     }
 
-    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, prompt: Prompt)
-        -> Result<Admission, DeliveryError>
+    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, writer: &SessionWriter, prompt: Prompt)
+        -> Result<ControlFlow<PromptDelivery, Prompt>, DeliveryError>
     {
+        let busy = wait_reason(running.as_ref(), writer).is_some();
         let mut state = slot.state.locked();
         let queue = current_queue(&mut state, running).ok_or_else(|| DeliveryError::Rejected(missing_binding(id)))?;
-        if !busy && queue.prompts.is_empty() { return Ok(Admission::Send(prompt)); }
+        if !busy && queue.prompts.is_empty() { return Ok(ControlFlow::Continue(prompt)); }
         if queue.prompts.len() == MAX_QUEUED_PROMPTS {
             return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "This session's message queue is full")));
         }
@@ -119,7 +117,7 @@ impl Application {
             let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), self.subscribe()));
             queue.task = Some(task.abort_handle());
         }
-        Ok(Admission::Queued { sequence, receipt: received })
+        Ok(ControlFlow::Break(PromptDelivery::Queued { sequence, receipt: received }))
     }
 }
 
@@ -203,8 +201,7 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
     }
     let (running, live) = app.running_journal(id, &slot)?;
     check_binding(&running, Some(expected))?;
-    if running.state() != SessionState::Idle { return Ok(Drain::WaitHarness); }
-    if running.has_pending_input() || live.writer.with_dom(dom_busy) { return Ok(Drain::WaitJournal); }
+    if let Some(wait) = wait_reason(running.as_ref(), &live.writer) { return Ok(wait); }
     let queued = {
         let mut state = slot.state.locked();
         let Some(queue) = current_queue(&mut state, &running) else { return Ok(Drain::Done); };
@@ -215,19 +212,7 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
         queued
     };
     let QueuedPrompt { prompt, receipt, .. } = queued;
-    let delivery = match app.require_adapter(running.harness()).and_then(|reg| {
-        let plan = app.check_send_plan(&reg, &running, &live)?;
-        // The queued drain is a delivery path too: never hand a prompt to a process whose actual
-        // restriction disagrees with the journal's mode.
-        if running.plan_only() != plan {
-            return Err(Error::new(Errc::Conflict,
-                "Plan mode isn't enforced by the running process. Leave and re-enter Plan mode, then send again."));
-        }
-        Ok(plan)
-    }) {
-        Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, PromptTarget::Send(None)).await,
-        Err(error) => Err(DeliveryError::Rejected(error)),
-    };
+    let delivery = app.dispatch_prompt(id, &running, &live, prompt, PromptTarget::Send).await;
     if let Err(error) = &delivery {
         let message = match error {
             DeliveryError::Rejected(error) => format!("Could not send a queued message: {error}"),
@@ -236,6 +221,6 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
         app.publish(AppEvent::Problem { session: id.to_owned(), message: message.clone() });
         record_problem(&live.writer, message);
     }
-    let _ = receipt.send(delivery.map(|()| QueuedDelivery::Sent));
+    let _ = receipt.send(delivery.map(|_| QueuedDelivery::Sent));
     Ok(Drain::Sent)
 }

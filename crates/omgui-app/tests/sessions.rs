@@ -310,6 +310,17 @@ async fn plan_notice_cannot_be_suppressed_by_send_or_steer() {
     app.start("omp", plan_config(&data, "notice", Some(SessionMode::Plan))).await.unwrap();
     assert!(adapter.seen().configs[0].app_plan);
     let quoted = format!("Investigate without edits.\n\n{}", omgui_session::plan::PLAN_STEP);
+    let shell = app.send_prepared("notice", prompt(""), Some(("echo test".into(), false))).await.unwrap_err();
+    assert_eq!(shell.code, Errc::PermissionDenied);
+    use omgui_session::rewind::{self, Recovery};
+    let live = app.library().live("notice").unwrap();
+    rewind::stage_draft(&live, "echo test").unwrap();
+    let Some(Recovery::Completed { operation, .. }) = rewind::recover(&live).unwrap() else { panic!("missing draft") };
+    let delivery = rewind::submit_draft(&live, operation, "echo test").unwrap();
+    let shell = omgui_contracts_harness::RecoveredInput::Shell { command: "echo test".into(), exclude: false };
+    let blocked = app.deliver_recovered("notice", operation, delivery, shell).await.unwrap_err();
+    assert_eq!(blocked.code, Errc::PermissionDenied);
+    assert_eq!(rewind::recover(&live).unwrap(), Some(Recovery::Completed { operation, draft: "echo test".into() }));
     app.send("notice", prompt(&quoted)).await.unwrap();
     let sent = adapter.seen().prompts.clone();
     assert_eq!(sent.len(), 1);
@@ -438,6 +449,10 @@ async fn writable_binding_on_plan_journal_is_rejected_including_queue_drain() {
     let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
     live.writer.commit(omgui_core::Draft::set(root, attr::MODE, SessionMode::Plan)).unwrap();
     assert!(app.send("guard", prompt("write anyway")).await.is_err(), "a direct send is rejected");
+    omgui_session::rewind::stage_draft(&live, "recovered").unwrap();
+    let blocked = app.send_recovered("guard", prompt("recovered")).await.unwrap_err();
+    assert_eq!(blocked.code, Errc::Conflict);
+    assert!(blocked.msg.contains("isn't enforced"));
     app.answer("guard", approval, decide(answer::DENY)).await.unwrap();
     let delivered = tokio::time::timeout(Duration::from_secs(2), receipt).await.expect("the queue drain settles")
         .expect("the queue drain reports its receipt");

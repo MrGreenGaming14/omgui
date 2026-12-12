@@ -84,9 +84,11 @@ impl Drop for Bound {
     }
 }
 
-enum PromptTarget {
-    Send(Option<(String, bool)>),
-    Steer(NodeId),
+enum PromptTarget<'a> {
+    Send,
+    Queue(&'a Slot),
+    Steer(Arc<dyn HarnessSession>, NodeId),
+    Prepared(Option<(String, bool)>),
 }
 
 impl Slot {
@@ -699,14 +701,18 @@ impl Application {
     {
         use DeliveryError::Rejected;
         let slot = self.existing_slot(id).ok_or_else(|| Rejected(missing_binding(id)))?;
-        let steer = if let Some(PromptMode::Steer { turn }) = mode {
-            // Capture the turn before waiting behind another sender or the queue
-            // drain. That work may complete or replace the turn before we dispatch.
-            let (binding, live) = self.running_journal(id, &slot).map_err(Rejected)?;
-            let active = steering_turn(binding.as_ref(), &live.writer).map_err(Rejected)?;
-            check_steering_target(turn, active).map_err(Rejected)?;
-            Some((binding, active))
-        } else { None };
+        let target = match mode {
+            Some(PromptMode::Steer { turn }) => {
+                // Capture the turn before waiting behind another sender or the queue
+                // drain. That work may complete or replace the turn before we dispatch.
+                let (binding, live) = self.running_journal(id, &slot).map_err(Rejected)?;
+                let active = steering_turn(binding.as_ref(), &live.writer, turn).map_err(Rejected)?;
+                PromptTarget::Steer(binding, active)
+            }
+            Some(PromptMode::Queue) => PromptTarget::Queue(&slot),
+            None if orchestrate => PromptTarget::Send,
+            None => PromptTarget::Prepared(shell),
+        };
         let _serial = slot.send.lock().await;
         let _lane = slot.lane.read().await;
         let (running, live) = self.running_journal(id, &slot).map_err(Rejected)?;
@@ -714,72 +720,68 @@ impl Application {
         if writer.is_some_and(|expected| !Arc::ptr_eq(expected, &live.writer)) {
             return Err(Rejected(Error::new(Errc::Conflict, "the selected journal was replaced")));
         }
-        let reg = self.require_adapter(running.harness()).map_err(Rejected)?;
-        let plan = self.check_send_plan(&reg, &running, &live).map_err(Rejected)?;
-        // The journal mode and the running process must agree; a native mode switch or a stale
-        // journal never admits a prompt to a binding that doesn't match its enforcement.
-        if running.plan_only() != plan {
-            return Err(Rejected(Error::new(Errc::Conflict,
-                "Plan mode isn't enforced by the running process. Leave and re-enter Plan mode, then send again.")));
-        }
-        let target = if let Some((binding, turn)) = &steer {
-            check_binding(&running, Some(binding)).map_err(Rejected)?;
-            let active = steering_turn(running.as_ref(), &live.writer).map_err(Rejected)?;
-            check_steering_target(Some(*turn), active).map_err(Rejected)?;
-            PromptTarget::Steer(*turn)
-        } else {
-            PromptTarget::Send(shell)
-        };
-        let prompt = if mode == Some(PromptMode::Queue) {
-            let busy = prompt_queue::busy(running.as_ref(), &live.writer);
-            match self.admit_prompt(id, &slot, &running, busy, prompt)? {
-                prompt_queue::Admission::Queued { sequence, receipt } => return Ok(PromptDelivery::Queued { sequence, receipt }),
-                prompt_queue::Admission::Send(prompt) => prompt,
-            }
-        } else { prompt };
-        self.dispatch_prompt(id, &running, &live, plan, orchestrate, prompt, target).await?;
-        Ok(PromptDelivery::Sent)
+        self.dispatch_prompt(id, &running, &live, prompt, target).await
     }
 
-    pub(super) fn check_send_plan(&self, reg: &RegisteredAdapter, running: &Arc<dyn HarnessSession>, live: &Live) -> Result<bool> {
-        live.writer.with_dom(|dom| {
-            if !app_plan_active(reg, dom) { return Ok(false); }
-            let pref = session_controls::journal_approval(dom).or_else(|| self.config().load().ok()?.harness.approval_modes.remove(running.harness()));
-            let pref = pref.as_ref();
-            check_plan(reg, Some(running.as_ref()), Some(dom), pref.map(|p| p.mode.as_str()), pref.map(|p| p.selection.as_str()))?;
+    // The journal mode and the running process must agree; a native mode switch or a stale
+    // journal never admits input to a binding that doesn't match its enforcement.
+    pub(super) fn check_send_plan(&self, running: &dyn HarnessSession, live: &Live, shell: bool) -> Result<bool> {
+        let reg = self.require_adapter(running.harness())?;
+        let plan = live.writer.with_dom(|dom| {
+            if !app_plan_active(&reg, dom) { return Ok(false); }
+            self.check_live_plan(&reg, running.harness(), running, dom)?;
             if dom.iter().any(|node| waiting(node) && plan::is_app_plan(dom, node.id)) { return fail(Errc::Busy, "Answer the plan review before sending another prompt"); }
             Ok(true)
-        })
+        })?;
+        if running.plan_only() != plan {
+            return fail(Errc::Conflict, "Plan mode isn't enforced by the running process. Leave and re-enter Plan mode, then send again.");
+        }
+        if plan && shell { return fail(Errc::PermissionDenied, "Shell commands are blocked in Plan mode"); }
+        Ok(plan)
     }
 
-    async fn dispatch_prompt(&self, id: &str, running: &Arc<dyn HarnessSession>, live: &Live, plan: bool,
-        orchestrate: bool, mut prompt: Prompt, target: PromptTarget) -> Result<(), DeliveryError>
+    fn check_live_plan(&self, reg: &RegisteredAdapter, harness: &str, running: &dyn HarnessSession, dom: &Dom) -> Result<()> {
+        let pref = session_controls::journal_approval(dom).or_else(|| self.config().load().ok()?.harness.approval_modes.remove(harness));
+        check_plan(reg, Some(running), Some(dom), pref.as_ref().map(|p| p.mode.as_str()), pref.as_ref().map(|p| p.selection.as_str()))
+    }
+
+    async fn dispatch_prompt(&self, id: &str, running: &Arc<dyn HarnessSession>, live: &Live,
+        mut prompt: Prompt, target: PromptTarget<'_>) -> Result<PromptDelivery, DeliveryError>
     {
         use DeliveryError::{Rejected, Uncertain};
-        if orchestrate {
-            self.reserve_delegated_turn(id).map_err(|reason| Rejected(Error::new(Errc::Busy, reason)))?;
-            if matches!(&target, PromptTarget::Send(_)) {
-                self.prepare_orchestrated_prompt(id, &mut prompt);
-            }
-        }
-        if prompt.by.is_empty() { prompt.by.clone_from(&self.0.node); }
+        use std::ops::ControlFlow;
+        // Recheck at dispatch even for a prompt admitted to the queue in a different mode.
+        let shell = matches!(target, PromptTarget::Prepared(Some(_)));
+        let plan = self.check_send_plan(running.as_ref(), live, shell).map_err(Rejected)?;
+        let reserve = || self.reserve_delegated_turn(id).map_err(|reason| Rejected(Error::new(Errc::Busy, reason)));
         let shell = match target {
-            PromptTarget::Send(shell) => shell,
-            PromptTarget::Steer(turn) => {
+            PromptTarget::Prepared(shell) => shell,
+            PromptTarget::Steer(binding, turn) => {
+                check_binding(running, Some(&binding)).map_err(Rejected)?;
+                steering_turn(running.as_ref(), &live.writer, Some(turn)).map_err(Rejected)?;
+                reserve()?;
+                if prompt.by.is_empty() { prompt.by.clone_from(&self.0.node); }
                 if plan { prompt.text = plan::wrap_prompt(&prompt.text); }
-                return running.steer_with_delivery(turn, prompt).await;
+                return running.steer_with_delivery(turn, prompt).await.map(|()| PromptDelivery::Sent);
+            }
+            PromptTarget::Send | PromptTarget::Queue(_) => {
+                if let PromptTarget::Queue(slot) = target {
+                    match self.admit_prompt(id, slot, running, &live.writer, prompt)? {
+                        ControlFlow::Break(queued) => return Ok(queued),
+                        ControlFlow::Continue(ready) => prompt = ready,
+                    }
+                }
+                reserve()?;
+                self.prepare_orchestrated_prompt(id, &mut prompt);
+                None
             }
         };
+        if prompt.by.is_empty() { prompt.by.clone_from(&self.0.node); }
         let turn_policy = self.turn_policy(id, running);
         if shell.is_none() && let Some(policy) = &turn_policy {
             self.before_turn(running.as_ref(), &live.writer, policy, &mut prompt);
         }
-        if plan {
-            if shell.is_some() {
-                return Err(Rejected(Error::new(Errc::PermissionDenied, "Shell commands are blocked in Plan mode")));
-            }
-            prompt.text = plan::wrap_prompt(&prompt.text);
-        }
+        if plan { prompt.text = plan::wrap_prompt(&prompt.text); }
         self.track_orchestration_send(id);
         let role_note = if shell.is_none() { session_controls::prepare_role_note(&live.writer, &mut prompt) } else { None };
         let result = match shell {
@@ -793,7 +795,7 @@ impl Application {
         if result.is_ok() && let Some(root) = role_note && let Err(error) = session_controls::finish_role_note(&live.writer, root) {
             tracing::warn!(%error, "could not clear delivered role note");
         }
-        result
+        result.map(|()| PromptDelivery::Sent)
     }
 
     pub async fn interrupt(&self, id: &str) -> Result<()> {
@@ -928,9 +930,7 @@ impl Application {
                 if running.state() != SessionState::Idle || transition_busy(&slot, &running, &dom) {
                     return fail(Errc::Busy, "Wait until the current turn ends");
                 }
-                let pref = session_controls::journal_approval(&dom).or_else(|| self.config().load().ok()?.harness.approval_modes.remove(&harness));
-                let pref = pref.as_ref();
-                check_plan(&reg, Some(running.as_ref()), Some(&dom), pref.map(|p| p.mode.as_str()), pref.map(|p| p.selection.as_str()))?;
+                self.check_live_plan(&reg, &harness, running.as_ref(), &dom)?;
                 // Relaunch read-only first; Plan is published only after verified startup.
                 self.swap_restriction(&slot, id, &harness, &reg, true).await?;
                 plan::begin(&live.writer.with_dom(Dom::clone), live.writer.as_ref())?;
@@ -1070,7 +1070,7 @@ pub(super) fn check_binding(running: &Arc<dyn HarnessSession>, expected: Option<
 
 fn missing_binding(id: &str) -> Error { Error::new(Errc::Closed, format!("Session {id} isn't running")) }
 
-fn steering_turn(running: &dyn HarnessSession, writer: &SessionWriter) -> Result<NodeId> {
+fn steering_turn(running: &dyn HarnessSession, writer: &SessionWriter, expected: Option<NodeId>) -> Result<NodeId> {
     let state = running.state();
     writer.with_dom(|dom| {
         if state == SessionState::Waiting || dom.iter().any(waiting) {
@@ -1080,17 +1080,13 @@ fn steering_turn(running: &dyn HarnessSession, writer: &SessionWriter) -> Result
             && let Some(turn) = crate::delegation::sessions::turns(dom).last()
                 .filter(|turn| turn.str_attr(attr::STATUS) == Some(TurnStatus::Running.as_str()))
         {
+            if expected.is_some_and(|expected| expected != turn.id) {
+                return fail(Errc::Conflict, "The selected turn has already ended. Use Send or Queue instead.");
+            }
             return Ok(turn.id);
         }
         fail(Errc::Busy, "There is no active turn to steer. Use Send or Queue instead.")
     })
-}
-
-fn check_steering_target(expected: Option<NodeId>, active: NodeId) -> Result<()> {
-    if expected.is_some_and(|turn| turn != active) {
-        return fail(Errc::Conflict, "The selected turn has already ended. Use Send or Queue instead.");
-    }
-    Ok(())
 }
 
 fn waiting(node: &omgui_core::Node) -> bool { node.kind == ElementKind::Decision && node.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str()) }
