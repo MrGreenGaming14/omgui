@@ -10,16 +10,19 @@ const loadCatalog = () => window.omgui.modelsCatalog();
 const emptyRules: ManagedRules = {kind: 'managed', name: '', description: '', allowed: [], disallowed: [], notes: '', routing: [], steps: [], blocks: []};
 const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};
 
-async function readAgents(session: string | null) {
-  const {agents} = await window.omgui.agentDefinitions({session, projectToken: null});
+async function readAgents(session: string | null, isCurrent: () => boolean) {
+  const listing = await window.omgui.agentDefinitions({session, projectToken: null});
+  if (!isCurrent()) return;
   const enabled = new Map<string, boolean>();
-  for (const agent of agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
+  for (const agent of listing.agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
   return enabled;
 }
 
 type Access = 'allow' | 'disallow' | '';
 function ManagedFields({rules, loadAgents, update}: {
-  rules: ManagedRules; loadAgents: () => Promise<Map<string, boolean>> | undefined; update: (value: ManagedRules) => void;
+  rules: ManagedRules;
+  loadAgents: (isCurrent: () => boolean) => Promise<Map<string, boolean> | undefined> | undefined;
+  update: (value: ManagedRules) => void;
 }) {
   const routing = useRef<HTMLFieldSetElement>(null);
   const {value: agents, error, reload} = useDomainResource(loadAgents, routing);
@@ -108,12 +111,12 @@ export function WorkflowsScreen(target: SessionTarget) {
   const catalog = useDomainResource(loadCatalog);
   const {session} = target;
   const pendingAgents = useRef<Set<string | null> | null>(null);
-  const loadAgents = useCallback(() => {
+  const loadAgents = useCallback((isCurrent: () => boolean) => {
     // A remounted form waits for a fresh poll rather than joining an obsolete read.
     const pending = pendingAgents.current ??= new Set();
     if (pending.has(session)) return;
     pending.add(session);
-    return readAgents(session).finally(() => pending.delete(session));
+    return readAgents(session, isCurrent).finally(() => pending.delete(session));
   }, [session]);
   const selectorsId = useId();
   const apply = useApplyModel(target);

@@ -306,11 +306,18 @@ if (process.versions.electron) {
       until(() => remoteButton('Retry'))`);
     assert.match(await run(`$('#preview [role=alert]').textContent`), /listing unavailable/);
     await run(`workflows('replacement'); until(() => $('#preview').innerText.includes('replacement'))`);
-    await run(`slowAgents.resolve({agents:[{name:'stale', enabled:true}]}); settle()`);
+    await run(`window.staleRows = 0;
+      slowAgents.resolve({agents:Array.from({length:1000}, (_, i) => ({
+        name:'stale-' + i, get enabled() { window.staleRows++; return true; }
+      }))});
+      window.slowAgents = null; settle()`);
+    assert.equal(await run('staleRows'), 0, 'discarded listings must not project agent rows');
     const routing = await run(`$('#preview').innerText`);
     assert.doesNotMatch(routing, /stale|replacement \(disabled/);
     assert.match(routing, /missing \(disabled or unavailable\)/);
     assert.match(routing, /off \(disabled or unavailable\)/);
+    await run(`workflows('slow'); until(() => $('#preview').innerText.includes('slow'))`);
+    assert.doesNotMatch(await run(`$('#preview').innerText`), /stale|replacement/);
     await run(`window.child = open('about:blank'); child.opener = null; child.document.body.append($('#preview'));
       window.nextListing = Promise.withResolvers(); until(() => !child.document.hidden)`);
     const popup = BrowserWindow.getAllWindows().find(other => other !== window);
@@ -477,7 +484,7 @@ if (process.versions.electron) {
               window.freshListing.resolve();
               return {agents:[{name:'after-rename', enabled:true}]};
             }
-            if (session === 'slow') return window.slowAgents.promise;
+            if (session === 'slow' && window.slowAgents) return window.slowAgents.promise;
             if (session === 'failed') throw Error('listing unavailable');
             if (document.hidden && window.child && !child.closed && !child.document.hidden) {
               window.nextListing.resolve();

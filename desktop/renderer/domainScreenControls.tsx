@@ -9,7 +9,8 @@ export type SessionTarget = {session: string | null; harness: string | null; pro
 const POLL_MS = 1_500;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
-export function useDomainResource<T>(load: () => Promise<T> | undefined, poll: boolean | RefObject<HTMLElement | null> = false, stamp?: () => Promise<string>) {
+export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise<T> | undefined,
+  poll: boolean | RefObject<HTMLElement | null> = false, stamp?: () => Promise<string>) {
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -25,16 +26,17 @@ export function useDomainResource<T>(load: () => Promise<T> | undefined, poll: b
       } else if (background && document.hidden) return;
       reading = true;
       const started = generation.current;
+      const isCurrent = () => active && started === generation.current;
       try {
         if (background && stamp && revision.current === await stamp()) return;
-        const request = load();
+        const request = load(isCurrent);
         if (!request) return; // Another reader is still busy; leave the current value and error alone.
         const next = await request;
-        if (!active || started !== generation.current) return;
+        if (!isCurrent()) return;
         if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
         setState({load, value: next});
       } catch (cause) {
-        if (active && started === generation.current) {
+        if (isCurrent()) {
           setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
         }
       } finally { reading = false; }
