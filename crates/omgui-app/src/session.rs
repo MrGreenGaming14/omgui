@@ -548,7 +548,7 @@ impl Application {
         let prompts = PromptQueue::default();
         let observer = BindingObserver {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
-            decisions: decisions.clone(), changed: prompts.changed.clone(), submitted: false,
+            decisions: decisions.clone(), changed: prompts.changed.clone(), last_card: NodeId::DOCUMENT,
         };
         let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, completed, revisions, ready));
         let exit_observer = {
@@ -1246,8 +1246,9 @@ struct BindingObserver {
     writer: Arc<SessionWriter>,
     decisions: Arc<DecisionWatch>,
     changed: Arc<Notify>,
-    // A replacement step would be newer than every turn in this batch.
-    submitted: bool,
+    // A revision step is inserted after the card. No turn that predates
+    // that card can submit again, even if its text changes in a later batch.
+    last_card: NodeId,
 }
 
 impl BindingObserver {
@@ -1267,7 +1268,6 @@ impl BindingObserver {
                 if !self.current(&app).await { return; }
                 app.rescan_decisions(&self.id, &self.decisions);
             }
-            self.submitted = false;
             for review in batch.reviews {
                 self.review(&app, review).await;
             }
@@ -1317,15 +1317,18 @@ impl BindingObserver {
     }
 
     async fn review(&mut self, app: &Application, review: Review) {
-        let review = match review {
-            Review::Plan(_) if self.submitted => return,
-            Review::Status(node) if self.submitted => Review::Advisor(node),
-            other => other,
+        let (node, plan, advisor) = match review {
+            Review::Decision(node) => (node, true, false),
+            Review::Plan(node) => (node, node > self.last_card, false),
+            Review::Status(node) => (node, node > self.last_card, true),
+            Review::Advisor(node) => (node, false, true),
         };
-        let (Review::Plan(node) | Review::Decision(node) | Review::Status(node) | Review::Advisor(node)) = review;
-        if !self.current(app).await { return; }
-        if !matches!(review, Review::Advisor(_)) { observe_plan(app, self, node).await; }
-        if matches!(review, Review::Advisor(_) | Review::Status(_))
+        if plan && self.current(app).await {
+            observe_plan(app, self, node).await;
+        }
+        // Status has two ordered effects. Admit the advisor separately, just
+        // as in replay: Plan may have suspended on another harness answer.
+        if advisor && self.current(app).await
             && self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
             && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
         {
@@ -1336,13 +1339,15 @@ impl BindingObserver {
     async fn replay(&mut self, app: &Application, Replay { controls, ready }: Replay) -> Result<()> {
         // Only decision and advisor triggers need the journal. On a tie,
         // recheck the Plan before starting advisor work, as in the prefix.
-        let mut turns = ready.into_iter().flat_map(|run| (run.first..=run.last).map(move |seq| (run.turn, seq))).peekable();
+        let card = self.last_card;
+        let mut turns = ready.into_iter().filter(move |run| run.turn > card)
+            .flat_map(|run| (run.first..=run.last).map(move |seq| (run.turn, seq))).peekable();
         if let Some((from, through)) = controls {
             // A close reservation can start during the last prefix answer.
             let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
             for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
                 let patch = patch?;
-                while !self.submitted && let Some((turn, _)) = turns.next_if(|&(_, seq)| seq <= patch.seq) {
+                while self.last_card == card && let Some((turn, _)) = turns.next_if(|&(_, seq)| seq <= patch.seq) {
                     self.review(app, Review::Plan(turn)).await;
                 }
                 let review = match &patch.op {
@@ -1358,7 +1363,7 @@ impl BindingObserver {
             }
         }
         for (turn, _) in turns {
-            if self.submitted { break; }
+            if self.last_card != card { break; }
             self.review(app, Review::Plan(turn)).await;
         }
         Ok(())
@@ -1366,7 +1371,7 @@ impl BindingObserver {
 }
 
 async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: NodeId) {
-    let BindingObserver { id, running, writer, .. } = observer;
+    let BindingObserver { id, running, writer, .. } = &*observer;
     let Some(reg) = app.registered(running.harness()) else { return; };
     let (denial, done) = writer.with_dom(|dom| {
         if !app_plan_active(&reg, dom) { return (None, false); }
@@ -1382,10 +1387,18 @@ async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: 
     } else if done {
         let Some(slot) = app.existing_slot(id) else { return; };
         let Ok(serial) = answer_lock(&slot, running) else { return; };
-        let _answer = serial.lock().await;
-        if !slot.current(running) { return; }
+        let _answer = loop {
+            let guard = serial.lock().await;
+            if slot.current(running) { break guard; }
+            // A real close needs this lock to settle decisions. Release it
+            // before parking, then retry only for the same installation.
+            drop(guard);
+            if !observer.current(app).await { return; }
+        };
         let review = writer.with_dom(|dom| {
-            if !app_plan_active(&reg, dom) || dom.get(event)?.str_attr(attr::STATUS) != Some(TurnStatus::Done.as_str()) {
+            if !app_plan_active(&reg, dom) || dom.get(event)?.str_attr(attr::STATUS) != Some(TurnStatus::Done.as_str())
+                || dom.get(observer.last_card).is_some_and(waiting)
+            {
                 return None;
             }
             let root = dom.root()?.id;
@@ -1395,7 +1408,7 @@ async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: 
         });
         if let Some((root, step, text)) = review {
             match plan::submit(writer.as_ref(), root, step, &text) {
-                Ok(_) => observer.submitted = true,
+                Ok(card) => observer.last_card = card,
                 Err(error) => app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg }),
             }
         }
