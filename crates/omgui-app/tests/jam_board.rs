@@ -96,7 +96,11 @@ async fn delegate_call(app: &Application, root: &str, args: Json) -> Json {
     result
 }
 
-struct RejectedLaunch;
+#[derive(Default)]
+struct RejectedLaunch {
+    inserted: tokio::sync::Notify,
+    reject: tokio::sync::Notify,
+}
 
 #[async_trait::async_trait]
 impl Adapter for RejectedLaunch {
@@ -104,7 +108,10 @@ impl Adapter for RejectedLaunch {
     async fn availability(&self) -> Availability { Availability::ready(None, None) }
     fn capabilities(&self) -> Capabilities { Capabilities::builder().host_tools().build() }
     fn delegation_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
-    async fn start(&self, _: SessionConfig, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+    async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        omgui_harness::kit::insert_root(&omgui_core::DomWriter::new(&*sink), self.harness(), &config)?;
+        self.inserted.notify_one();
+        self.reject.notified().await;
         fail(Errc::Unsupported, "Test harness declined to launch")
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -113,15 +120,24 @@ impl Adapter for RejectedLaunch {
 }
 
 #[tokio::test]
-async fn a_delegate_that_fails_to_launch_does_not_join_the_board() {
+async fn a_delegate_that_fails_to_launch_never_appears_in_history_or_joins_the_board() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = omp_app(dir.path());
     session(&app, LEAD, "jammin").await;
-    add_omp(&app, RejectedLaunch);
-    let result = delegate_call(&app, LEAD, json!({"harness":"omp", "role":"reviewer", "task":"Review the proposal"})).await;
+    let adapter = Arc::new(RejectedLaunch::default());
+    app.register_adapter(adapter.clone(), &["always-ask"]);
+    let launch = delegate_call(&app, LEAD, json!({"harness":"omp", "role":"reviewer", "task":"Review the proposal"}));
+    let (result, ()) = tokio::join!(launch, async {
+        tokio::time::timeout(Duration::from_secs(4), adapter.inserted.notified()).await.unwrap();
+        let rows = app.list().unwrap();
+        assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [LEAD]);
+        adapter.reject.notify_one();
+    });
     assert_eq!(result["status"], "failed", "{result}");
     assert_eq!(result["text"], "Test harness declined to launch");
     let failed = result["id"].as_str().unwrap();
+    assert!(!app.list().unwrap().iter().any(|row| row.id == failed));
+    assert!(!application(dir.path()).list().unwrap().iter().any(|row| row.id == failed));
     let board = app.orchestration_boards().unwrap().load(LEAD).unwrap();
     assert!(board.member(failed).is_none());
     app.shutdown().await.unwrap();

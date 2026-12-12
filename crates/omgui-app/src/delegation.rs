@@ -1177,10 +1177,13 @@ fn start_child(app: &Runtime, isolation: &Isolation, existing: Option<Checkout>,
             if !same_launch_review(&found, &approved) {
                 return Err("launch_review_changed".into());
             }
-            let id = config.session_id.clone();
-            let writer = library.create(&id).map_err(|error| error.to_string())?.writer;
-            let harness = adapter.start(config, Arc::clone(&writer) as Arc<dyn PatchSink>).await.map_err(|error| error.to_string())?;
-            if let Err(error) = record_lineage(&writer, &parent, call, &title, access) {
+            // Adapters can write an untitled root long before their handshake finishes.
+            // Keep it out of live and on-disk history until the child has its lineage.
+            let creation = library.stage(&config.session_id).map_err(|error| error.to_string())?;
+            let harness = adapter.start(config, creation.writer.clone()).await.map_err(|error| error.to_string())?;
+            let publish = record_lineage(&creation.writer, &parent, call, &title, access)
+                .and_then(|()| library.publish(creation).map_err(|error| error.to_string()));
+            if let Err(error) = publish {
                 let _ = harness.shutdown().await;
                 return Err(error);
             }
