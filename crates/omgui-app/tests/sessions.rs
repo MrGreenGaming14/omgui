@@ -869,6 +869,50 @@ async fn edits_to_a_reviewed_turn_cannot_consume_the_revision_step() {
 }
 
 #[tokio::test]
+async fn rebinding_with_a_waiting_plan_does_not_review_an_older_turn_again() {
+    use omgui_core::{Draft, Role};
+    for fillers in [0, 4096] {
+        let (data, app, _) = plan_application();
+        let id = "rebind-review";
+        let mut feed = app.subscribe();
+        app.start("omp", plan_config(&data, id, None)).await.unwrap();
+        app.set_mode(id, SessionMode::Plan).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        let b = message(turn(TurnStatus::Done), "B");
+        let first = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+        writer.commit(Draft::set(first, attr::STATUS, DecisionStatus::Answered)).unwrap();
+        let step = writer.commit(Draft::insert(root, ElementKind::Todo,
+            [(attr::STATE, Value::from("in_progress")), (attr::ORIGIN, Value::from("plan"))], "Revise the plan")).unwrap().node;
+        let c = message(turn(TurnStatus::Done), "C");
+        let current = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+        assert_eq!(app.snapshot(id).unwrap().get(current).unwrap().text, "C");
+        let cancelled = turn(TurnStatus::Cancelled);
+        app.retire(id, &app.binding(id).unwrap()).unwrap().await.unwrap();
+        app.resume(id, SessionConfig { mode: Some(SessionMode::Plan), ..Default::default() }).await.unwrap();
+        for _ in 0..fillers { writer.commit(Draft::set(cancelled, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
+        writer.commit(Draft::set_text(b, "B2")).unwrap();
+        let through = writer.seq();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+        }).await.unwrap();
+        let dom = app.snapshot(id).unwrap();
+        assert!(dom.get(step).is_some());
+        assert!(dom.get(c).is_some());
+        assert_eq!(dom.iter().filter(|node| node.is_waiting_decision() && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.as_str()))
+            .map(|node| node.id).collect::<Vec<_>>(), [current]);
+        writer.commit(Draft::remove(current)).unwrap();
+        let dom = app.snapshot(id).unwrap();
+        let cutoff = omgui_session::plan::ReviewWindow::new(&dom);
+        assert_eq!(cutoff.last_card(), current);
+        assert!(!cutoff.includes(&dom, dom.get(b).unwrap().parent));
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;

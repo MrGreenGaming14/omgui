@@ -62,3 +62,44 @@ async fn check_pre_step_edits(remove_oldest: bool) {
     writer.with_dom(|dom| assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["B"]));
     app.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn waiting_card_does_not_retain_obsolete_alternating_edits() {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([2; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
+    let id = "obsolete";
+    let mut feed = app.subscribe();
+    app.start("scripted", SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), approval_mode: Some("always-ask".into()), ..Default::default()
+    }).await.unwrap();
+    app.set_mode(id, SessionMode::Plan).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = || writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "")).unwrap().node;
+    let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+    let first = message(turn(), "first");
+    let second = message(turn(), "second");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !app.snapshot(id).unwrap().iter().any(|node| plan::is_app_plan(&app.snapshot(id).unwrap(), node.id)) {
+            feed.recv().await.unwrap();
+        }
+    }).await.unwrap();
+    let (_, mut projected) = writer.watch(|dom| ((), plan::ReviewWindow::new(dom)), Change::project, Revision::apply);
+    let answers = answer_lock(&app.slot(id).unwrap(), &app.binding(id).unwrap()).unwrap();
+    let guard = answers.lock().await;
+    for n in 0..8192 {
+        writer.commit(Draft::set_text(if n % 2 == 0 { first } else { second }, if n % 4 < 2 { "x" } else { "y" })).unwrap();
+    }
+    let batch = projected.recv().await.unwrap();
+    assert!(batch.reviews.is_empty());
+    assert!(batch.replay.is_none());
+    let through = writer.seq();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+    }).await.unwrap();
+    drop(guard);
+    let dom = app.snapshot(id).unwrap();
+    assert_eq!(dom.iter().filter(|node| node.is_waiting_decision() && plan::is_app_plan(&dom, node.id)).count(), 1);
+    app.shutdown().await.unwrap();
+}

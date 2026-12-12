@@ -58,26 +58,47 @@ fn is_open_step(node: &Node) -> bool {
     node.kind == ElementKind::Todo && app_step(node) && node.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str())
 }
 
-/// Only discard a ready turn if it predates every open step. A newer
-/// legacy step can disappear before the binding consults `open_step`.
-#[derive(Default)]
-pub struct ReviewWindow(std::cell::OnceCell<Option<NodeId>>);
+/// The journaled app review is the committed cutoff, independent of any
+/// observer installation. The host-only marker survives a removed card.
+pub struct ReviewWindow {
+    first_step: std::cell::OnceCell<Option<NodeId>>,
+    last_card: NodeId,
+}
 
 impl ReviewWindow {
+    pub fn new(dom: &Dom) -> Self {
+        let recorded = dom.root().and_then(|root| root.str_attr(attr::PLAN_REVIEWED))
+            .and_then(|id| id.parse::<u64>().ok()).map(NodeId).unwrap_or(NodeId::DOCUMENT);
+        let last_card = dom.iter().filter(|node| is_app_plan(dom, node.id)).map(|node| node.id)
+            .max().unwrap_or(NodeId::DOCUMENT).max(recorded);
+        Self { first_step: std::cell::OnceCell::new(), last_card }
+    }
+
+    pub fn last_card(&self) -> NodeId { self.last_card }
+
     pub fn includes(&self, dom: &Dom, turn: NodeId) -> bool {
-        self.0.get_or_init(|| {
+        turn > self.last_card && self.first_step.get_or_init(|| {
             dom.children(dom.root()?.id).filter(|node| is_open_step(node)).map(|node| node.id).min()
         }).is_none_or(|first| turn > first)
     }
 
-    /// Check touched nodes against the committed DOM, not intermediate batch
-    /// states. Recompute the minimum only when another ready edge needs it.
+    /// Committed batches, not intermediate edits, determine membership.
     pub fn committed(&mut self, dom: &Dom, patches: &[Patch]) {
-        let Some(&first) = self.0.get() else { return; };
+        for patch in patches {
+            if patch.node > self.last_card && is_app_plan(dom, patch.node) {
+                self.last_card = patch.node;
+            }
+        }
+        if patches.iter().any(|patch| matches!(&patch.op, Op::Set { name, .. } if name == attr::PLAN_REVIEWED))
+            && let Some(recorded) = dom.root().and_then(|root| root.str_attr(attr::PLAN_REVIEWED))
+                .and_then(|id| id.parse::<u64>().ok()).map(NodeId)
+        {
+            self.last_card = self.last_card.max(recorded);
+        }
+        let Some(&first) = self.first_step.get() else { return; };
         for patch in patches {
             if first.is_some_and(|id| patch.node > id) { continue; }
             let changed = match patch.op {
-                // A session removal also drops every step below it.
                 Op::Remove => first == Some(patch.node) || first.is_some_and(|id| !dom.contains(id)),
                 _ => {
                     let open = dom.get(patch.node).is_some_and(|node| is_open_step(node)
@@ -86,7 +107,7 @@ impl ReviewWindow {
                 }
             };
             if changed {
-                self.0.take();
+                self.first_step.take();
                 break;
             }
         }
@@ -112,7 +133,9 @@ pub fn end(dom: &Dom, sink: &dyn PatchSink) -> Result<()> {
 pub fn submit(sink: &dyn PatchSink, session: NodeId, step: NodeId, plan: &str) -> Result<NodeId> {
     sink.commit(Draft::set(step, attr::STATE, "done"))?;
     let attrs = [(attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")), (attr::CREATED, Value::Int(omgui_util::time::now_ms()))];
-    Ok(sink.commit(Draft::insert(session, ElementKind::Decision, attrs, plan))?.node)
+    let card = sink.commit(Draft::insert(session, ElementKind::Decision, attrs, plan))?.node;
+    sink.commit(Draft::set(session, attr::PLAN_REVIEWED, card.0.to_string()))?;
+    Ok(card)
 }
 
 pub fn is_app_plan(dom: &Dom, decision: NodeId) -> bool {

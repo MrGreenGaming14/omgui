@@ -543,19 +543,19 @@ impl Application {
             Some(creation) => self.library().publish(creation),
             None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open")).map(|live| live.writer),
         }?;
-        let ((seq, delegated, completed), revisions) = writer.watch(|dom| {
+        let ((seq, delegated, completed, last_card), revisions) = writer.watch(|dom| {
             let root = dom.root();
             let delegated = root.is_some_and(|node| node.attr(attr::DELEGATED_ACCESS).is_some());
-            let window = plan::ReviewWindow::default();
+            let window = plan::ReviewWindow::new(dom);
             let completed = completed_plan_turn(dom).filter(|turn| window.includes(dom, *turn));
-            ((dom.seq(), delegated, completed), window)
+            ((dom.seq(), delegated, completed, window.last_card()), window)
         }, Change::project, Revision::apply);
         let (begin, ready) = tokio::sync::oneshot::channel();
         let decisions = self.install_decision_watch(id, &running, &writer, delegated);
         let prompts = PromptQueue::default();
         let observer = BindingObserver {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
-            decisions: decisions.clone(), changed: prompts.changed.clone(), last_card: NodeId::DOCUMENT,
+            decisions: decisions.clone(), changed: prompts.changed.clone(), last_card,
         };
         let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, completed, revisions, ready));
         let exit_observer = {
@@ -1226,7 +1226,15 @@ impl Revision {
     fn apply(&mut self, window: &mut plan::ReviewWindow, dom: &Dom, patches: &[Patch], changes: &mut [(u64, Change)]) {
         self.seq = dom.seq();
         self.removed |= patches.iter().any(|patch| matches!(patch.op, Op::Remove));
+        let previous_card = window.last_card();
         window.committed(dom, patches);
+        let last_card = window.last_card();
+        if last_card != previous_card {
+            self.reviews.retain(|review| !matches!(review, Review::Plan(turn) | Review::Status(turn) if *turn <= last_card));
+            if let Some(tail) = &mut self.replay {
+                tail.ready.retain(|run| run.turn > last_card);
+            }
+        }
         for (seq, change) in changes {
             let review = match change {
                 Change::Rescan => { self.decisions = true; continue; }
@@ -1431,7 +1439,9 @@ async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: 
         {
             app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
         }
-    } else if done {
+    } else if done && event > observer.last_card
+        && writer.with_dom(|dom| plan::open_step(dom).is_some_and(|step| event > step))
+    {
         let Some(slot) = app.existing_slot(id) else { return; };
         let Ok(serial) = answer_lock(&slot, running) else { return; };
         let _answer = loop {
