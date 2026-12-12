@@ -15,8 +15,8 @@ import {
 } from '../shared/tools';
 import {
   CATALOG_PAGE, COLLAPSE_AT, COMPONENT_KINDS, NO_FILTERS, NO_OMP_MARKETPLACES, PREVIEW, addAllowedPath, actionFor,
-  availabilityLabel, availabilityTone, choosesScope, detailKey, groupCatalogs, hasComponent, hit, hostSummary, hostTarget,
-  installedLabel, narrowing, peerMatrix, pluginFacts, pluginVisible, sandboxEmptyText, sandboxRunSummary, scoped, serverStatus,
+  availabilityLabel, availabilityTone, choosesScope, detailKey, hit, hostSummary, hostTarget,
+  installedLabel, narrowing, peerMatrix, pluginFacts, shownPlugins, sandboxEmptyText, sandboxRunSummary, scoped, serverStatus,
   shownGroups, shownServers, utc, type PluginFilters, type StateFilter, type Tone, type ToolsSection,
 } from './toolsModel';
 import './tools.css';
@@ -813,13 +813,23 @@ function PeersSection({snapshot, query}: {snapshot: ToolsSnapshot; query: string
   </Card>;
 }
 
-interface HarnessSlot {
-  installed?: PluginListing;
-  installedError?: string;
-  catalogs?: PluginListing;
-  catalogsError?: string;
-  loadingInstalled?: boolean;
-  loadingCatalogs?: boolean;
+/** A reply can only update the entry that requested it. Refresh keeps the last good
+ * listing on failure, but clearing inspections retires even in-flight detail reads. */
+function usePluginReads<T>() {
+  const [entries, setEntries] = useState<Record<string, Load<T> & {pending?: Promise<T>}>>({});
+  async function read(key: string, pending: Promise<T>) {
+    setEntries(current => ({...current, [key]: {value: current[key]?.value, pending}}));
+    let result: Load<T>;
+    try {
+      result = {value: await pending};
+    } catch (cause) {
+      result = {error: String(cause)};
+    }
+    setEntries(current => current[key]?.pending === pending
+      ? {...current, [key]: {value: current[key].value, ...result}}
+      : current);
+  }
+  return {entries, read, clear: () => setEntries({})};
 }
 
 interface ActionState {
@@ -870,28 +880,8 @@ function PluginDetailsView({harness, project, row, details, onAction, busy}: {
   </Stack>;
 }
 
-function PluginRowView({harness, project, row, filters, query, details, open, onToggle, onAction, busy}: {
-  harness: PluginHarness; project: string; row: PluginRow; filters: PluginFilters; query: string;
-  details: Record<string, Load<PluginDetails>>; open: string | null;
-  onToggle: (key: string) => void; onAction: (harness: PluginHarness, row: PluginRow, capability: Capability) => void; busy: boolean;
-}) {
-  const key = detailKey(harness, row);
-  const expanded = open === key;
-  const found = details[key];
-  if (!pluginVisible(row, filters, query, found?.value)) return null;
-  return <li className="tools-plugin">
-    <button type="button" className="tools-plugin-row" aria-expanded={expanded} onClick={() => onToggle(key)}>
-      <strong>{row.name}</strong>
-      <code>{row.id}</code>
-      <Text as="span" type="inherit" color="inherit" className="tools-row-copy">{pluginFacts(row)}</Text>
-      <Text as="span" type="inherit" color="inherit" aria-hidden="true">{expanded ? '▴' : '▾'}</Text>
-    </button>
-    {expanded && <PluginDetailsView harness={harness} project={project} row={row} details={found} onAction={onAction} busy={busy} />}
-  </li>;
-}
-
 function PluginActionCard({state, harnessLabel, onConfirm, onCancel, onDone, onScope, onPreview, onCloseError}: {
-  state: ActionState; harnessLabel: (id: string) => string;
+  state: ActionState; harnessLabel: (id: PluginHarness) => string;
   onConfirm: (id: number) => void; onCancel: () => void; onDone: () => void;
   onScope: (scope: 'project' | 'user') => void; onPreview: () => void; onCloseError: () => void;
 }) {
@@ -947,75 +937,60 @@ function PluginActionCard({state, harnessLabel, onConfirm, onCancel, onDone, onS
 }
 
 function PluginsSection({project, query}: {project: string; query: string}) {
-  const [slots, setSlots] = useState<Partial<Record<PluginHarness, HarnessSlot>>>({});
-  const slotsRef = useRef(slots);
-  slotsRef.current = slots;
+  const installed = usePluginReads<PluginListing>();
+  const catalogs = usePluginReads<PluginListing>();
+  const details = usePluginReads<PluginDetails>();
+  const requested = useRef(new Set<PluginHarness>());
   const [filters, setFilters] = useState<PluginFilters>(NO_FILTERS);
   const [shownCatalogs, setShownCatalogs] = useState<Record<string, number>>({});
   const [openDetail, setOpenDetail] = useState<string | null>(null);
-  const [details, setDetails] = useState<Record<string, Load<PluginDetails>>>({});
   const [action, setAction] = useState<ActionState>({});
   const [marketplace, setMarketplace] = useState<{harness: PluginHarness; source: string} | null>(null);
 
-  const generation = useRef(0);
+  function loadCatalogs(id: PluginHarness) {
+    requested.current.add(id);
+    void catalogs.read(id, window.omgui.toolsPlugins(id, project, true));
+  }
 
-  const loadInstalled = useCallback(async (id: PluginHarness, current: number) => {
-    try {
-      const listing = await window.omgui.toolsPlugins(id, project, false);
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], installed: listing, loadingInstalled: false, installedError: undefined}}));
-    } catch (cause) {
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], loadingInstalled: false, installedError: String(cause)}}));
-    }
-  }, [project]);
-
-  const loadCatalogs = useCallback(async (id: PluginHarness, current: number) => {
-    setSlots(previous => ({...previous, [id]: {...previous[id], loadingCatalogs: true, catalogsError: undefined}}));
-    try {
-      const listing = await window.omgui.toolsPlugins(id, project, true);
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], catalogs: listing, loadingCatalogs: false, catalogsError: undefined}}));
-    } catch (cause) {
-      if (generation.current !== current) return;
-      setSlots(previous => ({...previous, [id]: {...previous[id], loadingCatalogs: false, catalogsError: String(cause)}}));
-    }
-  }, [project]);
-
-  useEffect(() => {
-    const current = ++generation.current;
-    setSlots(Object.fromEntries(PLUGIN_HARNESSES.map(id => [id, {loadingInstalled: true}])) as Record<PluginHarness, HarnessSlot>);
-    for (const id of PLUGIN_HARNESSES) void loadInstalled(id, current);
-  }, [loadInstalled]);
-
-  const label = useCallback((id: string) => (PLUGIN_HARNESSES.includes(id as PluginHarness)
-    ? slotsRef.current[id as PluginHarness]?.installed?.label ?? slotsRef.current[id as PluginHarness]?.catalogs?.label ?? HARNESS_LABELS[id as PluginHarness]
-    : id), []);
-
-  async function refreshPlugins() {
-    const current = generation.current;
-    setDetails({});
+  function refreshPlugins(harnesses: readonly PluginHarness[]) {
+    details.clear();
     setOpenDetail(null);
-    for (const id of PLUGIN_HARNESSES) {
-      void loadInstalled(id, current);
-      if (slotsRef.current[id]?.catalogs) void loadCatalogs(id, current);
+    for (const id of harnesses) {
+      void installed.read(id, window.omgui.toolsPlugins(id, project, false));
+      if (requested.current.has(id)) loadCatalogs(id);
     }
   }
 
-  async function toggleDetails(harness: PluginHarness, row: PluginRow) {
+  useEffect(() => {
+    // Showing the tile again must not start a remote catalog download.
+    requested.current.clear();
+    catalogs.clear();
+    refreshPlugins(PLUGIN_HARNESSES);
+  }, [project]);
+
+  function label(id: PluginHarness) {
+    return installed.entries[id]?.value?.label ?? catalogs.entries[id]?.value?.label ?? HARNESS_LABELS[id] ?? id;
+  }
+
+  function pluginRow(harness: PluginHarness, row: PluginRow) {
     const key = detailKey(harness, row);
-    if (openDetail === key) {
-      setOpenDetail(null);
-      return;
+    const expanded = openDetail === key;
+    const found = details.entries[key];
+    function toggle() {
+      setOpenDetail(expanded ? null : key);
+      if (!expanded && !row.details && !found) {
+        void details.read(key, window.omgui.toolsPluginDetails(harness, project, row.id, row.scope));
+      }
     }
-    setOpenDetail(key);
-    if (row.details || details[key]?.value || details[key]?.error) return;
-    try {
-      const found = await window.omgui.toolsPluginDetails(harness, project, row.id, row.scope);
-      setDetails(current => ({...current, [key]: {value: found}}));
-    } catch (cause) {
-      setDetails(current => ({...current, [key]: {error: String(cause)}}));
-    }
+    return <li key={key} className="tools-plugin">
+      <button type="button" className="tools-plugin-row" aria-expanded={expanded} onClick={toggle}>
+        <strong>{row.name}</strong>
+        <code>{row.id}</code>
+        <Text as="span" type="inherit" color="inherit" className="tools-row-copy">{pluginFacts(row)}</Text>
+        <Text as="span" type="inherit" color="inherit" aria-hidden="true">{expanded ? '▴' : '▾'}</Text>
+      </button>
+      {expanded && <PluginDetailsView harness={harness} project={project} row={row} details={found} onAction={act} busy={!!action.running} />}
+    </li>;
   }
 
   async function preview(planned: PluginAction) {
@@ -1049,11 +1024,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
         return;
       }
       setAction({outcome});
-      const current = generation.current;
-      void loadInstalled(outcome.harness, current);
-      if (slotsRef.current[outcome.harness]?.catalogs) void loadCatalogs(outcome.harness, current);
-      setDetails({});
-      setOpenDetail(null);
+      refreshPlugins([outcome.harness]);
     } catch (cause) {
       setAction({error: String(cause)});
     }
@@ -1068,45 +1039,27 @@ function PluginsSection({project, query}: {project: string; query: string}) {
 
   const catalogNames = useMemo(() => {
     const names = new Set<string>();
-    for (const slot of Object.values(slots)) {
-      for (const listing of [slot?.installed, slot?.catalogs]) {
-        for (const row of listing?.rows ?? []) if (row.catalog) names.add(row.catalog);
+    for (const id of PLUGIN_HARNESSES) {
+      for (const listing of [installed.entries[id], catalogs.entries[id]]) {
+        for (const row of listing?.value?.rows ?? []) if (row.catalog) names.add(row.catalog);
       }
     }
     return [...names].sort();
-  }, [slots]);
+  }, [installed.entries, catalogs.entries]);
 
   const filterNarrowing = narrowing(filters, query);
-  const activeHarness = (id: PluginHarness) => filters.harness === null || filters.harness === id;
-  const visible = (id: PluginHarness, row: PluginRow) => pluginVisible(row, filters, query, details[detailKey(id, row)]?.value);
-  const showCatalog = (id: PluginHarness, catalog: string) => filterNarrowing || shownCatalogs[`${id}:${catalog}`] !== undefined;
-  const catalogLimit = (id: PluginHarness, catalog: string) => shownCatalogs[`${id}:${catalog}`] ?? 0;
+  const catalogsMissing = filterNarrowing ? PLUGIN_HARNESSES
+    .filter(id => id !== 'antigravity' && !catalogs.entries[id]?.value && !catalogs.entries[id]?.pending)
+    .map(id => HARNESS_LABELS[id]) : [];
+  const results = useMemo(() => PLUGIN_HARNESSES
+    .filter(id => !filters.harness || filters.harness === id)
+    .map(id => ({
+      id,
+      ...shownPlugins(id, installed.entries[id]?.value?.rows ?? [], catalogs.entries[id]?.value?.rows ?? [], filters, query, details.entries),
+    })), [installed.entries, catalogs.entries, details.entries, filters, query]);
+  const uninspected = results.reduce((sum, result) => sum + result.uninspected, 0);
 
-  function missingCatalogs(): string[] {
-    return PLUGIN_HARNESSES.filter(id => id !== 'antigravity' && !slotsRef.current[id]?.catalogs && !slotsRef.current[id]?.loadingCatalogs)
-      .map(id => HARNESS_LABELS[id]);
-  }
-
-  function uninspectedCount(): number {
-    const kind = filters.component;
-    if (!kind) return 0;
-    let count = 0;
-    for (const id of PLUGIN_HARNESSES) {
-      if (!activeHarness(id)) continue;
-      const candidates = [...(slots[id]?.installed?.rows ?? []), ...(slots[id]?.catalogs?.rows ?? [])];
-      for (const row of candidates) {
-        if (!pluginVisible(row, {...filters, component: null}, query, details[detailKey(id, row)]?.value)) continue;
-        if (hasComponent(row.details ?? details[detailKey(id, row)]?.value, kind) === undefined) count++;
-      }
-    }
-    return count;
-  }
-
-  const catalogsMissing = filterNarrowing ? missingCatalogs() : [];
-  const uninspected = filters.component && filterNarrowing ? uninspectedCount() : 0;
-
-  const capabilityRows = (id: PluginHarness): ReactNode => {
-    const capabilities = slots[id]?.installed?.capabilities ?? slots[id]?.catalogs?.capabilities ?? [];
+  const capabilityRows = (id: PluginHarness, capabilities: Capability[]): ReactNode => {
     return capabilities.map(capability => {
       if (capability.mode === 'native' && capability.kind === 'addMarketplace' && id === 'omp') {
         return <Button key={capability.kind} size="sm" variant="secondary" label="Add marketplace"
@@ -1121,21 +1074,20 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     });
   };
 
-  const cards = PLUGIN_HARNESSES.filter(activeHarness).map(id => {
-    const slot = slots[id] ?? {};
-    const catalogs = slot.catalogs;
-    const groups = catalogs ? groupCatalogs(catalogs.rows) : [];
-    return <Card key={id} title={label(id)} count={slot.installed?.rows.length}>
-      {slot.installed?.cwd && <Text type="supporting" color="secondary" className="tools-mono">{slot.installed.cwd}</Text>}
-      {slot.loadingInstalled && !slot.installed && <Note>Reading plugins…</Note>}
-      {slot.installedError && <Alert>{slot.installedError}</Alert>}
-      {slot.installed && <>
+  const cards = results.map(({id, rows, groups}) => {
+    const local = installed.entries[id];
+    const available = catalogs.entries[id];
+    const listing = local?.value;
+    const catalog = available?.value;
+    return <Card key={id} title={label(id)} count={listing?.rows.length}>
+      {listing?.cwd && <Text type="supporting" color="secondary" className="tools-mono">{listing.cwd}</Text>}
+      {local?.pending && !listing && <Note>Reading plugins…</Note>}
+      {local?.error && <Alert>{local.error}</Alert>}
+      {listing && <>
         <Heading level={4}>Installed</Heading>
-        {slot.installed.rows.length === 0 && <Note>No plugins installed</Note>}
-        <ul className="tools-list">{slot.installed.rows.map(row => <PluginRowView key={`${row.id}:${row.scope ?? ''}`}
-          harness={id} project={project} row={row} filters={filters} query={query} details={details} open={openDetail}
-          onToggle={key => void toggleDetails(id, row)} onAction={act} busy={action.running ?? false} />)}</ul>
-        {slot.installed.notices.map(note => <Note key={note}>{note}</Note>)}
+        {listing.rows.length === 0 && <Note>No plugins installed</Note>}
+        <ul className="tools-list">{rows.map(row => pluginRow(id, row))}</ul>
+        {listing.notices.map(note => <Note key={note}>{note}</Note>)}
       </>}
       {id === 'antigravity' ? <>
         <Heading level={4}>Available</Heading>
@@ -1147,39 +1099,37 @@ function PluginsSection({project, query}: {project: string; query: string}) {
         </Stack>
       </> : <>
         <Heading level={4}>Available</Heading>
-        {slot.loadingCatalogs && <Note>Reading catalogs…</Note>}
-        {slot.catalogsError && <Alert>{slot.catalogsError}</Alert>}
-        {!slot.catalogs && !slot.loadingCatalogs && !slot.catalogsError && <>
+        {available?.pending && <Note>Reading catalogs…</Note>}
+        {available?.error && <Alert>{available.error}</Alert>}
+        {!available && <>
           <Note>Catalogs load on request.</Note>
-          <Button size="sm" variant="secondary" label="Show catalogs" onClick={() => void loadCatalogs(id, generation.current)} />
+          <Button size="sm" variant="secondary" label="Show catalogs" onClick={() => loadCatalogs(id)} />
         </>}
         {groups.map(group => {
-          const matched = filterNarrowing ? group.rows.filter(row => visible(id, row)).length : group.rows.length;
-          if (filterNarrowing && matched === 0) return null;
-          const open = showCatalog(id, group.name);
-          const limit = Math.min(catalogLimit(id, group.name) || CATALOG_PAGE, matched);
-          const rows = filterNarrowing ? group.rows.filter(row => visible(id, row)).slice(0, limit) : group.rows.slice(0, limit);
+          const key = `${id}:${group.name}`;
+          const matched = group.rows.length;
+          const open = filterNarrowing || shownCatalogs[key] !== undefined;
+          const limit = shownCatalogs[key] ?? CATALOG_PAGE;
           return <Stack key={group.name} className="tools-catalog" style={{display: 'grid'}}>
             <Button size="sm" variant="ghost" label={`${open ? '▾' : '▸'} ${group.name} · ${matched} ${matched === 1 ? 'plugin' : 'plugins'}`}
               onClick={() => setShownCatalogs(current => {
-                const key = `${id}:${group.name}`;
                 const next = {...current};
                 if (open) delete next[key]; else next[key] = CATALOG_PAGE;
                 return next;
               })} />
             {open && <>
-              <ul className="tools-list">{rows.map(row => <PluginRowView key={`${row.id}:${row.scope ?? ''}`}
-                harness={id} project={project} row={row} filters={filters} query={query} details={details} open={openDetail}
-                onToggle={key => void toggleDetails(id, row)} onAction={act} busy={action.running ?? false} />)}</ul>
+              <ul className="tools-list">
+                {(matched > limit ? group.rows.slice(0, limit) : group.rows).map(row => pluginRow(id, row))}
+              </ul>
               {matched > limit && <Button size="sm" variant="ghost" label={`Show ${Math.min(CATALOG_PAGE, matched - limit)} more (${matched - limit} left)`}
-                onClick={() => setShownCatalogs(current => ({...current, [`${id}:${group.name}`]: limit + CATALOG_PAGE}))} />}
+                onClick={() => setShownCatalogs(current => ({...current, [key]: limit + CATALOG_PAGE}))} />}
             </>}
           </Stack>;
         })}
-        {catalogs && groups.length === 0 && catalogs.notices.length === 0 && <Note>No plugins available</Note>}
-        {catalogs?.notices.map(note => <Note key={note}>{note}</Note>)}
+        {catalog && catalog.rows.length === 0 && catalog.notices.length === 0 && <Note>No plugins available</Note>}
+        {catalog?.notices.map(note => <Note key={note}>{note}</Note>)}
       </>}
-      <Stack direction="horizontal" className="tools-actions">{capabilityRows(id)}</Stack>
+      <Stack direction="horizontal" className="tools-actions">{capabilityRows(id, listing?.capabilities ?? catalog?.capabilities ?? [])}</Stack>
       {marketplace?.harness === id && <form className="tools-form" onSubmit={event => {
         event.preventDefault();
         const source = marketplace.source.trim();
@@ -1199,7 +1149,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
           <Button type="button" size="sm" variant="ghost" label="Cancel" onClick={() => setMarketplace(null)} />
         </Stack>
       </form>}
-      {slots[id]?.catalogs?.notices.includes(NO_OMP_MARKETPLACES) && id === 'omp'
+      {catalog?.notices.includes(NO_OMP_MARKETPLACES) && id === 'omp'
         && <Note>omp has no central plugin store. Add a marketplace you trust to browse its plugins.</Note>}
     </Card>;
   });
@@ -1210,25 +1160,25 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   ];
   return <>
     <Stack direction="horizontal" className="tools-toolbar">
-      <Button size="sm" variant="secondary" label="Refresh" onClick={() => void refreshPlugins()} />
+      <Button size="sm" variant="secondary" label="Refresh" onClick={() => refreshPlugins(PLUGIN_HARNESSES)} />
       <label>Harness
-        <select value={filters.harness ?? ''} onChange={event => setFilters(current => ({...current, harness: (event.currentTarget.value || null) as PluginHarness | null}))}>
+        <select value={filters.harness ?? ''} onChange={event => setFilters({...filters, harness: (event.currentTarget.value || null) as PluginHarness | null})}>
           {allHarnesses.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
         </select>
       </label>
       <label>State
-        <select value={filters.state} onChange={event => setFilters(current => ({...current, state: event.currentTarget.value as StateFilter}))}>
+        <select value={filters.state} onChange={event => setFilters({...filters, state: event.currentTarget.value as StateFilter})}>
           {states.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
         </select>
       </label>
       <label>Catalog
-        <select value={filters.catalog ?? ''} onChange={event => setFilters(current => ({...current, catalog: event.currentTarget.value || null}))}>
+        <select value={filters.catalog ?? ''} onChange={event => setFilters({...filters, catalog: event.currentTarget.value || null})}>
           <option value="">All catalogs</option>
           {catalogNames.map(name => <option key={name} value={name}>{name}</option>)}
         </select>
       </label>
       <label>Component
-        <select value={filters.component ?? ''} onChange={event => setFilters(current => ({...current, component: event.currentTarget.value || null}))}>
+        <select value={filters.component ?? ''} onChange={event => setFilters({...filters, component: event.currentTarget.value || null})}>
           <option value="">Any component</option>
           {COMPONENT_KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}
         </select>
@@ -1335,7 +1285,7 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
       onToggle={toggle} busy={busy} />}
     {section === 'servers' && <ServersSection servers={value.servers} serversError={value.serversError} project={project} query={query}
       busy={busy} onToggle={toggle} onAction={(name, action) => void change(() => window.omgui.toolsServerAction(name, action))} />}
-    {section === 'plugins' && <PluginsSection project={project} query={query} />}
+    {section === 'plugins' && <PluginsSection key={project} project={project} query={query} />}
     {section === 'hosts' && <HostsSection hosts={value.hosts} query={query} busy={busy} />}
     {section === 'peers' && <PeersSection snapshot={value} query={query} />}
   </Stack>;

@@ -117,7 +117,9 @@ export function groupCatalogs(rows: PluginRow[]): CatalogGroup[] {
   const groups = new Map<string, PluginRow[]>();
   for (const row of rows) {
     const name = row.catalog ?? OTHER_CATALOG;
-    groups.set(name, [...groups.get(name) ?? [], row]);
+    const group = groups.get(name);
+    if (group) group.push(row);
+    else groups.set(name, [row]);
   }
   return [...groups].sort(([a], [b]) => a.localeCompare(b))
     .map(([name, rows]) => ({name, rows: rows.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))}));
@@ -132,16 +134,38 @@ export function hasComponent(details: PluginDetails | null | undefined, kind: st
   return details?.components?.some(component => component.kind === kind);
 }
 
-export function pluginVisible(row: PluginRow, filters: PluginFilters, query: string, details: PluginDetails | null | undefined): boolean {
+function pluginMatch(row: PluginRow, filters: PluginFilters, query: string, details?: PluginDetails): boolean | undefined {
   if (filters.state === 'installed' && !isInstalled(row)) return false;
   if (filters.state === 'missing' && isInstalled(row)) return false;
   if (filters.catalog !== null && row.catalog !== filters.catalog) return false;
   if (!hit(query, row.name, row.id, row.publisher, row.description, row.catalog)) return false;
-  return filters.component === null || hasComponent(row.details ?? details, filters.component) === true;
+  return filters.component === null || hasComponent(row.details ?? details, filters.component);
+}
+
+/** Only rows matching the rest of the search can be missing a component inspection. */
+export function shownPlugins(
+  harness: PluginHarness, installed: PluginRow[], available: PluginRow[], filters: PluginFilters, query: string,
+  details: Record<string, {value?: PluginDetails}>,
+) {
+  let uninspected = 0;
+  function matches(row: PluginRow) {
+    const inspected = filters.component && !row.details ? details[detailKey(harness, row)]?.value : undefined;
+    const match = pluginMatch(row, filters, query, inspected);
+    if (match === undefined) uninspected++;
+    return match;
+  }
+  const filtering = filtersRows(filters, query);
+  const rows = filtering ? installed.filter(matches) : installed;
+  const groups = groupCatalogs(filtering ? available.filter(matches) : available);
+  return {rows, groups, uninspected};
+}
+
+function filtersRows(filters: PluginFilters, query: string): boolean {
+  return Boolean(query.trim()) || filters.state !== 'any' || filters.catalog !== null || filters.component !== null;
 }
 
 export function narrowing(filters: PluginFilters, query: string): boolean {
-  return Boolean(query.trim()) || filters.harness !== null || filters.state !== 'any' || filters.catalog !== null || filters.component !== null;
+  return filters.harness !== null || filtersRows(filters, query);
 }
 
 export function installedLabel(row: PluginRow): string {
