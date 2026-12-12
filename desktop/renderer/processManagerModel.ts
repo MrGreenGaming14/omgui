@@ -74,26 +74,81 @@ export function groupCpuPercent(
   return computeCpuPercent(next.usage.cpuUsec, prior.usage.cpuUsec, elapsedMs);
 }
 
-export function formatPressureSummary(pressure: WorkloadPressure): {
+export function formatPressureSummary(pressure: WorkloadPressure, admission: WorkloadSnapshot['admission']): {
   label: string;
   tone: 'normal' | 'warn' | 'danger';
 } {
   if (!pressure.available) {
-    return {label: 'Memory pressure unavailable · admitting launches', tone: 'warn'};
+    return {
+      label: admission?.recovering
+        ? 'Memory pressure unavailable · resuming queued background launches gradually'
+        : 'Memory pressure unavailable',
+      tone: 'warn',
+    };
+  }
+  if (admission?.recovering && pressure.state !== 'hold') {
+    return {label: 'Recovering · resuming queued background launches gradually', tone: 'warn'};
   }
   switch (pressure.state) {
     case 'normal':
-      return {label: 'Normal · admitting launches', tone: 'normal'};
+      return {label: 'Normal · no memory-pressure delay', tone: 'normal'};
     case 'watch':
-      return {label: 'Watch · admitting launches while memory is under pressure', tone: 'warn'};
+      return {label: 'Watch · no memory-pressure delay', tone: 'warn'};
     case 'hold':
       return pressure.enforce
         ? {label: 'Hold · queuing new background launches', tone: 'danger'}
-        : {label: 'Hold (shadow mode) · launches would queue; still admitting', tone: 'warn'};
+        : {label: 'Hold (shadow mode) · memory pressure would defer launches', tone: 'warn'};
   }
 }
 
-export function formatPressureDetails(pressure: WorkloadPressure): string | null {
+export function formatAdmission(admission: WorkloadSnapshot['admission']): string {
+  if (!admission) return 'Launch queue unavailable';
+  const {delegates, launchReviews, jamAgents, jamPrograms, shadowWouldDefer} = admission;
+  const queued = delegates + launchReviews + jamAgents + jamPrograms;
+  return `Queued: ${queued} · Delegates ${delegates} · Launch reviews ${launchReviews} · Jam agents ${jamAgents} · Jam programs ${jamPrograms} · Shadow would have deferred: ${shadowWouldDefer}`;
+}
+
+export function formatLargestWorkload(sample: WorkloadSnapshot): string | null {
+  if (sample.largestGroupId === null) return null;
+  const group = sample.groups.find(group => group.id === sample.largestGroupId);
+  if (!group) return null;
+  const charge = group.usage.memory;
+  // The parent and leaf cgroups are read separately, so a racing sample can exceed the total.
+  const share = sample.total.memory > 0 && charge <= sample.total.memory
+    ? ` (${(100 * charge / sample.total.memory).toFixed(1)}% of shared charge)`
+    : '';
+  return `Largest cgroup charge: ${group.label} · ${formatBytes(charge)}${share}`;
+}
+
+function reading(bytes: number | null, missing = '—'): string {
+  return bytes === null ? missing : formatBytes(bytes);
+}
+
+export function formatCgroupPressure(pressure: WorkloadPressure) {
+  const {memoryCurrentBytes, memoryHighBytes, swapCurrentBytes, swapMaxBytes,
+    memoryHighEvents, memoryHighDelta, oomKillCount} = pressure;
+  const delta = memoryHighDelta === null ? '—' : `+${memoryHighDelta}`;
+  // The reader reports both a missing file and the kernel's "max" as null.
+  const noLimit = 'unlimited or unavailable';
+  return {
+    memory: `memory.current ${reading(memoryCurrentBytes)} · memory.high ${reading(memoryHighBytes, noLimit)}`,
+    swap: `Swap current ${reading(swapCurrentBytes)} · Swap limit ${reading(swapMaxBytes, noLimit)}`,
+    events: `memory.high events: ${memoryHighEvents ?? '—'} · Since last pressure sample: ${delta} · Kernel OOM kills: ${oomKillCount ?? '—'}`,
+  };
+}
+
+const psiLabels = {omgui: 'omgui cgroup', current_cgroup: 'Current cgroup', host: 'Host'};
+const pressureReasons = {
+  sustained_memory_stalls: 'Sustained memory stalls',
+  low_memory_headroom: 'Low memory headroom',
+  sustained_memory_pressure: 'Sustained memory pressure',
+  sustained_workload_reclaim: 'Sustained workload reclaim',
+  oom_kill: 'Kernel OOM kill in the workload budget',
+  recovered: 'Pressure subsided',
+  scope_changed: 'Cgroup scope changed',
+} satisfies Record<NonNullable<WorkloadPressure['lastReason']>, string>;
+
+export function formatPressureDetails(pressure: WorkloadPressure): string {
   const parts: string[] = [];
   if (pressure.hostHeadroomPct !== null) {
     parts.push(`Host headroom ${pressure.hostHeadroomPct.toFixed(1)}%`);
@@ -101,16 +156,16 @@ export function formatPressureDetails(pressure: WorkloadPressure): string | null
   if (pressure.cgroupHeadroomPct !== null) {
     parts.push(`Cgroup headroom ${pressure.cgroupHeadroomPct.toFixed(1)}%`);
   }
-  if (pressure.memorySomeAvg10Pct !== null || pressure.memoryFullAvg10Pct !== null) {
-    const some = pressure.memorySomeAvg10Pct === null ? '—' : `${pressure.memorySomeAvg10Pct.toFixed(1)}%`;
-    const full = pressure.memoryFullAvg10Pct === null ? '—' : `${pressure.memoryFullAvg10Pct.toFixed(1)}%`;
-    parts.push(`PSI avg10 some/full ${some} / ${full}`);
-  }
-  return parts.length > 0 ? parts.join(' · ') : null;
+  const some = pressure.memorySomeAvg10Pct === null ? '—' : `${pressure.memorySomeAvg10Pct.toFixed(2)}%`;
+  const full = pressure.memoryFullAvg10Pct === null ? '—' : `${pressure.memoryFullAvg10Pct.toFixed(2)}%`;
+  const scope = pressure.psiScope === null ? 'Memory' : psiLabels[pressure.psiScope];
+  parts.push(`${scope} PSI avg10 · some ${some} · full ${full}`);
+  if (pressure.lastReason !== null) parts.push(`Last transition: ${pressureReasons[pressure.lastReason]}`);
+  return parts.join(' · ');
 }
 
 export function formatEventsSummary(usage: WorkloadUsage): string {
-  return `Task limit hits: ${usage.taskLimitHits} · Memory throttles: ${usage.memoryThrottles} · OOM kills: ${usage.oomKills}`;
+  return `Task limit hits: ${usage.taskLimitHits} · memory.high events: ${usage.memoryThrottles} · Kernel OOM kills: ${usage.oomKills}`;
 }
 
 export function ownerKindLabel(owner: WorkloadOwner): string {

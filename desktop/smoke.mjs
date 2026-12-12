@@ -24,6 +24,7 @@ import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from
 import {exerciseInterop} from './interop-smoke.mjs';
 import {exerciseComposer} from './composer-smoke.mjs';
 import {exerciseChat, seedChat} from './chat-smoke.mjs';
+import {exerciseProcessManager} from './process-manager-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -56,6 +57,7 @@ const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
 const chatOnly = process.argv.includes('--chat-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
+const processManagerOnly = process.argv.includes('--process-manager-only');
 const themeFallbackOnly = process.argv.includes('--theme-fallback-only');
 const settingsScrollOnly = process.argv.includes('--settings-scroll-only');
 
@@ -176,6 +178,12 @@ async function launch() {
     if (layoutTemplatesOnly) {
       return await childRun('Desktop layout templates smoke', electron,
         ['--disable-background-networking', script, '--layout-templates-only'], electronEnv, 20_000);
+    }
+    if (processManagerOnly) {
+      await childRun('Desktop Process Manager smoke', electron,
+        ['--disable-background-networking', script, '--process-manager-only'], electronEnv, 25_000, {processGroup: true});
+      console.log('Process Manager passed: native snapshot, then synthetic shadow, hold, recovery and unavailable readings');
+      return;
     }
     if (sandboxProvidersOnly) {
       await childRun('Desktop Sandbox providers smoke', electron,
@@ -757,12 +765,12 @@ async function viewport(window, width, height, compact) {
     }, width, height, compact);
 }
 
-async function screenshot(contents, variant) {
+async function screenshot(contents, variant, rect) {
   const target = process.env.OMGUI_SCREENSHOT;
   if (!target) return;
   const suffix = extname(target);
   const path = variant ? `${target.slice(0, target.length - suffix.length)}-${variant}${suffix || '.png'}` : target;
-  const image = await contents.capturePage();
+  const image = await contents.capturePage(rect);
   assert.ok(!image.isEmpty(), `Chromium returned no screenshot for ${path}`);
   await mkdir(dirname(path), {recursive: true});
   await writeFile(path, image.toPNG());
@@ -2448,7 +2456,7 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || composerOnly || chatOnly || approvalScopeOnly ||
+      sandboxProvidersOnly || processManagerOnly || sessionSummaryOnly || composerOnly || chatOnly || approvalScopeOnly ||
       settingsScrollOnly || themeFallbackOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
@@ -2475,6 +2483,15 @@ function runInElectron() {
       }
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (layoutTemplatesOnly) return exerciseLayoutTemplates(window);
+      if (processManagerOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseProcessManager(contents, require('electron').ipcMain, tileUI);
+      }
       if (settingsScrollOnly) {
         const input = window.webContents.debugger;
         input.attach('1.3');
@@ -2697,7 +2714,7 @@ function runInElectron() {
         else app.quit();
       }, async error => {
         try {
-          await screenshot(window.webContents, 'failure');
+          if (!processManagerOnly) await screenshot(window.webContents, 'failure');
         } catch (captureError) {
           console.error('Unable to capture smoke failure screenshot:', captureError);
         }
