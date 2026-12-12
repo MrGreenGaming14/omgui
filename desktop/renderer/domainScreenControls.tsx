@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
@@ -9,7 +9,7 @@ export type SessionTarget = {session: string | null; harness: string | null; pro
 const POLL_MS = 1_500;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
-export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp?: () => Promise<string>) {
+export function useDomainResource<T>(load: () => Promise<T>, poll: boolean | RefObject<HTMLElement | null> = false, stamp?: () => Promise<string>) {
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -19,6 +19,10 @@ export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp
     let reading = false;
     async function read(background: boolean) {
       if (reading) return;
+      // Detaching moves the same DOM subtree between documents without remounting it.
+      if (typeof poll !== 'boolean') {
+        if (poll.current?.ownerDocument.hidden !== false) return;
+      } else if (background && document.hidden) return;
       reading = true;
       const started = generation.current;
       try {
@@ -34,7 +38,7 @@ export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp
       } finally { reading = false; }
     }
     void read(false);
-    const timer = poll ? setInterval(() => { if (!document.hidden) void read(true); }, POLL_MS) : undefined;
+    const timer = poll ? setInterval(() => void read(true), POLL_MS) : undefined;
     return () => { active = false; clearInterval(timer); };
   }, [load, poll, refresh, stamp]);
   return {
@@ -49,9 +53,11 @@ export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp
   };
 }
 
-export function Screen({title, children, embedded = false}: {title: string; children: ReactNode; embedded?: boolean}) {
+export function Screen({title, children, embedded = false, ref}: {
+  title: string; children: ReactNode; embedded?: boolean; ref?: RefObject<HTMLElement | null>;
+}) {
   const body = <><Heading level={2}>{title}</Heading>{children}</>;
-  return embedded ? body : <VStack className="preferences-panel standalone-domain" gap={3} role="region" aria-label={title}>{body}</VStack>;
+  return embedded ? body : <VStack ref={ref} className="preferences-panel standalone-domain" gap={3} role="region" aria-label={title}>{body}</VStack>;
 }
 
 export function Feedback({error, notice}: {error?: string; notice?: string}) {

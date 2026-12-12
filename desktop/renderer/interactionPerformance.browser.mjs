@@ -284,6 +284,44 @@ if (process.versions.electron) {
     await run(`edit(() => type('#tile textarea', 'test/large')); remoteButton('Save model role').click();
       until(() => $('#tile [role=status]')?.textContent === 'Model role saved.')`);
     assert.deepEqual(await run('role.candidates'), ['test/large']);
+
+    await run(`workflows('first'); until(() => remoteButton('Edit RAW') && $('#preview select'))`);
+    await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea[rows]'))`);
+    const external = await run('agentReads');
+    await run(`workflows('elsewhere'); window.workflowPoll = Promise.withResolvers(); workflowPoll.promise`);
+    await run('settle()');
+    assert.equal(await run('agentReads'), external, 'editing external Markdown stops agent listings');
+    await run(`remoteButton('Edit ROUTE').click(); until(() => $('#preview select'))`);
+    await run(`edit(() => type('#preview textarea', 'keep my draft')); workflows('slow'); workflows('failed');
+      until(() => remoteButton('Retry'))`);
+    assert.match(await run(`$('#preview [role=alert]').textContent`), /listing unavailable/);
+    await run(`workflows('replacement'); until(() => $('#preview').innerText.includes('replacement'))`);
+    await run(`slowAgents.resolve({agents:[{name:'stale', enabled:true}]}); settle()`);
+    const routing = await run(`$('#preview').innerText`);
+    assert.doesNotMatch(routing, /stale|replacement \(disabled/);
+    assert.match(routing, /missing \(disabled or unavailable\)/);
+    assert.match(routing, /off \(disabled or unavailable\)/);
+    await run(`window.child = open('about:blank'); child.opener = null; child.document.body.append($('#preview'));
+      window.nextListing = Promise.withResolvers(); until(() => !child.document.hidden)`);
+    const popup = BrowserWindow.getAllWindows().find(other => other !== window);
+    popup.hide();
+    await run(`until(() => child.document.hidden)`);
+    const hidden = await run('agentReads');
+    await run(`workflows('detached'); settle()`);
+    assert.equal(await run('agentReads'), hidden, 'a session change cannot start a hidden listing');
+    popup.show();
+    window.hide();
+    await run('nextListing.promise');
+    window.show();
+    await run(`until(() => child.document.body.innerText.includes('renamed'))`);
+    assert.equal(await run(`child.document.querySelector('textarea').value`), 'keep my draft');
+    await run(`document.body.append(child.document.querySelector('#preview')); child.close();
+      remoteButton('Save workflow').click(); until(() => window.pendingSave)`);
+    window.hide();
+    await run(`pendingSave.resolve({revision:'saved', workflows:[savedWorkflow]})`);
+    window.show();
+    await run(`until(() => $('#preview').innerText.includes('Workflow saved.'))`);
+    assert.equal(await run(`$('#preview textarea').value`), 'keep my draft');
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -309,6 +347,7 @@ if (process.versions.electron) {
         import {PeersTile} from './renderer/PeersPanel';
         import {RemoteShellPanel} from './renderer/RemoteShellPanel';
         import {ModelRoles} from './renderer/PreferencesPanel';
+        import {WorkflowsScreen} from './renderer/WorkflowsScreen';
         import {TileWorkbench} from './renderer/tiling/TileWorkbench';
         import {defaultLayout} from './shared/layout';
         import {JamGraph} from './renderer/JamGraph';
@@ -388,6 +427,9 @@ if (process.versions.electron) {
           tiles={new Proxy({'jam.graph': () => <JamGraph run={graph} act={async action => { actions.push(action); }} />,
             notes: () => <NotesPanel project="project" />}, {get: (tiles, tile) => tiles[tile] ?? (() => null)})} />));
         const preview = createRoot($('#preview'));
+        window.agentReads = 0;
+        window.slowAgents = Promise.withResolvers();
+        window.workflows = session => edit(() => preview.render(<WorkflowsScreen session={session} harness="omp"/>));
         window.roleReads = 0;
         window.role = {candidates:['test/small'], fallbacks:['test/old']};
         window.roles = (...visible) => edit(() => preview.render(['tile', 'dialog'].map(id =>
@@ -402,6 +444,30 @@ if (process.versions.electron) {
         window.peerSnapshot = () => ({node:{running:false}, tailscale:{mode:'off', hostname:'', sshRouting:false},
           peers:[], nearby:[], remoteSessions:[], sharedFolders:[], resources:[], grants:[], screen:window.peerScreen});
         Object.assign(window.omgui, {
+          async modelsCatalog() { return {roles:[], models:[]}; },
+          async workflowEdit(revision, {workflow}) {
+            window.savedWorkflow = workflow;
+            window.pendingSave = Promise.withResolvers();
+            return window.pendingSave.promise;
+          },
+          async workflowDefinitions() {
+            window.workflowPoll?.resolve();
+            return {revision:'base', workflows:[
+              {role:'RAW', models:[], rules:{kind:'external', text:'Raw'}},
+              {role:'ROUTE', models:[], rules:{kind:'managed', name:'Route', description:'', allowed:['missing'],
+                disallowed:[], routing:[], notes:'', steps:[], blocks:[]}},
+            ]};
+          },
+          async agentDefinitions({session}) {
+            window.agentReads++;
+            if (session === 'slow') return window.slowAgents.promise;
+            if (session === 'failed') throw Error('listing unavailable');
+            if (document.hidden && window.child && !child.closed && !child.document.hidden) {
+              window.nextListing.resolve();
+              return {agents:[{name:'renamed', enabled:true}]};
+            }
+            return {agents:[{name:session, enabled:true}, {name:session, enabled:false}, {name:'off', enabled:false}]};
+          },
           async preferencesModelRoles() {
             window.roleReads++;
             return [{role:'default', ...window.role}];
