@@ -202,6 +202,14 @@ pub struct UsageParent {
     pub session_file: Option<PathBuf>,
 }
 
+/// A session-scoped route to the app's shared language server. Never log its credential.
+#[derive(Clone)]
+pub struct LspBroker {
+    pub command: PathBuf,
+    pub endpoint: std::net::SocketAddr,
+    pub token: String,
+}
+
 #[derive(Clone, Default)]
 pub struct SessionConfig {
     pub session_id: String,
@@ -231,9 +239,8 @@ pub struct SessionConfig {
     pub mcp_servers: Vec<McpServerSpec>,
     pub host_tools: Vec<ToolSpec>,
     pub disabled_tools: Vec<String>,
-    /// The app registered a session-scoped Rust outline route. Avoid opening another
-    /// native language server for the same operation.
-    pub brokered_rust_symbols: bool,
+    /// The private Rust language-server route for an eligible native OMP session.
+    pub lsp_broker: Option<LspBroker>,
     /// Tools the harness may run without asking, in its native naming.
     pub allowed_tools: Vec<String>,
     /// Launch a sandbox worker's outer harness with only the explicitly registered host tools:

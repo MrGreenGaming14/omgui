@@ -145,6 +145,13 @@ impl<K: Eq + Hash + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Poo
         Ok(cell)
     }
 
+    /// Relieve admission pressure without ever preempting an active consumer.
+    /// Drop resource handles after releasing the pool lock.
+    pub fn evict_idle(&self) -> usize {
+        let retired = self.state.locked().entries.extract_if(|_, slot| slot.consumers == 0).collect::<Vec<_>>();
+        retired.len()
+    }
+
     /// Stop admission, cancel pending acquisitions and release idle resources.
     /// Already issued leases remain usable until their owners drop them.
     pub fn shutdown(&self) {

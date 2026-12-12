@@ -3,7 +3,9 @@ use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
 use omgui_contracts_harness::Capabilities;
 use omgui_core::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
-use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output};
+use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output, lsp::{read_frame, write_frame}};
+use std::path::Path;
+use tokio::{io::{AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpStream, time::timeout};
 use omgui_session::library::Library;
 
 struct Local;
@@ -38,52 +40,75 @@ async fn connect(app: &Application, adapter: &ScriptedAdapter, manager: &Manager
     tokio::time::timeout(Duration::from_secs(5), status.wait_for(|s| *s == Status::Running)).await.unwrap().unwrap();
 }
 
-#[tokio::test]
-async fn outlines_reject_other_files_and_symlink_escapes() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("root");
-    std::fs::create_dir(&root).unwrap();
-    let root = omgui_util::fs::canonicalize(&root).unwrap();
-    std::fs::write(root.join("ok.rs"), "fn main() {}").unwrap();
-    std::fs::write(root.join("secret"), "private").unwrap();
-    std::fs::write(dir.path().join("outside.rs"), "struct Outside;").unwrap();
-    assert_eq!(source_file(&root, Path::new("./ok.rs")).await.unwrap(), root.join("ok.rs"));
-    for file in [root.join("ok.rs"), PathBuf::from("../outside.rs"), PathBuf::from("secret")] {
-        assert_eq!(source_file(&root, &file).await.unwrap_err().code, Errc::InvalidArgument);
-    }
-    #[cfg(unix)]
-    for (target, link) in [("../outside.rs", "escape.rs"), ("secret", "alias.rs")] {
-        std::os::unix::fs::symlink(target, root.join(link)).unwrap();
-        assert_eq!(source_file(&root, Path::new(link)).await.unwrap_err().code, Errc::InvalidArgument);
-    }
+async fn socket(route: &LspBroker) -> BufReader<TcpStream> {
+    let mut stream = TcpStream::connect(route.endpoint).await.unwrap();
+    stream.set_nodelay(true).unwrap();
+    stream.write_all(&route.token.as_bytes()[..32]).await.unwrap();
+    let mut proof = [0; 32];
+    stream.read_exact(&mut proof).await.unwrap();
+    assert_eq!(proof, route.token.as_bytes()[32..]);
+    BufReader::new(stream)
 }
 
-#[test]
-fn only_the_registered_harness_can_attach_even_with_full_access() {
+#[tokio::test]
+async fn only_the_registered_harness_can_attach_even_with_full_access() {
     let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), dir.path().join("ra"));
     let mut resources = Resources::new(Box::new(OmpLspMux::new(dir.path().join("omp"), dir.path().join("ra"))));
-    let mut config = SessionConfig { cwd: dir.path().into(), ..Default::default() };
+    let mut config = SessionConfig { session_id: "one".into(), cwd: dir.path().into(), ..Default::default() };
     let mut ctx = CallCtx { session_id: "one".into(), harness: Some("omp".into()), approval_mode: Some("yolo".into()), ..Default::default() };
-    resources.register(&config, &ctx);
-    let previous = resources.clients["one"].clone();
+    let _binding = resources.register(&app, &mut config, &ctx).unwrap();
+    let mut stream = socket(config.lsp_broker.as_ref().unwrap()).await;
     ctx.harness = Some("antigravity".into());
     ctx.approval_mode = Some("auto".into());
-    resources.register(&config, &ctx);
-    assert!(previous.cancel.is_cancelled());
-    assert!(!resources.allows("one"));
+    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    assert_eq!(timeout(Duration::from_secs(2), stream.read(&mut [0])).await.unwrap().unwrap(), 0);
     ctx.harness = Some("omp".into());
     ctx.approval_mode = Some("yolo".into());
-    config.disabled_tools.push("lsp".into());
-    resources.register(&config, &ctx);
-    assert!(!resources.allows("one"));
+    config.disabled_tools.push("read".into());
+    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    assert!(config.disabled_tools.iter().any(|tool| tool == "lsp"));
     config.disabled_tools.clear();
     ctx.parent = Some("parent".into());
-    resources.register(&config, &ctx);
-    assert!(!resources.allows("one"));
+    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    ctx.parent = None;
+    config.sandbox_only = true;
+    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    config.sandbox_only = false;
+    config.delegated_access = Some(AccessLevel::Full);
+    assert!(resources.register(&app, &mut config, &ctx).is_none());
+}
+#[tokio::test]
+async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
+    use omgui_core::{PatchSink, attr};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, adapter) = application(dir.path(), dir.path().join("not-started"));
+    let id = "fork";
+    let config = SessionConfig { session_id: id.into(), cwd: dir.path().into(), approval_mode: Some("yolo".into()), ..Default::default() };
+    let binding = app.start("omp", config.clone()).await.unwrap();
+    let first = adapter.seen().configs[0].lsp_broker.clone().unwrap();
+    let mut stream = socket(&first).await;
+    let writer = app.library().live(id).unwrap().writer.clone();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::PARENT_SESSION, "parent")).unwrap();
+    writer.commit(Draft::set(root, attr::FORKED_AT, 1_i64)).unwrap();
+    app.retire(id, &binding).unwrap().await.unwrap();
+    assert_eq!(timeout(Duration::from_secs(2), stream.read(&mut [0])).await.unwrap().unwrap(), 0);
+    app.resume(id, config).await.unwrap();
+    let next = adapter.seen().configs[1].lsp_broker.clone().unwrap();
+    assert!(first.token != next.token);
+    let client = app.try_orchestration(|runtime|
+        runtime.state.interop.resources.as_ref().unwrap().clients[id].upgrade().unwrap().client.clone()
+    ).unwrap();
+    client.authorize().unwrap();
+    writer.commit(Draft::set(root, attr::PROJECT, "other")).unwrap();
+    assert_eq!(client.authorize().unwrap_err().code, Errc::PermissionDenied);
+    app.shutdown().await.unwrap();
 }
 
+
 #[tokio::test]
-async fn mcp_cannot_grant_itself_access_or_choose_a_different_root() {
+async fn authenticated_full_session_only_and_revocation_closes_live_transport() {
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path(), dir.path().join("not-started"));
     app.ensure_interop_host().await.unwrap();
@@ -91,19 +116,26 @@ async fn mcp_cannot_grant_itself_access_or_choose_a_different_root() {
     connect(&app, &adapter, &manager, dir.path(), "full", "yolo").await;
     connect(&app, &adapter, &manager, dir.path(), "ask", "always-ask").await;
     let seen = adapter.seen();
-    assert!(seen.configs.iter().find(|c| c.session_id == "full").unwrap().brokered_rust_symbols);
-    assert!(!seen.configs.iter().find(|c| c.session_id == "ask").unwrap().brokered_rust_symbols);
-    let has_tool = |name| manager.tools(name, &allow_all).unwrap().iter().any(|t| t.name == TOOL);
-    assert!(has_tool("full"));
-    assert!(!has_tool("ask"));
-    let args = json!({"file":"../outside.rs"});
-    assert!(manager.call_tool("ask", TOOL, args.as_object().cloned(), &allow_all).await.is_err());
-    let rejected = to_output(manager.call_tool("full", TOOL, args.as_object().cloned(), &allow_all).await.unwrap());
-    assert!(rejected.is_error && rejected.joined_text().contains("relative .rs"));
+    let route = seen.configs.iter().find(|c| c.session_id == "full").unwrap().lsp_broker.as_ref().unwrap();
+    assert!(seen.configs.iter().find(|c| c.session_id == "ask").unwrap().lsp_broker.is_none());
+    let duplicate = app.start("omp", SessionConfig {
+        session_id: "full".into(), cwd: dir.path().into(), approval_mode: Some("always-ask".into()), ..Default::default()
+    }).await;
+    assert_eq!(duplicate.err().unwrap().code, Errc::AlreadyExists);
+    let mut invalid = TcpStream::connect(route.endpoint).await.unwrap();
+    invalid.write_all(&[0; 32]).await.unwrap();
+    assert_eq!(timeout(Duration::from_secs(2), invalid.read(&mut [0])).await.unwrap().unwrap(), 0);
+    let mut peer = socket(route).await;
+    let mut foreign = socket(route).await;
+    let init = json!({"jsonrpc":"2.0","method":"initialize","id":4,"params":{"rootUri":"file:///","capabilities":{}}});
+    write_frame(&mut foreign, &init).await.unwrap();
+    let reply = read_frame(&mut foreign).await.unwrap();
+    assert_eq!(reply["id"], 4);
+    assert_eq!(reply["error"]["code"], -32002);
     let status = to_output(manager.call_tool("full", "workload_status", None, &allow_all).await.unwrap());
     assert_eq!(serde_json::from_str::<Value>(&status.joined_text()).unwrap()["resources"]["rust_analyzer"]["allocated"], 0);
     app.forget_interop_caller("full");
-    assert!(manager.call_tool("full", TOOL, args.as_object().cloned(), &allow_all).await.is_err());
+    assert_eq!(timeout(Duration::from_secs(2), peer.read(&mut [0])).await.unwrap().unwrap(), 0);
     app.shutdown().await.unwrap();
 }
 
@@ -116,60 +148,70 @@ async fn failed_mux_never_starts_a_private_analyzer() {
     let server = root.join("rust-analyzer");
     omgui_util::exec::write_executable(&omp, "#!/bin/sh\nexit 1\n").unwrap();
     omgui_util::exec::write_executable(&server, "#!/bin/sh\ntouch bypass\n").unwrap();
-    std::fs::write(root.join("lib.rs"), "struct S;").unwrap();
     let resources = Resources::new(Box::new(OmpLspMux::new(omp, server)));
-    let err = resources.rust.symbols(root, Path::new("lib.rs")).await.unwrap_err();
+    let key = key(&resources.service, root);
+    let err = resources.service.acquire(key, || Ok(())).await.err().unwrap();
     assert_eq!(err.code, Errc::Closed);
     assert!(!root.join("bypass").exists());
     assert_eq!(resources.status()["rust_analyzer"]["allocated"], 0);
 }
 
+#[cfg(unix)]
+fn key(service: &LanguageServers, root: &Path) -> Arc<Key> {
+    let root = root.canonicalize().unwrap();
+    let init = json!({"rootUri":format!("file://{}",root.display()),"capabilities":{},"initializationOptions":{}});
+    let launch = service.mux.launch(&root, &BTreeMap::new(), init).unwrap();
+    Arc::new(Key { project: None, launch })
+}
+
+#[test]
+fn memory_and_task_headroom_block_cold_starts() {
+    let mut snapshot = workload::Snapshot::default();
+    snapshot.protection = workload::Protection::Active(workload::Limits { memory_high: 1024 * 1024 * 1024, ..Default::default() });
+    assert!(check_budget(false, snapshot.clone(), None).is_ok());
+    let tasks = workload::TaskBudget { current: 1020, limit: 1024 };
+    assert_eq!(check_budget(false, snapshot.clone(), Some(tasks)).unwrap_err().code, Errc::Busy);
+    snapshot.total.memory = 600 * 1024 * 1024;
+    assert_eq!(check_budget(false, snapshot, None).unwrap_err().code, Errc::Busy);
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires OMP with daemon LSP v1 and rust-analyzer on PATH"]
-async fn two_mcp_sessions_share_a_real_analyzer_and_see_saved_edits() {
+async fn one_restart_after_crash_and_no_cold_launch_on_hold() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("project");
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("a.rs"), "pub struct First;").unwrap();
-    std::fs::write(root.join("b.rs"), "pub struct Second;").unwrap();
-    #[cfg(unix)]
-    let executable = {
-        let wrapper = root.join("count-starts");
-        omgui_util::exec::write_executable(&wrapper, "#!/bin/sh\necho $$ >> starts\nexec rust-analyzer\n").unwrap();
-        wrapper
-    };
-    #[cfg(not(unix))]
-    let executable = omgui_util::exec::which("rust-analyzer").unwrap();
-    let (app, adapter) = application(dir.path(), executable);
-    app.ensure_interop_host().await.unwrap();
-    let manager = Manager::new(Options::default()).unwrap();
-    for id in ["a", "b"] { connect(&app, &adapter, &manager, &root, id, "yolo").await; }
-    let outline = async |id: &str, file: &str| {
-        let args = json!({"file":file});
-        let output = to_output(manager.call_tool(id, TOOL, args.as_object().cloned(), &allow_all).await.unwrap());
-        assert!(!output.is_error, "{}", output.joined_text());
-        serde_json::from_str::<Value>(&output.joined_text()).unwrap()[0]["name"].clone()
-    };
-    let (a, b) = tokio::join!(outline("a", "a.rs"), outline("b", "b.rs"));
-    assert_eq!(a, "First");
-    assert_eq!(b, "Second");
-    let status = || app.try_orchestration(|runtime| runtime.state.interop.resources.as_ref().unwrap().status()).unwrap();
-    assert_eq!(status()["rust_analyzer"]["allocated"], 1);
-    app.close("a", false).await.unwrap();
-    std::fs::write(root.join("a.rs"), "pub struct Updated;").unwrap();
-    assert_eq!(outline("b", "a.rs").await, "Updated");
-    #[cfg(unix)]
-    let _pid = {
-        let starts = std::fs::read_to_string(root.join("starts")).unwrap();
-        assert_eq!(starts.lines().count(), 1, "each session launched its own server");
-        starts.trim().parse::<u32>().unwrap()
-    };
-    app.shutdown().await.unwrap();
-    assert_eq!(status()["rust_analyzer"]["allocated"], 0);
-    #[cfg(target_os = "linux")]
-    tokio::time::timeout(Duration::from_secs(7), async {
-        while Path::new(&format!("/proc/{_pid}")).exists() {
+    let root = dir.path();
+    let executable = root.join("count-starts");
+    let starts = || std::fs::read_to_string(root.join("starts")).unwrap_or_default();
+    omgui_util::exec::write_executable(&executable, "#!/bin/sh\necho $$ >> starts\nexec rust-analyzer\n").unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = 'restart'\nversion = '0.1.0'\nedition = '2021'\n").unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn test() {}").unwrap();
+    let resources = Resources::new(Box::new(OmpLspMux::new(omgui_util::exec::which("omp").unwrap(), executable)));
+    let service = &resources.service;
+    let key = key(service, root);
+    let hold = || check_budget(true, Default::default(), None);
+    let connect = || service.acquire(key.clone(), || Ok(()));
+    assert_eq!(service.acquire(key.clone(), hold).await.err().unwrap().code, Errc::Busy);
+    assert!(starts().is_empty());
+    let first = connect().await.unwrap();
+    let other = service.acquire(key.clone(), hold).await.unwrap();
+    assert!(std::ptr::eq(&*first, &*other));
+    let pid: u32 = starts().trim().parse().unwrap();
+    assert!(std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status().unwrap().success());
+    timeout(Duration::from_secs(8), async {
+        while first.healthy() { tokio::time::sleep(Duration::from_millis(20)).await; }
+    }).await.expect("server crash not detected");
+    drop((first, other));
+    let (left, right) = tokio::try_join!(connect(), connect()).unwrap();
+    assert!(std::ptr::eq(&*left, &*right) && left.healthy());
+    let pids = starts();
+    assert_eq!(pids.lines().count(), 2, "unexpected private or duplicate launch");
+    drop((left, right));
+    service.pool.shutdown();
+    timeout(Duration::from_secs(8), async {
+        while pids.lines().any(|pid| Path::new(&format!("/proc/{pid}")).exists()) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("analyzer still running after app shutdown");
+    }).await.expect("analyzer still running after shutdown");
 }

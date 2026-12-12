@@ -1,8 +1,11 @@
 //! OMP daemon v1 + LSP module v1 (coding-agent/src/{daemon,lsp/mux}/protocol.ts).
 //! A private daemon keeps its children in this broker's workload. Never upgrade,
 //! terminate or borrow credentials from the user's independent daemon.
-use super::{LspConnection, LspMuxStrategy};
-use crate::rust_analyzer::Analyzer;
+use super::{Launch, LspConnection, LspMuxStrategy, router::Router};
+use std::collections::BTreeMap;
+use tokio::sync::mpsc;
+
+mod identity;
 use futures::future::BoxFuture;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::{NoWindow, retry_busy, tree};
@@ -28,16 +31,37 @@ pub struct OmpLspMux {
 
 impl LspMuxStrategy for OmpLspMux {
     fn harness(&self) -> &'static str { omgui_harness::omp::HARNESS }
+    fn launch_variable(&self, name: &str) -> bool { identity::ENV.contains(&name) }
 
-    fn acquire<'a>(&'a self, root: &'a Path) -> BoxFuture<'a, Result<Box<dyn LspConnection>>> {
-        Box::pin(async move { Ok(Box::new(Analyzer::attach(self, root).await?) as Box<dyn LspConnection>) })
+    fn launch(&self, root: &Path, env: &BTreeMap<String, String>, init: Value) -> Result<Launch> {
+        identity::launch(&self.analyzer, root, env, init)
+    }
+
+    fn acquire<'a>(&'a self, launch: &'a Launch) -> BoxFuture<'a, Result<Box<dyn LspConnection>>> {
+        Box::pin(async move {
+            let connect = async {
+                let (stream, daemon) = self.attach(launch).await?;
+                let router = Router::start(stream, launch.root.clone(), launch.init.clone()).await?;
+                Ok(Box::new(Connection { router, _daemon: daemon }) as Box<dyn LspConnection>)
+            };
+            timeout(Duration::from_secs(30), connect).await
+                .map_err(|_| Error::new(Errc::Timeout, "OMP LSP mux startup timed out"))?
+        })
     }
 }
 
-pub(crate) struct Tunnel {
-    pub(crate) stream: BufReader<Socket>,
+struct Connection {
+    router: Router,
     // The lease and any unfinished reservation are bound to the control connection.
     _daemon: Daemon,
+}
+
+impl LspConnection for Connection {
+    fn healthy(&self) -> bool { self.router.healthy() }
+
+    fn serve(&self, init_id: Value, incoming: mpsc::Receiver<Value>, outgoing: mpsc::Sender<Value>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(self.router.serve(init_id, incoming, outgoing))
+    }
 }
 
 struct Daemon {
@@ -75,8 +99,8 @@ impl Drop for Daemon {
 impl OmpLspMux {
     pub fn new(omp: PathBuf, analyzer: PathBuf) -> Self { Self { omp, analyzer } }
 
-    pub(crate) async fn attach(&self, root: &Path, options: &Value) -> Result<Tunnel> {
-        if !self.omp.is_absolute() || !self.analyzer.is_absolute() || !root.is_absolute() {
+    async fn attach(&self, launch: &Launch) -> Result<(BufReader<Socket>, Daemon)> {
+        if !self.omp.is_absolute() || launch.executable != self.analyzer || !self.analyzer.is_absolute() || !launch.root.is_absolute() {
             return fail(Errc::InvalidArgument, "OMP mux needs absolute executable and workspace paths");
         }
         let dir = tempfile::Builder::new().prefix("omgui-lsp-").tempdir()?;
@@ -105,22 +129,18 @@ impl OmpLspMux {
         let hello = json!({"v":1, "token":token, "client":{"pid":std::process::id(), "build":env!("CARGO_PKG_VERSION"), "exe":[self.omp]}});
         let mut control = handshake(socket, &hello).await?;
         let mut stream = handshake(connect(&endpoint).await?, &hello).await?;
-        let mut params = json!({"command":self.analyzer, "args":[], "cwd":root, "initializationOptions":options});
+        let mut params = json!({"command":self.analyzer, "args":launch.args, "cwd":launch.root,
+            "initializationOptions":launch.init["initializationOptions"]});
         let reservation = call(&mut control, json!({"id":"reserve", "op":"call", "module":"lsp", "method":"acquire", "params":params})).await?;
         let reservation = &reservation["result"];
         let key = reservation["key"].as_str().ok_or_else(protocol)?;
         let channel = reservation["token"].as_str().ok_or_else(protocol)?;
-        // Do not persist the app's full environment (including tokens) in daemon state.
-        let mut env = serde_json::Map::new();
-        for name in ["HOME", "PATH", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "SystemRoot", "LOCALAPPDATA"] {
-            if let Ok(value) = std::env::var(name) { env.insert(name.into(), Value::String(value)); }
-        }
-        params["spawnEnv"] = Value::Object(env);
+        params["spawnEnv"] = serde_json::to_value(&launch.env)?;
         let opened = call(&mut control, json!({"id":"open", "op":"open", "kind":"lsp", "scope":reservation["scope"], "key":key, "params":params})).await?;
         let daemon = Daemon { control: Some(control), process: Some(worker) };
         let unit = opened["unit"]["id"].as_str().ok_or_else(protocol)?;
         call(&mut stream, json!({"id":"attach", "op":"attach", "unit":unit, "channel":channel})).await?;
-        Ok(Tunnel { stream, _daemon: daemon })
+        Ok((stream, daemon))
     }
 }
 

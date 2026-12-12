@@ -138,6 +138,17 @@ async fn capacity_evicts_idle_and_shutdown_cancels_starts_but_preserves_leases()
 }
 
 #[tokio::test]
+async fn pressure_eviction_preserves_active_leases_and_their_waiters() {
+    let pool = Pool::new(2, IDLE);
+    let first = pool.acquire(1, || async { Ok(12) }, |_| true).await.unwrap();
+    drop(pool.acquire(2, || async { Ok(15) }, |_| true).await.unwrap());
+    assert_eq!(pool.evict_idle(), 1);
+    let other = pool.acquire(1, pending, |_| true).await.unwrap();
+    assert_eq!((*first, *other), (12, 12));
+    assert_eq!(pool.evict_idle(), 0);
+}
+
+#[tokio::test]
 async fn idle_expiry_releases_the_value_without_more_requests() {
     let pool = Pool::new(1, Duration::from_millis(1));
     let (value, released) = oneshot::channel::<()>();

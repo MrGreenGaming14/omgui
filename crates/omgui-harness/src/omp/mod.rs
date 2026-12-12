@@ -5,11 +5,13 @@ pub mod history;
 pub mod mapper;
 #[cfg(unix)]
 mod jam;
+mod lsp_broker;
 pub mod native;
 pub mod rpc;
 mod session;
 mod todo;
 
+pub use lsp_broker::configure_lsp_broker;
 pub use native::OmpNative;
 pub use session::{MemoryMode, OmpAdapter, OmpAdapterConfig};
 

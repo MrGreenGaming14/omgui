@@ -4,6 +4,7 @@ pub mod child_decisions;
 mod checkout;
 mod launch_review;
 mod resources;
+pub(crate) use resources::Route;
 #[doc(hidden)]
 pub mod session_tools;
 
@@ -415,11 +416,6 @@ impl Interop {
             parent,
             mcp,
         };
-        if let Some(resources) = &mut self.resources {
-            resources.register(config, &ctx);
-            config.brokered_rust_symbols = resources.allows(&ctx.session_id)
-                && (capabilities.host_tools || mcp && self.host.is_some());
-        }
         self.callers.insert(ctx.session_id.clone(), ctx.clone());
         if mcp && let Some(host) = &self.host {
             host.forget(&ctx.session_id);

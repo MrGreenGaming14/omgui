@@ -3,21 +3,41 @@
 use futures::future::BoxFuture;
 use omgui_util::error::Result;
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use tokio::sync::mpsc;
 
+mod bridge;
+mod frame;
+mod router;
+pub(crate) use bridge::bridge;
+pub use frame::{read_frame, write_frame};
 mod omp;
 pub use omp::OmpLspMux;
-pub(crate) use omp::Tunnel;
+
+/// Immutable launch description. The broker adds project/security scope; each
+/// strategy owns a distinct pool. Never display the environment or init payload.
+#[derive(Eq, PartialEq, Hash)]
+pub struct Launch {
+    pub root: PathBuf,
+    pub executable: PathBuf,
+    pub revision: Vec<(PathBuf, u64, Option<SystemTime>)>,
+    pub env: BTreeMap<String, String>,
+    pub args: Vec<String>,
+    pub init: Value,
+}
 
 pub trait LspMuxStrategy: Send + Sync {
     fn harness(&self) -> &'static str;
-    /// One strategy instance fixes the server, environment and initialization policy.
-    /// Each pool belongs to exactly one such instance. Never fall back to a private LSP.
-    fn acquire<'a>(&'a self, root: &'a Path) -> BoxFuture<'a, Result<Box<dyn LspConnection>>>;
+    /// Keep only the session overrides consumed by this strategy.
+    fn launch_variable(&self, name: &str) -> bool;
+    fn launch(&self, root: &Path, env: &BTreeMap<String, String>, init: Value) -> Result<Launch>;
+    fn acquire<'a>(&'a self, launch: &'a Launch) -> BoxFuture<'a, Result<Box<dyn LspConnection>>>;
 }
 
 /// Dropping a connection releases its native lease, including on cancellation and shutdown.
 pub trait LspConnection: Send + Sync {
     fn healthy(&self) -> bool;
-    fn symbols<'a>(&'a self, file: &'a Path) -> BoxFuture<'a, Result<Value>>;
+    fn serve(&self, init_id: Value, incoming: mpsc::Receiver<Value>, outgoing: mpsc::Sender<Value>) -> BoxFuture<'_, Result<()>>;
 }
