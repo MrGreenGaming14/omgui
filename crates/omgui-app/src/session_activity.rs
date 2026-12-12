@@ -670,6 +670,54 @@ mod tests {
     }
 
     #[test]
+    fn recents_follow_user_messages_and_turn_endings_across_reloads() {
+        use omgui_core::ElementKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path(), MockBtwState::new());
+        let chat = |id: &str| {
+            let journal = app.library().store().create(id).unwrap();
+            let mut dom = Dom::new();
+            let mut append = move |draft, at| {
+                let patch = dom.commit(draft, at).unwrap();
+                journal.append(&patch).unwrap();
+                patch.node
+            };
+            let root = append(session_root(id, id), 1);
+            let turn = append(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "running")], ""), 2);
+            (turn, append)
+        };
+        let (a, mut write_a) = chat("a");
+        let (b, mut write_b) = chat("b");
+        let prompt = |turn| Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "Continue");
+        let newest = |app: &Application| app.list().unwrap().remove(0).id;
+
+        write_b(prompt(b), 10);
+        assert_eq!(newest(&app), "b");
+        write_a(prompt(a), 20);
+        assert_eq!(newest(&app), "a");
+        write_b(prompt(b), 30);
+        assert_eq!(newest(&app), "b");
+
+        let reply = write_a(Draft::insert(a, ElementKind::Message, [(attr::ROLE, "assistant")], "Working"), 40);
+        write_a(Draft::append(reply, "..."), 41);
+        let call = write_a(Draft::insert(a, ElementKind::Call, [(attr::TOOL, "read")], ""), 42);
+        write_a(Draft::set(call, attr::ENDED, 43_i64), 43);
+        let job = write_a(Draft::insert(a, ElementKind::Job, [(attr::KIND, "shell")], ""), 44);
+        write_a(Draft::set(job, attr::ENDED, 45_i64), 45);
+        assert_eq!(newest(&app), "b");
+
+        write_a(Draft::set(a, attr::STATUS, "done"), 50);
+        write_a(Draft::set(a, attr::ENDED, 50_i64), 50);
+        assert_eq!(newest(&app), "a");
+        write_b(Draft::set(b, attr::STATUS, "done"), 60);
+        write_b(Draft::set(b, attr::ENDED, 60_i64), 60);
+        assert_eq!(newest(&app), "b");
+        drop((write_a, write_b, app));
+        assert_eq!(newest(&test_app(dir.path(), MockBtwState::new())), "b");
+    }
+
+    #[test]
     fn cached_rows_and_snapshots_follow_external_append_rewrite_and_damage() {
         let dir = tempfile::tempdir().unwrap();
         let app = test_app(dir.path(), MockBtwState::new());

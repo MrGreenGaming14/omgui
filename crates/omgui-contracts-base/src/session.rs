@@ -1,5 +1,5 @@
 use omgui_core::schema::{ElementKind, attr};
-use omgui_core::{Dom, Node, NodeId};
+use omgui_core::{Dom, NodeId};
 
 pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
 
@@ -55,7 +55,13 @@ impl SessionSummary {
         let root = dom.root().filter(|n| n.kind == ElementKind::Session)?;
         let (mut updated, mut waiting) = (root.int_attr(attr::CREATED).unwrap_or(0), false);
         for e in dom.iter() {
-            updated = updated.max(ended_at(e));
+            // A follow-up can arrive mid-turn. Tool and job endings aren't chat completions.
+            let activity = match e.kind {
+                ElementKind::Turn => e.int_attr(attr::ENDED),
+                _ if e.is_user_message() => Some(e.created),
+                _ => None,
+            };
+            if let Some(at) = activity { updated = updated.max(at); }
             waiting |= e.is_waiting_decision();
         }
         let (id, node) = (root.str_attr(attr::ID)?.to_owned(), root.str_attr(attr::NODE)?.to_owned());
@@ -75,8 +81,6 @@ pub fn turn_prompt(dom: &Dom, turn: NodeId) -> Option<String> {
 }
 
 fn title_of(dom: &Dom) -> String { title(dom).unwrap_or_else(|| UNTITLED.to_owned()) }
-
-fn ended_at(element: &Node) -> i64 { element.int_attr(attr::ENDED).unwrap_or(i64::MIN) }
 
 pub fn prompt_line(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with(ROLE_NOTE))?;
