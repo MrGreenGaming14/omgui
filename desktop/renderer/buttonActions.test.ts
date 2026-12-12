@@ -17,8 +17,6 @@ function button(id: string, label = id, keys: string | null = null): ProfileButt
 function recorder(overrides: Partial<RendererActionHost> = {}) {
   const calls: string[] = [];
   const host: RendererActionHost = {
-    beginButtonRun: () => { calls.push('begin'); },
-    endButtonRun: () => { calls.push('end'); },
     openTile: tile => { calls.push(`open:${tile}`); },
     closeTile: tile => { calls.push(`close:${tile}`); },
     focusTile: tile => { calls.push(`focus:${tile}`); },
@@ -26,21 +24,19 @@ function recorder(overrides: Partial<RendererActionHost> = {}) {
     maximizeActivePane: () => { calls.push('maximize'); },
     resetLayout: () => { calls.push('reset'); },
     runLayoutCommand: command => { calls.push(`layout:${command}`); },
-    newSession: () => { calls.push('newSession'); },
-    stepSession: direction => { calls.push(`stepSession:${direction}`); },
-    stepProject: direction => { calls.push(`stepProject:${direction}`); },
+    navigate: command => { calls.push(command); },
     focusSidebarSearch: () => { calls.push('sidebarSearch'); },
-    toggleSessionPin: async () => { calls.push('pin'); },
+    toggleSessionPin: async () => { calls.push('pin'); return true; },
     showKeymap: () => { calls.push('keymap'); },
     openPage: page => { calls.push(`page:${page}`); },
     insertDraft: text => { calls.push(`insert:${text}`); },
-    sendPrompt: async text => { calls.push(`prompt:${text}`); },
+    sendPrompt: async text => { calls.push(`prompt:${text}`); return true; },
     selectTheme: async id => { calls.push(`theme:${id}`); },
     setThemeOverride: async (key, value) => { calls.push(`override:${key}=${value}`); },
     switchProfile: async slug => { calls.push(`profile:${slug}`); },
     notify: text => { calls.push(`notify:${text}`); },
     copyText: async text => { calls.push(`copy:${text}`); },
-    interruptSession: async () => { calls.push('interrupt'); },
+    interruptSession: async () => { calls.push('interrupt'); return true; },
     focusComposer: () => { calls.push('focusComposer'); },
     runShell: async index => { calls.push(`shell:${index}`); return `output ${index}`; },
     ...overrides,
@@ -76,9 +72,9 @@ test('every step maps to the existing renderer control it dispatches', async () 
     ['set: color.accent=#fff', ['override:color.accent=#fff']],
     ['notify: done', ['notify:done']],
     ['copy: text', ['copy:text']],
-    ['session.new', ['newSession']],
-    ['session.next', ['stepSession:next']],
-    ['project.tab.previous', ['stepProject:previous']],
+    ['session.new', ['session.new']],
+    ['session.next', ['session.next']],
+    ['project.tab.previous', ['project.previous']],
     ['sidebar.search', ['sidebarSearch']],
     ['sidebar.pin', ['pin']],
     ['keymap.show', ['keymap']],
@@ -134,7 +130,7 @@ test('steps Electron cannot run stay deferred with a reason', () => {
 
 test('native actions map to renderer controls and keep their plan index for shell steps', async () => {
   const cases: [ButtonAction, number, string[]][] = [
-    [{kind: 'command', value: 'session.new'}, 0, ['newSession']],
+    [{kind: 'command', value: 'session.new'}, 0, ['session.new']],
     [{kind: 'command', value: 'session.interrupt'}, 0, ['interrupt']],
     [{kind: 'open', value: 'bar.review'}, 0, ['open:buttons']],
     [{kind: 'close', value: 'notes'}, 0, ['close:notes']],
@@ -169,7 +165,7 @@ test('a prepared button is preflighted before any action runs', async () => {
   if (!localShell.runnable) assert.fail('a shell plan with a folder must run');
   const {calls, host} = recorder();
   await executeMappedActions(localShell.actions, host);
-  assert.deepEqual(calls, ['begin', 'shell:0', 'notify:output 0', 'notify:done', 'end']);
+  assert.deepEqual(calls, ['shell:0', 'notify:output 0', 'notify:done']);
   assert.equal(localShell.needsConfirmation, true);
 
   const localEffects = analyzePreparedButton(prepared({actions: [{kind: 'notify', value: 'done'}]}));
@@ -265,8 +261,8 @@ test('mapped actions run in order through the host', async () => {
     bind('close: notes'),
   ], host);
   assert.deepEqual(calls, [
-    'begin', 'open:files', 'insert:note', 'prompt:hello', 'theme:dark', 'override:color.accent=#fff',
-    'profile:work', 'interrupt', 'focusComposer', 'shell:2', 'notify:output 2', 'notify:done', 'close:notes', 'end',
+    'open:files', 'insert:note', 'prompt:hello', 'theme:dark', 'override:color.accent=#fff',
+    'profile:work', 'interrupt', 'focusComposer', 'shell:2', 'notify:output 2', 'notify:done', 'close:notes',
   ]);
 });
 
@@ -286,32 +282,41 @@ test('approval and async effects stay ordered across empty steps', async () => {
     return Promise.resolve('approved');
   }});
   const run = executeMappedActions(plan.actions, host);
-  assert.deepEqual(calls, ['begin', 'approve:2']);
+  assert.deepEqual(calls, ['approve:2']);
   await run;
-  assert.deepEqual(calls, ['begin', 'approve:2', 'notify:approved', 'insert:after', 'end']);
+  assert.deepEqual(calls, ['approve:2', 'notify:approved', 'insert:after']);
 });
 
-test('a run still closes its session bracket when an action fails', async () => {
+test('a thrown effect stops the run and a subsequent run can proceed', async () => {
   const {calls, host} = recorder({sendPrompt: async () => { throw new Error('The button failed.'); }});
-  await assert.rejects(executeMappedActions([bind('prompt: hello')], host), /The button failed/);
-  assert.deepEqual(calls, ['begin', 'end']);
+  await assert.rejects(executeMappedActions([bind('prompt: hello'), bind('copy: stale')], host), /The button failed/);
+  await executeMappedActions([bind('copy: fresh')], host);
+  assert.deepEqual(calls, ['copy:fresh']);
+});
+
+test('reporting a failed session operation locally does not authorize a following effect', async () => {
+  for (const step of ['sidebar.pin', 'session.interrupt', 'prompt: hello']) {
+    const failure = async () => 'not confirmed';
+    const {calls, host} = recorder({toggleSessionPin: failure, interruptSession: failure, sendPrompt: failure});
+    await assert.rejects(executeMappedActions([bind(step), bind('shell: echo hi'), bind('copy: stale')], host), /not confirmed/);
+    assert.deepEqual(calls, []);
+  }
 });
 
 test('a run resolves prompts against the destination it navigated to', async () => {
-  const session = createActionSession();
   const prompts: Array<string | null> = [];
-  let selected: string | null = 'old-session';
-  const {host} = recorder({
-    beginButtonRun: session.begin,
-    endButtonRun: session.end,
-    newSession: () => { session.move(null); selected = null; },
-    stepSession: () => { session.move('next-session'); selected = 'next-session'; },
-    sendPrompt: async () => { prompts.push(session.resolve(selected)); },
-  });
-  await executeMappedActions([bind('session.new'), bind('prompt: first')], host);
+  const {host} = recorder();
+  function runHost() {
+    const session = createActionSession('old-session');
+    return {
+      ...host,
+      navigate(command: string) { session.move(command === 'session.new' ? null : 'next-session'); },
+      async sendPrompt() { prompts.push(session.resolve()); return true as const; },
+    };
+  }
+  await executeMappedActions([bind('session.new'), bind('prompt: first')], runHost());
   assert.deepEqual(prompts, [null], 'the prompt starts the new session, not the old selection');
 
-  selected = 'old-session';
-  await executeMappedActions([bind('session.next'), bind('prompt: second')], host);
+  await executeMappedActions([bind('session.next'), bind('prompt: second')], runHost());
   assert.deepEqual(prompts, [null, 'next-session']);
 });

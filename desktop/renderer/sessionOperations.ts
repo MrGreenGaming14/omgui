@@ -7,6 +7,8 @@ import type {TranscriptStore} from './transcriptModel';
 
 type SessionKey = string | null;
 export type QueuedAction = 'edit' | 'cancel';
+// An observer can ignore the result. A dependent action needs affirmative success.
+export type SessionActionResult = true | string;
 type Feedback = {message: string; failed?: boolean};
 type Submission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
 interface Operation {
@@ -59,23 +61,27 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
     }
   }
 
-  async function control(id: string, action: 'interrupt' | 'reconnect') {
-    if (get(id)?.[action]) return;
+  async function control(id: string, action: 'interrupt' | 'reconnect'): Promise<SessionActionResult> {
+    if (get(id)?.[action]) return `Another ${action} is already in progress.`;
     drafts.setError(id, undefined);
     update(id, action === 'interrupt' ? {interrupt: true} : {reconnect: true, sendFeedback: undefined});
     try {
       if (action === 'interrupt') await api.interrupt(id);
       else await api.reconnectSession(id);
+      return get(id)?.[action] ? true : 'The session was removed.';
     } catch (error) {
-      if (get(id)?.[action]) drafts.setError(id, explain(`Could not ${action} the session.`, error));
+      const message = explain(`Could not ${action} the session.`, error);
+      if (get(id)?.[action]) drafts.setError(id, message);
+      return message;
     } finally {
       if (get(id)?.[action]) update(id, {[action]: false}, true);
       invalidateHistory();
     }
   }
 
-  async function send(id: string, draft: Draft, mode?: BusySendMode, turn?: string) {
-    if (get(id)?.send || !hasDraftContent(draft)) return;
+  async function send(id: string, draft: Draft, mode?: BusySendMode, turn?: string): Promise<SessionActionResult> {
+    if (get(id)?.send) return 'Another send is in progress.';
+    if (!hasDraftContent(draft)) return 'The message is empty.';
     const snapshot = transcripts.getSnapshot();
     const outgoing = outgoingMessage(draft, snapshot.id === id ? snapshot.data?.messages : undefined);
     update(id, {send: true, sendFeedback: undefined, deliveryFailure: undefined,
@@ -92,7 +98,7 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
         state: 'unconfirmed', message: explain('The delivery receipt was lost.', error),
       }));
       const state = get(id);
-      if (!state?.outgoing?.includes(outgoing)) return;
+      if (!state?.outgoing?.includes(outgoing)) return 'The session was removed.';
       pending = {...outgoing, queueId: rowId};
       update(id, {send: false, queued: new Map(state.queued).set(rowId, {draft, receipt}),
         outgoing: state.outgoing.map(item => item === outgoing ? pending : item)}, true);
@@ -100,7 +106,7 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
       outcome = await delivery;
       const current = get(id)?.queued;
       const item = current?.get(rowId);
-      if (!item || item.receipt !== receipt) return;
+      if (!item || item.receipt !== receipt) return 'The queued message is no longer available.';
       queue = new Map(current);
       queue.delete(rowId);
       if (outcome.state === 'withdrawn' && item.withdrawal?.action === 'edit') {
@@ -111,7 +117,7 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
       outcome = result;
     }
     const state = get(id);
-    if (!state?.outgoing?.includes(pending)) return;
+    if (!state?.outgoing?.includes(pending)) return 'The session was removed.';
     let feedback: Feedback | undefined;
     if (outcome.state === 'rejected') {
       drafts.restore(id, draft);
@@ -127,6 +133,7 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
         : {send: false, sendFeedback: feedback},
     }, true);
     invalidateHistory();
+    return outcome.state === 'accepted' ? true : feedback?.message ?? 'The queued message was withdrawn.';
   }
 
   return {

@@ -77,6 +77,7 @@ export function useButtonRunner(
     running.current = runState;
     let plan: PreparedButton | undefined;
     try {
+      const controls = host();
       const prepared = await window.omgui.profilesPrepareButton(slug, button.id, context());
       plan = prepared;
       if (running.current !== runState) return;
@@ -106,7 +107,7 @@ export function useButtonRunner(
       }
       const planId = plan.id;
       await executeMappedActions(actions, {
-        ...host(),
+        ...controls,
         notify: text => toast({body: text}),
         runShell: index => window.omgui.profilesRunButtonShell(planId, index),
       });

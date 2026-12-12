@@ -23,7 +23,7 @@ import {SessionTreePanel} from './SessionTreePanel';
 import {SessionActivityPanel} from './SessionActivityPanel';
 import type {HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {ConversationTile, ConversationTilesProvider, type ActivityChatJump} from './Conversation';
-import {createSessionOperations, explain} from './sessionOperations';
+import {createSessionOperations, explain, type SessionActionResult} from './sessionOperations';
 import {ComposerIcon} from './ComposerIcons';
 import type {BusySendMode} from '../shared/preferences';
 import type {ProjectWorkspace} from '../shared/projects';
@@ -31,10 +31,10 @@ import {changeDraftText, emptyDraft, hasDraftContent, type Draft} from './prompt
 import {createDraftStore} from './draftStore';
 import {outgoingMessage} from './outgoing';
 import {createTranscriptStore} from './transcriptModel';
-import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, showSession, type HistoryState} from './history';
+import {createSessionHistoryLoader, groupSessions, sessionSections, sessionTitle, showSession, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from './keymap';
 import {createSessionChangeFeed, SessionFeed} from './sessionChanges';
-import {firstVisibleSession, nextVisibleSession, stepProjectSession} from './sessionNavigation';
+import {sessionDestination} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
 import {AppearanceSettings, PreferencesPanel, useDesktopPreferences, type ChatRulesContext, type SettingsLeaveGuard} from './PreferencesPanel';
@@ -170,7 +170,7 @@ export function Workspace() {
     }
   }, []);
   useEffect(() => { void loadPins(); }, [loadPins]);
-  const changePin = useCallback(async (kind: 'session' | 'project', name: string, pinned: boolean) => {
+  const changePin = useCallback(async (kind: 'session' | 'project', name: string, pinned: boolean): Promise<SessionActionResult> => {
     try {
       if (kind === 'session') await window.omgui.setSessionPinned(name, pinned);
       else await window.omgui.setProjectPinned(name, pinned);
@@ -182,8 +182,11 @@ export function Workspace() {
         return next;
       });
       setPinError(null);
+      return true;
     } catch {
-      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the ${kind}.`);
+      const message = `Could not ${pinned ? 'pin' : 'unpin'} the ${kind}.`;
+      setPinError(message);
+      return message;
     }
   }, []);
   const [created, setCreated] = useState<SessionRow>();
@@ -452,41 +455,13 @@ export function Workspace() {
     if (next.active) applyProfileLayout(next.active.layout);
   }, [applyProfileLayout]);
 
-  const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId) => {
+  const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId, current = id) => {
     switch (command) {
       case 'composer.focus':
         changePage(null, () => {
           if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
         });
         break;
-      case 'session.new':
-        select(null);
-        break;
-      case 'session.next': {
-        const next = nextVisibleSession(sections, id);
-        if (next !== undefined) select(next);
-        break;
-      }
-      case 'session.previous': {
-        const previous = previousVisibleSession(sections, id);
-        if (previous !== undefined) select(previous);
-        break;
-      }
-      case 'session.first': {
-        const first = firstVisibleSession(sections, id);
-        if (first !== undefined) select(first);
-        break;
-      }
-      case 'project.next': {
-        const next = stepProjectSession(sections, id, true);
-        if (next !== undefined) select(next);
-        break;
-      }
-      case 'project.previous': {
-        const previous = stepProjectSession(sections, id, false);
-        if (previous !== undefined) select(previous);
-        break;
-      }
       case 'sidebar.search':
         if (compact) showPicker();
         else setRevealSidebarRequest(request => request + 1);
@@ -495,12 +470,20 @@ export function Workspace() {
       case 'keymap.show':
         setShortcutsOpen(true);
         break;
+      default: {
+        // A button can navigate again before React presents the previous destination.
+        const project = current === id || !command.startsWith('project.') ? undefined
+          : rows.find(row => row.id === current)?.project?.trim() ?? null;
+        const destination = sessionDestination(sections, current, command, project);
+        if (destination !== undefined) select(destination);
+        return destination;
+      }
     }
-  }, [changePage, compact, focusEditor, id, sections, select, showPicker]);
+  }, [changePage, compact, focusEditor, id, rows, sections, select, showPicker]);
 
-  const actionHost = useRef<Omit<RendererActionHost, 'notify' | 'runShell'>>(null!);
-  const [actionSession] = useState(createActionSession);
-  const getActionHost = useCallback(() => actionHost.current, []);
+  const actionHost = useRef(createActionHost);
+  actionHost.current = createActionHost;
+  const getActionHost = useCallback(() => actionHost.current(), []);
   const buttonContext = useCallback((): ProfileButtonContext => buildButtonContext({
     session: id,
     busy: Boolean(operations.get(id)?.send || operations.get(id)?.interrupt),
@@ -599,8 +582,8 @@ export function Workspace() {
     }
   }, [harness, drafts, launch, newProject, focusEditor, select, invalidateHistory, loadProjects, send]);
 
-  const pinSession = useCallback((session: string, pinned: boolean) => changePin('session', session, pinned), [changePin]);
-  const pinProject = useCallback((project: string, pinned: boolean) => changePin('project', project, pinned), [changePin]);
+  const pinSession = useCallback(async (session: string, pinned: boolean) => { await changePin('session', session, pinned); }, [changePin]);
+  const pinProject = useCallback(async (project: string, pinned: boolean) => { await changePin('project', project, pinned); }, [changePin]);
   const projectChanged = useCallback((project: string, renamedTo?: string) => {
     setExpanded(current => {
       const wasOpen = current.get(project);
@@ -688,64 +671,53 @@ export function Workspace() {
   }, [id, invalidate, invalidateHistory]);
 
   // Profile buttons run through the same renderer actions as the workspace's own controls.
-  actionHost.current = {
-    beginButtonRun: actionSession.begin,
-    endButtonRun: actionSession.end,
-    openTile: tile => workbench.current?.openTile(tile),
-    closeTile: tile => workbench.current?.closeTile(tile),
-    focusTile: tile => { workbench.current?.focusTile(tile); },
-    closeActiveTile: () => workbench.current?.closeActiveTile(),
-    maximizeActivePane: () => workbench.current?.maximizeActivePane(),
-    resetLayout: () => workbench.current?.resetLayout(),
-    runLayoutCommand: command => workbench.current?.runLayoutCommand(command),
-    newSession: () => {
-      actionSession.move(null);
-      runWorkspaceCommand('session.new');
-    },
-    stepSession: direction => {
-      const current = actionSession.resolve(id);
-      const destination = direction === 'next' ? nextVisibleSession(sections, current) : previousVisibleSession(sections, current);
-      actionSession.move(destination);
-      if (destination !== undefined) select(destination);
-    },
-    stepProject: direction => {
-      const destination = stepProjectSession(sections, actionSession.resolve(id), direction === 'next');
-      actionSession.move(destination);
-      if (destination !== undefined) select(destination);
-    },
-    interruptSession: async () => {
-      const session = actionSession.resolve(id);
-      if (!session) throw new Error('No active session to interrupt.');
-      await control(session, 'interrupt');
-    },
-    focusComposer: focusEditor,
-    focusSidebarSearch: () => runWorkspaceCommand('sidebar.search'),
-    toggleSessionPin: async () => {
-      const session = actionSession.resolve(id);
-      if (!session) throw new Error('No active session to pin.');
-      await changePin('session', session, !pins?.has(session));
-    },
-    showKeymap: () => runWorkspaceCommand('keymap.show'),
-    openPage,
-    insertDraft: text => {
-      if (!text) return;
-      const session = actionSession.resolve(id);
-      const {draft} = drafts.getSnapshot(session);
-      updateDraft(session, changeDraftText(draft, draft.text + text));
-      focusEditor();
-    },
-    sendPrompt: async text => {
-      const session = await actionSession.promptTarget(id, () => {
-        if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
-        return start(false);
-      });
-      await send(session, {...emptyDraft, text});
-    },
-    selectTheme: theme => editTheme({kind: 'select', id: theme}),
-    setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
-    switchProfile: slug => profilesStore().edit(() => switchProfile(slug)),
-    copyText: text => navigator.clipboard.writeText(text),
-  };
+  function createActionHost(): Omit<RendererActionHost, 'notify' | 'runShell'> {
+    const target = createActionSession(id);
+    return {
+      openTile: tile => workbench.current?.openTile(tile),
+      closeTile: tile => workbench.current?.closeTile(tile),
+      focusTile: tile => { workbench.current?.focusTile(tile); },
+      closeActiveTile: () => workbench.current?.closeActiveTile(),
+      maximizeActivePane: () => workbench.current?.maximizeActivePane(),
+      resetLayout: () => workbench.current?.resetLayout(),
+      runLayoutCommand: command => workbench.current?.runLayoutCommand(command),
+      navigate: command => target.move(runWorkspaceCommand(command, command === 'session.new' ? null : target.resolve())),
+      interruptSession: async () => {
+        const session = target.resolve();
+        if (!session) return 'No active session to interrupt.';
+        return control(session, 'interrupt');
+      },
+      focusComposer: focusEditor,
+      focusSidebarSearch: () => runWorkspaceCommand('sidebar.search'),
+      toggleSessionPin: async () => {
+        const session = target.resolve();
+        if (!session) return 'No active session to pin.';
+        // A prior step may already have changed the pin captured at the start of this run.
+        const pinned = (await window.omgui.listSessionPins()).includes(session);
+        return changePin('session', session, !pinned);
+      },
+      showKeymap: () => runWorkspaceCommand('keymap.show'),
+      openPage,
+      insertDraft: text => {
+        if (!text) return;
+        const session = target.resolve();
+        const {draft} = drafts.getSnapshot(session);
+        updateDraft(session, changeDraftText(draft, draft.text + text));
+        focusEditor();
+      },
+      sendPrompt: async text => {
+        const session = await target.promptTarget(() => {
+          if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
+          return start(false);
+        });
+        return send(session, {...emptyDraft, text});
+      },
+      selectTheme: theme => editTheme({kind: 'select', id: theme}),
+      setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
+      switchProfile: slug => profilesStore().edit(() => switchProfile(slug)),
+      copyText: text => navigator.clipboard.writeText(text),
+    };
+  }
 
   const sidebarProps = {
     history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,

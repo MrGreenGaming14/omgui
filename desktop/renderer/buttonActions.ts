@@ -4,6 +4,8 @@ import {
 } from '../shared/profiles';
 import {builtinShortcutFor, isPaneShortcut, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from './keymap';
 import {resolveTileId, type Tile} from '../shared/layout';
+import type {NavigationCommand} from './sessionNavigation';
+import type {SessionActionResult} from './sessionOperations';
 
 // The step grammar of `omgui_button_script::parse_step`: `<kind>: <text>`, `set: key=value`
 // or a palette command ID.
@@ -15,7 +17,7 @@ const MAX_THEME_OVERRIDE_VALUE_BYTES = 4096;
 
 /** Resolve the entire native plan before giving any step access to the host.
  * A binding captures arguments only; navigation and other live state belong to the run. */
-type Effect = (host: RendererActionHost) => void | Promise<void>;
+type Effect = (host: RendererActionHost) => void | Promise<void | SessionActionResult>;
 type Step = {run: Effect; shell: boolean} | {reason: string};
 const emptyStep: Step = {run: () => {}, shell: false};
 
@@ -34,9 +36,6 @@ export type PreparedButtonAnalysis =
   | {runnable: true; actions: Effect[]; needsConfirmation: boolean};
 
 export interface RendererActionHost {
-  /** Brackets one button run so navigation applies to the actions that follow it. */
-  beginButtonRun(): void;
-  endButtonRun(): void;
   openTile(tile: Tile): void;
   closeTile(tile: Tile): void;
   focusTile(tile: Tile): void;
@@ -44,21 +43,19 @@ export interface RendererActionHost {
   maximizeActivePane(): void;
   resetLayout(): void;
   runLayoutCommand(command: LayoutShortcutId): void;
-  newSession(): void;
-  stepSession(direction: 'next' | 'previous'): void;
-  stepProject(direction: 'next' | 'previous'): void;
+  navigate(command: NavigationCommand): void;
   focusSidebarSearch(): void;
-  toggleSessionPin(): Promise<void>;
+  toggleSessionPin(): Promise<SessionActionResult>;
   showKeymap(): void;
   openPage(page: 'Configs'): void;
   insertDraft(text: string): void;
-  sendPrompt(text: string): Promise<void>;
+  sendPrompt(text: string): Promise<SessionActionResult>;
   selectTheme(id: string): Promise<void>;
   setThemeOverride(key: string, value: string): Promise<void>;
   switchProfile(slug: string): Promise<void>;
   notify(text: string): void;
   copyText(text: string): Promise<void>;
-  interruptSession(): Promise<void>;
+  interruptSession(): Promise<SessionActionResult>;
   focusComposer(): void;
   /** Runs the already-approved shell action at this index; the host never takes a command or cwd. */
   runShell(index: number): Promise<string | null>;
@@ -137,13 +134,13 @@ function mapProfile(slug: string): Effect | string {
 
 function mapCommand(id: string): Effect | string {
   switch (id) {
-    case 'session.new': return host => host.newSession();
+    case 'session.new':
+    case 'session.next':
+    case 'session.previous': return host => host.navigate(id);
     case 'session.interrupt': return host => host.interruptSession();
     case 'composer.focus': return host => host.focusComposer();
-    case 'session.next': return host => host.stepSession('next');
-    case 'session.previous': return host => host.stepSession('previous');
-    case 'project.tab.next': return host => host.stepProject('next');
-    case 'project.tab.previous': return host => host.stepProject('previous');
+    case 'project.tab.next': return host => host.navigate('project.next');
+    case 'project.tab.previous': return host => host.navigate('project.previous');
     case 'sidebar.search': return host => host.focusSidebarSearch();
     case 'sidebar.pin': return host => host.toggleSessionPin();
     case 'keymap.show': return host => host.showKeymap();
@@ -295,15 +292,13 @@ export function buttonEligibility(
 }
 
 export async function executeMappedActions(actions: readonly Effect[], host: RendererActionHost): Promise<void> {
-  host.beginButtonRun();
-  try {
-    for (const action of actions) {
-      // Keep synchronous controls in the same turn, but don't overtake an async effect.
-      const pending = action(host);
-      if (pending && typeof pending.then === 'function') await pending;
+  for (const action of actions) {
+    // Keep synchronous controls in the same turn, but don't overtake an async effect.
+    const pending = action(host);
+    if (pending && typeof pending.then === 'function') {
+      const result = await pending;
+      if (typeof result === 'string') throw new Error(result);
     }
-  } finally {
-    host.endButtonRun();
   }
 }
 

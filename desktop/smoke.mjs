@@ -426,6 +426,17 @@ esac
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
+    if (feedbackOnly) {
+      const native = require('./native/omgui_app.node');
+      const data = appData(env);
+      await native.profilesSaveBar(data, JSON.stringify({kind: 'add', id: 'delivery', place: 'topbar'}));
+      await native.profilesSaveButton(data, JSON.stringify({
+        previousId: null, bars: ['delivery'],
+        button: {id: 'follow', label: 'Follow up', icon: null, tooltip: null, keys: null, iconOnly: false,
+          steps: [`prompt: ${station.prompt}`, 'sidebar.pin', 'sidebar.pin', 'insert: Sent'], script: null, file: null},
+      }));
+      await native.shutdown(data);
+    }
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
@@ -1927,6 +1938,15 @@ async function exerciseFeedback(window) {
   await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>
     !transcript.querySelector('.queued-bubble') && composer.value.includes('Compare the weekdays') &&
     composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images') && composer.value.includes('Keep this note too'));
+  await clickButton(contents, 'Follow up');
+  await expectPage(contents, 'the button prompt waiting for delivery', ({transcript}, prompt) =>
+    transcript.querySelector('.queued-bubble')?.innerText.includes(prompt), station.prompt);
+  await chooseByKeyboard(contents, 'Cancel queued message', 'transcript');
+  await expectPage(contents, 'withdrawal stopped the button and preserved the edited draft', ({composer, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && composer.value.includes('Keep this note too') &&
+    !composer.value.includes('Sent') && document.body.innerText.includes('The queued message was withdrawn.'));
+  await screenshot(contents, 'button-withdrawn');
+  await clickButton(contents, 'Dismiss notification');
   mouseClick(contents, await expectPage(contents, 'editable restored draft', ({composer, point}) => point(composer)));
   pressKey(contents, 'A', ['control']);
   await typeMessage(contents, orchard.prompt);
@@ -1971,6 +1991,10 @@ async function exerciseFeedback(window) {
   const turns = (await protocolFrames()).filter(frame => frame.method === 'turn/start');
   assert.deepEqual(turns.map(frame => frame.params.input[0].text), [feedbackTurn, orchard.prompt],
     'Recovery must not silently replay an uncertain send or the lost follow-up');
+  await clickButton(contents, 'Follow up');
+  await expectPage(contents, 'a new run advances after dispatch and both pin toggles', ({composer, nav, button}, title) =>
+    composer.value === 'Sent' && !!button(title, nav.querySelector('section[aria-label="Recents"]')), station.prompt);
+  await screenshot(contents, 'button-dispatched');
 }
 
 async function exerciseBackground(window, BrowserWindow, notices, complete) {
