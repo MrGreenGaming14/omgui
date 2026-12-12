@@ -1,4 +1,5 @@
 use super::proc;
+use super::proc::ExitCause;
 use async_trait::async_trait;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error};
@@ -23,8 +24,8 @@ pub enum RpcError {
     NotFound(String),
     #[error("harness i/o failed: {0}")]
     Io(#[from] std::io::Error),
-    #[error("{}{}", exit_reason(status.as_ref(), stream_failure.as_deref()), if stderr.is_empty() { String::new() } else { format!(": {stderr}") })]
-    Exited { status: Option<ExitStatus>, stderr: String, stream_failure: Option<String> },
+    #[error("{}{}", exit_reason(status.as_ref(), stream_failure.as_deref(), *cause), if stderr.is_empty() { String::new() } else { format!(": {stderr}") })]
+    Exited { status: Option<ExitStatus>, stderr: String, stream_failure: Option<String>, cause: ExitCause },
     #[error("the harness offers RPC protocol versions {offered:?}, this client supports {min}..={max}")]
     Version { offered: Vec<u32>, min: u32, max: u32 },
     #[error("RPC protocol error: {0}")]
@@ -72,13 +73,27 @@ impl From<RpcError> for Error {
     }
 }
 
-fn exit_reason(status: Option<&ExitStatus>, stream_failure: Option<&str>) -> String {
-    match (status, stream_failure) {
-        (Some(status), Some(failure)) => format!("{failure} ({status})"),
-        (None, Some(failure)) => failure.to_owned(),
-        (Some(status), None) => format!("the harness exited ({status})"),
-        (None, None) => "the harness exited (unknown status)".to_owned(),
+fn exit_reason(status: Option<&ExitStatus>, stream_failure: Option<&str>, cause: ExitCause) -> String {
+    let detail = match cause {
+        ExitCause::Other => "the harness exited",
+        ExitCause::AppShutdown => "OMGUI requested harness shutdown",
+        ExitCause::StreamCleanup => "OMGUI stopped the harness after an RPC stream failure",
+        ExitCause::UnknownKill => "the harness received SIGKILL from an unknown source",
+        ExitCause::KernelOomInGroup => "the harness received SIGKILL from an unknown source; the kernel recorded an OOM kill in this workload since launch",
+        ExitCause::SystemdOomd => "systemd-oomd killed this workload under memory pressure (SIGKILL)",
+    };
+    let mut text = match (stream_failure, cause) {
+        (Some(failure), ExitCause::Other) => failure.to_owned(),
+        (Some(failure), _) => format!("{detail}: {failure}"),
+        (None, _) => detail.to_owned(),
+    };
+    if let Some(status) = status {
+        use std::fmt::Write;
+        let _ = write!(text, " ({status})");
+    } else if stream_failure.is_none() {
+        text.push_str(" (unknown status)");
     }
+    text
 }
 
 /// A startup failure names the stage and keeps codes, statuses and versions, never the child's output.
@@ -86,9 +101,7 @@ pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
     let detail = match &error {
         RpcError::NotFound(_) => "the executable was not found".to_owned(),
         RpcError::Io(io) => format!("i/o failed ({:?})", io.kind()),
-        RpcError::Exited { status, stream_failure: Some(failure), .. } => exit_reason(status.as_ref(), Some(failure)),
-        RpcError::Exited { status: Some(status), .. } => format!("it exited ({status})"),
-        RpcError::Exited { status: None, .. } => "it exited".to_owned(),
+        RpcError::Exited { status, stream_failure, cause, .. } => exit_reason(status.as_ref(), stream_failure.as_deref(), *cause),
         RpcError::Version { offered, min, max } => format!("it offers RPC protocol versions {offered:?} but this client supports {min}..={max}"),
         RpcError::StartTimeout(timeout) => format!("it did not answer within {timeout:?}"),
         RpcError::Command { code, .. } => match code.as_deref().filter(|code| code.chars().all(|c| c.is_ascii_digit() || c == '-')) {
@@ -101,6 +114,8 @@ pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
     };
     let hint = if matches!(&error, RpcError::NotFound(_)) {
         "Install it or check its executable override in config.toml."
+    } else if matches!(&error, RpcError::Exited { cause: ExitCause::SystemdOomd, .. }) {
+        "Check Process Manager and reduce memory use before reconnecting."
     } else {
         "Run the CLI in a terminal to see its error."
     };
@@ -137,6 +152,9 @@ impl Framing for &'static dyn Framing {
 
 #[async_trait]
 pub trait Inbound: Send + Sync + 'static {
+    /// Reject a request at receipt rather than letting its task run after admission changes.
+    fn reject_request(&self, _method: &str) -> Option<RpcError> { None }
+
     async fn on_request(&self, method: &str, _params: Json) -> Result<Json> {
         Err(RpcError::Protocol(format!("the harness sent an unexpected request `{method}`")))
     }
@@ -179,13 +197,14 @@ pub fn decode<T: DeserializeOwned>(data: Json) -> Result<T> {
 #[derive(Clone, Debug)]
 struct Exit {
     status: Option<ExitStatus>,
+    cause: ExitCause,
     stderr: String,
     stream_failure: Option<String>,
 }
 
 impl Exit {
     fn error(&self) -> RpcError {
-        RpcError::Exited { status: self.status, stderr: self.stderr.clone(), stream_failure: self.stream_failure.clone() }
+        RpcError::Exited { status: self.status, stderr: self.stderr.clone(), stream_failure: self.stream_failure.clone(), cause: self.cause }
     }
 }
 
@@ -332,6 +351,11 @@ impl<F: Framing> Core<F> {
             tracing::warn!(method, "ignoring a duplicate in-flight harness request");
             return;
         };
+        if let Some(error) = inbound.reject_request(&method) {
+            drop(state);
+            let _ = self.send(&self.framing.response(id, &method, Err(error)));
+            return;
+        }
         let core = self.clone();
         let task = tokio::spawn(async move {
             let result = inbound.on_request(&method, params).await;
@@ -400,55 +424,72 @@ async fn wait_with_writer<T>(writer: impl Future<Output = ()>, status: impl Futu
     }
 }
 
-async fn finish_transport<F: Framing>(
+async fn finish_transport<F: Framing, C: Future<Output = ExitCause>>(
     core: &Core<F>,
     writer: impl Future<Output = ()>,
-    status: impl Future<Output = (Option<ExitStatus>, Option<String>)>,
+    status: impl Future<Output = (Option<ExitStatus>, Option<String>, C)>,
     stderr: impl Future<Output = String>,
 ) -> Exit {
-    let (status, stream_failure) = wait_with_writer(writer, async {
+    let (status, stream_failure, cause) = wait_with_writer(writer, async {
         let outcome = status.await;
         // Mark the drain before dropping the writer's receiver. New requests
         // can wait for diagnostics without queuing bytes that will never be sent.
         core.state.locked().exit = ExitState::Draining;
         outcome
     }).await;
-    let stderr = core.framing.exit_stderr(stderr.await);
-    let exit = Exit { status, stderr, stream_failure };
+    let (stderr, cause) = tokio::join!(stderr, cause);
+    let exit = Exit { status, stderr: core.framing.exit_stderr(stderr), stream_failure, cause };
     core.exited(&exit);
     exit
 }
 
-async fn reap_broken_stream(child: &mut proc::RpcChild, failure: Option<String>) -> (std::io::Result<ExitStatus>, Option<String>) {
-    // Most EOFs are ordinary process exits. Give the process a moment to supply its
-    // real exit status, but don't leave requests waiting on a process without RPC.
-    if let Ok(status) = tokio::time::timeout(Duration::from_millis(150), child.wait()).await {
-        return (status, failure);
+const STREAM_EXIT_GRACE: Duration = Duration::from_millis(150);
+
+async fn reap_broken_stream(
+    child: &mut proc::RpcChild, kill: &mut oneshot::Receiver<()>, failure: &mut Option<String>,
+) -> (std::io::Result<ExitStatus>, bool) {
+    // EOF can precede the wait status even on a normal exit. Keep an explicit
+    // shutdown selectable during that grace period, before escalating cleanup.
+    let cause = tokio::select! {
+        biased;
+        _ = kill => ExitCause::AppShutdown,
+        status = child.wait() => return (status, true),
+        () = tokio::time::sleep(STREAM_EXIT_GRACE) => ExitCause::StreamCleanup,
+    };
+    if cause == ExitCause::StreamCleanup && failure.is_none() {
+        *failure = Some("the harness output stream closed".into());
     }
-    child.stop();
-    (child.wait().await, failure.or_else(|| Some("the harness output stream closed".into())))
+    child.stop_for(cause);
+    (child.wait().await, false)
 }
 
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
-        Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg))
+        Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg), |_| true)
     }
 
-    pub(crate) fn spawn_with_classifier(cmd: Command, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>) -> Result<Self> {
-        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
+    pub(crate) fn spawn_with_classifier(
+        cmd: Command, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>,
+        keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
+    ) -> Result<Self> {
+        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_filtered(cmd, keep_stderr)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         let (stdin_failed, stdin_failure) = oneshot::channel();
+        let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
+        let writer_core = core.clone();
         let writer = async move {
             while let Some(line) = lines.recv().await {
                 if let Err(error) = async { stdin.write_all(&line).await?; stdin.flush().await }.await {
+                    // The receiver is about to disappear. Requests must wait
+                    // for the completed exit diagnostic rather than get Closed.
+                    writer_core.state.locked().exit = ExitState::Draining;
                     let _ = stdin_failed.send(format!("writing to the harness input failed ({:?})", error.kind()));
                     return;
                 }
             }
         };
-        let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
         let (exit_tx, exit) = watch::channel(None);
-        let (kill, kill_rx) = oneshot::channel();
+        let (kill, mut kill_rx) = oneshot::channel();
         let reader = core.clone();
         tokio::spawn(async move {
             let status = async {
@@ -459,48 +500,53 @@ impl<F: Framing> StdioRpc<F> {
                         Err(_) => std::future::pending().await,
                     }
                 };
-                let (status, failure) = tokio::select! {
-                    biased;
-                    _ = kill_rx => {
-                        child.stop();
-                        (child.wait().await, None)
-                    }
-                    failure = stdin_failure => reap_broken_stream(&mut child, Some(failure)).await,
-                    // Keep forced shutdown selectable while dispatch waits for a bounded receiver,
-                    // including while draining the last frames after a normal exit.
-                    status = async {
-                        let mut stdout = BufReader::new(stdout);
-                        let mut line = Vec::with_capacity(4096);
-                        loop {
-                            tokio::select! {
-                                read = stdout.read_until(b'\n', &mut line) => match read {
-                                    Ok(0) => break reap_broken_stream(&mut child, None).await,
-                                    Err(error) => {
-                                        let failure = format!("reading the harness output failed ({:?})", error.kind());
-                                        break reap_broken_stream(&mut child, Some(failure)).await;
-                                    }
-                                    Ok(_) => {
-                                        reader.dispatch_with_classifier(&line, &inbound, classify).await;
-                                        line.clear();
-                                    }
-                                },
-                                status = child.wait() => {
-                                    let _ = tokio::time::timeout(Duration::from_millis(150), async {
-                                        while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
-                                            reader.dispatch_with_classifier(&line, &inbound, classify).await;
-                                            line.clear();
-                                        }
-                                    }).await;
-                                    break (status, None);
-                                }
-                            }
+                let read = async {
+                    let mut stdout = BufReader::new(stdout);
+                    let mut line = Vec::with_capacity(4096);
+                    loop {
+                        match stdout.read_until(b'\n', &mut line).await {
+                            Ok(0) => return None,
+                            Err(error) => return Some(format!("reading the harness output failed ({:?})", error.kind())),
+                            Ok(_) => reader.dispatch_with_classifier(&line, &inbound, classify).await,
                         }
-                    } => status,
+                        line.clear();
+                    }
                 };
-                match status {
+                tokio::pin!(read);
+                let mut failure = None;
+                let (status, drain) = tokio::select! {
+                    biased;
+                    _ = &mut kill_rx => {
+                        child.stop();
+                        (child.wait().await, false)
+                    }
+                    status = child.wait() => (status, true),
+                    error = stdin_failure => {
+                        failure = Some(error);
+                        reap_broken_stream(&mut child, &mut kill_rx, &mut failure).await
+                    }
+                    error = &mut read => {
+                        failure = error;
+                        (reap_broken_stream(&mut child, &mut kill_rx, &mut failure).await.0, false)
+                    }
+                };
+                // Observe the real process exit even if event delivery is
+                // blocked. Give trailing responses a bounded chance to arrive.
+                if drain {
+                    tokio::select! {
+                        biased;
+                        _ = &mut kill_rx => {}
+                        result = tokio::time::timeout(STREAM_EXIT_GRACE, &mut read) => {
+                            if let Ok(error) = result { failure = failure.or(error); }
+                        }
+                    }
+                }
+                let (status, failure) = match status {
                     Ok(status) => (Some(status), failure),
                     Err(error) => (None, failure.or_else(|| Some(format!("waiting for the harness process failed ({:?})", error.kind())))),
-                }
+                };
+                let closing = reader.out.locked().is_none();
+                (status, failure, child.cause(status, closing))
             };
             let stderr = async {
                 let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
@@ -538,11 +584,13 @@ impl<F: Framing> StdioRpc<F> {
     }
 
     pub fn has_exited(&self) -> bool {
-        self.exit.borrow().is_some()
+        matches!(self.core.state.locked().exit, ExitState::Exited(_))
     }
 
     pub fn disconnect_reason(&self) -> Option<String> {
-        self.exit.borrow().as_ref().map(|exit| exit_reason(exit.status.as_ref(), exit.stream_failure.as_deref()))
+        let state = self.core.state.locked();
+        let ExitState::Exited(exit) = &state.exit else { return None };
+        Some(exit_reason(exit.status.as_ref(), exit.stream_failure.as_deref(), exit.cause))
     }
 
     pub async fn closed(&self) -> RpcError {

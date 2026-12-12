@@ -35,10 +35,20 @@ const baseSnapshot = {
     sampledAtUnixMs: 1_700_000_000_000,
     hostHeadroomPct: 24.5,
     cgroupHeadroomPct: 50.0,
+    psiScope: 'omgui',
     memorySomeAvg10Pct: 5.5,
     memoryFullAvg10Pct: 0.25,
+    memoryCurrentBytes: 101_000,
+    memoryHighBytes: 100_000,
+    swapCurrentBytes: 1999,
+    swapMaxBytes: 2000,
+    memoryHighEvents: 2312276,
+    memoryHighDelta: 80,
+    oomKillCount: 0,
     lastReason: 'sustained_memory_stalls',
   },
+  admission: {delegates: 2, launchReviews: 1, jamAgents: 3, jamPrograms: 4, recovering: false, shadowWouldDefer: 0},
+  largestGroupId: '12',
   total: baseUsage,
   groups: [
     {
@@ -90,6 +100,7 @@ test('parses workload snapshots and strips unexpected fields', () => {
     ...baseSnapshot,
     secretPath: '/proc/1/environ',
     pressure: {...baseSnapshot.pressure, raw: 'ignore'},
+    admission: {...baseSnapshot.admission, raw: 'ignore'},
     groups: [
       {
         ...baseSnapshot.groups[0],
@@ -117,6 +128,8 @@ test('parses workload snapshots and strips unexpected fields', () => {
   assert.equal(parsed.groups.length, 2);
   assert.equal('secretPath' in parsed, false);
   assert.equal('raw' in parsed.pressure, false);
+  assert.deepEqual(parsed.admission, baseSnapshot.admission);
+  assert.equal(parsed.largestGroupId, '12');
   assert.equal('pidList' in parsed.groups[0], false);
   assert.equal('secret' in parsed.groups[0].owner, false);
   assert.equal('extra' in parsed.groups[0].usage, false);
@@ -135,15 +148,47 @@ test('parses workload snapshots and strips unexpected fields', () => {
         sampledAtUnixMs: null,
         hostHeadroomPct: null,
         cgroupHeadroomPct: null,
+        psiScope: null,
         memorySomeAvg10Pct: null,
         memoryFullAvg10Pct: null,
+        memoryCurrentBytes: null,
+        memoryHighBytes: null,
+        swapCurrentBytes: null,
+        swapMaxBytes: null,
+        memoryHighEvents: null,
+        memoryHighDelta: null,
+        oomKillCount: null,
         lastReason: null,
       },
+      admission: null,
+      largestGroupId: null,
       groups: [],
     }),
   );
   assert.equal(unavailable.protection.kind, 'unavailable');
   assert.equal(unavailable.pressure.available, false);
+  assert.equal(unavailable.pressure.memoryHighEvents, null);
+  assert.equal(unavailable.pressure.memoryHighDelta, null);
+  assert.equal(unavailable.pressure.oomKillCount, null);
+  assert.equal(unavailable.admission, null);
+  assert.equal(unavailable.largestGroupId, null);
+});
+
+test('preserves reclaim counters independently of kernel OOM events', () => {
+  const pressure = {...baseSnapshot.pressure, state: 'hold', lastReason: 'sustained_workload_reclaim'};
+  const parsed = parseWorkloadSnapshot(JSON.stringify({...baseSnapshot, pressure}));
+  assert.deepEqual(parsed.pressure, pressure);
+
+  // The first sample can report a real zero count without a prior sample for a delta.
+  const firstSample = parseWorkloadSnapshot(JSON.stringify({
+    ...baseSnapshot,
+    pressure: {...baseSnapshot.pressure, state: 'normal', sampleSeq: 1, lastReason: null,
+      memoryHighEvents: 0, memoryHighDelta: null, swapCurrentBytes: 0, swapMaxBytes: 0},
+  })).pressure;
+  assert.equal(firstSample.memoryHighEvents, 0);
+  assert.equal(firstSample.memoryHighDelta, null);
+  assert.equal(firstSample.swapCurrentBytes, 0);
+  assert.equal(firstSample.swapMaxBytes, 0);
 });
 
 test('rejects malformed workload snapshots and stop tickets', () => {
@@ -157,6 +202,13 @@ test('rejects malformed workload snapshots and stop tickets', () => {
     {...baseSnapshot, pressure: {...baseSnapshot.pressure, state: 'panic'}},
     {...baseSnapshot, pressure: {...baseSnapshot.pressure, hostHeadroomPct: 101}},
     {...baseSnapshot, pressure: {...baseSnapshot.pressure, lastReason: 'other'}},
+    {...baseSnapshot, pressure: {...baseSnapshot.pressure, memoryHighDelta: -1}},
+    {...baseSnapshot, pressure: {...baseSnapshot.pressure, psiScope: 'other'}},
+    {...baseSnapshot, pressure: {...baseSnapshot.pressure, swapMaxBytes: 'max'}},
+    {...baseSnapshot, admission: {...baseSnapshot.admission, delegates: 0.5}},
+    {...baseSnapshot, admission: {...baseSnapshot.admission, recovering: 1}},
+    {...baseSnapshot, largestGroupId: '13'},
+    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], usage: {...baseUsage, tasks: 0}}]},
     {...baseSnapshot, total: {...baseUsage, oomKills: -1}},
     {...baseSnapshot, groups: [{...baseSnapshot.groups[0], id: '0'}]},
     {...baseSnapshot, groups: [{...baseSnapshot.groups[0], state: 'killed'}]},

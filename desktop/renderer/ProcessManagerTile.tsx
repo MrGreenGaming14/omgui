@@ -19,9 +19,12 @@ import {
 import {
   defaultSortDirection,
   filterWorkloadRows,
+  formatAdmission,
   formatBytes,
+  formatCgroupPressure,
   formatCpuPercent,
   formatEventsSummary,
+  formatLargestWorkload,
   formatPressureDetails,
   formatPressureSummary,
   groupCpuPercent,
@@ -55,7 +58,7 @@ function toneClass(tone: WorkloadTone): string {
 
 const sortOptions: {value: ProcessSortKey; label: string}[] = [
   {value: 'cpu', label: 'CPU'},
-  {value: 'memory', label: 'Memory'},
+  {value: 'memory', label: 'Charged memory'},
   {value: 'tasks', label: 'Tasks'},
   {value: 'group', label: 'Group'},
   {value: 'label', label: 'Name'},
@@ -256,8 +259,9 @@ export function ProcessManagerTile({
 
   const activeProtection = sample?.protection.kind === 'active' ? sample.protection : null;
   const totalCpu = sample ? groupCpuPercent(sample, previous, null) : null;
-  const pressureSummary = sample ? formatPressureSummary(sample.pressure) : null;
-  const pressureDetails = sample ? formatPressureDetails(sample.pressure) : null;
+  const pressureSummary = sample ? formatPressureSummary(sample.pressure, sample.admission) : null;
+  const cgroup = sample ? formatCgroupPressure(sample.pressure) : null;
+  const largest = sample && activeProtection ? formatLargestWorkload(sample) : null;
   const memoryFraction =
     activeProtection && activeProtection.limits.memoryMax > 0
       ? Math.min(1, sample!.total.memory / activeProtection.limits.memoryMax)
@@ -331,8 +335,22 @@ export function ProcessManagerTile({
           role="status"
           collapsible={false}
           title={pressureSummary.label}
-          description={pressureDetails ?? undefined}
+          description={formatAdmission(sample.admission)}
         />
+      )}
+
+      {sample && cgroup && (
+        <VStack as="section" aria-label="Memory pressure" gap={1}>
+          <Text type="supporting" hasTabularNumbers>{formatPressureDetails(sample.pressure)}</Text>
+          <Text type="supporting" hasTabularNumbers>Managed cgroup · {cgroup.memory} · {cgroup.swap}</Text>
+          <Text type="supporting" hasTabularNumbers
+            className={sample.pressure.oomKillCount ? 'process-manager-tone-danger' : undefined}>
+            {cgroup.events}
+          </Text>
+          <Text type="supporting" color="secondary">
+            PSI measures time stalled on memory, not memory usage. Kernel OOM counts do not include userspace kills.
+          </Text>
+        </VStack>
       )}
 
       {sample?.protection.kind === 'unavailable' && (
@@ -351,11 +369,12 @@ export function ProcessManagerTile({
           <Text type="label" weight="semibold">
             Protection active · Shared local budget
           </Text>
+          {largest && <Text weight="semibold" hasTabularNumbers wordBreak="break-word">{largest}</Text>}
           <Text type="supporting" hasTabularNumbers>
             {sample.groups.length} {sample.groups.length === 1 ? 'workload' : 'workloads'} · Tasks{' '}
             {sample.total.tasks} / {activeProtection.limits.tasks} · CPU {formatCpuPercent(totalCpu)} /{' '}
-            {activeProtection.limits.cpuPercent}% · Charged memory {formatBytes(sample.total.memory)} (soft{' '}
-            {formatBytes(activeProtection.limits.memoryHigh)}, hard {formatBytes(activeProtection.limits.memoryMax)})
+            {activeProtection.limits.cpuPercent}% · Charged memory {formatBytes(sample.total.memory)} (soft limit{' '}
+            {formatBytes(activeProtection.limits.memoryHigh)}, hard limit {formatBytes(activeProtection.limits.memoryMax)})
           </Text>
           {activeProtection.limits.memoryMax > 0 && (
             <ProgressBar
@@ -366,14 +385,10 @@ export function ProcessManagerTile({
               variant={memoryFraction >= 0.9 ? 'error' : memoryFraction >= 0.7 ? 'warning' : 'neutral'}
             />
           )}
-          <Text
-            type="supporting"
-            hasTabularNumbers
-            className={sample.total.oomKills > 0 ? 'process-manager-tone-danger' : 'process-manager-tone-muted'}>
-            {formatEventsSummary(sample.total)}
-          </Text>
+          <Text type="supporting" hasTabularNumbers color="secondary">Task limit hits: {sample.total.taskLimitHits}</Text>
           <Text type="supporting" color="secondary">
-            CPU is measured between samples; 100% is one core. Tasks include threads. Charged memory includes cache.
+            CPU is measured between samples; 100% is one core. Tasks include threads.
+            Charged memory includes cache. Anonymous resident memory is not total RSS.
           </Text>
         </VStack>
       )}
@@ -444,6 +459,9 @@ export function ProcessManagerTile({
                     label={
                       <HStack gap={2} align="center" wrap="wrap">
                         <Text weight="semibold">{group.label}</Text>
+                        {group.id === sample.largestGroupId && (
+                          <Text type="supporting" color="accent" weight="semibold">Largest charge</Text>
+                        )}
                         <Text type="supporting" className={toneClass(statusTone)}>
                           {statusText}
                         </Text>
@@ -453,8 +471,8 @@ export function ProcessManagerTile({
                       <VStack gap={0.5}>
                         <Text type="supporting" color="secondary" hasTabularNumbers>
                           Group #{group.id} · {ownerKindLabel(group.owner)} · {group.usage.tasks}{' '}
-                          {group.usage.tasks === 1 ? 'task' : 'tasks'} · CPU {formatCpuPercent(cpuPercent)} · Memory{' '}
-                          {formatBytes(group.usage.memory)} · Resident {formatBytes(group.usage.resident)}
+                          {group.usage.tasks === 1 ? 'task' : 'tasks'} · CPU {formatCpuPercent(cpuPercent)} · Charged memory{' '}
+                          {formatBytes(group.usage.memory)} · Anonymous resident {formatBytes(group.usage.resident)}
                         </Text>
                         <Text
                           type="supporting"
