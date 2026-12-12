@@ -66,9 +66,24 @@ export function activityPageStart(messages: Messages, first: number) {
   return first;
 }
 
-// Unlike tool previews, IRC messages fold even for pending input or reasoning.
-export function isLatestIrc(messages: Messages, index: number) {
-  return index === messages.length - 1 && messages[index].role === 'irc';
+// IRC messages and Jam notices are status updates, not conversation turns.
+export function isNotice(role: string) {
+  return role === 'irc' || role === 'jam';
+}
+
+// Unlike tool previews, notices fold even for pending input or reasoning.
+export function isLatestNotice(messages: Messages, index: number) {
+  return index === messages.length - 1 && isNotice(messages[index].role);
+}
+
+// Jam notices start with a fixed lead-in; the header summarizes it.
+export function jamNoticeLabel(text: string) {
+  if (text.startsWith('Jam board pings:')) {
+    let count = 0;
+    for (const line of text.split('\n')) if (line.startsWith('- ')) count++;
+    return `Jam board · ${count} ${count === 1 ? 'ping' : 'pings'}`;
+  }
+  return text.startsWith('Jam incident ') ? 'Jam incident' : 'Jam notice';
 }
 
 export function latestToolIndex(messages: Messages) {

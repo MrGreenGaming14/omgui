@@ -201,6 +201,10 @@ if (process.versions.electron) {
     assert.deepEqual(await run('visibleIrc()'), ['Message 1'], 'older messages can be opened individually');
     await run(`$('.transcript-irc button').click(); settle()`);
     assert.deepEqual(await run('visibleIrc()'), []);
+    await run(`showMessages('jam', 'irc', 'jam'); settle()`);
+    assert.deepEqual(await run('visibleIrc()'), ['Message 3'], 'Jam pings fold like IRC messages');
+    await run(`showMessages('jam', 'irc', 'jam', 'user'); settle()`);
+    assert.deepEqual(await run('visibleIrc()'), [], 'a newer message folds the last Jam ping');
 
     await run(`showComposer('ultrathink ' + 'a line of text\\n'.repeat(24)); settle()`);
     const sizes = await run(`(() => {
@@ -242,7 +246,7 @@ if (process.versions.electron) {
         import {NotesPanel} from './renderer/NotesPanel';
         import {ToolPreview} from './renderer/ToolPreview';
         import {MessageContent} from './renderer/ConversationContent';
-        import {isLatestIrc} from './renderer/transcriptModel';
+        import {isLatestNotice} from './renderer/transcriptModel';
         import {ComposerTextarea} from './renderer/ComposerTextarea';
         import './renderer/workspace.css';
 
@@ -319,7 +323,7 @@ if (process.versions.electron) {
         window.showMessages = (...roles) => {
           const messages = roles.map((role, index) => ({role, text: 'Message ' + (index + 1)}));
           edit(() => preview.render(messages.map((message, index) =>
-            <MessageContent key={message.text} {...message} autoExpandPreview={isLatestIrc(messages, index)} />)));
+            <MessageContent key={message.text} {...message} autoExpandPreview={isLatestNotice(messages, index)} />)));
         };
         window.visibleIrc = () => Array.from(document.querySelectorAll('.transcript-irc [data-transcript-message]'))
           .filter(body => body.checkVisibility()).map(body => body.textContent);

@@ -17,6 +17,7 @@ body,
 }
 
 .chat-content {
+  container: chat-content / size;
   display: flex;
   min-inline-size: 0;
   min-block-size: 0;
@@ -399,6 +400,29 @@ body,
   padding-block-start: var(--spacing-3);
 }
 
+.chat-content .composer-input {
+  /* Leave room in this pane (not the whole window) for the toolbar, footer
+     and a readable transcript. The textarea can still show one full line. */
+  --composer-input-room: calc(100cqb - 4 * var(--spacing-12));
+}
+
+@container chat-content (height < 16rem) {
+  /* Don't spend the remaining visible transcript on padding below the reply. */
+  .chat-layout > :has(> .astryx-chat-message-list),
+  .chat-layout .astryx-chat-message-list > :first-child {
+    padding-block-end: var(--spacing-1);
+  }
+
+  /* Astryx reserves the jump control's full row even when it is hidden.
+     Float it over the transcript instead of covering the latest reply. */
+  .chat-layout > :has(.composer-area) > :has(> .astryx-chat-layout-scroll-button) {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 100%;
+    padding-block-end: var(--spacing-1);
+  }
+}
+
 /* The tiny +/- glyphs need text-strength ink on the diff row tints. */
 .astryx-markdown[data-transcript-message] .astryx-code-block {
   --color-syntax-added-marker: var(--color-syntax-string);
@@ -694,6 +718,18 @@ body,
 @container conversation-pane (width < 28rem) {
   .chat-header-row {
     gap: var(--spacing-1);
+  }
+
+  @media (height < 20rem) {
+    /* Keep the title and harness on one line in short windows. The full
+       context returns when there is room without covering the transcript. */
+    .chat-header-row[data-existing-session='true'] .session-context-primary {
+      flex-wrap: nowrap;
+    }
+
+    .chat-header-row[data-existing-session='true'] :is(.session-context-project, .session-context-separator, .session-context-directory) {
+      display: none;
+    }
   }
 
   .chat-status {
