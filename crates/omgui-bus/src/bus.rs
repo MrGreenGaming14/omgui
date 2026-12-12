@@ -40,7 +40,7 @@ enum Observation<'a> {
     Prune,
     Single(&'a Dom, &'a Patch),
     Stage(&'a Dom, &'a Patch),
-    Finish(&'a [Patch]),
+    Finish(&'a Dom, &'a [Patch]),
 }
 
 type Observer = Box<dyn FnMut(Observation<'_>) -> bool + Send>;
@@ -112,12 +112,12 @@ impl SessionWriter {
         (inner.dom.clone(), Subscription { queue })
     }
 
-    /// Seed the reader and a persistent producer cursor at one revision. `project`
-    /// must be pure: it reads each intermediate DOM during validation. Only
-    /// committed patches advance the cursor in `apply`, even across batch drains.
-    /// All three functions run under the writer lock and must not block.
+    /// Project ordered events from intermediate DOMs during validation. Apply
+    /// them once per successful commit, with the final DOM and the full patch
+    /// slice (including patches with no event). Only `apply` advances the
+    /// producer cursor. All callbacks run under the writer lock; never block.
     pub fn watch<S, C: Send + 'static, T: Default + Send + 'static, E: Send + 'static>(&self, seed: fn(&Dom) -> (S, C),
-        project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &mut C, &Patch, Option<E>)) -> (S, Changes<T>)
+        project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &mut C, &Dom, &[Patch], &mut [(u64, E)])) -> (S, Changes<T>)
     {
         let mut inner = self.inner.locked();
         let (initial, mut cursor) = seed(&inner.dom);
@@ -130,24 +130,22 @@ impl SessionWriter {
                 match observation {
                     Observation::Prune => {}
                     Observation::Single(dom, patch) => {
-                        let event = project(dom, patch);
+                        let mut event = project(dom, patch).map(|event| (patch.seq, event));
                         tx.send_modify(|batch| {
                             if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
-                                apply(batch, &mut cursor, patch, event);
+                                apply(batch, &mut cursor, dom, std::slice::from_ref(patch), event.as_mut_slice());
                             }
                         });
                     }
                     Observation::Stage(dom, patch) => {
                         if let Some(event) = project(dom, patch) { staged.push((patch.seq, event)); }
                     }
-                    Observation::Finish([]) => staged = Vec::new(),
-                    Observation::Finish(patches) => {
-                        let mut events = std::mem::take(&mut staged).into_iter().peekable();
+                    Observation::Finish(_, []) => staged = Vec::new(),
+                    Observation::Finish(dom, patches) => {
+                        let mut events = std::mem::take(&mut staged);
                         tx.send_modify(|batch| {
-                            let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) else { return };
-                            for patch in patches {
-                                let event = events.next_if(|(seq, _)| *seq == patch.seq);
-                                apply(batch, &mut cursor, patch, event.map(|(_, event)| event));
+                            if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
+                                apply(batch, &mut cursor, dom, patches, &mut events);
                             }
                         });
                     }
@@ -193,7 +191,8 @@ impl SessionWriter {
         });
         // An empty slice discards staged facts without touching pending changes.
         let committed = result.as_deref().unwrap_or_default();
-        inner.observers.retain_mut(|observe| observe(Observation::Finish(committed)));
+        let Inner { observers, dom, .. } = &mut *inner;
+        observers.retain_mut(|observe| observe(Observation::Finish(dom, committed)));
         let patches = result?;
         for patch in patches { inner.publish(patch); }
         Ok(())

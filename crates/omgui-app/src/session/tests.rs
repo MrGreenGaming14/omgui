@@ -5,6 +5,12 @@ use omgui_harness::testing::ScriptedAdapter;
 
 #[tokio::test]
 async fn pre_step_edits_publish_without_waiting_for_an_answer_and_only_the_new_plan_wins() {
+    for remove_oldest in [false, true] {
+        check_pre_step_edits(remove_oldest).await;
+    }
+}
+
+async fn check_pre_step_edits(remove_oldest: bool) {
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().into(), NodeKey([1; 32]), "local".into()).unwrap();
     app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
@@ -21,6 +27,15 @@ async fn pre_step_edits_publish_without_waiting_for_an_answer_and_only_the_new_p
     let noise = message(filler, "");
     let a = message(turn(TurnStatus::Done), "A");
     app.set_mode(id, SessionMode::Plan).await.unwrap();
+    if remove_oldest {
+        let step = writer.with_dom(plan::open_step).unwrap();
+        writer.commit(Draft::insert(root, ElementKind::Todo, [(attr::STATE, "in_progress")], "Revise the plan")).unwrap();
+        turn(TurnStatus::Cancelled);
+        app.retire(id, &app.binding(id).unwrap()).unwrap().await.unwrap();
+        app.resume(id, SessionConfig { mode: Some(SessionMode::Plan), ..Default::default() }).await.unwrap();
+        writer.commit(Draft::set_text(a, "before removal")).unwrap();
+        writer.commit(Draft::remove(step)).unwrap();
+    }
     let wait = Duration::from_secs(2);
     let through = writer.seq();
     tokio::time::timeout(wait, async {

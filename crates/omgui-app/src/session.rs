@@ -546,12 +546,9 @@ impl Application {
         let ((seq, delegated, completed), revisions) = writer.watch(|dom| {
             let root = dom.root();
             let delegated = root.is_some_and(|node| node.attr(attr::DELEGATED_ACCESS).is_some());
-            // A newer legacy step can disappear before review. Only turns
-            // predating every open step are safe to discard at the binding cut.
-            let step = root.filter(|node| node.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str()))
-                .and_then(|root| dom.children(root.id).filter(|node| plan::is_open_step(node)).map(|node| node.id).min());
-            let completed = completed_plan_turn(dom).filter(|turn| step.is_none_or(|step| *turn > step));
-            ((dom.seq(), delegated, completed), step)
+            let window = plan::ReviewWindow::default();
+            let completed = completed_plan_turn(dom).filter(|turn| window.includes(dom, *turn));
+            ((dom.seq(), delegated, completed), window)
         }, Change::project, Revision::apply);
         let (begin, ready) = tokio::sync::oneshot::channel();
         let decisions = self.install_decision_watch(id, &running, &writer, delegated);
@@ -1193,6 +1190,7 @@ struct ReadyRun {
 
 // Only status transitions trigger the advisor. A turn inserted Done has no
 // children yet; its first eligible message, not the empty insert, is the edge.
+#[derive(Clone, Copy)]
 enum Review {
     Plan(NodeId),
     Decision(NodeId),
@@ -1202,7 +1200,6 @@ enum Review {
 
 enum Change {
     Rescan,
-    Step,
     Review(Review),
 }
 
@@ -1210,9 +1207,6 @@ impl Change {
     fn project(dom: &Dom, patch: &Patch) -> Option<Self> {
         let review = match &patch.op {
             Op::Insert { kind: ElementKind::Decision, .. } => Review::Decision(patch.node),
-            Op::Insert { kind: ElementKind::Todo, parent, .. } if *parent == dom.root()?.id && plan::is_open_step(dom.get(patch.node)?) => {
-                return Some(Self::Step);
-            }
             Op::Set { name, .. } => match dom.get(patch.node)?.kind {
                 ElementKind::Decision if name == attr::STATUS => Review::Decision(patch.node),
                 ElementKind::Decision => return Some(Self::Rescan),
@@ -1229,37 +1223,39 @@ impl Change {
 }
 
 impl Revision {
-    fn apply(&mut self, step: &mut Option<NodeId>, patch: &Patch, change: Option<Change>) {
-        self.seq = patch.seq;
-        self.removed |= matches!(patch.op, Op::Remove);
-        self.decisions |= matches!(change, Some(Change::Rescan | Change::Review(Review::Decision(_))));
-        // A new app step can only review turns created after it. Filter before
-        // either queue grows, but keep the independent advisor status edge.
-        if matches!(change, Some(Change::Step)) {
-            step.get_or_insert(patch.node);
-        } else if *step == Some(patch.node) {
-            // A removed or edited step may expose an older legacy step.
-            *step = None;
+    fn apply(&mut self, window: &mut plan::ReviewWindow, dom: &Dom, patches: &[Patch], changes: &mut [(u64, Change)]) {
+        self.seq = dom.seq();
+        self.removed |= patches.iter().any(|patch| matches!(patch.op, Op::Remove));
+        window.committed(dom, patches);
+        for (seq, change) in changes {
+            let review = match change {
+                Change::Rescan => { self.decisions = true; continue; }
+                Change::Review(review) => *review,
+            };
+            let review = match review {
+                Review::Decision(_) => { self.decisions = true; review }
+                Review::Plan(turn) if !window.includes(dom, turn) => continue,
+                Review::Status(turn) if !window.includes(dom, turn) => Review::Advisor(turn),
+                _ => review,
+            };
+            self.push(*seq, review);
         }
-        let review = match change {
-            Some(Change::Review(Review::Plan(turn))) if step.is_some_and(|id| turn <= id) => return,
-            Some(Change::Review(Review::Status(turn))) if step.is_some_and(|id| turn <= id) => Review::Advisor(turn),
-            Some(Change::Review(review)) => review,
-            _ => return,
-        };
+    }
+
+    fn push(&mut self, seq: u64, review: Review) {
         if self.reviews.len() < 4096 {
             self.reviews.push(review);
         } else {
             let tail = self.replay.get_or_insert_with(Replay::default);
             if let Review::Plan(turn) | Review::Status(turn) = review {
-                if let Some(run) = tail.ready.last_mut().filter(|run| run.turn == turn && run.last + 1 == self.seq) {
-                    run.last = self.seq;
+                if let Some(run) = tail.ready.last_mut().filter(|run| run.turn == turn && run.last + 1 == seq) {
+                    run.last = seq;
                 } else {
-                    tail.ready.push(ReadyRun { turn, first: self.seq, last: self.seq });
+                    tail.ready.push(ReadyRun { turn, first: seq, last: seq });
                 }
             }
             if !matches!(review, Review::Plan(_)) {
-                tail.controls.get_or_insert((self.seq, self.seq)).1 = self.seq;
+                tail.controls.get_or_insert((seq, seq)).1 = seq;
             }
         }
     }

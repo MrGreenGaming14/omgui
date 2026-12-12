@@ -205,11 +205,14 @@ async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches
     let (_dir, store, _) = store(0, &[]);
     let writer = journal_writer(Arc::new(store.open("s").unwrap()));
     for i in 0..3 { writer.commit(draft(i)).unwrap(); }
-    let (seed, mut changes) = writer.watch(|dom| (dom.seq(), dom.seq()), |dom, _| Some(dom.seq()), |seqs: &mut Vec<u64>, cursor, patch, seq| {
-        assert_eq!(*cursor + 1, patch.seq);
-        *cursor = patch.seq;
-        assert_eq!(seq, Some(patch.seq));
-        seqs.push(patch.seq);
+    let (seed, mut changes) = writer.watch(|dom| (dom.seq(), dom.seq()), |dom, _| Some(dom.seq()), |seqs: &mut Vec<u64>, cursor, dom, patches, events| {
+        assert_eq!(*cursor + 1, patches[0].seq);
+        assert_eq!(dom.seq(), patches.last().unwrap().seq);
+        *cursor = dom.seq();
+        for &(seq, projected) in events.iter() {
+            assert_eq!(seq, projected);
+            seqs.push(projected);
+        }
     });
     let (mut replica, mut peer) = writer.subscribe(Policy::every_patch(4));
     assert_eq!(seed, replica.seq());
@@ -238,9 +241,11 @@ fn dropping_an_unread_projection_releases_its_payload_on_an_idle_writer() {
 
     let (_dir, store, _) = store(0, &[]);
     let writer = journal_writer(Arc::new(store.open("s").unwrap()));
-    let (_, changes) = writer.watch(|_| ((), ()), |_, _| Some(()), |items: &mut Vec<Item>, _, _, _| {
-        LIVE.fetch_add(1, Ordering::Relaxed);
-        items.push(Item);
+    let (_, changes) = writer.watch(|_| ((), ()), |_, _| Some(()), |items: &mut Vec<Item>, _, _, _, events| {
+        for _ in events {
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            items.push(Item);
+        }
     });
     writer.commit(draft(0)).unwrap();
     writer.commit_batch_if_revision(1, [draft(1), draft(2)]).unwrap();
@@ -257,10 +262,10 @@ async fn failed_batches_leave_pending_projections_and_peer_history_untouched() {
     for i in 0..3 { writer.commit(draft(i)).unwrap(); }
     let (_, mut peer) = writer.subscribe(Policy::every_patch(8));
     let (_, mut changes) = writer.watch(|dom| ((), dom.seq()), |dom, _| Some(dom.get(MSG)?.text.clone()),
-        |texts: &mut Vec<String>, cursor, patch, text| {
-            assert_eq!(*cursor + 1, patch.seq);
-            *cursor = patch.seq;
-            texts.extend(text);
+        |texts: &mut Vec<String>, cursor, dom, patches, events| {
+            assert_eq!(*cursor + 1, patches[0].seq);
+            *cursor = dom.seq();
+            texts.extend(events.iter_mut().map(|(_, text)| std::mem::take(text)));
         });
     writer.commit(Draft::append(MSG, "kept")).unwrap();
     assert_eq!(writer.commit_batch_if_revision(4, [draft(4), Draft::remove(NodeId(99))]).unwrap_err().code, Errc::NotFound);

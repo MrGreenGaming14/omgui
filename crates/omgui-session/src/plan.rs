@@ -54,8 +54,43 @@ fn app_step(node: &Node) -> bool {
     }
 }
 
-pub fn is_open_step(node: &Node) -> bool {
+fn is_open_step(node: &Node) -> bool {
     node.kind == ElementKind::Todo && app_step(node) && node.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str())
+}
+
+/// Only discard a ready turn if it predates every open step. A newer
+/// legacy step can disappear before the binding consults `open_step`.
+#[derive(Default)]
+pub struct ReviewWindow(std::cell::OnceCell<Option<NodeId>>);
+
+impl ReviewWindow {
+    pub fn includes(&self, dom: &Dom, turn: NodeId) -> bool {
+        self.0.get_or_init(|| {
+            dom.children(dom.root()?.id).filter(|node| is_open_step(node)).map(|node| node.id).min()
+        }).is_none_or(|first| turn > first)
+    }
+
+    /// Check touched nodes against the committed DOM, not intermediate batch
+    /// states. Recompute the minimum only when another ready edge needs it.
+    pub fn committed(&mut self, dom: &Dom, patches: &[Patch]) {
+        let Some(&first) = self.0.get() else { return; };
+        for patch in patches {
+            if first.is_some_and(|id| patch.node > id) { continue; }
+            let changed = match patch.op {
+                // A session removal also drops every step below it.
+                Op::Remove => first == Some(patch.node) || first.is_some_and(|id| !dom.contains(id)),
+                _ => {
+                    let open = dom.get(patch.node).is_some_and(|node| is_open_step(node)
+                        && dom.root().is_some_and(|root| node.parent == root.id));
+                    open != (first == Some(patch.node))
+                }
+            };
+            if changed {
+                self.0.take();
+                break;
+            }
+        }
+    }
 }
 
 /// Leave Plan mode and cancel only the reviews and steps this app raised.

@@ -571,7 +571,7 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
     use omgui_core::{Draft, Role};
     for late in [false, true] {
         for fillers in [0, 4096] {
-            for change in ["unchanged", "failed", "finished", "removed"] {
+            for change in ["unchanged", "failed", "finished", "removed", "edited", "reopened", "atomic reopen", "survivor"] {
                 let (data, app) = application();
                 let id = "legacy";
                 let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
@@ -579,7 +579,10 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
                 let running: Arc<dyn HarnessSession> = Arc::from(ScriptedAdapter::new("scripted").start(config, writer.clone()).await.unwrap());
                 let dom = writer.with_dom(Dom::clone);
                 let root = dom.root().unwrap().id;
-                omgui_session::plan::begin(&dom, writer.as_ref()).unwrap();
+                let history = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "")).unwrap().node;
+                let old = writer.commit(Draft::insert(history, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "old")).unwrap().node;
+                let step = omgui_session::plan::begin(&dom, writer.as_ref()).unwrap();
+                let legacy_step = || writer.commit(Draft::insert(root, ElementKind::Todo, [(attr::STATE, "in_progress")], "Revise the plan")).unwrap().node;
                 let turn = |text| {
                     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
                     writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
@@ -587,10 +590,33 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
                 };
                 let filler = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap().node;
                 let mut feed = app.subscribe();
-                if !late { app.bind(id, running.clone()).unwrap(); }
+                let bind_early = || {
+                    if !late {
+                        app.bind(id, running.clone()).unwrap();
+                        // Exercise an already populated eligibility cache.
+                        writer.commit(Draft::set_text(old, "updated history")).unwrap();
+                    }
+                };
+                let reopen = matches!(change, "reopened" | "atomic reopen");
+                if reopen {
+                    writer.commit(Draft::set(step, attr::STATE, "done")).unwrap();
+                } else if change == "survivor" {
+                    legacy_step();
+                } else {
+                    bind_early();
+                    if change == "edited" { writer.commit(Draft::set_text(step, "Updated plan step")).unwrap(); }
+                }
                 let b = turn("B");
-                let legacy = writer.commit(Draft::insert(root, ElementKind::Todo, [(attr::STATE, "in_progress")], "Revise the plan")).unwrap().node;
-                let c = turn("C");
+                if change == "survivor" {
+                    bind_early();
+                    writer.commit(Draft::remove(step)).unwrap();
+                }
+                let legacy = legacy_step();
+                let c = (change != "survivor").then(|| turn("C"));
+                if reopen {
+                    bind_early();
+                    if change == "reopened" { writer.commit(Draft::set(step, attr::STATE, "in_progress")).unwrap(); }
+                }
                 if late { app.bind(id, running).unwrap(); }
                 tokio::time::timeout(Duration::from_secs(2), async {
                     while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == writer.seq()) {}
@@ -603,14 +629,20 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
                         assert_eq!(result.unwrap_err().code, Errc::NotFound);
                     }
                     "finished" => edits.push(Draft::set(legacy, attr::STATE, "done")),
-                    "removed" => edits.push(Draft::remove(legacy)),
-                    _ => {}
+                    "atomic reopen" => {
+                        edits.push(Draft::set(step, attr::STATE, "in_progress"));
+                        edits.push(Draft::remove(legacy));
+                    }
+                    "unchanged" => {}
+                    _ => edits.push(Draft::remove(legacy)),
                 }
-                edits.push(Draft::set(c, attr::STATUS, TurnStatus::Done));
+                if let Some(c) = c { edits.push(Draft::set(c, attr::STATUS, TurnStatus::Done)); }
                 writer.commit_batch_if_revision(writer.seq(), edits).unwrap();
                 let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
-                let expected = if matches!(change, "finished" | "removed") { "B" } else { "C" };
-                assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, expected, "{late} {fillers} {change}");
+                let expected = if matches!(change, "unchanged" | "failed") { "C" } else { "B" };
+                let dom = app.snapshot(id).unwrap();
+                assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(),
+                    [expected], "{late} {fillers} {change}");
                 approve_plan(&app, id, review).await;
                 let sent = app.snapshot(id).unwrap();
                 let prompts = sent.iter().filter(|n| n.is_user_message()).map(|n| n.text.as_str()).collect::<Vec<_>>();
