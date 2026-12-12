@@ -218,6 +218,41 @@ if (process.versions.electron) {
     const offsets = await run(`[$('.composer-input').scrollTop, $('.composer-keyword-mirror').scrollTop]`);
     assert.ok(offsets[0] > 0);
     assert.equal(offsets[0], offsets[1], 'highlighted text follows native textarea scrolling');
+
+    await run(`remoteViews('panel', 'screen'); settle()`);
+    assert.equal(await run('peerReads'), 1, 'two panes join the same pending read');
+    await run(`initialPeers.resolve(peerSnapshot()); until(() => $('#screen textarea'))`);
+    await run(`edit(() => type('#screen textarea', 'keep me')); remoteViews('panel'); settle()`);
+    await run(`remoteViews('screen'); settle()`);
+    assert.equal(await run(`$('#screen textarea').value`), 'keep me', 'revealing a session is not a new session');
+    await run(`remoteButton('Send').click(); remoteViews(); settle()`);
+    await run(`send.reject(Error('refused')); remoteViews('screen'); until(() => $('#screen [role=alert]'))`);
+    assert.equal(await run(`$('#screen textarea').value`), 'keep me', 'a refused send retains the draft');
+    await run(`remoteButton('Send').click(); send.resolve(); until(() => !$('#screen textarea').value)`);
+    assert.deepEqual(await run('sent'), [['1', 'keep me'], ['1', 'keep me']], 'only explicit presses send');
+    assert.equal(await run(`remoteButton('Close').getAttribute('aria-disabled')`), null, 'the send settled');
+
+    await run(`window.late = Promise.withResolvers(); remoteViews('screen', 'panel'); until(() => $('#panel button'))`);
+    await run(`peerScreen = {kind:'folder', id:'2', folder:'shared', entries:[], path:'', canWrite:true,
+      file:{path:'draft', binary:false}}; remoteButton('Check peers now').click();
+      until(() => $('#screen textarea')?.value === 'original')`);
+    await run(`late.resolve({...peerSnapshot(), screen:{kind:'panel'}}); delete window.late; settle()`);
+    assert.equal(await run(`$('#screen textarea')?.value`), 'original', 'a pending read cannot undo an action reply');
+    await run(`edit(() => type('#screen textarea', 'unsaved')); remoteViews(); settle()`);
+    await run(`remoteViews('screen'); settle()`);
+    assert.equal(await run(`$('#screen textarea').value`), 'unsaved', 'a same-file wake cannot overwrite an edit');
+    await run(`remoteViews(); peerScreen = {...peerScreen, id:'3'}; remoteViews('screen');
+      until(() => $('#screen textarea')?.value === 'replacement')`);
+
+    await run(`remoteViews('shell'); until(() => $('#shell pre')?.textContent === 'start')`);
+    await run(`edit(() => type('#shell textarea', 'first')); remoteButton('Run command').click(); remoteViews(); settle()`);
+    await run(`write.resolve(); remoteViews('shell'); until(() => $('#shell pre')?.textContent === 'startend')`);
+    assert.equal(await run(`$('#shell textarea').value`), '', 'confirmed input clears while hidden');
+    await run(`edit(() => type('#shell textarea', 'next')); remoteButton('Run command').click();
+      remoteButton('beta · shell').click(); settle()`);
+    await run(`edit(() => type('#shell textarea', 'next')); write.resolve(); settle()`);
+    assert.equal(await run(`$('#shell textarea').value`), 'next', 'even an identical edit on another shell survives');
+    assert.deepEqual(await run('commands'), [['1', 'first'], ['1', 'next']]);
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -239,6 +274,9 @@ if (process.versions.electron) {
         import '@astryxdesign/theme-neutral/theme.css';
         import {createRoot} from 'react-dom/client';
         import {flushSync} from 'react-dom';
+        import {Activity} from 'react';
+        import {PeersTile} from './renderer/PeersPanel';
+        import {RemoteShellPanel} from './renderer/RemoteShellPanel';
         import {TileWorkbench} from './renderer/tiling/TileWorkbench';
         import {defaultLayout} from './shared/layout';
         import {JamGraph} from './renderer/JamGraph';
@@ -313,6 +351,46 @@ if (process.versions.electron) {
           tiles={new Proxy({'jam.graph': () => <JamGraph run={graph} act={async action => { actions.push(action); }} />,
             notes: () => <NotesPanel project="project" />}, {get: (tiles, tile) => tiles[tile] ?? (() => null)})} />));
         const preview = createRoot($('#preview'));
+        window.peerReads = 0;
+        window.sent = [];
+        window.commands = [];
+        window.initialPeers = Promise.withResolvers();
+        window.peerScreen = {kind:'remote', id:'1', session:'a', title:'Shared', canDrive:true};
+        window.peerSnapshot = () => ({node:{running:false}, tailscale:{mode:'off', hostname:'', sshRouting:false},
+          peers:[], nearby:[], remoteSessions:[], sharedFolders:[], resources:[], grants:[], screen:window.peerScreen});
+        Object.assign(window.omgui, {
+          async peersSnapshot() {
+            if (++window.peerReads === 1) return window.initialPeers.promise;
+            return window.late?.promise ?? window.peerSnapshot();
+          },
+          async peersCheckPresence() { return window.peerSnapshot(); },
+          async peersRemoteTranscript() { return {messages:[], decisions:[]}; },
+          peersSendRemotePrompt(id, text) {
+            window.sent.push([id, text]);
+            window.send = Promise.withResolvers();
+            return window.send.promise;
+          },
+          async peersFolderFileText(id) { return id === '2' ? 'original' : 'replacement'; },
+          async remoteShellState() {
+            return {hosts:['alpha', 'beta'], problems:[], hostKeys:[], shells:[
+              {id:'1', host:'alpha', state:'running'}, {id:'2', host:'beta', state:'running'}]};
+          },
+          async remoteShellRead(id, cursor) {
+            const output = 'startend'.slice(cursor, cursor ? 8 : 5);
+            return {state:'running', cursor:cursor + output.length, output, truncated:false};
+          },
+          remoteShellSubmit(id, text) {
+            window.commands.push([id, text]);
+            window.write = Promise.withResolvers();
+            return window.write.promise;
+          },
+        });
+        window.remoteViews = (...visible) => edit(() => preview.render(['panel', 'screen', 'shell'].map(id =>
+          <Activity key={id} mode={visible.includes(id) ? 'visible' : 'hidden'}>
+            <section id={id}>{id === 'shell' ? <RemoteShellPanel/> : <PeersTile screen={id === 'screen'}/>}</section>
+          </Activity>)));
+        window.remoteButton = label => Array.from(document.querySelectorAll('#preview button'))
+          .find(button => button.textContent.trim() === label && button.checkVisibility());
         document.documentElement.dataset.omguiReduceMotion = 'false';
         window.showPreview = output => edit(() => preview.render(<ToolPreview kind="command" input="command" output={output} live animateInitially />));
         window.showFile = (kind, input) => edit(() => preview.render(
