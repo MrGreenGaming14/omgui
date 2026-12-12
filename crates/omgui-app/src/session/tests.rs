@@ -65,6 +65,12 @@ async fn check_pre_step_edits(remove_oldest: bool) {
 
 #[tokio::test]
 async fn waiting_card_does_not_retain_obsolete_alternating_edits() {
+    for rebind in [false, true] {
+        check_waiting_card_edits(rebind).await;
+    }
+}
+
+async fn check_waiting_card_edits(rebind: bool) {
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().into(), NodeKey([2; 32]), "local".into()).unwrap();
     app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
@@ -85,10 +91,15 @@ async fn waiting_card_does_not_retain_obsolete_alternating_edits() {
             feed.recv().await.unwrap();
         }
     }).await.unwrap();
+    if rebind {
+        writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap();
+        app.retire(id, &app.binding(id).unwrap()).unwrap().await.unwrap();
+        app.resume(id, SessionConfig { mode: Some(SessionMode::Plan), ..Default::default() }).await.unwrap();
+    }
     let (_, mut projected) = writer.watch(|dom| ((), plan::ReviewWindow::new(dom)), Change::project, Revision::apply);
     let answers = answer_lock(&app.slot(id).unwrap(), &app.binding(id).unwrap()).unwrap();
     let guard = answers.lock().await;
-    for n in 0..8192 {
+    for n in 0..if rebind { 1 } else { 8192 } {
         writer.commit(Draft::set_text(if n % 2 == 0 { first } else { second }, if n % 4 < 2 { "x" } else { "y" })).unwrap();
     }
     let batch = projected.recv().await.unwrap();

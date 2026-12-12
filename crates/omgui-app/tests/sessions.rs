@@ -350,8 +350,17 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
         (Done, false, 0, false),
         (Done, false, 0, true),
         (Done, false, 4096, true),
+        (Done, true, 0, true),
+        (Done, true, 4095, true),
+        (Done, true, 4096, true),
     ] {
         let (data, app) = application();
+        if preexisting && second {
+            app.config().edit(|config| config.set_session_hook("scripted", omgui_settings::app::SessionHook::Advisor, true)).unwrap();
+            app.configure_session_services(data.path().into(), Arc::new(|_| {
+                (Arc::new(|_, _| Box::pin(async { Ok("reviewed".into()) })), None)
+            }));
+        }
         let id = "seed";
         let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
         let writer = app.library().create(id).unwrap().writer;
@@ -363,6 +372,7 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
             let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
             writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
             if status == Running { writer.commit(Draft::set(turn, attr::STATUS, Done)).unwrap(); }
+            turn
         };
         if preexisting { complete("first", initial); }
         let mut feed = app.subscribe();
@@ -377,9 +387,15 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
             for _ in 0..filler { writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
         }
         if !preexisting { complete("first", initial); }
-        if second { complete("second", Running); }
+        let competing = second.then(|| complete("second", Running));
         let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
         assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "first");
+        if preexisting && let Some(turn) = competing {
+            journal_node(&app, id, &mut feed, |n| n.parent == turn && n.str_attr(attr::BY) == Some("advisor")).await;
+            let dom = app.snapshot(id).unwrap();
+            assert_eq!(dom.iter().filter(|n| n.str_attr(attr::BY) == Some("advisor")).count(), 1);
+            assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.id).collect::<Vec<_>>(), [review]);
+        }
         approve_plan(&app, id, review).await;
         assert!(app.snapshot(id).unwrap().iter().any(|n| n.is_user_message() && n.text.ends_with("\n\nfirst")));
         app.shutdown().await.unwrap();

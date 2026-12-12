@@ -1230,7 +1230,15 @@ impl Revision {
         window.committed(dom, patches);
         let last_card = window.last_card();
         if last_card != previous_card {
-            self.reviews.retain(|review| !matches!(review, Review::Plan(turn) | Review::Status(turn) if *turn <= last_card));
+            // Retire Plan work, not the advisor half of a status change.
+            self.reviews.retain_mut(|review| match *review {
+                Review::Plan(turn) => turn > last_card,
+                Review::Status(turn) if turn <= last_card => {
+                    *review = Review::Advisor(turn);
+                    true
+                }
+                _ => true,
+            });
             if let Some(tail) = &mut self.replay {
                 tail.ready.retain(|run| run.turn > last_card);
             }
@@ -1251,7 +1259,8 @@ impl Revision {
     }
 
     fn push(&mut self, seq: u64, review: Review) {
-        if self.reviews.len() < 4096 {
+        // Pruning can free prefix slots, but new controls must stay behind replay.
+        if self.replay.is_none() && self.reviews.len() < 4096 {
             self.reviews.push(review);
         } else {
             let tail = self.replay.get_or_insert_with(Replay::default);
