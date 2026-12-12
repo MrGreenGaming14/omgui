@@ -46,6 +46,8 @@ struct SlotState {
     bound: Option<Bound>,
     retiring: Option<Retirement>,
     starting_hooks: Option<omgui_session::hooks::TurnHooks>,
+    /// Staged under the launch lane; retained only while its binding is current.
+    lsp: Option<Arc<crate::delegation::Route>>,
     starting_btw: Option<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>,
     disconnect: Option<String>,
     closing: bool,
@@ -241,8 +243,7 @@ impl Application {
             config.executable = self.config().load()?.harness.executables.remove(harness);
         }
         self.resolve_launch_role(harness, &mut config).await?;
-        let mut config = self.session_config(harness, config, None);
-        self.prepare_native_interop(harness, &mut config).await?;
+        let config = self.session_config(harness, config, None);
         self.start_inner(harness, config, None, saved_approval).await
     }
 
@@ -297,6 +298,7 @@ impl Application {
                     (None, writer)
                 }
                 None => {
+                    self.prepare_native_interop(harness, &mut config).await?;
                     let creation = self.library().stage(&id)?;
                     let writer = creation.writer.clone();
                     (Some(creation), writer)
@@ -464,6 +466,7 @@ impl Application {
             let mut state = slot.state.locked();
             state.retiring = None;
             state.starting_hooks = None;
+            state.lsp = None;
             state.starting_btw = None;
         }
         struct ClearStagedLaunch<'a>(&'a Slot);
@@ -471,6 +474,7 @@ impl Application {
             fn drop(&mut self) {
                 let mut state = self.0.state.locked();
                 state.starting_hooks = None;
+                if state.bound.is_none() { state.lsp = None; }
                 state.starting_btw = None;
             }
         }
@@ -584,6 +588,7 @@ impl Application {
         let mut state = slot.state.locked();
         if !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.running, running)) { return None; }
         let mut bound = state.bound.take()?;
+        state.lsp = None;
         state.disconnect = bound.closed_reason();
         let decisions = Arc::clone(&bound.decisions);
         let app = self.clone();
@@ -620,7 +625,10 @@ impl Application {
     pub(super) fn stage_turn_hooks(&self, harness: &str, config: &mut SessionConfig) {
         if let Some(slot) = self.existing_slot(&config.session_id) {
             let hooks = self.create_turn_hooks(harness, config);
-            slot.state.locked().starting_hooks = Some(hooks);
+            let lsp = self.stage_lsp(harness, config);
+            let mut state = slot.state.locked();
+            state.starting_hooks = Some(hooks);
+            state.lsp = lsp;
         }
     }
 

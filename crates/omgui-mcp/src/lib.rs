@@ -4,6 +4,7 @@ mod manager;
 mod loa_bridge;
 pub use loa_bridge::run_loa_bridge;
 mod registry;
+pub mod lsp;
 mod serve;
 mod spec;
 
@@ -18,8 +19,17 @@ pub use rmcp::model;
 pub fn run_bridge_command(command: &str, args: impl Iterator<Item = String>) -> std::process::ExitCode {
     use std::process::ExitCode;
 
+    if command == "lsp-bridge" {
+        return match lsp::bridge() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("lsp-bridge: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !matches!(command, "omp-bridge" | "mcp-bridge") {
-        eprintln!("usage: omgui-bridge <omp-bridge|mcp-bridge> [args...]");
+        eprintln!("usage: omgui-bridge <omp-bridge|mcp-bridge|lsp-bridge> [args...]");
         return ExitCode::FAILURE;
     }
     let runtime = match tokio::runtime::Runtime::new() {
