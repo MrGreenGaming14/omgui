@@ -163,7 +163,6 @@ export async function exerciseAurora(window, ui) {
 
 export async function exerciseThemeFallback(window, data, draft, ui) {
   const main = window.webContents;
-  const baseline = process.env.OMGUI_SETTINGS_BASELINE === '1';
   const folder = join(data, 'themes');
   const parent = join(folder, 'copper.toml');
   const movedParent = join(data, 'copper.toml');
@@ -216,10 +215,7 @@ export async function exerciseThemeFallback(window, data, draft, ui) {
     await ui.expectPage(main, `${name} sidebar color`, sidebarColor, color);
     await settledPaint(main);
     assert.equal(main.getOSProcessId(), pid);
-    // Baseline evidence must come from the original renderer, not a recreated notice.
-    assert.equal(await ui.evaluate(main, themeSaved, saved), baseline, baseline
-      ? `${phase}: expected the base renderer’s stale save confirmation`
-      : `${phase}: stale save confirmation`);
+    assert.equal(await ui.evaluate(main, themeSaved, saved), false, `${phase}: stale save confirmation`);
     return ui.evaluate(main, ({settings}) =>
       [...settings.querySelectorAll('h3')].find(heading => heading.textContent.trim() === 'Theme notices')
         ?.closest('[role="status"]')?.innerText ?? '');
@@ -238,7 +234,6 @@ export async function exerciseThemeFallback(window, data, draft, ui) {
     }
     assert.equal(await readFile(manifest, 'utf8'), preference, 'fallback must not rewrite the saved theme');
     await capture(`${broken}-notice`, 'Theme notices');
-    if (baseline) await capture(`${broken}-stale-success`, saved);
 
     if (broken === 'missing') await rename(movedParent, parent);
     else await replace(parent, copper);
@@ -254,7 +249,7 @@ export async function exerciseThemeFallback(window, data, draft, ui) {
   ui.pressKey(main, 'Escape');
   await ui.expectPage(main, 'original unsent draft after both recoveries and reselection',
     ({composer, settings}, text) => !settings && composer?.value === text, draft);
-  console.log(`Theme fallback smoke: sidebar ${inherited} → ${system} → ${inherited} for both failures; ${baseline ? 'base stale success observed' : 'no stale success'}; notices, unchanged preference, retained draft and new saves confirmed`);
+  console.log(`Theme fallback smoke: sidebar ${inherited} → ${system} → ${inherited} for both failures; no stale success; notices, unchanged preference, retained draft and new saves confirmed`);
 }
 
 // Runs inside the isolated smoke profile with a live draft in a detached Composer.

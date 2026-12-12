@@ -132,9 +132,6 @@ async function launch() {
       if (process.env[key]) env[key] = process.env[key];
     }
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
-    if ((settingsScrollOnly || themeFallbackOnly) && process.env.OMGUI_SETTINGS_BASELINE === '1') {
-      env.OMGUI_SETTINGS_BASELINE = '1';
-    }
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronPackage, 'dist'), executable);
@@ -2143,10 +2140,6 @@ async function exerciseSettingsScroll(window) {
   window.focus();
   contents.focus();
 
-  const baseline = process.env.OMGUI_SETTINGS_BASELINE === '1';
-  const mode = baseline ? 'baseline' : 'fixed';
-  const differences = [];
-
   function measure({visible}, selector, labels, needWheelPoint) {
     const region = document.querySelector(selector);
     if (!visible(region) || !region.clientHeight) return false;
@@ -2202,8 +2195,7 @@ async function exerciseSettingsScroll(window) {
         return actual && actual.scroller === before.scroller && actual.top !== before.top && atEdge(actual, target) && actual;
       }, () => `Expected real wheel input on ${region[0]} to reach ${target}; before ${JSON.stringify(before)}, after ${JSON.stringify(actual)}`);
     };
-    // A baseline may already have inherited an edge offset. Move away with
-    // wheel input first so a no-op cannot be reported as successful scrolling.
+    // Move away from an existing edge so a no-op cannot count as successful scrolling.
     if (atEdge(before, edge)) {
       await wheel(edge === 'bottom' ? 'top' : 'bottom');
       before = await position(region, true);
@@ -2212,21 +2204,16 @@ async function exerciseSettingsScroll(window) {
   }
 
   async function record(stage, sample) {
-    console.log(`Settings scroll ${mode} ${stage} (px): ${JSON.stringify(sample)}`);
+    console.log(`Settings scroll ${stage} (px): ${JSON.stringify(sample)}`);
     if (process.env.OMGUI_SCREENSHOT) {
       await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-      await screenshot(contents, `settings-scroll-${stage}${baseline ? '-baseline' : ''}`);
+      await screenshot(contents, `settings-scroll-${stage}`);
     }
     return sample;
   }
-  function check(condition, message) {
-    if (condition) return;
-    if (!baseline) assert.fail(message);
-    differences.push(message);
-  }
   async function atTop(region, stage) {
     const sample = await record(stage, await position(region));
-    check(sample.top === 0 && sample.left === 0 && sample.clipped.length === 0,
+    assert.ok(sample.top === 0 && sample.left === 0 && sample.clipped.length === 0,
       `${stage}: expected (0, 0) with ${region[1].join(' and ')} visible; measured ${JSON.stringify(sample)}`);
     return sample;
   }
@@ -2283,11 +2270,7 @@ async function exerciseSettingsScroll(window) {
   // The status can be scrolled out of view, then revealed again with the wheel.
   await record('peers-user-bottom', await wheelToEdge(peers));
   const peersTop = await record('peers-user-top', await wheelToEdge(peers, 'top'));
-  check(peersTop.clipped.length === 0, `Peers identity clipped after scrolling up: ${JSON.stringify(peersTop)}`);
-
-  console.log(`Settings scroll ${mode}: ${differences.length
-    ? `observed differences from the fixed expectations:\n${differences.join('\n')}`
-    : 'all observed offsets and visibility match the fixed expectations'}`);
+  assert.deepEqual(peersTop.clipped, [], 'Peers identity clipped after scrolling up');
 }
 
 async function exerciseSandboxProviders(window, dialog) {
