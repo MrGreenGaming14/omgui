@@ -17,6 +17,12 @@ interface NativeSurfaceFrame {
   problem?: string | null;
 }
 
+interface SurfaceConfirmation {
+  ticket: string;
+  title: string;
+  detail: string;
+}
+
 export interface SurfacesNative {
   surfacesSnapshot(dataDir: string, session: string | null, revision: string | null, waitMs: number): Promise<string | null | undefined>;
   surfacesOpenUrl(dataDir: string, session: string | null, url: string): Promise<string>;
@@ -28,7 +34,8 @@ export interface SurfacesNative {
   surfacesFrame(dataDir: string, session: string | null, uri: string, generation: number | null, waitMs: number):
     Promise<NativeSurfaceFrame | null | undefined>;
   surfacesRelease(dataDir: string, session: string | null, uri: string): Promise<void>;
-  surfacesInput(dataDir: string, session: string | null, uri: string, input: string): Promise<void>;
+  surfacesInput(dataDir: string, session: string | null, uri: string, input: string): Promise<SurfaceConfirmation | null | undefined>;
+  surfacesFinishInput(dataDir: string, ticket: string, allowed: boolean): Promise<void>;
   surfacesDocument(dataDir: string, session: string | null, uri: string): Promise<string>;
   surfacesPage(dataDir: string, session: string | null, uri: string, version: number, page: number, scale: number): Promise<Buffer>;
   surfacesLinkUrl(dataDir: string, session: string | null, uri: string, version: number, page: number, link: number):
@@ -39,6 +46,7 @@ export interface SurfacesHost {
   /** The host's open dialog for a document or HTML file; null when cancelled. */
   chooseFile(window: BrowserWindow): Promise<string | null>;
   openExternal(url: string): Promise<void>;
+  confirmInput(window: BrowserWindow, title: string, detail: string): Promise<boolean>;
 }
 
 /** Document links open in the user's browser only for web and mail addresses. */
@@ -82,8 +90,16 @@ export function registerSurfaces(handle: DesktopHandle, native: SurfacesNative, 
     return parseSurfaceFrame({...frame, data, problem: frame.problem ?? null});
   });
   handle(surfacesRequests.surfacesRelease, (_window, session, uri) => native.surfacesRelease(dataDir, session, uri));
-  handle(surfacesRequests.surfacesInput, (_window, session, uri, input) =>
-    native.surfacesInput(dataDir, session, uri, JSON.stringify(input)));
+  handle(surfacesRequests.surfacesInput, async (window, session, uri, input) => {
+    const pending = await native.surfacesInput(dataDir, session, uri, JSON.stringify(input));
+    if (!pending) return;
+    let allowed = false;
+    try {
+      allowed = await host.confirmInput(window, pending.title, pending.detail);
+    } finally {
+      await native.surfacesFinishInput(dataDir, pending.ticket, allowed);
+    }
+  });
   handle(surfacesRequests.surfacesDocument, async (_window, session, uri) =>
     parseSurfaceDocument(await native.surfacesDocument(dataDir, session, uri)));
   handle(surfacesRequests.surfacesPage, async (_window, session, uri, version, page, scale) => {

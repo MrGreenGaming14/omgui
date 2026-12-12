@@ -104,6 +104,11 @@ jobs:
           # Keep the dependency cache, not one-use workspace compilations.
           trusted: 'false'
           sccache: 'false'
+      # Stable and nightly publish the same staged Windows payload, including its Linux guest stub.
+      - name: Install the Windows package's Linux guest target
+        if: matrix.os == 'windows'
+        shell: bash
+        run: rustup target add x86_64-unknown-linux-musl
       - uses: actions/setup-go@v5
         with:
           go-version-file: netd/go.mod

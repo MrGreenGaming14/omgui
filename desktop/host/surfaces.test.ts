@@ -11,12 +11,12 @@ const entry = JSON.stringify({
   shared: false, version: 0, problem: null,
 });
 
-function setup(native: Partial<SurfacesNative>, chooseFile: () => Promise<string | null>) {
+function setup(native: Partial<SurfacesNative>, chooseFile: () => Promise<string | null>, confirmInput = async () => false) {
   const handlers = new Map<string, Handler>();
   const openExternal = mock.fn(async (_url: string) => {});
   registerSurfaces(<Args extends unknown[]>(request: Request<Args>, run: (window: BrowserWindow, ...args: Args) => Promise<unknown>) => {
     handlers.set(request.channel, async (window, ...args) => run(window, ...request.parse(args)));
-  }, native as SurfacesNative, '/data', {chooseFile, openExternal});
+  }, native as SurfacesNative, '/data', {chooseFile, openExternal, confirmInput});
   const call = (channel: string, ...args: unknown[]) => handlers.get(`omgui:${channel}`)!({} as BrowserWindow, ...args);
   return {call, openExternal};
 }
@@ -53,7 +53,7 @@ test('document links open in the browser only for web and mail addresses the hos
 test('frames and pages reach the renderer as bytes, input as validated JSON, and the password stays optional', async () => {
   const picture = Buffer.from([1, 2, 3, 4]);
   const surfacesFrame = mock.fn(async () => ({generation: 3, width: 2, height: 1, mime: 'image/png', data: picture, problem: null}));
-  const surfacesInput = mock.fn(async (_d: string, _s: string | null, _u: string, _i: string) => {});
+  const surfacesInput = mock.fn(async (_d: string, _s: string | null, _u: string, _i: string) => null);
   const surfacesConnect = mock.fn(async (_d: string, _s: string | null, _a: string, _p: string | null) => entry);
   const {call} = setup({surfacesFrame, surfacesInput, surfacesConnect}, async () => null);
 
@@ -67,4 +67,26 @@ test('frames and pages reach the renderer as bytes, input as validated JSON, and
 
   await call('surfacesConnect', null, ' localhost:5900 ', '');
   assert.deepEqual(surfacesConnect.mock.calls[0]!.arguments, ['/data', null, 'localhost:5900', null]);
+});
+
+test('Docker input is not approved by renderer fields, a canceled prompt, or a failed prompt', async () => {
+  const surfacesFinishInput = mock.fn(async (_dir: string, _ticket: string, _allowed: boolean) => {});
+  const pending = {ticket: 'from-native', title: 'Restart demo?', detail: 'Disposable container'};
+  let reply = false;
+  let fail = false;
+  const {call} = setup({surfacesInput: async () => pending, surfacesFinishInput}, async () => null, async () => {
+    if (fail) throw new Error('Window closed');
+    return reply;
+  });
+  const send = () => call('surfacesInput', 's1', 'surface://docker/containers', {kind: 'mouseMove', x: 10, y: 15});
+  await assert.rejects(call('surfacesInput', 's1', 'surface://docker/containers', {kind: 'mouseMove', x: 10, y: 15}, true), /expects 3/);
+  assert.equal(surfacesFinishInput.mock.callCount(), 0);
+  await send();
+  reply = true;
+  await send();
+  fail = true;
+  await assert.rejects(send(), /Window closed/);
+  assert.deepEqual(surfacesFinishInput.mock.calls.map(call => call.arguments), [
+    ['/data', 'from-native', false], ['/data', 'from-native', true], ['/data', 'from-native', false],
+  ]);
 });

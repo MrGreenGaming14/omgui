@@ -16,14 +16,15 @@ use napi::bindgen_prelude::Buffer;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::Application;
-use omgui_contracts_account::McpServerSpec;
 use omgui_contracts_base::surface::{
     Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceMode, SurfaceUri,
 };
 use omgui_contracts_harness::SessionConfig;
+use omgui_core::attr;
 use omgui_mcp::Manager;
 use omgui_settings::app::BrowserCapture;
 use omgui_surfaces::docs::{Format, LinkTarget, Paged, open_pages};
+use omgui_surfaces::docker::{Approve, Authorize, PendingInput, not_approved};
 use omgui_surfaces::pixels::{self, MAX_EDGE};
 use omgui_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, normalize_url, visible_to};
 use omgui_util::LockExt;
@@ -81,6 +82,10 @@ struct Surfaces {
     manager: Option<Manager>,
     /// The MCP servers that give harness sessions the hub's surface tools, started on first use.
     endpoint: OnceCell<Option<Arc<McpEndpoint>>>,
+    docker_endpoint: OnceCell<McpEndpoint>,
+    confirmations: Mutex<HashMap<SurfaceUri, Confirmation>>,
+    peers: OnceLock<omgui_p2p::NodeSlot>,
+    peer_offers: Mutex<Vec<(SurfaceUri, String)>>,
     revision: watch::Sender<u64>,
     viewers: Mutex<HashMap<SurfaceUri, Arc<Viewer>>>,
     files: Mutex<HashMap<SurfaceUri, File>>,
@@ -88,6 +93,13 @@ struct Surfaces {
     pump: OnceLock<AbortHandle>,
     mcp: OnceLock<AbortHandle>,
     closed: AtomicBool,
+}
+
+struct Confirmation {
+    ticket: String,
+    deadline: Instant,
+    opened: Opened,
+    input: PendingInput,
 }
 
 #[derive(Serialize)]
@@ -252,12 +264,19 @@ async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     // The tile and every session launch share the workspace's one MCP manager.
     let manager = lease.tools().mcp_manager(&path).await.ok();
     let surfaces = workspace_with(&path, manager).await?;
+    if let Some(app) = lease.app() {
+        let _ = surfaces.peers.set(app.peer_slot().clone());
+    }
     // The hub outlives this call; holding the lease while waiting would stall workspace shutdown.
     drop(lease);
     if surfaces.closed.load(Ordering::Acquire) {
         return Err(Error::from_reason("The desktop workspace has shut down"));
     }
     Ok(surfaces)
+}
+
+fn existing_workspace(path: &Path) -> Option<Arc<Surfaces>> {
+    WORKSPACES.locked().get(path).and_then(|cell| cell.get().cloned())
 }
 
 /// The workspace's hub, started on first use. Runs under a caller's lease, never its own.
@@ -273,18 +292,6 @@ async fn workspace_with(path: &Path, manager: Option<Manager>) -> Result<Arc<Sur
     Ok(cell.get_or_try_init(move || Surfaces::start(path.to_owned(), manager)).await?.clone())
 }
 
-/// The surface MCP servers for a session launch, once they are listening.
-pub(crate) async fn endpoint_specs(data_dir: &Path, session: &str, manager: Option<Manager>) -> Vec<McpServerSpec> {
-    let Ok(surfaces) = workspace_with(data_dir, manager).await else { return Vec::new() };
-    if surfaces.closed.load(Ordering::Acquire) {
-        return Vec::new();
-    }
-    match surfaces.endpoint().await {
-        Some(endpoint) => endpoint.specs(Some(session)),
-        None => Vec::new(),
-    }
-}
-
 /// Gives a local harness session the same hub tools as the Rust workbench:
 /// in-process host tools when available, otherwise a session-scoped MCP endpoint.
 pub(crate) async fn contribute_config(
@@ -296,18 +303,45 @@ pub(crate) async fn contribute_config(
     manager: Option<Manager>,
 ) {
     let Some(adapter) = app.adapter(harness) else { return };
-    if config.delegated_access.is_some() {
+    if config.delegated_access.is_some() || config.sandbox_only || config.app_plan {
         return;
     }
     let capabilities = adapter.capabilities();
-    if capabilities.host_tools {
-        if let Ok(surfaces) = workspace_with(data_dir, manager).await {
-            config.host_tools.extend(surfaces.hub.tools());
-        }
-    } else if capabilities.mcp_servers && harness != "opencode" {
-        // OpenCode shares MCP registrations by directory; it cannot isolate this bearer by session.
-        config.mcp_servers.extend(endpoint_specs(data_dir, session, manager).await);
+    if !capabilities.host_tools && (!capabilities.mcp_servers || harness == "opencode") {
+        return;
     }
+    let Ok(surfaces) = workspace_with(data_dir, manager).await else { return };
+    if capabilities.host_tools {
+        config.host_tools.extend(surfaces.hub.tools());
+    } else if let Some(endpoint) = surfaces.endpoint().await {
+        config.mcp_servers.extend(endpoint.specs(Some(session)));
+    }
+    // OpenCode shares registrations by directory; never give it a session bearer.
+    if (capabilities.mcp_servers || capabilities.has(omgui_contracts_harness::Feature::McpPluginDirs))
+        && harness != "opencode"
+        && !config.mcp_servers.iter().any(|server| server.name == omgui_surfaces::docker::MCP_NAME)
+        && let Some(endpoint) = surfaces.docker_endpoint(app).await
+    {
+        config.mcp_servers.extend(endpoint.specs(Some(session)));
+    }
+}
+
+fn authorize_docker(app: &Application, session: &str, tool: &str) -> omgui_util::error::Result<()> {
+    use omgui_contracts_harness::SessionState;
+    use omgui_util::error::{Errc, Error, fail};
+    let denied = || Error::new(Errc::PermissionDenied, "Docker MCP requires a live local session");
+    let _binding = app.binding(session).filter(|binding| binding.state() != SessionState::Closed).ok_or_else(denied)?;
+    let live = app.library().live(session).ok_or_else(denied)?;
+    let project = live.writer.with_dom(|dom| {
+        dom.root().filter(|root| root.str_attr(attr::NODE) == Some(app.node())
+            && root.attr(attr::DELEGATED_ACCESS).is_none())
+            .map(|root| root.str_attr(attr::PROJECT).unwrap_or_default().to_owned())
+    }).ok_or_else(denied)?;
+    let policy = app.config().load()?.project_tools(&project);
+    if !policy.mcp_tool_enabled(omgui_surfaces::docker::MCP_NAME, tool) || policy.disabled_tools.contains(tool) {
+        return fail(Errc::PermissionDenied, "This project disables that Docker MCP tool");
+    }
+    Ok(())
 }
 
 /// Closes the surfaces a deleted session owned, so no browser or VNC desktop outlives it.
@@ -316,6 +350,9 @@ pub(crate) async fn close_owned(data_dir: &Path, session: &str) {
     // Fence admission first: a handshake that is still connecting settles before the sweep,
     // and a late one is refused rather than resurrecting the deleted owner.
     surfaces.hub.retire_owner(session).await;
+    for endpoint in [surfaces.endpoint.get().and_then(Option::as_deref), surfaces.docker_endpoint.get()].into_iter().flatten() {
+        endpoint.forget(session);
+    }
     let owned: Vec<_> = surfaces.hub.open_surfaces().into_iter()
         .filter(|opened| opened.owner.as_deref() == Some(session))
         .collect();
@@ -338,6 +375,7 @@ pub(crate) async fn shutdown(data_dir: &Path) {
     // Waits for admitted opens and refuses later ones (tools included), so the sweep is final.
     surfaces.hub.close_admission().await;
     surfaces.viewers.locked().clear();
+    surfaces.confirmations.locked().clear();
     for opened in surfaces.hub.open_surfaces() {
         // Quitting continues past a surface that fails to close.
         let _ = surfaces.hub.close(&opened.info.uri).await;
@@ -374,6 +412,10 @@ impl Surfaces {
             data_dir,
             manager,
             endpoint: OnceCell::new(),
+            docker_endpoint: OnceCell::new(),
+            confirmations: Mutex::default(),
+            peers: OnceLock::new(),
+            peer_offers: Mutex::default(),
             revision: watch::channel(0).0,
             viewers: Mutex::default(),
             files: Mutex::default(),
@@ -396,6 +438,24 @@ impl Surfaces {
                 }
             }
         }).await.clone()
+    }
+
+    async fn docker_endpoint(&self, app: &Application) -> Option<&McpEndpoint> {
+        let auth_app = app.clone();
+        let app = app.clone();
+        let approve: Approve = Arc::new(move |session, title, detail| {
+            let app = app.clone();
+            Box::pin(async move {
+                if app.confirm_local_operation(session, title, detail).await { Ok(()) } else { Err(not_approved()) }
+            })
+        });
+        let authorize: Authorize = Arc::new(move |session, tool| {
+            let app = auth_app.clone();
+            Box::pin(async move { tokio::task::spawn_blocking(move || authorize_docker(&app, &session, &tool)).await? })
+        });
+        self.docker_endpoint.get_or_try_init(|| async {
+            McpEndpoint::start_docker(self.hub.clone(), approve, authorize).await?.ok_or_else(not_approved)
+        }).await.ok()
     }
 
     /// An agent of a desktop session asked to show a local file: open it as the tile's dialog
@@ -432,6 +492,7 @@ impl Surfaces {
         self.viewers.locked().retain(|uri, _| is_open(uri));
         self.files.locked().retain(|uri, _| is_open(uri));
         self.papers.locked().retain(|uri, _| is_open(uri));
+        self.confirmations.locked().retain(|uri, _| is_open(uri));
     }
 
     /// The surface, if it is open and the session may see it.
@@ -487,6 +548,16 @@ impl Surfaces {
         self.entry_json(&opened)
     }
 
+    fn refresh_peer_offers(&self) {
+        let next = self.peers.get().and_then(omgui_p2p::NodeSlot::get)
+            .map_or_else(Vec::new, |node| peer_docker::offers(&node).collect());
+        let mut offers = self.peer_offers.locked();
+        if *offers != next {
+            *offers = next;
+            self.bump();
+        }
+    }
+
     async fn snapshot(&self, revision: u64, session: Option<&str>) -> Result<String> {
         let hub = &self.hub;
         let (listed, capture_pending) = tokio::join!(hub.list(), hub.capture_pending());
@@ -502,6 +573,10 @@ impl Surfaces {
                 open.push(self.entry(&opened));
             }
         }
+        available.extend(self.peer_offers.locked().iter().filter(|(uri, _)| hub.opened(uri).is_none()).map(|(uri, name)| Offer {
+            uri: uri.to_string(), name: display_name(name), server: peer_docker::SERVER.to_owned(),
+            mode: SurfaceMode::Pixel.as_str(), width: 1, height: 1,
+        }));
         let config = hub.config();
         serde_json::to_string(&Snapshot {
             revision: revision.to_string(),
@@ -623,6 +698,7 @@ async fn pump(surfaces: Weak<Surfaces>, mut events: broadcast::Receiver<HubEvent
             }
             _ = files.tick() => {
                 let Some(surfaces) = surfaces.upgrade() else { return };
+                surfaces.confirmations.locked().retain(|_, pending| pending.deadline > Instant::now());
                 surfaces.expire_viewers();
                 surfaces.check_files().await;
             }
@@ -797,6 +873,9 @@ async fn follow(viewer: Weak<Viewer>, surface: Arc<dyn Surface>, mut frames: bro
                 let _ = surface.request_keyframe().await;
             }
             Err(RecvError::Closed) => {
+                if surface.info().uri.server() == peer_docker::SERVER {
+                    *viewer.picture.locked() = Picture::default();
+                }
                 viewer.fail("The surface closed");
                 return;
             }
@@ -910,6 +989,8 @@ pub(crate) async fn surfaces_snapshot(
 ) -> Result<Option<String>> {
     let session = session_arg(session)?;
     let surfaces = surfaces(data_dir).await?;
+    surfaces.hub.refresh_docker().await;
+    surfaces.refresh_peer_offers();
     let mut revision = surfaces.revision.subscribe();
     let current = *revision.borrow_and_update();
     if known.as_deref() == Some(current.to_string().as_str()) {
@@ -1008,6 +1089,12 @@ pub(crate) async fn surfaces_open_available(data_dir: String, session: Option<St
     if surfaces.hub.opened(&uri).is_some() {
         return surfaces.entry_json(&surfaces.visible(&uri, session.as_deref())?);
     }
+    if uri.server() == peer_docker::SERVER {
+        let node = surfaces.peers.get().and_then(omgui_p2p::NodeSlot::get).ok_or_else(|| invalid("The peer node is not running"))?;
+        let view = peer_docker::open(node, uri).await.map_err(surface_error("Open the shared Docker view"))?;
+        let opened = surfaces.hub.open_peer_docker(view, session.clone()).map_err(surface_error("Open the shared Docker view"))?;
+        return surfaces.opened_entry(opened, session.as_deref());
+    }
     let opened = surfaces.hub.open(&uri, session.clone()).await.map_err(surface_error("Open the surface"))?;
     surfaces.opened_entry(opened, session.as_deref())
 }
@@ -1102,8 +1189,15 @@ pub(crate) async fn surfaces_release(data_dir: String, session: Option<String>, 
     Ok(())
 }
 
+#[napi(object)]
+pub struct SurfaceConfirmation {
+    pub ticket: String,
+    pub title: String,
+    pub detail: String,
+}
+
 #[napi]
-pub(crate) async fn surfaces_input(data_dir: String, session: Option<String>, uri: String, input: String) -> Result<()> {
+pub(crate) async fn surfaces_input(data_dir: String, session: Option<String>, uri: String, input: String) -> Result<Option<SurfaceConfirmation>> {
     let session = session_arg(session)?;
     let uri = uri_arg(&uri)?;
     let input = parse_input(&input)?;
@@ -1113,13 +1207,41 @@ pub(crate) async fn surfaces_input(data_dir: String, session: Option<String>, ur
     // surface wouldn't accept: documents and other view-only surfaces refuse in `input`.
     let opened = surfaces.pixel(&uri, session.as_deref())?;
     let viewer = surfaces.viewer(&opened)?;
-    drop(surfaces);
     // Input reaches the surface in the order the renderer sent it.
     let mut next = viewer.next_input.lock().await;
     let sent_us = u64::try_from(viewer.started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let event = InputEvent { seq: *next, sent_us, input };
     *next += 1;
-    opened.surface.input(event).await.map_err(surface_error("Send input to the surface"))
+    let Some(input) = opened.prepare_input(event, false).await.map_err(surface_error("Send input to the surface"))? else {
+        return Ok(None);
+    };
+    let mut confirmations = surfaces.confirmations.locked();
+    if confirmations.get(&uri).is_some_and(|pending| pending.deadline > Instant::now()) {
+        return Err(invalid("This Docker surface is already awaiting confirmation"));
+    }
+    let ticket = omgui_util::text::random_hex(24);
+    let response = SurfaceConfirmation { ticket: ticket.clone(), title: input.title().to_owned(), detail: input.detail().to_owned() };
+    confirmations.insert(uri, Confirmation { ticket, deadline: Instant::now() + Duration::from_secs(60), opened, input });
+    Ok(Some(response))
+}
+
+/// Called only by the Electron main process, never exposed as renderer IPC.
+#[napi]
+pub(crate) async fn surfaces_finish_input(data_dir: String, ticket: String, allowed: bool) -> Result<()> {
+    let surfaces = surfaces(data_dir).await?;
+    let pending = {
+        let mut confirmations = surfaces.confirmations.locked();
+        let uri = confirmations.iter().find(|(_, pending)| pending.ticket == ticket)
+            .map(|(uri, _)| uri.clone()).ok_or_else(|| invalid("That Docker confirmation is no longer waiting"))?;
+        confirmations.remove(&uri).expect("registered confirmation")
+    };
+    if !allowed {
+        return Ok(());
+    }
+    if pending.deadline <= Instant::now() {
+        return Err(invalid("That Docker confirmation expired"));
+    }
+    pending.opened.apply_approved_input(pending.input).await.map_err(surface_error("Apply the Docker operation"))
 }
 
 #[napi]
@@ -1208,6 +1330,8 @@ pub(crate) async fn surfaces_link_url(
         }))
     }).await
 }
+
+pub(crate) mod peer_docker;
 
 #[cfg(test)]
 mod tests;

@@ -212,7 +212,7 @@ fn host_prompts(app: &Application) -> Vec<Value> {
             "fingerprint": prompt.fingerprint,
             "changed": matches!(prompt.change, HostKeyChange::Changed { .. }),
         })),
-        Prompt::Approval(_) => None,
+        Prompt::Approval(_) | Prompt::LocalApproval(_) => None,
     }).collect()
 }
 

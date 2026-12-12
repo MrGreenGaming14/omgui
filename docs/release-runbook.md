@@ -23,7 +23,7 @@ Require a green `release` run for the **same full SHA**, including its [reusable
 | Linux x64 | `omgui-linux-x64.tar.gz` | `omgui-linux-x64.tar.gz.sha256` | `omgui-linux-x64.tar.gz.sigstore.json` |
 | Windows x64 | `omgui-windows-x64.tar.gz` | `omgui-windows-x64.tar.gz.sha256` | `omgui-windows-x64.tar.gz.sigstore.json` |
 
-Each archive root is the complete Electron runtime with no enclosing directory: `omgui`, its companions `omgui-bridge`, `omgui-sandbox-stub`, and `omgui-netd` (all with `.exe` on Windows), and the runtime's resources, libraries, and locales. Keep the entire extracted directory intact. GitHub's generated source archives aren't binaries. A matching staging checksum is not a signature or proof of origin.
+Each archive root is the complete Electron runtime with no enclosing directory: `omgui`, its companions `omgui-bridge`, `omgui-sandbox-stub`, and `omgui-netd` (all with `.exe` on Windows), and the runtime's resources, libraries, and locales. The Windows archive also contains `omgui-sandbox-stub-linux`, a statically linked `linux/amd64` sandbox guest executable used by Docker Desktop. Staging checks the extracted ELF for both stable and nightly packaging. Keep the entire extracted directory intact. GitHub's generated source archives aren't binaries. A matching staging checksum is not a signature or proof of origin.
 
 For published verification, use [Install](install.md) with the archive and both sidecars from the **same tag and platform**. The checksum file names and hashes the tarball, not its extracted binary. The GitHub CLI verification inputs are the archive, `--bundle <archive>.sigstore.json`, `--repo MrGreenGaming14/omgui`, `--signer-workflow MrGreenGaming14/omgui/.github/workflows/nightly.yml`, and `--source-ref refs/heads/main`. Compare the release tag SHA and publishing run SHA as a separate release check. Do not treat an attestation for another workflow, branch or artifact as equivalent.
 
@@ -44,6 +44,23 @@ Copy this table into the release record. For each applicable platform, record **
 | Session Activity | Not run | Not run | Live and reopened timeline; keyboard and Chat navigation; coverage, comparison and grant boundaries; [large-session target](design/session-activity.md#metrics-and-release-fixture) |
 
 Record unavailable channels or methods rather than fabricating test coverage. For two-machine netd coverage, link results from [#635](https://github.com/MrGreenGaming14/omp-gui/issues/635) or record it as not run; an archive test is not evidence that a networking mode works. Check public Markdown links and anchors and walk README → Install → First run → Troubleshooting as a signed-out reader. If the Wiki is available, verify its links lead to the canonical pages; it is not a release prerequisite or the only place for an instruction.
+
+### Docker sandbox checks
+
+Run the Docker provider's offline unit tests without a Docker daemon:
+
+```sh
+cargo test --locked --profile ci -p omgui-sandbox --lib provider::docker_tests::
+```
+
+For live checks, prepare a trusted, already local image for the daemon's Linux architecture and set its name in `OMGUI_TEST_DOCKER_IMAGE`. The image needs `/bin/sh`, `cat`, `tar`, and a writable `/workspace`; have `tar` on the host's `PATH` too. On Windows, use Docker Desktop in Linux-containers mode (WSL 2) and set `OMGUI_SANDBOX_STUB_LINUX` to the absolute local-drive path of the extracted `omgui-sandbox-stub-linux`. On Linux, use a local Docker Unix socket and set `OMGUI_SANDBOX_STUB` to an absolute image-compatible Linux stub path. Run the ignored checks explicitly; they do not install Docker or pull images:
+
+```sh
+cargo test --locked --profile ci -p omgui-sandbox --lib provider::real_provider_tests::real_provider_docker -- --ignored --exact --nocapture
+cargo test --locked --profile ci -p omgui-sandbox --lib provider::real_provider_tests::real_provider_docker_network_authority -- --ignored --exact --nocapture
+```
+
+The first test checks the stub handshake, guest writes, host write-back, default network denial, and container cleanup. To time a representative checkout, extract a `git archive` of the intended revision into a disposable directory (not your working checkout), set `OMGUI_TEST_DOCKER_SYNC_WORKSPACE` to its absolute path, and run the first command. Use a private, disposable directory on a Windows UNC share to include that path case. The test prints copy-in and copy-out durations within its 90-second guest operation deadline and normal workspace limits. Record platform, image, revision, sample size/file count and times. These timings measure the copy protocol end to end, not a bind-mount baseline. The second test checks the effective guest interfaces for a denied opt-in, an enabled toggle, and an opted-down task. It does not make an external connection.
 
 ## Release notes and publication
 

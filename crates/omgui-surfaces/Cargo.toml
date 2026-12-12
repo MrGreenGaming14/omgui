@@ -18,12 +18,18 @@ omgui-mcp = { path = "../omgui-mcp" }
 async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 serde.workspace = true
+sha2 = "0.10"
 serde_json.workspace = true
 schemars.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
 tracing.workspace = true
+vt100 = "0.16"
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 jpeg-decoder = { version = "0.3", default-features = false }

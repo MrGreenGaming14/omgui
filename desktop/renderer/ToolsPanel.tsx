@@ -341,7 +341,7 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
       </label>
       <Switch label="Give the container network access" value={draft.dockerNetwork} isDisabled={busy}
         onChange={dockerNetwork => {setDirty(true); setDraft({...draft, dockerNetwork});}} />
-      <Note>Docker needs a local Linux daemon, a compatible image already on the machine, and the sandbox stub.</Note>
+      <Note>Docker needs a local Linux engine (Linux containers in Docker Desktop), a compatible image already on that engine, and a Linux sandbox stub.</Note>
       <Text as="span" type="inherit" color="inherit" className="tools-field-label">Virtual machines</Text>
       <Note>Use trusted guest files and absolute paths. The Linux guest must run the sandbox stub on its first serial port. Firecracker requires KVM; desktop virtual machines run without network access.</Note>
       {GUEST_FIELDS.map(([key, label]) => <TextInput key={key} htmlName={key} label={label} width="100%"

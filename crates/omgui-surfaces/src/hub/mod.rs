@@ -19,6 +19,7 @@ use catalog::Catalog;
 use mcp_backend::McpBackend;
 use crate::browser::{BrowserConfig, Tab};
 use crate::docs::{DocSurface, DocsServer, Fonts};
+use crate::docker::{self, Docker, PendingInput, View};
 use crate::not_found;
 use crate::vnc::RfbServer;
 use omgui_contracts_base::surface::{Surface, SurfaceInfo, SurfaceUri};
@@ -117,6 +118,7 @@ impl Origin {
 #[derive(Clone)]
 pub struct Opened {
     pub info: SurfaceInfo,
+    docker: Option<Arc<View>>,
     pub origin: Origin,
     pub surface: Arc<dyn Surface>,
     pub owner: Option<String>,
@@ -124,7 +126,21 @@ pub struct Opened {
 
 impl Opened {
     pub fn new(surface: Arc<dyn Surface>, origin: Origin, owner: Option<String>) -> Self {
-        Self { info: surface.info(), origin, surface, owner }
+        Self { info: surface.info(), origin, surface, owner, docker: None }
+    }
+
+    pub async fn prepare_input(
+        &self, event: omgui_contracts_base::surface::InputEvent, agent: bool,
+    ) -> Result<Option<PendingInput>> {
+        if let Some(view) = &self.docker {
+            return view.plan_input(event, agent).await;
+        }
+        self.surface.input(event).await?;
+        Ok(None)
+    }
+
+    pub async fn apply_approved_input(&self, pending: PendingInput) -> Result<()> {
+        self.docker.as_ref().ok_or_else(docker::not_approved)?.approve(pending).await
     }
 }
 
@@ -198,6 +214,7 @@ pub struct SurfaceHub {
     docs: DocsServer,
     vnc: RfbServer,
     mcp: McpBackend,
+    docker: Docker,
     open: Mutex<Vec<Opened>>,
     admission: Mutex<Admission>,
     admission_changed: watch::Sender<u64>,
@@ -218,6 +235,7 @@ impl SurfaceHub {
             docs: DocsServer::new(config.fonts.clone()),
             vnc: RfbServer::default(),
             mcp: McpBackend::default(),
+            docker: Docker::default(),
             open: Mutex::new(Vec::new()),
             admission: Mutex::default(),
             admission_changed: watch::channel(0).0,
@@ -298,6 +316,26 @@ impl SurfaceHub {
         tools::scoped(self, None)
     }
 
+    fn docker_tools(self: &Arc<Self>, approval: docker::Approve) -> Option<Vec<ToolSpec>> {
+        let mut specs = tools::scoped_with_approval(self, Some(docker::SERVER_NAME), Some(approval.clone()));
+        specs.extend(self.docker.tools(approval)?);
+        Some(specs)
+    }
+
+    pub async fn refresh_docker(&self) {
+        if self.docker.refresh().await {
+            self.emit(HubEvent::Declared);
+        }
+    }
+
+    fn check_docker_owner(&self, owner: Option<&str>) -> Result<()> {
+        let admission = self.admission.locked();
+        if owner.is_none_or(|owner| admission.closed || admission.retired.contains(owner)) {
+            return Err(Error::new(Errc::PermissionDenied, "Docker MCP requires an active local session"));
+        }
+        Ok(())
+    }
+
     pub async fn open_browser(&self, url: &str, owner: Option<String>) -> Result<Opened> {
         let _admitted = self.admit(owner.as_deref())?;
         let tab = self.browser.open_tab(url, &self.config).await?;
@@ -351,7 +389,16 @@ impl SurfaceHub {
     pub async fn open(&self, uri: &SurfaceUri, owner: Option<String>) -> Result<Opened> {
         let _admitted = self.admit(owner.as_deref())?;
         if let Some(opened) = self.opened(uri) {
+            if uri.server() == docker::SERVER_NAME && !visible_to(opened.owner.as_deref(), owner.as_deref()) {
+                return Err(Error::new(Errc::PermissionDenied, "That Docker surface belongs to another session"));
+            }
             return Ok(opened);
+        }
+        if uri.server() == docker::SERVER_NAME {
+            let view = self.docker.open(uri, self.config.fonts.clone()).await?;
+            let mut opened = Opened::new(view.clone(), Origin::Mcp(docker::MCP_NAME.to_owned()), owner);
+            opened.docker = Some(view);
+            return Ok(self.register(opened));
         }
         let mut listed = Vec::new();
         for catalog in self.catalogs() {
@@ -362,6 +409,19 @@ impl SurfaceHub {
             }
         }
         Err(not_found(uri))
+    }
+
+    /// Attach an already authorized read-only picture from a peer's Docker view.
+    pub fn open_peer_docker(&self, surface: Arc<dyn Surface>, owner: Option<String>) -> Result<Opened> {
+        let _admitted = self.admit(owner.as_deref())?;
+        if surface.info().uri.server() != docker::PEER_SERVER_NAME {
+            return Err(Error::new(Errc::InvalidArgument, "Not a shared Docker view"));
+        }
+        let opened = self.register(Opened::new(surface, Origin::Mcp(docker::PEER_SERVER_NAME.to_owned()), owner.clone()));
+        if !visible_to(opened.owner.as_deref(), owner.as_deref()) {
+            return Err(Error::new(Errc::PermissionDenied, "That Docker view belongs to another session"));
+        }
+        Ok(opened)
     }
 
     #[cfg(feature = "remote-video")]
@@ -405,6 +465,7 @@ impl SurfaceHub {
     }
 
     fn register(&self, opened: Opened) -> Opened {
+        let opened = opened;
         {
             let mut open = self.open.locked();
             if let Some(existing) = open.iter().find(|o| o.info.uri == opened.info.uri) {
@@ -430,6 +491,9 @@ impl SurfaceHub {
             let index = open.iter().position(|o| &o.info.uri == uri).ok_or_else(|| not_found(uri))?;
             open.remove(index)
         };
+        if let Some(view) = &opened.docker {
+            view.close();
+        }
         #[cfg(feature = "remote-video")]
         self.video.forget(uri);
         match opened.origin {
@@ -450,6 +514,7 @@ impl SurfaceHub {
         for catalog in self.catalogs() {
             catalog.list(&mut listed);
         }
+        self.docker.list(&mut listed);
         listed.retain(|item| item.open || !open.iter().any(|o| o.info.uri == item.info.uri));
         listed
     }

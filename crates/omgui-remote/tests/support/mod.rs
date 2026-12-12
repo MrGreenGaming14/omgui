@@ -188,6 +188,7 @@ impl Rig {
                                 approvals.remove(0)
                             },
                         ),
+                        Prompt::LocalApproval(_) => answering.answer(view.id, Approval::Deny { reason: None }),
                     };
                 }
                 if changes.changed().await.is_err() {
@@ -253,6 +254,7 @@ impl Rig {
             match prompt {
                 Prompt::HostKey(k) => keys.push(k.port),
                 Prompt::Approval(r) => targets.push(r.target.clone()),
+                Prompt::LocalApproval(_) => {}
             }
         }
         (keys, targets)

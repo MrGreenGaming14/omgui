@@ -257,6 +257,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
   const held = useRef<string[]>([]);
   const dragging = useRef(0);
   const uri = entry.uri;
+  const viewOnly = entry.server === 'peer-docker';
 
   // A queue belongs to this surface only while the tile shows it: hiding the tile or
   // leaving the surface lets go of held input and stops input the surface never saw.
@@ -283,6 +284,10 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
           if (!frame) continue;
           generation = frame.generation;
           setProblem(frame.problem);
+          if (viewOnly && frame.problem && !frame.data && canvas.current) {
+            canvas.current.width = 0;
+            setSize(null);
+          }
           if (frame.data && canvas.current) {
             await drawPicture(canvas.current, frame.data, frame.mime);
             setSize(current => current?.width === frame.width && current.height === frame.height
@@ -301,13 +306,13 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
       disposed = true;
       void api.surfacesRelease(sessionId, uri).catch(() => {});
     };
-  }, [api, isVisible, sessionId, uri]);
+  }, [api, isVisible, sessionId, uri, viewOnly]);
 
   // The surface follows the tile's size, as a browser window would.
   useEffect(() => {
     const element = canvas.current;
     const view = element?.ownerDocument.defaultView;
-    if (!element || !view || !isVisible) return;
+    if (!element || !view || !isVisible || viewOnly) return;
     let timer: number | undefined;
     let last = '';
     const observer = new view.ResizeObserver(() => {
@@ -325,7 +330,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
       observer.disconnect();
       view.clearTimeout(timer);
     };
-  }, [isVisible, queue]);
+  }, [isVisible, queue, viewOnly]);
 
   const surfacePoint = useCallback((event: {clientX: number; clientY: number}, clamp: boolean) => {
     const element = canvas.current;
@@ -341,7 +346,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
   // React's wheel listener is passive; the surface takes the scroll, so the tile must not.
   useEffect(() => {
     const element = canvas.current;
-    if (!element) return;
+    if (!element || viewOnly) return;
     const wheel = (event: WheelEvent) => {
       const at = surfacePoint(event, false);
       if (!at) return;
@@ -351,7 +356,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
     };
     element.addEventListener('wheel', wheel, {passive: false});
     return () => element.removeEventListener('wheel', wheel);
-  }, [queue, surfacePoint]);
+  }, [queue, surfacePoint, viewOnly]);
 
   const onPointer = (event: React.PointerEvent<HTMLCanvasElement>, pressed: boolean | null) => {
     const button = mouseButton(event.button);
@@ -397,16 +402,16 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
     <VStack className="surfaces-body" gap={1} padding={2} minHeight={0}>
       {problem && <Banner status="warning" container="section" role="status" collapsible={false} title={problem} />}
       {entry.problem && <Banner status="warning" container="section" role="status" collapsible={false} title={entry.problem} />}
-      <canvas ref={canvas} className="surfaces-pixels" width={0} height={0} tabIndex={0} role="img"
-        aria-label={`${entry.name}, live ${kindLabel(entry.server, entry.mode)} surface. Click to type into it.`}
-        onPointerDown={event => onPointer(event, true)}
-        onPointerUp={event => onPointer(event, false)}
-        onPointerMove={event => onPointer(event, null)}
-        onPointerCancel={releasePointer}
-        onLostPointerCapture={releasePointer}
-        onContextMenu={event => event.preventDefault()}
-        onKeyDown={event => onKey(event, true)}
-        onKeyUp={event => onKey(event, false)}
+      <canvas ref={canvas} className="surfaces-pixels" width={0} height={0} tabIndex={viewOnly ? undefined : 0} role="img"
+        aria-label={`${entry.name}, live ${kindLabel(entry.server, entry.mode)} surface.${viewOnly ? ' View only.' : ' Click to type into it.'}`}
+        onPointerDown={viewOnly ? undefined : event => onPointer(event, true)}
+        onPointerUp={viewOnly ? undefined : event => onPointer(event, false)}
+        onPointerMove={viewOnly ? undefined : event => onPointer(event, null)}
+        onPointerCancel={viewOnly ? undefined : releasePointer}
+        onLostPointerCapture={viewOnly ? undefined : releasePointer}
+        onContextMenu={viewOnly ? undefined : event => event.preventDefault()}
+        onKeyDown={viewOnly ? undefined : event => onKey(event, true)}
+        onKeyUp={viewOnly ? undefined : event => onKey(event, false)}
         onBlur={releaseAll} />
       <Text type="supporting" color="secondary" hasTabularNumbers>
         {kindLabel(entry.server, entry.mode)}{size ? ` · ${size.width}×${size.height}` : ' · Waiting for the first frame…'}

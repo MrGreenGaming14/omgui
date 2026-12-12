@@ -23,6 +23,8 @@ export function kindLabel(server: string, mode: SurfaceMode): string {
   if (server === 'browser') return 'Browser';
   if (server === 'docs' || mode === 'document') return 'Document';
   if (server === 'vm') return 'VM or desktop (VNC)';
+  if (server === 'docker') return 'Docker';
+  if (server === 'peer-docker') return 'Docker · View only';
   return server;
 }
 

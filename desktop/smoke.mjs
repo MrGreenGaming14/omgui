@@ -8,7 +8,7 @@ import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {activityTurn, approvalId, approvalTurn, backgroundQuestion, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
-import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
+import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent as interceptUserTileConsent} from './user-tile-smoke.mjs';
 import {exerciseAurora, exerciseProfileContrast, exerciseTheme, exerciseThemeFallback, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
@@ -16,6 +16,8 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseApprovalScope, seedApprovalScope} from './approval-scope-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
+import {exerciseDocker} from './docker-smoke.mjs';
+import {startDockerEngine} from './docker-engine-fixture.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
 import {exerciseAppearance} from './appearance-smoke.mjs';
 import {exerciseSessionSummary} from './session-summary-smoke.mjs';
@@ -56,10 +58,12 @@ const sessionActivityOnly = process.argv.includes('--session-activity-only');
 const usageOnly = process.argv.includes('--usage-only');
 const notesCloseOnly = process.argv.includes('--notes-close-only');
 const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
+const dockerOnly = process.argv.includes('--docker-only');
 const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
 const chatOnly = process.argv.includes('--chat-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
+const interceptSessionConsent = dialog => dockerOnly ? undefined : interceptUserTileConsent(dialog);
 const pluginsOnly = process.argv.includes('--plugins-only');
 const processManagerOnly = process.argv.includes('--process-manager-only');
 const themeFallbackOnly = process.argv.includes('--theme-fallback-only');
@@ -137,6 +141,8 @@ async function launch() {
       // unset bus address can autolaunch against the display's user session.
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
       DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      // Non-Docker smokes must not fall back to the host daemon.
+      DOCKER_HOST: `unix://${join(root, 'no-docker.sock')}`,
     };
     for (const key of ['DISPLAY', 'XAUTHORITY', 'LANG', 'LC_ALL']) {
       if (process.env[key]) env[key] = process.env[key];
@@ -198,6 +204,21 @@ async function launch() {
     if (layoutTemplatesOnly) {
       return await childRun('Desktop layout templates smoke', electron,
         ['--disable-background-networking', script, '--layout-templates-only'], electronEnv, 20_000);
+    }
+    if (dockerOnly) {
+      const evidence = process.env.OMGUI_SMOKE_EVIDENCE_DIR;
+      if (evidence) {
+        electronEnv.OMGUI_SMOKE_EVIDENCE_DIR = resolve(evidence);
+        electronEnv.OMGUI_SCREENSHOT = join(electronEnv.OMGUI_SMOKE_EVIDENCE_DIR, 'docker.png');
+      }
+      await mkdir(appData(env));
+      await writeFile(join(appData(env), 'config.toml'),
+        'version = 1\n[network]\nrelay = "off"\n[network.discovery]\nmdns = false\ntailscale = false\n');
+      await childRun('Desktop Docker surfaces smoke', electron,
+        ['--disable-background-networking', '--disable-breakpad', '--ozone-platform=x11', script, '--docker-only'],
+        {...electronEnv, DOCKER_HOST: `unix://${join(root, 'docker.sock')}`}, 35_000, {processGroup: true});
+      console.log('Desktop Docker smoke passed: container rows, live log scrolling, denied and allowed restart, and interactive exec');
+      return;
     }
     if (processManagerOnly) {
       await childRun('Desktop Process Manager smoke', electron,
@@ -2473,9 +2494,10 @@ async function exerciseSandboxProviders(window, dialog) {
   await screenshot(contents, 'sandbox-providers');
 }
 
-function runInElectron() {
+async function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
   let transcriptReads = 0;
+  let engine = null;
   const activityTimelineReads = [];
   if (streamingOnly || sessionActivityOnly) {
     const {ipcMain} = require('electron');
@@ -2550,6 +2572,7 @@ function runInElectron() {
         }
       }
       if (sandboxProvidersOnly) return exerciseSandboxProviders(window, dialog);
+      if (engine) return exerciseDocker(window, dialog, engine, renderer, tileUI);
       if (pluginsOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');
@@ -2789,12 +2812,16 @@ function runInElectron() {
         fail(error);
       });
     });
+    if (dockerOnly) {
+      engine = await startDockerEngine(root);
+      app.once('will-quit', () => engine.close());
+    }
     require('./dist/main.cjs');
   } catch (error) {
     fail(error);
   }
 }
 
-if (process.versions.electron) runInElectron();
+if (process.versions.electron) await runInElectron();
 else if (process.argv[2] === '--seed') await seed();
 else await launch();

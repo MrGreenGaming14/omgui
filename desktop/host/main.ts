@@ -236,7 +236,7 @@ async function start(): Promise<void> {
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
-    "surfacesLinkUrl",
+    "surfacesLinkUrl", "surfacesFinishInput",
     ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
     ...TOOLS_NATIVE_EXPORTS,
   ] as const) {
@@ -432,6 +432,13 @@ async function start(): Promise<void> {
   registerSurfaces(handle, native, dataDir, {
     chooseFile: window => chooseSurfaceFile(window),
     openExternal: url => shell.openExternal(url),
+    confirmInput: async (window, message, detail) => {
+      const {response} = await dialog.showMessageBox(window, {
+        type: "warning", title: "Docker", message, detail,
+        buttons: ["Cancel", "Allow once"], cancelId: 0, defaultId: 0, noLink: true,
+      });
+      return response === 1;
+    },
   });
   registerPeers(handle, native, dataDir, {
     chooseFolder: window => chooseFolder(window, "Choose a folder to share"),

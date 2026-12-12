@@ -1,4 +1,4 @@
-//! The live SSH prompt queue and its decision cards. A journal marker identifies
+//! The live host prompt queue and its decision cards. A journal marker identifies
 //! the owner for dispatch; only the live card registration can authorize a reply.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
 use omgui_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, Node, NodeId, PatchSink, Value, answer, attr};
-use omgui_remote::{Action, Approval, Audit, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteService, RemoteServiceConfig, host_name};
+use omgui_remote::{Action, Approval, Audit, HostKeyChange, LocalApproval, Prompt, PromptQueue, PromptView, RemoteService, RemoteServiceConfig, host_name};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result};
 use tokio::sync::watch;
@@ -15,10 +15,11 @@ use tokio::task::AbortHandle;
 use crate::{Application, TIMEOUT_BY};
 
 const REQUEST_PREFIX: &str = "remote:";
-const UNAVAILABLE: &str = "This remote host question is no longer waiting";
+const UNAVAILABLE: &str = "This host question is no longer waiting";
 pub const TRUST: &str = "Trust";
 pub const REJECT: &str = "Reject";
 const APPROVAL_OPTIONS: &[&str] = &[answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY];
+const LOCAL_APPROVAL_OPTIONS: &[&str] = &[answer::ALLOW_ONCE, answer::DENY];
 
 #[derive(Default)]
 pub(crate) struct HostPrompts {
@@ -49,6 +50,7 @@ struct Card {
     binding: Weak<dyn HarnessSession>,
     writer: Weak<SessionWriter>,
     decision: NodeId,
+    local_only: bool,
 }
 
 impl Card {
@@ -60,7 +62,7 @@ impl Card {
         if let Some(writer) = self.writer.upgrade()
             && let Err(error) = cancel(&writer, self.decision)
         {
-            tracing::warn!(session = self.session, decision = self.decision.0, %error, "could not cancel SSH decision");
+            tracing::warn!(session = self.session, decision = self.decision.0, %error, "could not cancel host decision");
         }
     }
 }
@@ -78,12 +80,17 @@ impl Application {
         })).clone()
     }
 
+    /// Use a native decision card for a single operation only the local operator can authorize.
+    pub async fn confirm_local_operation(&self, session_id: String, title: String, detail: String) -> bool {
+        self.start_host_prompts();
+        self.0.host_prompts.queue.confirm_local(LocalApproval { session_id, title, detail }).await
+    }
+
     pub fn pending_host_prompts(&self) -> Vec<PromptView> { self.0.host_prompts.queue.pending() }
 
     pub fn subscribe_host_prompts(&self) -> watch::Receiver<u64> { self.0.host_prompts.queue.subscribe() }
 
-    /// Start routing SSH approvals on the current Tokio runtime. Call before
-    /// serving SSH tools; binding a native session also starts the observer.
+    /// Start routing host approvals. Binding a native session also starts the observer.
     pub fn start_host_prompts(&self) {
         self.0.host_prompts.task.get_or_init(|| {
             let weak = Arc::downgrade(&self.0);
@@ -125,16 +132,16 @@ impl Application {
             live
         });
         for entry in pending {
-            let Prompt::Approval(request) = &entry.prompt else { continue };
+            let Some(session) = entry.prompt.approval_session() else { continue };
             if cards.contains_key(&entry.id) { continue; }
-            let session = &request.session_id;
             if let Some((binding, writer)) = self.binding_and_writer(session) {
                 match raise(&writer, &entry) {
                     Ok(decision) => {
-                        cards.insert(entry.id, Card { session: session.clone(), binding: Arc::downgrade(&binding), writer: Arc::downgrade(&writer), decision });
+                        let local_only = matches!(entry.prompt, Prompt::LocalApproval(_));
+                        cards.insert(entry.id, Card { session: session.to_owned(), binding: Arc::downgrade(&binding), writer: Arc::downgrade(&writer), decision, local_only });
                         continue;
                     }
-                    Err(error) => tracing::warn!(session, %error, "could not raise an SSH decision"),
+                    Err(error) => tracing::warn!(session, %error, "could not raise a host decision"),
                 }
             }
             prompts.queue.answer(entry.id, Approval::Deny { reason: Some("the requesting session is not available for approval".into()) });
@@ -157,6 +164,9 @@ impl Application {
         };
         if !matching_marker || !card.binding.upgrade().is_some_and(|registered| Arc::ptr_eq(&registered, binding)) {
             return Some(Err(unavailable()));
+        }
+        if card.local_only && !local_approval_answer(self.node(), reply) {
+            return Some(Err(Error::new(Errc::PermissionDenied, "Only the local operator can answer this question, once")));
         }
         // Never grant remote execution or mutation merely because nobody replied.
         let approval = match (reply.by.as_str(), reply.values.as_slice()) {
@@ -203,6 +213,12 @@ pub(crate) fn is_host_card(node: &Node) -> bool {
 
 fn unavailable() -> Error { Error::new(Errc::Rejected, UNAVAILABLE) }
 
+fn local_approval_answer(node: &str, reply: &Answer) -> bool {
+    // Let the existing timeout route deny, but never let it grant.
+    reply.by == TIMEOUT_BY || (reply.by == node
+        && matches!(reply.values.as_slice(), [value] if LOCAL_APPROVAL_OPTIONS.contains(&value.as_str())))
+}
+
 fn raise(writer: &SessionWriter, prompt: &PromptView) -> Result<NodeId> {
     let parent = writer.with_dom(|dom| dom.root().map(|root| dom.children_of_kind(root.id, ElementKind::Turn).last().map_or(root.id, |turn| turn.id)))
         .ok_or_else(unavailable)?;
@@ -210,7 +226,7 @@ fn raise(writer: &SessionWriter, prompt: &PromptView) -> Result<NodeId> {
         (attr::KIND, DecisionKind::Approval.into()),
         (attr::STATUS, DecisionStatus::Waiting.into()),
         (attr::TITLE, title(&prompt.prompt).into()),
-        (attr::OPTIONS, Value::List(APPROVAL_OPTIONS.iter().map(|option| (*option).into()).collect())),
+        (attr::OPTIONS, Value::List(options(&prompt.prompt).iter().map(|option| (*option).into()).collect())),
         (attr::REQUEST_ID, format!("{REQUEST_PREFIX}{}", prompt.id).into()),
         (attr::CREATED, Value::Int(omgui_util::time::now_ms())),
     ];
@@ -228,6 +244,7 @@ pub fn options(prompt: &Prompt) -> &'static [&'static str] {
     match prompt {
         Prompt::HostKey(_) => &[TRUST, REJECT],
         Prompt::Approval(_) => APPROVAL_OPTIONS,
+        Prompt::LocalApproval(_) => LOCAL_APPROVAL_OPTIONS,
     }
 }
 
@@ -241,6 +258,7 @@ pub fn title(prompt: &Prompt) -> String {
             Action::Edit => format!("Edit a file on {}?", r.host),
             other => format!("Allow {other} on {}?", r.host),
         },
+        Prompt::LocalApproval(r) => r.title.clone(),
     }
 }
 
@@ -259,5 +277,20 @@ pub fn body(prompt: &Prompt) -> String {
         }
         Prompt::Approval(r) if r.detail.is_empty() => r.target.clone(),
         Prompt::Approval(r) => format!("{}\n{}", r.target, r.detail),
+        Prompt::LocalApproval(r) => r.detail.clone(),
+    }
+}
+
+#[cfg(test)]
+mod local_approval_tests {
+    use super::*;
+
+    #[test]
+    fn docker_confirmation_never_grants_a_peer_or_an_allow_session_answer() {
+        let reply = |by: &str, value: &str| Answer { values: vec![value.into()], by: by.into(), reason: None };
+        assert!(!local_approval_answer("owner", &reply("peer", answer::ALLOW_ONCE)));
+        assert!(!local_approval_answer("owner", &reply("owner", answer::ALLOW_SESSION)));
+        assert!(local_approval_answer("owner", &reply("owner", answer::ALLOW_ONCE)));
+        assert!(local_approval_answer("owner", &reply("owner", answer::DENY)));
     }
 }

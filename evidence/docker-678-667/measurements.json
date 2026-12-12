@@ -1,0 +1,6 @@
+{
+  "containers_open_to_paint_ms": 153,
+  "restart_approval_to_paint_ms": 233,
+  "live_log_write_to_paint_ms": 189,
+  "exec_submit_to_paint_ms": 128
+}

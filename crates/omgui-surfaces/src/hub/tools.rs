@@ -1,4 +1,5 @@
 use crate::browser::Tab;
+use crate::docker::{self, Approve};
 use crate::docs::DataQuery;
 use crate::hub::{Opened, SurfaceHub, normalize_url};
 use crate::pixels::png_size;
@@ -28,14 +29,19 @@ struct Ctx {
     hub: Arc<SurfaceHub>,
     scope: Option<&'static str>,
     owner: Option<String>,
+    approval: Option<Approve>,
 }
 
 impl Ctx {
     fn uri(&self, uri: &str) -> Result<SurfaceUri> {
         let uri: SurfaceUri = uri.parse()?;
-        if let Some(scope) = self.scope
-            && uri.server() != scope
-        {
+        if uri.server() == docker::SERVER_NAME && self.scope != Some(docker::SERVER_NAME) {
+            return fail(Errc::PermissionDenied, "Use the Docker MCP server to access Docker surfaces");
+        }
+        if uri.server() == docker::PEER_SERVER_NAME {
+            return fail(Errc::PermissionDenied, "A shared Docker view is available to the operator only");
+        }
+        if let Some(scope) = self.scope && uri.server() != scope {
             return fail(Errc::InvalidArgument, format!("{uri} isn't a {scope} surface"));
         }
         if let Some(opened) = self.hub.opened(&uri)
@@ -54,6 +60,14 @@ impl Ctx {
         Ok(opened)
     }
 
+    async fn check_output(&self, uri: &SurfaceUri) -> Result<()> {
+        if self.scope == Some(docker::SERVER_NAME) && uri.name() != "containers" {
+            let owner = self.owner.as_deref().ok_or_else(docker::not_approved)?;
+            docker::approve_read(self.approval.as_ref(), owner, uri).await?;
+        }
+        Ok(())
+    }
+
     async fn pixel(&self, uri: &str) -> Result<Opened> {
         let opened = self.opened(uri).await?;
         if opened.info.mode == SurfaceMode::Document {
@@ -69,12 +83,19 @@ impl Ctx {
     async fn input(&self, opened: &Opened, inputs: impl IntoIterator<Item = Input>) -> Result<()> {
         for input in inputs {
             let seq = self.hub.tool_input_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            opened.surface.input(InputEvent { seq, sent_us: now_us(), input }).await?;
+            let event = InputEvent { seq, sent_us: now_us(), input };
+            if let Some(pending) = opened.prepare_input(event, true).await? {
+                let approve = self.approval.as_ref().ok_or_else(docker::not_approved)?;
+                approve(self.owner.clone().unwrap_or_default(), pending.title().to_owned(), pending.detail().to_owned()).await?;
+                self.hub.check_docker_owner(self.owner.as_deref())?;
+                opened.apply_approved_input(pending).await?;
+            }
         }
         Ok(())
     }
 
     async fn screenshot(&self, uri: &str) -> Result<ToolOutput> {
+        self.check_output(&self.uri(uri)?).await?;
         let png = self.opened(uri).await?.surface.screenshot().await?;
         let mut blocks = vec![OutputBlock::Image { mime: "image/png".into(), data: png.clone() }];
         if self.scope.is_none() {
@@ -91,12 +112,22 @@ impl Ctx {
     fn tool<A, F, Fut>(&self, name: &str, description: &str, run: F) -> ToolSpec
     where
         A: DeserializeOwned + JsonSchema + Send + 'static,
-        F: Fn(Ctx, A) -> Fut + Send + Sync + 'static,
+        F: Fn(Ctx, A) -> Fut + Send + Sync + Clone + 'static,
         Fut: Future<Output = Result<ToolOutput>> + Send + 'static,
     {
         let ctx = self.clone();
-        ToolSpec::typed(name, description, move |call, args| run(Ctx { owner: (!call.session_id.is_empty()).then_some(call.session_id), ..ctx.clone() }, args))
+        ToolSpec::typed(name, description, move |call, args| {
+            let c = Ctx { owner: (!call.session_id.is_empty()).then_some(call.session_id), ..ctx.clone() };
+            let run = run.clone();
+            async move {
+                if c.scope == Some(docker::SERVER_NAME) {
+                    c.hub.check_docker_owner(c.owner.as_deref())?;
+                }
+                run(c, args).await
+            }
+        })
     }
+
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -226,14 +257,19 @@ struct DataArgs {
 }
 
 pub(crate) fn scoped(hub: &Arc<SurfaceHub>, scope: Option<&'static str>) -> Vec<ToolSpec> {
-    let c = Ctx { hub: hub.clone(), scope, owner: None };
+    scoped_with_approval(hub, scope, None)
+}
+
+pub(crate) fn scoped_with_approval(hub: &Arc<SurfaceHub>, scope: Option<&'static str>, approval: Option<Approve>) -> Vec<ToolSpec> {
+    let c = Ctx { hub: hub.clone(), scope, owner: None, approval };
     let within = |server: &str| scope.is_none_or(|s| s == server);
     let mut tools = vec![
         c.tool("surface_list", "List the surfaces open in the app (browser tabs, documents, VMs) with their uri, size and mode.", |c, _: NoArgs| async move {
             let listed = c.hub.list().await;
             let rows: Vec<Value> = listed
                 .iter()
-                .filter(|l| c.scope.is_none_or(|s| l.info.uri.server() == s) && super::visible_to(l.owner.as_deref(), c.owner.as_deref()))
+                .filter(|l| c.scope.map_or(!matches!(l.info.uri.server(), docker::SERVER_NAME | docker::PEER_SERVER_NAME), |s| l.info.uri.server() == s)
+                    && super::visible_to(l.owner.as_deref(), c.owner.as_deref()))
                 .map(|l| {
                     let i = &l.info;
                     json!({ "uri": i.uri.as_str(), "name": i.name, "width": i.width, "height": i.height,
