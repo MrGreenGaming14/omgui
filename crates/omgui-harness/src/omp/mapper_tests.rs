@@ -9,6 +9,79 @@ fn setup() -> (MemorySink, Mapper) {
 }
 
 #[test]
+fn only_live_evidence_breaks_a_tie_between_reused_run_ids() {
+    let (sink, mut mapper) = setup();
+    let mut send = |ts, frame| {
+        mapper.apply(Input::Frame(Incoming::from_json(frame)), &DomWriter::new(&sink).at(ts)).unwrap();
+    };
+    for owner in ["a", "b"] {
+        send(1, json!({"type":"subagent_lifecycle","payload":{
+            "id":"shared","agent":"worker","index":0,"status":"started","parentToolCallId":owner
+        }}));
+    }
+    let progress = |owner: Option<&str>, status, text| json!({"type":"subagent_progress","payload":{
+        "index":0,"parentToolCallId":owner,"progress":{"id":"shared","status":status,"description":text}
+    }});
+    send(2, progress(Some("a"), "running", "first"));
+    send(3, progress(None, "running", "newest"));
+    send(4, progress(None, "unknown", "unsupported"));
+    send(4, progress(None, "completed", "ambiguous"));
+    send(5, json!({"type":"subagent_lifecycle","payload":{"id":"shared","agent":"worker","index":0,"status":"failed"}}));
+    let dom = sink.dom();
+    let mut cards: Vec<_> = dom.iter().filter(|n| n.kind == K::Job).collect();
+    cards.sort_by_key(|n| n.id);
+    assert_eq!(cards.len(), 2);
+    assert!(cards.iter().all(|n| n.str_attr(attr::STATUS) == Some("running")));
+    assert_eq!(RunDetails::from_job(cards[0]).unwrap().description.as_deref(), Some("newest"));
+    assert_eq!(RunDetails::from_job(cards[1]).unwrap().description, None);
+}
+
+#[test]
+fn progress_history_survives_sparse_task_results_until_explicitly_cleared() {
+    let (sink, mut mapper) = setup();
+    let w = DomWriter::new(&sink);
+    mapper.tool_start(&w, "t", "task", None, None).unwrap();
+    let tick = |progress: Json| Input::Frame(Incoming::from_json(json!({"type":"subagent_progress","payload":{
+        "agent":"worker","parentToolCallId":"t","progress":progress
+    }})));
+    mapper.apply(tick(json!({"id":"a","status":"pending","recentOutput":["line"],"recentTools":[{"tool":"read"}]})), &w).unwrap();
+    let details = || sink.with_dom(|dom| RunDetails::from_job(dom.iter().find(|n| n.kind == K::Job).unwrap()).unwrap());
+    assert_eq!(details().pending, Some(true));
+    mapper.apply(tick(json!({"id":"a","status":"running","currentTool":"grep"})), &w).unwrap();
+    let result = json!({"details":{"results":[{"id":"a","output":"partial"}]}});
+    mapper.tool_update(&w, "t", None, Some(&result)).unwrap();
+    let d = details();
+    assert_eq!(d.current_tool.unwrap().name, "grep");
+    assert_eq!(d.result.unwrap().output.as_deref(), Some("partial"));
+    assert_eq!(d.recent_output, ["line"]);
+    assert_eq!(d.recent_tools[0].name, "read");
+    mapper.apply(tick(json!({"id":"a","recentOutput":[],"recentTools":[]})), &w).unwrap();
+    let d = details();
+    assert!(d.recent_output.is_empty() && d.recent_tools.is_empty());
+}
+
+#[test]
+fn shutdown_settles_the_worker_and_its_open_delegate_together() {
+    let (sink, mut mapper) = setup();
+    let w = DomWriter::new(&sink);
+    mapper.ensure_turn(&w.at(9)).unwrap();
+    mapper.apply(Input::Frame(Incoming::from_json(json!({
+        "type":"subagent_progress","payload":{"agent":"worker","progress":{"id":"a","currentTool":"delegate"}}
+    }))), &w.at(10)).unwrap();
+    mapper.worker_delegate(&w.at(11), &json!({"id":"a","event":{
+        "type":"tool_execution_start","toolName":"mcp__loa__delegate","toolCallId":"c","args":{}
+    }})).unwrap();
+    mapper.settle(&w.at(12)).unwrap();
+    let dom = sink.dom();
+    for kind in [K::Job, K::Call] {
+        let node = dom.iter().find(|n| n.kind == kind).unwrap();
+        assert_eq!(node.str_attr(attr::STATUS), Some("cancelled"));
+        assert_eq!(node.int_attr(attr::ENDED), Some(12));
+        assert_eq!(node.str_attr(attr::CURRENT_TOOL), None);
+    }
+}
+
+#[test]
 fn shell_job_references_its_tool_call() {
     let (sink, mut mapper) = setup();
     let w = DomWriter::new(&sink);
