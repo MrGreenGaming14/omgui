@@ -64,20 +64,20 @@ A("<defs>" + "".join(
     f'<marker id="h{k}" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1,1 L11,6 L1,11 z" fill="#fff" stroke="{c}" stroke-width="1.3"/></marker>'
     for k, c in FLOW.items()) + "</defs>")
 A(f'<rect width="{W}" height="{H}" fill="#fff"/>')
-A('<text x="635" y="30" text-anchor="middle" font-size="19" font-weight="bold" fill="#1d1d1f">omgui — target architecture</text>')
+A('<text x="635" y="30" text-anchor="middle" font-size="19" font-weight="bold" fill="#1d1d1f">omgui — desktop architecture</text>')
 box(535, 46, 200, 40, ["User"], "ext", bold=True, fs=14)
 A('<rect x="30" y="104" width="1210" height="1030" rx="6" fill="#fff" stroke="#3b6fb6" stroke-width="1.4"/>')
 A('<rect x="30" y="104" width="1210" height="30" rx="6" fill="#dfeafb" stroke="#3b6fb6" stroke-width="1.4"/>')
-A('<text x="45" y="124" font-size="14" font-weight="bold">omgui desktop app — omgui crate (composition root)</text>')
+A('<text x="45" y="124" font-size="14" font-weight="bold">Electron desktop and headless Rust services</text>')
 
-container(55, 148, 1160, 140, "Presentation — display only  ·  omgui-ui-*", "pres")
-for i, (t, sub) in enumerate([("Settings &amp; Configs screens", "omgui-ui-settings"),
-                              ("Session view &amp; composer", "omgui-ui-session · omgui-ui-panel"),
-                              ("Shell · terminal · surfaces", "omgui-ui-shell · ui-terminal · ui-surface")]):
+container(55, 148, 1160, 140, "React renderer  ·  desktop/renderer", "pres")
+for i, (t, sub) in enumerate([("Settings &amp; Configs", "Appearance · profiles · accounts"),
+                              ("Session view &amp; composer", "Transcript · decisions · drafts"),
+                              ("Workspace", "Tiles · terminal · surfaces")]):
     box(75 + i * 382, 186, 362, 46, [t, sub], "pres")
-box(75, 244, 1126, 32, ["UI kit — widgets · style · theme  (omgui-ui-kit)"], "pres", fs=12)
-box(55, 306, 1160, 46, ["View API — omgui-view  ·  stable, versioned contract",
-                        "view models · Intent enums · transcript reads the session DOM · media via decoder ports"], "view", bold=True, sw=1.8)
+box(75, 244, 1126, 32, ["Theme tokens and recipes from omgui-theme · shared desktop types in desktop/shared"], "pres", fs=12)
+box(55, 306, 1160, 46, ["Preload bridge and Electron host · desktop/host",
+                        "IPC · window management · native calls through omgui-app-node"], "view", bold=True, sw=1.8)
 
 ROWS = ["surfaces", "tools", "sandbox", "peers", "models", "projects", "updater", "agents", "harness", "sessions", "decisions"]
 R = lambda i: 482 + i * 40
@@ -88,8 +88,8 @@ def ry(n):
     return R(i) if i <= 1 else R(i) + 40
 
 
-container(590, 376, 300, 612, "Feature controllers · omgui/areas", "ctl")
-box(605, 414, 270, 54, ["Ctx — shared context", "runtime · services · requests · Area trait"], "ctl", fs=12)
+container(590, 376, 300, 612, "Native bridge · omgui-app-node", "ctl")
+box(605, 414, 270, 54, ["Node-API", "Commands · snapshots · events"], "ctl", fs=12)
 ALSO = {"surfaces": "+ mcp", "tools": "+ trust", "peers": "+ mcp", "updater": "+ peer network",
         "agents": "+ omp agent files, mcp", "sessions": "+ projects, plan", "decisions": "+ plan check"}
 for n in ROWS:
@@ -97,7 +97,6 @@ for n in ROWS:
     box(605, ry(n), 270, h, [n], "ctl", bold=True)
     if n in ALSO:
         A(f'<text x="868" y="{ry(n) + h / 2 + 4}" text-anchor="end" font-size="9.5" fill="#6b7c93">{ALSO[n]}</text>')
-A('<text x="740" y="982" text-anchor="middle" font-size="10" fill="#6b7c93">each area: own folder + one AREAS entry — expected to change</text>')
 
 container(55, 376, 505, 200, "Central settings  ·  omgui-settings", "set")
 box(75, 414, 225, 74, ["Harness config ports", "OmpRpc · account", "files · validator"], "set", bold=True)
@@ -149,17 +148,17 @@ box(1262, hc - 16, 200, 32, ["Agent CLIs"], "ext", bold=True, fs=12)
 arrow([(1200, hc), (1260, hc)], "ext")
 lab(1232, hc - 5, "stdio / RPC", "ext", size=9)
 
-container(55, 818, 505, 200, "Headless runtime  ·  no Iced", "run")
-box(75, 856, 200, 46, ["Session library", "+ live writer (omgui-session · omgui-bus)"], "run", fs=12)
+container(55, 818, 505, 200, "Headless runtime  ·  omgui-app", "run")
+box(75, 856, 200, 46, ["Session library and writer", "omgui-session · omgui-bus"], "run", fs=12)
 box(75, 916, 200, 32, ["Live feeds"], "run", fs=11.5)
-ellipse(420, 900, 125, 40, ["Session lifecycle", "omgui-runtime state machine"])
+ellipse(420, 900, 125, 40, ["Session lifecycle", "omgui-app"])
 arrow([(295, 890), (277, 890)], "data")
 arrow([(175, 902), (175, 914)], "data")
 arrow([(275, 932), (320, 932), (335, 920)], "data", dashed=True)
 arrow([(603, 905), (547, 905)], "ctl")
 lab(575, 918, "Command", size=9)
 arrow([(530, 878), (603, 878)], "ctl", dashed=True)
-lab(575, 872, "Transition", size=9)
+lab(575, 872, "Events", size=9)
 yd = ry("decisions")
 arrow([(640, yd + 32), (640, 962), (455, 962), (455, 941)], "ctl")
 lab(560, 962, "answer via session", size=9.5)
@@ -185,13 +184,13 @@ lab(643, 98, "input", "ui", anchor="start")
 arrow([(55, 209), (20, 209), (20, 66), (533, 66)], "ui", dashed=True)
 vlab(20, 140, "renders", "ui")
 arrow([(400, 306), (400, 290)], "ui", dashed=True)
-lab(340, 299, "view models", "ui")
+lab(340, 299, "snapshots", "ui")
 arrow([(870, 290), (870, 304)], "ui")
-lab(920, 299, "intents", "ui")
+lab(920, 299, "actions", "ui")
 arrow([(700, 374), (700, 354)], "ui", dashed=True)
-lab(640, 366, "project views", "ui")
+lab(640, 366, "results", "ui")
 arrow([(780, 354), (780, 374)], "ui")
-lab(835, 366, "map intents", "ui")
+lab(835, 366, "native calls", "ui")
 
 A('<rect x="1262" y="148" width="200" height="98" rx="6" fill="#fff" stroke="#ccc"/>')
 A('<text x="1272" y="164" font-size="11" font-weight="bold" fill="#333">Arrows</text>')

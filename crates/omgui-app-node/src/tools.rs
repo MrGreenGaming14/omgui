@@ -583,7 +583,7 @@ fn harness_group(runtime: &Runtime, settings: &ProjectTools, harness: Option<&st
 }
 
 fn hosted_servers(runtime: &Runtime, settings: &ProjectTools) -> Vec<ServerRow> {
-    const BRIDGE_NOTE: Option<&str> = Some("The app serves this to its own sessions; desktop sessions don't use it yet.");
+    const BRIDGE_NOTE: Option<&str> = Some("Desktop sessions don't use this bridge.");
     let remote = runtime.remote_tools.get_or_init(remote_tools).iter()
         .map(|(name, about)| tool_row(settings, omgui_remote::SERVER_NAME, name.clone(), about.clone())).collect();
     let (status, error) = match runtime.remote.get() {
@@ -607,7 +607,7 @@ fn hosted_servers(runtime: &Runtime, settings: &ProjectTools) -> Vec<ServerRow> 
             note: Some("Served to sessions that can take remote tools; every call still follows the host's limits and asks you."),
             tools: remote,
         },
-        ServerRow { name: bridge.to_owned(), transport: "omgui omp-bridge".to_owned(), status: omp_status, error: omp_error, hosted: true, surface: false, note: BRIDGE_NOTE, tools: omp_tools },
+        ServerRow { name: bridge.to_owned(), transport: "omgui-bridge omp-bridge".to_owned(), status: omp_status, error: omp_error, hosted: true, surface: false, note: BRIDGE_NOTE, tools: omp_tools },
     ]
 }
 

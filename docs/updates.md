@@ -18,11 +18,11 @@ Each build runs from its own folder, so on Windows the app sets a fixed AppUserM
 
 Activation requires either a valid build attestation from the project's trusted release workflow on `main` or a signature from an explicitly configured trusted key. A matching checksum alone is not proof of origin. For manual downloads, follow the [checksum and attestation steps in Install](install.md).
 
-## Upgrade from the Iced desktop
+## Upgrade from the previous desktop
 
-An Iced build with in-app updates can install the newer authenticated Linux or Windows x64 archive through its existing **Updates** screen. It hands off to the Electron desktop after restart. If your build cannot authenticate or install the release, do not bypass verification: quit the old app, [back up your data](data.md), and [verify and extract the full archive](install.md) into a separate folder before launching it. Do not copy just the executable.
+Older builds with in-app updates can install the newer authenticated Linux or Windows x64 archive through their existing **Updates** screen. They hand off to the Electron desktop after restart. If your build cannot authenticate or install the release, do not bypass verification: quit the old app, [back up your data](data.md), and [verify and extract the full archive](install.md) into a separate folder before launching it. Do not copy just the executable.
 
-The new desktop opens your existing app data. If an older installation still uses the sibling `loa` folder and no `omgui` folder exists, the desktop renames `loa` to `omgui` on first start. It does not merge two existing folders. Iced-managed harness binaries are not automatically selected by Electron; install the harness separately or [configure a trusted existing executable](troubleshooting.md).
+The new desktop opens your existing app data. If an older installation still uses the sibling `loa` folder and no `omgui` folder exists, the desktop renames `loa` to `omgui` on first start. It does not merge two existing folders. Harness binaries managed by the previous desktop are not automatically selected by Electron; install the harness separately or [configure a trusted existing executable](troubleshooting.md).
 
 There is no Electron release for other platforms. On Linux, the archive needs an executable filesystem and a Chromium-compatible sandbox policy. If the system prevents sandboxed startup, use the distribution's supported sandbox configuration rather than passing `--no-sandbox`.
 
@@ -37,5 +37,5 @@ Antigravity sessions the app starts run `agy` with its own auto-update turned of
 If the app cannot start or the version after restart is not the one you intended:
 
 1. Fully quit the app (including its tray instance if present) and [back up your data](data.md). Keep the original app directory intact until you have a working replacement.
-2. Follow [Install](install.md) to verify a known-good release. Extract the complete archive into a separate folder. If the launcher keeps handing off to the newer build, with the app fully quit, rename `electron-updates/versions/app/active.json` inside your data directory to set that selection aside. For an old Iced launcher, the selection is in `updates/versions/app/active.json`. This does not roll back any settings or history. Launch the verified copy.
+2. Follow [Install](install.md) to verify a known-good release. Extract the complete archive into a separate folder. If the launcher keeps handing off to the newer build, with the app fully quit, rename `electron-updates/versions/app/active.json` inside your data directory to set that selection aside. For a pre-Electron launcher, the selection is in `updates/versions/app/active.json`. This does not roll back any settings or history. Launch the verified copy.
 3. Confirm the app and harness versions and check that your project and history still open. If the failure persists, see [Troubleshooting](troubleshooting.md). Do not overwrite a backed-up copy or assume a previous app can read all data written by a later one.

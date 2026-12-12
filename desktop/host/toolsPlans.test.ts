@@ -51,6 +51,19 @@ test('a plan canceled while its dialog is open is stale and runs nothing', async
   assert.deepEqual(await claim, {status: 'stale'});
 });
 
+test('a late confirmation cannot run a plugin twice or consume the next preview', async () => {
+  const future = Date.now() + 60_000;
+  const pending = plans([1, 'install in orchard', future]);
+  const late = await claimPlan(pending, 1, 0, async () => {
+    const first = await claimPlan(pending, 1, 0, async () => true);
+    assert.deepEqual(first, {status: 'ready', value: 'install in orchard'});
+    addPlan(pending, 2, 'install in garden', Date.now(), 60_000);
+    return true;
+  });
+  assert.deepEqual(late, {status: 'stale'});
+  assert.deepEqual(await claimPlan(pending, 2, 0, async () => true), {status: 'ready', value: 'install in garden'});
+});
+
 test('declining keeps the plan, expiry refuses it, and the window cap evicts the oldest', async () => {
   const future = Date.now() + 60_000;
   const pending = plans([1, 'first', future]);

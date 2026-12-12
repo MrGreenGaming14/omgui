@@ -1,5 +1,5 @@
 use super::StyleState;
-use iced::Color;
+use crate::model::Color;
 
 /// Independent parts of a control's current state. `focused` means the control
 /// should render its focus indicator; a widget that doesn't expose focus leaves it unset.

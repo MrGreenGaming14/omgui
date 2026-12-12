@@ -408,7 +408,7 @@ async function start(): Promise<void> {
     writeClipboard: text => clipboard.writeText(text),
   });
   registerRemoteShell(handle, native, dataDir);
-  // Start the peer node at launch, as the native app does, so peers can reach
+  // Start the peer node at launch so peers can reach
   // what this node shares before anyone opens a Peers tile.
   void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
 

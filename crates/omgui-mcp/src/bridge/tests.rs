@@ -4,8 +4,8 @@ use super::*;
 fn args_round_trip_and_frames_parse() {
     let mut config = OmpBridgeConfig::new("/work", "/state");
     (config.program, config.tools, config.config_overlays) = ("/opt/omp".into(), vec!["read".into(), "edit".into()], vec!["/c.yml".into()]);
-    let McpTransport::Stdio { command, args, .. } = config.session_spec(Path::new("/usr/bin/omgui"), &["omp-bridge"]).transport else { panic!("stdio") };
-    assert_eq!((command.as_str(), args[0].as_str()), ("/usr/bin/omgui", "omp-bridge"));
+    let McpTransport::Stdio { command, args, .. } = config.session_spec(Path::new("/usr/bin/omgui-bridge"), &["omp-bridge"]).transport else { panic!("stdio") };
+    assert_eq!((command.as_str(), args[0].as_str()), ("/usr/bin/omgui-bridge", "omp-bridge"));
     let parsed = OmpBridgeConfig::parse(args.into_iter().skip(1)).unwrap();
     assert_eq!((parsed.cwd, parsed.state_dir, parsed.program), (config.cwd, config.state_dir, config.program));
     assert_eq!((parsed.tools, parsed.config_overlays), (config.tools, config.config_overlays));

@@ -6,7 +6,7 @@ use semver::Version;
 use serde::Deserialize;
 
 /// These loose archives are the Linux and Windows x64 desktop releases. Their
-/// root executable also serves as the handoff target for already-installed Iced builds.
+/// root executable also serves as the handoff target for older installed launchers.
 pub const ELECTRON_RELEASE_SUPPORTED: bool = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
 
 #[derive(Deserialize)]

@@ -169,7 +169,7 @@ async fn electron_update_authenticates_stages_and_hands_off_without_replacing_th
     config.products[0].installed = Installed::Running(version);
     assert!(Updater::open(config.clone()).unwrap().electron_handoff().unwrap().is_none(), "the active build must not relaunch itself");
 
-    // An Iced launcher recognizes the same archive as a legacy app update.
+    // Older launchers recognize the same archive as an app update.
     // The executable's adjacent Electron resources must remain available.
     config.root = dir.path().join("updates");
     config.products[0].installed = Installed::Running(old.clone());

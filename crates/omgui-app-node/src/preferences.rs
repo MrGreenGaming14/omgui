@@ -620,11 +620,10 @@ fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIterator<Item =
     snapshot.save_checked(doc.to_string().as_bytes()).map_err(|e| operation_error("Save app config", e))
 }
 
-/// System in the profile's Appearance picker supersedes the old app-wide choice.
-pub(crate) fn clear_legacy_color_scheme(data_dir: &Path) -> Result<()> {
+/// Theme selection can also change the legacy app-wide color scheme.
+pub(crate) fn with_config_edit<T>(edit: impl FnOnce() -> Result<T>) -> Result<T> {
     let _edit = EDITS.lock().expect("preferences edit lock poisoned");
-    edit_setting(&store(data_dir)?, Setting::ColorScheme { value: None })?;
-    Ok(())
+    edit()
 }
 
 pub(crate) fn set_harness_default(data_dir: &Path, id: &str) -> Result<()> {
@@ -633,7 +632,7 @@ pub(crate) fn set_harness_default(data_dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The Surfaces tile's browser capture, shared with the Rust app's `[surfaces]` settings.
+/// The Surfaces tile's browser capture setting in `[surfaces]`.
 pub(crate) fn browser_capture(data_dir: &Path) -> Result<BrowserCapture> {
     Ok(load(&store(data_dir)?)?.surfaces.browser_capture)
 }

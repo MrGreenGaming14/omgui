@@ -64,35 +64,6 @@ jobs:
             fi
           fi
           python3 scripts/ci-scope.py "$base" "$HEAD" | tee -a "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.rust == 'true'
-        run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
-
-  hakari:
-    needs: setup
-    if: needs.setup.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      # Verify the generated feature graph used by the legacy release build.
-      # These commands only read cargo metadata; nothing is compiled.
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install cargo-hakari
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/cargo-hakari"
-          asset=cargo-hakari-0.9.39-x86_64-unknown-linux-gnu.tar.gz
-          mkdir -p "$dir"
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/$asset" -o "$dir/$asset"
-          echo "699a3193a9bd1a8d914b970d3f50f3385f24fbd8b1294d0c0ff31fbe7c2c9f48  $dir/$asset" | sha256sum --check
-          tar -xzf "$dir/$asset" -C "$dir"
-          install -m 755 "$(find "$dir" -type f -name cargo-hakari | head -n 1)" "$HOME/.cargo/bin/cargo-hakari"
-      - name: Check the workspace-hack crate
-        run: |
-          cargo fetch --locked
-          cargo hakari generate --diff
-          cargo hakari manage-deps --dry-run
-          cargo hakari verify
 
   theme:
     needs: setup

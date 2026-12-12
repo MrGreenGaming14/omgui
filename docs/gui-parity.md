@@ -1,5 +1,7 @@
 # GUI parity inventory (`crates/omgui` @ 2cbc690e)
 
+> **Historical inventory, preserved at `a0bd80b3`.** The row anchors refer to the original `2cbc690e` baseline, not the Electron desktop. Use them to compare behavior, not as current source paths or implementation guidance.
+
 This file lists every user-visible interaction of the old iced GUI crate `crates/omgui`, so the rewrite can be checked row by row. Each row has a globally unique id `P<n>`, the user action, the observable effect (with exact notice text where the old code shows one), and an anchor `path:line` relative to `crates/omgui/src/`. Rows that mark behaviour present in code but reachable from no control say `dropped: unreachable` with evidence. Notice helpers: `ctx.notify(text)`; `ctx.report(what, r)` → `{what}: {error}`; `read_config(what)` → `Can't read the {what}: {error}`; `edit_config(what, …)` → `Can't save the {what}: {error}` (`area.rs:112-130`). `Primary` = Cmd on macOS, Ctrl elsewhere. Some interactions appear in more than one section, seen from different sides (for example a control in §4 and its lifecycle effect in §7); each such row must be satisfied.
 
 | Section | Rows |

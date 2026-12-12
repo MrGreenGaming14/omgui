@@ -2164,7 +2164,9 @@ function runInElectron() {
           await clickButton(contents, 'Composer', 'menu');
           if (process.argv.includes('--themes-only')) {
             const draft = 'Keep this unsent draft while editing the theme';
-            const input = await expectPage(contents, 'visible composer', ({composer, point}) => point(composer));
+            // The original inline composer can still be visible while the split is mounting.
+            const input = await expectPage(contents, 'Message in the split Composer pane',
+              ({composer, paneFor, point}) => paneFor('composer')?.contains(composer) && point(composer));
             mouseClick(contents, input);
             await typeMessage(contents, draft);
             await clickButton(contents, 'Open in a window', {pane: 'composer'});

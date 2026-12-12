@@ -45,11 +45,11 @@ flowchart LR
 
 | Layer | Pick | Why |
 | --- | --- | --- |
-| Language | Rust only | No TypeScript anywhere |
-| UI | iced 0.14 (decided) | Working terminal (iced_term), half GPUI's build cost, slower API churn, better docs. Palette, diff, tabs and virtual list are hand built |
-| Terminal panes | `alacritty_terminal` (via `iced_term`) | Alacritty's terminal emulator as a library |
+| Languages | TypeScript, Rust and Go | Desktop, headless services and network companion respectively |
+| UI | Electron and React | The renderer communicates with native services through preload and the Electron host |
+| Terminal panes | Electron host (`desktop/host/projectTerminal.ts`) | Keeps process management outside the renderer |
 | Agent engine | Harness agnostic from day one (omp, omp2, Claude Code, Codex, OpenCode, generic ACP). Every omp feature works on every harness, provided by the app where a harness lacks it | The app owns the session format, harnesses are swappable |
-| P2P transport | iroh on UDP 31415, plain TCP on 31415 as fallback | Dial peers by public key, NAT traversal built in |
+| P2P transport | `omgui-netd` (QUIC, TCP fallback) | Network transport stays separate from Rust authorization |
 | Discovery | mDNS on LAN, Tailscale MagicDNS names, or add a peer by key | No central server |
 | Identity | One ed25519 keypair per node in the OS keychain (`keyring`) | Same key is the network address and the signing key |
 | Grants | Biscuit tokens (`biscuit-auth`), bound to the holder's key | Offline checks, narrowing on re-share, a stolen token is useless |

@@ -38,6 +38,11 @@ function pixel(red) {
   ]);
 }
 
+function face(snapshot, part, mask = 0) {
+  const {states, faces} = snapshot.recipes[part];
+  return faces[states[mask]];
+}
+
 test('themes resolve layers and preserve the active profile during native edits', async t => {
   const dir = await workspace(t);
   const themes = join(dir, 'themes');
@@ -75,7 +80,8 @@ border_width = 3
   assert.equal(state.values['text.body'], '21');
   assert.equal(state.values['style.button.primary.hover.border_width'], '3');
   assert.equal(state.sources['style.button.primary.hover.border_width'], 'Child layer');
-  assert.equal(state.recipeSlots['style.button.primary.hover.border_width'], undefined);
+  assert.equal(state.schemaVersion, 1);
+  assert.equal(face(state, 'button.primary', 2).border_width, '3');
   assert.deepEqual(state.choices.find(choice => choice.id === 'child'), {id: 'child', name: 'Child layer', extends: 'base'});
   assert.equal(await read(dir, true, state.revision), null);
 
@@ -133,6 +139,54 @@ border_width = 3
   assert.doesNotMatch(await readFile(config, 'utf8'), /color_scheme/);
 });
 
+test('v1 recipe faces compose simultaneous interactions before crossing the bridge', async t => {
+  const dir = await workspace(t);
+  await mkdir(join(dir, 'themes'));
+  await writeFile(join(dir, 'themes', 'states.toml'), `base = "dark"
+name = "Built-in (dark)"
+[scale]
+space = 1.5
+[style.button.tab.hover]
+border = "#112233"
+[style.tile.tab.base]
+padding = 6
+[style.tile.tab.selected]
+bg = "#334455"
+[style.tile.tab.selected_hover]
+fg = "#445566"
+[style.tile.tab.pressed]
+bg = "#556677"
+padding = 12
+[style.tile.tab.focused]
+border = "#667788"
+[style.tile.tab.disabled]
+fg = "#778899"
+[style.input.field.focused]
+border = "#8899aa"
+`);
+  await edit(dir, {kind: 'select', id: 'states'});
+  const snapshot = await read(dir);
+  const tab = mask => face(snapshot, 'tile.tab', mask);
+  const selected = 1, hover = 2, pressed = 4, focus = 8, disabled = 16;
+  const over = tab(selected | hover);
+  assert.equal(over.bg, '#334455');
+  assert.equal(over.fg, '#445566');
+  assert.equal(over.border, '#112233', 'the fallback tab supplies the missing hover border');
+  const active = tab(selected | hover | pressed | focus);
+  assert.equal(active.bg, '#556677');
+  assert.equal(active.fg, '#445566');
+  assert.equal(active.border, '#667788');
+  assert.equal(active.padding_x, '9', 'interaction does not resize the tab');
+  assert.equal(tab(disabled | selected).bg, '#334455');
+  assert.equal(tab(disabled | selected).fg, '#778899');
+  assert.equal(tab(disabled | selected).border, undefined);
+  for (const bare of ['input.bare', 'editor.bare']) {
+    assert.equal(face(snapshot, bare).bg, '#00000000');
+    assert.equal(face(snapshot, bare).border_width, '0');
+    assert.equal(face(snapshot, bare, focus | hover).border, '#8899aa', 'authorship is independent of the theme display name');
+  }
+});
+
 test('active profile status tracks the selected workspace, not fallback theme preferences', async t => {
   const dir = await workspace(t);
   const config = join(dir, 'config.toml');
@@ -166,7 +220,7 @@ set = "custom"
   await writeFile(join(dir, 'themes', 'derived.toml'), 'extends = "folder"\n');
   const ground = join(theme, 'images', 'ground.png');
   await writeFile(ground, pixel(30));
-  await copyFile(new URL('../../crates/omgui-ui-kit/fonts/Figtree-Regular.ttf', import.meta.url), join(theme, 'fonts', 'sample.TTF'));
+  await copyFile(new URL('./fixtures/Figtree-Regular.ttf', import.meta.url), join(theme, 'fonts', 'sample.TTF'));
   const svg = (path = 'M2 2L20 20') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" stroke-width="2" d="${path}"/></svg>`;
   const icon = join(theme, 'icons', 'check.svg');
   await writeFile(icon, svg());
@@ -181,6 +235,8 @@ set = "custom"
   await edit(dir, {kind: 'select', id: 'derived'});
   let state = await read(dir);
   assert.equal(state.values['window.ground.image'], 'images/ground.png');
+  assert.equal(face(state, 'container.ground').bg, '#00000000');
+  assert.equal(state.recipes['container.ground'].solidBg, state.values['color.ground']);
   assert.equal(state.assets.find(a => a.kind === 'image').url, `data:image/png;base64,${pixel(30).toString('base64')}`);
   assert.ok(state.assets.some(a => a.kind === 'font' && a.name === 'Figtree' && a.weight === '400' && a.url.startsWith('data:font/ttf;base64,')));
   assert.ok(state.assets.some(a => a.kind === 'icon' && a.name === 'check' && a.url.startsWith('data:image/png;base64,')));
@@ -201,6 +257,7 @@ set = "custom"
   await edit(dir, {kind: 'plain', value: true});
   state = await read(dir);
   assert.equal(state.values['window.plain'], 'true');
+  assert.equal(face(state, 'container.ground').bg, state.values['color.ground']);
   assert.ok(!state.assets.some(a => a.kind === 'image'));
   await edit(dir, {kind: 'plain', value: false});
   assert.equal((await read(dir)).values['window.plain'], 'false');

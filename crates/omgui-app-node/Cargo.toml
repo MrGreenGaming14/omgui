@@ -9,9 +9,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-base64 = "0.22"
 bytes.workspace = true
-fontdb = "0.23"
 futures.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
@@ -39,7 +37,6 @@ omgui-tile-api = { path = "../omgui-tile-api" }
 omgui-trust = { path = "../omgui-trust" }
 omgui-updater = { path = "../omgui-updater" }
 omgui-util.workspace = true
-resvg = { version = "0.45", default-features = false }
 roxmltree = "0.20"
 semver = "1"
 serde.workspace = true
@@ -49,7 +46,6 @@ tempfile.workspace = true
 tokio.workspace = true
 toml = "1.2"
 toml_edit = { version = "0.25", features = ["serde"] }
-ttf-parser = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
@@ -59,6 +55,7 @@ windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

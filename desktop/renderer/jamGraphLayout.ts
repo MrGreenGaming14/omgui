@@ -33,7 +33,7 @@ function lists<T>(length: number): T[][] {
   return Array.from({length}, (): T[] => []);
 }
 
-// As in Iced, bounded transitions may close a loop; when they do, keep the
+// Bounded transitions may close a loop; when they do, keep the
 // dependency arrow, but don't count it toward the forward layout's rank.
 function ranks(count: number, links: Link[], edges: readonly Edge[]) {
   const forward = lists<number>(count);

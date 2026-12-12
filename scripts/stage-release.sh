@@ -43,7 +43,7 @@ payload="$staging/app"
 verify="$staging/verify"
 mkdir "$payload" "$verify"
 
-# Build the native addon and Rust helpers without pulling in the Iced GUI.
+# Build the native addon and the standalone Rust helpers packaged beside Electron.
 npm --prefix desktop run build:native -- --profile "$profile" -p omgui-sandbox-stub -p omgui-mcp
 npm --prefix desktop run build
 helpers=(omgui-sandbox-stub omgui-bridge)
@@ -60,6 +60,7 @@ app="$payload/resources/app"
 mkdir -p "$app/native"
 cp -R desktop/dist "$app/"
 cp desktop/native/omgui_app.node "$app/native/"
+cp desktop/assets/LICENSE-omp desktop/renderer/LICENSE-{lucide,LobeHub} "$app/"
 
 # The updater authenticates this manifest and matches it to the Rust build version.
 cargo metadata --locked --no-deps --format-version 1 | node -e '

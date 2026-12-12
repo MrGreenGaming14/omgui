@@ -58,7 +58,7 @@ test('filterProjects filters by name and folder and orders pinned projects first
   );
 });
 
-test('project summary metadata and delete copy match Iced formatting', () => {
+test('project summaries format metadata and deletion prompts', () => {
   const now = 1_800_000_120_000;
   assert.equal(sessionCountLabel(0), '0 sessions');
   assert.equal(sessionCountLabel(1), '1 session');
