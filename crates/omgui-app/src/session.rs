@@ -1232,8 +1232,10 @@ impl Revision {
         }
         for (_, change) in changes {
             if let Change::Review(Review::Plan(turn)) | Change::Status(turn) = *change
-                && order.contains(turn)
+                && !self.pending.contains(&turn)
+                && let Some(first) = order.first_for(turn)
             {
+                if first != turn { self.plan(first); }
                 self.plan(turn);
             }
             let effect = match *change {
