@@ -134,8 +134,8 @@ export function ModelSelectors({value, placeholder, onChange}: {
   value: string; placeholder: string; onChange: (value: string) => void;
 }) {
   const id = useId();
-  const [requested, setRequested] = useState(false);
-  const {value: catalog, error, reload} = useDomainResource(requested ? loadCatalog : null);
+  const [catalog, setCatalog] = useState<ModelCatalog>();
+  const requested = useRef(false);
   // Chromium updates a typed query when options arrive, but drops Down on an empty list.
   const openOnArrival = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
@@ -144,15 +144,27 @@ export function ModelSelectors({value, placeholder, onChange}: {
     if (catalog && input?.matches(':enabled:focus') && input.ownerDocument.defaultView?.navigator.userActivation.isActive) {
       input.showPicker();
     }
-  }, [catalog, error]);
+  }, [catalog]);
   const suggestions = useMemo(() => <datalist id={id}>
     {catalog?.roles.map(({role}) => <option key={`@${role}`} value={`@${role}`} />)}
     {catalog?.models.map(({selector}) => <option key={selector} value={selector} />)}
   </datalist>, [catalog, id]);
   return <>
     <label>Model selectors<input value={value} list={id} placeholder={placeholder}
-      onFocus={() => error ? reload() : setRequested(true)}
+      onFocus={() => {
+        if (requested.current) return;
+        requested.current = true;
+        void loadCatalog().then(setCatalog, () => {
+          requested.current = false;
+          openOnArrival.current = null;
+        });
+      }}
       onKeyDown={event => {
+        // Enter belongs to the native picker, never to the enclosing form.
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          return;
+        }
         openOnArrival.current = !catalog && !value && event.key === 'ArrowDown' ? event.currentTarget : null;
       }}
       onBlur={() => { openOnArrival.current = null; }}

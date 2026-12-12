@@ -606,12 +606,19 @@ if (process.versions.electron) {
     await run(`window.failCatalog = true; pick().focus(); settle()`);
     assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), false);
     models.focus();
-    const press = keyCode => {
-      for (const type of ['keyDown', 'keyUp']) models.webContents.sendInputEvent({type, keyCode});
+    const press = (keyCode, modifiers = []) => {
+      const types = keyCode === 'Enter' ? ['keyDown', 'char', 'keyUp'] : ['keyDown', 'keyUp'];
+      for (const type of types) models.webContents.sendInputEvent({type, keyCode, modifiers});
     };
+    const failed = await run('editorReads.catalog');
     await run(`window.failCatalog = false; window.heldCatalog = Promise.withResolvers();
-      pick().blur(); pick().focus(); pick().addEventListener('keydown', () => heldCatalog.resolve(), {once:true});
-      until(() => heldCatalog.started)`);
+      pick().blur(); pick().focus(); until(() => heldCatalog.started)`);
+    press('Tab');
+    await run(`until(() => child.document.activeElement !== pick())`);
+    press('Tab', ['shift']);
+    await run(`until(() => child.document.activeElement === pick())`);
+    await run(`pick().addEventListener('keydown', () => heldCatalog.resolve(), {once:true}); settle()`);
+    assert.equal(await run('editorReads.catalog'), failed + 1, 'refocus keeps the dispatched retry');
     press('Down');
     await run(`until(() => pick().list.options[0]?.value === '@first')`);
     await run('settle()');
@@ -675,6 +682,46 @@ if (process.versions.electron) {
     assert.deepEqual(await run(`[child.document.activeElement === notes, notes.value, pick().value]`), [true, 'keep typing', 'manual']);
     await run(`pick().focus(); settle()`);
     assert.equal(await run('editorReads.catalog'), beforeHidden + 1, 'returning to completed suggestions needs no second read');
+
+    await run(`window.writes = [];
+      omgui.agentDefinitionEdit = async (target, {base, draft}) => {
+        writes.push([target.session, base.revision, draft.body, draft.model]);
+        return null;
+      };
+      omgui.workflowEdit = async (revision, {workflow}) => {
+        writes.push([revision, workflow.rules.name, workflow.rules.notes, workflow.models]);
+        return null;
+      };
+      omgui.sessionControlsSet = async () => { writes.push('Apply'); };
+      window.workflowDisk = {revision:'stable', workflows:[{role:'default', models:['fallback'], rules:{kind:'none'}}]};
+      window.failTools = false; agentsFor('A'); until(() => modelButton('Edit scout'))`);
+    for (const editor of ['agent', 'workflow']) {
+      if (editor === 'agent') {
+        await run(`modelButton('Edit scout').click(); until(() => modelButton('Delete agent…'))`);
+      } else {
+        await run(`catalogViews(true); until(() => pick() && modelButton('Edit default'))`);
+        await run(`edit(() => type(pick().form.querySelector('input[required]'), 'Route'))`);
+      }
+      await run(`window.heldCatalog = Promise.withResolvers();
+        edit(() => type(pick().form.querySelector('textarea'), 'unfinished'));
+        pick().focus(); until(() => heldCatalog.started)`);
+      assert.ok(await run(`pick().form.checkValidity() && !modelButton('Save ${editor}').matches(':disabled,[aria-disabled=true]')`));
+      press('Down');
+      press('Down');
+      press('Enter');
+      await run('settle()');
+      assert.deepEqual(await run('writes'), [], editor + ': Enter before suggestions must not submit');
+      await run(`heldCatalog.resolve(); until(() => pick().list.options[0]?.value === '@fresh')`);
+      await run('settle()');
+      press('Down');
+      press('Enter');
+      await run(`until(() => pick().value === '@fresh')`);
+      assert.deepEqual(await run('writes'), [], editor + ': accepting a suggestion only edits the draft');
+      await run(`modelButton('Save ${editor}').click(); settle()`);
+      assert.deepEqual(await run('writes.splice(0)'), [editor === 'agent'
+        ? ['A', await run('revision'), 'unfinished', ['@fresh']]
+        : ['stable', 'Route', 'unfinished', ['@fresh']]]);
+    }
     app.quit();
   }).catch(error => {
     console.error(error);
