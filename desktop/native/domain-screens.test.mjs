@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
 import {chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {promisify} from 'node:util';
 
 const native = createRequire(import.meta.url)('./omgui_app.node');
 const unsupported = {skip: process.platform === 'win32'};
@@ -241,6 +243,41 @@ test('disabling the only enabled namesake invalidates routing, not workflow rule
   await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(forged)), /Changed on disk/);
   assert.equal(await readFile(user, 'utf8'), body);
   assert.equal(await readFile(`${local}.disabled`, 'utf8'), body);
+});
+
+test('a config change and undo during workflow load cannot pin the wrong selectors for a notes edit', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const config = join(agentDir, 'config.yml');
+  const original = await readFile(config, 'utf8');
+  await writeFile(join(agentDir, 'RULES.md'), `<!-- omp-gui:workflow RESEARCH -->
+## Research Mode
+
+When the active model role is \`RESEARCH\`, operate in Research Mode.
+
+Original notes.
+<!-- /omp-gui:workflow -->
+`);
+  // Replace each pipe before EOF so successive opens see A, B, then the original file A.
+  const run = promisify(execFile);
+  await rename(config, join(agentDir, 'original'));
+  await run('mkfifo', ['config.yml', 'next'], {cwd: agentDir});
+  const writer = run('sh', ['-ec', `
+    { mv next config.yml; printf '%s' "$1"; } >config.yml
+    { mv original config.yml; printf '%s' "$2"; } >config.yml
+  `, 'sh', original, original.replace('RESEARCH: test/small', 'RESEARCH: test/large')], {cwd: agentDir, timeout: 10000});
+  const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
+  await Promise.all([writer, assert.rejects(read(null), /Read workflows:.*config\.yml changed on disk/)]);
+
+  const recovered = await read(null);
+  assert.equal(await read(recovered.revision), null);
+  assert.deepEqual(recovered, await read(null));
+  const workflow = recovered.workflows.find(row => row.role === 'RESEARCH');
+  assert.deepEqual(workflow.models, ['test/small']);
+  workflow.rules.notes = 'Updated notes.';
+  const edit = {kind: 'save', previousRole: workflow.role, workflow};
+  const saved = JSON.parse(await native.workflowEdit(data, recovered.revision, JSON.stringify(edit)));
+  assert.deepEqual(saved.workflows.find(row => row.role === 'RESEARCH'), workflow);
+  assert.equal(await readFile(config, 'utf8'), original);
 });
 
 test('saving managed workflow routing round-trips rules without overwriting unrelated edits', unsupported, async t => {
