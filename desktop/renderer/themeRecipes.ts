@@ -182,8 +182,16 @@ function cases(target: RecipeTarget): {state: Interaction; suffix: string}[] {
   return out;
 }
 
+// Keep elevated surfaces denser than chrome, especially over scrolling text.
+const glassTint: Record<string, number> = {
+  'container.side': 44, 'container.activity': 44, 'container.card': 58,
+  'container.raised': 62, 'container.composer': 64, 'container.well': 68,
+  'container.popup': 82, 'container.tooltip': 92,
+  'input.field': 65, 'editor.field': 65, 'pick.field': 65,
+};
+
 export function paintRecipes(values: Record<string, string>, slots: Record<string, string>, sources: Record<string, string>, scope: string,
-  hasGround: boolean, add: (selector: string, paint: Declarations) => void) {
+  {hasGround, glass}: {hasGround: boolean; glass: boolean}, add: (selector: string, paint: Declarations) => void) {
   const parts = new Map(targets.map(({part}) => [part, readSlots(values, slots, part)]));
   // Like Rust's bare_look: an embedded editor shares its parent's surface unless
   // the theme explicitly paints a field. Resolve provenance through the same
@@ -225,6 +233,7 @@ export function paintRecipes(values: Record<string, string>, slots: Record<strin
       continue;
     }
     const paints = new Map<string, {sels: string[]; declarations: Declarations}>();
+    const tint = glass && glassTint[target.part];
     const base = compose(parts, target.part, {hover: false, pressed: false, focus: false, selected: false, disabled: false});
     for (const {state, suffix} of cases(target)) {
       const style = compose(parts, target.part, state);
@@ -240,6 +249,7 @@ export function paintRecipes(values: Record<string, string>, slots: Record<strin
       style.padding_x = base.padding_x;
       style.padding_y = base.padding_y;
       const declarations = face(style, target.cut);
+      if (tint && style.bg) declarations['background-color'] = `color-mix(in srgb, ${style.bg} ${tint}%, transparent)`;
       if (mode === 'rail' && style['rail.color'] && style['rail.width'] !== '0px') {
         declarations['--omgui-rail-color'] = style['rail.color'];
         declarations['--omgui-rail-width'] = style['rail.width'] ?? '1px';

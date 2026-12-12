@@ -59,11 +59,12 @@ pub struct WindowSpec {
     pub caption_fg: ChromePaint,
     pub border: ChromePaint,
     pub plain: bool,
+    pub glass: bool,
 }
 
 impl Default for WindowSpec {
     fn default() -> Self {
-        Self { opacity: 1.0, backdrop: Backdrop::None, caption_bg: ChromePaint::System, caption_fg: ChromePaint::System, border: ChromePaint::System, plain: false }
+        Self { opacity: 1.0, backdrop: Backdrop::None, caption_bg: ChromePaint::System, caption_fg: ChromePaint::System, border: ChromePaint::System, plain: false, glass: false }
     }
 }
 
@@ -685,6 +686,10 @@ impl TokenSet {
                 Some(b) => self.window.plain = b,
                 None => errors.push(bad("expected a boolean")),
             },
+            "glass" => match v.as_bool() {
+                Some(b) => self.window.glass = b,
+                None => errors.push(bad("expected a boolean")),
+            },
             _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`"))),
         }
     }
@@ -938,6 +943,7 @@ impl TokenSet {
             window.insert("caption".into(), toml::Value::Table(caption));
             window.insert("border".into(), chrome(self.window.border));
             window.insert("plain".into(), toml::Value::Boolean(self.window.plain));
+            window.insert("glass".into(), toml::Value::Boolean(self.window.glass));
             if let Some(g) = &self.ground {
                 let mut gt = toml::Table::new();
                 if let Some(image) = &g.image {
@@ -1237,7 +1243,8 @@ pub(super) fn flatten<'a>(prefix: &str, t: &'a toml::Table, out: &mut Vec<(Strin
     for (k, v) in t {
         let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
         match v {
-            toml::Value::Table(inner) => flatten(&key, inner, out),
+            // `window.glass` is a leaf, even if a table was provided instead of a boolean.
+            toml::Value::Table(inner) if key != "window.glass" => flatten(&key, inner, out),
             v => out.push((key, v)),
         }
     }

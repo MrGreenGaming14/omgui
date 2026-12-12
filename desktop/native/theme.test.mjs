@@ -133,6 +133,59 @@ border_width = 3
   assert.doesNotMatch(await readFile(config, 'utf8'), /color_scheme/);
 });
 
+test('Aurora Glass is an opt-in built-in that can be saved or exported', async t => {
+  const dir = await workspace(t);
+  const id = 'omgui-aurora-glass';
+  const glass = 'window.glass';
+  const gradient = 'window.ground.gradient.stops';
+  const profile = join(dir, 'profiles', 'default', 'profile.toml');
+  const initial = await read(dir, false);
+  assert.equal(initial.active, 'system');
+  assert.equal(initial.variant, 'light');
+  assert.equal(initial.values[glass], 'false');
+  assert.deepEqual(initial.choices.filter(choice => choice.id === id), [{id, name: 'Aurora Glass', extends: null}]);
+
+  await edit(dir, {kind: 'select', id});
+  const aurora = await read(dir, false, initial.revision);
+  assert.equal(aurora.active, id);
+  assert.equal(aurora.variant, 'dark', 'this built-in is dark regardless of the system preference');
+  assert.equal(aurora.values[glass], 'true');
+  assert.ok(JSON.parse(aurora.values[gradient]).length >= 2);
+  assert.equal(aurora.sources[glass], 'Aurora Glass');
+  assert.equal(aurora.sources[gradient], 'Aurora Glass');
+  assert.deepEqual(aurora.notices, []);
+  assert.match(await readFile(profile, 'utf8'), /^theme\s*=\s*"omgui-aurora-glass"$/m);
+  await assert.rejects(edit(dir, {kind: 'delete', id}), /Invalid user theme ID/);
+
+  await edit(dir, {kind: 'override', key: glass, value: 'false'});
+  let state = await read(dir);
+  assert.equal(state.values[glass], 'false');
+  assert.equal(state.sources[glass], 'Profile override');
+  assert.equal(state.values[gradient], aurora.values[gradient], 'the override does not replace the gradient');
+  await edit(dir, {kind: 'override', key: glass, value: null});
+  assert.equal((await read(dir)).values[glass], 'true');
+
+  await edit(dir, {kind: 'export', id: 'glass-export', name: 'Glass export'});
+  assert.equal((await read(dir)).active, id);
+  await edit(dir, {kind: 'save', id: 'glass-copy', name: 'Glass copy', includeSizing: false, extend: true});
+  for (const copy of ['glass-copy', 'glass-export']) {
+    if (copy === 'glass-export') await edit(dir, {kind: 'select', id: copy});
+    state = await read(dir, false);
+    assert.equal(state.active, copy);
+    assert.equal(state.variant, 'dark');
+    assert.equal(state.values[glass], 'true');
+    assert.equal(state.values[gradient], aurora.values[gradient]);
+    assert.equal(state.choices.find(choice => choice.id === copy).extends, null);
+    assert.deepEqual(state.notices, []);
+  }
+
+  await edit(dir, {kind: 'select', id: 'system'});
+  state = await read(dir, false);
+  assert.equal(state.active, initial.active);
+  assert.deepEqual(state.values, initial.values);
+  assert.deepEqual(state.notices, []);
+});
+
 test('active profile status tracks the selected workspace, not fallback theme preferences', async t => {
   const dir = await workspace(t);
   const config = join(dir, 'config.toml');

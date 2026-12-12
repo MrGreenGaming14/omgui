@@ -77,6 +77,7 @@ pub fn resolve(appearance: &Appearance, preferred: Variant) -> (TokenSet, WireTo
         }
         add_value("window.backdrop", set.window.backdrop.as_str().to_owned());
         add_value("window.plain", set.window.plain.to_string());
+        add_value("window.glass", set.window.glass.to_string());
         add_value("icon.set", if set.icon.dir.is_some() { "custom" } else { "lucide" }.to_owned());
         if let Some(stroke) = set.icon.stroke { add_value("icon.stroke", stroke.to_string()); }
         add_value("motion.shimmer.cycle", set.motion.shimmer_cycle_ms.to_string());
@@ -185,5 +186,48 @@ fn stretch(s: Stretch) -> &'static str {
         Stretch::Condensed => "condensed", Stretch::SemiCondensed => "semi-condensed", Stretch::Normal => "normal",
         Stretch::SemiExpanded => "semi-expanded", Stretch::Expanded => "expanded", Stretch::ExtraExpanded => "extra-expanded",
         Stretch::UltraExpanded => "ultra-expanded",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_round_trips_as_a_boolean_with_literal_wire_values() {
+        let mut appearance = Appearance::default();
+        let (_, wire, _) = resolve(&appearance, Variant::Dark);
+        assert_eq!(wire.values["window.glass"], "false");
+
+        appearance.overrides = toml::from_str("window.glass = true\nwindow.plain = true").unwrap();
+        let (set, wire, errors) = resolve(&appearance, Variant::Dark);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(wire.values["window.glass"], "true");
+        assert_eq!(wire.values["window.plain"], "true");
+        assert_eq!(wire.sources["window.glass"], "Profile override");
+
+        let exported = set.export_table();
+        assert_eq!(crate::override_value(&exported, "window.glass"), Some(&toml::Value::Boolean(true)));
+        let mut reloaded = (*crate::builtin_tokens(Variant::Dark)).clone();
+        let errors = reloaded.apply_table(&exported);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(reloaded.window.glass);
+    }
+
+    #[test]
+    fn only_boolean_glass_overrides_replace_an_existing_layer() {
+        let mut set = (*crate::builtin_tokens(Variant::Dark)).clone();
+        let layer = |value| toml::from_str(&format!("window.glass = {value}")).unwrap();
+        assert!(set.apply_table(&layer("true")).is_empty());
+
+        for input in [r#""false""#, "0", "[false]", "{}"] {
+            let errors = set.apply_table(&layer(input));
+            assert!(matches!(errors.as_slice(), [error] if error.code == omgui_util::error::Errc::InvalidArgument
+                && error.msg.contains("window.glass")), "{input}: {errors:?}");
+            assert!(set.window.glass, "{input} replaced the theme's glass value");
+        }
+
+        assert!(set.apply_table(&layer("false")).is_empty());
+        assert!(!set.window.glass);
     }
 }
