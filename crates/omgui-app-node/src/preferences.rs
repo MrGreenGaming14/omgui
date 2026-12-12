@@ -502,7 +502,7 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
         }
         Setting::ChatLineLength { value: length } => {
             if length.is_some_and(|length| !(CHAT_LINE_LENGTH_MIN..=CHAT_LINE_LENGTH_MAX).contains(&length)) {
-                return Err(Error::from_reason("Chat line length must be between 20 and 240"));
+                return Err(Error::from_reason(format!("Chat line length must be between {CHAT_LINE_LENGTH_MIN} and {CHAT_LINE_LENGTH_MAX}")));
             }
             if config.chat_line_length != length { edit(&["chat_line_length"], length.map(|length| value(i64::from(length))))?; }
             config.chat_line_length = length;
@@ -913,11 +913,11 @@ mod tests {
             let contents = format!("version = {CURRENT_VERSION}\n[mcp_servers.review]\ncommand = 'local-tool'\nargs = ['private']\nenabled = false\n");
             fs::write(&config, contents).unwrap();
             let change = |value| json!({"kind": "chatLineLength", "value": value}).to_string();
-            let edited = response(preferences_edit_setting(dir.into(), change(240)).await);
-            assert_eq!(edited["chatLineLength"], 240);
-            let error = preferences_edit_setting(dir.into(), change(241)).await.unwrap_err();
-            assert!(error.reason.contains("between 20 and 240"));
-            assert_eq!(response(preferences_settings(dir.into()).await)["chatLineLength"], 240);
+            let edited = response(preferences_edit_setting(dir.into(), change(480)).await);
+            assert_eq!(edited["chatLineLength"], 480);
+            let error = preferences_edit_setting(dir.into(), change(481)).await.unwrap_err();
+            assert!(error.reason.contains("between 20 and 480"));
+            assert_eq!(response(preferences_settings(dir.into()).await)["chatLineLength"], 480);
             let tools = response(preferences_tools(dir.into()).await);
             assert_eq!(tools, json!({"servers": [{"name": "review", "enabled": false}], "remoteHosts": []}));
             assert!(fs::read_to_string(config).unwrap().contains("args = ['private']"));
