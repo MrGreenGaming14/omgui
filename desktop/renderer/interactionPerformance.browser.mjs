@@ -336,6 +336,7 @@ if (process.versions.electron) {
     assert.match(routing, /off \(disabled or unavailable\)/);
     await run(`workflows('slow'); until(() => $('#preview').innerText.includes('slow'))`);
     assert.doesNotMatch(await run(`$('#preview').innerText`), /stale|replacement/);
+    assert.doesNotMatch(await run(`$('#preview').innerText`), /missing \(disabled or unavailable\)/);
     await run(`window.child = open('about:blank'); child.opener = null; child.document.body.append($('#preview'));
       window.nextListing = Promise.withResolvers(); until(() => !child.document.hidden)`);
     const popup = BrowserWindow.getAllWindows().find(other => other !== window);
@@ -350,7 +351,14 @@ if (process.versions.electron) {
     window.show();
     await run(`until(() => child.document.body.innerText.includes('renamed'))`);
     assert.equal(await run(`child.document.querySelector('textarea').value`), 'keep my draft');
-    await run(`document.body.append(child.document.querySelector('#preview')); child.close();
+    await run(`document.body.append(child.document.querySelector('#preview')); child.close()`);
+    assert.match(await run(`$('#preview').innerText`), /missing \(disabled or unavailable\)/);
+    assert.equal(await run(`window.noteReads = 0;
+      const description = [...document.querySelectorAll('#preview label')].find(label => label.textContent === 'Description');
+      edit(() => type(description.control, 'latest description')); noteReads`), 0,
+      'description edits must not revisit routing notes');
+    await run(`const retire = [...document.querySelectorAll('#preview select')].find(input => input.labels[0].textContent.startsWith('retire'));
+      edit(() => { retire.value = 'disallow'; retire.dispatchEvent(new Event('change', {bubbles:true})); });
       remoteButton('Save workflow').click(); until(() => window.pendingSave)`);
     window.hide();
     await run(`pendingSave.resolve({revision:'saved', workflows:[savedWorkflow]})`);
@@ -359,6 +367,8 @@ if (process.versions.electron) {
     assert.equal(await run(`$('#preview textarea').value`), 'keep my draft');
     assert.deepEqual(await run('savedWorkflow.rules.routing'), [{agent:'missing', note:'Keep this note'}]);
     assert.deepEqual(await run('savedWorkflow.rules.allowed'), ['missing']);
+    assert.deepEqual(await run('savedWorkflow.rules.disallowed'), ['retire']);
+    assert.equal(await run('savedWorkflow.rules.description'), 'latest description');
 
     await run(`editors(); until(() => remoteButton('Edit scout') && $('#preview input[type=search]'))`);
     await run(`remoteButton('Edit scout').click(); until(() => $('#preview textarea')?.value === 'original')`);
@@ -553,7 +563,7 @@ if (process.versions.electron) {
         window.key = (selector, key) => $(selector).dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
         window.tab = label => [...document.querySelectorAll('[role=tab]')].find(button => button.textContent.trim() === label);
         window.type = (selector, value) => {
-          const input = $(selector);
+          const input = typeof selector === 'string' ? $(selector) : selector;
           Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value);
           input.dispatchEvent(new Event('input', {bubbles: true}));
         };
@@ -592,6 +602,7 @@ if (process.versions.electron) {
         window.agentReads = 0;
         window.agentName = 'after-rename';
         window.routingHits = 0;
+        window.noteReads = 0;
         window.firstListing = Promise.withResolvers();
         window.freshListing = Promise.withResolvers();
         window.slowAgents = Promise.withResolvers();
@@ -710,8 +721,9 @@ if (process.versions.electron) {
             window.workflowPoll?.resolve();
             return {revision:'base', workflows:[
               {role:'RAW', models:[], rules:{kind:'external', text:'Raw'}},
-              {role:'ROUTE', models:[], rules:{kind:'managed', name:'Route', description:'', allowed:['missing'],
-                disallowed:[], routing:[{agent:'missing', note:'Keep this note'}], notes:'', steps:[], blocks:[]}},
+              {role:'ROUTE', models:[], rules:{kind:'managed', name:'Route', description:'', allowed:['missing','retire'],
+                disallowed:[], routing:[{get agent() { window.noteReads++; return 'missing'; }, note:'Keep this note'},
+                  {agent:'retire', note:'Drop on disallow'}], notes:'', steps:[], blocks:[]}},
             ]};
           },
           async workflowAgents(session, stamp) {
@@ -726,6 +738,7 @@ if (process.versions.electron) {
               return {stamp:window.agentName, agents:[{name:window.agentName, enabled:true}]};
             }
             if (session === 'slow' && window.slowAgents) return window.slowAgents.promise;
+            if (session === 'slow') return {agents:[{name:'slow', enabled:true}, {name:'missing', enabled:true}]};
             if (session === 'failed') throw Error('listing unavailable');
             if (document.hidden && window.child && !child.closed && !child.document.hidden) {
               window.nextListing.resolve();

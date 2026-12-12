@@ -45,10 +45,16 @@ function ManagedFields({rules, loadAgents, update}: {
 }) {
   const routing = useRef<HTMLFieldSetElement>(null);
   const {value: agents, error, reload} = useDomainResource(loadAgents, routing);
-  // Rules still need to show names that have since been removed from the agent directory.
-  const names = new Set(agents?.keys());
-  for (const name of rules.allowed) names.add(name);
-  for (const name of rules.disallowed) names.add(name);
+  const rows = useMemo(() => {
+    // Keep listing order, then any names still referenced by the draft.
+    const access = new Map<string, Access>();
+    if (agents) for (const name of agents.keys()) access.set(name, '');
+    for (const name of rules.allowed) access.set(name, 'allow');
+    for (const name of rules.disallowed) if (access.get(name) !== 'allow') access.set(name, 'disallow');
+    const notes = new Map<string, string>();
+    for (const {agent, note} of rules.routing) if (!notes.has(agent)) notes.set(agent, note);
+    return Array.from(access, ([agent, value]) => ({agent, access: value, note: notes.get(agent) ?? ''}));
+  }, [agents, rules.allowed, rules.disallowed, rules.routing]);
   function setAccess(agent: string, access: Access) {
     const allowed = rules.allowed.filter(name => name !== agent);
     const disallowed = rules.disallowed.filter(name => name !== agent);
@@ -67,11 +73,9 @@ function ManagedFields({rules, loadAgents, update}: {
     <label>Description<input value={rules.description} onChange={event => update({...rules, description: event.currentTarget.value})} /></label>
     <fieldset ref={routing}>
       <legend>Agent routing</legend>
-      {!names.size && <Text type="supporting">No agent definitions to route to.</Text>}
-      <VStack gap={2}>{[...names].map(agent => {
-        const access: Access = rules.allowed.includes(agent) ? 'allow' : rules.disallowed.includes(agent) ? 'disallow' : '';
-        const note = rules.routing.find(row => row.agent === agent)?.note ?? '';
-        return <VStack gap={1} key={agent}>
+      {!rows.length && <Text type="supporting">No agent definitions to route to.</Text>}
+      <VStack gap={2}>{rows.map(({agent, access, note}) =>
+        <VStack gap={1} key={agent}>
           <label>{agent}{!agents?.get(agent) && ' (disabled or unavailable)'}
             <select value={access} onChange={event => {
               const next = event.currentTarget.value;
@@ -85,8 +89,8 @@ function ManagedFields({rules, loadAgents, update}: {
             if (value.trim()) routing.push({agent, note: value});
             update({...rules, routing});
           }} /></label>}
-        </VStack>;
-      })}</VStack>
+        </VStack>
+      )}</VStack>
     </fieldset>
     <fieldset>
       <legend>Steps</legend>
