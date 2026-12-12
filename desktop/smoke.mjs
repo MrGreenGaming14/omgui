@@ -14,6 +14,7 @@ import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
+import {exerciseApprovalScope, seedApprovalScope} from './approval-scope-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
 import {exerciseAppearance} from './appearance-smoke.mjs';
@@ -36,6 +37,7 @@ const interopOnly = process.argv.includes('--interop-only');
 const steerOnly = process.argv.includes('--steer-only');
 const streamingOnly = process.argv.includes('--streaming-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
+const approvalScopeOnly = process.argv.includes('--approval-scope-only');
 const backgroundOnly = process.argv.includes('--background-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const layoutTemplatesOnly = process.argv.includes('--layout-templates-only');
@@ -192,7 +194,7 @@ async function launch() {
         ['--disable-background-networking', '--disable-breakpad', script, '--settings-scroll-only'],
         electronEnv, 20_000, {processGroup: true});
     }
-    const realOmp = fullOutputOnly && !askFormOnly && !paneSplitMenuOnly &&
+    const realOmp = fullOutputOnly && !approvalScopeOnly && !askFormOnly && !paneSplitMenuOnly &&
       !sessionSummaryOnly && !composerOnly && process.env.OMGUI_SMOKE_OMP;
     if (realOmp) {
       electronEnv.OMGUI_SMOKE_REAL_OMP = '1';
@@ -204,10 +206,10 @@ async function launch() {
         symlink('/usr/bin/seq', join(env.PATH, 'seq')),
       ]);
     }
-    const harness = (sessionSummaryOnly || composerOnly || askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const harness = (approvalScopeOnly || sessionSummaryOnly || composerOnly || askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
     const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
       : sessionSummaryOnly ? './session-summary-smoke.mjs'
-      : composerOnly ? './composer-smoke.mjs'
+      : composerOnly || approvalScopeOnly ? './composer-smoke.mjs'
       : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
     const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
@@ -225,6 +227,31 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (approvalScopeOnly) {
+      const data = appData(env);
+      const agent = join(root, 'omp-agent');
+      electronEnv.PI_CODING_AGENT_DIR = agent;
+      await Promise.all([mkdir(data), mkdir(agent)]);
+      await writeFile(join(agent, 'config.yml'), 'modelRoles:\n  default: example/reasoner:low\n');
+      const config = join(data, 'config.toml');
+      await writeFile(config, 'version = 1\n[network.discovery]\nmdns = false\ntailscale = false\n[interop]\nenabled = false\n' +
+        '[harness]\ndefault = "omp"\n[harness.approval_modes.omp]\nmode = "always-ask"\n');
+      await childRun('Native OMP journal seed', process.execPath, [script, '--seed', '--approval-scope-only'], electronEnv, 12_000);
+      const args = ['--disable-background-networking', script, '--approval-scope-only'];
+      await childRun('Desktop OMP approval scope', electron, args, electronEnv, 20_000, {processGroup: true});
+      // Change the actual persisted default with the app stopped. Unlike the
+      // composer choice, this changes inheriting chats without touching overrides.
+      const saved = await readFile(config, 'utf8');
+      const defaultMode = /(^\[harness\.approval_modes\.omp\]\r?\n(?:(?!\[)[^\n]*\n)*?mode\s*=\s*)"always-ask"/m;
+      assert.match(saved, defaultMode, 'The composer must not change the saved OMP default');
+      await writeFile(config, saved.replace(defaultMode, '$1"write"'));
+      await childRun('Desktop OMP approval scope cold relaunch', electron, [...args, '--approval-scope-relaunch'],
+        electronEnv, 20_000, {processGroup: true});
+      const requests = (await readFile(join(root, 'composer-rpc.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      assert.ok(requests.every(frame => frame.type !== 'prompt'), 'Changing permissions and visiting saved chats must not send a prompt');
+      console.log('Desktop OMP approval scope smoke passed: disclosure before selection, isolated chat override, and inherited default after relaunch');
+      return;
+    }
     if (chatOnly) {
       await childRun('Native chat history seed', process.execPath, [script, '--seed', '--chat-only'], env, 25_000);
       await childRun('Desktop chat smoke', electron,
@@ -405,7 +432,7 @@ esac
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
     if (approvalKeysOnly) {
-      console.log('Desktop approval keyboard smoke passed: focus, draft, dialog, denial reason, and concurrent question');
+      console.log('Desktop approval keyboard smoke passed: bounded focus traversal, no implicit replies, explicit approval and denial, independent question and form');
       return;
     }
     if (steerOnly) {
@@ -478,6 +505,14 @@ async function seed() {
   assert.ok(root, 'Seed only through npm run smoke');
   const native = require('./native/omgui_app.node');
   const data = appData();
+  if (approvalScopeOnly) {
+    try {
+      await seedApprovalScope(native, data, root);
+    } finally {
+      await native.shutdown(data);
+    }
+    return;
+  }
   if (chatOnly) {
     try {
       return await seedChat(native, data, root, waitFor);
@@ -2347,7 +2382,9 @@ function runInElectron() {
       ? (...args) => { transcriptReads++; return listener(...args); }
       : listener);
   }
-  if (chatOnly || askFormOnly || liveToolsFlag || sidebarOnly) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
+  if (chatOnly || approvalScopeOnly || askFormOnly || liveToolsFlag || sidebarOnly) {
+    nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
+  }
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -2356,8 +2393,8 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || composerOnly || chatOnly || settingsScrollOnly || themeFallbackOnly
-      ? undefined : interceptSessionConsent(dialog);
+      sandboxProvidersOnly || sessionSummaryOnly || composerOnly || chatOnly || approvalScopeOnly ||
+      settingsScrollOnly || themeFallbackOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (chatOnly) {
@@ -2511,6 +2548,15 @@ function runInElectron() {
       if (steerOnly) return exerciseSteer(window);
       if (streamingOnly) return exerciseStreaming(window, () => transcriptReads);
       if (approvalKeysOnly) return exerciseApprovalKeys(window, {...tileUI, protocolFrames});
+      if (approvalScopeOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseApprovalScope(contents, tileUI, process.argv.includes('--approval-scope-relaunch'));
+      }
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;
