@@ -10,6 +10,7 @@ mod runtime;
 mod sent_files;
 mod sent_images;
 mod transcript;
+mod transcript_stream;
 mod user_tile_store;
 mod user_tiles;
 mod session_controls;
@@ -214,11 +215,12 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
         let binding = app.binding(&id);
-        let dom = app.snapshot(&id).map_err(|error| operation_error("Read transcript", error))?;
+        let (dom, stream) = session_changes::snapshot(app, &id, binding.is_some())?;
         let mut projected = transcript::project(&dom);
         if let Some(model) = dom.root().and_then(|root| root.str_attr(omgui_core::attr::MODEL)) {
             projected["model"] = Value::String(model.to_owned());
         }
+        if let Some(token) = stream { projected["stream"] = Value::String(token); }
         if let Some(commands) = transcript::project_commands(&dom, binding.as_deref().map(|binding| binding.harness())) {
             projected["commands"] = commands;
         }

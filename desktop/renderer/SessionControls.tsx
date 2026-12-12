@@ -273,7 +273,9 @@ function Controls({session, harness, project = null, onControlAccess, onModelRea
       const recovered = fallback !== undefined;
       clearInterval(fallback);
       fallback = undefined;
-      if (recovered || changes.resync || changes.changed.includes(session) || changes.removed.includes(session)) refresh();
+      // Text-only edits cannot change model, role or permission controls.
+      const changed = changes.changed.includes(session) && !changes.deltas?.some(delta => delta.session === session);
+      if (recovered || changes.resync || changed || changes.removed.includes(session)) refresh();
     }) : undefined;
     window.addEventListener('focus', refresh);
     return () => {

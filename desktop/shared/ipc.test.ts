@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionRow } from './api';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout, parseTileNode,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionChanges, parseSessionRows, parseStoredLayout, parseTileNode,
   parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
@@ -26,6 +26,18 @@ const row: SessionRow = {
 function withWireSeq(seq: string): string {
   return `{"seq":${seq},${JSON.stringify({ ...row, extra: 'not public' }).slice(1)}`;
 }
+
+test('streamed text belongs to a changed session and has an ordered, safe range', () => {
+  const delta = {session: 's', stream: 'token', from: 0, to: 1, id: '42', role: 'assistant', text: 'hello'};
+  const batch = {cursor: '1', resync: false, changed: ['s'], removed: [], deltas: [delta]};
+  assert.deepEqual(parseSessionChanges(batch), batch);
+  for (const bad of [{session: 'other'}, {stream: ''}, {id: '0'}, {role: 'tool'}, {to: 0}, {from: -1},
+    {to: 1.5}, {to: Number.MAX_SAFE_INTEGER + 1}, {text: []}, {raw: 'internal'}]) {
+    assert.throws(() => parseSessionChanges({...batch, deltas: [{...delta, ...bad}]}), /Invalid transcript/);
+  }
+  assert.throws(() => parseSessionChanges({...batch, resync: true}), /Invalid session/);
+  assert.throws(() => parseSessionChanges({...batch, removed: ['s']}), /Invalid transcript/);
+});
 
 test('rejects a sender that is not the expected main frame, even at the right URL', () => {
   assert.throws(() => assertRendererSender(false, expectedURL, expectedURL), /Unauthorized/);

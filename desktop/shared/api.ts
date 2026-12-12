@@ -34,11 +34,23 @@ export interface SessionRow {
   updated: number;
 }
 
+/** A contiguous range of visible appends relative to one live snapshot. */
+export interface TranscriptDelta {
+  session: string;
+  stream: string;
+  from: number;
+  to: number;
+  id: string;
+  role: 'assistant' | 'reasoning';
+  text: string;
+}
+
 export interface SessionChanges {
   cursor: string;
   resync: boolean;
   changed: readonly string[];
   removed: readonly string[];
+  deltas?: readonly TranscriptDelta[];
 }
 
 export interface PendingDecision {
@@ -105,6 +117,7 @@ export interface ComposerCommand {
 }
 
 export interface Transcript {
+  stream?: string;
   cwd?: string;
   branch?: string;
   mode?: string;

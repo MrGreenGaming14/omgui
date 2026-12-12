@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station, steeringTurn} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
@@ -33,6 +33,7 @@ const projectToolKeysOnly = process.argv.includes('--project-tool-keys-only');
 const jamOnly = process.argv.includes('--jam-only');
 const interopOnly = process.argv.includes('--interop-only');
 const steerOnly = process.argv.includes('--steer-only');
+const streamingOnly = process.argv.includes('--streaming-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
@@ -126,7 +127,7 @@ async function launch() {
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
-    const electron = join(electronPackage, 'dist', executable);
+    const electron = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronPackage, 'dist'), executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     if (interopOnly) {
       const fixture = fileURLToPath(new URL('./interop-smoke.mjs', import.meta.url));
@@ -305,7 +306,8 @@ esac
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
-        '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--local-images-only', '--approval-keys-only', '--usage-only', '--dark'].includes(flag))];
+        '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--streaming-only',
+        '--local-images-only', '--approval-keys-only', '--usage-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -360,7 +362,7 @@ esac
       console.log('Desktop Steer smoke passed: the active turn used the steer after its tool completed, then Queue ran a follow-up');
       return;
     }
-    if (themeOnly || feedbackOnly) return;
+    if (themeOnly || feedbackOnly || streamingOnly) return;
     const {scriptPath} = JSON.parse(await readFile(tileCheckpoint(root), 'utf8'));
     const {original, backup} = restartTileScript(env, scriptPath);
     await rename(original, backup);
@@ -1483,6 +1485,41 @@ async function exerciseSteer(window) {
   assert.equal(timeline[3].focus, steeringTurn.focus);
 }
 
+async function exerciseStreaming(window, reads) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  window.focus();
+  contents.focus();
+  window.setContentSize(1280, 800);
+  await selectSession(contents, orchard, station);
+  await typeMessage(contents, streamingTurn.prompt);
+  pressKey(contents, 'Enter');
+  const advance = step => writeFile(join(process.env.OMGUI_SMOKE_ROOT, `stream-${step}`), '');
+  const expectReply = (text, working) => expectPage(contents, `exact ${working ? 'partial' : 'final'} reply: ${text}`,
+    ({button, ready, transcript, visible}, text, working) => {
+      const rows = [...transcript.querySelectorAll('[data-transcript-message]')].filter(visible);
+      return rows.at(-1)?.innerText.trim() === text && (working ? ready(button('Interrupt')) : !button('Interrupt'));
+    }, text, working);
+  await expectReply(streamingTurn.prompt, true);
+  assert.ok(reads() > 0, 'The real transcript IPC must establish the initial view');
+  const timings = [];
+  let prefix = '';
+  let baseline;
+  for (const [index, chunk] of streamingTurn.chunks.entries()) {
+    const started = performance.now();
+    await advance(index);
+    prefix += chunk;
+    await expectReply(prefix, true);
+    timings.push(Math.round(performance.now() - started));
+    if (index === 0) baseline = reads();
+    else assert.equal(reads(), baseline, 'Appending model text must not reload the transcript');
+    if (index === 1) await screenshot(contents, 'streaming');
+  }
+  await advance('finish');
+  await expectReply(prefix, false);
+  console.log(`Streaming passed: gate-to-visible ${timings.join(', ')} ms; no append-only refetches; final reply exact.`);
+}
+
 async function exerciseFeedback(window) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
@@ -1839,6 +1876,14 @@ async function exerciseSandboxProviders(window, dialog) {
 
 function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
+  let transcriptReads = 0;
+  if (streamingOnly) {
+    const {ipcMain} = require('electron');
+    const handle = ipcMain.handle.bind(ipcMain);
+    ipcMain.handle = (channel, listener) => handle(channel, channel === 'omgui:transcript'
+      ? (...args) => { transcriptReads++; return listener(...args); }
+      : listener);
+  }
   if (askFormOnly || liveToolsFlag || sidebarOnly) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
@@ -1976,6 +2021,7 @@ function runInElectron() {
         return exerciseAppearance(contents, orchard, process.argv.includes('--appearance-relaunch'), tileUI);
       }
       if (steerOnly) return exerciseSteer(window);
+      if (streamingOnly) return exerciseStreaming(window, () => transcriptReads);
       if (approvalKeysOnly) return exerciseApprovalKeys(window, {...tileUI, protocolFrames});
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
