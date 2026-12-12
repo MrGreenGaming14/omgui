@@ -85,9 +85,10 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
   );
 });
 
-function useTranscript(id: string | null, revision: number, sending: boolean, store: TranscriptStore) {
+function useTranscript(id: string | null, revision: number, sending: boolean, store: TranscriptStore,
+  snapshot = store.getSnapshot) {
   const changes = useSessionFeed();
-  const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const selected = useSyncExternalStore(store.subscribe, snapshot);
   useLayoutEffect(() => {
     const unsubscribe = changes.subscribeTranscript(store.invalidate);
     return () => {
@@ -152,7 +153,7 @@ function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Tra
 }
 
 type SourceMessageProps = Transcript['messages'][number] & {
-  sessionId: string; autoExpandPreview: boolean; working: boolean;
+  sessionId: string; autoExpandPreview: boolean; working: boolean; streaming?: boolean;
 };
 
 function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
@@ -160,7 +161,7 @@ function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
     data-activity-chat-anchor={anchor} className="transcript-activity-source">{children}</VStack>;
 }
 
-const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working}: SourceMessageProps) {
+const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working, streaming}: SourceMessageProps) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -206,7 +207,7 @@ const Message = memo(function Message({sessionId, role, text, images, files, act
   }
   if (role === 'assistant') {
     return <ChatMessage sender="assistant" metadata={text ? <CopyMessageButton text={text} /> : undefined}>
-      <MessageContent sessionId={sessionId} role={role} text={text} />
+      <MessageContent sessionId={sessionId} role={role} text={text} streaming={streaming} />
     </ChatMessage>;
   }
   return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
@@ -1291,7 +1292,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
 }) {
   const id = agent.childSessionId;
   const [store] = useState(() => createTranscriptStore(id => window.omgui.transcript(id)));
-  const {read: {data, error}, retry} = useTranscript(id, 0, false, store);
+  const {read: {data, error, streamingId}, retry} = useTranscript(id, 0, false, store);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string>();
   const messages = data?.messages;
@@ -1336,6 +1337,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
         {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
         {messages?.slice(first).map((message, index) =>
           <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
+            streaming={message.id === streamingId}
             working={data?.working === true && message.role === 'tool'} />)}
         {!!data?.decisions.length && <Text type="supporting" color="secondary">Open the child session to answer its pending input.</Text>}
       </ChatMessageList>
@@ -1345,7 +1347,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
 
 type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' |
-    'topbarControls' | 'openChildSession' | 'activityChatJump'> & QueuedControls;
+    'topbarControls' | 'openChildSession' | 'activityChatJump' | 'transcripts'> & QueuedControls;
   read: TranscriptRead;
   messages?: Transcript['messages'];
   shown: boolean;
@@ -1361,9 +1363,13 @@ type ChatProps = {
   retry: () => void;
 };
 
-function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
+function Conversation({options, read, messages: projected, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued, openChildSession} = options;
   const {id, data, error: readFailed} = read;
+  const current = useSyncExternalStore(options.transcripts.subscribe, options.transcripts.getSnapshot);
+  const live = current.id === id ? current : read;
+  const messages = projected ?? live.data?.messages;
+  const streamingId = live.streamingId;
   const {current: activity, refresh: refreshActivity} = useSessionActivity(id, shown, false);
   const children = useMemo(() => activity.snapshot?.agents.filter(isDelegatedChild).sort((a, b) => a.nodeId - b.nodeId),
     [activity.snapshot]);
@@ -1435,12 +1441,13 @@ function Conversation({options, read, messages, shown, detached, positions, need
       }
       const key = `${index === latest ? 'latest' : 'row'}:${message.id}`;
       const row = <Message key={key} sessionId={id} {...message}
+        streaming={message.id === streamingId}
         autoExpandPreview={index === latest || isLatestNotice(messages, index)} working={working && message.role === 'tool'} />;
       rows.push(index === jumpIndex ? <ChatSource key={key} anchor={message.id}>{row}</ChatSource> : row);
       appendVoice(index);
     }
     return rows;
-  }, [id, first, messages, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex]);
+  }, [id, first, messages, streamingId, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -1526,7 +1533,8 @@ export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile,
 export function ConversationTilesProvider({options, children}: {options: ConversationOptions; children: ReactNode}) {
   const {id, revision, sending, waiting, newSession, focusRequest, editor, answer} = options;
   const {outgoing, clearOutgoing, transcripts} = options;
-  const {read, retry} = useTranscript(id, revision, sending, transcripts);
+  const {read, retry} = useTranscript(id, revision, sending, transcripts,
+    outgoing?.length ? transcripts.getSnapshot : transcripts.getLayoutSnapshot);
   const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const [voiceTranscript] = useState(createVoiceTranscriptStore);
@@ -1633,7 +1641,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
     switch (tile) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
-          messages={projection?.messages ?? data?.messages}
+          messages={projection?.messages}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           voiceTranscript={voiceTranscript}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
