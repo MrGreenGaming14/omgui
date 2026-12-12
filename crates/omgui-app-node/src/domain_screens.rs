@@ -249,6 +249,62 @@ pub(crate) async fn agent_definitions(data_dir: String, project: Option<String>)
     blocking(move || encode(agents_json(&dir, project.as_deref().map(Path::new))?)).await
 }
 
+// A short-lived re-entry hint, never an edit revision. Inspect both roots before
+// reading definitions so a concurrent change can't stamp old rows with new metadata.
+fn routing_stamp(dir: &Path, project: Option<&Path>) -> Option<String> {
+    let mut files = BTreeMap::new();
+    for root in [Some(dir.join("agents")), project.map(|p| p.join(".omp/agents"))].into_iter().flatten() {
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for entry in entries {
+            let entry = entry.ok()?;
+            if !entry.file_name().to_str().is_some_and(|name| name.ends_with(".md") || name.ends_with(".md.disabled")) {
+                continue;
+            }
+            let meta = entry.metadata().ok()?;
+            if meta.is_file() { files.insert(entry.path(), meta); }
+        }
+    }
+    let mut hash = Sha256::new();
+    for (path, meta) in files {
+        let path = path.as_os_str().as_encoded_bytes();
+        hash.update(path.len().to_le_bytes());
+        hash.update(path);
+        hash.update(meta.len().to_le_bytes());
+        hash.update(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_le_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            hash.update(meta.ino().to_le_bytes());
+            hash.update(meta.ctime().to_le_bytes());
+            hash.update(meta.ctime_nsec().to_le_bytes());
+        }
+    }
+    Some(hex_digest(hash.finalize()))
+}
+
+#[napi]
+pub(crate) async fn workflow_agents(data_dir: String, project: Option<String>, previous: Option<String>) -> Result<String> {
+    let lease = Lease::acquire(data_dir).await?;
+    let dir = models_backend(&lease).await?.files().await.map_err(|err| operation_error("Locate omp agents", err))?.agent_dir;
+    blocking(move || {
+        let project = project.as_deref().map(Path::new);
+        agent_dir_check(&dir, project)?;
+        let stamp = routing_stamp(&dir, project);
+        if stamp.is_some() && stamp == previous { return encode(Value::Null); }
+        let (files, broken) = agents::list(&dir, project);
+        #[derive(Serialize)]
+        struct Row<'a> { name: &'a str, enabled: bool }
+        #[derive(Serialize)]
+        struct Routing<'a> { stamp: Option<String>, agents: Vec<Row<'a>> }
+        let agents = files.iter().map(|file| Row { name: file.definition.name(), enabled: file.enabled }).collect();
+        encode(Routing { stamp: if broken.is_empty() { stamp } else { None }, agents })
+    }).await
+}
+
 #[napi]
 pub(crate) async fn agent_definition_choices(data_dir: String, project: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;

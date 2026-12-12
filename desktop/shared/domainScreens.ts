@@ -56,6 +56,7 @@ export interface DomainScreensApi {
   agentDefinitions(target: AgentTarget): Promise<AgentDefinitions>;
   agentDefinitionChoices(target: AgentTarget): Promise<AgentChoices>;
   agentDefinitionEdit(target: AgentTarget, change: AgentChange): Promise<{listing: AgentDefinitions; selected: string | null} | null>;
+  workflowAgents(session: string | null, stamp: string | null): Promise<{stamp: string | null; agents: Pick<AgentDefinition, 'name' | 'enabled'>[]} | null>;
   workflowDefinitions(): Promise<Workflows>;
   workflowEdit(revision: string, change: WorkflowChange): Promise<Workflows | null>;
 }
@@ -172,6 +173,8 @@ export const domainScreensRequests = {
   agentDefinitions: request('agentDefinitions', 1, ([value]): [AgentTarget] => [target(value)]),
   agentDefinitionChoices: request('agentDefinitionChoices', 1, ([value]): [AgentTarget] => [target(value)]),
   agentDefinitionEdit: request('agentDefinitionEdit', 2, ([value, change]): [AgentTarget, AgentChange] => [target(value), agentChange(change)]),
+  workflowAgents: request('workflowAgents', 2, ([session, stamp]): [string | null, string | null] =>
+    [nullable(session, parseSessionId), nullable(stamp, digest)]),
   workflowDefinitions: request('workflowDefinitions', 0, (): [] => []),
   workflowEdit: request('workflowEdit', 2, ([revision, change]): [string, WorkflowChange] => [digest(revision), workflowChange(change)]),
 };

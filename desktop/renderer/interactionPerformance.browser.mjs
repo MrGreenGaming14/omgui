@@ -296,6 +296,13 @@ if (process.versions.electron) {
     assert.doesNotMatch(await run(`$('#preview').innerText`), /obsolete/);
     await run('freshListing.promise');
     await run(`until(() => $('#preview').innerText.includes('after-rename'))`);
+    for (const name of ['after-rename', 'changed-in-raw']) {
+      await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea[rows]'))`);
+      await run(`window.agentName = '${name}'; remoteButton('Edit ROUTE').click();
+        until(() => $('#preview').innerText.includes(agentName))`);
+    }
+    assert.equal(await run('routingHits'), 1, 'settled unchanged return reuses only validated routing rows');
+    assert.doesNotMatch(await run(`$('#preview').innerText`), /after-rename/);
     await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea[rows]'))`);
     const external = await run('agentReads');
     await run(`workflows('elsewhere'); window.workflowPoll = Promise.withResolvers(); workflowPoll.promise`);
@@ -339,6 +346,8 @@ if (process.versions.electron) {
     window.show();
     await run(`until(() => $('#preview').innerText.includes('Workflow saved.'))`);
     assert.equal(await run(`$('#preview textarea').value`), 'keep my draft');
+    assert.deepEqual(await run('savedWorkflow.rules.routing'), [{agent:'missing', note:'Keep this note'}]);
+    assert.deepEqual(await run('savedWorkflow.rules.allowed'), ['missing']);
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -445,6 +454,8 @@ if (process.versions.electron) {
             notes: () => <NotesPanel project="project" />}, {get: (tiles, tile) => tiles[tile] ?? (() => null)})} />));
         const preview = createRoot($('#preview'));
         window.agentReads = 0;
+        window.agentName = 'after-rename';
+        window.routingHits = 0;
         window.firstListing = Promise.withResolvers();
         window.freshListing = Promise.withResolvers();
         window.slowAgents = Promise.withResolvers();
@@ -474,15 +485,19 @@ if (process.versions.electron) {
             return {revision:'base', workflows:[
               {role:'RAW', models:[], rules:{kind:'external', text:'Raw'}},
               {role:'ROUTE', models:[], rules:{kind:'managed', name:'Route', description:'', allowed:['missing'],
-                disallowed:[], routing:[], notes:'', steps:[], blocks:[]}},
+                disallowed:[], routing:[{agent:'missing', note:'Keep this note'}], notes:'', steps:[], blocks:[]}},
             ]};
           },
-          async agentDefinitions({session}) {
+          async workflowAgents(session, stamp) {
             window.agentReads++;
             if (session === 'first') {
               if (window.firstListing) return window.firstListing.promise;
               window.freshListing.resolve();
-              return {agents:[{name:'after-rename', enabled:true}]};
+              if (stamp === window.agentName) {
+                window.routingHits++;
+                return null;
+              }
+              return {stamp:window.agentName, agents:[{name:window.agentName, enabled:true}]};
             }
             if (session === 'slow' && window.slowAgents) return window.slowAgents.promise;
             if (session === 'failed') throw Error('listing unavailable');

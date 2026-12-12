@@ -43,6 +43,28 @@ test('structured agent edits use a folder grant rather than a path, and reject a
   assert.equal(saved?.listing.agents[0]?.scope, 'project');
 });
 
+test('routing follows the protected session folder, not an editor grant or its disabled namesake', async () => {
+  const api = fixture({
+    sessionProjectRoot: async (_, session, protect) => {
+      assert.equal(protect, true);
+      if (session === 'unknown') throw Error('No registered folder');
+      return '/session-project';
+    },
+    agentDefinitions: async (_, folder) => {
+      assert.equal(folder, '/authorized-project');
+      return JSON.stringify({agents: [{...draft, enabled: false}], problems: []});
+    },
+    workflowAgents: async (_, folder) => JSON.stringify({agents: folder ? [{name: 'scout', enabled: true}] : [], stamp: revision}),
+  });
+  const editor = await api.agentDefinitions({session: null, projectToken: '12345678-1234-1234-1234-123456789abc'});
+  assert.equal(editor.agents[0].body, draft.body);
+  assert.equal(editor.agents[0].enabled, false);
+  assert.deepEqual((await api.workflowAgents('active', null))?.agents, [{name: 'scout', enabled: true}]);
+  assert.deepEqual((await api.workflowAgents('unknown', revision))?.agents, []);
+  await assert.rejects(api.workflowAgents('/arbitrary/path', null), /Invalid session/);
+  await assert.rejects(api.workflowAgents('active', 'forged'), /Invalid/);
+});
+
 test('canceling a destructive action leaves the stored definition or workflow alone', async () => {
   const api = fixture({agentDefinitionEdit: async () => assert.fail('Agent mutation on cancel'),
     workflowEdit: async () => assert.fail('Workflow mutation on cancel'), modelsEdit: async () => assert.fail('Provider mutation on cancel')});

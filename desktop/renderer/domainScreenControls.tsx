@@ -6,7 +6,7 @@ import {setLaunchModelChoice} from './SessionControls';
 import './preferences.css';
 
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
-const POLL_MS = 1_500;
+export const POLL_MS = 1_500;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
 export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise<T> | undefined,

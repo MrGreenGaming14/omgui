@@ -1,27 +1,46 @@
-import {useCallback, useId, useRef, useState} from 'react';
+import {useId, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ManagedRules, Workflow, WorkflowChange} from '../shared/domainScreens';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
+import {Feedback, POLL_MS, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
 
 const loadWorkflows = () => window.omgui.workflowDefinitions();
 const loadCatalog = () => window.omgui.modelsCatalog();
 const emptyRules: ManagedRules = {kind: 'managed', name: '', description: '', allowed: [], disallowed: [], notes: '', routing: [], steps: [], blocks: []};
 const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};
 
-async function readAgents(session: string | null, isCurrent: () => boolean) {
-  const listing = await window.omgui.agentDefinitions({session, projectToken: null});
-  if (!isCurrent()) return;
-  const enabled = new Map<string, boolean>();
-  for (const agent of listing.agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
-  return enabled;
+type RoutingReader = (isCurrent: () => boolean) => Promise<Map<string, boolean> | undefined> | undefined;
+function routingReader(session: string | null, pending: Set<string | null>): RoutingReader {
+  // Only reuse this session's projection after native validation, and never
+  // extend its lifetime on a hit. The next regular poll reads the files again.
+  let recent: {stamp: string; enabled: Map<string, boolean>; until: number} | undefined;
+  let expiry: number | undefined;
+  async function read(isCurrent: () => boolean) {
+    const now = performance.now();
+    const previous = recent && now < recent.until ? recent : undefined;
+    const listing = await window.omgui.workflowAgents(session, previous?.stamp ?? null);
+    if (!isCurrent()) return;
+    if (!listing) return previous?.enabled;
+    const enabled = new Map<string, boolean>();
+    for (const agent of listing.agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
+    recent = listing.stamp ? {stamp: listing.stamp, enabled, until: now + POLL_MS} : undefined;
+    // A form left on raw Markdown stops polling; release even the compact map.
+    window.clearTimeout(expiry);
+    if (recent) expiry = window.setTimeout(() => { recent = undefined; }, POLL_MS);
+    return enabled;
+  }
+  return (isCurrent: () => boolean) => {
+    if (pending.has(session)) return;
+    pending.add(session);
+    return read(isCurrent).finally(() => pending.delete(session));
+  };
 }
 
 type Access = 'allow' | 'disallow' | '';
 function ManagedFields({rules, loadAgents, update}: {
   rules: ManagedRules;
-  loadAgents: (isCurrent: () => boolean) => Promise<Map<string, boolean> | undefined> | undefined;
+  loadAgents: RoutingReader;
   update: (value: ManagedRules) => void;
 }) {
   const routing = useRef<HTMLFieldSetElement>(null);
@@ -110,14 +129,8 @@ export function WorkflowsScreen(target: SessionTarget) {
   const definitions = useDomainResource(loadWorkflows, screen);
   const catalog = useDomainResource(loadCatalog);
   const {session} = target;
-  const pendingAgents = useRef<Set<string | null> | null>(null);
-  const loadAgents = useCallback((isCurrent: () => boolean) => {
-    // A remounted form waits for a fresh poll rather than joining an obsolete read.
-    const pending = pendingAgents.current ??= new Set();
-    if (pending.has(session)) return;
-    pending.add(session);
-    return readAgents(session, isCurrent).finally(() => pending.delete(session));
-  }, [session]);
+  const [pendingAgents] = useState(() => new Set<string | null>());
+  const loadAgents = useMemo(() => routingReader(session, pendingAgents), [session, pendingAgents]);
   const selectorsId = useId();
   const apply = useApplyModel(target);
   const [editor, setEditor] = useState<{revision: string; previousRole: string | null; draft: Workflow; models: string}>();

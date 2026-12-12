@@ -11,6 +11,7 @@ export interface DomainScreensNative {
   agentDefinitions(dataDir: string, project: string | null): Promise<string>;
   agentDefinitionChoices(dataDir: string, project: string | null): Promise<string>;
   agentDefinitionEdit(dataDir: string, project: string | null, change: string): Promise<string>;
+  workflowAgents(dataDir: string, project: string | null, stamp: string | null): Promise<string>;
   workflowDefinitions(dataDir: string): Promise<string>;
   workflowEdit(dataDir: string, revision: string, change: string): Promise<string>;
 }
@@ -58,6 +59,8 @@ export function registerDomainScreens(handle: DesktopHandle, native: DomainScree
     }
     return JSON.parse(await native.agentDefinitionEdit(dataDir, folder, JSON.stringify(change)));
   });
+  handle(requests.workflowAgents, async (window, session, stamp) =>
+    JSON.parse(await native.workflowAgents(dataDir, await project(window, {session, projectToken: null}), stamp)));
   handle(requests.workflowDefinitions, async () => JSON.parse(await native.workflowDefinitions(dataDir)));
   handle(requests.workflowEdit, async (window, revision, change) => {
     if (change.kind === 'delete' && !await confirm(window, 'Delete this workflow?',

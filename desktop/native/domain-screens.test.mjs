@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -85,6 +85,31 @@ test('editing a disabled project agent preserves its unknown front matter and re
   assert.match(await readFile(path, 'utf8'), /futureField: keep-me[\s\S]*New prompt\./);
   await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(input)), /Changed on disk/);
   await assert.rejects(readFile(join(agents, 'scout.md')), {code: 'ENOENT'});
+});
+
+test('workflow routing validates both roots without returning prompt bodies or editor revisions', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const agents = join(project, '.omp', 'agents');
+  await mkdir(agents, {recursive: true});
+  const user = join(agentDir, 'agents', 'user.md');
+  const local = join(agents, 'local.md');
+  const definition = name => `---\nname: ${name}\n---\nPrivate prompt.\n`;
+  await writeFile(user, definition('scout'));
+  await writeFile(local, definition('scout'));
+  const read = async stamp => JSON.parse(await native.workflowAgents(data, project, stamp));
+  const first = await read(null);
+  assert.deepEqual(first.agents, Array(2).fill({name: 'scout', enabled: true}));
+  assert.equal(await read(first.stamp), null);
+  await rename(local, `${local}.disabled`);
+  const disabled = await read(first.stamp);
+  assert.deepEqual(disabled.agents.map(row => row.enabled).sort(), [false, true]);
+  await writeFile(user, definition('renamed'));
+  const changed = await read(disabled.stamp);
+  assert.deepEqual(changed.agents, [{name: 'renamed', enabled: true}, {name: 'scout', enabled: false}]);
+  assert.deepEqual(JSON.parse(await native.workflowAgents(data, null, changed.stamp)).agents, [changed.agents[0]]);
+  await writeFile(user, 'broken');
+  assert.deepEqual(await read(changed.stamp), {agents: [changed.agents[1]], stamp: null});
 });
 
 test('saving managed workflow routing round-trips rules without overwriting unrelated edits', unsupported, async t => {
