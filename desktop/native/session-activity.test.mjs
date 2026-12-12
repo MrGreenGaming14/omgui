@@ -7,15 +7,14 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 const native = createRequire(import.meta.url)('./omgui_app.node');
-const fixtures = new URL('../../crates/omgui-harness/fixtures/', import.meta.url);
 
 test('Session Activity projects imported journal records and does not cross the local profile boundary', async () => {
   const root = await mkdtemp(join(tmpdir(), 'omgui-activity-import-'));
   const profile = join(root, 'profile');
   const otherProfile = join(root, 'without-local-journal');
   const timeline = async (id, revision = null) => JSON.parse(await native.sessionTimeline(profile, id, revision));
-  const importActivity = async (path, harness) => {
-    const id = await native.importSession(profile, fileURLToPath(new URL(path, fixtures)));
+  const importActivity = async (fixture, harness) => {
+    const id = await native.importSession(profile, fileURLToPath(fixture));
     const snapshot = await timeline(id);
     assert.equal(snapshot.harness, harness);
     assert.equal(snapshot.live, false);
@@ -24,7 +23,7 @@ test('Session Activity projects imported journal records and does not cross the 
   };
 
   try {
-    const omp = await importActivity('omp/native/call_timing.jsonl', 'omp');
+    const omp = await importActivity(new URL('../../crates/omgui-harness/fixtures/omp/native/call_timing.jsonl', import.meta.url), 'omp');
     const calls = omp.snapshot.rows.filter(row => row.kind === 'call');
     assert.equal(calls.length, 4);
     assert.equal(calls[0].started, 1771236001000);
@@ -36,11 +35,12 @@ test('Session Activity projects imported journal records and does not cross the 
     await assert.rejects(native.sessionTimeline(otherProfile, omp.id, null));
     await assert.rejects(native.sessionTimeline(profile, '../profile', null), /Invalid local session id/);
 
-    const reported = await importActivity('omp/native/18.22.2.jsonl', 'omp');
+    const reported = await importActivity(new URL('../../crates/omgui-harness/fixtures/omp/native/18.22.2.jsonl', import.meta.url), 'omp');
     assert.equal(reported.snapshot.rows.find(row => row.kind === 'model' && row.usage)?.usage.total, 4535);
 
-    const claude = await importActivity('claude/native/11111111-2222-4333-8444-555555555555.jsonl', 'claude-code');
-    const codex = await importActivity('codex/rollout-basic.jsonl', 'codex');
+    const claude = await importActivity(
+      new URL('../../crates/omgui-harness/fixtures/claude/native/11111111-2222-4333-8444-555555555555.jsonl', import.meta.url), 'claude-code');
+    const codex = await importActivity(new URL('../../crates/omgui-harness/fixtures/codex/rollout-basic.jsonl', import.meta.url), 'codex');
     for (const [{id, snapshot}, text] of [[claude, /Invented summary/], [codex, /counted seed packets/]]) {
       const compaction = snapshot.rows.find(row => row.kind === 'compaction');
       assert.ok(compaction?.covers?.length);
@@ -49,7 +49,7 @@ test('Session Activity projects imported journal records and does not cross the 
       assert.match(chat.messages.find(row => row.id === compaction.chat)?.text ?? '', text);
     }
 
-    const opencode = await importActivity('opencode/native.json', 'opencode');
+    const opencode = await importActivity(new URL('../../crates/omgui-harness/fixtures/opencode/native.json', import.meta.url), 'opencode');
     const failure = opencode.snapshot.rows.find(row => row.kind === 'call' && row.status === 'error');
     assert.equal(failure?.durationMs, 1);
     assert.equal(failure?.chat, failure?.id);
