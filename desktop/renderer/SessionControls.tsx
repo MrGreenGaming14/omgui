@@ -82,7 +82,8 @@ const codexPermissionCopy: Record<string, [string, string]> = {
 const codexRestart = 'Close the session to change the Codex preset, then resume.';
 const ceilingLabels: Record<string, string> = {'read-only': 'Read-only', ask: 'Ask', edits: 'Edits', full: 'Full'};
 
-type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue'> & {
+type PickerProps = Pick<ComponentProps<typeof Selector>,
+  'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue' | 'onKeyDownCapture'> & {
   value: string;
   onChange: (value: string) => void;
 };
@@ -138,12 +139,16 @@ function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
   );
 }
 
-function permissionOption(id: string, harness: string) {
+function permissionOption(id: string, harness: string, isDraft: boolean) {
   const copy = (harness === 'codex' ? codexPermissionCopy : permissionCopy)[id];
   const label = copy?.[0] ?? (harness === 'codex' ? 'Unverified' : id);
-  const description = harness === 'antigravity' && id === 'auto'
-    ? 'Antigravity’s most permissive mode; tools can run without asking'
-    : copy?.[1];
+  let description = copy?.[1];
+  if (harness === 'omp' && id === 'yolo') {
+    const applies = isDraft ? 'For this new chat only.' : 'For this chat only, from your next message.';
+    description = `${description}. ${applies} The default for other existing and future OMP chats is unchanged.`;
+  } else if (harness === 'antigravity' && id === 'auto') {
+    description = 'Antigravity’s most permissive mode; tools can run without asking';
+  }
   return {value: id, label, description};
 }
 
@@ -371,13 +376,19 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const permissionList = useMemo(() => {
     if (!state) return;
     const permission = isDraft ? draft?.permission : state.permission;
-    const permissions = state.permissions.map(id => permissionOption(id, state.harness));
+    const optionFor = (id: string) => permissionOption(id, state.harness, isDraft);
+    const permissions = state.permissions.map(optionFor);
     const inheritedPermission = isDraft && state.permission
-      ? permissions.find(option => option.value === state.permission)?.label ?? permissionOption(state.permission, state.harness).label
+      ? permissions.find(option => option.value === state.permission)?.label ?? optionFor(state.permission).label
       : undefined;
     const permissionDefault = lockedPreset ? 'Unverified' : inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
-    if (permission && !state.permissions.includes(permission)) permissions.unshift(permissionOption(permission, state.harness));
-    if (isDraft || !permission) permissions.unshift({value: emptyChoice, label: permissionDefault, description: ''});
+    if (permission && !state.permissions.includes(permission)) permissions.unshift(optionFor(permission));
+    if (isDraft || !permission) permissions.unshift({
+      value: emptyChoice, label: permissionDefault,
+      description: state.harness === 'omp'
+        ? 'The saved OMP default applies to existing and future OMP chats without a chat-specific choice.'
+        : '',
+    });
     return {permission, inheritedPermission, permissions};
   }, [state, draft?.permission, isDraft, lockedPreset]);
 
@@ -437,6 +448,16 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       <ControlPicker key="permissions" label="Permissions" icon={<ComposerIcon name="shield" />} options={permissionList.permissions}
         inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice}
         isDisabled={disabled || lockedPreset} disabledMessage={lockedPreset ? codexRestart : undefined}
+        renderOption={state.harness === 'omp' ? option => <SelectorOption label={option.label ?? option.value}
+          description={option.description && <Text as="span" type="inherit" textWrap="wrap">{option.description}</Text>} /> : undefined}
+        onKeyDownCapture={state.harness === 'omp' ? event => {
+          // Closed typeahead commits immediately, bypassing the scope disclosure.
+          if (event.currentTarget.getAttribute('aria-expanded') === 'false' && event.key.length === 1 &&
+              event.key !== ' ' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        } : undefined}
         onChange={value => void change('permission', value ?? undefined)} />
     ) : null
   ) : null;
