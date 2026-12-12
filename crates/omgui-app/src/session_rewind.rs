@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use omgui_contracts_harness::{DeliveryError, Feature, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, MemorySink, Node, NodeId, PatchSink, attr};
-use omgui_session::{library::Live, rewind::{self, Recovery, RewindDraft}};
+use omgui_session::{library::Live, plan, rewind::{self, Recovery, RewindDraft}};
 use omgui_util::error::{Errc, Error, Result, fail};
 
 use omgui_util::LockExt;
@@ -109,6 +109,18 @@ impl Application {
         let _lane = slot.lane.read().await;
         let (running, live) = self.running_journal(id, &slot)?;
         crate::session::check_binding(&running, expected)?;
+        // Recovered input is a delivery path too: enforce Plan mode and wrap its prompt.
+        let reg = self.require_adapter(running.harness())?;
+        let plan = self.check_send_plan(&reg, &running, &live)?;
+        if running.plan_only() != plan {
+            return fail(Errc::Conflict, "Plan mode isn't enforced by the running process. Leave and re-enter Plan mode, then send again.");
+        }
+        if plan {
+            match &mut input {
+                RecoveredInput::Shell { .. } => return fail(Errc::PermissionDenied, "Shell commands are blocked in Plan mode"),
+                RecoveredInput::Prompt(prompt) => prompt.text = plan::wrap_prompt(&prompt.text),
+            }
+        }
         let policy = self.turn_policy(id, &running);
         if let RecoveredInput::Prompt(prompt) = &mut input
             && !running.is_recovered_rename(prompt)

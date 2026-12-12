@@ -21,10 +21,15 @@ const write = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
 write({type: 'ready', protocolVersion: 2});
 let live = false;
 createInterface({ input: process.stdin }).on('line', line => {
-  const {type, id, muted} = JSON.parse(line);
+  const {type, id, muted, sdpOffer} = JSON.parse(line);
   const reply = (data = null) => write({type: 'response', command: type, id, success: true, data});
   const fail = error => write({type: 'response', command: type, id, success: false, error});
   switch (type) {
+    case 'live_connect':
+      if (!supported || live || sdpOffer !== 'local offer') return fail('Unexpected live offer');
+      live = true;
+      reply({voice: 'sol', sdpAnswer: 'remote answer'});
+      return write({type: 'live_phase', phase: 'listening'});
     case 'live_start':
       if (!supported || live) return fail('Cannot start live voice');
       live = true;
@@ -140,6 +145,13 @@ test('live voice uses the local OMP binding, fences overlapping captures and doe
       const ended = await read(token(1));
       assert.equal(ended.phase, 'ended');
       assert.deepEqual(ended.turns, []);
+      assert.deepEqual(JSON.parse(await transcript(dataDir, id)).messages, initial);
+
+      await voiceStart(dataDir, id, token(5), 'local offer');
+      const connected = await until(() => read(token(5)), status => status?.voice);
+      assert.equal(connected.sdpAnswer, 'remote answer');
+      assert.equal((await read(token(5))).sdpAnswer, undefined);
+      await voiceStop(dataDir, id, token(5));
       assert.deepEqual(JSON.parse(await transcript(dataDir, id)).messages, initial);
 
       await voiceStart(oldDir, old, token(2));

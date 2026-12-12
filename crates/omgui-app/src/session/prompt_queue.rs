@@ -56,6 +56,8 @@ impl PromptQueue {
         let count = self.reject(Error::new(Errc::Closed, "The session closed before sending the queued message"));
         report_undelivered(writer, count);
     }
+
+    pub(super) fn pending(&self) -> bool { !self.prompts.is_empty() }
 }
 
 impl Drop for PromptQueue {
@@ -213,7 +215,16 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
         queued
     };
     let QueuedPrompt { prompt, receipt, .. } = queued;
-    let delivery = match app.require_adapter(running.harness()).and_then(|reg| app.check_send_plan(&reg, &running, &live)) {
+    let delivery = match app.require_adapter(running.harness()).and_then(|reg| {
+        let plan = app.check_send_plan(&reg, &running, &live)?;
+        // The queued drain is a delivery path too: never hand a prompt to a process whose actual
+        // restriction disagrees with the journal's mode.
+        if running.plan_only() != plan {
+            return Err(Error::new(Errc::Conflict,
+                "Plan mode isn't enforced by the running process. Leave and re-enter Plan mode, then send again."));
+        }
+        Ok(plan)
+    }) {
         Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, PromptTarget::Send(None)).await,
         Err(error) => Err(DeliveryError::Rejected(error)),
     };

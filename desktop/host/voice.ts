@@ -1,10 +1,10 @@
-import type {BrowserWindow} from 'electron';
+import type {BrowserWindow, WebContents} from 'electron';
 import {parseVoiceStatus, voiceRequests, type VoiceStatus} from '../shared/voice';
 import type {DesktopHandle} from './feature-host';
 
 export interface VoiceNative {
   voiceAvailable(dataDir: string, session: string): Promise<boolean>;
-  voiceStart(dataDir: string, session: string, token: string): Promise<void>;
+  voiceStart(dataDir: string, session: string, token: string, sdpOffer?: string): Promise<void>;
   voiceStatus(dataDir: string, session: string, token: string): Promise<string | null | undefined>;
   voiceMute(dataDir: string, session: string, token: string, muted: boolean): Promise<void>;
   voiceStop(dataDir: string, session: string, token: string): Promise<string | null | undefined>;
@@ -15,11 +15,12 @@ interface Owner {
   session: string;
   token: string;
   admitted: Promise<void>;
+  microphone: 'native' | 'pending' | 'ready' | 'used';
   stopping?: Promise<VoiceStatus | null>;
   detach(): void;
 }
 
-export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDir: string): void {
+export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDir: string) {
   let owner: Owner | undefined;
 
   function find(window: BrowserWindow, session: string, token: string) {
@@ -40,9 +41,8 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
 
   handle(voiceRequests.voiceAvailable, (_window, session) => native.voiceAvailable(dataDir, session));
 
-  handle(voiceRequests.voiceStart, async (window, session, token) => {
-    // The preload additionally requires an active browser user gesture. We do
-    // not grant Chromium or its child windows any device permissions.
+  handle(voiceRequests.voiceStart, async (window, session, token, offer?: string) => {
+    // The preload additionally requires an active browser user gesture.
     if (!window.isFocused()) throw new Error('Focus the main desktop window before starting live voice');
     if (owner) throw new Error('The microphone is in use by another session');
     const contents = window.webContents;
@@ -56,7 +56,8 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
     };
     const capture: Owner = {
       window, session, token,
-      admitted: Promise.resolve().then(() => native.voiceStart(dataDir, session, token)),
+      microphone: offer ? 'pending' : 'native',
+      admitted: Promise.resolve().then(() => native.voiceStart(dataDir, session, token, offer)),
       detach() {
         contents.removeListener('render-process-gone', cleanup);
         contents.removeListener('destroyed', cleanup);
@@ -82,6 +83,7 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
     try {
       const status = parseVoiceStatus(await native.voiceStatus(dataDir, session, token));
       if (!status || status.phase === 'ended') release(capture);
+      else if (status.sdpAnswer && capture.microphone === 'pending') capture.microphone = 'ready';
       return status;
     } catch (error) {
       const ended = await stop(capture);
@@ -102,4 +104,12 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
     const capture = find(window, session, token);
     return capture ? stop(capture) : null;
   });
+
+  // Only an accepted live_connect call can authorize one audio-only request.
+  return (contents: WebContents) => {
+    if (!owner || owner.stopping || owner.microphone !== 'ready' || owner.window.webContents !== contents ||
+        !owner.window.isFocused()) return false;
+    owner.microphone = 'used';
+    return true;
+  };
 }

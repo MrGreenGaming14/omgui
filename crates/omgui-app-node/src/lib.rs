@@ -47,6 +47,7 @@ use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::{Application, PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
+use omgui_core::SessionMode;
 use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::ConfigStore;
@@ -526,7 +527,16 @@ fn prompt_files(files: Option<Array<'_>>) -> Result<Vec<sent_files::RawPromptFil
     Ok(owned)
 }
 
-async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, files: Vec<sent_files::RawPromptFile>, mode: Option<PromptMode>) -> Result<SendResult> {
+/// The app's own mode commands for a local omp session. The renderer and slash list need no
+/// extra binding: an exact command changes the enforced mode before anything is forwarded.
+fn mode_command(text: &str) -> Option<(SessionMode, Option<&str>)> {
+    let text = text.trim();
+    if text == "/plan" { return Some((SessionMode::Plan, None)); }
+    if text == "/normal" { return Some((SessionMode::Normal, None)); }
+    text.strip_prefix("/plan ").map(|rest| (SessionMode::Plan, Some(rest.trim())))
+}
+
+async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec<Vec<u8>>, files: Vec<sent_files::RawPromptFile>, mode: Option<PromptMode>) -> Result<SendResult> {
     let lease = Lease::acquire(data_dir).await?;
     let app = {
         let _projects = lease.lock_projects().await;
@@ -570,6 +580,31 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
         return Ok(SendResult::Settled(DeliveryOutcome::rejected(
             "Remove the attached files before using Claude’s /rename command.".into(),
         )));
+    }
+    if let Some((target, remainder)) = mode_command(&text) {
+        let check_app = app.clone();
+        let check_id = id.clone();
+        let local_omp = blocking(move || {
+            Ok(check_app.snapshot(&check_id).ok().is_some_and(|dom| dom.root().is_some_and(|root| {
+                root.str_attr(omgui_core::attr::ID) == Some(check_id.as_str())
+                    && root.str_attr(omgui_core::attr::NODE) == Some(check_app.node())
+                    && root.str_attr(omgui_core::attr::HARNESS) == Some("omp")
+            })))
+        }).await.unwrap_or(false);
+        if local_omp {
+            if !images.is_empty() || !files.is_empty() {
+                return Ok(SendResult::Settled(DeliveryOutcome::rejected(
+                    "A mode command can't carry attachments.".into(),
+                )));
+            }
+            if let Err(error) = app.set_mode(&id, target).await {
+                return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.to_string())));
+            }
+            match remainder.filter(|rest| !rest.is_empty()) {
+                Some(rest) => text = rest.to_owned(),
+                None => return Ok(SendResult::Settled(DeliveryOutcome::from(Ok(())))),
+            }
+        }
     }
     let mut prompt = Prompt { text, ..Prompt::default() };
     let staged = if images.is_empty() {

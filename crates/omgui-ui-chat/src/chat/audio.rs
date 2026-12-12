@@ -294,7 +294,7 @@ fn reply(app: &mut App, token: String, command: AudioCommand, result: Result<Aud
         Ok(AudioResponse::LiveMuted { muted }) => capture.muted = muted,
         Ok(_) => {}
         Err(error) => match command {
-            AudioCommand::StartLive => {
+            AudioCommand::StartLive | AudioCommand::ConnectLive { .. } => {
                 if !capture.stopping {
                     if matches!(error.code, Errc::Protocol | Errc::Parse | Errc::Timeout) {
                         // The request may have succeeded before the response failed.

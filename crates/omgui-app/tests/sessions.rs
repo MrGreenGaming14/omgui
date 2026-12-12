@@ -3,11 +3,12 @@ use std::time::Duration;
 
 use omgui_app::{AppEvent, Application, PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_bus::NodeKey;
-use omgui_contracts_harness::{Answer, DeliveryError, Prompt, SessionConfig};
-use omgui_core::{DecisionKind, DecisionStatus, ElementKind, NodeId, SessionMode, TurnStatus, answer, attr};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, Feature, HarnessSession, ModelSwitch, Prompt, SessionConfig};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, ElementKind, NodeId, PatchSink, SessionMode, TurnStatus, Value, answer, attr};
 use omgui_harness::{codex::CodexAdapter, testing::{FakeProcess, ScriptedAdapter}};
+use omgui_util::error::{Errc, Error, Result};
 use tempfile::TempDir;
-use omgui_util::error::Errc;
 
 fn application() -> (TempDir, Application) {
     let data = tempfile::tempdir().unwrap();
@@ -211,5 +212,292 @@ async fn plan_approval_executes_without_a_frontend() {
     assert_eq!(dom.get(decision).unwrap().str_attr(attr::STATUS), Some(DecisionStatus::Answered.as_str()));
     assert!(dom.iter().any(|node| node.is_user_message() && node.text.contains("The user approved this plan. Carry it out now.")));
     assert!(!dom.iter().any(|node| node.text.contains("skip the review")));
+    app.shutdown().await.unwrap();
+}
+
+fn plan_application() -> (TempDir, Application, ScriptedAdapter) {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([2; 32]), "local".into()).unwrap();
+    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build());
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    (data, app, adapter)
+}
+
+fn plan_config(data: &TempDir, id: &str, mode: Option<SessionMode>) -> SessionConfig {
+    SessionConfig {
+        session_id: id.into(), cwd: data.path().to_owned(), approval_mode: Some("always-ask".into()), mode,
+        ..SessionConfig::default()
+    }
+}
+
+fn open_plan_steps(app: &Application, id: &str) -> usize {
+    app.snapshot(id).unwrap().iter().filter(|node| {
+        node.kind == ElementKind::Todo
+            && node.str_attr(attr::ORIGIN) == Some("plan")
+            && node.str_attr(attr::STATE) == Some("in_progress")
+    }).count()
+}
+
+#[tokio::test]
+async fn omp_interop_probes_before_start_and_resume() {
+    let caps = Capabilities::builder().host_tools().build();
+    let with_plugins = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
+    let fresh = || ScriptedAdapter::new("omp").capabilities(caps.clone()).capabilities_after_probe(with_plugins.clone());
+    let data = tempfile::tempdir().unwrap();
+
+    let adapter = fresh();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([4; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    app.start("omp", plan_config(&data, "interop", None)).await.unwrap();
+    let cold = adapter.seen().configs[0].clone();
+    assert!(cold.mcp_servers.iter().any(|server| server.name == "loa"), "a cold start must detect plugin support before interop");
+    assert!(cold.host_tools.is_empty(), "omp reaches interop through the loa plugin, not root host tools");
+    app.shutdown().await.unwrap();
+    drop(app);
+
+    let resume = fresh();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([4; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(resume.clone()), &["always-ask"]);
+    app.resume("interop", SessionConfig::default()).await.unwrap();
+    let cold = resume.seen().configs[0].clone();
+    assert!(cold.mcp_servers.iter().any(|server| server.name == "loa"), "a cold resume must detect plugin support before interop");
+    assert!(cold.host_tools.is_empty());
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn omp_plan_rebinds_after_session_grant_and_restores_normal() {
+    let (data, app, adapter) = plan_application();
+    let mut feed = app.subscribe();
+    app.start("omp", plan_config(&data, "plan", None)).await.unwrap();
+    // A grant made for this session belongs to this process; Plan mode must retire it.
+    app.send("plan", prompt("ask")).await.unwrap();
+    let approval = waiting(&app, "plan", DecisionKind::Approval, &mut feed).await;
+    app.answer("plan", approval, decide(answer::ALLOW_SESSION)).await.unwrap();
+    assert_eq!(adapter.seen().configs.len(), 1);
+
+    app.set_mode("plan", SessionMode::Plan).await.unwrap();
+    let configs = adapter.seen().configs;
+    assert_eq!(configs.len(), 2, "entering Plan relaunches the harness");
+    assert!(configs[1].app_plan, "Plan mode launches with the verified read-only restriction");
+    assert!(configs[1].host_tools.is_empty() && configs[1].mcp_servers.is_empty(), "a restricted launch gets no interop");
+    assert_eq!(app.snapshot("plan").unwrap().root().unwrap().str_attr(attr::MODE), Some("plan"));
+
+    app.send("plan", prompt("write the plan")).await.unwrap();
+    let review = waiting(&app, "plan", DecisionKind::Plan, &mut feed).await;
+    app.answer("plan", review, decide(answer::APPROVE)).await.unwrap();
+    let configs = adapter.seen().configs;
+    assert_eq!(configs.len(), 3, "approving restores an ordinary process before execution");
+    assert!(!configs[2].app_plan);
+    assert!(configs[2].host_tools.iter().any(|tool| tool.name == "delegate"), "ordinary interop is restored");
+    let dom = app.snapshot("plan").unwrap();
+    assert_eq!(dom.root().unwrap().str_attr(attr::MODE), Some("normal"));
+    assert!(dom.iter().any(|node| node.is_user_message() && node.text.contains("The user approved this plan")));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_notice_cannot_be_suppressed_by_send_or_steer() {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([5; 32]), "local".into()).unwrap();
+    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build()).holding();
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    app.start("omp", plan_config(&data, "notice", Some(SessionMode::Plan))).await.unwrap();
+    assert!(adapter.seen().configs[0].app_plan);
+    let quoted = format!("Investigate without edits.\n\n{}", omgui_session::plan::PLAN_STEP);
+    app.send("notice", prompt(&quoted)).await.unwrap();
+    let sent = adapter.seen().prompts.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].matches(omgui_session::plan::PLAN_STEP).count(), 2, "quoted text must not replace the app's instruction");
+    let turn = app.snapshot("notice").unwrap().iter().find(|node| node.kind == ElementKind::Turn).unwrap().id;
+    app.send_with_mode("notice", prompt(&quoted), Some(PromptMode::Steer { turn: Some(turn) })).await.unwrap();
+    let steered = adapter.seen().steers.clone();
+    assert_eq!(steered.len(), 1);
+    assert_eq!(steered[0].matches(omgui_session::plan::PLAN_STEP).count(), 2, "steering appends the instruction too");
+    app.shutdown().await.unwrap();
+}
+
+struct FailingPlanResume(ScriptedAdapter);
+
+#[async_trait::async_trait]
+impl Adapter for FailingPlanResume {
+    fn harness(&self) -> &'static str { self.0.harness() }
+    fn capabilities(&self) -> Capabilities { Adapter::capabilities(&self.0) }
+    fn delegation_access(&self) -> &'static [AccessLevel] { Adapter::delegation_access(&self.0) }
+    async fn availability(&self) -> Availability { self.0.availability().await }
+    async fn ensure_capabilities(&self) { self.0.ensure_capabilities().await }
+    async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        self.0.start(config, sink).await
+    }
+    async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        if config.app_plan { return Err(Error::new(Errc::Unsupported, "no verified read-only roster")); }
+        self.0.resume(config, dom, sink).await
+    }
+}
+
+#[tokio::test]
+async fn failed_plan_transition_never_admits_writable_prompt() {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([6; 32]), "local".into()).unwrap();
+    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build());
+    app.register_adapter(Arc::new(FailingPlanResume(adapter)), &["always-ask"]);
+    app.start("omp", plan_config(&data, "fail", None)).await.unwrap();
+    let error = app.set_mode("fail", SessionMode::Plan).await.unwrap_err();
+    assert_eq!(error.code, Errc::Unsupported);
+    assert!(app.binding("fail").is_none(), "a failed transition leaves no writable binding");
+    assert_eq!(app.snapshot("fail").unwrap().root().unwrap().str_attr(attr::MODE), Some("normal"),
+        "Plan is never published without a verified process");
+    assert!(app.send("fail", prompt("write anyway")).await.is_err());
+    assert!(!app.snapshot("fail").unwrap().iter().any(|node| node.is_user_message() && node.text == "write anyway"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_rearms_cancelled_plan_review_once() {
+    let data = tempfile::tempdir().unwrap();
+    let first = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build());
+    let app = Application::open_local(data.path().to_owned(), NodeKey([7; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(first), &["always-ask"]);
+    let mut feed = app.subscribe();
+    app.start("omp", plan_config(&data, "rearm", Some(SessionMode::Plan))).await.unwrap();
+    app.send("rearm", prompt("plan it")).await.unwrap();
+    let review = waiting(&app, "rearm", DecisionKind::Plan, &mut feed).await;
+    app.shutdown().await.unwrap();
+    drop(app);
+
+    let second = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build());
+    let app = Application::open_local(data.path().to_owned(), NodeKey([7; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(second), &["always-ask"]);
+    let mut feed = app.subscribe();
+    app.resume("rearm", SessionConfig::default()).await.unwrap();
+    let dom = app.snapshot("rearm").unwrap();
+    assert_eq!(dom.get(review).unwrap().str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()),
+        "the review raised by the retired process is cancelled");
+    assert_eq!(open_plan_steps(&app, "rearm"), 1, "resume re-arms exactly one plan step");
+
+    app.close("rearm", false).await.unwrap();
+    app.resume("rearm", SessionConfig::default()).await.unwrap();
+    assert_eq!(open_plan_steps(&app, "rearm"), 1, "a second resume doesn't grow another step");
+
+    app.send("rearm", prompt("plan again")).await.unwrap();
+    let again = waiting(&app, "rearm", DecisionKind::Plan, &mut feed).await;
+    assert_ne!(again, review, "the next planning turn raises a fresh review");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_relaunch_preserves_effective_launch_inputs() {
+    use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
+    let (data, app, adapter) = plan_application();
+    let mut feed = app.subscribe();
+    let executable = data.path().join("managed-omp");
+    let contributed = ToolSpec::typed("project_read", "A contributed tool", |_: CallCtx, _: serde_json::Value| async move {
+        Ok(ToolOutput::text(""))
+    });
+    let config = SessionConfig {
+        session_id: "keep".into(), cwd: data.path().to_owned(), approval_mode: Some("always-ask".into()),
+        executable: Some(executable.clone()), disabled_tools: vec!["read".into()], host_tools: vec![contributed],
+        ..SessionConfig::default()
+    };
+    app.start("omp", config).await.unwrap();
+
+    app.set_mode("keep", SessionMode::Plan).await.unwrap();
+    let plan = adapter.seen().configs.last().cloned().unwrap();
+    assert_eq!(plan.executable.as_deref(), Some(executable.as_path()), "the managed executable survives entering Plan");
+    assert_eq!(plan.disabled_tools, ["read"], "disabled tools survive entering Plan");
+    assert!(plan.app_plan && plan.host_tools.is_empty() && plan.mcp_servers.is_empty(), "a restricted launch strips contributions");
+
+    app.send("keep", prompt("write the plan")).await.unwrap();
+    let review = waiting(&app, "keep", DecisionKind::Plan, &mut feed).await;
+    app.answer("keep", review, decide(answer::APPROVE)).await.unwrap();
+    let normal = adapter.seen().configs.last().cloned().unwrap();
+    assert!(!normal.app_plan);
+    assert_eq!(normal.executable.as_deref(), Some(executable.as_path()), "the managed executable survives the return to Normal");
+    assert_eq!(normal.disabled_tools, ["read"], "disabled tools survive the return to Normal");
+    assert!(normal.host_tools.iter().any(|tool| tool.name == "project_read"), "caller-contributed tools survive the relaunch");
+    assert!(normal.host_tools.iter().any(|tool| tool.name == "delegate"), "interop is restored on approval");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn writable_binding_on_plan_journal_is_rejected_including_queue_drain() {
+    let (data, app, _adapter) = plan_application();
+    let mut feed = app.subscribe();
+    app.start("omp", plan_config(&data, "guard", None)).await.unwrap();
+    app.send("guard", prompt("ask")).await.unwrap();
+    let approval = waiting(&app, "guard", DecisionKind::Approval, &mut feed).await;
+    let PromptDelivery::Queued { receipt, .. } = app.send_with_mode("guard", prompt("queued"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("the waiting approval must make the queue hold the next prompt") };
+    // A writable process attached to a Plan journal must never receive that prompt.
+    let live = app.library().live("guard").unwrap();
+    let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
+    live.writer.commit(omgui_core::Draft::set(root, attr::MODE, SessionMode::Plan)).unwrap();
+    assert!(app.send("guard", prompt("write anyway")).await.is_err(), "a direct send is rejected");
+    app.answer("guard", approval, decide(answer::DENY)).await.unwrap();
+    let delivered = tokio::time::timeout(Duration::from_secs(2), receipt).await.expect("the queue drain settles")
+        .expect("the queue drain reports its receipt");
+    let Err(rejection) = delivered else { panic!("the queued prompt must be rejected") };
+    assert!(matches!(&rejection, DeliveryError::Rejected(error) if error.msg.contains("isn't enforced")),
+        "the queue drain is rejected too: {rejection:?}");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_approval_is_refused_while_running_or_reviewing() {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([8; 32]), "local".into()).unwrap();
+    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build()).holding();
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    let mut feed = app.subscribe();
+    app.start("omp", plan_config(&data, "busy", Some(SessionMode::Plan))).await.unwrap();
+    app.send("busy", prompt("working")).await.unwrap();
+    let PromptDelivery::Queued { receipt: _held, .. } = app.send_with_mode("busy", prompt("queued"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("a running turn must hold the queued prompt") };
+    // Raise a review the user could approve while the turn still runs.
+    let live = app.library().live("busy").unwrap();
+    let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
+    let review = live.writer.commit(omgui_core::Draft::insert(root, ElementKind::Decision, [
+        (attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")),
+    ], "1. Do it")).unwrap().node;
+    // Wait for the observer to register the inserted review before answering it.
+    tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.expect("the review is published").expect("the feed is open");
+    let error = app.answer("busy", review, decide(answer::APPROVE)).await.unwrap_err();
+    assert_eq!(error.code, Errc::Busy, "{}", error.msg);
+    assert_eq!(app.snapshot("busy").unwrap().get(review).unwrap().str_attr(attr::STATUS), Some("waiting"),
+        "a refused approval leaves the review answerable");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_relaunch_refreshes_live_model_and_effort() {
+    use omgui_app::session_controls::Selection;
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([9; 32]), "local".into()).unwrap();
+    let capabilities = Capabilities::builder().host_tools().model_switch(ModelSwitch::PerCall).build();
+    let adapter = ScriptedAdapter::new("omp").capabilities(capabilities)
+        .models(&[("example/small", &[]), ("example/large", &[])]);
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    let config = SessionConfig {
+        session_id: "live".into(), cwd: data.path().to_owned(), approval_mode: Some("always-ask".into()),
+        model: Some("example/small".into()), ..SessionConfig::default()
+    };
+    app.start("omp", config).await.unwrap();
+    app.set_session_control("live", Selection::Model("example/large".into())).await.unwrap();
+    let live = app.library().live("live").unwrap();
+    let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
+    live.writer.commit(omgui_core::Draft::set(root, attr::EFFORT, "high")).unwrap();
+
+    app.set_mode("live", SessionMode::Plan).await.unwrap();
+    let plan = adapter.seen().configs.last().cloned().unwrap();
+    assert_eq!(plan.model.as_deref(), Some("example/large"), "the live model survives entering Plan");
+    assert_eq!(plan.effort.as_deref(), Some("high"), "the live effort survives entering Plan");
+
+    let mut feed = app.subscribe();
+    app.send("live", prompt("write the plan")).await.unwrap();
+    let review = waiting(&app, "live", DecisionKind::Plan, &mut feed).await;
+    app.answer("live", review, decide(answer::APPROVE)).await.unwrap();
+    let normal = adapter.seen().configs.last().cloned().unwrap();
+    assert_eq!(normal.model.as_deref(), Some("example/large"), "the live model survives the return to Normal");
+    assert_eq!(normal.effort.as_deref(), Some("high"), "the live effort survives the return to Normal");
     app.shutdown().await.unwrap();
 }

@@ -24,6 +24,8 @@ import {JamProgramReviews} from './JamProgramReviews';
 import type {Tile} from './tiling/model';
 import {SessionControls, type ComposerControlAccess} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
+import {ComposerGlow} from './ComposerGlow';
+import type {VoiceSignal} from './voicePeer';
 import {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from './liveVoiceTranscript';
 import {PastedImage} from './PastedImage';
 import {ChatImage} from './ImageInspector';
@@ -41,7 +43,8 @@ import {FolderIcon} from './SidebarIcons';
 import type {SessionChangeFeed} from './sessionChanges';
 import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
-import {ComposerStatus} from './ComposerStatus';
+import {ComposerStatus, Elapsed} from './ComposerStatus';
+import {ComposerIcon} from './ComposerIcons';
 import {useConversationFind} from './ConversationFind';
 import {copyTranscriptMath} from './transcriptMathCopy';
 import {errorMessage, useSessionActivity} from './sessionActivityModel';
@@ -441,6 +444,10 @@ type ComposerProps = {
   commands?: Transcript['commands'];
   voice: ReactNode;
   voiceTrigger: ReactNode;
+  voiceLabel?: string;
+  startedAt?: number;
+  simpleWorking: boolean;
+  glow: ReactNode;
   cliReady: boolean;
   canStart: boolean;
   onModelReady: (ready: boolean) => void;
@@ -456,7 +463,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, commands, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, startedAt, simpleWorking, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -576,6 +583,14 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const alternate = mode === 'queue' ? 'steer' : 'queue';
   const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer adds to this turn when supported; Queue sends after it ends.`;
   const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
+  const placeholder = voiceLabel ?? (working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…');
+  const stop = working && (
+    <Button label="Interrupt" tooltip={canEscapeInterrupt ? 'Interrupt (Esc)' : 'Interrupt'} variant="secondary" size="sm"
+      className="composer-stop" isIconOnly isDisabled={!canInterrupt} icon={<ComposerIcon name="stop" />} onClick={() => {
+        editor.current?.focus({preventScroll: true});
+        interrupt();
+      }} />
+  );
   function sendDraft(override = false) {
     if (!canSubmit) return;
     editor.current?.focus({preventScroll: true});
@@ -708,10 +723,15 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
       {id && <SessionTodos key={id} todos={todos} />}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
+      {voice}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
-      <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls">
+      <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls" className="composer-toolbar">
+        {startedAt !== undefined && <HStack gap={0} className="composer-activity">
+          <Spinner size="md" aria-label="Working" />
+        </HStack>}
         <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
         <HStack gap={1} vAlign="center" className="composer-tools">
+          {voiceLabel && stop}
           <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
           {options.commandSearch}
         </HStack>
@@ -724,7 +744,8 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
         className="conversation-composer"
         input={
           <VStack gap={2}>
-            {status}
+            {glow}
+            {!simpleWorking && status}
             <VisuallyHidden role="status">{acknowledgement}</VisuallyHidden>
             {acknowledgement && <Text type="supporting" aria-hidden="true">{acknowledgement}</Text>}
             {images.length > 0 && <HStack gap={2} wrap="wrap" className="composer-images" role="group" aria-label="Pasted images">
@@ -758,7 +779,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
                 aria-describedby={shortcuts}
                 aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
                 className="composer-input"
-                placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
+                placeholder={placeholder}
                 enterKeyHint="send"
                 rows={1}
                 value={draft.text}
@@ -789,7 +810,6 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
                 onKeyDown={onEditorKey}
               />
             </div>
-            {voice}
           </VStack>
         }
         footerActions={(
@@ -799,21 +819,22 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
               project={project ?? null} onControlAccess={publishControls}
               workspaceRevision={id ? undefined : newSession.workspaceRevision}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
-              settingsHost={chatSettings.host} voiceTrigger={voiceTrigger} />
+              settingsHost={chatSettings.host} />
             {options.composerControls}
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
-        sendButton={<HStack gap={1} paddingInlineEnd={1.5} vAlign="center" wrap="wrap" className="composer-send-actions">
-          {working &&
-          <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
-            isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
-              editor.current?.focus({preventScroll: true});
-              interrupt();
-            }} />}
-          <Button label={sendLabel} tooltip={working ? busyHelp : 'Send'} variant="primary" type="button"
-            data-omgui-recipe="button.accent" size="sm" isIconOnly={!working}
-            isDisabled={!canSubmit} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />
+        sendButton={<HStack gap={3} vAlign="center" wrap="wrap" className="composer-send-actions">
+          {voiceTrigger}
+          {!voiceLabel && <>
+            {simpleWorking && status}
+            {!simpleWorking && startedAt !== undefined && <Elapsed key={startedAt} startedAt={startedAt} />}
+            {stop}
+          </>}
+          {((!working && !voiceLabel) || hasDraftContent(draft)) &&
+            <Button label={sendLabel} tooltip={working ? busyHelp : 'Send'} variant="primary" type="button"
+              data-omgui-recipe="button.accent" size="sm" isIconOnly={!working}
+              isDisabled={!canSubmit} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />}
         </HStack>}
       />
     </VStack>
@@ -1237,6 +1258,8 @@ export function ConversationTilesProvider({options, changes, children}: {options
   const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const [voiceTranscript] = useState(createVoiceTranscriptStore);
+  const [signal, setSignal] = useState<VoiceSignal | null>(null);
+  const [voiceLabel, setVoiceLabel] = useState<string>();
   const voiceAfter = useMemo(() => {
     const messages = data?.messages;
     if (!messages) return;
@@ -1295,18 +1318,25 @@ export function ConversationTilesProvider({options, changes, children}: {options
   const composer = usePaneSlot(requestEditorFocus);
   const voice = usePaneSlot();
   const voiceTrigger = usePaneSlot();
+  const simpleWorking = phase === 'working' && !data?.composerActivity && startedAt !== undefined;
   const decision = usePaneSlot();
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
       {createPortal(<Composer options={options} todos={data?.todos} commands={readFailed ? undefined : data?.commands}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
+        glow={<ComposerGlow state={phase === 'working' || phase === 'waiting' ? phase : undefined} voice={signal} />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
+        voiceLabel={voiceLabel} simpleWorking={simpleWorking} startedAt={phase === 'working' ? startedAt : undefined}
         working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
         sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
-        status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
-          canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
+        status={simpleWorking
+          ? <HStack gap={0} className="composer-status" data-phase="working">
+              <VisuallyHidden role="status">Working…</VisuallyHidden>
+              <Elapsed key={startedAt} startedAt={startedAt} />
+            </HStack>
+          : <ComposerStatus phase={phase} canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
         recovery={data?.disconnect && <HStack gap={2} vAlign="center">
             <Text role="alert" type="supporting" className="action-error">
               Session disconnected: {data.disconnect} Check the transcript before resending.
@@ -1321,8 +1351,9 @@ export function ConversationTilesProvider({options, changes, children}: {options
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
       <section ref={composer.attach} />
-      {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} after={voiceAfter}
-        transcriptReady={data !== undefined && !revalidating} onTranscript={voiceTranscript.update} />, voice.host)}
+      {!detached && createPortal(<LiveVoice session={id} controlsHost={voiceTrigger.host} after={voiceAfter}
+        transcriptReady={data !== undefined && !revalidating} onTranscript={voiceTranscript.update} onSignal={setSignal}
+        onLabel={setVoiceLabel} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.

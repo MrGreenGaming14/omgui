@@ -1,15 +1,15 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {Button} from '@astryxdesign/core/Button';
-import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Popover} from '@astryxdesign/core/Popover';
 import {Selector, SelectorOption} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SVGProps} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps} from 'react';
 import {createPortal} from 'react-dom';
 import type {SessionChatMode, SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
+import {ComposerIcon} from './ComposerIcons';
 import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
@@ -74,25 +74,6 @@ const permissionCopy: Record<string, [string, string]> = {
 };
 const ceilingLabels: Record<string, string> = {'read-only': 'Read-only', ask: 'Ask', edits: 'Edits', full: 'Full'};
 
-function ControlGlyph({children, ...props}: SVGProps<SVGSVGElement>) {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-    strokeLinecap="round" strokeLinejoin="round" {...props}>{children}</svg>;
-}
-
-function EffortGlyph(props: SVGProps<SVGSVGElement>) {
-  return <ControlGlyph {...props}>
-    <path d="M4 19a10 10 0 1 1 16 0H4Z" />
-    <path d="m12 14 5-6" />
-    <circle cx="12" cy="14" r="1" />
-  </ControlGlyph>;
-}
-
-function PermissionGlyph(props: SVGProps<SVGSVGElement>) {
-  return <ControlGlyph {...props}>
-    <path d="M12 21.5s7.5-3.2 7.5-9.5V5.5L12 2.5 4.5 5.5V12c0 6.3 7.5 9.5 7.5 9.5z" />
-  </ControlGlyph>;
-}
-
 type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue'> & {
   value: string;
   onChange: (value: string) => void;
@@ -110,10 +91,9 @@ function ControlPicker({label, icon, inheritedLabel, renderValue, ...props}: Pic
       : renderValue} />;
 }
 
-function ModelEntry({label, model, icon, isOmp, disabled, onSet, onReset}: {
+function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
   label: string;
   model: string | null | undefined;
-  icon: ReactNode;
   isOmp: boolean;
   disabled: boolean;
   onSet: (model: string) => void;
@@ -144,8 +124,8 @@ function ModelEntry({label, model, icon, isOmp, disabled, onSet, onReset}: {
         </VStack>
       }>
       {trigger => <Button {...trigger} label={`Model: ${label}`} variant="ghost" size="sm" isDisabled={disabled}
-        className="session-control-trigger" icon={icon}
-        endContent={<Icon icon="chevronDown" size="xsm" color="secondary" />}>{label}</Button>}
+        className="session-control-trigger" icon={<ComposerIcon name="model" />}
+        endContent={<ComposerIcon name="down" />}>{label}</Button>}
     </Popover>
   );
 }
@@ -184,7 +164,6 @@ interface ControlsProps {
   onModelReady: (ready: boolean) => void;
   chooseProjectModel?: () => void;
   settingsHost: HTMLElement;
-  voiceTrigger?: ReactNode;
 }
 
 export function SessionControls(props: ControlsProps) {
@@ -193,7 +172,7 @@ export function SessionControls(props: ControlsProps) {
   return <Controls key={JSON.stringify([session, harness, session ? null : project])} {...props} />;
 }
 
-function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, settingsHost, voiceTrigger}: ControlsProps) {
+function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, settingsHost}: ControlsProps) {
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState('');
@@ -386,11 +365,11 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
 
   const modelControl = state && modelControls ? (
     modelControls.plan.manualModel ? (
-      <ModelEntry key="model" model={modelControls.plan.effectiveModel} icon={modelMark(modelControls.plan.activeBrand)}
+      <ModelEntry key="model" model={modelControls.plan.effectiveModel}
         isOmp={state.harness === 'omp'} disabled={disabled} label={modelControls.plan.manualLabel}
         onSet={value => void change('model', value)} onReset={resetModel} />
     ) : showModel ? (
-      <ControlPicker key="model" label="Model" icon={modelMark(modelControls.plan.activeBrand)} hasSearch={modelControls.plan.hasSearch}
+      <ControlPicker key="model" label="Model" icon={<ComposerIcon name="model" />} hasSearch={modelControls.plan.hasSearch}
         value={model ?? emptyChoice} options={modelControls.options}
         inheritedLabel={isDraft && role ? modelControls.plan.manualLabel : modelControls.plan.inheritedModel}
         isDisabled={disabled || (!modelControls.plan.hasModels && !resetModel)}
@@ -416,21 +395,24 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       disabledMessage={planUnavailable ?? undefined}
       onChange={value => void change('mode', value)} />
   );
-  const effortOptions = efforts.map(value => ({value, label: effortLabel(value)}));
-  if (!effort) effortOptions.unshift({value: emptyChoice, label: 'Default'});
-  const effortControl = efforts.length > 0 && (
-    <ControlPicker key="effort" label="Effort" icon={EffortGlyph} value={effort ?? emptyChoice} options={effortOptions}
-      isDisabled={disabled} onChange={value => void change('effort', value)} />
+  // A stopped session can still report its saved effort, but cannot change it until resume.
+  const savedEffort = !isDraft && state?.effortSupported && !state.bound && state.effort !== 'off' ? state.effort : null;
+  const effortOptions = (savedEffort ? [savedEffort] : efforts).map(value => ({value, label: effortLabel(value)}));
+  if (efforts.length && !effort) effortOptions.unshift({value: emptyChoice, label: 'Default'});
+  const effortControl = effortOptions.length > 0 && (
+    <ControlPicker key="effort" label="Effort" icon={<ComposerIcon name="effort" />} value={savedEffort ?? effort ?? emptyChoice}
+      options={effortOptions} isDisabled={disabled || Boolean(savedEffort)}
+      disabledMessage={savedEffort ? 'Resume the session to change effort' : undefined} onChange={value => void change('effort', value)} />
   );
 
   const permissionsControl = state && modelControls ? (
     state.delegatedAccess ? (
       <HStack key="permissions" gap={1} vAlign="center" className="session-control-delegated">
-        <Icon icon={PermissionGlyph} size="sm" color="secondary" />
+        <ComposerIcon name="shield" />
         <Text type="supporting" color="secondary" maxLines={1}>Permissions: {ceilingLabels[state.delegatedAccess] ?? state.delegatedAccess} (delegated)</Text>
       </HStack>
     ) : showPermissions && permissionList ? (
-      <ControlPicker key="permissions" label="Permissions" icon={PermissionGlyph} options={permissionList.permissions}
+      <ControlPicker key="permissions" label="Permissions" icon={<ComposerIcon name="shield" />} options={permissionList.permissions}
         inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice} isDisabled={disabled}
         onChange={value => void change('permission', value ?? undefined)} />
     ) : null
@@ -443,10 +425,9 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
           {modeControl}
           {permissionsControl}
         </HStack>, settingsHost)}
-      <HStack key="fields" gap={1} vAlign="center" className="session-controls-fields">
+      <HStack key="fields" gap={3} vAlign="center" wrap="wrap" className="session-controls-fields">
         {modelControl}
         {effortControl}
-        {voiceTrigger}
       </HStack>
       {readError && !state && (
         <VStack key="read-error" gap={2} hAlign="start" className="session-controls-error">

@@ -128,6 +128,14 @@ While a node runs, its box in the graph (and its row in **Outline**) shows what 
 
 Open a tile through the command palette (for example, **Open Files tab**, **Open Diff tab** or **Open Terminal tab**) or the **Add tile** (+) menu. Group tiles as tabs or split the focused pane with **Split pane left**, **right**, **up** or **down** (Ctrl/Cmd+Left, Right, Up or Down), drag tabs to rearrange them, and resize split panes with their divider. Use **Open in a window** to move a tile into a separate window and **Reattach** to put it back. If layout editing is locked, use **Unlock tile layout** in the palette. **Reset layout** restores the default arrangement for the current profile. For custom panels rather than built-in tiles, see the [scripted tile reference](tiles.md).
 
+In the desktop workbench, open **Arrange layout → Layout templates** or search for **Layout templates** in the command palette. You can also find them under **Profiles → New profile**. Enter an optional profile name, then choose a preview:
+
+- **Development** puts Files in the left quarter, with Chat above Terminal on the right.
+- **Code review** puts Chat in the left third and Diff in the remaining space.
+- **Blank** opens one empty pane. Select **Choose a tile** to fill it.
+
+Each choice creates and switches to a new profile. Resize, move or replace tiles as usual; choosing the same template again starts from its original proportions. To return to the previous layout, open **Add tile → Profiles** and select **Switch** beside the previous profile.
+
 In the desktop workbench, choose **Arrange layout → Split horizontally → Notes** on Chat to keep a project note beside the conversation. **Add tile → Notes** opens it as a tab instead. Choose a project in Notes, edit, and click **Save**; no session is required. Leave **Use notes as agent context** unchecked to keep the note private, or check it and save to share it with new chats in that project.
 
 Closing just the Notes tile keeps its draft in the workspace. If you close the desktop window or quit with an unsaved note, the app names the project and offers **Save**, **Discard**, or **Keep editing**, even when the tile is hidden or detached. Only **Save** applies changes to **Use notes as agent context**. If a save fails, keep editing to return to the draft.

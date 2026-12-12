@@ -198,6 +198,40 @@ test('chat text size defaults to 100%, persists independently, and resets by sav
   assert.equal(await readFile(file, 'utf8'), others);
 });
 
+test('composer glow saves all choices atomically without replacing user TOML', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir)).composerGlow;
+  const save = async value => JSON.parse(await native.preferencesEditSetting(dir,
+    JSON.stringify({kind: 'composerGlow', value}))).composerGlow;
+  const defaults = {enabled: true, working: true, voice: true, waiting: false, palette: 'sunset',
+    colors: ['#c39aff', '#46e2d0', '#ffa15e'], source: 'both'};
+  assert.deepEqual(await read(), defaults);
+  const other = 'version = 1\nreduce_motion = true\n[composer_glow]\n# Keep this\nfuture = 42\n';
+  await writeFile(file, other + 'palette = "lime" # palette note\n');
+  const custom = {enabled: false, working: false, voice: false, waiting: true, palette: 'custom',
+    colors: ['#123456', '#FFFFFF', '#abEF90'], source: 'microphone'};
+  assert.deepEqual(await save(custom), custom);
+  assert.deepEqual(await read(), custom);
+  const saved = await readFile(file, 'utf8');
+  assert.ok(saved.includes(other));
+  assert.match(saved, /palette = "custom" # palette note/);
+  for (const invalid of [{palette: 'other'}, {source: 'output'}, {voice: undefined}, {working: 1},
+    {colors: ['#123456']}, {colors: ['#fff000', '#12345g', '#123456']}]) {
+    await assert.rejects(save({...custom, ...invalid}));
+    assert.equal(await readFile(file, 'utf8'), saved);
+  }
+  await save({...custom, palette: 'white', source: 'speech'});
+  assert.deepEqual(await read(), {...custom, palette: 'white', source: 'speech'});
+  await save(defaults);
+  assert.deepEqual(await read(), defaults);
+  assert.ok((await readFile(file, 'utf8')).includes(other));
+  await writeFile(file, 'version = 1\ncomposer_glow = { future = 42 }\n');
+  await save(custom);
+  assert.deepEqual(await read(), custom);
+  assert.match(await readFile(file, 'utf8'), /future = 42/);
+});
+
 test('the first setting writes a valid app config and accepts existing inline settings tables', async t => {
   const dir = await fixture(t);
   const data = join(dir, 'new');

@@ -40,6 +40,7 @@ static RULES: &[Rule] = &[
     } },
     Rule { key: "chat_line_length", check: |c| when(c.chat_line_length.is_some_and(|l| !(CHAT_LINE_LENGTH_MIN..=CHAT_LINE_LENGTH_MAX).contains(&l)), format!("must be between {CHAT_LINE_LENGTH_MIN} and {CHAT_LINE_LENGTH_MAX}")) },
     Rule { key: "chat_text_size", check: |c| when(!valid_chat_text_size(c.chat_text_size), format!("must be a multiple of {CHAT_TEXT_SIZE_STEP} between {CHAT_TEXT_SIZE_MIN} and {CHAT_TEXT_SIZE_MAX}")) },
+    Rule { key: "composer_glow.colors", check: |c| when(!c.composer_glow.valid_colors(), "must contain three #RRGGBB colors") },
     Rule { key: "network.tailscale.hostname", check: |c| when(
         c.network.tailscale.as_ref().is_some_and(|ts| !ts.hostname.is_empty() && !dns_label(&ts.hostname)),
         "must be a DNS label of at most 63 ASCII alphanumeric or hyphen characters, beginning and ending with an alphanumeric character",
