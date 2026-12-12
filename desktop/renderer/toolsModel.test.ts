@@ -103,6 +103,14 @@ test('plugin filters use row metadata, inspected components and the shared searc
   assert.equal(installedLabel({...plugin, installed: 'disabled'}), 'installed, disabled');
 });
 
+test('a configured OpenCode package is discoverable without claiming it was loaded', () => {
+  const configured = row('@sample/plugin@1.0.0', {installed: 'configured', scope: 'project', catalog: 'npm'});
+  assert.match(installedLabel(configured), /load not verified/);
+  assert.equal(pluginVisible(configured, {...NO_FILTERS, state: 'configured'}, '@sample/plugin', undefined), true);
+  assert.equal(pluginVisible(configured, {...NO_FILTERS, state: 'installed'}, '', undefined), false);
+  assert.equal(pluginVisible(configured, {...NO_FILTERS, state: 'missing'}, '', undefined), false);
+});
+
 test('actions pick the scope their harness supports before anything is previewed', () => {
   const plugin = row('one', {scope: 'project'});
   assert.deepEqual(actionFor('codex', plugin, 'install'), {harness: 'codex', kind: 'install', target: 'one', scope: 'user'});

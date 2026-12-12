@@ -238,6 +238,12 @@ export function tailLines(output: string, maxLines = AGENT_TAIL_LINES): OutputTa
   };
 }
 
+const secondsFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+
+export function formatTimelineDuration(ms: number): string {
+  return ms >= 1000 && ms < 60_000 ? `${secondsFormat.format(ms / 1000)}s` : formatDurationMs(ms);
+}
+
 export function formatDurationMs(elapsedMs?: number): string {
   if (elapsedMs === undefined || !Number.isFinite(elapsedMs) || elapsedMs < 0) return '';
   if (elapsedMs < 1000) return `${Math.round(elapsedMs)}ms`;

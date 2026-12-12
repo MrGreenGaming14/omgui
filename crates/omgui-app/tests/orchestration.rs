@@ -60,6 +60,90 @@ fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json:
     call
 }
 
+
+#[tokio::test]
+async fn native_callers_require_opt_in_and_cannot_grant_more_than_their_mode() {
+    use AccessLevel::*;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let tools = Capabilities::builder().host_tools().build();
+    let target = ScriptedAdapter::new("omp").with_delegation_access(&AccessLevel::ALL);
+    app.register_adapter(Arc::new(target.clone()), &["always-ask"]);
+    for (harness, modes) in [
+        ("antigravity", &[("plan", ReadOnly), ("default", Ask), ("accept-edits", Edits), ("auto", Full), ("unknown", ReadOnly)][..]),
+        ("claude-code", &[("plan", ReadOnly), ("default", Ask), ("dontAsk", Ask), ("acceptEdits", Edits),
+            ("auto", Edits), ("bypassPermissions", Full), ("unknown", ReadOnly)][..]),
+        ("codex", &[("read-only", ReadOnly), ("ask", Ask), ("auto", Edits), ("full", Full), ("unknown", ReadOnly)][..]),
+    ] {
+        app.register_adapter(Arc::new(ScriptedAdapter::new(harness).capabilities(tools.clone())), &[]);
+        app.config().edit(|config| config.interop.allow(harness, true, true)).unwrap();
+        for &(mode, expected) in modes {
+            let id = format!("{harness}-{mode}");
+            let args = |level: AccessLevel| json!({"harness":"omp", "task":"Review the orchard", "access":level.as_str()});
+            app.config().edit(|config| config.interop.follow_caller_mode(harness, false)).unwrap();
+            app.start(harness, SessionConfig { session_id: id.clone(), cwd: dir.path().into(),
+                approval_mode: Some(mode.into()), ..Default::default() }).await.unwrap();
+            let Some(Reply::Info(Ok(info))) = app.interop(&id, Operation::Info).await else { panic!("no caller info") };
+            assert_eq!(info["caller_access"], "read-only");
+
+            app.config().edit(|config| config.interop.follow_caller_mode(harness, true)).unwrap();
+            let Some(Reply::Capabilities(caps)) = app.interop(&id, Operation::Capabilities).await else { panic!("no capabilities") };
+            assert_eq!(caps["caller_access"], expected.as_str());
+            assert_eq!(caps["targets"][0]["access"], json!(AccessLevel::ALL.iter()
+                .filter(|&&access| access <= expected).map(|access| access.as_str()).collect::<Vec<_>>()));
+
+            if let Some(&above) = AccessLevel::ALL.iter().find(|&&level| level > expected) {
+                assert!(matches!(app.delegate(&id, serde_json::from_value(args(above)).unwrap()).await,
+                    Err("access_escalation_denied")), "{harness} {mode} granted more than {expected:?}");
+            }
+            running_call(&app, &id, "delegate", &args(expected));
+            let (worker, mut updates, _) = app.delegate(&id, serde_json::from_value(args(expected)).unwrap()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap();
+            let child = app.snapshot(&worker).unwrap();
+            assert_eq!(child.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some(expected.as_str()));
+            let seen = target.seen();
+            let launch = seen.configs.last().unwrap();
+            assert_eq!(launch.delegated_access, Some(expected));
+            assert_eq!(launch.delegation_source_cwd.as_deref(), (expected != ReadOnly).then_some(dir.path()),
+                "{harness} {mode}: writable OMP launches require the lead folder; native reads require OMP lineage");
+        }
+    }
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_caller_lineage_and_plan_override_the_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    for (harness, mode) in [("antigravity", "auto"), ("claude-code", "bypassPermissions"), ("codex", "full")] {
+        let fixture = ScriptedAdapter::new(harness).capabilities(Capabilities::builder().host_tools().build());
+        app.register_adapter(Arc::new(fixture), &[]);
+        app.config().edit(|config| {
+            config.interop.allow(harness, true, true);
+            config.interop.follow_caller_mode(harness, true);
+        }).unwrap();
+        app.start(harness, SessionConfig { session_id: harness.into(), cwd: dir.path().into(),
+            approval_mode: Some(mode.into()), ..Default::default() }).await.unwrap();
+        let writer = app.library().live(harness).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let access = async |expected: &str| {
+            let Some(Reply::Info(Ok(info))) = app.interop(harness, Operation::Info).await else { panic!("no caller info") };
+            assert_eq!(info["caller_access"], expected);
+        };
+        access("full").await;
+        writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, "edits")).unwrap();
+        access("read-only").await;
+        writer.commit(Draft::set(root, attr::PARENT_SESSION, "parent")).unwrap();
+        access("read-only").await;
+        writer.commit(Draft::set(root, attr::PARENT_CALL, 1_i64)).unwrap();
+        app.config().edit(|config| config.interop.follow_caller_mode(harness, false)).unwrap();
+        access("edits").await;
+        writer.commit(Draft::set(root, attr::MODE, "plan")).unwrap();
+        access("read-only").await;
+    }
+    app.shutdown().await.unwrap();
+}
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_delegation_target_is_probed_again_on_the_next_request() {
@@ -212,28 +296,91 @@ async fn waiting_mcp_child_holds_a_slot_can_ask_and_releases_it_when_stopped() {
 }
 
 #[tokio::test]
-async fn configured_opt_in_cannot_override_adapter_interop_restrictions() {
+async fn nested_antigravity_worker_keeps_omp_policy_folder_but_not_native_read_provenance() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let tools = Capabilities::builder().host_tools().build();
+    let omp = ScriptedAdapter::new("omp").capabilities(tools.clone()).with_delegation_access(&AccessLevel::ALL);
+    app.register_adapter(Arc::new(omp), &["always-ask"]);
+    let agy = ScriptedAdapter::new("antigravity").capabilities(tools.clone()).with_delegation_access(&AccessLevel::ALL);
+    app.register_adapter(Arc::new(agy), &[]);
+    app.config().edit(|config| {
+        config.interop.allow("antigravity", true, true);
+        config.interop.allow("antigravity", false, true);
+    }).unwrap();
+    start(&app, dir.path(), "parent").await;
+    let args = json!({"harness":"antigravity", "task":"Check the orchard", "access":"ask"});
+    running_call(&app, "parent", "delegate", &args);
+    let (worker, mut updates, _) = app.delegate("parent", serde_json::from_value(args).unwrap()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap();
+    let mut config = SessionConfig { session_id: "nested".into(), delegated_access: Some(AccessLevel::Ask), ..Default::default() };
+    app.prepare_interop_config("omp", &tools, &mut config, Some(worker.clone()));
+    assert_eq!(config.delegation_source_cwd.as_deref(), Some(dir.path()));
+    config.delegated_access = Some(AccessLevel::ReadOnly);
+    app.prepare_interop_config("omp", &tools, &mut config, Some(worker));
+    assert!(config.delegation_source_cwd.is_none(), "native reads need uninterrupted OMP lineage");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn antigravity_opt_ins_are_independent_and_keep_read_only_startup_protection() {
+    use omgui_harness::{antigravity::HARNESS, registry, testing::FakeProcess};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let fake = FakeProcess::install(dir.path(), r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.29"},"authMethods":[{"id":"oauth-personal"}]}}
+"#).unwrap();
+    let registered = registry::find(HARNESS).unwrap();
+    let adapter = (registered.build)(&Default::default(), Some(fake.executable().to_owned()));
+    app.register_adapter(adapter, registered.traits.approval_modes);
+    app.ensure_interop_host().await.unwrap();
+    start(&app, dir.path(), "parent").await;
+    let args = json!({"harness":HARNESS, "task":"Review the orchard", "access":"read-only"});
+    let delegate = || app.delegate("parent", serde_json::from_value(args.clone()).unwrap());
+    running_call(&app, "parent", "delegate", &args);
+    assert!(matches!(delegate().await, Err("target_disabled")));
+    let mut config = SessionConfig { session_id: "agy".into(), cwd: dir.path().into(), ..Default::default() };
+    app.config().edit(|c| c.interop.allow(HARNESS, false, true)).unwrap();
+    app.prepare_interop(HARNESS, &mut config);
+    assert!(config.mcp_servers.is_empty());
+    let Some(Reply::Capabilities(caps)) = app.interop("parent", Operation::Capabilities).await else { panic!("no capabilities") };
+    assert_eq!(caps["targets"], json!([{"harness":HARNESS,"access":["read-only","ask"],"models":[]}]));
+    std::fs::create_dir(dir.path().join(".agents")).unwrap();
+    std::fs::write(dir.path().join(".agents/hooks.json"), "{}").unwrap();
+    assert!(matches!(delegate().await, Err("read_only_startup_files")));
+    app.config().edit(|c| {
+        c.interop.allow(HARNESS, false, false);
+        c.interop.allow(HARNESS, true, true);
+    }).unwrap();
+    app.prepare_interop(HARNESS, &mut config);
+    assert!(config.mcp_servers.iter().any(|server| server.name == "loa"));
+    assert!(matches!(delegate().await, Err("target_disabled")));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn opencode_opt_in_cannot_override_directory_scoped_mcp_restriction() {
     use omgui_harness::registry;
 
     let directory = tempfile::tempdir().unwrap();
     let app = application(directory.path());
     app.ensure_interop_host().await.unwrap();
     start(&app, directory.path(), "parent").await;
-    for harness in ["antigravity", "opencode"] {
-        let registered = registry::find(harness).unwrap();
-        let adapter = (registered.build)(&Default::default(), Some(directory.path().join("not-installed")));
-        app.register_adapter(adapter, registered.traits.approval_modes);
-        app.config().edit(|config| {
-            config.interop.allow(harness, true, true);
-            config.interop.allow(harness, false, true);
-        }).unwrap();
-        let mut config = SessionConfig { session_id: harness.to_owned(), cwd: directory.path().into(), ..Default::default() };
-        app.prepare_interop(harness, &mut config);
-        assert!(config.mcp_servers.is_empty(), "{harness} must never receive the app bearer");
-        let args = json!({"harness":harness, "task":"Review the orchard"});
-        running_call(&app, "parent", "delegate", &args);
-        assert!(matches!(app.delegate("parent", serde_json::from_value(args).unwrap()).await, Err("target_interop_restricted")));
-    }
+    let harness = "opencode";
+    let registered = registry::find(harness).unwrap();
+    let adapter = (registered.build)(&Default::default(), Some(directory.path().join("not-installed")));
+    app.register_adapter(adapter, registered.traits.approval_modes);
+    app.config().edit(|config| {
+        config.interop.allow(harness, true, true);
+        config.interop.allow(harness, false, true);
+    }).unwrap();
+    let mut config = SessionConfig { session_id: harness.to_owned(), cwd: directory.path().into(), ..Default::default() };
+    app.prepare_interop(harness, &mut config);
+    assert!(config.mcp_servers.is_empty(), "OpenCode must never receive the app bearer");
+    let args = json!({"harness":harness, "task":"Review the orchard"});
+    running_call(&app, "parent", "delegate", &args);
+    assert!(matches!(app.delegate("parent", serde_json::from_value(args).unwrap()).await, Err("target_interop_restricted")));
     let Some(Reply::Capabilities(capabilities)) = app.interop("parent", Operation::Capabilities).await else { panic!("no capability reply") };
     assert_eq!(capabilities["targets"], json!([]));
     app.shutdown().await.unwrap();

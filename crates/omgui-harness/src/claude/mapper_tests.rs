@@ -515,7 +515,7 @@ fn approval_without_linked_call_preserves_input_and_session_scope() {
             {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "git branch *"}],
              "behavior": "allow", "destination": "localSettings"}
         ]
-    })).unwrap();
+    }), true).unwrap();
     let dom = sink.dom();
     let card = dom.children_of_kind(turn, E::Decision).find(|node| node.is_waiting_decision()).unwrap();
     assert_eq!(card.text, "Show the current branch");

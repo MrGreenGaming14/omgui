@@ -49,7 +49,6 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     export: None,
     probe: Probe::Handshake,
     delegation_access: &[],
-    interop_restriction: None,
     launch_review: |_| Ok(Vec::new()),
 };
 
@@ -126,22 +125,25 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 });
             }
             let info = &init["agentInfo"];
+            let verified_policy = agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(info["version"].as_str());
+            // The app records the original grant. A child downgraded to Ask must
+            // not receive a session bearer that can delegate the higher grant.
+            let downgraded = agy && config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !verified_policy;
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
-                if read_only && !antigravity::auto_approval_verified(info["version"].as_str()) {
+                if read_only && !verified_policy {
                     return fail(Errc::Unsupported, "target_access_unsupported: read-only Antigravity needs a verified agy release (1.5.25 to below 1.6.0)");
                 }
                 e.with(|m, _| {
                     m.usage_version(info["version"].as_str());
                     Ok(())
                 })?;
-                if config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !antigravity::auto_approval_verified(info["version"].as_str()) {
-                    let version = info["version"].as_str().unwrap_or("newer than verified");
-                    let notice = format!("agy {version} is newer than the app's auto-approval policy was verified against; every write and command asks you first");
+                if downgraded {
+                    let version = info["version"].as_str().unwrap_or_default();
+                    let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask without app session tools; Read-only delegation is unavailable.");
                     e.with(|m, w| m.unverified_notice(w, &notice))?;
                 }
             }
-            let version = info["version"].as_str().map(str::to_owned);
             let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
             if let Start::Probe = start {
                 return Ok(Some(name.unwrap_or_else(|| "ACP agent".to_owned())));
@@ -153,7 +155,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
                 Ok(m.host.root().to_string_lossy().into_owned())
             })?;
-            let servers = if read_only { Vec::new() } else { mcp_servers(config, &agent)? };
+            let servers = if read_only { Vec::new() } else { mcp_servers(config, &agent, !downgraded)? };
             if read_only { antigravity::check_read_only_startup(&config.cwd)?; }
             let mut params = json!({ "cwd": cwd, "mcpServers": servers });
             let (offered, native) = match start.native() {
@@ -172,7 +174,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             };
             adopt(&e, config, &offered).await.map_err(|error| Error::new(error.code, format!("Could not start {label} (config): {}", error.msg)))?;
             // Automatic approvals need a verified version, default mode and an established native session.
-            if agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(version.as_deref()) {
+            if verified_policy {
                 e.with(|m, _| {
                     if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
                         m.arm_policy(config);
@@ -439,11 +441,12 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     })
 }
 
-fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
+fn mcp_servers(config: &SessionConfig, agent: &Json, allow_session_tools: bool) -> Result<Vec<Json>> {
     let pairs = |map: &BTreeMap<String, String>| map.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
     let http = agent["mcpCapabilities"]["http"] == true;
     let mut servers = Vec::new();
     for server in &config.mcp_servers {
+        if !allow_session_tools && server.name == "loa" { continue; }
         let entry = match &server.transport {
             McpTransport::Stdio { command, args, env } => json!({ "name": server.name, "command": command, "args": args, "env": pairs(env) }),
             McpTransport::Http { url, headers } if http => json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }),

@@ -249,14 +249,21 @@ function ThemeFiles({snapshot, busy, apply}: {snapshot: ThemeSnapshot; busy: boo
 export function ThemeAppearance() {
   const {snapshot, error, edit} = useLiveTheme();
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{message: string; error: boolean}>();
+  const [feedback, setFeedback] = useState<{message: string; error: boolean; activeTheme?: string}>();
+  // A save confirmation belongs to the active theme. Clear it on fallback so repair cannot revive it.
+  if (feedback?.activeTheme !== undefined && feedback.activeTheme !== snapshot?.active) {
+    setFeedback(undefined);
+  }
   const apply: Apply = async (action, message) => {
     if (busy) return false;
     setBusy(true);
     setFeedback(undefined);
     try {
       await edit(action);
-      if (message) setFeedback({message, error: false});
+      if (message) setFeedback({
+        message, error: false,
+        activeTheme: action.kind === 'select' || action.kind === 'save' ? action.id : undefined,
+      });
       return true;
     } catch (cause) {
       setFeedback({message: cause instanceof Error ? cause.message : String(cause), error: true});

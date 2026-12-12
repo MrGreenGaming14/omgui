@@ -313,6 +313,24 @@
   background-color: color-mix(in srgb, var(--color-background-surface) 42%, transparent);
   backdrop-filter: var(--omgui-glass-frost);
 }
+/* A translucent backdrop-filter on the pane makes it a backdrop root:
+   Chromium then composites the dock's blur over still-sharp messages.
+   Paint the pane frost behind its contents instead. */
+[data-omgui-glass] :is(.tile-pane[data-active-tile='chat'], [data-detached-tile='chat'] .detached-tile-body) {
+  backdrop-filter: none;
+  position: relative;
+  isolation: isolate;
+}
+[data-omgui-glass] .tile-pane[data-active-tile='chat']::before,
+[data-omgui-glass] [data-detached-tile='chat'] .detached-tile-body > .tile-mount::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  backdrop-filter: var(--omgui-glass-frost);
+}
 [data-omgui-glass] .tile-pane {
   border-radius: var(--radius-container);
   outline: thin solid var(--color-border);
@@ -338,6 +356,16 @@
   background-image: linear-gradient(to bottom, var(--color-border), transparent var(--border-width)),
     var(--omgui-glass-sheen);
   backdrop-filter: var(--omgui-glass-frost);
+}
+/* Astryx's fixed-height blur sits just after the jump button. Follow the
+   sticky dock as todos and drafts grow, keeping the button above the frost. */
+[data-omgui-glass] .chat-layout > :has(.composer-area) > :has(> .astryx-chat-layout-scroll-button) + * {
+  height: 100%;
+  z-index: -1;
+  backdrop-filter: var(--omgui-glass-frost);
+}
+[data-omgui-glass] .chat-layout .conversation-composer > :has(.composer-keyword-field) {
+  backdrop-filter: none;
 }
 
 [data-omgui-theme] svg:is(.astryx-icon, [data-omgui-icon], .tile-tab svg, .tile-icon svg),

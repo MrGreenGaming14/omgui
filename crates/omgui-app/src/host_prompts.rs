@@ -134,7 +134,7 @@ impl Application {
         for entry in pending {
             let Some(session) = entry.prompt.approval_session() else { continue };
             if cards.contains_key(&entry.id) { continue; }
-            if let Some((binding, writer)) = self.host_prompt_origin(session) {
+            if let Some((binding, writer)) = self.binding_and_writer(session) {
                 match raise(&writer, &entry) {
                     Ok(decision) => {
                         let local_only = matches!(entry.prompt, Prompt::LocalApproval(_));

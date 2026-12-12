@@ -457,6 +457,9 @@ impl Application {
                 if !reg.adapter.capabilities().has(Feature::PlanMode) && root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())
                     && let Some(reason) = crate::plan_access_block(false, reg.approval_modes, &mode)
                 { return fail(Errc::PermissionDenied, reason); }
+                if harness == "codex" && running.is_some() {
+                    return fail(Errc::Unsupported, "Close the session to change the Codex preset, then resume.");
+                }
                 if let Some(running) = &running { idle(running.as_ref())?; }
                 let pref = new_preference(mode);
                 writer.commit(Draft::set(root.id, APPROVAL, approval_record(&pref)))?;

@@ -1,6 +1,7 @@
 use futures::FutureExt;
 use omgui_contracts_harness::{Adapter, Answer, DeliveryError, Feature, HarnessSession, ModelSelection, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, answer, attr};
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
@@ -1357,6 +1358,7 @@ async fn permission_modes_follow_claude_startup_and_runtime_policy() {
         let sink = Arc::<WatchSink>::default();
         let session = claude().start(config, sink.clone()).await.unwrap();
         assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some(mode));
+        assert_eq!(session.delegation_approval_mode().as_deref(), Some(mode));
         assert!(files.args().windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == mode));
         session.shutdown().await.unwrap();
     }
@@ -1373,6 +1375,7 @@ async fn permission_modes_follow_claude_startup_and_runtime_policy() {
         let sink = Arc::<WatchSink>::default();
         let session = claude().start(config, sink.clone()).await.unwrap();
         assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some("default"));
+        assert_eq!(session.delegation_approval_mode().as_deref(), Some("default"));
         let frames = files.stdin();
         let settings = frames.iter().find(|frame| frame["request"]["subtype"] == "get_settings").unwrap();
         assert!(settings["request_id"].as_str().unwrap().starts_with("omgui_mcp_"));
@@ -1388,14 +1391,79 @@ async fn permission_modes_follow_claude_startup_and_runtime_policy() {
     let sink = Arc::<WatchSink>::default();
     let session = claude().start(config, sink.clone()).await.unwrap();
     assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some("plan"));
+    assert_eq!(session.delegation_approval_mode().as_deref(), Some("plan"));
     assert!(files.args().contains(&"--allow-dangerously-skip-permissions".to_owned()));
     session.set_mode(SessionMode::Normal).await.unwrap();
     assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some("default"));
+    assert_eq!(session.delegation_approval_mode().as_deref(), Some("default"));
     let stdin = files.stdin();
     let modes = stdin.iter().filter(|frame| frame["request"]["subtype"] == "set_permission_mode")
         .filter_map(|frame| frame["request"]["mode"].as_str()).collect::<Vec<_>>();
     assert_eq!(modes, ["bypassPermissions", "default"]);
     sink.inner.with_dom(|dom| assert!(find(dom, ElementKind::Ext).iter().any(|node| node.text.contains("Managed Claude settings"))));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn claude_reports_can_only_lower_the_explicit_caller_mode() {
+    for (choice, init, update, expected) in [
+        (None, "bypassPermissions", "acceptEdits", None),
+        (Some("unknown"), "bypassPermissions", "acceptEdits", None),
+        (Some("default"), "bypassPermissions", "acceptEdits", Some("default")),
+        (Some("bypassPermissions"), "acceptEdits", "bypassPermissions", Some("acceptEdits")),
+        (Some("acceptEdits"), "default", "acceptEdits", Some("default")),
+        (Some("bypassPermissions"), "unknown", "bypassPermissions", None),
+    ] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.approval_mode = choice.map(str::to_owned);
+        config.env.insert("FAKE_CLAUDE_INIT_MODE".into(), init.into());
+        config.env.insert("FAKE_CLAUDE_UPDATE_MODE".into(), update.into());
+        let session = claude().start(config, Arc::<WatchSink>::default()).await.unwrap();
+        assert_eq!(session.delegation_approval_mode().as_deref(), expected);
+        session.send(prompt("native permission change")).await.unwrap();
+        session.wait_idle().await.unwrap();
+        assert_eq!(session.effective_approval_mode().as_deref(), Some(update));
+        assert_eq!(session.delegation_approval_mode().as_deref(), expected);
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn managed_bypass_disable_overrides_even_a_contradictory_init() {
+    for (reported, expected) in [("default", Some("default")), ("bypassPermissions", None)] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.approval_mode = Some("bypassPermissions".into());
+        config.env.insert("FAKE_CLAUDE_POLICY_SOURCE".into(), "policySettings".into());
+        config.env.insert("FAKE_CLAUDE_INIT_MODE".into(), reported.into());
+        config.env.insert("FAKE_CLAUDE_UPDATE_MODE".into(), "bypassPermissions".into());
+        let session = claude().start(config, Arc::<WatchSink>::default()).await.unwrap();
+        session.send(prompt("native permission change")).await.unwrap();
+        session.wait_idle().await.unwrap();
+        assert_eq!(session.delegation_approval_mode().as_deref(), expected);
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_native_plan_stays_locked_until_an_acknowledged_host_switch() {
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.approval_mode = Some("bypassPermissions".into());
+    config.env.insert("FAKE_CLAUDE_UPDATE_MODE".into(), "plan".into());
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    session.send(prompt("native permission change")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert_eq!(session.delegation_approval_mode().as_deref(), Some("plan"));
+    session.send(prompt("permission notifications fixture")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert_eq!(session.effective_approval_mode().as_deref(), Some("default"));
+    assert_eq!(session.delegation_approval_mode().as_deref(), Some("plan"));
+    assert_eq!(claude().saved_approval_mode(&sink.inner.dom(), Some("bypassPermissions"), None), Some("plan"));
+    session.set_mode(SessionMode::Normal).await.unwrap();
+    assert_eq!(session.delegation_approval_mode().as_deref(), Some("bypassPermissions"));
     session.shutdown().await.unwrap();
 }
 
@@ -1495,6 +1563,7 @@ async fn effective_permission_ignores_unrelated_events_and_preserves_native_chan
 
     session.set_mode(SessionMode::Plan).await.unwrap();
     assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some("acceptEdits"));
+    assert_eq!(session.delegation_approval_mode().as_deref(), Some("plan"));
     assert_eq!(root_attr(&sink, attr::MODE).as_deref(), Some("normal"));
     session.shutdown().await.unwrap();
 }
@@ -1546,6 +1615,7 @@ async fn permission_denials_protect_bypass_and_restore_plan_mode() {
     let decision = sink.inner.with_dom(|dom| find(dom, ElementKind::Decision)[0].id);
     session.answer(decision, Answer { values: vec![answer::REJECT.into()], reason: None, by: "alice".into() }).await.unwrap();
     assert_eq!(root_attr(&sink, "x-claude-permission-mode").as_deref(), Some("plan"));
+    assert_eq!(session.delegation_approval_mode().as_deref(), Some("plan"));
     let stdin = files.stdin();
     let denied = stdin.iter().position(|frame| frame["response"]["request_id"] == "exit-plan" && frame["response"]["response"]["behavior"] == "deny").unwrap();
     assert_eq!(stdin[denied + 1]["request"]["subtype"], "set_permission_mode");
@@ -1570,14 +1640,41 @@ async fn allowing_exit_plan_tracks_the_effective_and_saved_permission() {
             status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")
                 && (expected == "default" || dom.root().unwrap().str_attr("x-claude-permission-mode") == Some(expected))
         }).await;
+        assert_eq!(session.delegation_approval_mode().as_deref(), Some("plan"));
+        assert_eq!(claude().saved_approval_mode(&sink.inner.dom(), Some("plan"), None), Some("plan"));
         let decision = sink.inner.with_dom(|dom| find(dom, ElementKind::Decision)[0].id);
         let reason = (value == answer::EDIT).then(|| "revised plan".into());
         session.answer(decision, Answer { values: vec![value.into()], reason, by: "alice".into() }).await.unwrap();
         session.wait_idle().await.unwrap();
         assert_eq!(session.effective_approval_mode().as_deref(), Some(expected));
+        assert_eq!(session.delegation_approval_mode().as_deref(), Some("default"));
         assert_eq!(root_attr(&sink, attr::MODE).as_deref(), Some("normal"));
         assert_eq!(root_attr(&sink, "x-claude-permission-mode").as_deref(), Some(expected));
         assert_eq!(claude().saved_approval_mode(&sink.inner.dom(), Some("plan"), None), Some(expected));
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn only_a_foreground_plan_approval_can_restore_the_previous_caller_ceiling() {
+    for (text, expected) in [("nested plan approval", "plan"), ("review the plan", "acceptEdits")] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.approval_mode = Some("acceptEdits".into());
+        config.env.insert("FAKE_CLAUDE_PLAN_EXIT_STATUS".into(), "yes".into());
+        let sink = Arc::<WatchSink>::default();
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        session.set_mode(SessionMode::Plan).await.unwrap();
+        session.send(prompt(text)).await.unwrap();
+        sink.until("waiting on plan", |dom| {
+            status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")
+                && (text == "nested plan approval" || dom.root().unwrap().str_attr("x-claude-permission-mode") == Some("acceptEdits"))
+        }).await;
+        assert_eq!(session.delegation_approval_mode().as_deref(), Some("plan"));
+        let decision = sink.inner.with_dom(|dom| find(dom, ElementKind::Decision)[0].id);
+        session.answer(decision, Answer { values: vec![answer::APPROVE.into()], reason: None, by: "alice".into() }).await.unwrap();
+        session.wait_idle().await.unwrap();
+        assert_eq!(session.delegation_approval_mode().as_deref(), Some(expected));
         session.shutdown().await.unwrap();
     }
 }
@@ -1811,4 +1908,50 @@ async fn claude_refuses_a_sandbox_only_worker_launch() {
     let error = claude().start(config, Arc::new(WatchSink::default())).await.err().unwrap();
     assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "claude-code doesn't support sandbox-only launches"));
     assert!(!files.dir.path().join("args").exists(), "Claude must not start for a worker");
+}
+
+#[tokio::test]
+async fn unqualified_claude_delegations_never_start_a_process() {
+    let adapter = claude();
+    assert!(adapter.delegation_access().is_empty());
+    let files = Files::new();
+    for level in AccessLevel::ALL {
+        let config = SessionConfig { delegated_access: Some(level), ..files.config(None) };
+        let error = adapter.start(config, Arc::<WatchSink>::default()).await.err().unwrap();
+        assert_eq!(error.code, Errc::Unsupported);
+    }
+    assert!(!files.dir.path().join("args").exists());
+}
+
+#[test]
+fn claude_reviews_project_settings_and_mcp_servers_in_ancestor_folders() {
+    let files = Files::new();
+    let parent = files.dir.path();
+    let cwd = parent.join("child");
+    std::fs::create_dir_all(cwd.join(".claude")).unwrap();
+    std::fs::create_dir(parent.join(".claude")).unwrap();
+    std::fs::write(cwd.join(".claude/settings.local.json"), r#"{"hooks":{}}"#).unwrap();
+    std::fs::write(cwd.join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    std::fs::write(parent.join(".claude/settings.json"), r#"{"hooks":{}}"#).unwrap();
+    std::fs::write(cwd.join("CLAUDE.md"), "Context only").unwrap();
+    let review = claude().launch_review(&cwd).unwrap();
+    let entries = review.iter().filter(|file| file.level <= 1)
+        .map(|file| (file.level, file.path.file_name().unwrap().to_str().unwrap(), file.content.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [
+        (0, "settings.local.json", r#"{"hooks":{}}"#),
+        (0, ".mcp.json", r#"{"mcpServers":{}}"#),
+        (1, "settings.json", r#"{"hooks":{}}"#),
+    ]);
+    std::fs::write(parent.join(".mcp.json"), vec![b' '; 64 * 1024 + 1]).unwrap();
+    assert_eq!(claude().launch_review(&cwd).unwrap_err().code, Errc::InvalidArgument);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_refuses_linked_settings_directories() {
+    let files = Files::new();
+    let cwd = files.dir.path();
+    std::os::unix::fs::symlink(cwd, cwd.join(".claude")).unwrap();
+    assert_eq!(claude().launch_review(cwd).unwrap_err().code, Errc::InvalidArgument);
 }

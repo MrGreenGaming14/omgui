@@ -244,6 +244,11 @@ impl Application {
         }
         self.resolve_launch_role(harness, &mut config).await?;
         let config = self.session_config(harness, config, None);
+        let saved_approval = if harness == "codex" {
+            session_controls::launch_approval(&config)
+        } else {
+            saved_approval
+        };
         self.start_inner(harness, config, None, saved_approval).await
     }
 
@@ -259,8 +264,8 @@ impl Application {
         // The registry lock is not held across the probe: the adapter is an owned clone.
         if config.delegated_access.is_none() && inject { adapter.ensure_capabilities().await; }
         let caps = adapter.capabilities();
-        if config.delegated_access.is_none() && inject && adapter.interop_restriction().is_none()
-            && (caps.mcp_servers || harness == "omp" && caps.has(Feature::McpPluginDirs))
+        if inject && adapter.interop_restriction().is_none()
+            && (caps.mcp_servers || config.delegated_access.is_none() && harness == "omp" && caps.has(Feature::McpPluginDirs))
         {
             self.ensure_interop_host().await?;
         }
@@ -661,7 +666,8 @@ impl Application {
         state.bound.as_ref().filter(|bound| Arc::ptr_eq(&bound.running, expected)).map(|bound| bound.turn_policy.clone())
     }
 
-    pub(crate) fn host_prompt_origin(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, Arc<SessionWriter>)> {
+    /// Capture a live local binding together with the exact journal it owns.
+    pub fn binding_and_writer(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, Arc<SessionWriter>)> {
         let slot = self.existing_slot(id)?;
         let state = slot.state.locked();
         if state.closing { return None; }

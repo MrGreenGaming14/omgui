@@ -66,7 +66,7 @@ pub static HARNESSES: &[Harness] = &[
         icon: "harness.codex",
         program: "codex (from PATH)",
         executable: crate::codex::EXECUTABLE,
-        traits: PLAIN,
+        traits: HarnessTraits { approval_modes: crate::codex::APPROVAL_MODES, ..PLAIN },
         build: |env, exe| Arc::new(crate::codex::CodexAdapter::new(env.node.as_str()).with_executable(exe.unwrap_or_else(|| crate::codex::EXECUTABLE.into()))),
         account: |exe| {
             let config = crate::codex::home(&omgui_util::fs::home().unwrap_or_default()).join("config.toml");

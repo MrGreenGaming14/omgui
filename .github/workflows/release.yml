@@ -96,11 +96,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+      - uses: ./.github/actions/rust/cache
         with:
           cache-key: release
           save-cache: 'true'
-          trusted: 'true'
-          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+          # Nightlies stamp every workspace crate with a unique run ID.
+          # Keep the dependency cache, not one-use workspace compilations.
+          trusted: 'false'
+          sccache: 'false'
       # Stable and nightly publish the same staged Windows payload, including its Linux guest stub.
       - name: Install the Windows package's Linux guest target
         if: matrix.os == 'windows'
@@ -151,17 +154,6 @@ jobs:
             target/release/omgui-${{ matrix.os }}-x64.tar.gz
             target/release/omgui-${{ matrix.os }}-x64.tar.gz.sha256
           if-no-files-found: error
-          retention-days: 14
-      - name: sccache stats
-        if: always() && vars.SCCACHE_DISABLE != 'true'
-        shell: bash
-        run: bash scripts/sccache-stats.sh
-      - name: Upload sccache stats
-        if: always() && vars.SCCACHE_DISABLE != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: sccache-stats-${{ matrix.os }}-package-${{ github.run_attempt }}
-          path: target/sccache-stats.json
           retention-days: 14
 
   # nightly.yml must stay the file that attests: installed apps trust only

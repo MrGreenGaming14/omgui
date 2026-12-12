@@ -192,6 +192,7 @@ pub fn problem(code: &str) -> ToolOutput {
         "too_many_children" => Some("An app delegation limit is full. Wait for a delegated task to finish, stop one of your children, or review the limits in Settings → Interop. These limits do not count native omp task workers."),
         "too_many_children_disabled" => Some("New delegated children are disabled by a zero limit in Settings → Interop."),
         "target_interop_restricted" => Some("This harness cannot safely be used as an interop target. Choose a target listed by interop_capabilities."),
+        "target_access_unsupported" => Some("This harness cannot enforce a delegation level at or below the requested access. Check interop_capabilities for available targets and levels."),
         _ => None,
     };
     let value = match detail {
@@ -336,7 +337,7 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
             }
         }).read_only();
         let send = requests.clone();
-        let workload = ToolSpec::typed("workload_status", "Read current memory pressure and the background launch queue, including launches shadow mode would have deferred.", move |ctx, _: NoArgs| {
+        let workload = ToolSpec::typed("workload_status", "Read current memory pressure, the largest workload's memory charge and the background launch queue.", move |ctx, _: NoArgs| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Workload).await {
                 Some(Reply::Workload(Ok(value))) => response(value),
@@ -459,6 +460,9 @@ pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLeve
     let Some(root) = dom.root() else { return ReadOnly; };
     if root.attr(attr::MODE).is_some() && root.str_attr(attr::MODE) != Some("normal") { return ReadOnly; }
     if root.attr(attr::DELEGATED_ACCESS).is_some() {
+        if !root.int_attr(attr::PARENT_CALL).is_some_and(|call| call > 0)
+            || !root.str_attr(attr::PARENT_SESSION).is_some_and(|parent| !parent.is_empty())
+        { return ReadOnly; }
         return root.str_attr(attr::DELEGATED_ACCESS).and_then(|access| AccessLevel::parse(access).ok()).unwrap_or(ReadOnly);
     }
     // A fork has a parent session but is not a delegation. Incomplete delegation
@@ -471,23 +475,25 @@ pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLeve
 pub(crate) fn caller_access(app: &Runtime, id: &str, config: Option<&omgui_settings::app::Config>) -> Result<AccessLevel, &'static str> {
     let caller = app.state.interop.callers.get(id).cloned().ok_or("parent_not_active")?;
     let harness = caller.harness.as_deref().ok_or("parent_not_active")?;
-    let session = app.sessions().get(id).filter(|session| session.live_harness().is_some_and(|live| live.harness() == harness))
-        .ok_or("parent_not_active")?;
+    let session = app.sessions().get(id).ok_or("parent_not_active")?;
+    let live = session.live_harness().filter(|live| live.harness() == harness).ok_or("parent_not_active")?;
     let policy = &config.filter(|config| config.interop.inject(harness)).ok_or("interop_disabled")?.interop;
     if app.handle.adapter(harness).is_none_or(|adapter| adapter.interop_restriction().is_some()) {
         return Err("interop_disabled");
     }
-    let mode = live_caller_mode(&session, &caller, policy);
+    let mode = live_caller_mode(live.as_ref(), &caller, policy);
     Ok(session.with_journal(|dom| source_access(mode.as_deref(), harness, dom)))
 }
 
-fn live_caller_mode(session: &sessions::Session, caller: &CallCtx, policy: &InteropSettings) -> Option<String> {
+fn live_caller_mode(live: &dyn omgui_contracts_harness::HarnessSession, caller: &CallCtx, policy: &InteropSettings) -> Option<String> {
     let harness = caller.harness.as_deref()?;
-    if harness == "antigravity" {
-        let live = session.live_harness().filter(|live| live.harness() == harness)?;
-        return (policy.inject(harness) && policy.follows_caller_mode(harness)).then(|| live.delegation_approval_mode()).flatten();
+    match harness {
+        "omp" => caller.approval_mode.clone(),
+        "antigravity" | "claude-code" | "codex" if live.harness() == harness && policy.inject(harness) && policy.follows_caller_mode(harness) => {
+            live.delegation_approval_mode()
+        }
+        _ => None,
     }
-    caller.approval_mode.clone()
 }
 
 fn subagent_harness(app: &Runtime, session: &str) -> Result<String, &'static str> {
@@ -528,6 +534,31 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
         }
         return Effects::none();
     }
+    if matches!(request.operation, Operation::Workload) {
+        if let Err(code) = caller_access(app, &request.session, config.as_ref()) {
+            request.reply(Reply::Workload(Err(code)));
+            return Effects::none();
+        }
+        if !request.has_listener() { return Effects::none(); }
+        let pressure = app.state.admission.read();
+        let mut status = json!({"pressure": pressure, "admission": app.state.admission.status(pressure)});
+        if let Some(resources) = &app.state.interop.resources {
+            status["resources"] = resources.status();
+        }
+        return Effects::job(move |_| async move {
+            let snapshot = tokio::task::spawn_blocking(omgui_util::workload::snapshot).await;
+            // No session titles, commands or paths from other groups are disclosed here.
+            status["largest_workload"] = snapshot.ok().and_then(|snapshot| {
+                let group = snapshot.largest_workload()?;
+                Some(json!({
+                    "group_id": group.id.to_string(),
+                    "charged_bytes": group.usage.memory,
+                    "total_charged_bytes": snapshot.total.memory,
+                }))
+            }).unwrap_or(Json::Null);
+            request.reply(Reply::Workload(Ok(status)));
+        });
+    }
     if matches!(&request.operation, Operation::Delegate(_) | Operation::Subagent(_)) && !request.has_listener() { return Effects::none(); }
     let probe = config.as_ref().filter(|_| probe_targets).and_then(|config| match &request.operation {
         Operation::Delegate(args) if config.interop.target(&args.harness) && app.needs_target_probe(&args.harness) => Some(Some(args.harness.clone())),
@@ -563,11 +594,14 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
         match &request.operation {
             Operation::Info => {
                 let caller = app.state.interop.callers.get(&request.session).cloned().ok_or("parent_not_active")?;
-                let live_mode = (caller.harness.as_deref() == Some("antigravity")).then(|| {
-                    app.sessions().get(&request.session)?.live_harness()?.effective_approval_mode()
-                }).flatten();
+                let live_mode = app.sessions().get(&request.session)
+                    .and_then(|session| session.live_harness()).and_then(|live| live.effective_approval_mode());
+                let approval_mode = match caller.harness.as_deref() {
+                    Some("antigravity" | "claude-code" | "codex") => live_mode,
+                    _ => live_mode.or(caller.approval_mode),
+                };
                 Ok((Reply::Info(Ok(json!({
-                    "session": caller.session_id, "harness": caller.harness, "approval_mode": live_mode.or(caller.approval_mode),
+                    "session": caller.session_id, "harness": caller.harness, "approval_mode": approval_mode,
                     "parent": caller.parent, "caller_access": access.as_str(),
                 }))), Effects::none()))
             }
@@ -581,13 +615,6 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Effects::none()))
             }
-            Operation::Workload => {
-                let mut status = app.state.admission.status();
-                if let Some(resources) = &app.state.interop.resources {
-                    status["resources"] = resources.status();
-                }
-                Ok((Reply::Workload(Ok(status)), Effects::none()))
-            }
             Operation::Delegate(args) => start(app, &request.session, args, "delegate", policy, access),
             Operation::Subagent(args) => {
                 let harness = subagent_harness(app, &request.session)?;
@@ -597,7 +624,7 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
             Operation::Observe(id) => observe(app, &request.session, id).map(|value| (Reply::Observe(Ok(value)), Effects::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
-            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
+            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
         }
     })();
     match result {
@@ -614,12 +641,11 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
                 Operation::Info => Reply::Info(Err(code)),
                 Operation::Delegate(_) | Operation::Subagent(_) => Reply::Delegate(Err(code)),
                 Operation::Capabilities => Reply::Capabilities(json!({"code":code})),
-                Operation::Workload => Reply::Workload(Err(code)),
                 Operation::Status(_) => Reply::Status(Err(code)),
                 Operation::Observe(_) => Reply::Observe(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
-                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
+                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
             });
             Effects::none()
         }
@@ -712,16 +738,17 @@ fn run_board_cap(app: &Runtime, root: &str) -> Result<AccessLevel, &'static str>
     }
 }
 
-fn run_agy_mode(app: &Runtime, parent: &str, policy: &InteropSettings) -> Option<String> {
+fn run_native_mode(app: &Runtime, parent: &str, policy: &InteropSettings) -> Option<String> {
     let caller = app.state.interop.callers.get(parent)?;
-    if caller.harness.as_deref() != Some("antigravity") { return None; }
-    live_caller_mode(&app.sessions().get(parent)?, caller, policy)
+    if caller.harness.as_deref() == Some("omp") { return None; }
+    let live = app.sessions().get(parent)?.live_harness()?;
+    live_caller_mode(live.as_ref(), caller, policy)
 }
 
-fn run_source_access(app: &Runtime, id: &str, dom: &Dom, root: &Node, agy_mode: Option<&str>) -> AccessLevel {
+fn run_source_access(app: &Runtime, id: &str, dom: &Dom, root: &Node, native_mode: Option<&str>) -> AccessLevel {
     let harness = root.str_attr(attr::HARNESS).unwrap_or_default();
-    // Antigravity's approval ceiling exists only in a live adapter, never in its journal.
-    if harness == "antigravity" { return source_access(agy_mode, harness, dom); }
+    // Non-omp authority comes only from an active, opted-in adapter, never from a saved projection.
+    if harness != "omp" { return source_access(native_mode, harness, dom); }
     let configured = app.configured_access(harness);
     let configured = source_access(configured.as_deref(), harness, dom);
     // Disk-only leads use the current explicit app preference and their saved session restrictions.
@@ -799,10 +826,10 @@ fn start_job(
         requested
     };
     // Read the adapter before locking the journal; ACP dispatch takes those locks in this order.
-    let agy_mode = graph.then(|| run_agy_mode(app, parent_id, policy)).flatten();
+    let native_mode = graph.then(|| run_native_mode(app, parent_id, policy)).flatten();
     let (access, call, container, cwd, project, usage_parent) = writer.read(|dom| -> Result<_, &'static str> {
         let root = dom.root().ok_or("parent_not_active")?;
-        let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root, agy_mode.as_deref())) } else { access_cap };
+        let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root, native_mode.as_deref())) } else { access_cap };
         let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
             if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
         validate(args)?;

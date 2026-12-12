@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 
+from ci_integrations import build_dependencies
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'desktop/native'
@@ -30,6 +32,13 @@ INPUTS = {
     'project-files.test.mjs': (ADDON + 'project_files.rs', ADDON + 'project_files_linux.rs',
                                ADDON + 'project_files_windows.rs'),
     'project-root.test.mjs': CODEX,
+    'session-activity.test.mjs': (
+        'crates/omgui-harness/fixtures/omp/native/call_timing.jsonl',
+        'crates/omgui-harness/fixtures/omp/native/18.22.2.jsonl',
+        'crates/omgui-harness/fixtures/claude/native/11111111-2222-4333-8444-555555555555.jsonl',
+        'crates/omgui-harness/fixtures/codex/rollout-basic.jsonl',
+        'crates/omgui-harness/fixtures/opencode/native.json',
+    ),
     'session-pins.test.mjs': (),
     'sidebar-projects.test.mjs': (JOURNALS,),
     'sidebar-sessions.test.mjs': (JOURNALS,),
@@ -80,19 +89,10 @@ def dependency_reason(paths, metadata):
     root = Path(metadata['workspace_root'])
     packages = {Path(pkg['manifest_path']).parent: pkg for pkg in metadata['packages']}
     addon = root / 'crates/omgui-app-node'
-    chains = {addon: 'omgui-app-node'}
-    pending = [addon]
-    while pending:
-        directory = pending.pop()
-        if directory not in packages:
-            return f'Unmapped addon dependency: {directory}'
-        for dep in packages[directory]['dependencies']:
-            if dep['kind'] == 'dev' or not dep.get('path'):
-                continue
-            child = Path(dep['path'])
-            if child not in chains:
-                chains[child] = f"{dep['name']} → {chains[directory]}"
-                pending.append(child)
+    try:
+        chains = build_dependencies(packages, addon)
+    except KeyError as missing:
+        return f'Unmapped addon dependency: {missing.args[0]}'
     for path in paths:
         source = root / path
         owner = next((p for p in source.parents if p in packages), None)
