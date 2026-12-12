@@ -59,19 +59,14 @@ pub(crate) fn stop(dir: &Path) {
     }
 }
 
-// The main renderer owns one selected conversation. Replacing the selection
-// drops the old bounded subscription, without keeping its writer or app alive.
+// A conversation and its selected delegated tab can both receive live updates.
+// Keep at most those two recent subscriptions, never the writers or application.
 pub(crate) fn snapshot(app: &Application, id: &str, bound: bool) -> Result<(Arc<Dom>, Option<String>)> {
     let feed = OBSERVERS.locked().get(app.data_dir()).map(|observer| Arc::clone(&observer.feed));
-    if let Some(feed) = feed {
-        let mut selected = feed.stream.locked();
-        *selected = None;
-        if bound && let Some(live) = app.library().live(id) {
-            let (dom, stream) = Stream::start(&live.writer);
-            let token = stream.token();
-            *selected = Some(stream);
-            return Ok((Arc::new(dom), Some(token)));
-        }
+    if let Some(feed) = feed
+        && let Some((dom, token)) = feed.subscribe(app, id, bound)
+    {
+        return Ok((Arc::new(dom), Some(token)));
     }
     app.snapshot(id).map(|dom| (dom, None)).map_err(|error| operation_error("Read transcript", error))
 }
@@ -126,7 +121,7 @@ impl Replay {
 struct Feed {
     epoch: String,
     replay: Mutex<Replay>,
-    stream: Mutex<Option<Stream>>,
+    streams: Mutex<VecDeque<Stream>>,
     wake: watch::Sender<()>,
 }
 
@@ -135,25 +130,37 @@ impl Feed {
         Self {
             epoch: omgui_util::text::random_hex(12),
             replay: Mutex::new(Replay { seq: 0, changes: VecDeque::new(), error: None, closed: false }),
-            stream: Mutex::new(None),
+            streams: Mutex::new(VecDeque::new()),
             wake: watch::channel(()).0,
         }
     }
 
+    fn subscribe(&self, app: &Application, id: &str, bound: bool) -> Option<(Dom, String)> {
+        let mut selected = self.streams.locked();
+        selected.retain(|s| s.session != id);
+        if !bound { return None; }
+        let live = app.library().live(id)?;
+        let (dom, stream) = Stream::start(&live.writer);
+        let token = stream.token();
+        if selected.len() == 2 { selected.pop_front(); }
+        selected.push_back(stream);
+        Some((dom, token))
+    }
+
     fn journal(&self, session: String, seq: u64) {
-        let mut selected = self.stream.locked();
-        if let Some(stream) = selected.as_mut().filter(|s| s.session == session) {
-            match stream.advance(seq) {
+        let mut selected = self.streams.locked();
+        if let Some(index) = selected.iter().position(|s| s.session == session) {
+            match selected[index].advance(seq) {
                 Ok(Some(delta)) => return self.publish([Change::Delta(delta)]),
                 Ok(None) => return,
-                Err(()) => *selected = None,
+                Err(()) => { selected.remove(index); }
             }
         }
         self.publish([Change::Touched(session)]);
     }
 
     fn binding_changed(&self, session: String) {
-        self.stream.locked().take_if(|s| s.session == session);
+        self.streams.locked().retain(|s| s.session != session);
         self.publish([Change::Touched(session)]);
     }
 
@@ -290,12 +297,12 @@ async fn observe(root: PathBuf, feed: Arc<Feed>, mut attach: oneshot::Receiver<b
                     feed.binding_changed(session),
                 Ok(AppEvent::Problem { .. }) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    feed.stream.locked().take();
+                    feed.streams.locked().clear();
                     feed.publish([Change::Resync]);
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     app = None;
-                    feed.stream.locked().take();
+                    feed.streams.locked().clear();
                     feed.publish([Change::Resync]);
                 }
             },
@@ -312,9 +319,9 @@ async fn observe(root: PathBuf, feed: Arc<Feed>, mut attach: oneshot::Receiver<b
                         if let Some(before) = &fingerprints {
                             // A bound writer already publishes every edit. Don't
                             // turn its disk fingerprint into a full read each second.
-                            let selected = feed.stream.locked();
+                            let selected = feed.streams.locked();
                             feed.reconcile(diff(before, &current).filter(|change| {
-                                !matches!(change, Change::Touched(id) if selected.as_ref().is_some_and(|s| s.session == *id))
+                                !matches!(change, Change::Touched(id) if selected.iter().any(|s| s.session == *id))
                             }));
                         } else {
                             // The first call can precede the scan; close the setup gap
@@ -356,7 +363,7 @@ mod tests {
         let start = || {
             let (_, stream) = Stream::start(&writer);
             let token = stream.token();
-            *feed.stream.locked() = Some(stream);
+            *feed.streams.locked() = VecDeque::from([stream]);
             token
         };
         let token = start();
@@ -406,6 +413,39 @@ mod tests {
         let lagged = read(&feed, hidden["cursor"].as_str()).await;
         assert_eq!(lagged["changed"], json!(["s"]));
         assert!(lagged.get("deltas").is_none(), "never emit partial text from an overrun subscription");
+    }
+
+    #[tokio::test]
+    async fn a_delegated_tab_and_parent_stream_independently() {
+        use omgui_core::{DomWriter, ElementKind, NodeId, TurnStatus, Value as Attr, attr};
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = Application::open_local(dir.path().into(), omgui_bus::NodeKey([0; 32]), "fixture".into()).unwrap();
+        let feed = Feed::new();
+        let start = |id: &str| {
+            let writer = app.library().create(id).unwrap().writer;
+            let w = DomWriter::new(&*writer).at(1);
+            let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+                (attr::ID, Attr::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+            ], "").unwrap();
+            let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+            let (_, token) = feed.subscribe(&app, id, true).unwrap();
+            let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant"), (attr::STATUS, "streaming")], id).unwrap();
+            (writer, message, token)
+        };
+        let (parent, _, parent_token) = start("parent");
+        let (child, message, child_token) = start("child");
+        let first = read(&feed, None).await;
+        feed.journal("parent".into(), parent.seq());
+        feed.journal("child".into(), child.seq());
+        let both = read(&feed, first["cursor"].as_str()).await;
+        assert_eq!(both["deltas"][0]["stream"], parent_token);
+        assert_eq!(both["deltas"][1]["stream"], child_token);
+        feed.binding_changed("parent".into());
+        DomWriter::new(&*child).at(2).append(message, " still working").unwrap();
+        feed.journal("child".into(), child.seq());
+        let after = read(&feed, both["cursor"].as_str()).await;
+        assert_eq!(after["deltas"][0]["text"], " still working");
     }
 
     #[tokio::test]

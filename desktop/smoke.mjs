@@ -16,6 +16,12 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
+import {exerciseAppearance} from './appearance-smoke.mjs';
+import {exerciseSessionSummary} from './session-summary-smoke.mjs';
+import {exerciseNotesClose} from './notes-smoke.mjs';
+import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace-smoke.mjs';
+import {exerciseInterop} from './interop-smoke.mjs';
+import {exerciseComposer} from './composer-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -25,11 +31,24 @@ const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
 const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 const projectToolKeysOnly = process.argv.includes('--project-tool-keys-only');
 const jamOnly = process.argv.includes('--jam-only');
+const interopOnly = process.argv.includes('--interop-only');
 const steerOnly = process.argv.includes('--steer-only');
 const streamingOnly = process.argv.includes('--streaming-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
+const sidebarOnly = process.argv.includes('--sidebar-only');
+const sidebarFirst = 'Division orchard notes';
+const sidebarRecent = `Division station ${'long conversation title with shared words '.repeat(4)}ending in Polaris`;
+const sidebarFilename = `division-${'wide-common-filename-prefix-'.repeat(7)}rightmost-extension.txt`;
+const sidebarFileText = 'The full filename identifies this saved fixture.\n';
+const sessionSummaryOnly = process.argv.includes('--session-summary-only');
+const usageOnly = process.argv.includes('--usage-only');
+const notesCloseOnly = process.argv.includes('--notes-close-only');
+const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
+const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
+const composerOnly = process.argv.includes('--composer-only');
+const appearanceOnly = process.argv.includes('--appearance-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -92,6 +111,7 @@ async function launch() {
       XDG_DATA_HOME: join(root, 'data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
+      ...(usageOnly ? {OMGUI_SMOKE_USAGE: '1'} : {}),
       XDG_RUNTIME_DIR: join(root, 'runtime'),
       // Exercise offline usage and update states without contacting release feeds.
       HTTPS_PROXY: 'http://127.0.0.1:1',
@@ -109,13 +129,52 @@ async function launch() {
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronPackage, 'dist'), executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    if (interopOnly) {
+      const fixture = fileURLToPath(new URL('./interop-smoke.mjs', import.meta.url));
+      const data = appData(env);
+      await Promise.all([mkdir(data), mkdir(join(root, 'omp-agent'))]);
+      await writeFile(join(data, 'config.toml'), 'version = 1\n[harness]\ndefault = "claude-code"\n[network.discovery]\nmdns = false\ntailscale = false\n');
+      for (const harness of ['claude', 'omp']) {
+        await writeFile(join(env.PATH, harness),
+          `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} ${harness} "$@"\n`, {mode: 0o700});
+      }
+      try {
+        await childRun('Desktop delegated session smoke', electron,
+          ['--disable-background-networking', script, '--interop-only'], electronEnv, 18_000);
+      } catch (error) {
+        const events = await readFile(join(root, 'interop-events'), 'utf8').catch(cause => {
+          if (cause.code !== 'ENOENT') throw cause;
+          return '';
+        });
+        if (events) console.error(`Interop fixture events:\n${events.trimEnd()}`);
+        throw error;
+      }
+      console.log('Desktop interop smoke passed: real LOA launch through loopback, streaming child tab, cancellation, and history filtering');
+      return;
+    }
+    if (notesCloseOnly) {
+      for (const phase of ['save', 'discard', 'check']) {
+        await childRun(`Desktop Notes close: ${phase}`, electron,
+          ['--disable-background-networking', '--disable-breakpad', script, '--notes-close-only'],
+          {...electronEnv, OMGUI_SMOKE_NOTES_PHASE: phase}, 20_000, {processGroup: true});
+      }
+      console.log('Desktop Notes smoke passed: stale recovery and copy, hidden close, failed save, detached quit, and clean close');
+      return;
+    }
     if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
+    if (sandboxProvidersOnly) {
+      await childRun('Desktop Sandbox providers smoke', electron,
+        ['--disable-background-networking', script, '--sandbox-providers-only'], electronEnv, 20_000, {processGroup: true});
+      console.log('Desktop Sandbox providers smoke passed');
+      return;
+    }
     if (profileContrastOnly) {
       await seedProfileContrast(appData(env));
       return await childRun('Desktop active workspace profile contrast smoke', electron,
         ['--disable-background-networking', script, '--profile-contrast-only'], electronEnv, 15_000);
     }
-    const realOmp = !askFormOnly && fullOutputOnly && !paneSplitMenuOnly && process.env.OMGUI_SMOKE_OMP;
+    const realOmp = fullOutputOnly && !askFormOnly && !paneSplitMenuOnly &&
+      !sessionSummaryOnly && !composerOnly && process.env.OMGUI_SMOKE_OMP;
     if (realOmp) {
       electronEnv.OMGUI_SMOKE_REAL_OMP = '1';
       electronEnv.PI_CODING_AGENT_DIR = join(root, 'omp-agent');
@@ -126,8 +185,10 @@ async function launch() {
         symlink('/usr/bin/seq', join(env.PATH, 'seq')),
       ]);
     }
-    const harness = (askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const harness = (sessionSummaryOnly || composerOnly || askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
     const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
+      : sessionSummaryOnly ? './session-summary-smoke.mjs'
+      : composerOnly ? './composer-smoke.mjs'
       : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
     const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
@@ -145,6 +206,54 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (sessionSummaryOnly) return await childRun('Desktop session summary smoke', electron,
+      ['--disable-background-networking', script, '--session-summary-only'], electronEnv, 22_000, {processGroup: true});
+    if (composerOnly) {
+      const agent = join(root, 'omp-agent');
+      electronEnv.PI_CODING_AGENT_DIR = agent;
+      const orchardFolder = join(root, 'orchard');
+      const projectConfig = join(orchardFolder, '.omp');
+      await Promise.all([mkdir(agent), mkdir(projectConfig)]);
+      await Promise.all([
+        writeFile(join(agent, 'config.yml'), 'modelRoles:\n  default: example/reasoner:low\n  plan: example/reasoner:medium\n'),
+        writeFile(join(projectConfig, 'config.yml'), 'modelRoles:\n  default: example/reasoner:high\n  smol: example/plain\n'),
+      ]);
+      const native = require('./native/omgui_app.node');
+      const data = appData(env);
+      try {
+        await native.createProject(data, 'Orchard', orchardFolder, '');
+      } finally {
+        await native.shutdown(data);
+      }
+      await childRun('Desktop composer smoke', electron, ['--disable-background-networking', script, '--composer-only'],
+        electronEnv, 35_000, {processGroup: true});
+      console.log('Desktop composer smoke passed: new, project and live effort; model role, Chat mode and Rules; Tab model arguments and live palette');
+      return;
+    }
+    if (projectWorkspaceOnly) {
+      await seedProjectWorktrees(root);
+      await writeFile(protocolLog(root), '');
+      const args = ['--disable-background-networking', script, '--project-workspace-only'];
+      await childRun('Desktop first project and workspace routing', electron, args, electronEnv, 30_000);
+      await rename(join(root, 'orchard'), projectReplacement(root));
+      await childRun('Desktop missing project after restart', electron, [...args, '--project-workspace-restart'], electronEnv, 25_000);
+      console.log('Desktop project workspace smoke passed: first-run project, Recents, Files and Diff, missing folder cancellation and repair, and harness process cwd');
+      return;
+    }
+    if (usageOnly) {
+      const at = Date.now();
+      const live = JSON.stringify({generatedAt: at, reports: [{
+        provider: 'anthropic', fetchedAt: at, metadata: {credentialId: 'invalid-id'},
+        resetCredits: {availableCount: 2, redeemableCount: 1},
+      }]});
+      await writeFile(join(env.PATH, 'omp'), `#!/bin/sh
+case "$*" in
+  'usage --json') printf '%s\\n' ${shellQuote(live)} ;;
+  'usage --history --days 1 --json') printf '%s\\n' '{"entries":[]}' ;;
+  *) exit 127 ;;
+esac
+`, {mode: 0o700});
+    }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
       [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
@@ -158,7 +267,39 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === orchardSession.id)?.project, 'Orchard');
       await native.shutdown(data);
     }
+    if (sidebarOnly) {
+      const native = require('./native/omgui_app.node');
+      const data = appData(env);
+      const rows = JSON.parse(await native.listSessions(data));
+      const first = rows.find(row => row.title === orchard.prompt);
+      const recent = rows.find(row => row.title === station.prompt);
+      assert.ok(first && recent, 'The two sidebar fixture sessions must survive native shutdown');
+      try {
+        await native.createProject(data, 'Orchard', join(root, 'orchard'), '');
+        await native.moveSession(data, first.id, 'Orchard');
+        await native.renameSession(data, first.id, sidebarFirst);
+        await native.renameSession(data, recent.id, sidebarRecent);
+        await writeFile(join(root, 'orchard', sidebarFilename), sidebarFileText);
+      } finally {
+        await native.shutdown(data);
+      }
+      await writeFile(protocolLog(root), '');
+      await childRun('Desktop sidebar smoke', electron,
+        ['--disable-background-networking', script, '--sidebar-only', ...(process.argv.includes('--dark') ? ['--dark'] : [])],
+        electronEnv, 20_000);
+      assert.deepEqual(await protocolFrames(root), [], 'Sidebar navigation and file previews must not contact the harness');
+      console.log('Desktop sidebar smoke passed: filtered shortcuts, modal and compact navigation, full row names, and palette keys');
+      return;
+    }
     await writeFile(protocolLog(root), '');
+    if (appearanceOnly) {
+      const args = ['--disable-background-networking', script, '--appearance-only'];
+      await childRun('Desktop Appearance edits', electron, args, electronEnv, 25_000);
+      await childRun('Desktop Appearance cold relaunch', electron, [...args, '--appearance-relaunch'], electronEnv, 15_000);
+      assert.deepEqual(await protocolFrames(root), [], 'Opening Appearance and saved chats must not launch a harness');
+      console.log('Desktop Appearance smoke passed: live text scale and width, guarded exits, draft retention, relaunch and independent reset');
+      return;
+    }
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
@@ -166,7 +307,7 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
         '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--streaming-only',
-        '--local-images-only', '--approval-keys-only', '--dark'].includes(flag))];
+        '--local-images-only', '--approval-keys-only', '--usage-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -203,6 +344,11 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     if (localImagesOnly) {
       assert.deepEqual(frames, [], 'Inspecting saved local images must not launch or contact a harness');
       console.log('Desktop local image smoke passed in Light and Dark');
+      return;
+    }
+    if (usageOnly) {
+      assert.deepEqual(frames, [], 'Reading saved Usage must not launch or contact a harness');
+      console.log('Desktop Usage smoke passed: saved session tokens after restart without a harness; unreported spend is not zero');
       return;
     }
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
@@ -297,10 +443,10 @@ async function seed() {
     await native.send(data, orchardId, orchard.prompt);
     await expectReply(orchardId, orchard.reply, false);
     if (localImagesOnly) {
-      const png = await seedLocalImages(join(root, 'orchard'));
+      const images = await seedLocalImages(join(root, 'orchard'));
       await native.send(data, orchardId, localImageTurn.prompt);
       await expectReply(orchardId, localImageTurn.heading, false);
-      await native.send(data, orchardId, '', [png]);
+      await native.send(data, orchardId, '', images);
       await waitFor(async () => {
         const {working, messages} = JSON.parse(await native.transcript(data, orchardId));
         return !working && messages.some(message => message.role === 'user' && message.images?.[0]?.key);
@@ -331,15 +477,21 @@ function inPage(action, args) {
     getComputedStyle(element).visibility === 'visible' && !element.closest('[aria-hidden="true"], [inert]');
   const name = element => (element.getAttribute('aria-label') ?? element.innerText).trim();
   const nav = [...document.querySelectorAll(':is(nav, [role="navigation"])[aria-label="Sessions"]')].find(visible);
+  const notes = [...document.querySelectorAll('section[aria-label="Project notes"]')].find(visible);
   const dialog = document.querySelector('dialog[open][aria-label="Sessions"]');
+  const notesCloseDialog = document.querySelector('dialog[open][aria-label="Unsaved project notes"]');
+  const projectDialog = document.querySelector('dialog[open][aria-label="Projects"]');
+  const settings = document.querySelector('dialog[open][aria-label="Settings"]');
   const resetDialog = document.querySelector('dialog[open][aria-label="Reset layout?"]');
-  const menu = document.querySelector('[popover]:popover-open');
+  const menu = document.querySelector('.tile-popover:popover-open');
   const commandPalette = document.querySelector('dialog[open][aria-label="Command palette"]');
   const tileCatalog = document.querySelector('dialog[open][aria-label="Tile catalog"]');
   const main = [...document.querySelectorAll('main, [role="main"]')].find(visible);
   const button = (title, scope = document) => [...(scope?.querySelectorAll('button') ?? [])]
     .find(element => visible(element) && name(element) === title);
   const author = document.querySelector('dialog[open][aria-label="User tiles"]');
+  const settingsField = title => [...(settings?.querySelectorAll('label') ?? [])].find(label =>
+    [...label.childNodes].filter(node => node !== label.control).map(node => node.textContent).join('').trim() === title)?.control;
   const field = label => [...(author?.querySelectorAll('input, textarea') ?? [])].find(element =>
     (element.getAttribute('aria-label') ?? [...element.labels].flatMap(node => [...node.childNodes])
       .filter(node => node !== element).map(node => node.textContent).join(' ')).trim() === label);
@@ -372,7 +524,8 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneIds, paneRect, point, ready, resetDialog, sessionPicker, tabFor, tileCatalog, transcript, userTileFor, visible}, ...args);
+    notes, notesCloseDialog, paneFor, paneIds, paneRect, point, projectDialog, ready, resetDialog, sessionPicker, settings, settingsField, tabFor, tileCatalog,
+    transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -510,6 +663,207 @@ async function screenshot(contents, variant) {
   assert.ok(!image.isEmpty(), `Chromium returned no screenshot for ${path}`);
   await mkdir(dirname(path), {recursive: true});
   await writeFile(path, image.toPNG());
+}
+
+async function exerciseSidebar(window) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1440, 900);
+  window.focus();
+  contents.focus();
+  await waitFor(() => window.isFocused() && contents.isFocused(),
+    () => 'The sidebar smoke window never received native input focus');
+
+  // Load completion precedes the workbench's initial session and focus commit.
+  await expectPage(contents, 'the loaded desktop workspace with keyboard focus',
+    ({composer, nav, ready, tabFor, visible}) => innerWidth === 1440 && innerHeight === 900 &&
+      document.hasFocus() && ready(nav?.querySelector('input[aria-label="Search sessions"]')) &&
+      visible(tabFor('sidebar')) && !!nav?.querySelector('button[aria-current="true"]') &&
+      visible(composer) && document.activeElement === composer);
+
+  const afterPaint = () => evaluate(contents, () =>
+    new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+  const captureSidebar = async variant => {
+    if (!process.env.OMGUI_SCREENSHOT) return;
+    await afterPaint();
+    await screenshot(contents, variant);
+  };
+
+  const activeSession = (title, focusComposer = false) => expectPage(contents, `the ${title} chat selected`,
+    ({button, composer, headingIs, nav}, title, focusComposer) =>
+      headingIs(title) && button(title, nav)?.getAttribute('aria-current') === 'true' &&
+      (!focusComposer || document.hasFocus() && document.activeElement === composer), title, focusComposer);
+  const searchFocused = (value, compact, selected = false) => expectPage(contents,
+    selected ? 'the search shortcut to focus the field and select the entire query' : 'search focus with the original query',
+    ({dialog, nav}, value, compact, selected) => {
+      const search = nav?.querySelector('input[type="search"][aria-label="Search sessions"]');
+      return search && document.hasFocus() && document.activeElement === search && (!compact || dialog?.contains(search)) &&
+        search.value === value && (!selected || search.selectionStart === 0 && search.selectionEnd === value.length);
+    }, value, compact, selected);
+  const openSearch = (value, compact = false) => {
+    pressKey(contents, 'F', ['control', 'shift']);
+    // The shortcut focuses and selects on an animation frame. Focus alone
+    // can already be true when repeating it from an empty-result search.
+    return searchFocused(value, compact, true);
+  };
+  const tooltipShown = (title, beforeSelection) => expectPage(contents, `the full ${title} in a visible tooltip`,
+    ({button, nav, visible}, title, beforeSelection) => {
+      const tooltip = [...document.querySelectorAll('[role="tooltip"]:popover-open')]
+        .find(tip => visible(tip) && tip.textContent.trim() === title);
+      const stillUnselected = beforeSelection === 'session'
+        ? button(title, nav)?.getAttribute('aria-current') !== 'true'
+        : !document.querySelector('[aria-label="File preview"]');
+      return !!tooltip && stillUnselected && Number(getComputedStyle(tooltip).opacity) > 0 &&
+        !tooltip.getAnimations({subtree: true}).some(animation => animation.pending || animation.playState === 'running');
+    }, title, beforeSelection);
+  const parkPointer = async (title, scope) => {
+    const corner = {x: 4, y: 4};
+    contents.sendInputEvent({type: 'mouseMove', ...corner});
+    await expectPage(contents, 'the pointer off the disclosure row', (page, title, scope, {x, y}) =>
+      document.elementFromPoint(x, y)?.matches(':hover') && !page.button(title, page[scope])?.matches(':hover'),
+    title, scope, corner);
+  };
+  const checkDisclosure = async (title, scope, kind) => {
+    await parkPointer(title, scope);
+    const hover = await expectPage(contents, `a reachable one-line ellipsis on the long ${kind} row`,
+      async (page, title, scope) => {
+        const row = page.button(title, page[scope]);
+        if (!page.ready(row)) return null;
+        const label = [...row.querySelectorAll('*')].findLast(label => {
+          if (label.textContent.trim() !== title || label.clientWidth <= 0 || label.scrollWidth <= label.clientWidth) return false;
+          const style = getComputedStyle(label);
+          return style.textOverflow === 'ellipsis' && ['clip', 'hidden'].includes(style.overflowX) &&
+            style.whiteSpace === 'nowrap';
+        });
+        const point = page.point(label);
+        if (!point) return null;
+        // Hit-test the clipped text itself, after layout/ResizeObserver delivery
+        // and after any scrolling from bringing the label into view.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return label.clientWidth > 0 && label.scrollWidth > label.clientWidth &&
+          label.contains(document.elementFromPoint(point.x, point.y)) && point;
+      }, title, scope);
+    contents.sendInputEvent({type: 'mouseMove', ...hover});
+    await expectPage(contents, `pointer hover on the ${kind} row`, (page, title, scope, {x, y}) => {
+      const hit = document.elementFromPoint(x, y);
+      return page.button(title, page[scope])?.contains(hit) && hit.matches(':hover');
+    }, title, scope, hover);
+    await tooltipShown(title, kind);
+    await captureSidebar(`sidebar-${kind}-hover`);
+    await parkPointer(title, scope);
+    await expectPage(contents, `the ${kind} tooltip to dismiss before keyboard focus`, (_page, title) =>
+      ![...document.querySelectorAll('[role="tooltip"]:popover-open')].some(tip => tip.textContent.trim() === title), title);
+    await focusButtonByKeyboard(contents, title, scope);
+    await expectPage(contents, `visible keyboard focus on the ${kind} row`, (page, title, scope) => {
+      const row = page.button(title, page[scope]);
+      return document.hasFocus() && document.activeElement === row && row.matches(':focus-visible');
+    }, title, scope);
+    await tooltipShown(title, kind);
+    await captureSidebar(`sidebar-${kind}-focus`);
+  };
+
+  // Start with the project chat selected so the long Recent is not activated
+  // during the disclosure checks, regardless of the app's initial selection.
+  await openSearch('');
+  await contents.insertText('division');
+  await searchFocused('division', false);
+  await clickButton(contents, sidebarFirst, 'nav');
+  await activeSession(sidebarFirst, true);
+  await expectPage(contents, 'the long title in Recents without a status', ({button, nav}, title) => {
+    const row = button(title, nav?.querySelector('[aria-label="Recents"]'));
+    return !!row && !row.getAttribute('aria-description');
+  }, sidebarRecent);
+  await checkDisclosure(sidebarRecent, 'nav', 'session');
+
+  // With the full-title tooltip open and a non-editable row focused, the
+  // existing search shortcut must still reach the workbench.
+  await openSearch('division');
+  pressKey(contents, 'Tab', ['control']);
+  await activeSession(sidebarRecent, true);
+  await openSearch('division');
+  pressKey(contents, '1', ['control']);
+  await activeSession(sidebarFirst, true);
+  await expectPage(contents, 'Ctrl+1 leaves both results and the query untouched', ({button, nav}, first, recent) =>
+    nav?.querySelector('input[type="search"]')?.value === 'division' && !!button(first, nav) && !!button(recent, nav),
+  sidebarFirst, sidebarRecent);
+  await captureSidebar('sidebar-filtered');
+
+  await openSearch('division');
+  await contents.insertText('no matching sidebar fixture');
+  await expectPage(contents, 'an empty session search', ({nav}) => nav?.innerText.includes('No matching sessions'));
+  pressKey(contents, '1', ['control']);
+  await afterPaint();
+  await searchFocused('no matching sidebar fixture', false);
+  await expectPage(contents, 'an empty search does not change the conversation', ({headingIs}, title) => headingIs(title), sidebarFirst);
+  await openSearch('no matching sidebar fixture');
+  await contents.insertText('division');
+  await searchFocused('division', false);
+  await clickButton(contents, sidebarRecent, 'nav');
+  await activeSession(sidebarRecent);
+
+  const actions = await expectPage(contents, 'the Recent row with its action controls', ({button, nav, point}, title) => {
+    const toggle = button(`Session actions: ${title}`, nav);
+    const disclosure = point(toggle);
+    if (disclosure) return {disclosure, expanded: toggle.getAttribute('aria-expanded') === 'true'};
+    const hover = point(button(title, nav));
+    return hover && {hover};
+  }, sidebarRecent);
+  if (actions.hover) contents.sendInputEvent({type: 'mouseMove', ...actions.hover});
+  else if (!actions.expanded) mouseClick(contents, actions.disclosure);
+  await clickButton(contents, `Delete session: ${sidebarRecent}`, 'nav');
+  const deletionOpen = () => expectPage(contents, 'the actual deletion dialog above the unchanged chat',
+    ({headingIs, visible}, title) => headingIs(title) && visible(document.querySelector('dialog[open][aria-label="Delete session"]')),
+  sidebarRecent);
+  await deletionOpen();
+  pressKey(contents, '1', ['control']);
+  pressKey(contents, 'Tab', ['control']);
+  pressKey(contents, 'F', ['control', 'shift']);
+  await afterPaint();
+  await deletionOpen();
+  await clickButton(contents, 'Cancel');
+  await expectPage(contents, 'the modal closes without changing the active session or the query',
+    ({button, headingIs, nav}, title) => !document.querySelector('dialog[open][aria-label="Delete session"]') &&
+      headingIs(title) && button(title, nav)?.getAttribute('aria-current') === 'true' &&
+      nav?.querySelector('input[type="search"]')?.value === 'division', sidebarRecent);
+
+  window.setContentSize(760, 800);
+  await expectPage(contents, 'the compact Sessions button', ({button, main, visible}) =>
+    innerWidth === 760 && visible(button('Sessions', main)));
+  await openSearch('division', true);
+  pressKey(contents, '1', ['control']);
+  await expectPage(contents, 'compact Ctrl+1 selects the first filtered chat and closes Sessions',
+    ({composer, dialog, headingIs}, title) => !dialog && headingIs(title) && document.activeElement === composer, sidebarFirst);
+  await openSearch('division', true);
+  await clickButton(contents, 'Close sessions', 'dialog');
+  await expectPage(contents, 'the compact Sessions dialog to close', ({dialog}) => !dialog);
+  window.setContentSize(1440, 900);
+  await expectPage(contents, 'the restored desktop sidebar', ({button, dialog, nav, tabFor, visible}, title) =>
+    innerWidth === 1440 && innerHeight === 900 && !dialog && visible(tabFor('sidebar')) && !!button(title, nav), sidebarFirst);
+  await activeSession(sidebarFirst);
+
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Files', 'menu');
+  await expectPage(contents, 'the Files tile for the selected local project', ({menu, tabFor, visible}) =>
+    !menu && tabFor('files')?.getAttribute('aria-selected') === 'true' &&
+      visible(document.querySelector('[aria-label="Project files"]')));
+  await checkDisclosure(sidebarFilename, undefined, 'file');
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'the long-named file opened only on Enter', ({visible}, text) => {
+    const preview = document.querySelector('[aria-label="File preview"] pre');
+    return visible(preview) && preview.textContent === text;
+  }, sidebarFileText);
+
+  // Independently cover the reported palette regression, without using the
+  // palette to set up or reach any of the sidebar/Files behaviors above.
+  await clickTab(contents, 'files');
+  await expectPage(contents, 'keyboard focus on the Files tab before opening the palette', ({tabFor}) =>
+    document.activeElement === tabFor('files'));
+  pressKey(contents, 'K', ['control']);
+  await expectPage(contents, 'Ctrl+K opens the palette from a non-editable tab', ({commandPalette}) =>
+    !!commandPalette?.contains(document.activeElement));
+  pressKey(contents, 'K', ['control']);
+  await expectPage(contents, 'Ctrl+K closes its own command palette', ({commandPalette}) => !commandPalette);
 }
 
 async function exercisePaneSplitMenu(window, BrowserWindow) {
@@ -1233,7 +1587,8 @@ async function exerciseFeedback(window) {
     composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images'));
   pressKey(contents, 'Enter');
   await expectPage(contents, 'follow-up waiting for editing', ({transcript}) =>
-    transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays'));
+    transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays') &&
+    transcript.querySelector('.queued-bubble canvas')?.width === 1);
   await typeMessage(contents, 'Keep this note too');
   await clickButton(contents, 'Edit queued message', 'transcript');
   await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>
@@ -1490,6 +1845,70 @@ async function exercise(window, BrowserWindow, consent) {
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
+async function exerciseSandboxProviders(window, dialog) {
+  const {webContents: contents} = window;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1280, 800);
+  window.focus();
+  contents.focus();
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Sandbox', 'menu');
+  const snapshot = () => contents.executeJavaScript('window.omgui.sandboxSnapshot(false)');
+  const before = await snapshot();
+  assert.equal(before.isolationBackend, 'git worktree', 'the isolated PATH has no ovnfs');
+  for (const [kind, missing] of [['docker', /Docker is not installed/], ['vm', /qemu-system-x86_64/], ['firecracker', /Firecracker is not installed|needs a Linux x86-64 host/]]) {
+    const status = before.statuses.find(row => row.kind === kind);
+    assert.equal(status?.availability, 'unavailable', `${kind} is not installed in the isolated PATH`);
+    assert.match(status.detail, missing);
+    await expectPage(contents, `the ${kind} unavailability reason on the Sandbox tile`, (_, detail) =>
+      document.querySelector('[aria-label="Sandbox"]')?.innerText.includes(detail), status.detail);
+  }
+  assert.deepEqual(before.runs, []);
+  const disk = join(process.env.OMGUI_SMOKE_ROOT, 'sample guest disk.raw');
+  const diskPoint = await expectPage(contents, 'the QEMU disk input', ({point}) =>
+    point(document.querySelector('[aria-label="Sandbox"] input[name="vmDisk"]')));
+  mouseClick(contents, diskPoint);
+  await expectPage(contents, 'focus in the QEMU disk input', () =>
+    document.activeElement === document.querySelector('[aria-label="Sandbox"] input[name="vmDisk"]'));
+  await contents.insertText(disk);
+  await expectPage(contents, 'the typed QEMU disk path', (_, path) =>
+    document.querySelector('[aria-label="Sandbox"] input[name="vmDisk"]')?.value === path, disk);
+
+  // Drive the real renderer and host IPC; only the OS modal response is supplied by the smoke.
+  const reviews = [];
+  let accept = false;
+  const original = dialog.showMessageBox;
+  dialog.showMessageBox = async (_parent, options) => {
+    assert.equal(options.title, 'Review sandbox settings');
+    assert.ok(options.detail.split('\n').includes(`QEMU disk: ${disk}`), options.detail);
+    assert.ok(options.detail.includes('Virtual machine network access: no'));
+    reviews.push(options);
+    const response = options.buttons.indexOf(accept ? 'Save settings' : 'Cancel');
+    assert.notEqual(response, -1);
+    return {response, checkboxChecked: false};
+  };
+  try {
+    await clickButton(contents, 'Save sandbox settings');
+    await expectPage(contents, 'the rejected sandbox save', () => document.body.innerText.includes('Sandbox settings were not saved.'));
+    assert.equal((await snapshot()).settings.vmDisk, '', 'a declined dialog must not persist a guest path');
+    accept = true;
+    await clickButton(contents, 'Save sandbox settings');
+    await expectPage(contents, 'the confirmed sandbox save', () => document.body.innerText.includes('Sandbox settings saved.'));
+  } finally {
+    dialog.showMessageBox = original;
+  }
+  assert.equal(reviews.length, 2);
+  assert.equal((await snapshot()).settings.vmDisk, disk);
+  await clickButton(contents, 'Check again');
+  await expectPage(contents, 'the completed provider recheck', () => document.body.innerText.includes('Sandbox status checked.'));
+  const after = await snapshot();
+  assert.equal(after.settings.vmDisk, disk);
+  assert.equal(after.statuses.find(row => row.kind === 'vm')?.availability, 'unavailable');
+  assert.deepEqual(after.runs, [], 'settings and rechecks start no workers');
+  await screenshot(contents, 'sandbox-providers');
+}
+
 function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
   let transcriptReads = 0;
@@ -1500,7 +1919,7 @@ function runInElectron() {
       ? (...args) => { transcriptReads++; return listener(...args); }
       : listener);
   }
-  if (askFormOnly || liveToolsFlag) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
+  if (askFormOnly || liveToolsFlag || sidebarOnly) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -1508,11 +1927,45 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
+    const consent = resetLayoutOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
+      sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},
+        process.env.OMGUI_SMOKE_NOTES_PHASE, appData(), join(root, 'orchard'), tileUI, () => { completed = true; });
+      if (projectWorkspaceOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseProjectWorkspace(window, dialog, consent, {...tileUI, focusButtonByKeyboard, protocolFrames},
+          root, process.argv.includes('--project-workspace-restart'));
+      }
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
+      if (sandboxProvidersOnly) return exerciseSandboxProviders(window, dialog);
+      if (sidebarOnly) return exerciseSidebar(window);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
+      if (sessionSummaryOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseSessionSummary(window, require('./native/omgui_app.node'), appData(),
+          {clickButton, expectPage, waitFor});
+      }
+      if (interopOnly) {
+        dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
+        await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseInterop(window, tileUI);
+      }
       if (projectToolKeysOnly || jamOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');
@@ -1537,6 +1990,15 @@ function runInElectron() {
         window.setContentSize(1280, 800);
         return exerciseProfileContrast(window, appData(), {clickButton, expectPage, mouseClick, screenshot});
       }
+      if (composerOnly) {
+        dialog.showOpenDialog = async () => { throw new Error('The registered project should not need a new folder'); };
+        await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseComposer(window, {...tileUI, chooseFromPicker, focusButtonByKeyboard});
+      }
       if (askFormOnly || liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
         await once(window.webContents, 'did-finish-load');
@@ -1559,7 +2021,40 @@ function runInElectron() {
         return exerciseLocalImages(contents, join(root, 'orchard'), theme => { nativeTheme.themeSource = theme; },
           {clickButton, chooseByKeyboard, expectPage, pressKey, screenshot});
       }
+      if (usageOnly) {
+        const contents = window.webContents;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.focus();
+        contents.focus();
+        window.setContentSize(1280, 800);
+        await selectSession(contents, orchard, station);
+        await clickButton(contents, 'Details', 'nav');
+        await expectPage(contents, 'saved session tokens and unknown spend in Usage without a model turn',
+          ({visible}, tokens) => {
+            const panel = document.querySelector('dialog[open][aria-label="Usage"]');
+            return visible(panel) && panel.innerText.includes(`Session · Not reported · ${tokens} tokens`);
+          }, '17');
+        await expectPage(contents, 'usable reset explains the invalid credential rather than offering a spend action',
+          ({visible}, reason) => {
+            const panel = document.querySelector('dialog[open][aria-label="Usage"]');
+            return visible(panel) && panel.innerText.includes('2 saved resets, 1 usable now') &&
+              panel.innerText.includes(reason) &&
+              ![...panel.querySelectorAll('button')].some(button => button.textContent.includes('Use a reset'));
+          }, 'no valid credential ID');
+        return;
+      }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
+      if (appearanceOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        await selectSession(contents, orchard, station);
+        return exerciseAppearance(contents, orchard, process.argv.includes('--appearance-relaunch'), tileUI);
+      }
       if (steerOnly) return exerciseSteer(window);
       if (streamingOnly) return exerciseStreaming(window, () => transcriptReads);
       if (approvalKeysOnly) return exerciseApprovalKeys(window, {...tileUI, protocolFrames});
@@ -1611,7 +2106,7 @@ function runInElectron() {
     // Keep the real renderer request filter, and enforce offline Chromium too.
     app.on('session-created', session => session.enableNetworkEmulation({offline: true}));
     let completed = false;
-    app.on('before-quit', () => {
+    app.on(notesCloseOnly ? 'will-quit' : 'before-quit', () => {
       if (!completed) fail(new Error('Desktop quit before the smoke completed'));
     });
     app.on('browser-window-created', () => {
@@ -1619,6 +2114,7 @@ function runInElectron() {
     });
     app.once('browser-window-created', (_event, window) => {
       void run(window).then(() => {
+        if (notesCloseOnly) return; // The tested close path itself must exit.
         completed = true;
         if (workspaceFocusOnly) window.close();
         else app.quit();

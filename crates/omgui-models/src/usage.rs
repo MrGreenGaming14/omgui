@@ -70,13 +70,15 @@ pub struct Account {
     email: Option<Email>,
     pub source: AccountSource,
     pub reset_target: Option<ResetTarget>,
+    /// Timestamp of the reset-credit observation, independent of quota window timestamps.
+    pub reset_reported_at: Option<i64>,
     pub limits: Vec<Limit>,
     pub resets: (u64, u64),
 }
 
 impl Account {
     pub fn new(source: AccountSource, limits: Vec<Limit>) -> Self {
-        Self { label: "Email unavailable".to_owned(), email: None, source, reset_target: None, limits, resets: (0, 0) }
+        Self { label: "Email unavailable".to_owned(), email: None, source, reset_target: None, reset_reported_at: None, limits, resets: (0, 0) }
     }
 }
 
@@ -114,14 +116,20 @@ pub fn parse(json: &str) -> Result<Usage, String> {
             Limit { label: l["label"].as_str().and_then(display_text).unwrap_or(fallback).into(), window: window.into(), fraction: used_fraction(&l["amount"]), resets_at: l["window"]["resetsAt"].as_i64(), reported_at }
         });
         let credits = &report["resetCredits"];
-        accounts.push(Account { label, email, source: AccountSource::Report, reset_target, limits: limits.collect(), resets: (credits["availableCount"].as_u64().unwrap_or(0), credits["redeemableCount"].as_u64().unwrap_or(0)) });
+        accounts.push(Account { label, email, source: AccountSource::Report, reset_target,
+            reset_reported_at: if report.get("fetchedAt").is_some() {
+                report["fetchedAt"].as_i64().filter(|&at| at > 0)
+            } else {
+                root["generatedAt"].as_i64().filter(|&at| at > 0)
+            },
+            limits: limits.collect(), resets: (credits["availableCount"].as_u64().unwrap_or(0), credits["redeemableCount"].as_u64().unwrap_or(0)) });
     }
     for account in root["accountsWithoutUsage"].as_array().into_iter().flatten() {
         let id = account["provider"].as_str().and_then(display_text).unwrap_or("unknown");
         let accounts = &mut provider_entry(&mut providers, id).accounts;
         let (label, email) = report_identity(account);
         let reset_target = ResetTarget::from_credential(id, &account["credentialId"]);
-        accounts.push(Account { label, email, source: AccountSource::SignedIn, reset_target, limits: Vec::new(), resets: (0, 0) });
+        accounts.push(Account { label, email, source: AccountSource::SignedIn, reset_target, reset_reported_at: None, limits: Vec::new(), resets: (0, 0) });
     }
     for p in &mut providers {
         let Some(windows) = root["capacity"].get(&p.id).and_then(Value::as_array) else { continue };

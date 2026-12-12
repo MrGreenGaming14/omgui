@@ -66,6 +66,7 @@ pub fn merge(usage: &mut Usage, mut accounts: Vec<SubscriptionAccount>) {
             source: AccountSource::SignedIn,
             limits: Vec::new(),
             reset_target: None,
+            reset_reported_at: None,
             resets: (0, 0),
         });
     }

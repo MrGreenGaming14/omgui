@@ -143,6 +143,10 @@ impl Adapter for OpenCodeAdapter {
             .build()
     }
 
+    fn interop_restriction(&self) -> Option<&'static str> {
+        Some("OpenCode shares MCP registrations by directory, not by session.")
+    }
+
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         if !config.host_tools.is_empty() || !config.disabled_tools.is_empty() {
             return Err(unsupported(HARNESS, "host tools or disabled tools"));

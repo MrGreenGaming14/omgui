@@ -25,6 +25,9 @@ fn checkout_output(cmd: &mut Command) -> Result<Vec<u8>> {
 
 fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"] {
+        cmd.env_remove(key);
+    }
     cmd.no_window().current_dir(dir);
     cmd
 }
@@ -70,30 +73,93 @@ const CLONE: Backend = Backend {
     remove: |_, _, checkout| Ok(fs::remove_dir_all(checkout)?),
 };
 
-#[cfg(feature = "ovnfs")]
-const OVNFS: Backend = Backend {
-    name: "ovnfs",
-    create: |repo, name| {
-        let root = PathBuf::from(String::from_utf8_lossy(&output(Command::new("ovnfs").args(["new", "--name", name]).current_dir(repo))?).trim());
-        if !root.is_dir() {
-            let _ = checkout_output(Command::new("ovnfs").args(["rm", name]).current_dir(repo));
-            return Err(error("ovnfs returned no checkout directory"));
-        }
-        Ok(root)
-    },
-    remove: |repo, name, _| checkout_output(Command::new("ovnfs").args(["rm", name]).current_dir(repo)).map(drop),
-};
+#[cfg(all(feature = "ovnfs", unix))]
+struct Ovnfs {
+    binary: PathBuf,
+    scratch: Option<tempfile::TempDir>,
+    mount: PathBuf,
+    state: PathBuf,
+    repo: PathBuf,
+    checkout: Option<String>,
+    started: bool,
+}
 
-fn backends() -> &'static [&'static Backend] {
-    #[cfg(feature = "ovnfs")]
-    if cfg!(unix) && omgui_util::exec::which("ovnfs").is_some() {
-        return &[&OVNFS];
+#[cfg(all(feature = "ovnfs", unix))]
+impl Ovnfs {
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.binary);
+        cmd.current_dir(&self.repo)
+            .env("OVNFS_STATE", &self.state)
+            .env("OVNFS_MOUNT", &self.mount)
+            .env("OVNFS_GIT_REMOTES", "0")
+            .env("OVNFS_GIT_HOOKS", "0");
+        cmd
     }
-    &[&WORKTREE, &CLONE]
+
+    fn open(binary: PathBuf, repo: &Path, name: &str) -> Result<(Self, PathBuf)> {
+        let scratch = tempfile::Builder::new().prefix("omgui-ovnfs-").tempdir()?;
+        let directory = omgui_util::fs::canonicalize(scratch.path())?;
+        let mount = directory.join("mount");
+        let state = directory.join("state");
+        fs::create_dir(&mount)?;
+        let before = native_id(&mount)?;
+        // Use a private daemon: the stock one can install Git remotes in the source
+        // or link to its hooks. Neither is appropriate for an isolated task.
+        let mut daemon = Self { binary, scratch: Some(scratch), mount, state, repo: repo.into(), checkout: None, started: true };
+        checkout_output(daemon.command().arg("start"))?;
+        daemon.checkout = Some(name.to_owned());
+        // Match Git worktree isolation: ignored files, often credentials, stay outside.
+        let stdout = checkout_output(daemon.command().args(["new", "--name", name, "--rule", "hidden ignored & !tracked"]))?;
+        let path = Path::new(std::str::from_utf8(&stdout).map_err(|_| error("ovnfs returned a non-UTF-8 path"))?.trim());
+        let root = omgui_util::fs::canonicalize(path)?;
+        let expected = omgui_util::fs::canonicalize(&daemon.mount)?.join(name);
+        if !path.is_absolute() || root != expected || root.starts_with(repo) || native_id(&daemon.mount)? == before || toplevel(&root)? != root {
+            return Err(error("ovnfs did not return a private mounted Git checkout"));
+        }
+        let git_dir = output(git(&root).args(["rev-parse", "--absolute-git-dir"]))?;
+        let git_dir = omgui_util::fs::canonicalize(String::from_utf8_lossy(&git_dir).trim_end())?;
+        if !git_dir.starts_with(directory) {
+            return Err(error("ovnfs checkout does not have private Git metadata"));
+        }
+        Ok((daemon, root))
+    }
+
+    fn close(&mut self) -> Result<()> {
+        let removed = self.checkout.take().map_or(Ok(()), |name| checkout_output(self.command().args(["rm", &name])).map(drop));
+        if self.started {
+            checkout_output(self.command().arg("stop"))?;
+            self.started = false;
+        }
+        if let Some(scratch) = self.scratch.take() { scratch.close()?; }
+        removed
+    }
+}
+
+#[cfg(all(feature = "ovnfs", unix))]
+impl Drop for Ovnfs {
+    fn drop(&mut self) {
+        if self.close().is_err() && self.started {
+            // Never walk or remove an active mount after a failed daemon stop.
+            if let Some(scratch) = self.scratch.take() { let _ = scratch.keep(); }
+        }
+    }
+}
+
+fn ovnfs_binary() -> Option<PathBuf> {
+    #[cfg(all(feature = "ovnfs", unix))]
+    { omgui_util::exec::which("ovnfs").and_then(|path| omgui_util::fs::canonicalize(path).ok()) }
+    #[cfg(not(all(feature = "ovnfs", unix)))]
+    { None }
+}
+
+enum Cleanup {
+    Git(&'static Backend),
+    #[cfg(all(feature = "ovnfs", unix))]
+    Ovnfs(Ovnfs),
 }
 
 pub fn backend_name() -> &'static str {
-    backends()[0].name
+    if ovnfs_binary().is_some() { "ovnfs" } else { WORKTREE.name }
 }
 
 #[cfg(windows)]
@@ -169,7 +235,7 @@ pub(crate) struct IsolatedCheckout {
     root: PathBuf,
     path: PathBuf,
     baseline: String,
-    backend: &'static Backend,
+    cleanup: Option<Cleanup>,
 }
 
 impl IsolatedCheckout {
@@ -178,19 +244,24 @@ impl IsolatedCheckout {
         let repo = toplevel(&source)?;
         let relative = source.strip_prefix(&repo).map_err(|e| error(e.to_string()))?.to_path_buf();
         let name = omgui_util::text::unique("omgui-sandbox");
-        let mut failure = error("no checkout backend");
-        for &backend in backends() {
-            match (backend.create)(&repo, &name) {
-                Ok(root) => {
-                    let mut checkout = Self { path: root.join(&relative), root, repo, name, baseline: String::new(), backend };
-                    overlay(&checkout.repo, &checkout.root)?;
-                    checkout.baseline = String::from_utf8_lossy(&checkout.stage(&["write-tree"])?).trim().to_owned();
-                    return Ok(checkout);
-                }
-                Err(e) => failure = e,
-            }
+        #[cfg(all(feature = "ovnfs", unix))]
+        if let Some(binary) = ovnfs_binary() {
+            let (daemon, root) = Ovnfs::open(binary, &repo, &name)?;
+            return Self::prepare(repo, name, root, &relative, Cleanup::Ovnfs(daemon));
         }
-        Err(failure)
+        let (root, backend) = match (WORKTREE.create)(&repo, &name) {
+            Ok(root) => (root, &WORKTREE),
+            Err(_) => ((CLONE.create)(&repo, &name)?, &CLONE),
+        };
+        Self::prepare(repo, name, root, &relative, Cleanup::Git(backend))
+    }
+
+    fn prepare(repo: PathBuf, name: String, root: PathBuf, relative: &Path, cleanup: Cleanup) -> Result<Self> {
+        let needs_overlay = matches!(cleanup, Cleanup::Git(_));
+        let mut checkout = Self { path: root.join(relative), root, repo, name, baseline: String::new(), cleanup: Some(cleanup) };
+        if needs_overlay { overlay(&checkout.repo, &checkout.root)?; }
+        checkout.baseline = String::from_utf8_lossy(&checkout.stage(&["write-tree"])?).trim().to_owned();
+        Ok(checkout)
     }
 
     pub(crate) fn path(&self) -> &Path { &self.path }
@@ -203,13 +274,24 @@ impl IsolatedCheckout {
     pub(crate) fn patch(&self) -> Result<Vec<u8>> {
         self.stage(&["diff", "--cached", "--binary", "--no-ext-diff", &self.baseline, "--"])
     }
+
+    fn remove(&mut self) -> Result<()> {
+        let Some(cleanup) = &mut self.cleanup else { return Ok(()) };
+        match cleanup {
+            Cleanup::Git(backend) => (backend.remove)(&self.repo, &self.name, &self.root)?,
+            #[cfg(all(feature = "ovnfs", unix))]
+            Cleanup::Ovnfs(daemon) => daemon.close()?,
+        }
+        self.cleanup = None;
+        Ok(())
+    }
+
+    pub(crate) fn close(mut self) -> Result<()> { self.remove() }
 }
 
 impl Drop for IsolatedCheckout {
     fn drop(&mut self) {
-        if self.root.exists() {
-            let _ = (self.backend.remove)(&self.repo, &self.name, &self.root);
-        }
+        let _ = self.remove();
     }
 }
 
@@ -334,4 +416,65 @@ pub fn patch_files(patch: &str) -> Vec<PatchFile> {
         }
     }
     files
+}
+
+#[cfg(all(test, feature = "ovnfs", unix))]
+mod ovnfs_tests {
+    use super::*;
+
+    fn git_output(dir: &Path, args: &[&str]) -> Vec<u8> {
+        checkout_output(git(dir).args(args)).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires real ovnfs and an unprivileged user able to mount its filesystem"]
+    fn real_ovnfs_checkout_isolated_patch_and_unmount() {
+        assert_eq!(backend_name(), "ovnfs", "ovnfs must be installed on PATH");
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git_output(root, &["init", "-q"]);
+        let source = root.join("src");
+        fs::create_dir(&source).unwrap();
+        let original = source.join("main.txt");
+        fs::write(&original, "original\n").unwrap();
+        fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        git_output(root, &["add", "."]);
+        git_output(root, &["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "baseline"]);
+        fs::write(&original, "staged\n").unwrap();
+        git_output(root, &["add", "src/main.txt"]);
+        fs::write(&original, "dirty\n").unwrap();
+        fs::write(source.join(".env"), "host-only secret\n").unwrap();
+        fs::write(source.join("draft.txt"), "untracked baseline\n").unwrap();
+        let source_config = fs::read(root.join(".git/config")).unwrap();
+        let source_index = fs::read(root.join(".git/index")).unwrap();
+
+        let checkout = IsolatedCheckout::create(&source).expect("real ovnfs must mount the checkout");
+        let Some(Cleanup::Ovnfs(daemon)) = &checkout.cleanup else { panic!("Git fallback is not ovnfs"); };
+        let mounted = daemon.mount.clone();
+        let state = daemon.state.clone();
+        assert_ne!(native_id(&mounted).unwrap().0, native_id(mounted.parent().unwrap()).unwrap().0, "not a separately mounted filesystem");
+        assert_eq!(fs::read_to_string(checkout.path().join("main.txt")).unwrap(), "dirty\n");
+        assert_eq!(fs::read_to_string(checkout.path().join("draft.txt")).unwrap(), "untracked baseline\n");
+        assert!(!checkout.path().join(".env").exists(), "ignored files must not be exposed to a worker");
+        fs::write(checkout.path().join("main.txt"), "worker\n").unwrap();
+        fs::write(checkout.path().join("new.txt"), "worker file\n").unwrap();
+        let patch = String::from_utf8(checkout.patch().unwrap()).unwrap();
+        assert!(patch.contains("-dirty\n") && patch.contains("+worker\n") && patch.contains("+worker file\n"), "{patch}");
+        assert!(!patch.contains("draft.txt") && !patch.contains("staged") && !patch.contains(".env"), "{patch}");
+        assert_eq!(fs::read_to_string(&original).unwrap(), "dirty\n");
+        assert_eq!(fs::read(root.join(".git/config")).unwrap(), source_config);
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), source_index);
+        checkout.close().expect("remove checkout and stop its daemon");
+        assert!(!mounted.exists() && !state.exists(), "the mount and its private state survived teardown");
+        assert!(!source.join("new.txt").exists(), "isolated changes reached the original");
+
+        // Dropping an aborted checkout must also leave no mount or guest edits.
+        let cancelled = IsolatedCheckout::create(&source).unwrap();
+        let Some(Cleanup::Ovnfs(daemon)) = &cancelled.cleanup else { panic!("Git fallback is not ovnfs"); };
+        let mounted = daemon.mount.clone();
+        fs::write(cancelled.path().join("main.txt"), "aborted\n").unwrap();
+        drop(cancelled);
+        assert!(!mounted.exists());
+        assert_eq!(fs::read_to_string(original).unwrap(), "dirty\n");
+    }
 }

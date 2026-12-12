@@ -32,6 +32,7 @@ const MAX_HEADER: u64 = 64 * 1024;
 const SYNC_PATCHES: usize = 64;
 const SYNC_DELAY: Duration = Duration::from_millis(200);
 const LOCK_WAIT: Duration = Duration::from_millis(100);
+const SNAPSHOT_RETRY_PATCHES: u64 = 64;
 
 #[derive(Clone, PartialEq, prost::Message)]
 struct Header {
@@ -436,6 +437,8 @@ struct Inner {
     last_record: Option<(u64, u64)>,
     version: u32,
     snapshots: Vec<Snapshot>,
+    snapshot_retry_at: u64,
+    snapshot_sync_warned: bool,
     pending: usize,
     oldest: Option<Instant>,
     damaged: bool,
@@ -503,6 +506,10 @@ impl Journal {
     pub(crate) fn append_batch<'a>(&self, patches: impl IntoIterator<Item = &'a Patch>) -> Result<()> {
         self.inner.locked().append_batch(patches.into_iter())
     }
+
+    /// Append a patch and report errors if a scheduled checkpoint was attempted.
+    /// A checkpoint error does not undo the append. Use `write_snapshot` to
+    /// explicitly checkpoint without waiting for the automatic retry window.
     pub fn append_applied(&self, patch: &Patch, dom: &Dom) -> Result<()> {
         if dom.seq() != patch.seq {
             return fail(Errc::InvalidArgument, format!("the DOM is at seq {}, the patch at seq {}", dom.seq(), patch.seq));
@@ -629,7 +636,17 @@ impl Persist for Arc<Journal> {
     fn append(&mut self, patch: &Patch) -> Result<()> { Journal::append(self, patch) }
     fn append_batch(&mut self, patches: &[Patch]) -> Result<()> { Journal::append_batch(self, patches) }
     fn applied(&mut self, dom: &Dom) {
-        let _ = self.inner.locked().snapshot_if_due(dom);
+        self.inner.locked().automatic_snapshot(&self.session_id, dom);
+    }
+}
+
+fn report_checkpoint_error(session: &str, seq: u64, message: &str, error: &Error) {
+    if tracing::enabled!(tracing::Level::WARN) {
+        tracing::warn!(%session, seq, %error, "{message}");
+    } else {
+        // The Electron addon can run without a Rust tracing subscriber.
+        // Diagnostic output must never turn a stored patch into a failed commit.
+        let _ = writeln!(io::stderr().lock(), "{message} (session {session}, revision {seq}): {error}");
     }
 }
 
@@ -739,10 +756,44 @@ impl Inner {
         Ok(())
     }
 
-    fn snapshot_if_due(&mut self, dom: &Dom) -> Result<()> {
+    fn snapshot_due(&self) -> bool {
         let every = self.options.snapshot_every;
         let last = self.snapshots.last().map_or(0, |s| s.seq);
-        if every > 0 && self.last_seq - last >= every { self.write_snapshot(dom) } else { Ok(()) }
+        every > 0 && self.last_seq - last >= every
+    }
+
+    fn snapshot_if_due(&mut self, dom: &Dom) -> Result<()> {
+        if !self.snapshot_due() { return Ok(()); }
+        let seq = self.last_seq;
+        if seq < self.snapshot_retry_at {
+            // A due checkpoint syncs the journal before writing the snapshot.
+            // Keep that durability guarantee during the cooldown.
+            return self.sync().context("sync the session journal during checkpoint backoff");
+        }
+        let result = self.write_snapshot(dom);
+        // A pruning error follows a successful write and does not change its schedule.
+        if result.is_err() && self.snapshot_due() {
+            self.snapshot_retry_at = seq.saturating_add(SNAPSHOT_RETRY_PATCHES);
+        }
+        result
+    }
+
+    fn automatic_snapshot(&mut self, session: &str, dom: &Dom) {
+        let seq = self.last_seq;
+        let in_backoff = seq < self.snapshot_retry_at;
+        match self.snapshot_if_due(dom) {
+            Ok(()) => self.snapshot_sync_warned = false,
+            Err(error) if !in_backoff => {
+                let message = if self.snapshot_due() { "Session journal checkpoint failed" }
+                    else { "Could not prune an old session journal checkpoint" };
+                report_checkpoint_error(session, seq, message, &error);
+            }
+            Err(error) if !self.snapshot_sync_warned => {
+                report_checkpoint_error(session, seq, "Session journal sync failed during checkpoint backoff", &error);
+                self.snapshot_sync_warned = true;
+            }
+            Err(_) => {}
+        }
     }
 
     fn write_snapshot(&mut self, dom: &Dom) -> Result<()> {
@@ -754,6 +805,8 @@ impl Inner {
         self.sync()?;
         let snapshot = Snapshot::write(&self.dir, dom, self.end, prev)?;
         self.snapshots.push(snapshot);
+        self.snapshot_retry_at = 0;
+        self.snapshot_sync_warned = false;
         while self.snapshots.len() > self.options.keep_snapshots.max(1) {
             let old = self.snapshots.remove(0);
             match fs::remove_file(&old.path) {

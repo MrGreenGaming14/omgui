@@ -23,7 +23,7 @@ fn application(directory: &std::path::Path) -> (Application, ScriptedAdapter) {
 }
 
 async fn controls(app: &Application, id: &str, catalog: bool) -> Value {
-    serde_json::to_value(app.session_controls(Some(id), Some("different-harness"), catalog).await.unwrap()).unwrap()
+    serde_json::to_value(app.session_controls(Some(id), Some("different-harness"), catalog, None).await.unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -69,7 +69,7 @@ async fn launch_and_permission_picks_are_local_and_offline_model_pick_waits_for_
     let mut first = config("first");
     app.configure_session_launch("fixture", &mut first, LaunchChoices {
         model: Some("example/small".into()), permission: Some("write".into()), ..Default::default()
-    }).unwrap();
+    }).await.unwrap();
     app.start("fixture", first).await.unwrap();
     let second = app.start("fixture", config("second")).await.unwrap();
     let first_controls = controls(&app, "first", true).await;
@@ -105,6 +105,48 @@ async fn launch_and_permission_picks_are_local_and_offline_model_pick_waits_for_
     assert_eq!(controls(&reopened, "first", false).await["modelPending"], false);
     assert!(reopened.config().load().unwrap().harness.approval_modes.is_empty());
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn live_effort_is_validated_against_the_selected_model_and_projects_alternatives() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Application::open_local(directory.path().to_owned(), NodeKey([6; 32]), "local".into()).unwrap();
+    let harness = ScriptedAdapter::new("fixture")
+        .capabilities(Capabilities::builder().model_switch(ModelSwitch::PerTurn).effort().build())
+        .models(&[("example/reasoner", &["low", "medium", "high"]), ("example/plain", &[])]).effort();
+    app.register_adapter(Arc::new(harness.clone()), MODES);
+    app.start("fixture", SessionConfig { session_id: "s".into(), cwd: directory.path().to_owned(),
+        model: Some("example/reasoner".into()), effort: Some("medium".into()), ..Default::default() }).await.unwrap();
+    let state = controls(&app, "s", true).await;
+    assert_eq!(state["effort"], "medium");
+    assert_eq!(state["models"][1]["efforts"], json!(["low", "medium", "high"]));
+    app.set_session_control("s", Selection::Effort("low".into())).await.unwrap();
+    assert_eq!(controls(&app, "s", false).await["effort"], "low");
+    app.set_session_control("s", Selection::Model("example/plain".into())).await.unwrap();
+    let error = app.set_session_control("s", Selection::Effort("high".into())).await.unwrap_err();
+    assert_eq!(error.code, Errc::Unsupported);
+    assert_eq!(harness.seen().calls, ["effort:low", "model:example/plain"]);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_mode_uses_the_plan_access_gate_without_changing_permissions() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, _) = application(directory.path());
+    let mut configuration = SessionConfig { session_id: "plan".into(), cwd: directory.path().to_owned(), ..Default::default() };
+    app.configure_session_launch("fixture", &mut configuration, LaunchChoices {
+        mode: Some("plan".into()), permission: Some("write".into()), ..Default::default()
+    }).await.unwrap();
+    let error = app.start("fixture", configuration).await.err().expect("Plan cannot launch with Auto-edit access");
+    assert_eq!(error.code, Errc::PermissionDenied);
+    app.start("fixture", SessionConfig { session_id: "chat".into(), cwd: directory.path().to_owned(), ..Default::default() }).await.unwrap();
+    app.set_session_control("chat", Selection::Mode("plan".into())).await.unwrap();
+    let state = controls(&app, "chat", false).await;
+    assert_eq!(state["mode"], "plan");
+    assert_eq!(state["permission"], "always-ask");
+    app.set_session_control("chat", Selection::Mode("normal".into())).await.unwrap();
+    assert_eq!(controls(&app, "chat", false).await["mode"], "normal");
+    app.shutdown().await.unwrap();
 }
 
 #[cfg(unix)]

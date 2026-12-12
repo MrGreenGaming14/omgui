@@ -3,6 +3,11 @@ import type {Request} from './ipc';
 export const MAX_RULE_BYTES = 256 * 1024;
 export const CHAT_LINE_LENGTH_MIN = 20;
 export const CHAT_LINE_LENGTH_MAX = 240;
+/** Chat transcript text size, as an integer percentage of the theme's size. */
+export const CHAT_TEXT_SIZE_MIN = 80;
+export const CHAT_TEXT_SIZE_MAX = 200;
+export const CHAT_TEXT_SIZE_STEP = 10;
+export const CHAT_TEXT_SIZE_DEFAULT = 100;
 
 export type DocumentTab = 'rules' | 'agents' | 'skills';
 export type DocumentKind = DocumentTab | 'instructions';
@@ -17,14 +22,31 @@ export interface ModelRoleEdit {role: string; before: Selectors; after: Selector
 
 export type BusySendMode = 'queue' | 'steer';
 
+export interface InteropLimits {depth: string; children: string; live: string}
+
+const maxInteropLimit = '9223372036854775807';
+export function parseInteropLimit(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!/^\+?\d+$/.test(text)) return null;
+  const digits = text.replace(/^\+?0*/, '') || '0';
+  return digits.length < maxInteropLimit.length ||
+    digits.length === maxInteropLimit.length && digits <= maxInteropLimit ? digits : null;
+}
+
 export interface PreferencesSettings {
   defaultHarness: string;
   colorScheme: 'light' | 'dark' | null;
   reduceMotion: boolean | null;
   chatLineLength: number | null;
+  chatTextSize: number;
   busyMessageMode: BusySendMode;
   interopEnabled: boolean;
-  harnesses: {id: string; label: string; appRules: boolean | null}[];
+  interopLimits: InteropLimits;
+  harnesses: {
+    id: string; label: string; appRules: boolean | null;
+    interopInject: boolean | null; interopTarget: boolean | null; interopRestriction: string | null;
+  }[];
 }
 export interface ConfiguredTools {
   servers: {name: string; enabled: boolean}[];
@@ -35,8 +57,11 @@ export type SettingEdit =
   | {kind: 'colorScheme'; value: PreferencesSettings['colorScheme']}
   | {kind: 'reduceMotion'; value: boolean | null}
   | {kind: 'chatLineLength'; value: number | null}
+  | {kind: 'chatTextSize'; value: number}
   | {kind: 'busyMessageMode'; value: BusySendMode}
   | {kind: 'interopEnabled'; value: boolean}
+  | {kind: 'interopHarness'; harness: string; injection: boolean; value: boolean}
+  | {kind: 'interopLimits'; value: InteropLimits}
   | {kind: 'appRules'; harness: string; value: boolean};
 export interface PreferencesApi {
   preferencesChooseProject(): Promise<PreferencesProject | null>;
@@ -134,7 +159,7 @@ function modelRoleEdit(value: unknown): ModelRoleEdit {
 }
 
 function settingEdit(raw: unknown): SettingEdit {
-  const {kind, value, harness} = record(raw);
+  const {kind, value, harness, injection} = record(raw);
   switch (kind) {
     case 'defaultHarness': return {kind, value: identifier(value)};
     case 'colorScheme':
@@ -147,12 +172,29 @@ function settingEdit(raw: unknown): SettingEdit {
       if (value === null || typeof value === 'number' && Number.isInteger(value) &&
           value >= CHAT_LINE_LENGTH_MIN && value <= CHAT_LINE_LENGTH_MAX) return {kind, value};
       break;
+    case 'chatTextSize':
+      if (typeof value === 'number' && Number.isInteger(value) && value >= CHAT_TEXT_SIZE_MIN &&
+          value <= CHAT_TEXT_SIZE_MAX && value % CHAT_TEXT_SIZE_STEP === 0) return {kind, value};
+      break;
     case 'busyMessageMode':
       if (value === 'queue' || value === 'steer') return {kind, value};
       break;
     case 'interopEnabled':
       if (typeof value === 'boolean') return {kind, value};
       break;
+    case 'interopHarness':
+      if (typeof injection === 'boolean' && typeof value === 'boolean') {
+        return {kind, value, harness: identifier(harness), injection};
+      }
+      break;
+    case 'interopLimits': {
+      const limits = record(value);
+      const depth = parseInteropLimit(limits.depth);
+      const children = parseInteropLimit(limits.children);
+      const live = parseInteropLimit(limits.live);
+      if (depth !== null && children !== null && live !== null) return {kind, value: {depth, children, live}};
+      break;
+    }
     case 'appRules':
       if (typeof value === 'boolean') return {kind, value, harness: identifier(harness)};
   }

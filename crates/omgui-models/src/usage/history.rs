@@ -55,7 +55,7 @@ fn parse(json: &str) -> Result<Usage, String> {
             }
         }).collect();
         provider_entry(&mut report.providers, provider).accounts.push(Account {
-            label, email, source: AccountSource::Report, reset_target: None, limits, resets: (0, 0),
+            label, email, source: AccountSource::Report, reset_target: None, reset_reported_at: None, limits, resets: (0, 0),
         });
     }
     Ok(report)

@@ -13,6 +13,8 @@ export const localImages = [
     base64: 'UklGRh4AAABXRUJQVlA4TBEAAAAvAYAAAAdQqFIUvv+BiOh/AAA='},
 ];
 const missing = {file: 'moon.webp', alt: 'Missing moon diagram'};
+// A non-square landscape exercises letterboxing and makes inline captures readable.
+const landscape = 'iVBORw0KGgoAAAANSUhEUgAAAIAAAABQBAMAAAAjLmDXAAAAElBMVEX/////9a2Az+OVx2YrjnYqY4DsV1jWAAABo0lEQVR42u3UQW6DMBCF4SekHICegEbyCcwJIncfIeb+VynghGB7zIztBZuM1C4sz5efNA3ujYMv8AUuAfr+pwno+0hA+X4olAG/HuivA177x2fggaEVQHf6BMdnYIEBaAMAPkELLAF8ghZY99kEJbAF4Fb/V4CfamB4AV3tJxHIJ2gAH0BPPkHx37gs0/qzEFXfB8OySritv6mr+UbaNp8eoIrvROMBv09TOUDhFAMmAqZSgKg4AWcBmgScBhQCaYDiGXAawCSYPEDs3JNPWg4wPDCln7QMQKRIMMkRhIAoIUUhBQS3TXoGKSBIYFSIAYfL3CHEgE+C4U4hB+yvxrqQA96AYcvwkAP8TcOfw7mHFOATMvICOPdHcgL/Is5tgHNyAnc6ux2QiCmzfgDkiqQ+BoqIfScA5HczqGcAHTEfF2JAQYTXU0Ag4ssccELMTgdk/iAzczEHcAR7LQ/ExHoylgFHYqm364xlwPvdnP02RwiAJ2w0RYCz3KgBmx0NYM9HAKxixixgtTNygC0aNG3HgK0YNG1/AFs9aNpeAds41wP/x2IEImazlMsAAAAASUVORK5CYII=';
 const svg = {file: 'active.svg', alt: 'Unsupported vector'};
 
 export function localImageReply(folder) {
@@ -27,7 +29,7 @@ export async function seedLocalImages(folder) {
     ...localImages.map(({file, base64}) => writeFile(join(folder, file), Buffer.from(base64, 'base64'))),
     writeFile(join(folder, svg.file), '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'),
   ]);
-  return Buffer.from(localImages[0].base64, 'base64');
+  return [Buffer.from(localImages[0].base64, 'base64'), Buffer.from(landscape, 'base64')];
 }
 
 export async function exerciseLocalImages(contents, folder, setTheme, {
@@ -37,7 +39,7 @@ export async function exerciseLocalImages(contents, folder, setTheme, {
     const {width, height, format, rgba} = image;
     await open();
     const rendered = await expectPage(contents, `decoded ${format} from ${label}`, ({visible, name}, width, height) => {
-      const canvas = document.querySelector('canvas[role="img"]');
+      const canvas = document.querySelector('dialog[open] canvas[role="img"]');
       if (!canvas?.width) return null;
       const inspector = canvas.closest('dialog[open]');
       const status = [...(inspector?.querySelectorAll('[role="status"]') ?? [])]
@@ -67,6 +69,18 @@ export async function exerciseLocalImages(contents, folder, setTheme, {
   for (const theme of ['light', 'dark']) {
     setTheme(theme);
     await expectPage(contents, `${theme} theme`, (_page, variant) => document.documentElement.dataset.theme === variant, theme);
+    if (theme === 'dark') pressKey(contents, 'End');
+    const pixels = await expectPage(contents, 'both sent PNGs before opening the inspector', ({button, transcript, visible}) => {
+      const canvases = ['Open image 1', 'Open image 2'].map(label => button(label, transcript)?.querySelector('canvas'));
+      if (canvases.some(canvas => !canvas?.width || !visible(canvas) || !canvas.clientWidth || !canvas.clientHeight)) return null;
+      const composerTop = document.querySelector('.composer-area').getBoundingClientRect().top;
+      if (canvases.some(canvas => canvas.getBoundingClientRect().bottom > composerTop)) return null;
+      return canvases.map(canvas => [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data]);
+    });
+    assert.deepEqual(pixels, [localImages[0].rgba, [128, 207, 227, 255]]);
+    // Canvas reads are synchronous, but capturePage samples the last composited frame.
+    await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    await screenshot(contents, `sent-image-${theme}`);
     for (const {file, alt} of [missing, svg]) {
       const reason = file === missing.file ? 'File not found' : 'Only still PNG, JPEG, and WebP';
       await expectPage(contents, `named fallback without Open for ${file}`, ({button, transcript}, file, alt, reason) =>

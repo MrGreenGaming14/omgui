@@ -34,15 +34,18 @@ function prepareDocument(child: Document, title: string) {
   }
   const source = document.documentElement;
   const target = child.documentElement;
+  const chatProperties = ['--omgui-chat-width', '--omgui-chat-text-scale'];
   function syncTheme() {
     for (const name of themeAttributes) {
       const value = source.getAttribute(name);
       if (value === null) target.removeAttribute(name);
       else target.setAttribute(name, value);
     }
-    const chatWidth = source.style.getPropertyValue('--omgui-chat-width');
-    if (chatWidth) target.style.setProperty('--omgui-chat-width', chatWidth);
-    else target.style.removeProperty('--omgui-chat-width');
+    for (const name of chatProperties) {
+      const value = source.style.getPropertyValue(name);
+      if (value) target.style.setProperty(name, value);
+      else target.style.removeProperty(name);
+    }
   }
   syncTheme();
   const observer = new MutationObserver(syncTheme);

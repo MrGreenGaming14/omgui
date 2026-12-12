@@ -239,9 +239,10 @@ impl Application {
     }
 
     pub(super) async fn prepare_native_interop(&self, harness: &str, config: &mut SessionConfig) -> Result<()> {
-        let caps = self.require_adapter(harness)?.adapter.capabilities();
+        let adapter = self.require_adapter(harness)?.adapter;
+        let caps = adapter.capabilities();
         if config.delegated_access.is_none() && (caps.mcp_servers || harness == "omp" && caps.has(Feature::McpPluginDirs))
-            && self.config().load()?.interop.inject(harness)
+            && adapter.interop_restriction().is_none() && self.config().load()?.interop.inject(harness)
         {
             self.ensure_interop_host().await?;
         }
@@ -260,6 +261,7 @@ impl Application {
         let reg = self.require_adapter(harness)?;
         let id = config.session_id.clone();
         if let Some(access) = config.delegated_access {
+            if let Some(reason) = reg.adapter.interop_restriction() { return fail(Errc::Unsupported, reason); }
             config.delegated_access = Some(access.for_child(None, reg.adapter.delegation_access())?);
         }
         let app_plan = config.mode == Some(SessionMode::Plan) && !reg.adapter.capabilities().has(Feature::PlanMode);
@@ -328,6 +330,9 @@ impl Application {
             config.delegated_access = dom.root().and_then(|root| root.str_attr(attr::DELEGATED_ACCESS))
                 .map(|saved| AccessLevel::parse(saved).unwrap_or(AccessLevel::ReadOnly).for_child(requested_ceiling, reg.adapter.delegation_access()))
                 .or_else(|| requested_ceiling.map(|requested| requested.for_child(None, reg.adapter.delegation_access()))).transpose()?;
+            if config.delegated_access.is_some() && let Some(reason) = reg.adapter.interop_restriction() {
+                return fail(Errc::Unsupported, reason);
+            }
             let ceiling = config.delegated_access;
             persist_ceiling(self, id, &live.writer, ceiling, None)?;
             if live.writer.seq() != dom.seq() { dom = live.writer.with_dom(Dom::clone); }

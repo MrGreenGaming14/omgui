@@ -121,6 +121,7 @@ async fn subagent_mcp_is_caller_scoped_and_attributes_same_harness_work() {
     }
     let tools = |name| manager.tools(name, &allow_all).unwrap();
     assert!(!tools("omp").iter().any(|tool| tool.name == "subagent"));
+    assert!(!tools("claude").iter().any(|tool| tool.name == "task_question"));
     assert!(tools("omp").iter().any(|tool| tool.name == "delegate"));
     assert!(tools("claude").iter().any(|tool| tool.name == "subagent"));
     let args = json!({"task":"Review this", "mode":"wait", "request_id":"review"});
@@ -156,6 +157,85 @@ async fn subagent_mcp_is_caller_scoped_and_attributes_same_harness_work() {
     assert_eq!(root.int_attr(attr::PARENT_CALL), i64::try_from(call.0).ok());
     let foreign = to_output(run("omp", "task_status", json!({"id":id})).await.unwrap());
     assert!(foreign.is_error && foreign.joined_text().contains("task_not_found"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn waiting_mcp_child_holds_a_slot_can_ask_and_releases_it_when_stopped() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = application(directory.path());
+    let adapter = ScriptedAdapter::new("claude").capabilities(Capabilities::builder().mcp_servers().build())
+        .with_delegation_access(&[AccessLevel::ReadOnly]).with_question();
+    app.register_adapter(Arc::new(adapter.clone()), &[]);
+    app.config().edit(|config| config.interop.max_children = 1).unwrap();
+    app.ensure_interop_host().await.unwrap();
+    start(&app, directory.path(), "parent").await;
+    let args = json!({"harness":"claude", "task":"Review the orchard", "mode":"async"});
+    running_call(&app, "parent", "delegate", &args);
+    let (child, mut updates, _) = app.delegate("parent", serde_json::from_value(args).unwrap()).await.unwrap();
+    until(|| app.snapshot(&child).ok()?.iter().find(|node| node.is_waiting_decision()).map(|node| node.id)).await;
+
+    let config = &adapter.seen().configs[0];
+    let loa = config.mcp_servers.iter().find(|server| server.name == "loa").unwrap();
+    let manager = Manager::new(Options::default()).unwrap();
+    manager.add(ServerSpec::new("child", loa.transport.clone()).unwrap()).unwrap();
+    let mut status = manager.watch("child").unwrap();
+    tokio::time::timeout(Duration::from_secs(4), status.wait_for(|status| *status == Status::Running)).await.unwrap().unwrap();
+    assert!(manager.tools("child", &allow_all).unwrap().iter().any(|tool| tool.name == "task_question"));
+    let question = json!({"question":"Which row?"});
+    let (_, answered) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(
+            async {
+                let decision = until(|| app.snapshot(&child).ok()?.iter().find(|node| node.text == "Which row?").map(|node| node.id)).await;
+                app.answer(&child, decision, Answer { values: vec!["West".into()], by: "user".into(), ..Default::default() }).await.unwrap();
+            },
+            manager.call_tool("child", "task_question", question.as_object().cloned(), &allow_all),
+        )
+    }).await.unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&to_output(answered.unwrap()).joined_text()).unwrap(),
+        json!({"answers":["West"]}));
+
+    let follow_up = json!({"harness":"claude", "task":"Review the station", "mode":"async"});
+    running_call(&app, "parent", "delegate", &follow_up);
+    let result = call(&app.interop_tools(), CallCtx {session_id: "parent".into(), ..Default::default()}, "delegate", follow_up.clone()).await.unwrap();
+    let error: serde_json::Value = serde_json::from_str(&result.joined_text()).unwrap();
+    assert!(result.is_error);
+    assert_eq!(error["code"], "too_many_children");
+    assert!(error["message"].as_str().unwrap().contains("stop one of your children"));
+    let job = app.snapshot("parent").unwrap();
+    app.stop_session_job("parent", task_job(&job, &child).unwrap().id.0).await.unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap().clone();
+    assert_eq!(stopped["status"], "cancelled");
+    let (next, _, _) = app.delegate("parent", serde_json::from_value(follow_up).unwrap()).await.unwrap();
+    assert_ne!(next, child);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn configured_opt_in_cannot_override_adapter_interop_restrictions() {
+    use omgui_harness::registry;
+
+    let directory = tempfile::tempdir().unwrap();
+    let app = application(directory.path());
+    app.ensure_interop_host().await.unwrap();
+    start(&app, directory.path(), "parent").await;
+    for harness in ["antigravity", "opencode"] {
+        let registered = registry::find(harness).unwrap();
+        let adapter = (registered.build)(&Default::default(), Some(directory.path().join("not-installed")));
+        app.register_adapter(adapter, registered.traits.approval_modes);
+        app.config().edit(|config| {
+            config.interop.allow(harness, true, true);
+            config.interop.allow(harness, false, true);
+        }).unwrap();
+        let mut config = SessionConfig { session_id: harness.to_owned(), cwd: directory.path().into(), ..Default::default() };
+        app.prepare_interop(harness, &mut config);
+        assert!(config.mcp_servers.is_empty(), "{harness} must never receive the app bearer");
+        let args = json!({"harness":harness, "task":"Review the orchard"});
+        running_call(&app, "parent", "delegate", &args);
+        assert!(matches!(app.delegate("parent", serde_json::from_value(args).unwrap()).await, Err("target_interop_restricted")));
+    }
+    let Some(Reply::Capabilities(capabilities)) = app.interop("parent", Operation::Capabilities).await else { panic!("no capability reply") };
+    assert_eq!(capabilities["targets"], json!([]));
     app.shutdown().await.unwrap();
 }
 

@@ -49,7 +49,7 @@ impl Cancel {
         (Self { state }, CancelTrigger(trigger))
     }
 
-    pub fn is_cancelled(&self) -> bool { *self.state.borrow() }
+    pub fn is_cancelled(&self) -> bool { *self.state.borrow() || self.state.has_changed().is_err() }
 
     /// Resolve once cancellation is signalled or the frontend is gone.
     pub async fn cancelled(&mut self) {
@@ -267,7 +267,7 @@ impl SandboxService {
              calls stay on this host. Returns the worker's final message. With isolation (the workspace must be a \
              git repository) the worker works on an isolated checkout and the result carries `patch`, a unified \
              diff of its changes, while the workspace stays untouched. Without isolation the worker changes the \
-             workspace itself.\nSandboxes available here:\n{}",
+             workspace itself.\nSandbox providers for this session:\n{}",
             available.join("\n")
         );
         let kinds: Vec<SandboxKind> = offered.into_iter().map(|(kind, _)| kind).collect();
@@ -367,7 +367,7 @@ impl Task {
         }
         let mut outcome = Outcome { task: self, run, done: false };
         let name = format!("omgui-sbx-{}-{started:x}-{run}", std::process::id());
-        let result = self.work(name, worker, args).await;
+        let result = self.work(name, worker, args, &ctx).await;
         outcome.done = true;
         self.emit(match &result {
             Ok(result) => SandboxEvent::Finished { run, final_message: result.final_message.clone(), patch: result.patch.clone() },
@@ -384,34 +384,72 @@ impl Task {
         Ok(())
     }
 
-    async fn work(&self, name: String, worker: String, args: SandboxTaskArgs) -> Result<SandboxTaskResult> {
+    async fn interruptible<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        if let Some(mut cancel) = self.cancel.clone() {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => fail(Errc::Cancelled, "the session that admitted this sandbox closed or rebound"),
+                result = work => result,
+            }
+        } else {
+            work.await
+        }
+    }
+
+    async fn work(&self, name: String, worker: String, args: SandboxTaskArgs, ctx: &CallCtx) -> Result<SandboxTaskResult> {
         self.check_cancel()?;
-        let checkout = if args.isolation { Some(IsolatedCheckout::create(&self.template.cwd)?) } else { None };
+        if self.admitted {
+            self.interruptible(provider::ensure_ready(&self.machine, args.kind)).await?;
+        }
+        let checkout = if args.isolation {
+            let cwd = self.template.cwd.clone();
+            Some(tokio::task::spawn_blocking(move || IsolatedCheckout::create(&cwd)).await
+                .map_err(|e| Error::new(Errc::Io, format!("creating isolated checkout: {e}")))??)
+        } else {
+            None
+        };
         let workspace = checkout.as_ref().map_or(self.template.cwd.as_path(), IsolatedCheckout::path);
         let spec = SandboxSpec { name, workspace: workspace.to_path_buf(), env: Vec::new(), options: args.options.clone() };
-        let mut sandbox = provider::start(&self.machine, args.kind, spec).await?;
-        if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
-            let _ = sandbox.stop().await;
-            return fail(Errc::Cancelled, "the session that admitted this sandbox closed or rebound");
-        }
+        self.check_cancel()?;
+        if let Some(check) = &self.check { check(ctx)?; }
+        // Docker completes its bounded create request before handling a normal cancellation,
+        // so it removes the container only after daemon-side creation has finished.
+        let start = provider::start(&self.machine, args.kind, spec);
+        let mut sandbox = if matches!(args.kind, SandboxKind::Firecracker | SandboxKind::Vm) {
+            self.interruptible(start).await?
+        } else {
+            start.await?
+        };
         let (copied, channel) = (sandbox.mode == WorkspaceMode::Copied, sandbox.channel.take());
         let result = async {
+            self.check_cancel()?;
             let channel = channel.ok_or_else(|| Error::new(Errc::Closed, "the sandbox stub disconnected"))?;
-            let client = Arc::new(StubClient::connect(channel).await?);
-            let base = if copied { Some(sync::copy_in(&client, workspace).await?) } else { None };
+            let client = Arc::new(self.interruptible(async {
+                tokio::time::timeout(std::time::Duration::from_secs(90), StubClient::connect(channel)).await
+                    .map_err(|_| Error::new(Errc::Io, format!("{}: no sandbox stub handshake within 90 s", args.kind)))?
+            }).await?);
+            let base = if copied { Some(self.interruptible(sync::copy_in(&client, workspace)).await?) } else { None };
             let harness_dir = tempfile::tempdir()?;
             let final_message = self.run_worker(sandbox_tools(&client), &worker, harness_dir.path(), args).await?;
+            self.check_cancel()?;
             if let Some(base) = &base {
-                sync::copy_out(&client, workspace, base).await?;
+                self.interruptible(sync::copy_out(&client, workspace, base)).await?;
             }
-            client.shutdown().await?;
+            self.interruptible(client.shutdown()).await?;
             let patch = checkout.as_ref().map(IsolatedCheckout::patch).transpose()?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
             Ok::<_, Error>(SandboxTaskResult { session_id: worker, final_message, patch })
         }
         .await;
         let stopped = sandbox.stop().await;
-        let result = result?;
-        stopped.map(|()| result)
+        let closed = if let Some(checkout) = checkout {
+            tokio::task::spawn_blocking(move || checkout.close()).await
+                .map_err(|e| Error::new(Errc::Io, format!("removing isolated checkout: {e}")))?
+        } else {
+            Ok(())
+        };
+        stopped?;
+        closed?;
+        result
     }
 
     async fn run_worker(&self, tools: Vec<ToolSpec>, session_id: &str, harness_cwd: &Path, args: SandboxTaskArgs) -> Result<Option<String>> {

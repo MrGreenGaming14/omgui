@@ -392,6 +392,24 @@ test('sandbox patch application requires activation and accepts only a retained 
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxRunApply', 3]]);
 });
 
+test('saving sandbox guest files requires a gesture and refuses disguised paths', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => null);
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+  const settings = {
+    dockerImage: '', dockerNetwork: false, sshHosts: [], firecrackerKernel: '',
+    firecrackerRootfs: '', vmDisk: '/test/guest disk.raw', vmKernel: '',
+  };
+  await assert.rejects(api.sandboxSave(settings), /requires a user gesture/);
+  active = true;
+  for (const disk of ['guest\nfile', 'guest\u202Efile', 'guest\0file']) {
+    await assert.rejects(api.sandboxSave({...settings, vmDisk: disk}), /QEMU disk path/);
+  }
+  assert.equal(invoke.mock.callCount(), 0);
+  await api.sandboxSave(settings);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxSave', settings]]);
+});
+
 test('a failing detached gesture lookup rejects instead of reaching privileged IPC', async () => {
   const invoke = mock.fn(async () => assert.fail('Unexpected asynchronous IPC'));
   const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => false, () => {

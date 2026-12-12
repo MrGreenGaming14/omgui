@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId};
+use omgui_contracts_base::session::is_summary_neutral_progress;
 use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig};
-use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, TurnStatus, attr};
+use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, Patch, TurnStatus, attr};
 use omgui_session::hooks::SMALL_MODEL;
 
 use omgui_ui_core::app::{App, Message};
@@ -72,9 +73,15 @@ fn apply(dom: &mut Dom, event: Event) -> omgui_util::error::Result<Option<Arc<Pa
 /// Runs the features that observe a session change, in the order they ran before the split.
 fn react(app: &mut App, change: &Change) -> Task<Message> {
     let observers = observers(app);
-    if let Change::Patch(_, patch) = change
-        && matches!(patch.op, Op::Append { .. })
+    if let Change::Patch(id, patch) = change
+        && let Op::Append { text } = &patch.op
     {
+        // Append notifications stay on the fast path, but a streamed user
+        // prompt can supply the fallback title. Don't rely on a later Set to
+        // catch the sidebar up to that title.
+        if !text.is_empty() && app.sessions().get(id.as_str()).and_then(|s| s.dom.get(patch.node)).is_some_and(Node::is_user_message) {
+            sync_summary(app, id);
+        }
         return Task::batch([(observers.chat)(app, change), (observers.appended)(app, change)]);
     }
     let id = match change {
@@ -82,7 +89,11 @@ fn react(app: &mut App, change: &Change) -> Task<Message> {
         Change::Loaded(id) | Change::Patch(id, _) | Change::Closed(id) => Some(id),
         Change::TurnStarted { session, .. } | Change::TurnEnded { session, .. } | Change::DecisionWaiting { session, .. } | Change::DecisionAnswered { session, .. } | Change::Compaction { session, .. } => Some(session),
     };
-    if let Change::Loaded(id) | Change::Patch(id, _) | Change::Activated(Some(id)) = change { sync_summary(app, id) }
+    match change {
+        Change::Loaded(id) | Change::Activated(Some(id)) => sync_summary(app, id),
+        Change::Patch(id, patch) if !is_summary_neutral_progress(patch) => sync_summary(app, id),
+        _ => {}
+    }
     if id.and_then(|id| app.sessions().get(id.as_str())).is_some_and(|s| !s.is_local()) {
         return Task::batch([(observers.chat)(app, change), (observers.decisions)(app, change)]);
     }

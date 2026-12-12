@@ -3,8 +3,9 @@ import {randomBytes} from 'node:crypto';
 import {parseNoteProject} from '../shared/notes';
 import {parseProjectOverview, parseProjectSummaries, projectsRequests} from '../shared/projects';
 import type {DesktopHandle} from './feature-host';
+import type {SessionStartNative} from './sessionStart';
 
-export interface ProjectsNative {
+export interface ProjectsNative extends Pick<SessionStartNative, 'projectSessionFolder'> {
   listProjects(dataDir: string): Promise<string>;
   projectOverview(dataDir: string, project: string): Promise<string>;
   createProject(dataDir: string, name: string, folder: string, instructions: string): Promise<string>;
@@ -38,6 +39,10 @@ export function registerProjects(
 
   handle(projectsRequests.listProjects, async () =>
     parseProjectSummaries(await native.listProjects(dataDir)));
+  handle(projectsRequests.projectWorkspace, async (_window, project) => {
+    const {folder, available} = await native.projectSessionFolder(dataDir, project);
+    return {folder: folder ?? null, available};
+  });
   handle(projectsRequests.projectOverview, async (_window, project) =>
     parseProjectOverview(await native.projectOverview(dataDir, project)));
   handle(projectsRequests.chooseProjectFolder, async (window) => {
