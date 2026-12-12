@@ -15,6 +15,33 @@ export function isPlainRecord(value: unknown): value is Json {
   return proto === Object.prototype || proto === null;
 }
 
+export function plainRecord(value: unknown, label: string): Json {
+  if (!isPlainRecord(value)) throw new TypeError(`Invalid ${label}`);
+  return value;
+}
+
+type ReplyFields<T> = {[K in keyof T]: (value: unknown, label: string) => T[K]};
+export type Decoded<F extends ReplyFields<Json>> = {[K in keyof F]: ReturnType<F[K]>};
+
+/** Only declared fields cross the native reply boundary. Request keys are checked separately. */
+export function project<T>(fields: ReplyFields<T>, value: unknown, label: string): T {
+  const source = plainRecord(value, label);
+  const result = {} as T;
+  for (const key in fields) {
+    if (Object.hasOwn(fields, key)) result[key] = fields[key](source[key], label);
+  }
+  return result;
+}
+
+export function oneOf<T extends string>(...choices: T[]) {
+  return (value: unknown, label: string): T => {
+    for (const choice of choices) {
+      if (value === choice) return choice;
+    }
+    throw new TypeError(`Invalid ${label}`);
+  };
+}
+
 /** Closed inputs also reject symbols and non-enumerable extras. */
 export function exactRecord(value: unknown, keys: readonly string[], message: string, optional?: string): Json {
   if (!isPlainRecord(value)) throw new TypeError(message);
@@ -43,6 +70,11 @@ export function int(value: unknown, min: number, max: number, label: string): nu
 
 export function nullableString(value: unknown): value is string | null {
   return value === null || typeof value === 'string';
+}
+
+export function stringOrNull(value: unknown, label: string): string | null {
+  if (!nullableString(value)) throw new TypeError(`Invalid ${label}`);
+  return value;
 }
 
 export function text(value: unknown, label: string, max = 4_096): string {

@@ -1,5 +1,7 @@
 import {requestsFor} from './request';
-import {exactRecord, hexToken, int, isInt, isPlainRecord, nonBlankInput, nullableString} from './validation';
+import {
+  type Decoded, exactRecord, flag, hexToken, int, nonBlankInput, oneOf, plainRecord, project, stringOrNull, text,
+} from './validation';
 
 export const ACCOUNTS_MAX_WAIT_MS = 30_000;
 export const ACCOUNTS_POLL_WAIT_MS = 15_000;
@@ -11,26 +13,20 @@ export interface AccountProviderKey {
   provider: string;
 }
 
-export type AccountRemovalKind = 'listed' | 'command' | 'unsupported';
-
+export type AccountProviderEntry = Decoded<typeof providerFields>;
+export type AccountRemovalKind = AccountProviderEntry['removal'];
 export type AccountAuth =
   | {kind: 'login'; signedIn: boolean; account: string | null}
   | {kind: 'apiKey'; configuredVia: string | null; instructions: string}
   | {kind: 'unavailable'; reason: string};
 
-export interface AccountProviderEntry {
-  key: AccountProviderKey;
-  name: string;
-  harnessName: string;
-  removal: AccountRemovalKind;
-  auth: AccountAuth;
-}
+export type NativeAccountLoginState = Decoded<typeof loginFields>;
+export type AccountLoginPhase = NativeAccountLoginState['phase'];
+export type AccountLoginPrompt = Decoded<typeof promptFields>;
+export type AccountCredential = Decoded<typeof credentialFields>;
 
-export type AccountLoginPhase = 'starting' | 'browser' | 'succeeded' | 'failed' | 'cancelled';
-
-export interface AccountLoginPrompt {
-  message: string;
-  placeholder: string | null;
+export interface AccountSignOutResult {
+  remainingSource: string | null;
 }
 
 export interface AccountLoginState {
@@ -44,32 +40,6 @@ export interface AccountLoginState {
   prompt: AccountLoginPrompt | null;
   account: string | null;
   error: string | null;
-}
-
-export interface NativeAccountLoginState {
-  sessionId: string;
-  seq: number;
-  phase: AccountLoginPhase;
-  url: string | null;
-  copyUrl: string | null;
-  urlSeq: number | null;
-  autoOpen: boolean;
-  instructions: string | null;
-  progress: string | null;
-  prompt: AccountLoginPrompt | null;
-  account: string | null;
-  error: string | null;
-}
-
-export interface AccountCredential {
-  ticket: string;
-  label: string;
-  detail: string;
-  active: boolean;
-}
-
-export interface AccountSignOutResult {
-  remainingSource: string | null;
 }
 
 export interface AccountsApi {
@@ -142,109 +112,90 @@ export function isSafeHttpUrl(value: unknown): value is string {
   }
 }
 
-function isRemovalKind(value: unknown): value is AccountRemovalKind {
-  return value === 'listed' || value === 'command' || value === 'unsupported';
-}
-
 function parseAuth(value: unknown): AccountAuth {
-  if (!isPlainRecord(value)) throw new TypeError('Invalid account auth payload');
-  switch (value.kind) {
+  const auth = plainRecord(value, 'account auth payload');
+  switch (auth.kind) {
     case 'login':
-      if (typeof value.signedIn !== 'boolean' || !nullableString(value.account)) {
-        throw new TypeError('Invalid login auth payload');
-      }
-      return {kind: 'login', signedIn: value.signedIn, account: value.account};
+      return {
+        kind: 'login',
+        signedIn: flag(auth.signedIn, 'login auth payload'),
+        account: stringOrNull(auth.account, 'login auth payload'),
+      };
     case 'apiKey':
-      if (!nullableString(value.configuredVia) || typeof value.instructions !== 'string') {
-        throw new TypeError('Invalid API key auth payload');
-      }
-      return {kind: 'apiKey', configuredVia: value.configuredVia, instructions: value.instructions};
+      return {
+        kind: 'apiKey',
+        configuredVia: stringOrNull(auth.configuredVia, 'API key auth payload'),
+        instructions: text(auth.instructions, 'API key auth payload', Infinity),
+      };
     case 'unavailable':
-      if (typeof value.reason !== 'string') throw new TypeError('Invalid unavailable auth payload');
-      return {kind: 'unavailable', reason: value.reason};
+      return {kind: 'unavailable', reason: text(auth.reason, 'unavailable auth payload', Infinity)};
     default:
       throw new TypeError('Invalid account auth kind');
   }
 }
 
+const providerFields = {
+  key: parseAccountProviderKey,
+  name: textField,
+  harnessName: textField,
+  removal: oneOf('listed', 'command', 'unsupported'),
+  auth: parseAuth,
+};
+
+function textField(value: unknown, label: string) {
+  return text(value, label, Infinity);
+}
+
 export function parseAccountProviders(json: string): AccountProviderEntry[] {
   const parsed: unknown = JSON.parse(json);
   if (!Array.isArray(parsed)) throw new TypeError('Invalid account providers payload');
-  return parsed.map((entry, index) => {
-    if (!isPlainRecord(entry) || typeof entry.name !== 'string' ||
-        typeof entry.harnessName !== 'string' || !isRemovalKind(entry.removal)) {
-      throw new TypeError(`Invalid account provider at index ${index}`);
-    }
-    return {
-      key: parseAccountProviderKey(entry.key),
-      name: entry.name,
-      harnessName: entry.harnessName,
-      removal: entry.removal,
-      auth: parseAuth(entry.auth),
-    };
-  });
+  return parsed.map((entry, index) => project(providerFields, entry, `account provider at index ${index}`));
 }
 
-function isLoginPhase(value: unknown): value is AccountLoginPhase {
-  return value === 'starting' || value === 'browser' || value === 'succeeded' ||
-    value === 'failed' || value === 'cancelled';
+const promptFields = {
+  message: textField,
+  placeholder: stringOrNull,
+};
+
+function loginUrl(value: unknown) {
+  const url = stringOrNull(value, 'native account login state');
+  return isSafeHttpUrl(url) ? url : null;
 }
 
-function parseLoginPrompt(value: unknown): AccountLoginPrompt | null {
-  if (value === null) return null;
-  if (!isPlainRecord(value) || typeof value.message !== 'string' || !nullableString(value.placeholder)) {
-    throw new TypeError('Invalid login prompt payload');
-  }
-  return {message: value.message, placeholder: value.placeholder};
-}
+const loginFields = {
+  sessionId: (value: unknown) => parseAccountToken(value, 'login session ID'),
+  seq: (value: unknown, label: string) => int(value, 0, Infinity, label),
+  phase: oneOf('starting', 'browser', 'succeeded', 'failed', 'cancelled'),
+  url: loginUrl,
+  copyUrl: loginUrl,
+  urlSeq: (value: unknown, label: string) => value === null ? null : int(value, 0, Infinity, label),
+  autoOpen: flag,
+  instructions: stringOrNull,
+  progress: stringOrNull,
+  prompt: (value: unknown) => value === null ? null : project(promptFields, value, 'login prompt payload'),
+  account: stringOrNull,
+  error: stringOrNull,
+};
 
 export function parseNativeLoginState(json: string): NativeAccountLoginState {
-  const parsed: unknown = JSON.parse(json);
-  if (!isPlainRecord(parsed) || !isLoginPhase(parsed.phase) ||
-      !isInt(parsed.seq) || !nullableString(parsed.url) || !nullableString(parsed.copyUrl) ||
-      (parsed.urlSeq !== null && !isInt(parsed.urlSeq)) ||
-      typeof parsed.autoOpen !== 'boolean' ||
-      !nullableString(parsed.instructions) || !nullableString(parsed.progress) ||
-      !nullableString(parsed.account) || !nullableString(parsed.error)) {
-    throw new TypeError('Invalid native account login state');
-  }
-  return {
-    sessionId: parseAccountToken(parsed.sessionId, 'login session ID'),
-    seq: parsed.seq,
-    phase: parsed.phase,
-    url: parsed.url && isSafeHttpUrl(parsed.url) ? parsed.url : null,
-    copyUrl: parsed.copyUrl && isSafeHttpUrl(parsed.copyUrl) ? parsed.copyUrl : null,
-    urlSeq: parsed.urlSeq,
-    autoOpen: parsed.autoOpen,
-    instructions: parsed.instructions,
-    progress: parsed.progress,
-    prompt: parseLoginPrompt(parsed.prompt),
-    account: parsed.account,
-    error: parsed.error,
-  };
+  return project(loginFields, JSON.parse(json), 'native account login state');
 }
+
+const credentialFields = {
+  ticket: (value: unknown) => parseAccountToken(value, 'sign-out ticket'),
+  label: textField,
+  detail: textField,
+  active: flag,
+};
 
 export function parseAccountCredentials(json: string): AccountCredential[] {
   const parsed: unknown = JSON.parse(json);
   if (!Array.isArray(parsed)) throw new TypeError('Invalid account credentials payload');
-  return parsed.map((item, index) => {
-    if (!isPlainRecord(item) || typeof item.label !== 'string' ||
-        typeof item.detail !== 'string' || typeof item.active !== 'boolean') {
-      throw new TypeError(`Invalid account credential at index ${index}`);
-    }
-    return {
-      ticket: parseAccountToken(item.ticket, 'sign-out ticket'),
-      label: item.label,
-      detail: item.detail,
-      active: item.active,
-    };
-  });
+  return parsed.map((item, index) => project(credentialFields, item, `account credential at index ${index}`));
 }
 
 export function parseAccountSignOutResult(json: string): AccountSignOutResult {
-  const parsed: unknown = JSON.parse(json);
-  if (!isPlainRecord(parsed) || !nullableString(parsed.remainingSource)) {
-    throw new TypeError('Invalid account sign-out result');
-  }
-  return {remainingSource: parsed.remainingSource};
+  const label = 'account sign-out result';
+  const result = plainRecord(JSON.parse(json), label);
+  return {remainingSource: stringOrNull(result.remainingSource, label)};
 }

@@ -129,4 +129,15 @@ test('project response parsers accept valid summaries and overviews and reject m
       digestDecisions: [],
     }],
   })), /Invalid project session digest state/);
+
+  const session = overview.sessions[0];
+  for (const change of [
+    {turns: -1}, {lastActive: Number.MAX_SAFE_INTEGER + 1}, {digestDecisions: ['ok', false]}, {excluded: null},
+  ]) {
+    assert.throws(() => parseProjectOverview(JSON.stringify({...overview, sessions: [{...session, ...change}]})),
+      /Invalid project session at index 0/);
+  }
+  assert.deepEqual(parseProjectOverview(JSON.stringify({
+    ...overview, internal: true, sessions: [{...session, rawTranscript: 'private'}],
+  })), overview);
 });
