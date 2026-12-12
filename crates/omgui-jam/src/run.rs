@@ -491,6 +491,18 @@ impl Run {
         else { format!("jam:{}:{row}:{attempt}", self.id) }
     }
 
+    /// A deferred launch uses the original visit, not the latest graph. A native
+    /// intent (even without an acknowledgement) belongs to recovery, not admission.
+    pub fn pending_agent(&self, path: &str) -> Option<(&Start, Execution)> {
+        let row = self.agent_row(path)?;
+        let node = &self.nodes[row];
+        if node.session.is_some() || matches!(node.execution, Some(ExecutionBinding::Native { .. } | ExecutionBinding::Refused { .. })) {
+            return None;
+        }
+        let start = &self.agents[&row].start;
+        Some((start, node.transport(start.execution)))
+    }
+
     pub fn outcomes(&self, path: &str) -> Option<&[String]> {
         self.agent_row(path).map(|row| self.row_outcomes(row))
     }
@@ -1033,9 +1045,7 @@ impl Run {
             for (&row, agent) in self.agents.iter_mut().filter(|(_, agent)| agent.restart) {
                 agent.restart = false;
                 let mut start = agent.start.clone();
-                if matches!(self.nodes[row].execution, Some(ExecutionBinding::Session { .. })) {
-                    start.execution = Execution::Session;
-                }
+                start.execution = self.nodes[row].transport(start.execution);
                 actions.push(Action::Start(start));
             }
             for (&row, program) in self.programs.iter_mut().filter(|(_, program)| program.restart) {
@@ -1104,6 +1114,10 @@ fn effective_setting<'a>(
 }
 
 impl NodeRun {
+    fn transport(&self, requested: Execution) -> Execution {
+        if matches!(self.execution, Some(ExecutionBinding::Session { .. })) { Execution::Session } else { requested }
+    }
+
     fn has_native_attempt(&self, attempt: &str) -> bool {
         matches!(&self.execution, Some(ExecutionBinding::Native { attempt_id, .. }) if attempt_id == attempt)
     }

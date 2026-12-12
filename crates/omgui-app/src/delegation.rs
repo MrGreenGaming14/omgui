@@ -928,32 +928,32 @@ fn record_job(
     Ok((updates, delivery))
 }
 
-fn resume_delegate(app: &mut Runtime, id: String, parent: String, call: NodeId, args: Box<Delegate>) -> admission::Attempt {
-    use admission::{Attempt, Entry};
-    let Some(child) = app.state.interop.live.get(&id).filter(|child| child.queued_delegate && child.parent == parent) else {
-        return Attempt::done(Effects::none());
+fn resume_delegate(app: &mut Runtime, id: &str, parent: &str, call: NodeId, args: &Delegate) -> admission::Attempt {
+    use admission::Attempt;
+    let Some(child) = app.state.interop.live.get(id).filter(|child| child.queued_delegate && child.parent == parent) else {
+        return Attempt::Done(Effects::none());
     };
-    let active = app.sessions().get(&parent).and_then(|session| session.writer)
+    let active = app.sessions().get(parent).and_then(|session| session.writer)
         .filter(|writer| matches!(&child.writer, ParentJournal::Open(original) if Arc::ptr_eq(writer, original)));
     let result = (|| {
         let writer = active.ok_or("parent_not_active")?;
         let config = app.services.config.load().map_err(|_| "interop_disabled")?;
-        let access = caller_access(app, &parent, Some(&config))?;
+        let access = caller_access(app, parent, Some(&config))?;
         if config.interop.max_live == 0 || config.interop.max_children == 0 { return Err("too_many_children_disabled"); }
         if !app.state.admission.has_task_room(admission::SESSION_TASKS) { return Err(HOST_CAPACITY); }
-        start_job(app, &parent, ParentJournal::Open(writer), Launch::Resume(&id, call), &args, &config.interop, access,
-            |app, _, role| Ok(delegate_prompt(app, &parent, &args, role)))
+        start_job(app, parent, ParentJournal::Open(writer), Launch::Resume(id, call), args, &config.interop, access,
+            |app, _, role| Ok(delegate_prompt(app, parent, args, role)))
     })();
     match result {
         Ok((_, task)) => {
-            mark_board_join(app, &parent, &args, &id);
-            if app.state.interop.starting.as_deref() == Some(&id) { Attempt::launched(task) } else { Attempt::done(task) }
+            mark_board_join(app, parent, args, id);
+            if app.state.interop.starting.as_deref() == Some(id) { Attempt::Launched(task) } else { Attempt::Done(task) }
         }
         Err(code @ ("session_starting" | "too_many_children" | HOST_CAPACITY)) => {
-            if code == HOST_CAPACITY { show_queued(app, &id, code); }
-            Attempt::Retry(Entry::Delegate { id, parent, call, args }, Effects::none())
+            if code == HOST_CAPACITY { show_queued(app, id, code); }
+            Attempt::Retry(Effects::none())
         }
-        Err(code) => Attempt::done(finish(app, &id, JobStatus::Error, code.into())),
+        Err(code) => Attempt::Done(finish(app, id, JobStatus::Error, code.into())),
     }
 }
 

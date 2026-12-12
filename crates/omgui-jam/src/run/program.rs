@@ -280,6 +280,12 @@ impl Run {
         (self.nodes[row].state == NodeState::Held).then_some(&self.programs[&row].exec)
     }
 
+    pub fn running_exec(&self, path: &str) -> Option<&Exec> {
+        let row = self.program_row(path)?;
+        let program = &self.programs[&row];
+        (self.nodes[row].state == NodeState::Running && !program.restart).then_some(&program.exec)
+    }
+
     pub fn program_approved(&mut self, path: &str, by: &str) {
         let Some(row) = self.program_row(path) else { return };
         if self.nodes[row].approval.is_some() { return }

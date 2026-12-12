@@ -200,6 +200,8 @@ fn native_intent_and_ack_round_trip_for_reconciliation_even_while_paused() {
         recover("a", "attempt-a", None), recover("b", "attempt-b", Some("worker-b")),
     ]);
     assert!(recovered.control(Control::Resume, "operator").is_empty());
+    assert!(recovered.pending_agent("a").is_none());
+    assert!(recovered.pending_agent("b").is_none());
     assert!(recovered.done("b", "ok", "reported", strings(&["keep"])).is_ok());
     assert!(recovered.done("b", "ok", "duplicate", strings(&["replace"])).is_err());
     assert!(recovered.ended("b").is_empty());
@@ -231,6 +233,19 @@ fn removing_and_readding_a_path_cannot_reauthorize_a_retired_attempt() {
 }
 
 #[test]
+fn a_deferred_visit_keeps_its_prompt_and_outcomes_across_a_graph_edit() {
+    let mut run = run(graph("top", vec![agent("step", "original", &["ok"])], vec![]), vec![], 1);
+    assert_eq!(paths(&run.start()), ["step"]);
+    let mut edited = run.loaded.clone();
+    edited.graphs.get_mut(&edited.root).unwrap().nodes[0] = agent("step", "replacement", &["other"]);
+    assert!(run.reconfigure(edited).unwrap().is_empty());
+    let (start, execution) = run.pending_agent("step").unwrap();
+    assert_eq!(start.prompt, "original");
+    assert_eq!(execution, Execution::Auto);
+    assert_eq!(run.outcomes("step").unwrap(), ["ok"]);
+}
+
+#[test]
 fn fallback_binding_survives_restart_without_affecting_later_visits() {
     let mut retry = edge("step", "retry", "step");
     retry.max_visits = Some(1);
@@ -246,8 +261,10 @@ fn fallback_binding_survives_restart_without_affecting_later_visits() {
     assert_eq!(recovered.nodes[1].execution, Some(ExecutionBinding::Session {
         fallback_reason: Some("native execution unsupported".into()),
     }));
+    assert_eq!(recovered.pending_agent("step").unwrap().1, Execution::Session);
     recovered.started("step", "standalone", None, None);
     assert_eq!(recovered.path_of("standalone"), Some("step"));
+    assert!(recovered.pending_agent("step").is_none());
 
     let actions = finish(&mut recovered, "step", "retry", "", &[]);
     assert!(matches!(&actions[..], [Action::Start(start)] if start.path == "step@2" && start.execution == Execution::Auto));
@@ -313,6 +330,11 @@ fn a_refused_session_fallback_faults_the_visit() {
     assert_eq!(run.nodes[0].state, NodeState::Faulted);
     assert_eq!(run.incidents[0].kind, FaultKind::LaunchRefused);
     assert_eq!(run.incidents[0].detail, "session launch denied");
+    let mut run = round_trip(&run);
+    assert!(run.pending_agent("step").is_none());
+    let retried = run.resolve(1, Resolve::Retry, "operator").unwrap();
+    assert!(matches!(&retried[..], [Action::Start(start)] if start.execution == Execution::Auto));
+    assert!(run.native_intent("step", "lead", "second"));
 }
 
 #[test]
@@ -998,7 +1020,9 @@ fn held_program_survives_restart_and_keeps_exact_command_on_release() {
     let mut recovered = round_trip(&run);
     assert!(recovered.restarted().is_empty());
     assert_eq!(recovered.held_exec("check"), Some(&initial));
+    assert!(recovered.running_exec("check").is_none());
     assert_eq!(only_exec(&recovered.release("check")), &initial);
+    assert_eq!(recovered.running_exec("check"), Some(&initial));
     assert_eq!(only_exec(&recovered.restarted()), &initial);
     assert_eq!(recovered.control(Control::Cancel, "user"), [
         Action::Kill { path: "check".into() }, Action::Finished(RunStatus::Cancelled),

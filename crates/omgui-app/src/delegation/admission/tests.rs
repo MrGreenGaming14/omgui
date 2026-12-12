@@ -397,9 +397,13 @@ async fn task_budget_defers_programs_until_their_smaller_reservation_fits() {
     assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
     assert_eq!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.as_deref(), Some("host capacity"));
     assert!(!output.exists());
+    let edited = source.replace("touch ran", "touch replacement");
+    app.apply_jam_graph(&root, Some(&id), &edited, false, Some(&[])).unwrap();
+    assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
 
     task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
     until(|| output.exists().then_some(())).await;
+    assert!(!dir.path().join("replacement").exists());
     assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
     app.shutdown().await.unwrap();
 }
