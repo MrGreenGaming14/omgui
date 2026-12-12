@@ -67,9 +67,12 @@ fn is_open_step(node: &Node) -> bool {
 
 type Rank = (u64, Reverse<NodeId>);
 
-/// The callback interval being serviced, independent of the reader's last
-/// drain and of which turn happened to have text when it parked.
-pub struct ReviewWait(u64);
+/// Permission to service one committed interval. The observer's drain or
+/// subscription sequence can limit scheduling, but cannot grant permission.
+pub struct ReviewWait {
+    interval: u64,
+    restored: Option<(Rank, u64)>,
+}
 
 /// The journaled app review is the committed cutoff, independent of any
 /// observer installation. The host-only marker survives a removed card.
@@ -248,27 +251,24 @@ impl ReviewWindow {
         }
     }
 
-    fn first_usable(&self, dom: &Dom) -> Option<(Rank, u64)> {
-        *self.usable.get_or_init(|| {
-            if dom.get(self.last_card).is_some_and(Node::is_waiting_decision) { return None; }
-            self.candidates.iter().find_map(|(&rank, &since)| {
-                let (_, Reverse(turn)) = rank;
-                dom.children(turn).any(|message| message_text(message).is_some()).then_some((rank, since))
-            })
+    fn usable_from(&self, dom: &Dom, start: std::ops::Bound<Rank>) -> Option<(Rank, u64)> {
+        self.candidates.range((start, Unbounded)).find_map(|(&rank, &since)| {
+            let (_, Reverse(turn)) = rank;
+            dom.children(turn).any(|message| message_text(message).is_some()).then_some((rank, since))
         })
     }
 
-    // A wake may finish the blank head's handoff or submit the first usable
-    // proposal. In either case membership must cover the callback boundary.
-    fn due(&self, dom: &Dom, through: u64) -> Option<(Rank, Rank, ReviewWait)> {
+    // Until the blank head yields, the first opportunity belongs to the
+    // earlier of its interval and the first usable proposal's. Reinstatement
+    // can give an older FIFO rank a *later* interval than its successor.
+    fn due(&self, dom: &Dom, through: u64) -> Option<(Rank, Rank, u64)> {
         let (&head, &since) = self.candidates.first_key_value()?;
-        let (live, live_since) = self.first_usable(dom)?;
-        if live_since > through && (self.yielded.is_some() || since > through) { return None; }
-        // An undrained seed may span several callbacks. Its first wait
-        // serves the head's interval; once that blank has yielded the
-        // successor can use the rest of the seed.
-        let interval = if self.yielded.is_some() { through } else { since.min(through) };
-        Some((head, live, ReviewWait(interval)))
+        let (live, live_since) = (*self.usable.get_or_init(|| {
+            if dom.get(self.last_card).is_some_and(Node::is_waiting_decision) { return None; }
+            self.usable_from(dom, Unbounded)
+        }))?;
+        let interval = if self.yielded.is_some() { live_since } else { since.min(live_since) };
+        (interval <= through).then_some((head, live, interval))
     }
 }
 
@@ -296,12 +296,23 @@ impl ReviewOrder {
 
     /// A wait cannot outlive the callback interval that admitted it.
     pub fn opportunity(&self, dom: &Dom, through: u64) -> Option<ReviewWait> {
-        self.0.locked().due(dom, through).map(|(_, _, wait)| wait)
+        let window = self.0.locked();
+        let (head, live, interval) = window.due(dom, through)?;
+        // A restored head has first refusal, but its interval cannot be
+        // transferred to a successor across an advisor or denial boundary.
+        if window.yielded == Some(live) && let Some((_, successor)) = window.usable_from(dom, Excluded(head))
+            && successor <= through
+        {
+            return Some(ReviewWait { interval: successor, restored: Some((head, interval)) });
+        }
+        Some(ReviewWait { interval, restored: None })
     }
 
     pub fn after_wait<'a>(&self, dom: &'a Dom, wait: ReviewWait) -> Option<(NodeId, &'a str)> {
         let mut window = self.0.locked();
-        let (head, live @ (_, Reverse(winner)), _) = window.due(dom, wait.0)?;
+        let (head, live @ (_, Reverse(winner)), interval) = window.due(dom, u64::MAX)?;
+        let allowed = wait.restored.filter(|&(rank, _)| rank == live).map_or(wait.interval, |(_, since)| since);
+        if interval > allowed { return None; }
         if head < live && window.yielded.is_none() {
             window.yielded = Some(head);
             return None;

@@ -6,6 +6,43 @@ use omgui_harness::testing::ScriptedAdapter;
 mod handoff;
 
 #[tokio::test]
+async fn restored_head_cannot_lend_its_interval_to_a_new_successor() {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([17; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
+    let id = "restored";
+    app.start("scripted", SessionConfig { session_id: id.into(), cwd: data.path().into(),
+        mode: Some(SessionMode::Plan), approval_mode: Some("always-ask".into()), ..Default::default() }).await.unwrap();
+    let Live { writer, reviews, .. } = app.library().live(id).unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+    let text = |parent, value| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], value)).unwrap().node;
+    let a = turn(TurnStatus::Done);
+    let message = text(a, "A");
+    writer.commit(Draft::set_text(message, "")).unwrap();
+    writer.commit(Draft::set(a, attr::STATUS, TurnStatus::Cancelled)).unwrap();
+    let b = turn(TurnStatus::Running);
+    text(b, "B");
+    writer.commit(Draft::set(b, attr::STATUS, TurnStatus::Done)).unwrap();
+    text(turn(TurnStatus::Done), "C");
+    writer.commit(Draft::set(a, attr::STATUS, TurnStatus::Done)).unwrap();
+    let wait = || writer.with_dom(|dom| reviews.opportunity(dom, dom.seq()).unwrap());
+    let dispatch = |wait| writer.with_dom(|dom| reviews.after_wait(dom, wait).map(|(_, text)| text.to_owned()));
+    assert_eq!(dispatch(wait()), None);
+    let continuous = wait();
+    writer.commit(Draft::set_text(message, "A2")).unwrap();
+    let reattached = wait();
+    writer.commit(Draft::remove(b)).unwrap();
+    writer.commit(Draft::set_text(message, "")).unwrap();
+    assert_eq!(dispatch(continuous), None);
+    assert_eq!(dispatch(reattached), None);
+    let fresh = wait();
+    writer.commit(Draft::set_text(message, "A3")).unwrap();
+    assert_eq!(dispatch(fresh).as_deref(), Some("A3"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn pre_step_edits_publish_without_waiting_for_an_answer_and_only_the_new_plan_wins() {
     for remove_oldest in [false, true] {
         check_pre_step_edits(remove_oldest).await;
