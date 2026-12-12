@@ -1,6 +1,7 @@
 import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
 import {createDetachedGestureGate} from './detachedGesture';
+import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -157,6 +158,9 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(null);
   const rendererDir = join(__dirname, "renderer");
   const entryURL = pathToFileURL(join(rendererDir, "index.html"));
+  // Electron cannot load the .ico window icon on Linux, where the packaged
+  // binary's own resource is used instead.
+  const windowIcon = process.platform === "win32" ? join(__dirname, "assets", "omp.ico") : undefined;
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
   const expectedURL = entryURL.href;
   const dataDir = resolveDataDir();
@@ -189,7 +193,7 @@ async function start(): Promise<void> {
   // A shortcut may still point at the initial install. Electron's relaunch
   // helper waits until this process exits and releases the instance lock.
   function relaunch(executable: string) {
-    app.relaunch({execPath: executable, args: process.argv.slice(1)});
+    app.relaunch({execPath: executable, args: handoffArguments(process.argv.slice(1), launcher)});
     app.quit();
   }
   if (app.isPackaged) {
@@ -534,12 +538,14 @@ async function start(): Promise<void> {
       height: 900,
       minWidth: 360,
       minHeight: 280,
+      icon: windowIcon,
       webPreferences: {
         ...rendererWebPreferences,
         preload: join(__dirname, "preload.cjs"),
         additionalArguments: [`${RENDERER_URL_ARG}${expectedURL}`],
       },
     });
+    if (appDetails) window.setAppDetails(appDetails);
     mainWindow = window;
     profiles.watchWindow(window);
     bindWindowTheme(window, false);
@@ -587,12 +593,14 @@ async function start(): Promise<void> {
           height: 600,
           minWidth: 320,
           minHeight: 240,
+          icon: windowIcon,
           webPreferences: rendererWebPreferences,
         },
         createWindow: (options) => {
           // Electron has already created this about:blank WebContents in the
           // opener's partition. Attach controls before returning it to Chromium.
           const child = new BrowserWindow(options);
+          if (appDetails) child.setAppDetails(appDetails);
           bindWindowTheme(child, true);
           const childContents = child.webContents;
           restrictNavigation(childContents);
@@ -625,6 +633,19 @@ async function start(): Promise<void> {
   });
   await openWindow();
 }
+
+// Windows groups taskbar buttons and pins by AppUserModelID. A shortcut that
+// carries this ID joins the running window even when the updater hands off to
+// a different versioned executable path.
+applyAppIdentity(app, process.platform);
+
+// A pin records the command and icon of the window it was created from. Track
+// the installed launcher so a handed-off build pins that path, not its own
+// versioned folder, and forward it to later hand-offs.
+const launcher = stableLauncher(process.execPath, process.argv.slice(1));
+// An unpackaged run is Electron's own executable plus a script path; pinning
+// it would record a command that does not start OMGUI.
+const appDetails = app.isPackaged ? windowAppDetails(process.platform, process.execPath, launcher) : undefined;
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
