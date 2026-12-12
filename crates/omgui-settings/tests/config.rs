@@ -216,7 +216,7 @@ fn chat_line_length_defaults_to_theme_and_is_not_saved() {
 
 #[test]
 fn chat_line_length_accepts_bounds_and_round_trips() {
-    for length in [20, 120, 240] {
+    for length in [20, 120, 240, 241, 480] {
         let (_dir, store) = store_with(&format!("version = 1\nchat_line_length = {length}\n"));
         let c = store.load().unwrap();
         assert_eq!(c.chat_line_length, Some(length));
@@ -240,7 +240,7 @@ fn busy_message_mode_defaults_to_queue_and_preserves_steering_on_save() {
 
 #[test]
 fn chat_line_length_refuses_out_of_range_values() {
-    for bad in [19, 241, -5] {
+    for bad in [19, 481, -5] {
         let err = store_with(&format!("version = 1\nchat_line_length = {bad}\n")).1.load().unwrap_err();
         assert!(err.code == Errc::InvalidArgument && err.msg.starts_with("`chat_line_length` "), "chat_line_length = {bad}: {err:?}");
     }
