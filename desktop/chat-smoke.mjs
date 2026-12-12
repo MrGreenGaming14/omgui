@@ -223,7 +223,7 @@ function compactState({button, composer, main, ready, transcript}, {reply, draft
   };
 }
 
-export async function exerciseChat(window, {clickButton, evaluate, expectPage, mouseClick, pressKey, screenshot, typeMessage, waitFor}) {
+export async function exerciseChat(window, {clickButton, evaluate, expectPage, mouseClick, pressKey, screenshot, traceScrollReversal, typeMessage, waitFor}) {
   const {webContents: contents} = window;
   const cdp = contents.debugger;
   const frames = () => evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
@@ -335,7 +335,8 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
       await waitFor(async () => {
         state = await evaluate(contents, compactState, options);
         return state?.viewport[0] === width && state.viewport[1] === height && state.editor && state.editorScroll &&
-          state.latest && state.toolbar && state.send && state.valueMatches && state.pageFits;
+          state.latest && state.toolbar && state.send && state.valueMatches && state.pageFits &&
+          state.scroll[1] - state.scroll[0] <= 1;
       }, () => `${name} draft at ${width}×${height} should leave the last reply and every control usable: ${JSON.stringify(state)}`);
       if (draft === longDraft) {
         await wheel(state.editorPoint, state.editorTop > state.overflow / 2 ? -120 : 120);
@@ -345,10 +346,14 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
         assert.ok(state.latest && state.toolbar && state.send && state.valueMatches, 'Scrolling the editor must not lose the reply, controls or draft');
       }
       metrics.push({draft: name, viewport: state.viewport, transcriptHeight: state.transcriptHeight,
-        toolbarHeight: state.toolbarHeight, editorHeight: state.editorHeight, editorOverflow: state.overflow, editorGutter: state.editorGutter});
+        toolbarHeight: state.toolbarHeight, editorHeight: state.editorHeight, editorOverflow: state.overflow,
+        editorGutter: state.editorGutter, bottomGap: state.scroll[1] - state.scroll[0]});
       await capture(`chat-${name}-${width}x${height}`);
     };
     await select(compactChat.prompt, compactChat.reply);
+    // An instant jump ahead of the follow animation can pass a one-frame
+    // visibility check and then scroll the reply back under the composer.
+    const finishTrace = await traceScrollReversal(contents);
     for (const [name, draft] of [['empty', ''], ['short', shortDraft], ['long', longDraft]]) {
       await resize(480, 620);
       if (draft) {
@@ -364,9 +369,17 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
       await resize(360, 280);
       await verify(name, draft, 360, 280);
     }
+    // Resize again without waiting for the intervening follow to settle.
+    await resize(480, 620);
+    await resize(360, 280);
+    await verify('long-rapid', longDraft, 360, 280);
     await resize(480, 620);
     await expectPage(contents, 'all 30 lines of the unsent draft after restoring the original size',
       ({composer}, draft) => composer?.value === draft, longDraft);
+    await frames();
+    const reversal = await finishTrace();
+    assert.ok(reversal <= 1, `Resizing or editing the draft scrolled back ${reversal}px`);
+    metrics.push({resizeReversal: reversal});
   }
 
   cdp.attach('1.3');

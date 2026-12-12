@@ -1658,6 +1658,32 @@ async function exerciseSteer(window) {
   assert.equal(timeline[3].focus, steeringTurn.focus);
 }
 
+async function traceScrollReversal(contents) {
+  await evaluate(contents, ({transcript}) => {
+    const chat = transcript.closest('.chat-layout');
+    let previous = chat.scrollTop;
+    let previousHeight = chat.clientHeight;
+    let reversal = 0;
+    const sample = () => {
+      const {scrollHeight, clientHeight, scrollTop} = chat;
+      // Resizing can clamp the old offset before the draft reflows. Track
+      // reversals within each viewport, not across different scroll ranges.
+      if (clientHeight === previousHeight) {
+        reversal = Math.max(reversal, Math.min(previous, scrollHeight - clientHeight) - scrollTop);
+      }
+      previousHeight = clientHeight;
+      previous = scrollTop;
+    };
+    chat.addEventListener('scroll', sample);
+    window.finishScrollTrace = () => {
+      chat.removeEventListener('scroll', sample);
+      delete window.finishScrollTrace;
+      return reversal;
+    };
+  });
+  return () => evaluate(contents, () => window.finishScrollTrace());
+}
+
 async function exerciseStreaming(window, reads) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
@@ -1671,23 +1697,7 @@ async function exerciseStreaming(window, reads) {
   };
   await expectPage(contents, 'a scrollable transcript following the latest message', atBottom);
   await typeMessage(contents, streamingTurn.prompt);
-  await evaluate(contents, ({transcript}) => {
-    const chat = transcript.closest('.chat-layout');
-    let previous = chat.scrollTop;
-    let reversal = 0;
-    const sample = () => {
-      const {scrollHeight, clientHeight, scrollTop} = chat;
-      // Shrinking the pending bubble can clamp scrollTop to a smaller bottom.
-      // Only count backwards motion that exposes a gap below the viewport.
-      reversal = Math.max(reversal, Math.min(previous, scrollHeight - clientHeight) - scrollTop);
-      previous = scrollTop;
-    };
-    chat.addEventListener('scroll', sample);
-    window.finishSendTrace = () => {
-      chat.removeEventListener('scroll', sample);
-      return reversal;
-    };
-  });
+  const finishTrace = await traceScrollReversal(contents);
   pressKey(contents, 'Enter');
   const advance = step => writeFile(join(process.env.OMGUI_SMOKE_ROOT, `stream-${step}`), '');
   const expectReply = (text, working) => expectPage(contents, `exact ${working ? 'partial' : 'final'} reply: ${text}`,
@@ -1714,7 +1724,7 @@ async function exerciseStreaming(window, reads) {
   await advance('finish');
   await expectReply(prefix, false);
   const latest = await expectPage(contents, 'the streamed reply at the bottom', atBottom);
-  const reversal = await evaluate(contents, () => window.finishSendTrace());
+  const reversal = await finishTrace();
   assert.ok(reversal <= 1, `Sending scrolled back ${reversal}px before following the reply`);
 
   await typeMessage(contents, 'A long draft\n'.repeat(12));
@@ -2194,7 +2204,7 @@ function runInElectron() {
         window.setContentSize(1280, 800);
         window.focus();
         window.webContents.focus();
-        return exerciseChat(window, tileUI);
+        return exerciseChat(window, {...tileUI, traceScrollReversal});
       }
       if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
       if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},

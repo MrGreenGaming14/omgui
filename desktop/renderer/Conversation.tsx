@@ -911,6 +911,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   const followingRef = useRef(true);
   const restoringRef = useRef(false);
   const lastTopRef = useRef(0);
+  const viewportHeight = useRef(0);
   const composerAttachedRef = useRef<{id: string | null; ready: boolean; hasComposer: boolean} | null>(null);
   // Conversation is keyed by session. Start at the latest page on first
   // delivery, then keep that boundary stable as the live turn grows.
@@ -1055,12 +1056,18 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     };
     const clearButtonFocusScroll = () => { focusingEarlier = false; };
     const remember = () => {
-      if (!scroller.clientHeight) return;
-      const {scrollTop} = scroller;
+      const {clientHeight, scrollTop} = scroller;
+      if (!clientHeight) return;
       const movement = scrollTop - lastTopRef.current;
       if (!movement) return;
+      const bottom = scroller.scrollHeight - clientHeight;
+      // Blink can clamp the offset when the pane grows, then deliver scroll
+      // after the draft has already reflowed and opened a new gap below it.
+      const clamped = followingRef.current && viewportHeight.current > 0 && clientHeight > viewportHeight.current &&
+        lastTopRef.current > bottom;
       lastTopRef.current = scrollTop;
-      const remaining = scroller.scrollHeight - scroller.clientHeight - scrollTop;
+      if (clamped) return;
+      const remaining = bottom - scrollTop;
       const movedTowardHistory = movement < 0 && !focusingEarlier && remaining >= 1;
       clearButtonFocusScroll();
       if (restoringRef.current) {
@@ -1185,48 +1192,47 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       lastTopRef.current = scroller.scrollTop;
       positions.delete(id);
     }
-    let previousHeight: number | undefined;
-    const observer = new ResizeObserver(entries => {
-      const viewport = scroller.clientHeight;
-      if (!viewport || !composer.isConnected) return;
-      const entry = entries[entries.length - 1];
-      const height = entry?.borderBoxSize?.[0]?.blockSize ?? composer.getBoundingClientRect().height;
-      const priorHeight = previousHeight;
-      previousHeight = height;
-      if (priorHeight === undefined || height <= priorHeight) return;
-      if (restoringRef.current || !followingRef.current) return;
-      // A send can grow both the transcript and the composer in one frame.
-      // If the gap exceeds the composer's growth, ChatLayout is already
-      // following the messages. Jumping ahead makes its next frame scroll back.
-      const bottom = scroller.scrollHeight - viewport;
-      if (bottom - scroller.scrollTop > Math.ceil(height - priorHeight)) return;
-      scroller.scrollTo({top: bottom, behavior: 'instant'});
-      lastTopRef.current = scroller.scrollTop;
-      positions.delete(id);
-    });
-    observer.observe(composer);
-    return () => observer.disconnect();
-  }, [id, ready, hasComposer, positions]);
-
-  useEffect(() => {
-    const scroller = ref.current;
-    const pane = scroller?.parentElement;
-    if (!id || !ready || !hasComposer || !scroller || !pane) return;
-    let previousHeight = scroller.clientHeight;
-    // Window and pane resizing can cover the latest reply even when the
-    // composer itself shrinks. Preserve follow without treating it as a send.
-    const observer = new ResizeObserver(() => {
+    const view = scroller.ownerDocument.defaultView!;
+    viewportHeight.current = scroller.clientHeight;
+    let previousComposerHeight = composer.getBoundingClientRect().height;
+    let frame = 0;
+    const observer = new view.ResizeObserver(() => {
       const height = scroller.clientHeight;
-      const shrank = height > 0 && height < previousHeight;
-      previousHeight = height;
-      if (!shrank || !followingRef.current) return;
-      scroller.scrollTo({top: scroller.scrollHeight, behavior: 'instant'});
-      lastTopRef.current = scroller.scrollTop;
-      positions.delete(id);
+      const composerHeight = composer.getBoundingClientRect().height;
+      const resized = height !== viewportHeight.current;
+      viewportHeight.current = height;
+      const growth = composerHeight - previousComposerHeight;
+      previousComposerHeight = composerHeight;
+      if (!height || (!resized && growth <= 0) || restoringRef.current || !followingRef.current) return;
+
+      // A send can grow both the transcript and the composer. Let ChatLayout
+      // follow the new messages rather than jumping ahead of its animation.
+      const start = scroller.scrollTop;
+      const bottom = scroller.scrollHeight - height;
+      const gap = bottom - start;
+      if (gap <= 0 || (!resized && gap > Math.ceil(growth))) return;
+
+      // Reflow can also start ChatLayout's spring, even for a small gap.
+      // Its first tick may be scheduled after ours in the same resize pass.
+      // Only fill a stationary gap, never overtake the spring or a reader.
+      view.cancelAnimationFrame(frame);
+      frame = view.requestAnimationFrame(() => {
+        frame = view.requestAnimationFrame(() => {
+          if (restoringRef.current || !followingRef.current || scroller.scrollTop !== start) return;
+          if (scroller.scrollHeight - scroller.clientHeight !== bottom) return;
+          scroller.scrollTo({top: bottom, behavior: 'instant'});
+          lastTopRef.current = scroller.scrollTop;
+          positions.delete(id);
+        });
+      });
     });
-    observer.observe(pane);
+    observer.observe(composer, {box: 'border-box'});
     observer.observe(scroller);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      view.cancelAnimationFrame(frame);
+      viewportHeight.current = 0;
+    };
   }, [id, ready, hasComposer, positions]);
 
   return {scroll: ref, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown};
