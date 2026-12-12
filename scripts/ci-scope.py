@@ -77,10 +77,12 @@ def scope(paths, tests, event, ref, mode, skipped=None):
         reason = 'diff unavailable'
     elif any(global_input(path) for path in paths):
         reason = 'shared build or CI configuration'
-    selected = integrations.select(tests, metadata, None if reason else paths, skipped)
+    selected, packages = integrations.select(tests, metadata, None if reason else paths, skipped)
     if reason:
         return jobs, 'full', dict.fromkeys(tests, reason), native
-    plan = 'full' if mode == 'shadow' or len(selected) == len(tests) else json.dumps(sorted(selected))
+    plan = 'full' if mode == 'shadow' or not packages else json.dumps({
+        'packages': sorted(packages), 'targets': sorted(selected),
+    })
     return jobs, plan, selected, native
 
 
@@ -115,13 +117,15 @@ def main():
     jobs, plan, selected, native = scope(paths, tests, event, ref, mode, skipped)
     for job in sorted(ALL):
         print(f'{job}={str(job in jobs).lower()}')
-    print('integrations=' + plan)
+    print('rust_plan=' + plan)
     lines = []
     if native:
         print('native=' + json.dumps({os_name: native.command(os_name, mode) for os_name in electron.PLATFORMS}))
         lines.extend(native_summary(native, mode))
     if 'rust' in jobs:
         label = 'Shadow (running all)' if mode == 'shadow' else 'Backend'
+        packages = 'whole workspace' if plan == 'full' else ', '.join(json.loads(plan)['packages'])
+        lines.extend([f'### Backend unit and binary tests: {packages}', ''])
         lines.extend([f'### {label} integrations: {len(selected)}/{len(tests)} targets selected', '',
                       '| Target | Decision | Reason |', '|---|---|---|'])
         for key in sorted(tests):

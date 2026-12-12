@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Transcript, TranscriptActivityPreview, TranscriptDelta} from '../shared/api';
-import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, sameTranscript, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, jamNoticeLabel, latestToolIndex, sameTranscript, type TranscriptStore} from './transcriptModel';
 
 function call(id: string, preview: TranscriptActivityPreview, status: 'pending' | 'running' | 'done'): Transcript['messages'][number] {
   return {id, role: 'tool', text: '', activity: {kind: 'tool', label: id, status, durationMs: null, preview}};
@@ -101,6 +101,18 @@ test('the newest tool wins even when pending, and queued input does not close it
   messages.push({id: 'irc', role: 'irc', text: 'Status update'});
   assert.equal(latestToolIndex(messages), -1);
   assert.deepEqual(activityHistory(messages, 0, -1), {end: 2, label: '2 tool calls'});
+});
+
+test('Jam notices fold like IRC and summarize their pings', () => {
+  const pings = 'Jam board pings:\n- #main p1 @a mentioned you: One\n- #main p2/r3 @b replied: Two';
+  const messages = [{id: 'ping', role: 'jam', text: pings}];
+  assert.equal(isLatestNotice(messages, 0), true);
+  messages.push({id: 'reply', role: 'assistant', text: 'On it'});
+  assert.equal(isLatestNotice(messages, 0), false);
+  assert.equal(jamNoticeLabel(pings), 'Jam board · 2 pings');
+  assert.equal(jamNoticeLabel('Jam board pings:\n- #main p1 @a mentioned you: One'), 'Jam board · 1 ping');
+  assert.equal(jamNoticeLabel('Jam incident run#4: chat worker exited'), 'Jam incident');
+  assert.equal(jamNoticeLabel('Node review finished'), 'Jam notice');
 });
 
 function transcript(text: string): Transcript {

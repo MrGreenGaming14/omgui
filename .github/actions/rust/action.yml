@@ -1,22 +1,5 @@
-name: rust
-description: >-
-  Stable Rust toolchain (rust-lld on Windows), rust-cache for third-party
-  dependencies and sccache for workspace crates (#657). Caches are written
-  only when `trusted` is true.
-inputs:
-  cache-key:
-    description: >-
-      rust-cache shared-key for the release build.
-    required: true
-  save-cache:
-    description: "'true' saves the rust-cache entry after the job."
-    required: true
-  trusted:
-    description: "'true' lets this run write sccache entries."
-    required: true
-  sccache:
-    description: "'false' skips sccache (repository variable SCCACHE_DISABLE)."
-    required: true
+name: Rust toolchain
+description: Set up stable Rust and the Windows linker before computing build cache keys.
 runs:
   using: composite
   steps:
@@ -34,12 +17,3 @@ runs:
         } else {
           Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
         }
-    - uses: Swatinem/rust-cache@v2
-      with:
-        shared-key: ${{ inputs.cache-key }}
-        cache-on-failure: true
-        save-if: ${{ inputs.save-cache }}
-    - if: inputs.sccache == 'true'
-      uses: ./.github/actions/sccache
-      with:
-        write: ${{ inputs.trusted }}
