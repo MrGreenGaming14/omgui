@@ -22,6 +22,7 @@ import {HarnessesPanel} from './HarnessesPanel';
 import {SessionTreePanel} from './SessionTreePanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {ConversationTile, ConversationTilesProvider, type QueuedAction} from './Conversation';
+import {ComposerIcon} from './ComposerIcons';
 import type {BusySendMode} from '../shared/preferences';
 import type {ProjectWorkspace} from '../shared/projects';
 import {changeDraftText, emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
@@ -948,7 +949,7 @@ export function Workspace() {
     withdrawQueued,
     sendBlocked, reconnect, interrupt, answer,
     commandSearch: <Button label="Command palette" tooltip="Command palette" variant="ghost" size="sm" isIconOnly
-      icon={<Icon icon="search" size="sm" />}
+      icon={<ComposerIcon name="search" />}
       onClick={event => workbench.current?.openCommandPalette(event.currentTarget.ownerDocument)} />,
     composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
     topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,

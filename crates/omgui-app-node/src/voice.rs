@@ -17,8 +17,8 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::runtime::{Lease, blocking};
 use crate::{operation_error, validate_session_id};
 
-// OMP owns the actual microphone and speakers. A single in-flight capture is
-// admitted across the desktop runtime, including while a previous one stops.
+// One capture across the desktop, including while a previous one stops.
+// Either OMP owns the devices, or it signals a single desktop WebRTC peer.
 static CAPTURE: Mutex<Option<Arc<Capture>>> = Mutex::new(None);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -39,6 +39,8 @@ struct Capture {
 struct VoiceStatus {
     phase: Phase,
     voice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sdp_answer: Option<String>,
     muted: bool,
     mute_pending: bool,
     input: f32,
@@ -125,6 +127,7 @@ impl VoiceStatus {
     fn drain(&mut self) -> Result<String> {
         let json = serde_json::to_string(&*self).map_err(|error| operation_error("Serialize live voice status", error))?;
         self.turns.clear();
+        self.sdp_answer = None;
         Ok(json)
     }
 }
@@ -168,7 +171,7 @@ pub(crate) async fn voice_available(data_dir: String, session: String) -> Result
 }
 
 #[napi]
-pub(crate) async fn voice_start(data_dir: String, session: String, token: String) -> Result<()> {
+pub(crate) async fn voice_start(data_dir: String, session: String, token: String, sdp_offer: Option<String>) -> Result<()> {
     validate_session_id(&session)?;
     validate_token(&token)?;
     let lease = Lease::acquire(data_dir).await?;
@@ -185,7 +188,8 @@ pub(crate) async fn voice_start(data_dir: String, session: String, token: String
         *current = Some(capture.clone());
     }
     tokio::spawn(async move {
-        let error = run(&capture, lease, stop, mutes).await;
+        let start = sdp_offer.map_or(AudioCommand::StartLive, |sdp_offer| AudioCommand::ConnectLive { sdp_offer });
+        let error = run(&capture, lease, stop, mutes, start).await;
         let mut status = capture.status.locked();
         status.reset(Phase::Ended, error);
         capture.control.send_replace(Control::Finished);
@@ -253,7 +257,7 @@ async fn bind(lease: &Lease, capture: &Capture) -> Result<Option<(Application, A
     Ok(Some((app.clone(), binding)))
 }
 
-async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Control>, mut mutes: mpsc::Receiver<bool>) -> Option<String> {
+async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Control>, mut mutes: mpsc::Receiver<bool>, start: AudioCommand) -> Option<String> {
     if *control.borrow() != Control::Running { return None }
     // Do not cancel a domain launch mid-resume. Check cancellation again before
     // giving the process microphone access.
@@ -272,7 +276,7 @@ async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Contr
     if !app.binding(&capture.session).is_some_and(|current| Arc::ptr_eq(&current, &running)) {
         return Some("The session has closed".to_owned());
     }
-    let mut reply = match running.audio_request(AudioCommand::StartLive) {
+    let mut reply = match running.audio_request(start) {
         Ok(request) => Some(request),
         Err(error) => return Some(operation_error("Start live voice", error).reason),
     };
@@ -289,6 +293,12 @@ async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Contr
                         starting = false;
                         status.started = true;
                         status.voice = Some(voice);
+                    }
+                    Ok(AudioResponse::LiveConnected { voice, sdp_answer }) if starting => {
+                        starting = false;
+                        status.started = true;
+                        status.voice = Some(voice);
+                        status.sdp_answer = Some(sdp_answer);
                     }
                     Ok(AudioResponse::LiveMuted { muted }) if !starting => {
                         status.muted = muted;

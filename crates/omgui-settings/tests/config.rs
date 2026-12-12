@@ -1,6 +1,7 @@
 use omgui_contracts_account::McpTransport;
 use omgui_core::DecisionKind;
 use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
+use omgui_settings::app::{ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource};
 use omgui_util::error::Errc;
 use std::fs;
 use std::path::Path;
@@ -282,6 +283,42 @@ fn chat_text_size_refuses_values_off_the_step_or_out_of_range() {
     let (_dir, store) = store_with("version = 1\nchat_text_size = 120\n");
     assert!(store.edit(|c| c.chat_text_size = 125).unwrap_err().msg.starts_with("`chat_text_size` "));
     assert_eq!(fs::read_to_string(store.path()).unwrap(), "version = 1\nchat_text_size = 120\n");
+}
+
+#[test]
+fn composer_glow_defaults_partial_config_and_reset_preserve_other_settings() {
+    let (_dir, store) = store_with("version = 1\nchat_text_size = 120\n");
+    let defaults = load_from_disk(&store).composer_glow;
+    assert_eq!(defaults, ComposerGlowSettings {
+        enabled: true, working: true, voice: true, waiting: false,
+        palette: ComposerGlowPalette::Sunset, source: ComposerGlowSource::Both,
+        colors: ["#c39aff", "#46e2d0", "#ffa15e"].map(String::from),
+    });
+    store.edit(|c| c.composer_glow.palette = ComposerGlowPalette::Lime).unwrap();
+    assert_eq!(raw(&store)["composer_glow"]["palette"].as_str(), Some("lime"));
+    store.edit(|c| c.composer_glow = defaults.clone()).unwrap();
+    assert!(!raw(&store).contains_key("composer_glow"));
+    assert_eq!(load_from_disk(&store).chat_text_size, 120);
+
+    let (_dir, store) = store_with("version = 1\n[composer_glow]\nsource = 'speech'\nfuture = 42\n");
+    assert_eq!(load_from_disk(&store).composer_glow, ComposerGlowSettings {
+        source: ComposerGlowSource::Speech, ..defaults
+    });
+    store.edit(|c| c.composer_glow = ComposerGlowSettings::default()).unwrap();
+    assert_eq!(raw(&store)["composer_glow"]["future"].as_integer(), Some(42));
+}
+
+#[test]
+fn composer_glow_rejects_invalid_colors_and_unknown_choices() {
+    for bad in ["palette = 'rainbow'", "source = 'output'", "colors = ['#123456']",
+        "colors = ['#abcdef', '1234567', '#ffffff']", "colors = ['#abcdef', '#ffffff', '#12345g']"] {
+        let (_dir, store) = store_with(&format!("version = 1\n[composer_glow]\n{bad}\n"));
+        let err = store.load().unwrap_err();
+        assert!(err.code == Errc::InvalidArgument && err.msg.contains("composer_glow"), "{bad}: {err:?}");
+    }
+    let (_dir, store) = store_with("version = 1\n");
+    assert!(store.edit(|c| c.composer_glow.colors[0] = "#fff".into()).is_err());
+    assert_eq!(fs::read_to_string(store.path()).unwrap(), "version = 1\n");
 }
 
 #[test]

@@ -46,6 +46,23 @@ test('chat text size IPC accepts only 10% steps from 80% to 200%', () => {
   }
 });
 
+test('composer glow IPC accepts only complete choices and three RGB hex colors', () => {
+  const parse = (value: unknown) => requests.preferencesEditSetting.parse([{kind: 'composerGlow', value}]);
+  const glow = {enabled: true, working: false, voice: true, waiting: true, palette: 'custom',
+    colors: ['#aB0011', '#ffffff', '#234567'], source: 'both'};
+  for (const palette of ['lime', 'sunset', 'white', 'custom']) {
+    for (const source of ['microphone', 'speech', 'both']) {
+      const value = {...glow, palette, source};
+      assert.deepEqual(parse({...value, profile: 'ignored'}), [{kind: 'composerGlow', value}]);
+    }
+  }
+  for (const invalid of [{enabled: 1}, {working: 'yes'}, {voice: null}, {waiting: undefined}, {palette: 'red'},
+    {source: 'mic'}, {colors: glow.colors.slice(1)}, {colors: [...glow.colors, '#123456']}, {colors: Array(3)},
+    ...['#fff', '#abcdef80', '112233', '#12345g', 'var(--x)', 123456].map(color => ({colors: ['#ffffff', color, '#000000']}))]) {
+    assert.throws(() => parse({...glow, ...invalid}), /preference change/);
+  }
+});
+
 test('busy message settings accept only Queue and Steer', () => {
   for (const value of ['queue', 'steer']) {
     const edit = {kind: 'busyMessageMode', value};

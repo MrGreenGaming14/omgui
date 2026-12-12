@@ -18,6 +18,8 @@ To experiment without replacing a saved layout, choose **Make chat-first preview
 
 In **Appearance**, **Workspace density** changes spacing without changing type size; **Transcript and composer width** sets the reading width. The composer places harness and session mode above the message and reasoning effort below it. Available options depend on the harness. **More** groups secondary actions; a category opens a second menu to its right without replacing the list of categories. Expanding an author label reveals message actions; expanding a tool summary shows its details. Approval requests stay inline.
 
+In **Settings → Appearance → Composer glow**, turn the glow on or off, choose working, live voice or waiting for a decision, and pick a palette or three custom colors. **Reduce motion** keeps the light still. For live voice, choose the microphone, AI speech or both. This changes the visualization, not what the call transmits. When voice glow is enabled at the start of a call, the desktop handles the call audio and may ask for microphone permission. This requires an OMP version with `live_connect`; turn off **During voice chat** before calling to use OMP’s own audio devices instead.
+
 ```mermaid
 flowchart LR
   EB["Event bus"] --> SB["Sidebar"]
