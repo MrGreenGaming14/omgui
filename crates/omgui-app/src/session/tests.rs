@@ -3,6 +3,8 @@ use omgui_bus::NodeKey;
 use omgui_core::Role;
 use omgui_harness::testing::ScriptedAdapter;
 
+mod handoff;
+
 #[tokio::test]
 async fn pre_step_edits_publish_without_waiting_for_an_answer_and_only_the_new_plan_wins() {
     for remove_oldest in [false, true] {
@@ -145,16 +147,16 @@ async fn seeded_plan_drains_one_turn_not_the_edit_history_or_unrelated_appends()
             writer.commit(if unrelated && n >= 4096 { Draft::append(noise, "z") }
                 else { Draft::set_text(text, if n % 2 == 0 { "x" } else { "y" }) }).unwrap();
         }
-        assert_eq!(reviews.seed(), [a]);
+        assert!(reviews.has_candidates());
         let batch = projected.recv().await.unwrap();
-        assert!(matches!(batch.reviews.as_slice(), [Review::Plan(turn)] if *turn == a));
+        assert!(matches!(batch.reviews.as_slice(), [Review::Plan(_)]));
         let through = writer.seq();
         tokio::time::timeout(Duration::from_secs(2), async {
             while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq > through) {}
         }).await.unwrap();
         let snapshot = app.snapshot(id).unwrap();
         assert_eq!(snapshot.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["y"]);
-        assert!(reviews.seed().is_empty());
+        assert!(!reviews.has_candidates());
         let card = snapshot.iter().find(|n| waiting(n)).unwrap().id;
         approve_and_check(&app, id, card, "y").await;
         app.shutdown().await.unwrap();
@@ -449,7 +451,7 @@ async fn cancelled_plans_stay_out_of_step_replay_but_recover_their_order_when_do
         while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
     }).await.unwrap();
     assert_eq!(batch.reviews.iter().filter(|review| matches!(review, Review::Plan(_))).count(), 0);
-    assert!(reviews.seed().is_empty());
+    assert!(!reviews.has_candidates());
     propose("B");
     writer.commit(Draft::set(first.unwrap(), attr::STATUS, TurnStatus::Done)).unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {

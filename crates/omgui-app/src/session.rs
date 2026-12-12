@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Poll, Waker};
 use std::time::Duration;
@@ -549,10 +549,10 @@ impl Application {
                 (live.writer, live.reviews)
             }
         };
-        let ((seq, delegated, completed), revisions) = writer.watch(|dom| {
+        let ((seq, delegated), revisions) = writer.watch(|dom| {
             let root = dom.root();
             let delegated = root.is_some_and(|node| node.attr(attr::DELEGATED_ACCESS).is_some());
-            ((dom.seq(), delegated, order.seed()), order.clone())
+            ((dom.seq(), delegated), order.clone())
         }, Change::project, Revision::apply);
         let (begin, ready) = tokio::sync::oneshot::channel();
         let decisions = self.install_decision_watch(id, &running, &writer, delegated);
@@ -561,7 +561,7 @@ impl Application {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
             decisions: decisions.clone(), changed: prompts.changed.clone(), order,
         };
-        let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, completed, revisions, ready));
+        let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, revisions, ready));
         let exit_observer = {
             let (app, id, binding) = (Arc::downgrade(&self.0), id.to_owned(), Arc::clone(&running));
             tokio::spawn(async move {
@@ -1175,21 +1175,19 @@ struct Revision {
     decisions: bool,
     removed: bool,
     reviews: Vec<Review>,
-    // Between callbacks, further edits only replace the live text. A denial
-    // or advisor can change eligibility, so keep the first retry after it.
-    pending: HashSet<NodeId>,
     last_advisor: Option<NodeId>,
 }
 
 #[derive(Clone, Copy)]
 enum Review {
-    Plan(NodeId),
+    Plan(u64),
     Decision(NodeId),
     Advisor(NodeId),
 }
 
 enum Change {
     Rescan,
+    Plan(NodeId),
     Status(NodeId),
     Review(Review),
 }
@@ -1207,35 +1205,28 @@ impl Change {
                     if plan::ready_patch(dom, patch).is_some() { return Some(Self::Status(patch.node)); }
                     Review::Advisor(patch.node)
                 }
-                _ => Review::Plan(plan::ready_patch(dom, patch)?),
+                _ => return plan::ready_patch(dom, patch).map(Self::Plan),
             },
-            _ => Review::Plan(plan::ready_patch(dom, patch)?),
+            _ => return plan::ready_patch(dom, patch).map(Self::Plan),
         };
         Some(Self::Review(review))
     }
 }
 
 impl Revision {
-    fn plan(&mut self, turn: NodeId) {
-        if self.pending.insert(turn) { self.reviews.push(Review::Plan(turn)); }
+    fn plan(&mut self, seq: u64) {
+        match self.reviews.last_mut() {
+            Some(Review::Plan(through)) => *through = seq,
+            _ => self.reviews.push(Review::Plan(seq)),
+        }
     }
 
     fn apply(&mut self, order: &mut plan::ReviewOrder, dom: &Dom, patches: &[Patch], changes: &mut [(u64, Change)]) {
         self.seq = dom.seq();
         self.removed |= patches.iter().any(|patch| matches!(patch.op, Op::Remove));
-        if !self.reviews.is_empty() && patches.iter().any(|patch| plan::is_app_plan(dom, patch.node)
-            || matches!(&patch.op, Op::Set { name, .. } if name == attr::PLAN_REVIEWED))
-        {
-            let last_card = order.last_card();
-            self.reviews.retain(|review| !matches!(review, Review::Plan(turn) if *turn <= last_card));
-            self.pending.retain(|turn| *turn > last_card);
-        }
-        for (_, change) in changes {
-            if let Change::Review(Review::Plan(turn)) | Change::Status(turn) = *change
-                && !self.pending.contains(&turn)
-                && order.contains(turn)
-            {
-                self.plan(turn);
+        for (seq, change) in changes {
+            if let Change::Plan(turn) | Change::Status(turn) = *change && order.contains(turn) {
+                self.plan(*seq);
             }
             let effect = match *change {
                 Change::Rescan => { self.decisions = true; continue; }
@@ -1251,12 +1242,9 @@ impl Revision {
                 }
                 _ => continue,
             };
-            self.pending.clear();
             self.reviews.push(effect);
         }
-        if order.reconsider() {
-            for turn in order.seed() { self.plan(turn); }
-        }
+        if order.reconsider() { self.plan(self.seq); }
     }
 }
 
@@ -1270,7 +1258,7 @@ struct BindingObserver {
 }
 
 impl BindingObserver {
-    async fn run(self, inner: Weak<crate::Inner>, seq: u64, completed: Vec<NodeId>,
+    async fn run(self, inner: Weak<crate::Inner>, seq: u64,
         mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>)
     {
         if ready.await.is_err() { return; }
@@ -1278,7 +1266,7 @@ impl BindingObserver {
         if !self.current(&app).await { return; }
         app.rescan_decisions(&self.id, &self.decisions);
         self.publish(&app, seq);
-        self.reconcile_plan(&app, completed).await;
+        self.reconcile_plan(&app, seq).await;
         drop(app);
         loop {
             let batch = tokio::select! {
@@ -1329,33 +1317,23 @@ impl BindingObserver {
         self.changed.notify_one();
     }
 
-    async fn reconcile_plan(&self, app: &Application, completed: Vec<NodeId>) {
+    async fn reconcile_plan(&self, app: &Application, seq: u64) {
         let Some(reg) = app.registered(self.running.harness()) else { return; };
         let approvals = self.writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return Vec::new(); }
             dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect()
         });
         let decisions = approvals.into_iter().map(Review::Decision);
-        self.review(app, decisions.chain(completed.into_iter().map(Review::Plan))).await;
+        let plan = self.order.has_candidates().then_some(Review::Plan(seq));
+        self.review(app, decisions.chain(plan)).await;
     }
 
     async fn review(&self, app: &Application, reviews: impl Iterator<Item = Review>) {
-        let mut initial = true;
         for review in reviews {
             if !self.current(app).await { return; }
             match review {
                 Review::Decision(node) => self.deny(app, node).await,
-                Review::Plan(turn) => {
-                    let Some(reg) = app.registered(self.running.harness()) else { continue; };
-                    while let Some(event) = self.writer.with_dom(|dom| {
-                        if !app_plan_active(&reg, dom) { return None; }
-                        self.order.opportunity(dom, turn, initial)
-                    }) {
-                        self.submit(app, &reg, event).await;
-                        initial = false;
-                        if event == turn { break; }
-                    }
-                }
+                Review::Plan(through) => self.submit(app, through).await,
                 Review::Advisor(turn) if self.writer.with_dom(|dom| dom.get(turn).is_some_and(|node|
                     node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))) =>
                 {
@@ -1377,27 +1355,33 @@ impl BindingObserver {
         }
     }
 
-    async fn submit(&self, app: &Application, reg: &RegisteredAdapter, event: NodeId) {
+    async fn submit(&self, app: &Application, through: u64) {
+        let Some(reg) = app.registered(self.running.harness()) else { return; };
         let Self { id, running, writer, .. } = self;
-        let Some(slot) = app.existing_slot(id) else { return; };
-        let Ok(serial) = answer_lock(&slot, running) else { return; };
-        let _answer = loop {
+        while let Some(turn) = writer.with_dom(|dom| {
+            if !app_plan_active(&reg, dom) { return None; }
+            self.order.opportunity(dom, through)
+        }) {
+            let Some(slot) = app.existing_slot(id) else { return; };
+            let Ok(serial) = answer_lock(&slot, running) else { return; };
             let guard = serial.lock().await;
-            if slot.current(running) { break guard; }
-            // A real close needs this lock to settle decisions. Release it
-            // before parking, then retry only for the same installation.
-            drop(guard);
-            if !self.current(app).await { return; }
-        };
-        let review = writer.with_dom(|dom| {
-            if !app_plan_active(reg, dom) { return None; }
-            let (step, text) = self.order.text_through(dom, event)?;
-            Some((dom.root()?.id, step, text.to_owned()))
-        });
-        if let Some((root, step, text)) = review
-            && let Err(error) = plan::submit(writer.as_ref(), root, step, &text)
-        {
-            app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
+            if !slot.current(running) {
+                // A real close needs this lock to settle decisions. Release
+                // before parking, then retry only for the same installation.
+                drop(guard);
+                if !self.current(app).await { return; }
+                continue;
+            }
+            let review = writer.with_dom(|dom| {
+                if !app_plan_active(&reg, dom) { return None; }
+                let (step, text) = self.order.after_wait(dom, turn)?;
+                Some((dom.root()?.id, step, text.to_owned()))
+            });
+            let Some((root, step, text)) = review else { continue; };
+            if let Err(error) = plan::submit(writer.as_ref(), root, step, &text) {
+                app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
+            }
+            break;
         }
     }
 }

@@ -73,10 +73,13 @@ pub struct ReviewWindow {
     step: Option<NodeId>,
     reconsider: bool,
     last_card: NodeId,
-    // Preserve precedence across withdrawal, but index only Done turns
-    // permitted by the current step. Readers never walk the excluded prefix.
+    // Step changes range over Done turns only. Withdrawal keeps the old
+    // precedence for a later Done, but cannot cost work on each step change.
     ready: BTreeMap<NodeId, u64>,
+    withdrawn: BTreeMap<NodeId, u64>,
     candidates: BTreeSet<Rank>,
+    // Only dispatch under the answer lock can let a blank head yield.
+    yielded: Option<Rank>,
     // A pure fact about this commit, never a cursor into the FIFO.
     usable: OnceCell<Option<Rank>>,
 }
@@ -89,7 +92,8 @@ impl ReviewWindow {
             .filter(|node| is_app_plan(dom, node.id)).map(|node| node.id).max().unwrap_or(NodeId::DOCUMENT).max(recorded);
         let mut window = Self {
             step: None, reconsider: false, last_card,
-            ready: BTreeMap::new(), candidates: BTreeSet::new(), usable: OnceCell::new(),
+            ready: BTreeMap::new(), withdrawn: BTreeMap::new(), candidates: BTreeSet::new(),
+            yielded: None, usable: OnceCell::new(),
         };
         // A restored snapshot has no completion order. Prefer its latest usable
         // turn, then older survivors, ahead of all subsequent live completions.
@@ -128,7 +132,7 @@ impl ReviewWindow {
             }
             (old, Some(new)) => {
                 for (&turn, &seq) in self.ready.range((Excluded(new), old.map_or(Unbounded, Excluded))) {
-                    if done(dom, turn) { self.candidates.insert((seq, Reverse(turn))); }
+                    self.candidates.insert((seq, Reverse(turn)));
                 }
                 self.reconsider = !self.candidates.is_empty();
             }
@@ -136,25 +140,28 @@ impl ReviewWindow {
         self.step = next;
     }
 
-    /// Committed batches, not intermediate edits, determine membership.
-    fn committed(&mut self, dom: &Dom, patches: &[Patch], events: &[(u64, NodeId)]) {
-        let previous = self.last_card;
-        self.usable.take();
-        self.reconsider = false;
-        for patch in patches {
-            if matches!(patch.op, Op::Remove) && let Some(rank) = self.ready.remove(&patch.node) {
-                self.candidates.remove(&(rank, Reverse(patch.node)));
-            } else if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS)
-                && self.includes(patch.node)
-                && let Some(&seq) = self.ready.get(&patch.node)
-            {
-                let rank = (seq, Reverse(patch.node));
-                if done(dom, patch.node) {
-                    self.candidates.insert(rank);
-                } else {
-                    self.candidates.remove(&rank);
-                }
+    fn update_turn(&mut self, dom: &Dom, patch: &Patch) {
+        if self.ready.is_empty() && self.withdrawn.is_empty() { return; }
+        let turn = patch.node;
+        if matches!(patch.op, Op::Remove) {
+            self.withdrawn.remove(&turn);
+            if let Some(seq) = self.ready.remove(&turn) {
+                self.candidates.remove(&(seq, Reverse(turn)));
             }
+        } else if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS) {
+            if done(dom, turn) {
+                if let Some(seq) = self.withdrawn.remove(&turn) { self.offer(turn, seq); }
+            } else if let Some(seq) = self.ready.remove(&turn) {
+                self.candidates.remove(&(seq, Reverse(turn)));
+                self.withdrawn.insert(turn, seq);
+            }
+        }
+    }
+
+    fn update_membership(&mut self, dom: &Dom, patches: &[Patch]) {
+        let previous = self.last_card;
+        for patch in patches {
+            self.update_turn(dom, patch);
             if patch.node > self.last_card && is_app_plan(dom, patch.node) {
                 self.last_card = patch.node;
             }
@@ -167,10 +174,25 @@ impl ReviewWindow {
         }
         if self.last_card != previous {
             self.ready.retain(|turn, _| *turn > self.last_card);
+            self.withdrawn.retain(|turn, _| *turn > self.last_card);
             self.candidates.retain(|&(_, Reverse(turn))| turn > self.last_card);
         }
+        if previous == self.last_card && patches.iter().any(|patch| patch.node == self.last_card)
+            && !dom.get(self.last_card).is_some_and(Node::is_waiting_decision)
+        {
+            self.reconsider = !self.candidates.is_empty();
+        }
+    }
+
+    /// Committed batches, not intermediate edits, determine membership.
+    fn committed(&mut self, dom: &Dom, patches: &[Patch], events: &[(u64, NodeId)]) {
+        self.usable.take();
+        self.reconsider = false;
+        self.update_membership(dom, patches);
         if dom.root().is_none_or(|root| root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str())) {
             self.ready.clear();
+            self.withdrawn.clear();
+            self.yielded = None;
             self.candidates.clear();
             self.step = None;
             return;
@@ -183,11 +205,6 @@ impl ReviewWindow {
         {
             self.select_step(dom);
         }
-        if previous == self.last_card && patches.iter().any(|patch| patch.node == self.last_card)
-            && !dom.get(self.last_card).is_some_and(Node::is_waiting_decision)
-        {
-            self.reconsider = !self.candidates.is_empty();
-        }
         // Stage establishes order inside a batch, never readiness by itself.
         // For a singleton the projected DOM already is the committed DOM.
         for &(seq, turn) in events {
@@ -195,12 +212,9 @@ impl ReviewWindow {
                 self.offer(turn, seq);
             }
         }
-    }
-
-    fn rank(&self, turn: NodeId) -> Option<Rank> {
-        if !self.includes(turn) { return None; }
-        let rank = (*self.ready.get(&turn)?, Reverse(turn));
-        self.candidates.contains(&rank).then_some(rank)
+        if self.yielded.is_some() && self.candidates.first() != self.yielded.as_ref() {
+            self.yielded = None;
+        }
     }
 
     fn first_usable(&self, dom: &Dom) -> Option<Rank> {
@@ -226,38 +240,39 @@ impl ReviewOrder {
         Self(window)
     }
 
-    pub fn seed(&self) -> Vec<NodeId> {
-        self.0.locked().candidates.iter().map(|&(_, Reverse(turn))| turn).collect()
-    }
+    pub fn has_candidates(&self) -> bool { !self.0.locked().candidates.is_empty() }
 
     pub fn reconsider(&self) -> bool { self.0.locked().reconsider }
 
     pub fn contains(&self, turn: NodeId) -> bool {
-        self.0.locked().rank(turn).is_some()
+        let window = self.0.locked();
+        window.includes(turn) && window.ready.contains_key(&turn)
     }
 
-    /// The first actionable event in a drain gives a blank prefix one
-    /// FIFO opportunity. Its head can change after the event was queued.
-    pub fn opportunity(&self, dom: &Dom, through: NodeId, initial: bool) -> Option<NodeId> {
+    /// A wake orders Plan work relative to advisor and denial callbacks.
+    /// It neither selects a turn nor spends an answer-lock opportunity.
+    pub fn opportunity(&self, dom: &Dom, through: u64) -> Option<NodeId> {
         let window = self.0.locked();
-        let end = window.rank(through)?;
+        let first = *window.candidates.first()?;
+        if first.0 > through { return None; }
         let live = window.first_usable(dom)?;
-        if initial && let Some(&first) = window.candidates.first() && first < live {
-            let (_, Reverse(turn)) = first;
-            return Some(turn);
+        let (seq, Reverse(turn)) = if window.yielded == Some(first) { live } else { first };
+        (seq <= through).then_some(turn)
+    }
+
+    pub fn after_wait<'a>(&self, dom: &'a Dom, turn: NodeId) -> Option<(NodeId, &'a str)> {
+        let mut window = self.0.locked();
+        if !window.includes(turn) { return None; }
+        let admitted = (*window.ready.get(&turn)?, Reverse(turn));
+        let first = *window.candidates.first()?;
+        let live @ (_, Reverse(winner)) = window.first_usable(dom)?;
+        if first < live && window.yielded != Some(first) {
+            if admitted == first { window.yielded = Some(first); }
+            return None;
         }
-        (end >= live).then_some(through)
+        if live > admitted { return None; }
+        Some((window.step?, plan_text(dom, winner)?))
     }
-
-    pub fn text_through<'a>(&self, dom: &'a Dom, through: NodeId) -> Option<(NodeId, &'a str)> {
-        let window = self.0.locked();
-        let end = window.rank(through)?;
-        let live @ (_, Reverse(turn)) = window.first_usable(dom)?;
-        if live > end { return None; }
-        Some((window.step?, plan_text(dom, turn)?))
-    }
-
-    pub fn last_card(&self) -> NodeId { self.0.locked().last_card }
 }
 
 /// Leave Plan mode and cancel only the reviews and steps this app raised.
