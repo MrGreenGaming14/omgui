@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omgui_core::{Role, Value};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Notify, oneshot};
 
 use super::*;
 use crate::delegation::sessions::dom_busy;
@@ -37,6 +37,7 @@ struct QueuedPrompt {
 pub(super) struct PromptQueue {
     prompts: VecDeque<QueuedPrompt>,
     task: Option<AbortHandle>,
+    pub(super) changed: Arc<Notify>,
 }
 
 impl PromptQueue {
@@ -114,7 +115,7 @@ impl Application {
         let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         queue.prompts.push_back(QueuedPrompt { sequence, prompt, receipt });
         if queue.task.is_none() {
-            let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), self.subscribe()));
+            let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), queue.changed.clone()));
             queue.task = Some(task.abort_handle());
         }
         Ok(ControlFlow::Break(PromptDelivery::Queued { sequence, receipt: received }))
@@ -127,8 +128,8 @@ fn current_queue<'a>(state: &'a mut SlotState, running: &Arc<dyn HarnessSession>
 
 enum Drain { Done, Sent, WaitHarness, WaitJournal }
 
-async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSession>, mut events: broadcast::Receiver<AppEvent>) {
-    let result = 'draining: loop {
+async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSession>, changed: Arc<Notify>) {
+    let result = loop {
         let Some(app) = inner.upgrade().map(Application) else { return; };
         let next = dispatch_next(&app, &id, &running).await;
         drop(app);
@@ -138,17 +139,9 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
             Ok(Drain::WaitHarness) => {
                 if let Err(error) = running.wait_idle().await { break error; }
             }
-            Ok(Drain::WaitJournal) => loop {
-                let event = tokio::select! {
-                    () = running.wait_closed() => break 'draining Error::new(Errc::Closed, "The session closed before sending the queued message"),
-                    event = events.recv() => event,
-                };
-                match event {
-                    Ok(AppEvent::Journal { session, .. }) if session == id => break,
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => break,
-                    Err(broadcast::error::RecvError::Closed) => return,
-                }
+            Ok(Drain::WaitJournal) => tokio::select! {
+                () = running.wait_closed() => break Error::new(Errc::Closed, "The session closed before sending the queued message"),
+                () = changed.notified() => {}
             },
             Err(error) => break error,
         }

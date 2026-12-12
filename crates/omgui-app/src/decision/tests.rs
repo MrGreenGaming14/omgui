@@ -74,6 +74,29 @@ fn take_timeout(app: &Application, id: NodeId) -> DispatchClaim {
 }
 
 #[tokio::test]
+async fn removing_a_decision_after_a_text_burst_disarms_its_timeout() {
+    let test = TestSession::new();
+    let mut feed = test.app.subscribe();
+    let (_, writer, id) = test.start().await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq == writer.seq()) {}
+    }).await.unwrap();
+    let mut delayed = policy(answer::DENY);
+    delayed.approval.as_mut().unwrap().timeout_secs = 600;
+    test.app.set_unattended(delayed);
+    assert!(armed_token(&test.app, id).is_some());
+    let turn = writer.with_dom(|dom| dom.get(id).unwrap().parent);
+    let msg = writer.commit(Draft::insert(turn, omgui_core::ElementKind::Message, [(attr::ROLE, "assistant")], "")).unwrap().node;
+    for _ in 0..4097 { writer.commit(Draft::append(msg, "x")).unwrap(); }
+    let removed = writer.commit(Draft::remove(id)).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq == removed.seq) {}
+    }).await.unwrap();
+    assert!(armed_token(&test.app, id).is_none());
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_queued_allow_cannot_survive_a_policy_change_or_disable() {
     for replacement in [policy(answer::DENY), UnattendedSettings::default()] {
         let enabled = replacement.approval.is_some();

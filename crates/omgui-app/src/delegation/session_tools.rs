@@ -55,15 +55,32 @@ pub enum Answer {
 
 #[derive(Default)]
 pub struct State {
-    events: watch::Sender<()>,
+    waiters: Vec<(Vec<String>, watch::Sender<()>)>,
     queues: HashMap<String, VecDeque<QueuedPrompt>>,
 }
 
 pub struct QueuedPrompt { caller: String, text: String }
 
 impl State {
-    pub(super) fn notify(&self) {
-        let _ = self.events.send(());
+    fn subscribe(&mut self, ids: &[String]) -> watch::Receiver<()> {
+        self.waiters.retain(|(_, events)| !events.is_closed());
+        let (events, receiver) = watch::channel(());
+        self.waiters.push((ids.to_vec(), events));
+        receiver
+    }
+
+    pub(super) fn notify(&mut self) { self.wake(None); }
+
+    // Lifecycle and lineage changes can invalidate a whole subtree. Input on an
+    // already-live child only matters to requests that named that descendant.
+    pub(super) fn wake(&mut self, child: Option<&str>) {
+        self.waiters.retain(|(ids, events)| {
+            if events.is_closed() { return false; }
+            if child.is_none_or(|id| ids.iter().any(|target| target == id)) {
+                let _ = events.send(());
+            }
+            true
+        });
     }
 
     pub(super) fn queued_sessions(&self) -> impl Iterator<Item = &String> {
@@ -266,7 +283,7 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, operation: &Operation, acc
         Operation::Send(args) => send_prompt(app, caller, find(&args.id)?, args, access),
         Operation::Wait(ids) => {
             let states = ids.iter().map(|id| find(id).map(|child| child.info(app))).collect::<Result<Vec<_>, _>>()?;
-            Ok((Answer::Wait(states, app.state.interop.session_tools.events.subscribe()), Effects::none()))
+            Ok((Answer::Wait(states, app.state.interop.session_tools.subscribe(ids)), Effects::none()))
         }
         Operation::Interrupt(id) => {
             let child = find(id)?;

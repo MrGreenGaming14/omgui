@@ -200,6 +200,28 @@ fn writers_order_persist_and_publish_patches() {
     assert_eq!(store.open("s").unwrap().load().unwrap(), writer.with_dom(Dom::clone));
 }
 
+#[tokio::test]
+async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches() {
+    let (_dir, store, _) = store(0, &[]);
+    let writer = journal_writer(Arc::new(store.open("s").unwrap()));
+    for i in 0..3 { writer.commit(draft(i)).unwrap(); }
+    let (seed, mut changes) = writer.watch(Dom::seq, |seqs: &mut Vec<u64>, _, patch| seqs.push(patch.seq));
+    let (mut replica, mut peer) = writer.subscribe(Policy::every_patch(4));
+    assert_eq!(seed, replica.seq());
+    writer.commit_batch_if_revision(seed, [draft(3), draft(4)]).unwrap();
+    assert_eq!(writer.commit_if_revision(seed, draft(5)).unwrap_err().code, Errc::Conflict);
+    assert_eq!(changes.recv().await.unwrap(), [4, 5]);
+    writer.commit(draft(5)).unwrap();
+    writer.close();
+    assert_eq!(changes.recv().await.unwrap(), [6]);
+    assert!(changes.recv().await.is_none());
+    while let Some(event) = peer.recv().await {
+        let Event::Patch(patch) = event else { panic!("missing peer patch") };
+        replica.apply(&patch).unwrap();
+    }
+    assert_eq!(replica, writer.with_dom(Dom::clone));
+}
+
 #[test]
 fn failed_checkpoints_back_off_without_losing_patches() {
     let (tmp, store, _) = store(4, &[]);

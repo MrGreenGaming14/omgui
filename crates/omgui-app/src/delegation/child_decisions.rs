@@ -188,16 +188,21 @@ pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
     };
     let Some(child) = app.state.interop.live.get(id.as_str()) else { return Effects::none() };
     let parent = SessionId::from(child.parent.as_str());
-    let config = app.services.config.load().ok();
-    let access = caller_access(app, parent.as_str(), config.as_ref()).ok();
+    let access = if child.answer_by == AnswerBy::Parent {
+        let config = app.services.config.load().ok();
+        caller_access(app, parent.as_str(), config.as_ref()).ok()
+    } else { None };
     let status = status(app, id.as_str(), access);
-    set_notice(child, status["status"] == "waiting_for_input");
+    let waiting = status["status"] == "waiting_for_input";
+    set_notice(child, waiting);
     child.status.send_if_modified(|previous| {
         if *previous == status { return false; }
         *previous = status;
         true
     });
-    app.state.interop.session_tools.notify();
+    // A live working child cannot satisfy session_wait. A turn can start waiting
+    // even when a root question already made the task status look unchanged.
+    if waiting { app.state.interop.session_tools.wake(Some(id.as_str())); }
     release(app, &parent).unwrap_or_else(Effects::none)
 }
 

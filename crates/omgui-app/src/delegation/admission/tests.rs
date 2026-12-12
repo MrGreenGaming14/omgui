@@ -89,6 +89,58 @@ async fn until<T>(mut predicate: impl FnMut() -> Option<T>) -> T {
 }
 
 #[tokio::test]
+async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_root_question() {
+    use super::super::{Operation, Reply, session_tools};
+    use omgui_core::{DecisionKind, Role};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, child) = application(dir.path(), false).await;
+    app.register_adapter(Arc::new(child.holding()), &[]);
+    let launch = async |name: &str| {
+        let (_, args) = delegate_call(&app, name, "claude");
+        let (id, _, _) = app.delegate("parent", serde_json::from_value(args).unwrap()).await.unwrap();
+        let writer = until(|| app.library().live(&id)).await.writer;
+        let turn = until(|| writer.with_dom(|dom| dom.iter().find(|n| n.is_open_turn()).map(|n| n.id))).await;
+        app.observe_orchestration(&id);
+        (id, writer, turn)
+    };
+    let (a, first, turn_a) = launch("first").await;
+    let (b, second, turn_b) = launch("second").await;
+    let msg = first.commit(Draft::insert(turn_a, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
+    let wait = async || {
+        let op = Operation::Session(session_tools::Operation::Wait(vec![b.clone()]));
+        let Some(Reply::Session(Ok(session_tools::Answer::Wait(states, events)))) = app.interop("parent", op).await else { panic!() };
+        (states[0]["status"].clone(), events)
+    };
+    for with_questions in [false, true] {
+        if with_questions {
+            for (id, writer) in [(&a, &first), (&b, &second)] {
+                let root = writer.with_dom(|dom| dom.root().unwrap().id);
+                let attrs = [(attr::KIND, Value::from(DecisionKind::Question)), (attr::STATUS, DecisionStatus::Waiting.into())];
+                writer.commit(Draft::insert(root, ElementKind::Decision, attrs, "Root question")).unwrap();
+                app.observe_orchestration(id);
+            }
+        }
+        let (state, mut events) = wait().await;
+        assert_eq!(state, "working");
+        first.commit(Draft::append(msg, "more")).unwrap();
+        app.observe_orchestration(&a);
+        assert!(!events.has_changed().unwrap());
+        if with_questions {
+            second.commit(Draft::set(turn_b, attr::STATUS, TurnStatus::Waiting)).unwrap();
+            // Overrun the app broadcast before the orchestration reader can run.
+            let mut stalled = app.subscribe();
+            for _ in 0..257 {
+                app.publish(crate::AppEvent::Problem { session: a.clone(), message: "unrelated".into() });
+            }
+            assert!(matches!(stalled.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
+            tokio::time::timeout(Duration::from_secs(2), events.changed()).await.unwrap().unwrap();
+            assert_eq!(wait().await.0, "waiting_for_input");
+        }
+    }
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn discarded_branches_cannot_replace_a_live_interop_caller() {
     use omgui_contracts_harness::Feature;
     let dir = tempfile::tempdir().unwrap();

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, answer, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, NodeId, PatchSink, answer, attr};
 use omgui_session::decision::Decision;
 pub use omgui_session::decision::TIMEOUT_BY;
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
@@ -291,22 +291,7 @@ impl Application {
         origin
     }
 
-    /// Follow durable decision changes of this binding, including changes to its delegation ceiling.
-    pub(crate) async fn observe_decisions(&self, id: &str, origin: &Arc<DecisionWatch>, writer: &Arc<SessionWriter>, patch: &Patch) {
-        let touches = match &patch.op {
-            Op::Insert { kind, .. } => *kind == ElementKind::Decision,
-            Op::Set { name, .. } => writer.with_dom(|dom| dom.get(patch.node).is_some_and(|node| {
-                node.kind == ElementKind::Decision || node.kind == ElementKind::Session && name == attr::DELEGATED_ACCESS
-            })),
-            Op::Remove => self.0.decisions.state.locked().watch(id, origin).is_some_and(|watch| !watch.entries.is_empty()),
-            Op::Append { .. } => false,
-        };
-        if touches {
-            self.rescan_decisions(id, origin);
-        }
-    }
-
-    /// Reconcile this binding's journal (also after a recovered subscription snapshot).
+    /// Reconcile waiting decisions and their delegation ceiling from the current binding.
     pub(crate) fn rescan_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) {
         let Some(writer) = origin.writer.upgrade() else { return };
         writer.with_dom(|dom| {

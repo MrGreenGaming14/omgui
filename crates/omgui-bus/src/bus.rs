@@ -4,7 +4,7 @@ use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Result, fail};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 pub trait Persist: Send {
     fn append(&mut self, patch: &Patch) -> Result<()>;
@@ -36,12 +36,27 @@ pub struct SessionWriter {
     inner: Mutex<Inner>,
 }
 
+// None prunes retired observers on rebind even if the journal has been idle.
+type Observer = Box<dyn FnMut(Option<(&Dom, &Patch)>) -> bool + Send>;
+
+/// Single-consumer projection. Never expose a watch borrow to code that might
+/// take the writer lock: publication holds that lock while updating the batch.
+pub struct Changes<T>(watch::Receiver<Mutex<T>>);
+
+impl<T: Default> Changes<T> {
+    pub async fn recv(&mut self) -> Option<T> {
+        self.0.changed().await.ok()?;
+        Some(std::mem::take(&mut *self.0.borrow_and_update().locked()))
+    }
+}
+
 struct Inner {
     dom: Dom,
     projection_revision: u64,
     projection_neutral: Option<fn(&Patch) -> bool>,
     persist: Box<dyn Persist>,
     subs: Vec<Arc<Queue>>,
+    observers: Vec<Observer>,
     closed: bool,
 }
 
@@ -49,7 +64,7 @@ impl SessionWriter {
     pub fn new(config: WriterConfig) -> Self {
         let WriterConfig { session, owner, local, dom, persist, authorize } = config;
         let projection_revision = dom.seq();
-        let inner = Inner { dom, projection_revision, projection_neutral: None, persist, subs: Vec::new(), closed: false };
+        let inner = Inner { dom, projection_revision, projection_neutral: None, persist, subs: Vec::new(), observers: Vec::new(), closed: false };
         Self { session, owner, local, authorize, inner: Mutex::new(inner) }
     }
 
@@ -80,6 +95,24 @@ impl SessionWriter {
         let queue = Queue::new(policy);
         if inner.closed { queue.close() } else { inner.subs.push(Arc::clone(&queue)) }
         (inner.dom.clone(), Subscription { queue })
+    }
+
+    /// Take a seed and start the next batch at the same revision. Both functions
+    /// run under the writer lock; keep the projection bounded and nonblocking.
+    pub fn watch<S, T: Default + Send + 'static>(&self, seed: fn(&Dom) -> S, apply: fn(&mut T, &Dom, &Patch)) -> (S, Changes<T>) {
+        let mut inner = self.inner.locked();
+        let (tx, rx) = watch::channel(Mutex::<T>::default());
+        if !inner.closed {
+            inner.observers.retain_mut(|observe| observe(None));
+            inner.observers.push(Box::new(move |commit| {
+                if tx.is_closed() { return false; }
+                if let Some((dom, patch)) = commit {
+                    tx.send_modify(|batch| apply(batch.get_mut().unwrap_or_else(PoisonError::into_inner), dom, patch));
+                }
+                true
+            }));
+        }
+        (seed(&inner.dom), Changes(rx))
     }
 
     pub fn request(&self, requester: &NodeKey, expected_seq: Option<u64>, draft: Draft, ts: i64) -> Result<Patch> {
@@ -146,6 +179,7 @@ impl Inner {
     fn shut(&mut self) {
         self.closed = true;
         self.subs.drain(..).for_each(|queue| queue.close());
+        self.observers.clear();
     }
 
     fn write(&mut self, patch: Patch) -> Result<Patch> {
@@ -160,6 +194,7 @@ impl Inner {
         if !self.projection_neutral.is_some_and(|is_neutral| is_neutral(&patch)) {
             self.projection_revision = patch.seq;
         }
+        self.observers.retain_mut(|observe| observe(Some((&self.dom, &patch))));
         if self.subs.is_empty() { return patch; }
         let shared = Arc::new(patch);
         self.subs.retain(|queue| queue.push(&shared));

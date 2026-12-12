@@ -198,6 +198,96 @@ async fn journal_node(app: &Application, session: &str, feed: &mut tokio::sync::
 }
 
 #[tokio::test]
+async fn a_direct_binding_publishes_before_registration_and_wakes_its_queue_afterwards() {
+    let (data, app) = application();
+    let id = "external";
+    let writer = app.library().create(id).unwrap().writer;
+    let adapter = ScriptedAdapter::new("external");
+    let config = SessionConfig { session_id: id.into(), cwd: data.path().into(), ..Default::default() };
+    let running = adapter.start(config, writer.clone()).await.unwrap();
+    let mut feed = app.subscribe();
+    let seed = writer.seq();
+    app.bind(id, Arc::from(running)).unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = writer.commit(omgui_core::Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap();
+    assert_eq!(feed.recv().await.unwrap(), AppEvent::Bound { session: id.into() });
+    for seq in [seed, turn.seq] {
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.unwrap().unwrap(),
+            AppEvent::Journal { session: id.into(), seq });
+    }
+    let refused = app.send_with_mode(id, prompt("too early"), Some(PromptMode::Queue)).await.unwrap_err();
+    assert!(matches!(refused, DeliveryError::Rejected(error) if error.code == Errc::Unsupported));
+    app.register_adapter(Arc::new(adapter.clone()), &[]);
+    let PromptDelivery::Queued { receipt, .. } = app.send_with_mode(id, prompt("after"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("the open journal turn must hold the prompt") };
+    tokio::task::yield_now().await;
+    writer.commit(omgui_core::Draft::set(turn.node, attr::STATUS, TurnStatus::Done)).unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), receipt).await.unwrap().unwrap().unwrap(), QueuedDelivery::Sent);
+    assert_eq!(adapter.seen().prompts, ["after"]);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn retiring_a_busy_binding_rejects_queued_input_before_rebinding() {
+    let (data, app) = application();
+    let id = "retiring";
+    let config = SessionConfig { session_id: id.into(), cwd: data.path().into(), ..Default::default() };
+    let running = app.start("scripted", config.clone()).await.unwrap();
+    app.send(id, prompt("ask")).await.unwrap();
+    let PromptDelivery::Queued { receipt, .. } = app.send_with_mode(id, prompt("old queue"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("a waiting turn must not accept the queued message") };
+    tokio::task::yield_now().await;
+    let retiring = app.retire(id, &running).unwrap();
+    app.resume(id, config).await.unwrap();
+    retiring.await.unwrap();
+    assert!(matches!(receipt.await.unwrap(), Err(DeliveryError::Rejected(error)) if error.code == Errc::Closed));
+    assert!(!app.snapshot(id).unwrap().iter().any(|node| node.text == "old queue"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stalled_observation_keeps_the_first_plan_and_advisor_reviews_across_the_control_limit() {
+    use omgui_core::{Draft, Role};
+    use omgui_settings::app::SessionHook;
+    let (data, app) = application();
+    app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
+    app.configure_session_services(data.path().into(), Arc::new(|_| {
+        (Arc::new(|_, text| Box::pin(async move {
+            Ok(if text.contains("before overflow") { "before".into() } else { "after".into() })
+        })), None)
+    }));
+    let id = "reviews";
+    let mut feed = app.subscribe();
+    app.start("scripted", SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), mode: Some(SessionMode::Plan), ..Default::default()
+    }).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+    }).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = || writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+    let complete = |text| {
+        let node = turn();
+        writer.commit(Draft::insert(node, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
+        writer.commit(Draft::set(node, attr::STATUS, TurnStatus::Done)).unwrap();
+        node
+    };
+    let before = complete("before overflow");
+    let filler = turn();
+    for _ in 0..4096 { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Running)).unwrap(); }
+    writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap();
+    let after = complete("after overflow");
+    for (turn, note) in [(before, "before"), (after, "after")] {
+        journal_node(&app, id, &mut feed, |n| n.parent == turn && n.str_attr(attr::BY) == Some("advisor") && n.text == note).await;
+    }
+    let dom = app.snapshot(id).unwrap();
+    assert_eq!(dom.iter().filter(|n| n.str_attr(attr::BY) == Some("advisor")).count(), 2);
+    assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["before overflow"]);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn plan_approval_executes_without_a_frontend() {
     let (data, app) = application();
     let mut feed = app.subscribe();

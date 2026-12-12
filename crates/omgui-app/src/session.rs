@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared};
-use omgui_bus::{Event, Policy, SessionWriter};
+use omgui_bus::{Changes, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{BtwRecord, DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
-use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, PatchSink, SessionMode, TurnStatus, answer, attr};
+use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, answer, attr};
 use omgui_session::{library::{Closing, Creating, Live}, plan, rewind};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock};
 use tokio::task::AbortHandle;
 
 use crate::policy::{effective_access, missing_resume_folder, plan_access_block};
@@ -537,11 +537,17 @@ impl Application {
             Some(creation) => self.library().publish(creation),
             None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open")).map(|live| live.writer),
         }?;
-        let (dom, subscription) = writer.subscribe(Policy::every_patch(4096));
+        let ((seq, delegated), revisions) = writer.watch(|dom| {
+            (dom.seq(), dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()))
+        }, Revision::apply);
         let (begin, ready) = tokio::sync::oneshot::channel();
-        let delegated = dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
         let decisions = self.install_decision_watch(id, &running, &writer, delegated);
-        let task = tokio::spawn(observe(Arc::downgrade(&self.0), id.to_owned(), Arc::clone(&running), writer.clone(), decisions.clone(), dom.seq(), subscription, ready));
+        let prompts = PromptQueue::default();
+        let observer = BindingObserver {
+            id: id.to_owned(), running: running.clone(), writer: writer.clone(),
+            decisions: decisions.clone(), changed: prompts.changed.clone(),
+        };
+        let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, revisions, ready));
         let exit_observer = {
             let (app, id, binding) = (Arc::downgrade(&self.0), id.to_owned(), Arc::clone(&running));
             tokio::spawn(async move {
@@ -563,7 +569,7 @@ impl Application {
             spawn_btw_observer(Arc::clone(&running), Arc::clone(&btw), rx)
         });
         state.disconnect = None;
-        state.bound = Some(Bound { running: running.clone(), writer, ordinary, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts: PromptQueue::default(), btw, btw_observer });
+        state.bound = Some(Bound { running: running.clone(), writer, ordinary, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts, btw, btw_observer });
         drop(state);
         self.publish(AppEvent::Bound { session: id.to_owned() });
         let _ = begin.send(());
@@ -1135,58 +1141,122 @@ fn persist_ceiling(app: &Application, id: &str, writer: &Arc<SessionWriter>, cei
     live.journal.sync()
 }
 
-async fn observe(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSession>, writer: Arc<SessionWriter>, decisions: Arc<DecisionWatch>,
-    mut seq: u64, mut sub: omgui_bus::Subscription, ready: tokio::sync::oneshot::Receiver<()>)
-{
-    if ready.await.is_err() { return; }
-    if let Some(inner) = inner.upgrade() { reconcile_binding(&Application(inner), &id, &running, &writer, &decisions, seq).await; }
-    while let Some(mut event) = sub.recv().await {
-        let Some(inner) = inner.upgrade() else { return; };
-        let app = Application(inner);
-        let mut lagged = false;
-        for index in 0..64 {
-            let Event::Patch(patch) = event else { lagged = true; break; };
-            if patch.seq != seq + 1 { lagged = true; break; }
-            seq = patch.seq;
-            if !app.binding(&id).is_some_and(|binding| Arc::ptr_eq(&binding, &running)) { return; }
-            app.observe_decisions(&id, &decisions, &writer, &patch).await;
-            if matches!(&patch.op, Op::Insert { kind: ElementKind::Decision, .. } | Op::Set { .. })
-                && (matches!(&patch.op, Op::Insert { .. }) || matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS))
-            {
-                observe_plan(&app, &id, &running, &writer, patch.node).await;
-                if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS)
-                    && writer.with_dom(|dom| dom.get(patch.node).is_some_and(|node| node.kind == ElementKind::Turn
-                        && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
-                {
-                    app.observe_advisor(&id, &running, &writer, patch.node);
-                }
+#[derive(Default)]
+struct Revision {
+    seq: u64,
+    decisions: bool,
+    reviews: Vec<NodeId>,
+    replay: Option<(u64, u64)>,
+}
+
+impl Revision {
+    fn apply(&mut self, dom: &Dom, patch: &Patch) {
+        self.seq = patch.seq;
+        let review = match &patch.op {
+            Op::Insert { kind: ElementKind::Decision, .. } => {
+                self.decisions = true;
+                true
             }
-            if index == 63 { break; }
-            let Some(next) = sub.try_recv() else { break; };
-            event = next;
-        }
-        if lagged {
-            let (snapshot, next) = writer.subscribe(Policy::every_patch(4096));
-            (seq, sub) = (snapshot.seq(), next);
-            reconcile_binding(&app, &id, &running, &writer, &decisions, seq).await;
+            Op::Set { name, .. } => {
+                let kind = dom.get(patch.node).map(|node| node.kind);
+                self.decisions |= kind == Some(ElementKind::Decision)
+                    || kind == Some(ElementKind::Session) && name == attr::DELEGATED_ACCESS;
+                name == attr::STATUS && matches!(kind, Some(ElementKind::Turn | ElementKind::Decision))
+            }
+            Op::Remove => {
+                self.decisions = true;
+                false
+            }
+            _ => false,
+        };
+        if !review { return; }
+        // Only Plan and advisor triggers need ordering. Never drop one on lag:
+        // the durable journal owns the tail beyond this bounded prefix.
+        if self.reviews.len() < 4096 {
+            self.reviews.push(patch.node);
         } else {
-            app.publish(AppEvent::Journal { session: id.clone(), seq });
+            self.replay.get_or_insert((patch.seq, patch.seq)).1 = patch.seq;
         }
     }
 }
 
-async fn reconcile_binding(app: &Application, id: &str, running: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>, decisions: &Arc<DecisionWatch>, seq: u64) {
-    app.rescan_decisions(id, decisions);
-    app.publish(AppEvent::Journal { session: id.to_owned(), seq });
-    let Some(reg) = app.registered(running.harness()) else { return; };
-    let nodes = writer.with_dom(|dom| {
-        if !app_plan_active(&reg, dom) { return Vec::new(); }
-        let root = dom.root().expect("a plan requires a root");
-        let mut nodes = dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect::<Vec<_>>();
-        if let Some(turn) = dom.children_of_kind(root.id, ElementKind::Turn).last() { nodes.push(turn.id); }
-        nodes
-    });
-    for node in nodes { observe_plan(app, id, running, writer, node).await; }
+struct BindingObserver {
+    id: String,
+    running: Arc<dyn HarnessSession>,
+    writer: Arc<SessionWriter>,
+    decisions: Arc<DecisionWatch>,
+    changed: Arc<Notify>,
+}
+
+impl BindingObserver {
+    async fn run(self, inner: Weak<crate::Inner>, seq: u64, mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>) {
+        if ready.await.is_err() { return; }
+        let Some(app) = inner.upgrade().map(Application) else { return; };
+        if !self.current(&app) { return; }
+        app.rescan_decisions(&self.id, &self.decisions);
+        self.publish(&app, seq);
+        self.reconcile_plan(&app).await;
+        drop(app);
+        while let Some(batch) = revisions.recv().await {
+            let Some(app) = inner.upgrade().map(Application) else { return; };
+            if batch.decisions { app.rescan_decisions(&self.id, &self.decisions); }
+            for node in batch.reviews {
+                self.review(&app, node).await;
+            }
+            if let Some((from, through)) = batch.replay
+                && let Err(error) = self.replay(&app, from, through).await
+            {
+                app.publish(AppEvent::Problem { session: self.id.clone(), message: format!("Can't recover session reviews: {error}") });
+                self.reconcile_plan(&app).await;
+            }
+            if !self.current(&app) { return; }
+            self.publish(&app, batch.seq);
+        }
+    }
+
+    fn current(&self, app: &Application) -> bool {
+        app.binding(&self.id).is_some_and(|binding| Arc::ptr_eq(&binding, &self.running))
+    }
+
+    fn publish(&self, app: &Application, seq: u64) {
+        app.publish(AppEvent::Journal { session: self.id.clone(), seq });
+        self.changed.notify_one();
+    }
+
+    async fn reconcile_plan(&self, app: &Application) {
+        let Some(reg) = app.registered(self.running.harness()) else { return; };
+        let nodes = self.writer.with_dom(|dom| {
+            if !app_plan_active(&reg, dom) { return Vec::new(); }
+            let root = dom.root().expect("a plan requires a root");
+            let mut nodes = dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect::<Vec<_>>();
+            if let Some(turn) = dom.children_of_kind(root.id, ElementKind::Turn).last() { nodes.push(turn.id); }
+            nodes
+        });
+        for node in nodes { observe_plan(app, &self.id, &self.running, &self.writer, node).await; }
+    }
+
+    async fn review(&self, app: &Application, node: NodeId) {
+        if !self.current(app) { return; }
+        observe_plan(app, &self.id, &self.running, &self.writer, node).await;
+        if self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
+            && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
+        {
+            app.observe_advisor(&self.id, &self.running, &self.writer, node);
+        }
+    }
+
+    async fn replay(&self, app: &Application, from: u64, through: u64) -> Result<()> {
+        let Some(live) = app.library().live(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
+        for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
+            let patch = patch?;
+            if matches!(patch.op, Op::Insert { kind: ElementKind::Decision, .. })
+                || matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS)
+            {
+                self.review(app, patch.node).await;
+            }
+        }
+        Ok(())
+    }
 }
 
 async fn observe_plan(app: &Application, id: &str, running: &Arc<dyn HarnessSession>, writer: &SessionWriter, event: NodeId) {
