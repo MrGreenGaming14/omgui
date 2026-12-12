@@ -45,6 +45,9 @@ export function registerTheme(handle: DesktopHandle, native: ThemeNative, dataDi
     if (snapshot !== null) {
       if (snapshot.schemaVersion !== 1) throw new Error('Unsupported theme snapshot version');
       chrome = windowTheme(snapshot);
+      if (process.platform === 'linux' && !mainWindow.isDestroyed()) {
+        mainWindow.setTitleBarOverlay({color: snapshot.values['color.side'], symbolColor: snapshot.values['color.text']});
+      }
       if (process.platform !== 'win32' && chrome.material !== 'none' && snapshot.notices.length < 128) {
         snapshot.notices.push('Theme: System backdrop is not supported in this renderer');
       }

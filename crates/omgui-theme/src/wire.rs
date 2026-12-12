@@ -188,11 +188,12 @@ mod tests {
     #[test]
     fn glass_round_trips_as_a_boolean_with_literal_wire_values() {
         let mut appearance = Appearance::default();
-        let (_, wire, _) = resolve(&appearance, Variant::Dark);
+        let catalog = ThemeCatalog::default();
+        let (_, wire, _) = resolve(&catalog, &appearance, Variant::Dark);
         assert_eq!(wire.values["window.glass"], "false");
 
         appearance.overrides = toml::from_str("window.glass = true\nwindow.plain = true").unwrap();
-        let (set, wire, errors) = resolve(&appearance, Variant::Dark);
+        let (set, wire, errors) = resolve(&catalog, &appearance, Variant::Dark);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(wire.values["window.glass"], "true");
         assert_eq!(wire.values["window.plain"], "true");

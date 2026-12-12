@@ -88,6 +88,24 @@ if (process.versions.electron) {
     await run(`document.querySelector('.tile-tab').setAttribute('aria-disabled', 'true')`);
     assert.equal(await run(`paint('.tile-tab').color`), 'rgb(153, 153, 153)', 'disabled suppresses pressed, hover and focus');
     assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)', 'disabled preserves selection');
+    await run('glass(false); settle()');
+    assert.match(await run(`paint(${composer}).backdropFilter`), /blur/);
+    assert.match(await run(`paint('.workspace').backgroundImage`), /radial-gradient/);
+    assert.equal(await run(`paint('.astryx-code-block').backdropFilter`), 'none');
+    const transparency = async value => {
+      await debuggerApi.sendCommand('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-transparency', value}]});
+      await run('settle()');
+    };
+    await transparency('reduce');
+    assert.equal(await run(`paint('.workspace').backgroundImage`), 'none');
+    assert.equal(await run(`paint('.tile-viewport').backgroundColor`), 'rgb(16, 16, 16)');
+    assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(33, 43, 53)');
+    assert.equal(await run(`paint(${composer}).backdropFilter`), 'none');
+    await transparency('no-preference');
+    assert.match(await run(`paint(${composer}).backdropFilter`), /blur/);
+    await run('glass(true); settle()');
+    assert.equal(await run(`paint(${composer}).backdropFilter`), 'none');
+    assert.equal(await run(`paint('.workspace').backgroundImage`), 'none');
     debuggerApi.detach();
     await run(`document.documentElement.style.setProperty('--omgui-chat-width', '300px')`);
     assert.equal(await run(`paint('.astryx-chat-message-list').width`), '300px', 'explicit profile width wins over theme default');

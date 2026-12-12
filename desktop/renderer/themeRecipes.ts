@@ -158,7 +158,15 @@ function cases(target: RecipeTarget, states: number[]) {
   return groups;
 }
 
-export function paintRecipes(recipes: ThemeSnapshot['recipes'], scope: string, hasGround: boolean,
+// Keep elevated surfaces denser than chrome, especially over scrolling text.
+const glassTint: Record<string, number> = {
+  'container.side': 44, 'container.activity': 44, 'container.card': 58,
+  'container.raised': 62, 'container.composer': 64, 'container.well': 68,
+  'container.popup': 82, 'container.tooltip': 92,
+  'input.field': 65, 'editor.field': 65, 'pick.field': 65,
+};
+
+export function paintRecipes(recipes: ThemeSnapshot['recipes'], scope: string, {hasGround, glass}: {hasGround: boolean; glass: boolean},
   add: (selector: string, paint: Declarations) => void) {
   for (const target of targets) {
     const recipe = recipes[target.part];
@@ -173,6 +181,7 @@ export function paintRecipes(recipes: ThemeSnapshot['recipes'], scope: string, h
       }
       continue;
     }
+    const tint = glass && glassTint[target.part];
     const selectors = cases(target, recipe.states);
     for (const [index, group] of selectors) {
       const style = readFace(recipe.faces[index]);

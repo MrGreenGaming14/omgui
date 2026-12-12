@@ -344,7 +344,7 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
     }
   }
   add(scope, base);
-  paintRecipes(snapshot.recipes, scope, attach !== undefined, add);
+  paintRecipes(snapshot.recipes, scope, {hasGround: attach !== undefined, glass}, add);
   // Keep Astryx's compact intrinsic popovers for the stock layout. An explicit
   // different width can make the picker wider as well as narrow it.
   const popup = base['--omgui-layout-popup-width'];
