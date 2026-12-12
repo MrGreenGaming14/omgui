@@ -34,7 +34,7 @@
   display: block;
   inline-size: 100%;
   min-block-size: calc(1lh + var(--composer-input-inset) + var(--spacing-1));
-  max-block-size: min(9lh, 33dvh);
+  max-block-size: min(9lh, 33dvh, var(--composer-input-room, 33dvh));
   field-sizing: content;
   resize: none;
   outline: none;
