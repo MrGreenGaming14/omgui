@@ -20,6 +20,7 @@
 - A **Sending…** bubble uses the same dashed outline and inset as a **Queued** message. It becomes a regular chat bubble when the harness accepts it. A **Queued** message is still waiting for its turn.
 - On a queued bubble, choose **Edit** to take the message out of the queue and return it to the composer with its attachments. Any newer draft text stays there too. Choose **Cancel** to discard only that queued message. Neither action stops the running turn.
 - In Electron, use **Attach files** in the composer to add PNG images, text and code, Word and Excel files, and PowerPoint presentations (including `.ppt`). PNGs appear as image previews. Other files are available to the local harness as file references; reading a document may require the harness's file tools and permission to use them.
+- While the assistant streams a reply or visible reasoning, **≈ tok/s** beside the working spinner estimates recent output speed from the text received (roughly four UTF-8 bytes per token). It disappears when output pauses or stops. Use **Session metrics** for reported token counts.
 - In Electron chat, the latest command, edit or write opens automatically. Its shaded preview reveals incoming text token by token. Long lines end visually in an ellipsis rather than wrapping; the underlying output is unchanged. Command elapsed time stops when execution finishes. Select an activity row to collapse it or inspect an earlier call.
 
 ### Composer settings

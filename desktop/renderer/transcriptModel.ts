@@ -1,4 +1,5 @@
 import type {Transcript, TranscriptDelta} from '../shared/api';
+import {utf8Length} from '../shared/validation';
 import type {SessionInvalidation} from './sessionChanges';
 
 function sameCommands(before: Transcript['commands'], after: Transcript['commands']) {
@@ -119,6 +120,7 @@ export interface TranscriptStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): TranscriptRead;
   getLayoutSnapshot(): TranscriptRead;
+  getOutputRate(): number | undefined;
   getCached(id: string | null, revision: number): TranscriptRead | undefined;
   refresh(): void;
   select(id: string | null, revision: number, sending: boolean): void;
@@ -144,6 +146,7 @@ type ActiveStream = {
   insert: number;
   rows: Record<TranscriptDelta['role'], Map<string, number>>;
   assistant?: string;
+  output?: {since: number; last: number; bytes: number; rate?: number};
   appends?: Map<number, string>;
   frame?: number;
 };
@@ -179,6 +182,28 @@ function startStream(token: string, messages: Messages): ActiveStream {
   return {token, next: 0, insert, rows};
 }
 
+const outputIdleMs = 2000;
+
+// Live appends carry text, not provider counts. Use the project's four UTF-8
+// bytes per token estimate, measuring only the intervals between deliveries.
+function recordOutput(stream: ActiveStream, bytes: number, at: number) {
+  const sample = stream.output;
+  if (!sample || at - sample.last >= outputIdleMs) {
+    stream.output = {since: at, last: at, bytes: 0};
+    return;
+  }
+  sample.last = at;
+  sample.bytes += bytes;
+  const ms = at - sample.since;
+  if (ms < 500) return;
+
+  // Smooth batched arrivals without retaining a history of individual deltas.
+  const rate = sample.bytes / 4 * 1000 / ms;
+  sample.rate = sample.rate === undefined ? rate : (sample.rate + rate) / 2;
+  sample.bytes = 0;
+  sample.since = at;
+}
+
 function withMessages(data: Transcript, messages: Messages | undefined, thinking: boolean) {
   if (!messages) return data;
   return thinking && !data.composerActivity
@@ -204,7 +229,7 @@ function flushAppends(data: Transcript, stream: ActiveStream, messages?: Message
   return withMessages(data, messages, thinking);
 }
 
-function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly TranscriptDelta[], defer: boolean) {
+function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly TranscriptDelta[], defer: boolean, at: number) {
   // Check the entire batch before changing either the text or the cursor.
   let next = stream.next;
   for (const delta of deltas) {
@@ -216,9 +241,11 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
 
   let messages: Messages | undefined;
   let thinking = false;
+  let bytes = 0;
   for (const {session, stream: token, id: rowId, role, text} of deltas) {
     if (session !== id || token !== stream.token || !text) continue;
     stream.assistant = role === 'assistant' ? rowId : undefined;
+    bytes += utf8Length(text);
     const rows = stream.rows[role];
     // Only look up a row on its first append after a snapshot. Live rows
     // normally sit at the tail, even in a transcript with years of history.
@@ -246,6 +273,7 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
       rows.set(rowId, stream.insert++);
     }
   }
+  if (bytes) recordOutput(stream, bytes, at);
   return defer ? withMessages(data, messages, thinking) : flushAppends(data, stream, messages, thinking);
 }
 
@@ -363,14 +391,15 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     }
 
     const previous = entry.read.data!;
-    const data = appendDeltas(entry.id, previous, stream, deltas, true);
+    const at = now();
+    const data = appendDeltas(entry.id, previous, stream, deltas, true, at);
     if (!data) {
       queueRead(entry);
       return true;
     }
     // Watch notifications are ordered. Older tokens cannot follow this one.
     entry.superseded = undefined;
-    entry.checkedAt = now();
+    entry.checkedAt = at;
     if (stream.appends && stream.frame === undefined) {
       stream.frame = frames.requestAnimationFrame(() => {
         if (entry !== selected || stream !== entry.stream) return;
@@ -423,7 +452,7 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
             // After observing this token, a different token is necessarily
             // newer. Otherwise unmatched pushes may predate the snapshot.
             const superseded = early && early.at(-1)!.stream !== stream.token && early.some(delta => delta.stream === stream.token);
-            const reconciled = superseded ? undefined : early ? appendDeltas(entry.id, next, stream, early, false) : next;
+            const reconciled = superseded ? undefined : early ? appendDeltas(entry.id, next, stream, early, false, now()) : next;
             if (reconciled) {
               entry.stream = stream;
               if (stream.next) entry.superseded = undefined;
@@ -487,6 +516,10 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     },
     getSnapshot: () => snapshot,
     getLayoutSnapshot: () => layout,
+    getOutputRate() {
+      const sample = selected?.stream?.output;
+      return sample && now() - sample.last < outputIdleMs ? sample.rate : undefined;
+    },
     getCached,
     refresh,
     select(id: string | null, revision: number, sending: boolean) {

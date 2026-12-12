@@ -144,6 +144,53 @@ function push(store: TranscriptStore, ...deltas: TranscriptDelta[]) {
   store.invalidate({resync: false, changed: [...new Set(deltas.map(delta => delta.session))], removed: [], deltas});
 }
 
+test('output speed measures live text between deliveries, not history, prompt time or other sessions', async () => {
+  let time = 0;
+  const {store, reads} = transcripts(() => time);
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript('history'.repeat(500)), working: true, stream: 'one'});
+  await Promise.resolve();
+  time = 8000;
+  push(store, append('one', 0, 'first batch'));
+  assert.equal(store.getOutputRate(), undefined);
+  time += 200;
+  push(store, append('one', 1, 'abcd'));
+  assert.equal(store.getOutputRate(), undefined);
+  time += 300;
+  push(store, {...append('one', 0, 'other session'), session: 'b'}, append('one', 2, '界'), append('one', 3, '!'));
+  assert.equal(store.getOutputRate(), 4); // 8 UTF-8 bytes over 500 ms
+  time += 500;
+  push(store, append('one', 4, 'abcdefghijklmnop'));
+  assert.equal(store.getOutputRate(), 6);
+  time += 2000;
+  assert.equal(store.getOutputRate(), undefined);
+  push(store, append('one', 5, 'resumed'));
+  assert.equal(store.getOutputRate(), undefined);
+  time += 1000;
+  push(store, append('one', 6, 'abcd'));
+  assert.equal(store.getOutputRate(), 1);
+  store.select('b', 0, false);
+  assert.equal(store.getOutputRate(), undefined);
+});
+
+test('reasoning counts as output, but gap recovery and a new turn start with no rate', async () => {
+  let time = 0;
+  const {store, reads} = transcripts(() => time);
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript(''), working: true, activeTurn: '1', stream: 'one'});
+  await Promise.resolve();
+  push(store, append('one', 0, 'plan', 'thought', 'reasoning'));
+  time = 1000;
+  push(store, append('one', 1, 'thinking', 'thought', 'reasoning'));
+  assert.equal(store.getOutputRate(), 2);
+  push(store, append('one', 3, 'gap'));
+  assert.equal(store.getOutputRate(), undefined);
+  reads[1].resolve({...transcript('completed'), working: true, activeTurn: '2', stream: 'two'});
+  await Promise.resolve();
+  push(store, append('two', 0, 'new reply'));
+  assert.equal(store.getOutputRate(), undefined);
+});
+
 test('an invalidation during a transcript read requests the latest transcript without reading unrelated sessions', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
   const {store, reads, shown} = transcripts();
