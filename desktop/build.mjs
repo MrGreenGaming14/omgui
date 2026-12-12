@@ -1,4 +1,4 @@
-import {copyFile} from 'node:fs/promises';
+import {copyFile, mkdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 
@@ -40,3 +40,5 @@ await copyFile(new URL('node_modules/@fontsource/noto-color-emoji/LICENSE', desk
   new URL('dist/renderer/assets/Noto-Color-Emoji-LICENSE.txt', desktop));
 await copyFile(new URL('renderer/LICENSE-LobeHub', desktop), new URL('dist/renderer/assets/LobeHub-LICENSE.txt', desktop));
 await copyFile(new URL('node_modules/temml/LICENSE', desktop), new URL('dist/renderer/assets/Temml-LICENSE.txt', desktop));
+await mkdir(new URL('dist/assets', desktop), {recursive: true});
+await copyFile(new URL('assets/omp.ico', desktop), new URL('dist/assets/omp.ico', desktop));
