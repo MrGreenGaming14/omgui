@@ -7,6 +7,7 @@ use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
 use omgui_util::error::Errc;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::{TcpListener, UdpSocket};
 
 #[path = "support/peers.rs"]
 mod peers;
@@ -298,6 +299,40 @@ async fn view_only_grants_refuse_drive_and_hide_other_prompts() {
     assert!(guest.node.fork_remote(&owner_key, "s-view").await.is_err());
 }
 
+// Like netd's bindPair, reserve both protocols before advertising the relay.
+// Windows can exclude a whole range for UDP while offering it for TCP.
+async fn bind_relay(mut port: u16) -> std::io::Result<(TcpListener, UdpSocket)> {
+    let mut retries = 7;
+    loop {
+        let error = match TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await {
+            Ok(listener) => {
+                let addr = listener.local_addr()?;
+                port = addr.port();
+                match UdpSocket::bind(addr).await {
+                    Ok(socket) => return Ok((listener, socket)),
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        let collision = error.kind() == std::io::ErrorKind::AddrInUse
+            || (cfg!(windows) && error.raw_os_error() == Some(10013));
+        if !collision || retries == 0 { return Err(error); }
+        retries -= 1;
+        // Space candidates across the dynamic range instead of probing adjacent exclusions.
+        port = 49152 + (port % 16384 + 2048) % 16384;
+    }
+}
+
+#[tokio::test]
+async fn relay_skips_a_port_already_taken_by_udp() {
+    let occupied = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let taken = occupied.local_addr().unwrap();
+    let (listener, sink) = bind_relay(taken.port()).await.unwrap();
+    assert_ne!(listener.local_addr().unwrap(), taken);
+    assert_eq!(listener.local_addr().unwrap(), sink.local_addr().unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocation() {
     let owner = peer("owner").await;
@@ -314,9 +349,8 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
     guest.node.start().await.unwrap();
     // A TCP-only relay models UDP loss without relying on different daemon ports.
     let owner_tcp = addresses(&owner.node).1;
-    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (relay, _blocked_udp) = bind_relay(0).await.unwrap();
     let relay_addr = relay.local_addr().unwrap();
-    let _blocked_udp = tokio::net::UdpSocket::bind(relay_addr).await.unwrap();
     tokio::spawn(async move {
         while let Ok((mut incoming, _)) = relay.accept().await {
             tokio::spawn(async move {
