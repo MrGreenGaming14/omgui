@@ -1,4 +1,4 @@
-use super::{Client, Key, LanguageServers, admit, denied};
+use super::{Client, LanguageServers, admit, denied};
 use std::{sync::Arc, time::Duration};
 use omgui_mcp::lsp::{read_frame, write_frame};
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -51,10 +51,10 @@ async fn connect(mut stream: TcpStream, token: &str, client: &Client, service: &
     }
     let id = init["id"].take();
     let acquire = async {
+        let key = service.key(client, init["params"].take())?;
+        let lease = service.acquire(key, || { client.authorize()?; admit() }).await?;
         client.authorize()?;
-        let launch = service.mux.launch(&client.root, &client.env, init["params"].take())?;
-        let key = Arc::new(Key { launch, project: client.project.clone() });
-        service.acquire(key, admit).await
+        Ok(lease)
     };
     let lease = tokio::select! {
         // No messages are legal before initialize returns. Don't leave an

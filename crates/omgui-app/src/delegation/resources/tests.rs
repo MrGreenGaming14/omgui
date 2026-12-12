@@ -1,12 +1,15 @@
 use super::*;
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
-use omgui_contracts_harness::Capabilities;
+use omgui_contracts_harness::{Adapter, Capabilities};
 use omgui_core::{Dom, Draft};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output, lsp::{read_frame, write_frame}};
 use std::path::Path;
 use tokio::{io::{AsyncReadExt, AsyncWriteExt, BufReader}, net::TcpStream, time::timeout};
 use omgui_session::library::Library;
+
+#[cfg(unix)]
+mod desktop;
 
 struct Local;
 impl Authorize for Local {
@@ -15,16 +18,28 @@ impl Authorize for Local {
     }
 }
 
-fn application(dir: &Path, executable: PathBuf) -> (Application, ScriptedAdapter) {
+fn host(dir: &Path) -> (Application, ScriptedAdapter) {
     let store = Store::new(dir.join("sessions"), JournalOptions::default()).unwrap();
     let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(Local)));
     let app = Application::new(library, dir.into(), "test-node".into());
-    let omp = omgui_util::exec::which("omp").unwrap_or_else(|| dir.join("no-omp"));
-    app.with_orchestration(|runtime| {
-        runtime.state.interop.resources = Some(Resources::new(Box::new(OmpLspMux::new(omp, executable))));
-    });
-    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().mcp_servers().build());
-    app.register_adapter(Arc::new(adapter.clone()), &["always-ask", "yolo"]);
+    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().mcp_servers().build())
+        .with_delegation_access(&AccessLevel::ALL).holding();
+    let target: Arc<dyn Adapter> = Arc::new(adapter.clone());
+    app.register_adapter(target.clone(), &["always-ask", "yolo"]);
+    app.set_delegation_target(&target, "omp", true, None);
+    (app, adapter)
+}
+
+fn environment() -> Resources {
+    let binary = std::env::current_exe().unwrap();
+    let mut resources = Resources::new(binary.clone(), binary.clone(), Scope::Environment(None));
+    resources.bridge = binary;
+    resources
+}
+
+fn application(dir: &Path) -> (Application, ScriptedAdapter) {
+    let (app, adapter) = host(dir);
+    app.with_rust_resources(|slot| *slot = Some(environment()));
     (app, adapter)
 }
 
@@ -53,37 +68,43 @@ async fn socket(route: &LspBroker) -> BufReader<TcpStream> {
 #[tokio::test]
 async fn only_the_registered_harness_can_attach_even_with_full_access() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, _) = application(dir.path(), dir.path().join("ra"));
-    let mut resources = Resources::new(Box::new(OmpLspMux::new(dir.path().join("omp"), dir.path().join("ra"))));
-    let mut config = SessionConfig { session_id: "one".into(), cwd: dir.path().into(), ..Default::default() };
+    let (app, _) = application(dir.path());
+    let mut resources = environment();
+    let mut config = SessionConfig { session_id: "one".into(), cwd: dir.path().into(), approval_mode: Some("yolo".into()), ..Default::default() };
     let mut ctx = CallCtx { session_id: "one".into(), harness: Some("omp".into()), approval_mode: Some("yolo".into()), ..Default::default() };
-    let _binding = resources.register(&app, &mut config, &ctx).unwrap();
+    let _binding = resources.register(&app, &mut config, Some(&ctx), None).unwrap();
     let mut stream = socket(config.lsp_broker.as_ref().unwrap()).await;
     ctx.harness = Some("antigravity".into());
     ctx.approval_mode = Some("auto".into());
-    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    assert!(resources.register(&app, &mut config, Some(&ctx), None).is_none());
+    config.disabled_tools.clear();
     assert_eq!(timeout(Duration::from_secs(2), stream.read(&mut [0])).await.unwrap().unwrap(), 0);
     ctx.harness = Some("omp".into());
     ctx.approval_mode = Some("yolo".into());
     config.disabled_tools.push("read".into());
-    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    assert!(resources.register(&app, &mut config, Some(&ctx), None).is_none());
     assert!(config.disabled_tools.iter().any(|tool| tool == "lsp"));
     config.disabled_tools.clear();
     ctx.parent = Some("parent".into());
-    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    assert!(resources.register(&app, &mut config, Some(&ctx), None).is_none());
+    config.disabled_tools.clear();
     ctx.parent = None;
     config.sandbox_only = true;
-    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    assert!(resources.register(&app, &mut config, Some(&ctx), None).is_none());
+    config.disabled_tools.clear();
     config.sandbox_only = false;
     config.delegated_access = Some(AccessLevel::Full);
-    assert!(resources.register(&app, &mut config, &ctx).is_none());
+    ctx.approval_mode = Some("full".into());
+    ctx.parent = Some("parent".into());
+    config.delegation_source_cwd = Some(dir.path().into());
+    assert!(resources.register(&app, &mut config, Some(&ctx), None).is_none());
 }
 
 #[tokio::test]
 async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
     use omgui_core::{PatchSink, attr};
     let dir = tempfile::tempdir().unwrap();
-    let (app, adapter) = application(dir.path(), dir.path().join("not-started"));
+    let (app, adapter) = application(dir.path());
     let id = "fork";
     let config = SessionConfig { session_id: id.into(), cwd: dir.path().into(), approval_mode: Some("yolo".into()), ..Default::default() };
     let binding = app.start("omp", config.clone()).await.unwrap();
@@ -112,7 +133,7 @@ async fn plan_transitions_never_restore_a_previous_full_access_route() {
     use crate::session_controls::Selection;
     use omgui_core::SessionMode;
     let dir = tempfile::tempdir().unwrap();
-    let (app, adapter) = application(dir.path(), dir.path().join("not-started"));
+    let (app, adapter) = application(dir.path());
     let id = "planning";
     app.start("omp", SessionConfig {
         session_id: id.into(), cwd: dir.path().into(), approval_mode: Some("yolo".into()), ..Default::default()
@@ -140,7 +161,7 @@ async fn plan_transitions_never_restore_a_previous_full_access_route() {
 #[tokio::test]
 async fn authenticated_full_session_only_and_revocation_closes_live_transport() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, adapter) = application(dir.path(), dir.path().join("not-started"));
+    let (app, adapter) = application(dir.path());
     app.ensure_interop_host().await.unwrap();
     let manager = Manager::new(Options::default()).unwrap();
     connect(&app, &adapter, &manager, dir.path(), "full", "yolo").await;
@@ -178,7 +199,7 @@ async fn failed_mux_never_starts_a_private_analyzer() {
     let server = root.join("rust-analyzer");
     omgui_util::exec::write_executable(&omp, "#!/bin/sh\nexit 1\n").unwrap();
     omgui_util::exec::write_executable(&server, "#!/bin/sh\ntouch bypass\n").unwrap();
-    let resources = Resources::new(Box::new(OmpLspMux::new(omp, server)));
+    let resources = Resources::new(omp, server, Scope::Environment(None));
     let key = key(&resources.service, root);
     let err = resources.service.acquire(key, || Ok(())).await.err().unwrap();
     assert_eq!(err.code, Errc::Closed);
@@ -195,14 +216,11 @@ fn key(service: &LanguageServers, root: &Path) -> Arc<Key> {
 }
 
 #[test]
-fn memory_and_task_headroom_block_cold_starts() {
-    let mut snapshot = workload::Snapshot::default();
-    snapshot.protection = workload::Protection::Active(workload::Limits { memory_high: 1024 * 1024 * 1024, ..Default::default() });
-    assert!(check_budget(false, snapshot.clone(), None).is_ok());
+fn pressure_and_task_headroom_block_cold_starts() {
+    assert!(check_budget(false, None).is_ok());
     let tasks = workload::TaskBudget { current: 1020, limit: 1024 };
-    assert_eq!(check_budget(false, snapshot.clone(), Some(tasks)).unwrap_err().code, Errc::Busy);
-    snapshot.total.memory = 600 * 1024 * 1024;
-    assert_eq!(check_budget(false, snapshot, None).unwrap_err().code, Errc::Busy);
+    assert_eq!(check_budget(false, Some(tasks)).unwrap_err().code, Errc::Busy);
+    assert_eq!(check_budget(true, None).unwrap_err().code, Errc::Busy);
 }
 
 #[cfg(target_os = "linux")]
@@ -217,10 +235,10 @@ async fn one_restart_after_crash_and_no_cold_launch_on_hold() {
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = 'restart'\nversion = '0.1.0'\nedition = '2021'\n").unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn test() {}").unwrap();
-    let resources = Resources::new(Box::new(OmpLspMux::new(omgui_util::exec::which("omp").unwrap(), executable)));
+    let resources = Resources::new(omgui_util::exec::which("omp").unwrap(), executable, Scope::Environment(None));
     let service = &resources.service;
     let key = key(service, root);
-    let hold = || check_budget(true, Default::default(), None);
+    let hold = || check_budget(true, None);
     let connect = || service.acquire(key.clone(), || Ok(()));
     assert_eq!(service.acquire(key.clone(), hold).await.err().unwrap().code, Errc::Busy);
     assert!(starts().is_empty());

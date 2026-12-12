@@ -4,8 +4,8 @@
 use futures::future::join_all;
 use omgui_app::Application;
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
-use omgui_contracts_base::tools::ToolRun;
-use omgui_contracts_harness::{Capabilities, SessionConfig};
+use omgui_contracts_base::{delegation::AccessLevel, tools::ToolRun};
+use omgui_contracts_harness::{Adapter, Capabilities, SessionConfig};
 use omgui_core::{Dom, Draft};
 use omgui_harness::{
     omp::{configure_lsp_broker, rpc::SpawnOptions},
@@ -13,6 +13,8 @@ use omgui_harness::{
 };
 use omgui_mcp::bridge::{OmpBridgeConfig, OmpExecutor};
 use omgui_session::library::Library;
+use omgui_settings::app::ApprovalPreference;
+use sha2::{Digest, Sha256};
 use omgui_util::{
     error::{Errc, Result, fail},
     exec::{shell_quote, which, write_executable},
@@ -83,9 +85,9 @@ async fn native_lsp_shares_only_compatible_worktrees() {
     let wrapper = d.join("rust-analyzer");
     // Also put the probe first on PATH: a private fallback must not escape the count.
     write_executable(&wrapper, format!(r#"#!/bin/sh
-case "$1" in --version|-V) ;; *) echo "$$ $PPID" >> "${{0%/*}}/analyzers" ;; esac
+case "$1" in --version|-V) ;; *) echo "$$ $PPID" >> {} ;; esac
 exec {} "$@"
-"#, shell_quote(real.to_str().unwrap()))).unwrap();
+"#, shell_quote(d.join("analyzers").to_str().unwrap()), shell_quote(real.to_str().unwrap()))).unwrap();
     let path = env::var_os("PATH").unwrap();
     let path = env::join_paths(std::iter::once(d.clone()).chain(env::split_paths(&path))).unwrap();
     let mut child = Command::new(env::current_exe().unwrap());
@@ -94,8 +96,7 @@ exec {} "$@"
         .env("PI_CODING_AGENT_DIR", d.join("agent"))
         .env("OMP_DAEMON_DIR", d.join("daemon"))
         .env("CARGO_HOME", d.join("cargo")).env("CARGO_NET_OFFLINE", "true")
-        .env("OMGUI_LSP_TEST_CHILD", "1").env("OMGUI_LSP_BRIDGE", bridge)
-        .env("OMGUI_BROKER_RUST_ANALYZER", wrapper);
+        .env("OMGUI_LSP_TEST_CHILD", "1").env("OMGUI_LSP_BRIDGE", bridge);
     if let Some(home) = env::var_os("HOME") { child.env("RUSTUP_HOME", PathBuf::from(home).join(".rustup")); }
     for key in ["RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "LD_LIBRARY_PATH"] {
         if let Some(value) = env::var_os(key) { child.env(key, value); }
@@ -132,13 +133,34 @@ struct Agent {
 
 impl Agent {
     async fn start(app: &Application, adapter: &ScriptedAdapter, root: &Path, number: usize, other: bool) -> Self {
-        let id = format!("agent-{number}");
-        // Capture the real app-issued route, not a separately created server or credential.
-        app.start("omp", SessionConfig {
-            session_id: id.clone(), cwd: root.into(), approval_mode: Some("yolo".into()), ..Default::default()
-        }).await.unwrap();
+        // Use the normal Jam scheduler and delegated launch lane, including
+        // board and lead checks, rather than synthesizing a Full child config.
+        let id = if number == 1 {
+            let lead = "agent-0";
+            app.orchestration_boards().unwrap().create(lead, "lead", "full").unwrap();
+            let graph = "[[node]]\nid = 'worker'\nprompt = 'Find references.'\noutcomes = ['ok']\naccess = 'full'\nexecution = 'session'\n";
+            let run = app.apply_jam_graph(lead, None, graph, false, None).unwrap();
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    let worker = app.jam_run(lead, &run).unwrap().nodes.into_iter().find_map(|node| node.session);
+                    if let Some(id) = worker && app.binding(&id).is_some() { break id; }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            }).await.expect("trusted Full Jam worker did not bind")
+        } else {
+            let id = format!("agent-{number}");
+            app.start("omp", SessionConfig {
+                session_id: id.clone(), cwd: root.into(), approval_mode: Some("yolo".into()), ..Default::default()
+            }).await.unwrap();
+            id
+        };
         let config = adapter.seen().configs.into_iter().find(|c| c.session_id == id).unwrap();
+        assert_eq!(config.delegated_access, (number == 1).then_some(AccessLevel::Full));
         let route = config.lsp_broker.expect("Full OMP session missing LSP route");
+        if number == 1 {
+            let lead = adapter.seen().configs.remove(0).lsp_broker.unwrap();
+            assert!(route.token != lead.token && route.endpoint != lead.endpoint);
+        }
         let state = env::current_dir().unwrap().join(&id);
         let plugin = state.join("plugin");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&plugin).unwrap();
@@ -265,16 +287,34 @@ async fn exited(pid: u32) {
 }
 
 async fn exercise(d: &Path) {
+    // Account for the actual daemon leaves rather than the test runner's parent cgroup.
+    let protection = omgui_util::workload::init();
+    println!("fixture workload protection: {protection:?}");
     let (root, other) = worktrees(d).await;
     let store = Store::new(d.join("journals"), JournalOptions::default()).unwrap();
     let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(Local)));
     let app = Application::new(library, d.join("app"), "live-lsp".into());
-    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().mcp_servers().build());
-    app.register_adapter(Arc::new(adapter.clone()), &["yolo"]);
+    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+        .with_delegation_access(&AccessLevel::ALL).holding();
+    let target: Arc<dyn Adapter> = Arc::new(adapter.clone());
+    app.register_adapter(target.clone(), &["yolo"]);
+    app.set_delegation_target(&target, "omp", true, which("omp"));
+    app.config().edit(|config| config.harness.approval_modes.insert("omp".into(),
+        ApprovalPreference { mode: "yolo".into(), selection: "test".into() })).unwrap();
+    let executable = d.join("rust-analyzer");
+    let digest: String = Sha256::digest(fs::read(&executable).unwrap()).iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(app.rust_sharing_status()["state"], "off");
+    app.trust_rust_analyzer(&root, &executable, &digest).unwrap();
+    app.trust_rust_analyzer(&other, &executable, &digest).unwrap();
+    assert_eq!(app.rust_sharing_status()["state"], "ready");
     app.ensure_interop_host().await.unwrap();
     let start = |n| Agent::start(&app, &adapter, if n < 5 { &root } else { &other }, n, n >= 5);
-    let mut agents = join_all((0..2).map(start)).await;
+    let mut agents = vec![start(0).await, start(1).await];
     concurrent(&agents, 1).await;
+    let status = app.rust_sharing_status();
+    assert_eq!(status["state"], "active");
+    assert_eq!(status["servers"], 1);
+    assert_eq!(status["consumers"], 2);
     agents.extend(join_all((2..5).map(start)).await);
     concurrent(&agents, 1).await;
     edit_and_navigate(&root, &agents[0], &agents[1]).await;
@@ -294,6 +334,7 @@ async fn exercise(d: &Path) {
     drop(agents);
     join_all(owned.into_iter().map(exited)).await;
     assert_eq!(launches().len(), 3, "shutdown spawned an analyzer");
+    omgui_util::workload::shutdown();
 }
 
 async fn crash_and_recover(root: &Path, agents: &[Agent]) {
