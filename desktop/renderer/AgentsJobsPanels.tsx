@@ -1,22 +1,23 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {FullOutputRef} from '../shared/api';
+import type {FullOutputRef, Transcript} from '../shared/api';
 import type {
   AgentItem,
   AgentPresence,
   AgentTranscriptPayload,
   BackgroundJobItem,
-  SessionActivitySnapshot,
 } from '../shared/sessionActivity';
 import {MessageContent} from './ConversationContent';
 import {FullOutputAction} from './FullOutputAction';
+import {latestToolIndex} from './transcriptModel';
 import {
   AGENT_TAIL_LINES,
   agentCountsByPresence,
@@ -29,27 +30,14 @@ import {
   tailLines,
   toneClassName,
   usePanelNavigationGuard,
+  useSessionActivity,
   useSessionSnapshot,
 } from './sessionActivityModel';
+import {paintTerminalRange} from './terminalOutputText';
+import {parseTerminalOutput, type TerminalOutput} from './terminalPalette';
 import './sessionActivity.css';
 
 const loadActivity = (id: string) => window.omgui.sessionActivity(id);
-
-function affectsAgents(
-  snapshot: SessionActivitySnapshot | undefined,
-  changed: readonly string[],
-  removed: readonly string[],
-): boolean {
-  // Before the first snapshot, a child update could race the initial read.
-  if (!snapshot) return changed.length > 0 || removed.length > 0;
-  return snapshot.agents.some(({childSessionId: id}) => id !== undefined
-    && (changed.includes(id) || removed.includes(id)));
-}
-
-function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): number | undefined {
-  // A bound child's driver can change its pending-input state without a journal event.
-  if (snapshot?.agents.some(agent => agent.childSessionId && agent.presence !== 'asleep')) return 2_500;
-}
 
 function Elapsed({elapsedMs, sampledAt, running}: {
   elapsedMs: number;
@@ -71,9 +59,24 @@ function Elapsed({elapsedMs, sampledAt, running}: {
   );
 }
 
+function jobOutputPreview(output: TerminalOutput) {
+  const text = output.text.trimEnd();
+  if (!text) return null;
+  const line = text.slice(text.lastIndexOf('\n') + 1).trimStart();
+  const start = text.length - line.length;
+  // The native preview limits the last nonblank line to 200 characters.
+  // ANSI bytes must neither consume that budget nor lose paint from earlier lines.
+  let end = start;
+  for (let count = 0; count < 200 && end < text.length; count++) {
+    end += text.codePointAt(end)! > 0xffff ? 2 : 1;
+  }
+  return <>{paintTerminalRange(output, start, end)}{end < text.length ? '…' : null}</>;
+}
+
 function OutputSection({
   output,
   preview,
+  shell,
   expanded,
   sessionId,
   fullOutput,
@@ -83,6 +86,7 @@ function OutputSection({
 }: {
   output: string;
   preview?: string;
+  shell?: boolean;
   expanded: boolean;
   sessionId?: string;
   fullOutput?: FullOutputRef;
@@ -90,16 +94,19 @@ function OutputSection({
   onToggleExpand: () => void;
   onToggleShowAll: () => void;
 }) {
-  if (!output && !preview) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
+  const terminal = useMemo(() => shell ? parseTerminalOutput(output) : undefined, [shell, output]);
+  const text = terminal?.text ?? output;
+  if (!text && (terminal || !preview)) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
+  const collapsed = expanded ? null : terminal && text !== output ? jobOutputPreview(terminal) : preview;
   const tail = expanded
-    ? (showAll ? {shown: output, totalLines: output.split(/\r?\n/).length, truncated: false} : tailLines(output, AGENT_TAIL_LINES))
+    ? (showAll ? {shown: text, totalLines: text.split(/\r?\n/).length, truncated: false} : tailLines(text, AGENT_TAIL_LINES))
     : undefined;
 
   return (
     <VStack gap={1} className="activity-output">
-      {!expanded && preview && (
+      {collapsed && (
         <Text type="supporting" color="secondary" maxLines={2}>
-          {preview}
+          {collapsed}
         </Text>
       )}
       <HStack gap={2} wrap="wrap" vAlign="center">
@@ -120,7 +127,9 @@ function OutputSection({
         )}
       </HStack>
       {expanded && tail && (
-        <pre className="activity-output-pre">{tail.shown || '(no output)'}</pre>
+        <pre className="activity-output-pre">
+          {tail.shown ? terminal?.spans ? paintTerminalRange(terminal, text.length - tail.shown.length) : tail.shown : '(no output)'}
+        </pre>
       )}
       {expanded && <FullOutputAction sessionId={sessionId} output={fullOutput} />}
     </VStack>
@@ -149,8 +158,64 @@ function formatAgentSummary(agent: AgentItem): string {
   return parts.join(' · ');
 }
 
+function TranscriptPreview({sessionId, agent, refreshVersion}: {
+  sessionId: string;
+  agent: AgentItem;
+  refreshVersion: number;
+}) {
+  const {nodeId, childSessionId, hasTranscript, canOpen, presence} = agent;
+  const available = Boolean(childSessionId || hasTranscript || canOpen);
+  const [preview, setPreview] = useState<Transcript['messages']>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (!available) return;
+    let active = true;
+    let timer: number | undefined;
+    async function read() {
+      try {
+        const messages = await window.omgui.sessionAgentTranscriptPreview(sessionId, nodeId);
+        if (!active) return;
+        setPreview(messages);
+        setError(undefined);
+        // Native agents can stream without updating their parent's activity snapshot.
+        if (presence === 'live') timer = window.setTimeout(read, 2_500);
+      } catch (cause) {
+        if (active) setError(errorMessage(cause));
+      }
+    }
+    void read();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [sessionId, nodeId, childSessionId, hasTranscript, available, presence, refreshVersion]);
+
+  if (!available) {
+    return <Text type="supporting" color="secondary">No transcript available.</Text>;
+  }
+  if (error) return <Text type="supporting" className="activity-error">{error}</Text>;
+  if (preview === undefined) return <Spinner label="Loading transcript preview…" />;
+  if (!preview.length) return <Text type="supporting" color="secondary">No transcript messages yet.</Text>;
+  const latest = latestToolIndex(preview);
+  return (
+    <VStack as="section" gap={1} padding={2} className="agent-transcript-preview" aria-label="Transcript preview">
+      {preview.map(({id, role, text, activity}, index) => activity ? (
+        <MessageContent key={id} role={role} text={text} activity={activity}
+          autoExpandPreview={index === latest} working={presence === 'live'} />
+      ) : (
+        <Text key={id} as="p" type="supporting" className="agent-transcript-text">{text}</Text>
+      ))}
+    </VStack>
+  );
+}
+
 function AgentCard({
   agent,
+  sessionId,
+  previewOpen,
+  onTogglePreview,
+  refreshVersion,
   sampledAt,
   busyAction,
   detailsOpen,
@@ -165,6 +230,10 @@ function AgentCard({
   onStop,
 }: {
   agent: AgentItem;
+  sessionId: string | null;
+  previewOpen: boolean;
+  onTogglePreview: () => void;
+  refreshVersion: number;
   sampledAt: number;
   busyAction?: string;
   detailsOpen: boolean;
@@ -235,6 +304,15 @@ function AgentCard({
             onClick={() => onOpenSession(agent.childSessionId!)}
           />
         )}
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Icon icon={previewOpen ? 'chevronDown' : 'chevronRight'} size="xsm" />}
+          label="Preview"
+          aria-label={`${previewOpen ? 'Collapse' : 'Expand'} transcript preview for ${agent.title}`}
+          aria-expanded={previewOpen}
+          onClick={onTogglePreview}
+        />
         {agent.hasTranscript && (
           <Button
             size="sm"
@@ -272,6 +350,10 @@ function AgentCard({
           />
         )}
       </HStack>
+
+      {previewOpen && sessionId && (
+        <TranscriptPreview sessionId={sessionId} agent={agent} refreshVersion={refreshVersion} />
+      )}
 
       {detailsOpen && agent.details && (
         <VStack gap={2} className="activity-details">
@@ -324,11 +406,12 @@ export function LiveAgentsPanel(props: LiveAgentsProps) {
 }
 
 function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps) {
-  const {current: {snapshot, error}, refresh} =
-    useSessionSnapshot(sessionId, shown, loadActivity, affectsAgents, pollDelegatedPresence);
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown);
   const canNavigate = usePanelNavigationGuard();
   const [presence, setPresence] = useState<AgentPresence>('live');
   const pickedPresenceRef = useRef(false);
+  const [previewOpenIds, setPreviewOpenIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [detailsOpenIds, setDetailsOpenIds] = useState<ReadonlySet<number>>(() => new Set());
   const [outputOpenIds, setOutputOpenIds] = useState<ReadonlySet<number>>(() => new Set());
   const [showAllIds, setShowAllIds] = useState<ReadonlySet<number>>(() => new Set());
@@ -413,14 +496,26 @@ function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps)
   const agents = snapshot?.agents ?? [];
   const counts = agentCountsByPresence(agents);
   const visibleAgents = filterAgentsByPresence(agents, presence);
+  const allExpanded = agents.length > 0 && agents.every(agent => previewOpenIds.has(agent.nodeId));
 
   return (
     <section className="activity-tile" aria-label="Live Agents">
       <HStack gap={2} wrap="wrap" vAlign="center" hAlign="between">
         <Heading level={2}>Live Agents</Heading>
-        <HStack gap={2} vAlign="center">
+        <HStack gap={2} wrap="wrap" vAlign="center">
           {counts.live > 0 && <Badge label={counts.live} variant="neutral" />}
-          <Button size="sm" variant="ghost" label="Refresh" onClick={refresh} />
+          <Button
+            size="sm"
+            variant="ghost"
+            label={allExpanded ? 'Collapse All' : 'Expand All'}
+            tooltip="Toggle transcript previews across all agent tabs"
+            isDisabled={!agents.length}
+            onClick={() => setPreviewOpenIds(allExpanded ? new Set() : new Set(agents.map(agent => agent.nodeId)))}
+          />
+          <Button size="sm" variant="ghost" label="Refresh" onClick={() => {
+            refresh();
+            setRefreshVersion(version => version + 1);
+          }} />
         </HStack>
       </HStack>
 
@@ -459,6 +554,10 @@ function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps)
             <AgentCard
               key={agent.nodeId}
               agent={agent}
+              sessionId={shown ? sessionId : null}
+              previewOpen={previewOpenIds.has(agent.nodeId)}
+              onTogglePreview={() => toggleId(setPreviewOpenIds, agent.nodeId)}
+              refreshVersion={refreshVersion}
               sampledAt={snapshot.nowMs}
               busyAction={busyByNode[agent.nodeId]}
               detailsOpen={detailsOpenIds.has(agent.nodeId)}
@@ -587,6 +686,7 @@ function JobCard({
       <OutputSection
         output={job.output}
         preview={job.outputPreview}
+        shell
         expanded={expanded}
         sessionId={sessionId}
         fullOutput={job.fullOutput}

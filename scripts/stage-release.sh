@@ -82,7 +82,7 @@ fi
 tar -xzf "$staging/$archive" -C "$verify"
 for file in "omgui$suffix" "omgui-bridge$suffix" "omgui-netd$suffix" "omgui-sandbox-stub$suffix" \
     icudtl.dat resources.pak locales/en-US.pak resources/app/package.json resources/app/native/omgui_app.node \
-    resources/app/dist/{main.cjs,preload.cjs,renderer/index.html,renderer/index.js}; do
+    resources/app/dist/{main.cjs,preload.cjs,assets/omp.ico,renderer/index.html,renderer/index.js}; do
   [[ -s "$verify/$file" ]]
 done
 if [[ ! $suffix ]]; then

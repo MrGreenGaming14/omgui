@@ -390,7 +390,7 @@ pub(crate) async fn start(lease: &Lease, harness: &str, config: SessionConfig) -
     let app = lease.load().await?;
     launch(installation(lease, harness).await?, config, |mut config| async move {
         let tools = contribute_tools(lease, app, harness, &mut config).await;
-        crate::sandbox::contribute(app, harness, None, &mut config);
+        crate::sandbox::contribute(app, harness, None, &mut config).await;
         let result = app.start(harness, config).await;
         if let (Ok(_), Some(tools)) = (&result, tools) { tools.commit(); }
         result
@@ -422,7 +422,7 @@ pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Re
             config.session_id = id.to_owned();
             config.project = project;
             let tools = contribute_tools(lease, app, &harness, &mut config).await;
-            crate::sandbox::contribute(app, &harness, Some(id), &mut config);
+            crate::sandbox::contribute(app, &harness, Some(id), &mut config).await;
             tools
         } else {
             None

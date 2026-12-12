@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {Transcript, TranscriptActivityPreview} from '../shared/api';
-import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, sameTranscript} from './transcriptModel';
+import type {Transcript, TranscriptActivityPreview, TranscriptDelta} from '../shared/api';
+import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, sameTranscript, type TranscriptStore} from './transcriptModel';
 
 function call(id: string, preview: TranscriptActivityPreview, status: 'pending' | 'running' | 'done'): Transcript['messages'][number] {
   return {id, role: 'tool', text: '', activity: {kind: 'tool', label: id, status, durationMs: null, preview}};
@@ -70,6 +70,11 @@ test('transcript refresh preserves OMP inventory-only updates and clears', () =>
   assert.equal(sameTranscript(previous, {...empty, commands: [second, first]}), false);
 });
 
+test('the reported child model updates even when the transcript did not change', () => {
+  const before: Transcript = {messages: [], status: 'Working', working: true, decisions: []};
+  assert.equal(sameTranscript(before, {...before, model: 'actual/model'}), false);
+});
+
 test('a long activity run spans pages, rolls the old tool into history, and folds completely on reply', () => {
   const messages: Transcript['messages'] = [{id: 'prompt', role: 'user', text: 'Go'}];
   for (let i = 1; i <= 30; i++) {
@@ -104,9 +109,27 @@ function transcript(text: string): Transcript {
 
 function transcripts(now?: () => number) {
   const reads: {id: string; resolve: (data: Transcript) => void; reject: (error: Error) => void}[] = [];
-  const store = createTranscriptStore(id => new Promise((resolve, reject) => { reads.push({id, resolve, reject}); }), now);
-  const shown = () => store.getSnapshot().data?.messages[0].text;
-  return {store, reads, shown};
+  const pendingFrames = new Map<number, FrameRequestCallback>();
+  let frame = 0;
+  const store = createTranscriptStore(id => new Promise((resolve, reject) => { reads.push({id, resolve, reject}); }), now, {
+    requestAnimationFrame: callback => { pendingFrames.set(++frame, callback); return frame; },
+    cancelAnimationFrame: id => { pendingFrames.delete(id); },
+  });
+  const shown = () => store.getSnapshot().data?.messages[0]?.text;
+  const flushFrame = () => {
+    const callbacks = [...pendingFrames.values()];
+    pendingFrames.clear();
+    for (const callback of callbacks) callback(0);
+  };
+  return {store, reads, shown, pendingFrames, flushFrame};
+}
+
+function append(stream: string, from: number, text: string, id = 'reply', role: TranscriptDelta['role'] = 'assistant'): TranscriptDelta {
+  return {session: 'a', stream, from, to: from + 1, id, role, text};
+}
+
+function push(store: TranscriptStore, ...deltas: TranscriptDelta[]) {
+  store.invalidate({resync: false, changed: [...new Set(deltas.map(delta => delta.session))], removed: [], deltas});
 }
 
 test('an invalidation during a transcript read requests the latest transcript without reading unrelated sessions', async t => {
@@ -223,4 +246,158 @@ test('a transcript that would overwhelm the cache is reloaded on return', async 
   store.select('large', 0, false);
   assert.equal(shown(), undefined);
   assert.equal(reads[2].id, 'large');
+});
+
+test('the first text in each streamed row is immediate; later fragments batch without replacing other rows', async () => {
+  const {store, reads, flushFrame} = transcripts();
+  const user = {id: 'user', role: 'user', text: 'prompt'};
+  const queued = {id: 'queued', role: 'queued', text: 'next prompt'};
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript(''), stream: 'live', messages: [user, queued], working: true});
+  await Promise.resolve();
+
+  push(store, append('live', 0, '  First'), append('live', 1, ' second'), append('live', 2, 'Think', 'reply', 'reasoning'));
+  const immediate = store.getSnapshot().data!;
+  assert.deepEqual(immediate.messages.map(({role, text}) => [role, text]), [
+    ['user', 'prompt'], ['assistant', '  First'], ['reasoning', 'Think'], ['queued', 'next prompt'],
+  ]);
+  assert.deepEqual(immediate.messages[2].activity, {kind: 'thought', label: 'Thinking…', status: 'streaming', durationMs: null});
+  assert.deepEqual(immediate.composerActivity, {kind: 'thinking'});
+  push(store, append('live', 3, ' third'));
+  assert.equal(store.getSnapshot().data, immediate);
+
+  flushFrame();
+  const messages = store.getSnapshot().data!.messages;
+  assert.equal(messages[1].text, '  First second third');
+  assert.equal(immediate.messages[1].text, '  First');
+  assert.equal(messages[0], user);
+  assert.equal(messages[2], immediate.messages[2]);
+  assert.equal(messages[3], queued);
+  assert.equal(reads.length, 1);
+});
+
+test('snapshot reconciliation uses only its own early deltas and accepts a new cursor even when the projection is unchanged', async () => {
+  const {store, reads, shown, flushFrame} = transcripts();
+  store.select('a', 0, false);
+  push(store, append('live-1', 0, ' world'));
+  const base = {...transcript('Hello'), stream: 'live-1', working: true};
+  reads[0].resolve(base);
+  await Promise.resolve();
+  assert.equal(shown(), 'Hello world');
+
+  store.refresh();
+  push(store, append('live-1', 1, ' old'));
+  const message = store.getSnapshot().data!.messages[0];
+  reads[1].resolve({...base, messages: [{...message}], stream: 'live-2'});
+  await Promise.resolve();
+  assert.equal(store.getSnapshot().data!.messages[0], message);
+
+  push(store, append('live-1', 2, ' late'));
+  push(store, append('live-1', 3, ' later'), append('live-2', 0, '!'));
+  flushFrame();
+  assert.equal(shown(), 'Hello world!');
+  assert.equal(reads.length, 2);
+});
+
+test('a delta gap triggers a snapshot immediately without rendering part of the broken batch or the pending frame', async () => {
+  const {store, reads, shown, pendingFrames, flushFrame} = transcripts();
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript('A'), stream: 'live-1'});
+  await Promise.resolve();
+  push(store, append('live-1', 0, 'B'));
+  push(store, append('live-1', 1, 'Thought', 'thought', 'reasoning'), append('live-1', 3, 'D'));
+  assert.equal(reads.length, 2);
+  assert.equal(pendingFrames.size, 0);
+  flushFrame();
+  assert.deepEqual(store.getSnapshot().data?.messages, transcript('A').messages);
+
+  push(store, append('live-2', 0, '!'));
+  reads[1].resolve({...transcript('ABCD'), stream: 'live-2'});
+  await Promise.resolve();
+  assert.equal(shown(), 'ABCD!');
+});
+
+test('a gap in an early batch also recovers, without publishing the incomplete append', async () => {
+  const {store, reads, shown} = transcripts();
+  store.select('a', 0, false);
+  push(store, append('live-1', 1, 'missing the first fragment'));
+  reads[0].resolve({...transcript('before gap'), stream: 'live-1'});
+  await Promise.resolve();
+  assert.equal(shown(), 'before gap');
+  assert.equal(reads.length, 2);
+  reads[1].resolve({...transcript('recovered'), stream: 'live-2'});
+  await Promise.resolve();
+  assert.equal(shown(), 'recovered');
+});
+
+test('live structural updates start immediately from idle and supersede early deltas while coalescing pending reads', async () => {
+  const {store, reads} = transcripts();
+  store.select('a', 0, false);
+  const idle = {...transcript('history'), stream: 'idle'};
+  reads[0].resolve(idle);
+  await Promise.resolve();
+
+  const structural = {resync: false, changed: ['a'], removed: []};
+  store.invalidate(structural);
+  assert.equal(reads.length, 2);
+  push(store, append('live-1', 0, 'obsolete', 'thought', 'reasoning'));
+  store.invalidate(structural);
+  store.invalidate(structural);
+  assert.equal(reads.length, 2);
+  reads[1].resolve({...idle, stream: 'live-1', working: true});
+  await Promise.resolve();
+  assert.deepEqual(store.getSnapshot().data?.messages, idle.messages);
+  assert.equal(reads.length, 3);
+
+  push(store, append('live-2', 0, 'current', 'thought', 'reasoning'));
+  const composerActivity = {kind: 'tool', detail: 'read'} as const;
+  reads[2].resolve({...idle, stream: 'live-2', working: true, composerActivity});
+  await Promise.resolve();
+  assert.equal(store.getSnapshot().data?.messages[1].text, 'current');
+  assert.equal(store.getSnapshot().data?.composerActivity, composerActivity);
+  assert.equal(reads.length, 3);
+});
+
+test('switching retains already delivered text in cache, cancels the frame, and invalidates that cache on new pushes', async () => {
+  const {store, reads, shown, pendingFrames, flushFrame} = transcripts();
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript('part'), stream: 'live'});
+  await Promise.resolve();
+  push(store, append('live', 0, 'ial'));
+  store.select('b', 0, false);
+  reads[1].resolve(transcript('other'));
+  await Promise.resolve();
+  assert.equal(pendingFrames.size, 0);
+  flushFrame();
+  assert.equal(shown(), 'other');
+  assert.equal(store.getCached('a', 0)?.data?.messages[0].text, 'partial');
+
+  push(store, append('live', 1, ' update'));
+  assert.equal(reads.length, 2);
+  assert.equal(store.getCached('a', 0), undefined);
+  store.select('a', 0, false);
+  assert.equal(shown(), undefined);
+  reads[2].resolve({...transcript('partial update'), stream: 'next'});
+  await Promise.resolve();
+  assert.equal(shown(), 'partial update');
+
+  store.select('b', 0, false);
+  store.select('a', 0, false);
+  assert.equal(shown(), 'partial update');
+  push(store, append('pending snapshot', 0, ' more'));
+  store.select('b', 0, false);
+  assert.equal(store.getCached('a', 0), undefined);
+});
+
+test('a newer token observed during a read triggers recovery instead of replaying an older snapshot stream', async () => {
+  const {store, reads, shown} = transcripts();
+  store.select('a', 0, false);
+  push(store, append('older', 0, ' old'), append('newer', 0, ' new'));
+  reads[0].resolve({...transcript('base'), stream: 'older'});
+  await Promise.resolve();
+  assert.equal(shown(), 'base');
+  assert.equal(reads.length, 2);
+  reads[1].resolve({...transcript('base old new'), stream: 'fresh'});
+  await Promise.resolve();
+  assert.equal(shown(), 'base old new');
 });

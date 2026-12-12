@@ -20,6 +20,17 @@ export function nextVisibleSession(sections: SessionSections, selection: string 
   return next !== selection ? next : undefined;
 }
 
+/** Returns the first visible sidebar session ID, or undefined when there is none or it is already selected. */
+export function firstVisibleSession({pinned, projects, recent}: SessionSections, selection: string | null): string | undefined {
+  let first = pinned[0]?.id;
+  for (const {open, rows} of projects) {
+    if (first !== undefined) break;
+    if (open) first = rows[0]?.id;
+  }
+  first ??= recent[0]?.id;
+  return first !== selection ? first : undefined;
+}
+
 /** Returns the first session ID of the next or previous non-empty sidebar project group. */
 export function stepProjectSession(
   {projects}: SessionSections,

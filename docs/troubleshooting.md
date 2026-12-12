@@ -35,6 +35,10 @@ Check the line beside the composer. Thinking and tool activity mean the current 
 
 **Queued** means the message has not been sent. If the session disconnects before dispatch, the message returns to the composer. Sending while disconnected also leaves your draft intact. Choose **Reconnect**, review the transcript and draft, then send when ready. Reconnecting does not send the draft for you. If delivery was already in progress and can't be confirmed, check the transcript before resending.
 
+## A session journal reports a checkpoint failure
+
+A checkpoint is a shortcut for reopening a session. A checkpoint warning alone does not mean the chat was lost: the app continues recording changes in the journal and retries the checkpoint as the session changes. Check for free space and whether the app can still write to its [data directory](data.md). Keep the session files intact. If the warning recurs after fixing storage, capture the revision and error from the app log or from the terminal used to launch Electron.
+
 ## A request was declined, timed out, or blocked
 
 Read the decision card or error before retrying. A denied tool request or rejected plan isn't a connectivity error. An unattended decision may also be refused after its timeout. If you still want the task done, ask for a new, narrower action or a revised plan; review the new request before approving it. For a remote operation, check with the owner whether the grant covers that resource and action. Don't broaden a grant, trust a script, or turn off approvals just to clear a denial. See [Permissions](permissions.md).

@@ -55,7 +55,7 @@ async function serve() {
       await run('saved', command, command, preview, {meta: {truncation: {
         artifactId: '0', direction: 'tail', totalBytes: Buffer.byteLength(full), totalLines: lines,
       }}});
-      await run('no-artifact', omitted, omittedTitle, 'Partial output. Full output: local://0.log', {
+      await run('no-artifact', omitted, omittedTitle, '\x1b[31mRED\x1b[0m / \x1b[32mGREEN\x1b[0m\nPartial output. Full output: local://0.log', {
         meta: {truncation: {direction: 'tail', totalBytes: 1_000, totalLines: 50}},
       });
       emit({type: 'prompt_result', id, status: 'completed', agentInvoked: true});
@@ -118,8 +118,20 @@ export async function exerciseFullOutput(window, clipboard, {clickButton, clickT
       }
       if (check === 'click') return point(button(label, row));
       if (check === 'status') return [...row.querySelectorAll('[role="status"]')].some(node => node.innerText === label);
-      if (check === 'unavailable') return row.innerText.includes('Partial output. Full output: local://0.log') &&
-        row.innerText.includes('redirect its output to a file') && !button(label, row);
+      if (check === 'unavailable') {
+        const output = row.querySelector(isChat ? '.transcript-activity-preview-output' : '.activity-output-pre');
+        if (!output || output.textContent.includes('\x1b') || !output.textContent.includes('RED / GREEN')) return false;
+        const walker = document.createTreeWalker(output, NodeFilter.SHOW_TEXT);
+        const colors = new Map();
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.data === 'RED' || node.data === 'GREEN') {
+            colors.set(node.data, getComputedStyle(node.parentElement).webkitTextFillColor);
+          }
+        }
+        return colors.size === 2 && colors.get('RED') !== colors.get('GREEN') &&
+          row.innerText.includes('Partial output. Full output: local://0.log') &&
+          row.innerText.includes('redirect its output to a file') && !button(label, row);
+      }
       const preview = row.querySelector(isChat ? '.transcript-activity-preview-output' : '.activity-output-pre');
       const visibleLines = preview?.textContent.split('\n');
       return visible(preview) && preview.textContent.includes('local://') &&

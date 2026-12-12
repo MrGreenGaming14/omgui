@@ -24,6 +24,50 @@ fn catalog(rows: &[&str]) -> Listing {
 fn section(test: &mut TestApp) { drop(tools::update(&mut test.app, Msg::Section(Section::Plugins))); }
 
 #[test]
+fn failed_stdio_server_add_preserves_the_form_and_values_for_retry() {
+    use iced_test::selector::Candidate;
+    use omgui_ui_core::app::{Message, Shared};
+
+    let mut test = TestApp::test("fake");
+    let registry = test.runtime.block_on(omgui_mcp::Registry::open(
+        test.app.services.config.clone(), test.app.services.node.mcp.clone(),
+    )).unwrap();
+    test.send(Message::from(Msg::ServersOpened(Shared(std::sync::Arc::new(registry)))));
+    test.send(Message::from(Msg::Section(Section::Servers)));
+    test.send(Message::from(Msg::FormOpen(true)));
+    let command = format!("\"{}\"", test.dir.path().join("missing-mcp-executable").display());
+    test.send(Message::from(Msg::FormEdit(true, "name", "unavailable-server".into())));
+    test.send(Message::from(Msg::FormEdit(true, "command", command.clone())));
+
+    fn assert_rejected(test: &TestApp, name: &str) {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1000.0, 700.0),
+            tools::view_tab(&test.app, "tools").unwrap());
+        ui.find("Cancel").expect("the form remains open");
+        let prefix = format!("Can't add {name}: ");
+        ui.find(|candidate: Candidate<'_>| match candidate {
+            Candidate::Text { content, .. } if content.starts_with(&prefix) => Some(()),
+            _ => None,
+        }).expect("the real registry error appears in the form");
+        assert!(!test.app.services.config.load().unwrap().mcp_servers.contains_key(name));
+    }
+
+    test.send(Message::from(Msg::FormSubmit(true)));
+    assert_rejected(&test, "unavailable-server");
+    test.send(Message::from(Msg::FormEdit(true, "name", "retry-same-command".into())));
+    test.send(Message::from(Msg::FormSubmit(true)));
+    assert_rejected(&test, "retry-same-command");
+
+    let late = tools::update(&mut test.app, Msg::FormSubmit(true));
+    test.send(Message::from(Msg::FormCancel(true)));
+    test.send(Message::from(Msg::FormOpen(true)));
+    test.send(Message::from(Msg::FormEdit(true, "name", "new-draft".into())));
+    test.send(Message::from(Msg::FormEdit(true, "command", command)));
+    test.run(late);
+    test.send(Message::from(Msg::FormSubmit(true)));
+    assert_rejected(&test, "new-draft");
+}
+
+#[test]
 fn selecting_plugins_starts_a_fresh_listing_with_the_tools_pane_closed() {
     let mut test = crate::app::tests::TestApp::test("fake");
     if let Some((pane, index)) = test.app.shell.tiles.find("tools") {

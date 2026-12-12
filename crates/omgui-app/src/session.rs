@@ -246,8 +246,8 @@ impl Application {
     }
 
     pub(super) async fn prepare_native_interop(&self, harness: &str, config: &mut SessionConfig) -> Result<()> {
-        let adapter = self.require_adapter(harness)?;
-        let caps = adapter.adapter.capabilities();
+        let adapter = self.require_adapter(harness)?.adapter;
+        let caps = adapter.capabilities();
         if config.app_plan || (config.mode == Some(SessionMode::Plan) && !caps.has(Feature::PlanMode)) {
             // An app-enforced plan launch runs with a verified read-only roster and no interop.
             config.app_plan = true;
@@ -255,9 +255,11 @@ impl Application {
         }
         let inject = self.config().load()?.interop.inject(harness);
         // The registry lock is not held across the probe: the adapter is an owned clone.
-        if config.delegated_access.is_none() && inject { adapter.adapter.ensure_capabilities().await; }
-        let caps = adapter.adapter.capabilities();
-        if config.delegated_access.is_none() && inject && (caps.mcp_servers || harness == "omp" && caps.has(Feature::McpPluginDirs)) {
+        if config.delegated_access.is_none() && inject { adapter.ensure_capabilities().await; }
+        let caps = adapter.capabilities();
+        if config.delegated_access.is_none() && inject && adapter.interop_restriction().is_none()
+            && (caps.mcp_servers || harness == "omp" && caps.has(Feature::McpPluginDirs))
+        {
             self.ensure_interop_host().await?;
         }
         self.prepare_interop(harness, config);
@@ -275,6 +277,7 @@ impl Application {
         let reg = self.require_adapter(harness)?;
         let id = config.session_id.clone();
         if let Some(access) = config.delegated_access {
+            if let Some(reason) = reg.adapter.interop_restriction() { return fail(Errc::Unsupported, reason); }
             config.delegated_access = Some(access.for_child(None, reg.adapter.delegation_access())?);
         }
         let app_plan = !reg.adapter.capabilities().has(Feature::PlanMode)
@@ -359,6 +362,9 @@ impl Application {
             config.delegated_access = dom.root().and_then(|root| root.str_attr(attr::DELEGATED_ACCESS))
                 .map(|saved| AccessLevel::parse(saved).unwrap_or(AccessLevel::ReadOnly).for_child(requested_ceiling, reg.adapter.delegation_access()))
                 .or_else(|| requested_ceiling.map(|requested| requested.for_child(None, reg.adapter.delegation_access()))).transpose()?;
+            if config.delegated_access.is_some() && let Some(reason) = reg.adapter.interop_restriction() {
+                return fail(Errc::Unsupported, reason);
+            }
             let ceiling = config.delegated_access;
             persist_ceiling(self, id, &live.writer, ceiling, None)?;
             if live.writer.seq() != dom.seq() { dom = live.writer.with_dom(Dom::clone); }

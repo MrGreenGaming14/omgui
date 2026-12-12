@@ -49,6 +49,25 @@ fn apply_touches_only_what_the_sandbox_changed() {
     assert_eq!(std::fs::read_to_string(workspace.join("host.txt")).unwrap(), "h");
 }
 
+#[cfg(unix)]
+#[test]
+fn copy_back_refuses_a_replaced_workspace_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    let staging = root.path().join("staging");
+    let elsewhere = root.path().join("other");
+    std::fs::create_dir_all(workspace.join("nested")).unwrap();
+    std::fs::create_dir_all(staging.join("nested")).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
+    let baseline = manifest(&workspace, LIMITS).unwrap();
+    std::fs::remove_dir(workspace.join("nested")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, workspace.join("nested")).unwrap();
+    std::fs::write(staging.join("nested/guest.txt"), b"guest content").unwrap();
+    let error = apply(&workspace, &staging, &baseline).unwrap_err();
+    assert_eq!(error.code, Errc::Conflict);
+    assert!(!elsewhere.join("guest.txt").exists(), "copy-back must not follow the replacement link");
+}
+
 #[test]
 fn apply_keeps_host_edits_and_reports_them() {
     let root = tempfile::tempdir().unwrap();

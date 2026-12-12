@@ -2,7 +2,7 @@ import type { IpcRenderer, IpcRendererEvent } from 'electron';
 import type { OmguiApi } from '../shared/api';
 import { DETACHED_GESTURE_ACTIONS } from '../shared/detachedGesture';
 import { features, type FeatureApi } from '../shared/features';
-import { RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL, type Request, type SessionChangesMessage } from '../shared/ipc';
+import {isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL, type Request, type SessionChangesMessage} from '../shared/ipc';
 
 /** Peer and remote shell actions that share data, run remote commands, or leave the app. */
 const gesturePeerActions: Record<string, string> = {
@@ -32,11 +32,22 @@ export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string
   return currentURL === rendererURL;
 }
 
+export function createFastRefreshBridge(ipc: Pick<IpcRenderer, 'invoke'>, enabled: boolean, hasUserActivation: () => boolean) {
+  return {
+    enabled,
+    async toggle(...args: unknown[]): Promise<void> {
+      if (!hasUserActivation()) throw new Error('Switching Fast Refresh requires a user gesture.');
+      const request = requests.toggleFastRefresh;
+      await ipc.invoke(request.channel, ...request.parse(args));
+    },
+  };
+}
+
 export function createOmguiBridge(
   ipc: Pick<IpcRenderer, 'invoke' | 'sendSync'>,
   hasUserActivation: () => boolean,
   detachedGesture: (action: string) => boolean = () => false,
-): Omit<OmguiApi, 'watchSessionChanges'> {
+): Omit<OmguiApi, 'watchSessionChanges' | 'onNotesCloseRequested'> {
   async function invoke<T>(request: Request<unknown[]>, args: readonly unknown[]): Promise<T> {
     return ipc.invoke(request.channel, ...request.parse(args));
   }
@@ -176,11 +187,37 @@ export function createOmguiBridge(
       : Promise.reject(new Error('Choosing a project folder requires a user gesture.')),
     loadProjectNote: (...args: unknown[]) => invoke(requests.loadProjectNote, args),
     saveProjectNote: (...args: unknown[]) => invoke(requests.saveProjectNote, args),
+    answerNotesClose: (...args: unknown[]) => invoke(requests.answerNotesClose, args),
     authorizeTileWindow: (...args: unknown[]) => {
       if (!hasUserActivation()) return null;
       const request = requests.authorizeTileWindow;
       return ipc.sendSync(request.channel, ...request.parse(args));
     },
+  };
+}
+
+export function createNotesCloseBridge(ipc: Pick<IpcRenderer, 'on' | 'removeListener' | 'sendSync'>): OmguiApi['onNotesCloseRequested'] {
+  let subscribed = false;
+  return listener => {
+    if (typeof listener !== 'function' || subscribed) throw new TypeError('Expected one notes close listener');
+    const request = requests.notesCloseReady;
+    function dispatch(_event: IpcRendererEvent, id: unknown) {
+      if (isNotesCloseId(id)) listener(id);
+    }
+    ipc.on(NOTES_CLOSE_CHANNEL, dispatch);
+    if (ipc.sendSync(request.channel, true) !== true) {
+      ipc.removeListener(NOTES_CLOSE_CHANNEL, dispatch);
+      throw new Error('Could not register notes close listener');
+    }
+    subscribed = true;
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      subscribed = false;
+      ipc.removeListener(NOTES_CLOSE_CHANNEL, dispatch);
+      ipc.sendSync(request.channel, false);
+    };
   };
 }
 

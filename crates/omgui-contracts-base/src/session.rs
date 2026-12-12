@@ -1,5 +1,5 @@
 use omgui_core::schema::{ElementKind, attr};
-use omgui_core::{Dom, Node, NodeId};
+use omgui_core::{Dom, NodeId, Op, Patch};
 
 pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
 
@@ -55,12 +55,27 @@ impl SessionSummary {
         let root = dom.root().filter(|n| n.kind == ElementKind::Session)?;
         let (mut updated, mut waiting) = (root.int_attr(attr::CREATED).unwrap_or(0), false);
         for e in dom.iter() {
-            updated = updated.max(ended_at(e));
+            // A follow-up can arrive mid-turn. Tool and job endings aren't chat completions.
+            let activity = match e.kind {
+                ElementKind::Turn => e.int_attr(attr::ENDED),
+                _ if e.is_user_message() => Some(e.created),
+                _ => None,
+            };
+            if let Some(at) = activity { updated = updated.max(at); }
             waiting |= e.is_waiting_decision();
         }
         let (id, node) = (root.str_attr(attr::ID)?.to_owned(), root.str_attr(attr::NODE)?.to_owned());
         Some(Self { id, title: title_of(dom), project: root.str_attr(attr::PROJECT).map(str::to_owned), node, waiting, updated })
     }
+}
+
+/// Known model, run and usage updates do not affect the session-list or tree
+/// projection. Keep structural edits and all other attributes conservative.
+pub fn is_summary_neutral_progress(patch: &Patch) -> bool {
+    matches!(&patch.op, Op::Set { name, .. } if matches!(name.as_str(),
+        attr::MODEL | attr::CONTEXT_TOKENS | attr::CONTEXT_WINDOW | attr::CURRENT_TOOL |
+        attr::RUN_DETAILS | attr::INPUT_TOKENS | attr::OUTPUT_TOKENS | attr::CACHE_READ_TOKENS |
+        attr::CACHE_WRITE_TOKENS | attr::TOTAL_TOKENS | attr::COST | attr::DURATION_MS))
 }
 
 pub fn title(dom: &Dom) -> Option<String> {
@@ -75,8 +90,6 @@ pub fn turn_prompt(dom: &Dom, turn: NodeId) -> Option<String> {
 }
 
 fn title_of(dom: &Dom) -> String { title(dom).unwrap_or_else(|| UNTITLED.to_owned()) }
-
-fn ended_at(element: &Node) -> i64 { element.int_attr(attr::ENDED).unwrap_or(i64::MIN) }
 
 pub fn prompt_line(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with(ROLE_NOTE))?;

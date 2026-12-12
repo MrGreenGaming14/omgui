@@ -878,7 +878,7 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: Key, mut start: Start) -> At
             }
         }
     }
-    if app.needs_target_probe(&start.harness) {
+    if config.interop.target(&start.harness) && app.needs_target_probe(&start.harness) {
         let effects = if std::mem::replace(&mut app.state.probe_for_jam, true) {
             Effects::none()
         } else {

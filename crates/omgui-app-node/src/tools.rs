@@ -119,7 +119,7 @@ pub(crate) struct Runtime {
     host_publication: Mutex<HostPublication>,
     remote_tools: std::sync::OnceLock<Vec<(String, String)>>,
     omp_tools: Mutex<OmpTools>,
-    sandbox: Mutex<Option<Vec<ProviderStatus>>>,
+    sandbox: Mutex<Option<(omgui_settings::app::SandboxSettings, Vec<ProviderStatus>)>>,
     imports: Mutex<Option<(u64, Vec<Found>)>>,
     listings: Mutex<Listings>,
     preview: Mutex<BTreeMap<u64, (Instant, Preview)>>,
@@ -323,9 +323,13 @@ impl Runtime {
 
     fn next(&self) -> u64 { self.stamp.fetch_add(1, Ordering::Relaxed) + 1 }
 
-    pub(crate) fn sandbox_statuses(&self) -> Option<Vec<ProviderStatus>> { self.sandbox.locked().clone() }
+    pub(crate) fn sandbox_statuses(&self, settings: &omgui_settings::app::SandboxSettings) -> Option<Vec<ProviderStatus>> {
+        self.sandbox.locked().as_ref().filter(|(probed, _)| probed == settings).map(|(_, statuses)| statuses.clone())
+    }
 
-    pub(crate) fn set_sandbox_statuses(&self, statuses: Vec<ProviderStatus>) { *self.sandbox.locked() = Some(statuses); }
+    pub(crate) fn set_sandbox_statuses(&self, settings: omgui_settings::app::SandboxSettings, statuses: Vec<ProviderStatus>) {
+        *self.sandbox.locked() = Some((settings, statuses));
+    }
 }
 
 fn invalid(message: impl Into<String>) -> Error { Error::new(NapiStatus::InvalidArg, message.into()) }
@@ -403,7 +407,7 @@ fn kind_label(kind: SandboxKind) -> &'static str {
         SandboxKind::Local => "Local",
         SandboxKind::Docker => "Docker",
         SandboxKind::Firecracker => "Firecracker",
-        SandboxKind::Vm => "VM (qemu)",
+        SandboxKind::Vm => "QEMU",
         SandboxKind::Ssh => "SSH host",
         SandboxKind::Peer => "Peer",
     }
@@ -536,7 +540,7 @@ fn peers(issued: &[IssuedRecord], servers: &[ServerRow], hosts: &BTreeMap<String
 }
 
 fn sandbox_tool(settings: &ProjectTools, statuses: Option<&[ProviderStatus]>) -> ToolRow {
-    let description = format!("Runs a task as a worker agent inside a sandbox; its model calls stay on this machine. With isolation it works on a {} checkout and returns a patch.", omgui_sandbox::isolation::backend_name());
+    let description = "Runs a worker agent whose commands use the selected sandbox. Model calls stay on this machine. Request change isolation to get a patch without editing the original checkout.".to_owned();
     let mut row = tool_row(settings, "", omgui_sandbox::TOOL.to_owned(), description);
     row.details = statuses.unwrap_or_default().iter().map(provider_row).collect();
     row
@@ -630,7 +634,7 @@ pub(crate) async fn tools_snapshot(data_dir: String, project: String, harness: O
         let mut projects: BTreeSet<String> = config.projects.keys().cloned().collect();
         projects.insert(project.clone());
         projects.remove("");
-        let statuses = runtime.sandbox_statuses();
+        let statuses = runtime.sandbox_statuses(&config.sandbox);
         let groups = vec![
             harness_group(&runtime, &settings, harness.as_deref()),
             Group { key: "app", title: "App tools".to_owned(), tools: vec![sandbox_tool(&settings, statuses.as_deref())], note: None },

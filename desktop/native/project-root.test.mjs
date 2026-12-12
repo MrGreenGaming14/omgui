@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, realpath, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -9,7 +9,7 @@ import {promisify} from 'node:util';
 
 // Exercise the real native registry + journal with the existing offline adapter fixture.
 // Isolate both identity and adapter lookup from the developer's profile.
-test('a session grants access only to its registered local project, never its recorded cwd', {
+test('project launches and tool roots stay tied to a canonical cwd across folder loss, restart and repair', {
   skip: process.platform !== 'linux',
 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-project-root-')));
@@ -20,42 +20,87 @@ test('a session grants access only to its registered local project, never its re
   const quote = arg => `'${arg.replaceAll("'", "'\\''")}'`;
   await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
   const addon = fileURLToPath(new URL('./omgui_app.node', import.meta.url));
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  const data = join(root, 'station', 'profile');
+  const foreign = join(root, 'foreign');
+  const exec = promisify(execFile);
+  // Shutdown is final for a profile in one process. Reopen the same on-disk
+  // registry and journals in a new Node process for each restart.
+  const run = async (profile, source, ...args) => {
+    const {stdout} = await exec(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
-    import {cp, rename, rm, symlink} from 'node:fs/promises';
+    import {rm, symlink} from 'node:fs/promises';
     import {join} from 'node:path';
-    const [addon, root] = process.argv.slice(1), native = createRequire(import.meta.url)(addon);
-    const data = join(root, 'data'), foreign = join(root, 'foreign');
+    const [addon, root, data, ...args] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
     const orchard = join(root, 'orchard'), station = join(root, 'station');
+    const replacement = join(root, 'orchard-replacement');
     try {
-      await native.registerNoteFolder(data, orchard);
+      ${source}
+    } finally {
+      await native.shutdown(data);
+    }
+    `, addon, root, profile, ...args], {env: {
+      PATH: bin, HOME: join(root, 'home'), OMGUI_SMOKE_ROOT: root,
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      TOKIO_WORKER_THREADS: '1', RAYON_NUM_THREADS: '1', UV_THREADPOOL_SIZE: '1',
+    }, timeout: 12_000});
+    return stdout.trim();
+  };
+
+  const {orchardProject, a, b} = JSON.parse(await run(data, `
+      const orchardProject = await native.registerNoteFolder(data, orchard);
       const a = await native.startSession(data, 'codex', orchard);
       const b = await native.startSession(data, 'codex', station);
       assert.equal(await native.sessionProjectRoot(data, a), orchard);
       assert.equal(await native.sessionProjectRoot(data, a, true), orchard);
       await assert.rejects(native.sessionProjectRoot(data, b), /unavailable/);
       await assert.rejects(native.sessionProjectRoot(data, '../orchard'), /Invalid local session id/);
-      await rename(orchard, orchard + '.moved');
+      await assert.rejects(native.startSession(data, 'codex', station, undefined, orchardProject), /uses .*orchard/);
+      process.stdout.write(JSON.stringify({orchardProject, a, b}));
+  `));
+
+  await rename(join(root, 'orchard'), join(root, 'orchard-replacement'));
+  await run(data, `
+      const [orchardProject, a, b] = args;
+      assert.deepEqual(await native.projectSessionFolder(data, orchardProject), {folder: orchard, available: false});
+      await assert.rejects(native.startSession(data, 'codex', station, undefined, orchardProject),
+        error => /unavailable/.test(error.message) && error.message.includes(orchard));
+      await assert.rejects(native.repairProjectFolder(data, orchardProject, station, replacement), /changed/);
       await assert.rejects(native.sessionProjectRoot(data, a), /unavailable/);
       await symlink(station, orchard, 'dir');
+      assert.deepEqual(await native.projectSessionFolder(data, orchardProject), {folder: orchard, available: false});
+      await assert.rejects(native.startSession(data, 'codex', orchard, undefined, orchardProject), /unavailable/);
       await assert.rejects(native.sessionProjectRoot(data, a), /unavailable/);
       await rm(orchard);
       const broad = await native.createProject(data, 'Broad workspace', root, '');
       await native.moveSession(data, b, broad);
-      assert.equal(await native.sessionProjectRoot(data, b), root);
+      await assert.rejects(native.sessionProjectRoot(data, b), /no longer matches/);
+      const stationProject = await native.createProject(data, 'Station', station, '');
+      await native.moveSession(data, b, stationProject);
+      assert.equal(await native.sessionProjectRoot(data, b), station);
       await assert.rejects(native.sessionProjectRoot(data, b, true), /unavailable/);
-      await rename(orchard + '.moved', orchard);
-      await native.send(data, a, 'Plan the orchard pilot');
-      await native.shutdown(data);
-      await cp(data, foreign, {recursive: true, filter: src => src !== join(data, 'node.key')});
-      await assert.rejects(native.sessionProjectRoot(foreign, a), /unavailable/);
-      await native.shutdown(foreign);
-    } finally { await native.shutdown(data); }
-  `, addon, root], {env: {
-    PATH: bin, HOME: join(root, 'home'), OMGUI_SMOKE_ROOT: root,
-    DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-    DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
-    TOKIO_WORKER_THREADS: '1', RAYON_NUM_THREADS: '1', UV_THREADPOOL_SIZE: '1',
-  }, timeout: 12_000});
+
+      assert.equal(await native.repairProjectFolder(data, orchardProject, orchard, replacement), replacement);
+      await assert.rejects(native.repairProjectFolder(data, orchardProject, replacement, station), /available again/);
+  `, orchardProject, a, b);
+
+  const repaired = await run(data, `
+      const [orchardProject, a] = args;
+      assert.deepEqual(await native.projectSessionFolder(data, orchardProject), {folder: replacement, available: true});
+      await assert.rejects(native.sessionProjectRoot(data, a), /no longer matches/);
+      // The offline process asserts thread/start's cwd equals process.cwd().
+      const repaired = await native.startSession(data, 'codex', replacement, undefined, orchardProject);
+      assert.equal(JSON.parse(await native.transcript(data, repaired)).cwd, replacement);
+      assert.equal(await native.sessionProjectRoot(data, repaired), replacement);
+      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === repaired)?.project, orchardProject);
+      process.stdout.write(repaired);
+  `, orchardProject, a);
+
+  await cp(data, foreign, {recursive: true, filter: src => src !== join(data, 'node.key')});
+  await run(foreign, `
+      const [repaired] = args;
+      await assert.rejects(native.sessionProjectRoot(data, repaired), /unavailable/);
+  `, repaired);
 });

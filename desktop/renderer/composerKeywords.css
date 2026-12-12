@@ -18,7 +18,7 @@
   border: 0;
   color: var(--color-text-primary);
   font-family: var(--font-family-body);
-  font-size: var(--text-body-size);
+  font-size: calc(var(--text-body-size) * var(--omgui-chat-text-scale, 1));
   font-weight: var(--text-body-weight);
   line-height: var(--text-body-leading);
   /* Letter-sized paint spans must not change shaping across highlight boundaries. */

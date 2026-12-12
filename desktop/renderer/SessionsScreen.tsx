@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
+import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Card} from '@astryxdesign/core/Card';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
@@ -20,6 +21,9 @@ import {
 interface SessionsScreenProps {
   history: HistoryState;
   rows: readonly SessionRow[];
+  hasDelegated: boolean;
+  showDelegated: boolean;
+  onShowDelegated: (show: boolean) => void;
   pins: ReadonlySet<string> | null;
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
@@ -41,6 +45,9 @@ function errorMessage(error: unknown): string {
 export function SessionsScreen({
   history,
   rows,
+  hasDelegated,
+  showDelegated,
+  onShowDelegated,
   pins,
   activeSessionId,
   onSelectSession,
@@ -179,6 +186,8 @@ export function SessionsScreen({
           width="100%"
           onChange={setQuery}
         />
+        {hasDelegated && <CheckboxInput size="sm" label="Show delegated sessions"
+          value={showDelegated} onChange={onShowDelegated} />}
 
         {history.status === 'loading' && rows.length === 0 && (
           <Text role="status" type="supporting" color="secondary">Loading sessions…</Text>

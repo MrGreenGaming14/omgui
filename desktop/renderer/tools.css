@@ -38,7 +38,7 @@
   gap: var(--spacing-2);
 }
 
-.tools-panel :is(.tools-search, .tools-form input, .tools-inline input),
+.tools-panel :is(.tools-search, .tools-form > label > input, .tools-inline > input),
 .tools-panel .tools-form textarea,
 .tools-panel .tools-toolbar select,
 .tools-panel .tools-form select {

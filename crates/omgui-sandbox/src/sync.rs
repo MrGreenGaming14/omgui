@@ -254,10 +254,31 @@ async fn unpack(workspace: &Path, archive: &[u8], base: &Manifest) -> Result<()>
 }
 
 
+// The guest is not an authority over the host's directory layout. A host directory
+// can have been replaced during the run, even though the staged guest archive is valid.
+fn check_workspace_parents(root: &Path, relative: &str) -> std::io::Result<()> {
+    let Some((parents, _)) = relative.rsplit_once('/') else { return Ok(()) };
+    let mut dir = root.to_path_buf();
+    for part in parents.split('/') {
+        dir.push(part);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() && !crate::isolation::is_link(&meta) => {}
+            Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::NotADirectory, "a workspace parent is no longer a directory")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
     let returned = manifest(staging, Limits { files: usize::MAX, bytes: u64::MAX })?;
     let mut problems: Vec<String> = Vec::new();
     for (rel, _) in &returned.files {
+        if let Err(error) = check_workspace_parents(workspace, rel) {
+            problems.push(format!("{rel}: {error}"));
+            continue;
+        }
         let (src, dst) = (staging.join(rel), workspace.join(rel));
         let now = stamp(&dst);
         if same(&src, &dst) {
@@ -283,6 +304,10 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         if returned.files.contains_key(rel) {
             continue;
         }
+        if let Err(error) = check_workspace_parents(workspace, rel) {
+            problems.push(format!("{rel}: {error}"));
+            continue;
+        }
         let dst = workspace.join(rel);
         match stamp(&dst) {
             Some(now) if now == *was => {
@@ -295,6 +320,10 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
         }
     }
     for rel in &returned.dirs {
+        if let Err(error) = check_workspace_parents(workspace, rel) {
+            problems.push(format!("{rel}: {error}"));
+            continue;
+        }
         let dst = workspace.join(rel);
         if !dst.exists() {
             if let Err(error) = std::fs::create_dir_all(&dst) {
@@ -305,6 +334,10 @@ fn apply(workspace: &Path, staging: &Path, base: &Manifest) -> Result<()> {
     let mut dropped: Vec<&String> = base.dirs.iter().filter(|rel| !returned.dirs.contains(*rel)).collect();
     dropped.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
     for rel in dropped {
+        if let Err(error) = check_workspace_parents(workspace, rel) {
+            problems.push(format!("{rel}: {error}"));
+            continue;
+        }
         let _ = std::fs::remove_dir(workspace.join(rel));
     }
     if !problems.is_empty() {

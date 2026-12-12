@@ -15,6 +15,9 @@ store.subscribe(() => {
   for (const root of roots) applyTheme(snapshot, root);
 });
 function wake() { void store.refresh(true); }
+function onVisibilityChange() {
+  if (!document.hidden) wake();
+}
 
 /** Detached tiles are React portals owned by this renderer; never grant their
  * about:blank documents a preload bridge. Paint them from the same snapshot. */
@@ -30,7 +33,7 @@ export function attachTheme(root: HTMLElement) {
     }, 500);
     scheme.addEventListener('change', wake);
     window.addEventListener('focus', wake);
-    document.addEventListener('visibilitychange', wake);
+    document.addEventListener('visibilitychange', onVisibilityChange);
   }
   return () => {
     roots.delete(root);
@@ -39,7 +42,7 @@ export function attachTheme(root: HTMLElement) {
       clearInterval(timer);
       scheme.removeEventListener('change', wake);
       window.removeEventListener('focus', wake);
-      document.removeEventListener('visibilitychange', wake);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     }
   };
 }

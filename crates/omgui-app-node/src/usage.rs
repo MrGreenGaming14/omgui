@@ -38,6 +38,8 @@ struct Account {
     saved_resets: u64,
     usable_resets: u64,
     reset_target: Option<String>,
+    reset_unavailable: Option<&'static str>,
+    reset_expires_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -136,32 +138,52 @@ fn merge_antigravity(usage: &mut quota::Usage, agy: Vec<antigravity::usage::Quot
     }
 }
 
+const RESET_REPORT_TTL_MS: i64 = 300_000;
+
 fn export(usage: quota::Usage, show_summary: bool) -> Result<String> {
     use quota::AccountSource::*;
+    let now = omgui_util::time::now_ms();
+    let report_failed = usage.report_error.is_some();
     let providers = usage.providers.into_iter().map(|provider| Provider {
         id: provider.id,
         name: provider.name,
         capacity: provider.capacity,
-        accounts: provider.accounts.into_iter().map(|account| Account {
-            label: account.label,
-            status: match account.source {
-                Report => "report",
-                SignedIn => "signed-in",
-                UnlinkedReport => "unlinked-report",
-                UnlinkedSignIn => "unlinked-sign-in",
-            },
-            saved_resets: account.resets.0,
-            usable_resets: account.resets.1,
-            // This target is host-only. The renderer receives a disposable ticket.
-            reset_target: account.reset_target.filter(|t| account.resets.1 > 0 && quota::ResetTarget::parse(t.as_str()).is_some())
-                .map(|target| target.as_str().to_owned()),
-            limits: account.limits.into_iter().map(|limit| Limit {
-                label: limit.label,
-                window: limit.window,
-                fraction: limit.fraction,
-                resets_at: limit.resets_at,
-                reported_at: limit.reported_at,
-            }).collect(),
+        accounts: provider.accounts.into_iter().map(|account| {
+            let expires = account.reset_reported_at.and_then(|at| at.checked_add(RESET_REPORT_TTL_MS))
+                .filter(|&at| !report_failed && at > now && at <= now + RESET_REPORT_TTL_MS + 60_000);
+            let target = account.reset_target.filter(|t| quota::ResetTarget::parse(t.as_str()).is_some());
+            let reset_unavailable = if account.resets.1 == 0 {
+                None
+            } else if expires.is_none() {
+                Some("refresh-required")
+            } else if target.is_none() {
+                Some("invalid-credential")
+            } else {
+                None
+            };
+            let available = account.resets.1 > 0 && expires.is_some() && target.is_some();
+            Account {
+                label: account.label,
+                status: match account.source {
+                    Report => "report",
+                    SignedIn => "signed-in",
+                    UnlinkedReport => "unlinked-report",
+                    UnlinkedSignIn => "unlinked-sign-in",
+                },
+                saved_resets: account.resets.0,
+                usable_resets: account.resets.1,
+                // This target stays in the native-to-host call. The renderer gets a disposable ticket.
+                reset_target: target.filter(|_| available).map(|target| target.as_str().to_owned()),
+                reset_unavailable,
+                reset_expires_at: expires.filter(|_| available),
+                limits: account.limits.into_iter().map(|limit| Limit {
+                    label: limit.label,
+                    window: limit.window,
+                    fraction: limit.fraction,
+                    resets_at: limit.resets_at,
+                    reported_at: limit.reported_at,
+                }).collect(),
+            }
         }).collect(),
     }).collect();
     serde_json::to_string(&UsageReport {
