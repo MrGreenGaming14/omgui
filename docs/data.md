@@ -51,6 +51,7 @@ Files are written atomically (temp file + rename) where it matters (`omgui-util/
 The app itself sends no telemetry and no analytics. It does connect to destinations you configure — model providers, MCP endpoints, update feeds, peers you grant to, and remote SSH hosts — and each destination can see the traffic you send it:
 
 - **Model providers**: prompts, context, and tool results in a session go to the model provider you configured for that harness (for example an OMP provider or a Claude/Codex account). That provider sees that content under its own terms; the app does not encrypt or anonymize it for the provider.
+- **Delegated Claude Code and Codex sessions**: when you enable a target, its CLI uses its own sign-in and quota. A child receives its task and working folder, not the parent's provider keys. The CLI uses `<data>/delegated-harness/<session>/` for temporary files. Repository startup files shown for approval appear in the parent session journal. Review them for secrets before sharing that session.
 - **MCP servers**: a stdio server runs as a local subprocess; an HTTP server you configure receives the tool calls and data the harness sends it.
 - **Browser surfaces**: opening a browser surface loads the page in the app's own Chrome/Chromium instance, which fetches the site and its resources from your machine.
 - **SSH hosts**: the commands and files you exchange with a remote host are sent there and run under the remote account, so the remote host can see them.

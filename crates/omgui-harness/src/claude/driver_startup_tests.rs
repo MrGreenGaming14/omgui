@@ -12,9 +12,9 @@ async fn boot_and_mcp_timeouts_distinguish_stages_and_retry_only_registration() 
     ] {
         let directory = tempfile::tempdir().unwrap();
         let adapter = ClaudeAdapter {
-            executable: env!("OMGUI_FAKE_CLAUDE").into(),
             boot_limit: Duration::from_millis(500),
             mcp_limit: Duration::from_millis(300),
+            ..ClaudeAdapter::with_executable(env!("OMGUI_FAKE_CLAUDE"))
         };
         let path = |name| directory.path().join(name);
         let env = [
@@ -82,9 +82,9 @@ async fn reopening_a_confirmed_rewind_keeps_its_native_lineage_on_mcp_timeout() 
         let directory = tempfile::tempdir().unwrap();
         let path = |name| directory.path().join(name);
         let adapter = ClaudeAdapter {
-            executable: env!("OMGUI_FAKE_CLAUDE").into(),
             boot_limit: Duration::from_millis(500),
             mcp_limit: Duration::from_millis(300),
+            ..ClaudeAdapter::with_executable(env!("OMGUI_FAKE_CLAUDE"))
         };
         let config = SessionConfig {
             session_id: "rewind-reopen-fixture".into(),

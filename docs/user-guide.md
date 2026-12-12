@@ -273,7 +273,11 @@ In **Settings → Interop**, turn app session tools on or off for supported harn
 
 Use **Delegation limits** to cap nesting depth, live delegated children per parent and live work across the app. A zero limit blocks new work subject to that limit. These settings do not cap ordinary native omp `task` workers. An app delegation made from an omp worker still counts against its owning session. Jam graph work shares the global live limit.
 
-Targets must be available and able to enforce the granted access. A compatible omp can be a target. Claude Code and Codex are not available as targets until their access levels are verified. The OpenCode server adapter cannot isolate app session tools by session.
+Targets must be available and able to enforce the granted access. A compatible omp can be a target. The OpenCode server adapter cannot isolate app session tools by session.
+
+On Linux, **Allow Claude Code as a delegation target** and **Allow Codex as a delegation target** let another session send work to your installed CLI using its own sign-in and quota. Both switches start off. Use `interop_capabilities` to see the verified levels for your installed version and the current caller. An unverified version can still run ordinary sessions. Grant **Full** only for trusted projects: commands can run without asking and change files outside the workspace.
+
+Review any repository startup files before the child launches. Changes invalidate that approval. If a saved child needs a new review, start a new delegation. The parent can answer questions, not approvals. Restricted Claude Code and Codex children receive no app tools; a Full child can use them only when injection is also enabled.
 
 **Antigravity** uses the official `agy acp` and your CLI sign-in, including personal Google accounts. Three switches start off. **Inject session tools for Antigravity** lets new or reopened sessions delegate read-only work. **Use Antigravity permissions for delegation** lets those sessions grant up to Ask (`default`), Edits (`accept-edits`) or Full (`auto`) when you select a mode. **Allow Antigravity as a delegation target** lets other sessions start Antigravity tasks using your quota. It does not turn on the other two switches.
 

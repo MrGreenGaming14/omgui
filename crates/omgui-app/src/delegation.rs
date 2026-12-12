@@ -832,6 +832,9 @@ fn start_job(
         let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root, native_mode.as_deref())) } else { access_cap };
         let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
             if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
+        if matches!(args.harness.as_str(), "claude-code" | "codex") && requested.is_some_and(|level| level != access) {
+            return Err("target_access_unsupported");
+        }
         validate(args)?;
         let call = match launch {
             Launch::Resume(id, call) => {

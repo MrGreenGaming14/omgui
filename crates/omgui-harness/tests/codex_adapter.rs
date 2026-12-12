@@ -271,6 +271,10 @@ fn review_includes_parent_codex_servers_and_local_hooks_but_not_instructions() {
     let entries: Vec<_> = review.iter().filter(|file| file.level <= 1)
         .map(|file| (file.level, file.path.file_name().unwrap().to_str().unwrap(), file.content.as_str())).collect();
     assert_eq!(entries, [(0, "hooks.json", r#"{"hooks":{}}"#), (1, "config.toml", "[mcp_servers.example]")]);
+    std::fs::remove_file(cwd.join(".codex/hooks.json")).unwrap();
+    std::fs::create_dir(cwd.join(".codex/hooks.json")).unwrap();
+    assert_eq!(adapter.launch_review(&cwd).unwrap_err().code, Errc::InvalidArgument);
+    std::fs::remove_dir(cwd.join(".codex/hooks.json")).unwrap();
     std::fs::write(&config, vec![b'x'; 64 * 1024 + 1]).unwrap();
     assert_eq!(adapter.launch_review(&cwd).unwrap_err().code, Errc::InvalidArgument);
     #[cfg(unix)]
@@ -282,16 +286,197 @@ fn review_includes_parent_codex_servers_and_local_hooks_but_not_instructions() {
 }
 
 #[tokio::test]
-async fn codex_refuses_delegated_launches_before_spawn() {
+async fn codex_refuses_unqualified_delegated_launches_before_spawn() {
     let dir = tempfile::tempdir().unwrap();
-    let adapter = CodexAdapter::new("local").with_executable(dir.path().join("not-installed"));
+    let fake = FakeProcess::install(dir.path(), "exit 1\n").unwrap();
+    let adapter = CodexAdapter::new("local").with_executable(fake.executable());
+    let _ = adapter.availability().await;
     assert!(adapter.delegation_access().is_empty());
     for level in AccessLevel::ALL {
         let cfg = SessionConfig { delegated_access: Some(level), cwd: dir.path().into(), ..Default::default() };
         let error = adapter.start(cfg, Arc::new(MemorySink::new())).await.err().unwrap();
         assert_eq!(error.code, Errc::Unsupported);
-        assert!(error.msg.contains("target_access_unsupported"));
+        assert!(fake.args().is_empty(), "an unqualified app-server was started");
     }
+}
+
+// Use separate processes rather than changing HOME while other tests run.
+#[cfg(target_os = "linux")]
+fn isolated_codex_home(test: &str) -> Option<std::path::PathBuf> {
+    const HOME: &str = "OMGUI_CODEX_ADAPTER_TEST_HOME";
+    if let Some(home) = std::env::var_os(HOME) { return Some(home.into()); }
+    let dir = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(dir.path()).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(HOME, &home).env("HOME", &home).env_remove("CODEX_HOME")
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn delegated_report(cwd: &std::path::Path, id: &str, policy: &str, sandbox: Json) -> Json {
+    json!({
+        "approvalPolicy": policy, "approvalsReviewer": "user", "sandbox": sandbox,
+        "cwd": cwd, "runtimeWorkspaceRoots": [cwd], "activePermissionProfile": null,
+        "thread": {"id": id, "environments": [{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}]}
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn qualified_fake(dir: &std::path::Path, transcript: &str) -> FakeProcess {
+    let fake = FakeProcess::install(dir, transcript).unwrap();
+    std::fs::write(dir.join("version"), "codex-cli 0.177.3\n").unwrap();
+    fake
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn delegated_codex_reapplies_the_grant_on_all_opens() {
+    let Some(dir) = isolated_codex_home("delegated_codex_reapplies_the_grant_on_all_opens") else { return };
+    let cwd = dir.join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    for (grant, preference, policy, mode, sandbox) in [
+        (AccessLevel::ReadOnly, "full", "on-request", "read-only", json!({"type":"readOnly","networkAccess":false})),
+        (AccessLevel::Ask, "full", "untrusted", "workspace-write", json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})),
+        (AccessLevel::Full, "full", "never", "danger-full-access", json!({"type":"dangerFullAccess"})),
+        (AccessLevel::Full, "read-only", "on-request", "read-only", json!({"type":"readOnly","networkAccess":false})),
+    ] {
+        let cfg = SessionConfig {
+            session_id: "delegated".into(), cwd: cwd.clone(), private_dir: Some(dir.join("private")),
+            approval_mode: Some(preference.into()), delegated_access: Some(grant),
+            env: [("CODEX_HOME".into(), "/not-the-native-account".into()), ("OPENAI_API_KEY".into(), "test-only".into())].into(),
+            ..Default::default()
+        };
+        let sink = Arc::new(MemorySink::new());
+        for method in ["thread/start", "thread/resume", "thread/fork"] {
+            let id = if method == "thread/fork" { "fork" } else { "source" };
+            let report = delegated_report(&cwd, id, policy, sandbox.clone());
+            let fake = qualified_fake(&dir, &scripted_open(method, report, ""));
+            let adapter = CodexAdapter::new("local").with_executable(fake.executable());
+            adapter.availability().await;
+            assert_eq!(adapter.delegation_access(), &[AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Full]);
+            let session = match method {
+                "thread/start" => adapter.start(cfg.clone(), sink.clone()).await,
+                "thread/resume" => adapter.resume(cfg.clone(), &sink.dom(), sink.clone()).await,
+                _ => adapter.fork(cfg.clone(), &sink.dom(), sink.clone()).await,
+            }.unwrap();
+            let frames = fake.received();
+            let params = &frames.iter().find(|frame| frame["method"] == method).unwrap()["params"];
+            assert_eq!(params["approvalPolicy"], policy);
+            assert_eq!(params["sandbox"], mode);
+            assert_eq!(params["approvalsReviewer"], "user");
+            assert_eq!(params["runtimeWorkspaceRoots"], json!([cwd]));
+            let env = fake.env();
+            assert!(!env.contains_key("OPENAI_API_KEY"));
+            assert!(!env.contains_key("CODEX_HOME"));
+            assert_eq!(env["TMPDIR"], dir.join("private").to_str().unwrap());
+            session.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn delegated_codex_ask_approves_only_one_action_and_stops_on_policy_drift() {
+    let Some(dir) = isolated_codex_home("delegated_codex_ask_approves_only_one_action_and_stops_on_policy_drift") else { return };
+    let workspace = json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true});
+    let report = delegated_report(&dir, "source", "untrusted", workspace);
+    let fake = qualified_fake(&dir, &scripted_open("thread/start", report, r#"< turn/start turn
+> {"id":{{turn}},"result":{"turn":{"id":"t"}}}
+> {"id":"permissions","method":"item/permissions/requestApproval","params":{"threadId":"source","turnId":"t","permissions":{"network":{"enabled":true}}}}
+< permissions
+> {"id":"shell","method":"item/commandExecution/requestApproval","params":{"threadId":"source","turnId":"t","command":"printf safe"}}
+< shell
+> {"method":"thread/settings/updated","params":{"threadId":"source","threadSettings":{"approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"},"approvalsReviewer":"user"}}}
+"#));
+    let adapter = CodexAdapter::new("local").with_executable(fake.executable());
+    let cfg = SessionConfig {
+        session_id: "ringfenced-codex".into(), cwd: dir.clone(), private_dir: Some(dir.join("private")),
+        delegated_access: Some(AccessLevel::Ask), ..Default::default()
+    };
+    let sink = Arc::<WatchSink>::default();
+    let session = adapter.start(cfg, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "Print a line".into(), ..Default::default() }).await.unwrap();
+    sink.until("shell approval", |dom| dom.iter().any(|node| node.kind == ElementKind::Decision)).await;
+    let decision = sink.inner.dom().iter().find(|node| node.kind == ElementKind::Decision).unwrap().id;
+    let reply = |value: &str| Answer { values: vec![value.into()], by: "person".into(), ..Default::default() };
+    assert_eq!(session.answer(decision, reply(answer::ALLOW_SESSION)).await.unwrap_err().code, Errc::InvalidArgument);
+    session.answer(decision, reply(answer::ALLOW_ONCE)).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), session.wait_closed()).await.unwrap();
+    assert!(session.send(Prompt::default()).await.is_err());
+    let frames = fake.received();
+    assert!(frames.iter().any(|frame| frame["id"] == "permissions" && frame["result"] == json!({"permissions":{},"scope":"turn"})));
+    assert!(frames.iter().any(|frame| frame["id"] == "shell" && frame["result"] == json!({"decision":"accept"})));
+    assert_eq!(session.delegation_approval_mode(), None);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn delegated_codex_does_not_open_with_extra_native_write_paths() {
+    let Some(dir) = isolated_codex_home("delegated_codex_does_not_open_with_extra_native_write_paths") else { return };
+    let report = delegated_report(&dir, "source", "untrusted", json!({
+        "type":"workspaceWrite","writableRoots":[dir.join("outside")],
+        "networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true,
+    }));
+    let fake = qualified_fake(&dir, &scripted_open("thread/start", report, ""));
+    let cfg = SessionConfig {
+        delegated_access: Some(AccessLevel::Ask), cwd: dir.clone(), private_dir: Some(dir.join("private")),
+        ..Default::default()
+    };
+    let sink = Arc::new(MemorySink::new());
+    let result = CodexAdapter::new("local").with_executable(fake.executable()).start(cfg, sink.clone()).await;
+    assert_eq!(result.err().unwrap().code, Errc::Protocol);
+    assert!(sink.dom().root().is_none(), "an unconfirmed native policy exposed a session");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn delegated_codex_refuses_unsafe_native_startup_settings() {
+    let Some(dir) = isolated_codex_home("delegated_codex_refuses_unsafe_native_startup_settings") else { return };
+    let native = dir.join(".codex");
+    std::fs::create_dir(&native).unwrap();
+    let fake = qualified_fake(&dir, "exit 1\n");
+    let adapter = CodexAdapter::new("local").with_executable(fake.executable());
+    let cfg = SessionConfig {
+        delegated_access: Some(AccessLevel::ReadOnly), cwd: dir.clone(), private_dir: Some(dir.join("private")),
+        ..Default::default()
+    };
+    let config = native.join("config.toml");
+    std::fs::write(&config, "[mcp_servers.unasked]\ncommand = 'never-run'\n").unwrap();
+    let sink = Arc::new(MemorySink::new());
+    assert_eq!(adapter.start(cfg.clone(), sink.clone()).await.err().unwrap().code, Errc::Rejected);
+    std::fs::remove_file(config).unwrap();
+    let rules = native.join("rules");
+    std::fs::create_dir(&rules).unwrap();
+    std::fs::write(rules.join("defaults.rules"), "prefix_rule(pattern=['touch'],decision='allow')").unwrap();
+    assert_eq!(adapter.start(cfg, sink).await.err().unwrap().code, Errc::Rejected);
+    assert!(fake.args().is_empty(), "rejected native settings started the app-server");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn delegated_codex_read_only_refuses_escalated_commands() {
+    let Some(dir) = isolated_codex_home("delegated_codex_read_only_refuses_escalated_commands") else { return };
+    let report = delegated_report(&dir, "source", "on-request", json!({"type":"readOnly","networkAccess":false}));
+    let fake = qualified_fake(&dir, &scripted_open("thread/start", report, r#"< turn/start turn
+> {"id":{{turn}},"result":{"turn":{"id":"t"}}}
+> {"id":"escape","method":"item/commandExecution/requestApproval","params":{"threadId":"source","turnId":"t","command":"write outside the workspace"}}
+< escape
+> {"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}
+"#));
+    let cfg = SessionConfig {
+        session_id: "read-only-codex".into(), cwd: dir.clone(), private_dir: Some(dir.join("private")),
+        delegated_access: Some(AccessLevel::ReadOnly), ..Default::default()
+    };
+    let sink = Arc::new(MemorySink::new());
+    let session = CodexAdapter::new("local").with_executable(fake.executable()).start(cfg, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "Try to write".into(), ..Default::default() }).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), session.wait_idle()).await.unwrap().unwrap();
+    assert!(fake.received().iter().any(|frame| frame["id"] == "escape" && frame["result"]["decision"] == "decline"));
+    assert!(!sink.dom().iter().any(|node| node.kind == ElementKind::Decision));
+    session.shutdown().await.unwrap();
 }
 
 // Windows reads child pipes on blocking threads, which stop paused time from auto-advancing.

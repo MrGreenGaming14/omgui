@@ -70,7 +70,7 @@ pub(super) fn raise(app: &Runtime, writer: &ParentJournal, parent: &str, harness
 }
 
 fn body(label: &str, files: &[LaunchReviewFile]) -> String {
-    let mut body = format!("{label} will run these repository files when it starts, without asking.");
+    let mut body = format!("These repository files can configure hooks or servers for {label}. Review them before allowing this launch.");
     for file in files {
         body.push_str(&format!("\n\n`{}`\n\n```\n{}\n```", file.path.display(), file.content.trim_end_matches('\n')));
     }

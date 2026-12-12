@@ -44,11 +44,11 @@ impl Root {
             let text = value.to_string_lossy();
             (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()))
         });
-        let base = configured.or_else(|| {
+        let base = if config.delegated_access.is_some() { config.private_dir.clone()? } else { configured.or_else(|| {
             (!cfg!(target_os = "macos")).then(|| {
                 ["TMPDIR", "TMP", "TEMP"].into_iter().filter_map(env).find(|value| !value.is_empty()).map(PathBuf::from)
             }).flatten()
-        }).unwrap_or_else(|| PathBuf::from("/tmp"));
+        }).unwrap_or_else(|| PathBuf::from("/tmp")) };
         // The CLI uses its real UID, independent of who owns the project directory.
         let uid = unsafe { libc::getuid() };
         let directory = config.cwd.join(base).join(format!("claude-{uid}"));

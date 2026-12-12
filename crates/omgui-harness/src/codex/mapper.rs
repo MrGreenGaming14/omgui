@@ -113,6 +113,7 @@ pub struct Mapper {
     covered: usize,
     turn_id: Option<String>,
     prompted: bool,
+    once_approvals_only: bool,
     retry: Option<NodeId>,
     items: HashMap<String, Item>,
     usage: Option<[Option<i64>; TOKEN_COUNTERS.len()]>,
@@ -158,7 +159,11 @@ impl Mapper {
 
     fn new(session: NodeId, model: Option<String>) -> Self {
         let (turns, todos, items, jobs, decisions, groups) = (Vec::new(), Vec::new(), HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
-        Self { ledger: TurnLedger::new(session), model, turns, covered: 0, turn_id: None, prompted: false, retry: None, items, usage: None, todos, jobs, decisions, groups }
+        Self { ledger: TurnLedger::new(session), model, turns, covered: 0, turn_id: None, prompted: false, once_approvals_only: false, retry: None, items, usage: None, todos, jobs, decisions, groups }
+    }
+
+    pub(super) fn require_once_approvals(&mut self) {
+        self.once_approvals_only = true;
     }
 
     pub fn attach(dom: &Dom, w: &DomWriter) -> Result<Self> {
@@ -694,7 +699,7 @@ impl Mapper {
 
     fn approval(&mut self, id: Json, params: &Json, (title, mut body): (String, String), pending: Pending, w: &DomWriter) -> Result<Option<Reply>> {
         let target = self.decision_target(params, w)?;
-        let session = !matches!(pending, Pending::Command { session_option: false });
+        let session = !self.once_approvals_only && !matches!(pending, Pending::Command { session_option: false });
         if let Some(reason) = str_at(params, "reason") {
             if !body.is_empty() {
                 body.push_str("\n\n");
@@ -756,7 +761,7 @@ impl Mapper {
         let unknown = || Error::new(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let approval = |session: bool| match first {
             Some(answer::ALLOW_ONCE) => Ok("accept"),
-            Some(answer::ALLOW_SESSION) if session => Ok("acceptForSession"),
+            Some(answer::ALLOW_SESSION) if session && !self.once_approvals_only => Ok("acceptForSession"),
             Some(answer::DENY) => Ok("decline"),
             _ => Err(unknown()),
         };

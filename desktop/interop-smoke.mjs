@@ -233,13 +233,14 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
 
   await clickButton(contents, 'Settings', 'nav');
   await clickButton(contents, 'Interop', 'settings');
-  await expectPage(contents, 'caller permissions off and both native targets disabled', async () => {
+  const targetDefault = process.platform === 'linux' ? false : null;
+  await expectPage(contents, 'caller permissions and delegation targets off', async (_, expected) => {
     const {harnesses} = await window.omgui.preferencesSettings();
     return ['claude-code', 'codex'].every(id => {
       const row = harnesses.find(row => row.id === id);
-      return row?.interopCallerMode === false && row.interopInject === true && row.interopTarget === null;
+      return row?.interopCallerMode === false && row.interopInject === true && row.interopTarget === expected;
     });
-  });
+  }, targetDefault);
   mouseClick(contents, await expectPage(contents, 'the Codex caller opt-in', ({settings, point}) => {
     for (const control of settings.querySelectorAll('input[role="switch"]')) {
       if (!control.checked && control.getAttribute('aria-disabled') !== 'true') {
@@ -248,23 +249,60 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
       }
     }
   }));
-  await expectPage(contents, 'the Codex opt-in saved independently', async () => {
+  await expectPage(contents, 'the Codex opt-in saved independently', async (_, expected) => {
     const {harnesses} = await window.omgui.preferencesSettings();
     const codex = harnesses.find(row => row.id === 'codex');
-    return codex?.interopCallerMode === true && codex.interopInject === true && codex.interopTarget === null &&
+    return codex?.interopCallerMode === true && codex.interopInject === true && codex.interopTarget === expected &&
       harnesses.find(row => row.id === 'claude-code')?.interopCallerMode === false;
-  });
-  await expectPage(contents, 'the checked Codex opt-in rendered beside its unavailable target', ({settings}) => {
+  }, targetDefault);
+  await expectPage(contents, 'the Codex caller opt-in did not enable the target', ({settings}, unavailable) => {
     const controls = [...settings.querySelectorAll('input[role="switch"]')];
     const labelFor = (control, text) => [...control.labels].find(label => label.innerText.includes(text));
     const enabled = controls.some(control => control.checked && labelFor(control, 'Use Codex permissions for delegation'));
-    const target = controls.find(control => control.getAttribute('aria-disabled') === 'true' &&
+    const target = controls.find(control => (control.getAttribute('aria-disabled') === 'true') === unavailable &&
       labelFor(control, 'Allow Codex as a delegation target'));
     if (!enabled || !target || target.checked) return false;
-    labelFor(target, 'Allow Codex as a delegation target').scrollIntoView({block: 'nearest', behavior: 'instant'});
+    labelFor(target, 'Allow Codex as a delegation target').scrollIntoView({block: 'center', behavior: 'instant'});
     return settings.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
-  });
+  }, targetDefault === null);
   await screenshot(contents, 'interop-settings');
+  if (targetDefault === false) {
+    const original = dialog.showMessageBox;
+    const reviews = [];
+    dialog.showMessageBox = async (_window, options) => {
+      assert.equal(options.defaultId, 0);
+      assert.equal(options.cancelId, 0);
+      assert.equal(options.buttons[0], 'Cancel');
+      assert.match(options.detail, /outside the project/);
+      reviews.push(options.message);
+      return {response: reviews.length % 2 === 1 ? 0 : 1, checkboxChecked: false};
+    };
+    try {
+      for (const [id, name] of [['claude-code', 'Claude Code'], ['codex', 'Codex']]) {
+        for (const [before, after] of [[false, false], [false, true], [true, false]]) {
+          const count = reviews.length;
+          mouseClick(contents, await expectPage(contents, `toggle ${name} target`, ({settings, point}, name, before) => {
+            for (const input of settings.querySelectorAll('input[role="switch"]')) {
+              const label = [...input.labels].find(node => node.innerText.includes(`Allow ${name} as a delegation target`));
+              if (label && !input.disabled && input.getAttribute('aria-disabled') !== 'true' && input.checked === before) return point(label);
+            }
+          }, name, before));
+          if (!before) {
+            await waitFor(() => reviews.length === count + 1, () => `No review for ${name}`);
+            assert.ok(reviews.at(-1).includes(name));
+          }
+          await expectPage(contents, `${name} target: ${after}`, async (_, id, after) => {
+            const {harnesses} = await window.omgui.preferencesSettings();
+            const row = harnesses.find(row => row.id === id);
+            return row.interopTarget === after && row.interopCallerMode === (id === 'codex') && row.interopInject;
+          }, id, after);
+          assert.equal(reviews.length, count + Number(!before));
+        }
+      }
+    } finally {
+      dialog.showMessageBox = original;
+    }
+  }
   const agyLabels = ['Inject session tools for Antigravity', 'Use Antigravity permissions for delegation', 'Allow Antigravity as a delegation target'];
   const original = dialog.showMessageBox;
   const reviews = [];
