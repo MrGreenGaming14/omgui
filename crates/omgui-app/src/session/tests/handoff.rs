@@ -105,3 +105,139 @@ async fn parked(change: &str, schedule: &str, restore: bool) -> (bool, String) {
     app.shutdown().await.unwrap();
     (early, text)
 }
+
+#[tokio::test]
+async fn a_completed_blank_wait_survives_step_exposure_and_rebinding() {
+    for change in ["expose", "reblank", "remove"] {
+        for split in [false, true] {
+            tokio::time::timeout(Duration::from_secs(3), successor(change, split)).await.unwrap();
+        }
+    }
+}
+
+async fn successor(change: &str, split: bool) {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([12; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
+    let id = "successor";
+    let mut feed = app.subscribe();
+    let running = app.start("scripted", SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), mode: Some(SessionMode::Plan),
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    }).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let propose = |text| {
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+        let message = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+        (turn, message)
+    };
+    let answers = answer_lock(&app.slot(id).unwrap(), &running).unwrap();
+    let first = answers.clone().lock_owned().await;
+    let (_, a) = propose("A1");
+    writer.commit(Draft::set_text(a, "")).unwrap();
+    let step = (change == "expose").then(|| writer.commit(Draft::insert(root, ElementKind::Todo,
+        [(attr::STATE, "in_progress")], "Revise the plan")).unwrap().node);
+    let through = writer.seq();
+    while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+    let (b, _) = propose("B");
+    if let Some(step) = step {
+        if split { tokio::task::yield_now().await; }
+        writer.commit(Draft::remove(step)).unwrap();
+    }
+    tokio::task::yield_now().await;
+    let mut next = Box::pin(answers.clone().lock_owned());
+    assert!(futures::poll!(&mut next).is_pending());
+    drop(first);
+    assert!(futures::poll!(&mut next).is_pending());
+    let second = next.await;
+    assert!(!writer.with_dom(|dom| dom.iter().any(waiting)));
+    if step.is_none() { writer.commit(Draft::set_text(a, "A2")).unwrap(); }
+    let (answers, second) = if split && step.is_none() {
+        let retiring = app.retire(id, &running).unwrap();
+        drop(second);
+        retiring.await.unwrap();
+        let replacement = app.resume(id, SessionConfig { mode: Some(SessionMode::Plan), ..Default::default() }).await.unwrap();
+        assert!(Arc::ptr_eq(&writer, &app.library().live(id).unwrap().writer));
+        let answers = answer_lock(&app.slot(id).unwrap(), &replacement).unwrap();
+        let guard = answers.clone().lock_owned().await;
+        (answers, guard)
+    } else { (answers, second) };
+    tokio::task::yield_now().await;
+    let mut next = Box::pin(answers.lock());
+    assert!(futures::poll!(&mut next).is_pending());
+    if change == "remove" { writer.commit(Draft::remove(b)).unwrap(); }
+    if change == "reblank" { writer.commit(Draft::set_text(a, "")).unwrap(); }
+    drop(second);
+    assert!(futures::poll!(&mut next).is_pending());
+    let third = next.await;
+    writer.commit(Draft::set_text(a, "A3")).unwrap();
+    drop(third);
+    while !writer.with_dom(|dom| dom.iter().any(waiting)) { feed.recv().await.unwrap(); }
+    let dom = app.snapshot(id).unwrap();
+    let expected = if change == "remove" { "A2" } else { "B" };
+    assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), [expected], "{change} {split}");
+    approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, expected).await;
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_withdrawn_rank_cannot_borrow_a_removed_wake_before_an_advisor() {
+    use omgui_settings::app::SessionHook;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for schedule in ["together", "split", "parked"] {
+        let data = tempfile::tempdir().unwrap();
+        let app = Application::open_local(data.path().into(), NodeKey([13; 32]), "local".into()).unwrap();
+        app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
+        app.config().edit(|cfg| cfg.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
+        let id = "advisor";
+        let mut feed = app.subscribe();
+        let running = app.start("scripted", SessionConfig {
+            session_id: id.into(), cwd: data.path().into(), mode: Some(SessionMode::Plan),
+            approval_mode: Some("always-ask".into()), ..Default::default()
+        }).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+        let message = |t, text| writer.commit(Draft::insert(t, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        let a = turn(TurnStatus::Done);
+        let text = message(a, "A2");
+        writer.commit(Draft::set(a, attr::STATUS, TurnStatus::Cancelled)).unwrap();
+        let through = writer.seq();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+        }).await.unwrap();
+        let restore = writer.clone();
+        let selections = Arc::new(AtomicUsize::new(0));
+        let count = selections.clone();
+        app.configure_session_services(data.path().into(), Arc::new(move |_| {
+            if count.fetch_add(1, Ordering::Relaxed) == 0 { restore.commit(Draft::set_text(text, "A3")).unwrap(); }
+            (Arc::new(|_, _| Box::pin(async { Ok("reviewed".into()) })), None)
+        }));
+        let serial = answer_lock(&app.slot(id).unwrap(), &running).unwrap();
+        let guard = serial.lock().await;
+        let b = turn(TurnStatus::Done);
+        message(b, "B");
+        if schedule == "parked" { tokio::task::yield_now().await; }
+        writer.commit(Draft::remove(b)).unwrap();
+        if schedule == "split" {
+            let through = writer.seq();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+            }).await.unwrap();
+        }
+        writer.commit(Draft::set(turn(TurnStatus::Running), attr::STATUS, TurnStatus::Done)).unwrap();
+        writer.commit(Draft::set(a, attr::STATUS, TurnStatus::Done)).unwrap();
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !writer.with_dom(|dom| dom.iter().any(waiting)) { feed.recv().await.unwrap(); }
+        }).await.unwrap();
+        let dom = app.snapshot(id).unwrap();
+        assert_eq!(selections.load(Ordering::Relaxed), 2);
+        assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["A3"]);
+        approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, "A3").await;
+        app.shutdown().await.unwrap();
+    }
+}

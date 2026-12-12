@@ -1358,7 +1358,7 @@ impl BindingObserver {
     async fn submit(&self, app: &Application, through: u64) {
         let Some(reg) = app.registered(self.running.harness()) else { return; };
         let Self { id, running, writer, .. } = self;
-        while let Some(turn) = writer.with_dom(|dom| {
+        while let Some(wait) = writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return None; }
             self.order.opportunity(dom, through)
         }) {
@@ -1374,7 +1374,7 @@ impl BindingObserver {
             }
             let review = writer.with_dom(|dom| {
                 if !app_plan_active(&reg, dom) { return None; }
-                let (step, text) = self.order.after_wait(dom, turn)?;
+                let (step, text) = self.order.after_wait(dom, wait)?;
                 Some((dom.root()?.id, step, text.to_owned()))
             });
             let Some((root, step, text)) = review else { continue; };

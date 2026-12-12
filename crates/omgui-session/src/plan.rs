@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, Mutex};
 use omgui_bus::SessionWriter;
@@ -67,6 +67,12 @@ fn is_open_step(node: &Node) -> bool {
 
 type Rank = (u64, Reverse<NodeId>);
 
+pub struct ReviewWait {
+    head: Rank,
+    through: u64,
+    yielded: bool,
+}
+
 /// The journaled app review is the committed cutoff, independent of any
 /// observer installation. The host-only marker survives a removed card.
 pub struct ReviewWindow {
@@ -77,11 +83,13 @@ pub struct ReviewWindow {
     // precedence for a later Done, but cannot cost work on each step change.
     ready: BTreeMap<NodeId, u64>,
     withdrawn: BTreeMap<NodeId, u64>,
-    candidates: BTreeSet<Rank>,
+    // FIFO precedence survives withdrawal. Eligibility for a wake before
+    // an advisor or denial starts afresh when the turn becomes permitted.
+    candidates: BTreeMap<Rank, u64>,
     // Only dispatch under the answer lock can let a blank head yield.
     yielded: Option<Rank>,
     // A pure fact about this commit, never a cursor into the FIFO.
-    usable: OnceCell<Option<Rank>>,
+    usable: OnceCell<Option<(Rank, u64)>>,
 }
 
 impl ReviewWindow {
@@ -92,7 +100,7 @@ impl ReviewWindow {
             .filter(|node| is_app_plan(dom, node.id)).map(|node| node.id).max().unwrap_or(NodeId::DOCUMENT).max(recorded);
         let mut window = Self {
             step: None, reconsider: false, last_card,
-            ready: BTreeMap::new(), withdrawn: BTreeMap::new(), candidates: BTreeSet::new(),
+            ready: BTreeMap::new(), withdrawn: BTreeMap::new(), candidates: BTreeMap::new(),
             yielded: None, usable: OnceCell::new(),
         };
         // A restored snapshot has no completion order. Prefer its latest usable
@@ -101,7 +109,7 @@ impl ReviewWindow {
             window.step = open_step(dom);
             for &turn in root.children.iter().rev() {
                 if turn > last_card && dom.get(turn).is_some_and(|node| node.kind == ElementKind::Turn) && ready_turn(dom, turn) {
-                    window.offer(turn, 0);
+                    window.offer(turn, 0, 0);
                 }
             }
         }
@@ -114,9 +122,9 @@ impl ReviewWindow {
         turn > self.last_card && self.step.is_some_and(|step| turn > step)
     }
 
-    fn offer(&mut self, turn: NodeId, seq: u64) {
+    fn offer(&mut self, turn: NodeId, seq: u64, since: u64) {
         let rank = *self.ready.entry(turn).or_insert(seq);
-        if self.includes(turn) { self.candidates.insert((rank, Reverse(turn))); }
+        if self.includes(turn) { self.candidates.entry((rank, Reverse(turn))).or_insert(since); }
     }
 
     fn select_step(&mut self, dom: &Dom) {
@@ -132,7 +140,7 @@ impl ReviewWindow {
             }
             (old, Some(new)) => {
                 for (&turn, &seq) in self.ready.range((Excluded(new), old.map_or(Unbounded, Excluded))) {
-                    self.candidates.insert((seq, Reverse(turn)));
+                    self.candidates.insert((seq, Reverse(turn)), dom.seq());
                 }
                 self.reconsider = !self.candidates.is_empty();
             }
@@ -150,7 +158,7 @@ impl ReviewWindow {
             }
         } else if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS) {
             if done(dom, turn) {
-                if let Some(seq) = self.withdrawn.remove(&turn) { self.offer(turn, seq); }
+                if let Some(seq) = self.withdrawn.remove(&turn) { self.offer(turn, seq, patch.seq); }
             } else if let Some(seq) = self.ready.remove(&turn) {
                 self.candidates.remove(&(seq, Reverse(turn)));
                 self.withdrawn.insert(turn, seq);
@@ -175,7 +183,7 @@ impl ReviewWindow {
         if self.last_card != previous {
             self.ready.retain(|turn, _| *turn > self.last_card);
             self.withdrawn.retain(|turn, _| *turn > self.last_card);
-            self.candidates.retain(|&(_, Reverse(turn))| turn > self.last_card);
+            self.candidates.retain(|&(_, Reverse(turn)), _| turn > self.last_card);
         }
         if previous == self.last_card && patches.iter().any(|patch| patch.node == self.last_card)
             && !dom.get(self.last_card).is_some_and(Node::is_waiting_decision)
@@ -209,19 +217,20 @@ impl ReviewWindow {
         // For a singleton the projected DOM already is the committed DOM.
         for &(seq, turn) in events {
             if turn > self.last_card && (patches.len() == 1 || ready_turn(dom, turn)) {
-                self.offer(turn, seq);
+                self.offer(turn, seq, seq);
             }
         }
-        if self.yielded.is_some() && self.candidates.first() != self.yielded.as_ref() {
+        if self.yielded.is_some() && self.candidates.keys().next() != self.yielded.as_ref() {
             self.yielded = None;
         }
     }
 
-    fn first_usable(&self, dom: &Dom) -> Option<Rank> {
+    fn first_usable(&self, dom: &Dom) -> Option<(Rank, u64)> {
         *self.usable.get_or_init(|| {
             if dom.get(self.last_card).is_some_and(Node::is_waiting_decision) { return None; }
-            self.candidates.iter().copied().find(|&(_, Reverse(turn))| {
-                dom.children(turn).any(|message| message_text(message).is_some())
+            self.candidates.iter().find_map(|(&rank, &since)| {
+                let (_, Reverse(turn)) = rank;
+                dom.children(turn).any(|message| message_text(message).is_some()).then_some((rank, since))
             })
         })
     }
@@ -249,28 +258,33 @@ impl ReviewOrder {
         window.includes(turn) && window.ready.contains_key(&turn)
     }
 
-    /// A wake orders Plan work relative to advisor and denial callbacks.
-    /// It neither selects a turn nor spends an answer-lock opportunity.
-    pub fn opportunity(&self, dom: &Dom, through: u64) -> Option<NodeId> {
+    /// Before a blank head yields, its wait can cover that rank or an
+    /// earlier one exposed while parked. Afterwards the callback boundary
+    /// limits dispatch, not whichever successor had text before the wait.
+    pub fn opportunity(&self, dom: &Dom, through: u64) -> Option<ReviewWait> {
         let window = self.0.locked();
-        let first = *window.candidates.first()?;
+        let (&first, &since) = window.candidates.first_key_value()?;
         if first.0 > through { return None; }
-        let live = window.first_usable(dom)?;
-        let (seq, Reverse(turn)) = if window.yielded == Some(first) { live } else { first };
-        (seq <= through).then_some(turn)
+        let (_, live_since) = window.first_usable(dom)?;
+        let yielded = window.yielded == Some(first);
+        // An earlier blank can be exposed while an already due successor waits.
+        if live_since > through && (yielded || since > through) { return None; }
+        Some(ReviewWait { head: first, through, yielded })
     }
 
-    pub fn after_wait<'a>(&self, dom: &'a Dom, turn: NodeId) -> Option<(NodeId, &'a str)> {
+    pub fn after_wait<'a>(&self, dom: &'a Dom, wait: ReviewWait) -> Option<(NodeId, &'a str)> {
         let mut window = self.0.locked();
-        if !window.includes(turn) { return None; }
-        let admitted = (*window.ready.get(&turn)?, Reverse(turn));
-        let first = *window.candidates.first()?;
-        let live @ (_, Reverse(winner)) = window.first_usable(dom)?;
+        let (&first, &since) = window.candidates.first_key_value()?;
+        if !wait.yielded && first > wait.head { return None; }
+        let (live @ (_, Reverse(winner)), live_since) = window.first_usable(dom)?;
+        // An expired wake cannot move a newly reinstated turn ahead of an
+        // intervening callback, even if it parked before its removal.
+        if first != wait.head && since > wait.through && live_since > wait.through { return None; }
         if first < live && window.yielded != Some(first) {
-            if admitted == first { window.yielded = Some(first); }
+            window.yielded = Some(first);
             return None;
         }
-        if live > admitted { return None; }
+        if live.0 > wait.through { return None; }
         Some((window.step?, plan_text(dom, winner)?))
     }
 }
