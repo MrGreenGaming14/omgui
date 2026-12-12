@@ -29,7 +29,9 @@ For Rust tests that start companions, point `OMGUI_NETD` at the absolute path to
 
 [Backend CI](../.github/workflows/ci-platform.yml) compiles the Rust test binaries once per OS with the unoptimized `ci` profile and lockfile. Separate Actions steps run unit/binary tests and integration tests from that same nextest binary list. Compare the integration step's elapsed time, not the sum of parallel case durations, against the compile step. Linux additionally runs doctests and a separate build and run with `omgui-surfaces/remote-video`.
 
-[Electron CI](../.github/workflows/ci.yml) runs `npm ci`, `npm run typecheck`, `npm run test:unit` and `npm run build` from `desktop/` on Linux and Windows. The setup summary explains each native test decision per OS. A runner with no applicable tests skips Rust setup and the addon build. For example, `host/projectDiff.ts` runs `node --test native/project-diff.test.mjs` on Linux only. Renderer-only PRs need no addon on either OS.
+[Electron CI](../.github/workflows/ci.yml) runs `npm ci`, `npm run typecheck`, `npm run test:unit` and `npm run build` from `desktop/` on Linux and Windows. The setup summary explains each native test decision per OS. For example, `host/projectDiff.ts` runs `node --test native/project-diff.test.mjs` on Linux only. Renderer-only PRs need no addon on either OS. A cached addon still runs its selected tests but skips the Rust build caches and compilation.
+
+Linux checks for desktop framework dependencies once across all targets and features, including Windows. The backend job checks the workspace. When only Electron needs Rust, its Linux job checks the standalone addon instead.
 
 Shared bindings, production changes in direct or transitive Cargo dependencies of the addon, unknown inputs, unavailable comparisons, `main` and manual runs get the full native suite. Dev-only dependency edges and unrelated test fixtures don't trigger the addon. To run both suites locally, build the addon with `npm run build:native -- --profile ci`, then run `npm test`.
 

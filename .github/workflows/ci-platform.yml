@@ -57,11 +57,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+      - uses: ./.github/actions/rust/cache
         with:
           cache-key: backend-ci
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      # --target all --all-features covers Windows, the addon and remote-video.
+      - name: Check workspace dependencies for all targets and features
+        if: runner.os == 'Linux'
+        run: python3 scripts/ci-rust.py backend --check-only
       - name: Check integration selection and registrations
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s scripts -p test_ci_integrations.py
@@ -102,7 +107,7 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       - name: Compile backend unit, binary and integration tests
         id: compile
-        run: python scripts/ci-rust.py backend --compile-to "$RUNNER_TEMP/backend.json"
+        run: python scripts/ci-rust.py backend --skip-dependency-check --compile-to "$RUNNER_TEMP/backend.json"
       - name: Run backend unit and binary tests
         run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'not kind(test)'
       - name: Run backend integration tests
@@ -111,10 +116,10 @@ jobs:
         run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'kind(test)' --no-tests warn
       - name: Run backend doctests
         if: runner.os == 'Linux'
-        run: python scripts/ci-rust.py doctests
+        run: python scripts/ci-rust.py doctests --skip-dependency-check
       - name: Compile remote-video tests
         if: runner.os == 'Linux'
-        run: python scripts/ci-rust.py remote-video --compile-to "$RUNNER_TEMP/remote-video.json"
+        run: python scripts/ci-rust.py remote-video --skip-dependency-check --compile-to "$RUNNER_TEMP/remote-video.json"
       - name: Run remote-video tests
         if: runner.os == 'Linux'
         run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/remote-video.json" --no-fail-fast

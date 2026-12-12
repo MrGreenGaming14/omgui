@@ -35,9 +35,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
     mode.add_argument("--compile-to", type=Path, help="build tests and write nextest binary metadata for later execution")
+    parser.add_argument("--skip-dependency-check", action="store_true",
+                        help="the Linux workspace job checks all targets and features separately")
     args = parser.parse_args()
     if args.compile_to and args.suite not in ("backend", "remote-video"):
         parser.error("--compile-to requires a nextest suite")
+    if args.skip_dependency_check and (args.check_only or args.suite == "addon"):
+        parser.error("cannot skip the only requested dependency check")
     os.chdir(Path(__file__).resolve().parents[1])
 
     if args.suite == "addon":
@@ -46,7 +50,8 @@ def main():
         selection = ["-p", "omgui-surfaces", "--features", "remote-video"]
     else:
         selection = ["--workspace"]
-    check_dependencies(selection)
+    if not args.skip_dependency_check:
+        check_dependencies(selection)
     if args.check_only or args.suite == "addon":
         return
 
