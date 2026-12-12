@@ -91,6 +91,9 @@ impl Artifact {
 
 pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Artifact) -> Option<PathBuf> {
     let env = |key| {
+        if config.delegated_access.is_some() {
+            return (key == "HOME").then(|| std::env::var_os(key)).flatten().filter(|value| !value.is_empty());
+        }
         config
             .env
             .get(key)

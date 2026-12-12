@@ -377,6 +377,15 @@ impl Application {
             if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
         }
         if let Some(access) = config.delegated_access {
+            // A restricted native child must not get a second execution path
+            // through app tools, even when injection is enabled for its roots.
+            if matches!(harness, "claude-code" | "codex") && access != AccessLevel::Full {
+                self.forget_interop_caller(&config.session_id);
+                config.mcp_servers.clear();
+                config.host_tools.clear();
+                config.allowed_tools.clear();
+                return;
+            }
             config.delegated_commands = settings.interop.commands(harness);
             config.delegation_source_cwd = parent.as_deref().and_then(|parent|
                 self.delegation_source_cwd(parent, access, &settings.interop));
@@ -409,7 +418,7 @@ impl Application {
                 if root.int_attr(attr::PARENT_CALL)? <= 0 { return None; }
                 match harness {
                     "omp" => {}
-                    "antigravity" if access != AccessLevel::ReadOnly && policy.inject(harness)
+                    "antigravity" | "claude-code" | "codex" if access != AccessLevel::ReadOnly && policy.inject(harness)
                         && root.attr(attr::DELEGATED_ACCESS).is_some() => {}
                     _ => return None,
                 }

@@ -78,6 +78,17 @@ export function registerPreferences(handle: DesktopHandle, native: PreferencesNa
   handle(requests.preferencesTools, async () => nativeJson<ConfiguredTools>(await native.preferencesTools(dataDir)));
   handle(requests.preferencesSettings, async () => nativeJson<PreferencesSettings>(await native.preferencesSettings(dataDir)));
   handle(requests.preferencesEditSetting, async (window, change) => {
+    if (change.kind === 'interopHarness' && !change.injection && change.value &&
+        (change.harness === 'claude-code' || change.harness === 'codex')) {
+      const label = change.harness === 'claude-code' ? 'Claude Code' : 'Codex';
+      const answer = await prompt(window, () => dialog.showMessageBox(window, {
+        type: 'warning', title: `Allow delegation to ${label}?`,
+        message: `Other sessions can start ${label} tasks using your CLI account and quota.`,
+        detail: 'Full access can change files outside the project and run commands without asking. Only enable this for a CLI and projects you trust.',
+        buttons: ['Cancel', 'Allow delegation'], defaultId: 0, cancelId: 0, noLink: true,
+      }));
+      if (answer?.response !== 1) return null;
+    }
     if ((change.kind === 'appRules' || change.kind === 'interopHarness' || change.kind === 'interopCallerMode') &&
         change.harness === 'antigravity' && change.value) {
       const [action, message] = change.kind === 'appRules'

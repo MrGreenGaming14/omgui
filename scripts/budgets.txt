@@ -13,7 +13,7 @@ budget omgui-bus          1457
 budget omgui-settings     4398
 budget omgui-session      1216
 budget omgui-models        750
-budget omgui-harness     15487
+budget omgui-harness     45495
 budget omgui-mcp          2400
 budget omgui-remote       2500
 budget omgui-sandbox      2450

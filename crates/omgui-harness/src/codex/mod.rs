@@ -1,5 +1,6 @@
 pub mod account;
 mod mapper;
+mod delegated;
 mod permission;
 pub mod rollout;
 
@@ -8,6 +9,7 @@ use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
+use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, MessageStatus, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
@@ -18,7 +20,7 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -44,15 +46,17 @@ fn canonical(mut value: Json) -> String {
 pub struct CodexAdapter {
     executable: PathBuf,
     node: String,
+    target: crate::target::Probe,
 }
 
 impl CodexAdapter {
     pub fn new(node: impl Into<String>) -> Self {
-        Self { executable: PathBuf::from(EXECUTABLE), node: node.into() }
+        Self { executable: PathBuf::from(EXECUTABLE), node: node.into(), target: Default::default() }
     }
 
     pub fn with_executable(mut self, executable: impl Into<PathBuf>) -> Self {
         self.executable = executable.into();
+        self.target = Default::default();
         self
     }
 }
@@ -68,13 +72,20 @@ impl Adapter for CodexAdapter {
         HARNESS
     }
 
-    // No native access level has been qualified on both Windows and Linux yet.
+    fn can_be_delegation_target(&self) -> bool {
+        !delegated::LEVELS.is_empty()
+    }
+
+    fn delegation_access(&self) -> &'static [AccessLevel] {
+        self.target.levels(delegated::LEVELS)
+    }
+
     fn launch_review(&self, cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
-        crate::launch_review::review(cwd, &[".codex/config.toml", ".codex/hooks.json"])
+        delegated::launch_review(cwd)
     }
 
     async fn availability(&self) -> omgui_contracts_harness::Availability {
-        omgui_contracts_harness::Availability::probe(&self.executable, &["--version"]).await
+        self.target.availability(&self.executable, HARNESS).await
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -131,6 +142,8 @@ impl Adapter for CodexAdapter {
 struct Shared {
     mapper: Mutex<Option<Mapper>>,
     approval: Mutex<permission::Approval>,
+    delegated: Option<delegated::Policy>,
+    rpc: OnceLock<Weak<StdioRpc<JsonRpc2>>>,
     sink: Arc<dyn PatchSink>,
     writer: OnceLock<Writer<JsonRpc2>>,
     state: watch::Sender<SessionState>,
@@ -187,6 +200,19 @@ impl Inbound for Shared {
     }
 
     async fn on_deferred(&self, id: Json, method: &str, params: Json) {
+        if let Some(policy) = &self.delegated {
+            let expected_thread = {
+                let approval = self.approval.locked();
+                if approval.lock_broken { return; }
+                approval.thread_id.clone()
+            };
+            if let Some(result) = policy.refused_request(method, &params, expected_thread.as_deref()) {
+                if let Err(error) = self.reply(Reply::Result { id, result }) {
+                    tracing::warn!(%error, "codex: couldn't deny a delegated request");
+                }
+                return;
+            }
+        }
         let reply = match self.mapped(|m, w| m.handle(Some(id.clone()), method, &params, w)) {
             Ok(reply) => reply,
             Err(error) if error.code == Errc::Closed => Some(Reply::Error { id, code: crate::kit::jsonrpc::METHOD_NOT_FOUND, message: "not ready".to_owned() }),
@@ -207,6 +233,20 @@ impl Inbound for Shared {
 
     async fn on_notification(&self, method: &str, params: Json) {
         if method == "thread/settings/updated" {
+            if let Some(policy) = &self.delegated {
+                let mut approval = self.approval.locked();
+                if str_at(&params, "threadId").is_some_and(|id| Some(id) != approval.thread_id.as_deref()) {
+                    return;
+                }
+                if approval.thread_id.is_some() && !policy.confirmed_update(&params) {
+                    approval.lock_broken = true;
+                    approval.caller = None;
+                    approval.effective = None;
+                    self.state.send_replace(SessionState::Closed);
+                    if let Some(rpc) = self.rpc.get().and_then(Weak::upgrade) { rpc.kill(); }
+                }
+                return;
+            }
             let effective = {
                 let mut approval = self.approval.locked();
                 let old = approval.effective;
@@ -243,7 +283,7 @@ struct TurnSettings {
 
 struct CodexSession {
     shared: Arc<Shared>,
-    rpc: StdioRpc<JsonRpc2>,
+    rpc: Arc<StdioRpc<JsonRpc2>>,
     thread_id: Arc<str>,
     settings: Mutex<TurnSettings>,
 }
@@ -312,6 +352,9 @@ fn open_request(config: &SessionConfig, open: &Open<'_>, preset: &permission::Pr
         // Do not route escalation requests to an automatic reviewer.
         "approvalsReviewer": "user",
     });
+    if config.delegated_access.is_some() {
+        params["runtimeWorkspaceRoots"] = json!([config.cwd]);
+    }
     if let Some(model) = &config.model {
         params["model"] = model.as_str().into();
     }
@@ -340,29 +383,37 @@ fn open_request(config: &SessionConfig, open: &Open<'_>, preset: &permission::Pr
 impl CodexSession {
     async fn open(
         adapter: &CodexAdapter,
-        config: SessionConfig,
+        mut config: SessionConfig,
         sink: Arc<dyn PatchSink>,
         open: Open<'_>,
         attach: impl FnOnce(&str, Option<&str>, &DomWriter) -> Result<Mapper>,
     ) -> Result<Self> {
-        if config.delegated_access.is_some() {
-            return fail(Errc::Unsupported, "target_access_unsupported: no Codex CLI version is qualified for delegated launches");
-        }
-        let selected = permission::requested(config.approval_mode.as_deref());
-        // Codex has no verified launch that runs a sandbox worker without host tools or settings.
         refuse_sandbox_launch("Codex", &config)?;
+        crate::target::prepare(&mut config, &adapter.executable, HARNESS, delegated::LEVELS).await?;
+        let policy = delegated::Policy::prepare(&mut config)?;
+        let selected = policy.as_ref().map(|policy| policy.preset)
+            .or_else(|| permission::requested(config.approval_mode.as_deref()));
         let boot = async move {
             let mut command = crate::kit::proc::session_command(&config, &adapter.executable);
+            if let Some(policy) = &policy {
+                crate::target::isolate(&mut command, &config);
+                policy.configure(&mut command);
+            }
             command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
+            if policy.as_ref().is_some_and(delegated::Policy::restricted) {
+                command.arg("--strict-config");
+            }
             track_tokio(&mut command, Owner::Session(config.session_id.clone()))
                 .map_err(|error| startup_error("Codex", "spawn", RpcError::Io(error)))?;
             let (method, params) = open_request(&config, &open, selected.unwrap_or(&permission::AUTO));
             let (state, session_id) = (watch::Sender::new(SessionState::Idle), config.session_id.clone());
             let shared = Arc::new(Shared {
                 mapper: Mutex::new(None), approval: Mutex::new(permission::Approval::new(selected)),
+                delegated: policy, rpc: OnceLock::new(),
                 sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into(),
             });
-            let rpc = StdioRpc::spawn(command, FRAMES, shared.clone()).map_err(|error| startup_error("Codex", "spawn", error))?;
+            let rpc = Arc::new(StdioRpc::spawn(command, FRAMES, shared.clone()).map_err(|error| startup_error("Codex", "spawn", error))?);
+            let _ = shared.rpc.set(Arc::downgrade(&rpc));
             let _ = shared.writer.set(rpc.writer());
             let client = json!({
                 "clientInfo": { "name": "omgui", "title": "Oh My GUI", "version": env!("CARGO_PKG_VERSION") },
@@ -373,16 +424,25 @@ impl CodexSession {
             let id = rpc.next_id();
             shared.approval.locked().open_id = Some(id.to_string());
             let opened = rpc.request_as(id.into(), method, params).await.map_err(|error| startup_error("Codex", method, error))?;
-            let Some(thread_id) = shared.approval.locked().thread_id.clone() else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
+            let approval = shared.approval.locked();
+            if let Some(policy) = &shared.delegated
+                && (approval.lock_broken || !policy.confirmed_open(&opened))
+            {
+                rpc.kill();
+                return fail(Errc::Protocol, "Codex did not confirm the delegated approval and sandbox policy");
+            }
+            let Some(thread_id) = approval.thread_id.clone() else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
             match open {
                 Open::Resume { thread_id: old } if old != thread_id.as_ref() => return fail(Errc::Protocol, "thread/resume returned a different thread"),
                 Open::Fork { thread_id: old, .. } if old == thread_id.as_ref() => return fail(Errc::Protocol, "thread/fork returned the original thread"),
                 _ => {}
             }
-            let mapper = attach(&thread_id, str_at(&opened, "model"), &DomWriter::new(&*shared.sink))?;
+            let mut mapper = attach(&thread_id, str_at(&opened, "model"), &DomWriter::new(&*shared.sink))?;
+            if shared.delegated.is_some() { mapper.require_once_approvals(); }
             let settings = Mutex::new(TurnSettings { model: mapper.model().map(str::to_owned), effort: config.effort, mode: config.mode });
-            shared.state.send_replace(mapper.state());
+            if *shared.state.borrow() != SessionState::Closed { shared.state.send_replace(mapper.state()); }
             *shared.mapper.locked() = Some(mapper);
+            drop(approval);
             Ok(Self { shared, rpc, thread_id, settings })
         };
         match tokio::time::timeout(STARTUP_TIMEOUT, boot).await {
@@ -392,6 +452,9 @@ impl CodexSession {
     }
 
     async fn request_raw(&self, method: &str, params: Json) -> std::result::Result<Json, RpcError> {
+        if self.shared.approval.locked().lock_broken {
+            return Err(RpcError::Closed);
+        }
         self.rpc.request_as(self.rpc.next_id().into(), method, params).await
     }
 
@@ -442,6 +505,9 @@ impl HarnessSession for CodexSession {
 
     async fn steer_with_delivery(&self, turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
         use DeliveryError::{Rejected, Uncertain};
+        if self.shared.approval.locked().lock_broken {
+            return Err(Rejected(Error::new(Errc::Closed, "the delegated Codex policy is no longer confirmed")));
+        }
         let input = turn_input(&prompt);
         let (node, expected, reply) = self.shared.mapped(|m, w| {
             let expected = m.steer_turn(turn)?.to_owned();
@@ -485,6 +551,9 @@ impl HarnessSession for CodexSession {
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
+        if self.shared.approval.locked().lock_broken {
+            return fail(Errc::Closed, "the delegated Codex policy is no longer confirmed");
+        }
         match self.shared.mapped(|m, w| m.answer(decision, &answer, w))? {
             Some(reply) => self.shared.reply(reply),
             None => Ok(()),

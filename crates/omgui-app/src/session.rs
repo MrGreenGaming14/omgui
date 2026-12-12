@@ -237,6 +237,23 @@ impl Application {
         Ok(OpenSession { live, dom, recovery })
     }
 
+    // A restored desktop may not have probed the CLI yet. Only start_job
+    // collects fresh user consent for repository startup files.
+    async fn check_native_child(&self, reg: &RegisteredAdapter, grant: AccessLevel, cwd: &std::path::Path) -> Result<()> {
+        let adapter = &reg.adapter;
+        let harness = adapter.harness();
+        if !matches!(harness, "claude-code" | "codex") { return Ok(()); }
+        if !self.config().load()?.interop.target(harness) { return fail(Errc::PermissionDenied, "target_disabled"); }
+        if !adapter.launch_review(cwd)?.is_empty() {
+            return fail(Errc::PermissionDenied, "launch_review_required: start a new delegation to review repository startup files");
+        }
+        if adapter.delegation_access().is_empty() { adapter.availability().await; }
+        if !adapter.delegation_access().contains(&grant) {
+            return fail(Errc::Unsupported, "target_access_unsupported");
+        }
+        Ok(())
+    }
+
     pub async fn start(&self, harness: &str, mut config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
         let saved_approval = session_controls::launch_approval(&config);
         if config.model.is_none() && config.model_role.is_some() && config.executable.is_none() {
@@ -285,6 +302,7 @@ impl Application {
         let id = config.session_id.clone();
         if let Some(access) = config.delegated_access {
             if let Some(reason) = reg.adapter.interop_restriction() { return fail(Errc::Unsupported, reason); }
+            self.check_native_child(&reg, access, &config.cwd).await?;
             config.delegated_access = Some(access.for_child(None, reg.adapter.delegation_access())?);
         }
         let app_plan = !reg.adapter.capabilities().has(Feature::PlanMode)
@@ -367,9 +385,18 @@ impl Application {
             let reg = self.require_adapter(&harness)?;
             config.session_id = id.to_owned();
             let requested_ceiling = config.delegated_access;
-            config.delegated_access = dom.root().and_then(|root| root.str_attr(attr::DELEGATED_ACCESS))
-                .map(|saved| AccessLevel::parse(saved).unwrap_or(AccessLevel::ReadOnly).for_child(requested_ceiling, reg.adapter.delegation_access()))
-                .or_else(|| requested_ceiling.map(|requested| requested.for_child(None, reg.adapter.delegation_access()))).transpose()?;
+            let root = dom.root();
+            let saved = root.and_then(|root| root.attr(attr::DELEGATED_ACCESS))
+                .map(|value| value.as_str().and_then(|text| AccessLevel::parse(text).ok()).unwrap_or(AccessLevel::ReadOnly));
+            if let Some(grant) = requested_ceiling.or(saved) {
+                if saved.is_some_and(|ceiling| grant > ceiling) {
+                    return fail(Errc::InvalidArgument, "access_escalation_denied");
+                }
+                let cwd = root.and_then(|root| root.str_attr(attr::CWD)).filter(|path| !path.is_empty())
+                    .map(std::path::Path::new).unwrap_or(&config.cwd);
+                self.check_native_child(&reg, grant, cwd).await?;
+                config.delegated_access = Some(grant.for_child(None, reg.adapter.delegation_access())?);
+            }
             if config.delegated_access.is_some() && let Some(reason) = reg.adapter.interop_restriction() {
                 return fail(Errc::Unsupported, reason);
             }
