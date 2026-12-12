@@ -159,7 +159,9 @@ async function serve() {
           threadId = readFileSync(threadFile, 'utf8');
           assert.equal(params.threadId, threadId);
         }
-        result(id, {thread: {id: threadId}, model: params.model ?? 'offline-smoke'});
+        result(id, {thread: {id: threadId}, model: params.model ?? 'offline-smoke',
+          approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
+          sandbox: {type: {'workspace-write': 'workspaceWrite', 'read-only': 'readOnly', 'danger-full-access': 'dangerFullAccess'}[params.sandbox]}});
         break;
       case 'turn/start': {
         assert.ok(threadId && !active);

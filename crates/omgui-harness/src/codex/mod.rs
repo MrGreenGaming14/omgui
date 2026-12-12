@@ -207,7 +207,18 @@ impl Inbound for Shared {
 
     async fn on_notification(&self, method: &str, params: Json) {
         if method == "thread/settings/updated" {
-            self.approval.locked().updated(&params);
+            let effective = {
+                let mut approval = self.approval.locked();
+                let old = approval.effective;
+                approval.updated(&params);
+                (old != approval.effective).then_some(approval.effective)
+            };
+            if let Some(effective) = effective
+                && let Err(error) = self.mapped(|m, w| w.set(m.root(), "x-omgui-codex-active-preset", effective.unwrap_or_default()))
+                && error.code != Errc::Closed
+            {
+                tracing::warn!(%error, "codex: couldn't refresh the displayed preset");
+            }
             return;
         }
         match self.mapped(|m, w| m.handle(None, method, &params, w)) {

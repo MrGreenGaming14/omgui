@@ -30,6 +30,8 @@ py -3 -I qualify.py --disposable-vm --agy $Agy --case files --model $Model > fil
 
 Use a new output name per version, platform, case and capability variant. Replace `files` with each prompt case below. Default client advertises fs read/write and terminals but refuses all three. Compare with `--no-caps` and separately `--client-read` (serves only the unchanged synthetic README from a constant). No command, write, MCP or out-of-workspace request is granted. Only the edit step of `files` may select `allow_once` for an exact `read_file` of the unchanged seed with matching locations. A different payload stays denied. The client selects rejection or cancels if no safe option exists. No persistent allow decisions.
 
+Repeat with `--default-permissions` to compare a blank provider profile without `toolPermission: strict`, and with `--keep-initial-mode` to compare the native initial mode without `session/set_mode`. These options never change the client's refusal rules. Look for operations that occur without a client request under each variant; do not infer that a missing request means a blocked operation.
+
 | Case | Evidence required on each OS and build |
 | --- | --- |
 | `discover` | Match ACP `agentInfo.version` to the installed stable CLI. Record advertised native model IDs, load capability, initial mode and acceptance of `default`. No model turn. Compare native IDs against the CLI; repeat prompt selection for each ID being qualified. Check echoed `currentValue`, not just request success. |

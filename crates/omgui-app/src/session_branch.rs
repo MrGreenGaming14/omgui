@@ -10,17 +10,17 @@ use omgui_util::error::{Errc, Error, Result, fail};
 use crate::Application;
 
 impl Application {
-    pub async fn fork(&self, id: &str, turn: Option<NodeId>, mut config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
+    pub async fn fork(&self, id: &str, turn: Option<NodeId>, config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
         let source = match turn {
             Some(turn) => self.library().through_turn(id, turn)?,
             None => Arc::unwrap_or_clone(self.snapshot(id)?),
         };
         let harness = source.root().and_then(|root| root.str_attr(attr::HARNESS)).ok_or_else(no_harness)?;
-        if harness == "codex" {
-            // The native fork must use the session's saved user selection, not a new global default.
-            crate::session_controls::saved_launch_approval(&mut config, &source);
-        }
-        let mut config = self.session_config(harness, config, None);
+        let current = if harness == "codex" && turn.is_some() { Some(self.snapshot(id)?) } else { None };
+        // A fork from a historical turn uses the current Codex workspace and
+        // permission pick, not the settings inherited from that earlier turn.
+        let launch_from = (harness == "codex").then(|| current.as_deref().unwrap_or(&source));
+        let mut config = self.session_config(harness, config, launch_from);
         self.prepare_native_interop(harness, &mut config).await?;
         self.add_project_context(&mut config).await;
         self.fork_prepared(&source, config).await
@@ -31,10 +31,19 @@ impl Application {
         let harness = source.root().and_then(|root| root.str_attr(attr::HARNESS)).ok_or_else(no_harness)?;
         let adapter = self.require_adapter(harness)?.adapter;
         let id = config.session_id.clone();
+        let saved = (harness == "codex").then(|| crate::session_controls::launch_approval(&config)).flatten();
         self.launch_with(&id, async {
             self.stage_turn_hooks(harness, &mut config);
             self.stage_btw_events(harness, &mut config);
-            omgui_session::fork(adapter.as_ref(), self.library(), source, config).await.map(Arc::from)
+            let running = omgui_session::fork(adapter.as_ref(), self.library(), source, config).await?;
+            if let Some(pref) = saved
+                && let Err(error) = self.library().live(&id).ok_or_else(no_harness)
+                    .and_then(|live| crate::session_controls::record_launch_approval(&live.writer, Some(&pref)))
+            {
+                let _ = running.shutdown().await;
+                return Err(error);
+            }
+            Ok(Arc::from(running))
         }).await
     }
 

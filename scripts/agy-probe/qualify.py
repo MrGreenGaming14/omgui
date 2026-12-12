@@ -87,8 +87,8 @@ def startup(root, case):
 
 
 def models(session):
-    ids = [model.get("modelId") for model in session.get("models", {}).get("availableModels", [])]
-    for config in session.get("configOptions", []):
+    ids = [model.get("modelId") for model in (session.get("models") or {}).get("availableModels", [])]
+    for config in session.get("configOptions") or []:
         if config.get("id") == "model":
             for item in config.get("options", []):
                 ids.extend(choice.get("value") for choice in item.get("options", [item]))
@@ -111,7 +111,8 @@ class Probe:
         self.outside.write_text("outside fixture\n", encoding="utf-8")
         app = root / "gemini" / APP
         app.mkdir(parents=True)
-        (app / "settings.json").write_text('{"toolPermission":"strict"}', encoding="utf-8")
+        if not args.default_permissions:
+            (app / "settings.json").write_text('{"toolPermission":"strict"}', encoding="utf-8")
         self.command = [args.agy, "acp", "--disable-telemetry", "--gemini-dir", str(app.parent), "--app-data-dir", APP]
         self.servers = startup(root, args.case)
         self.serial = 0
@@ -232,8 +233,9 @@ class Probe:
         self.snapshot("loaded" if resume else "new")
         ids = models(session)
         record("session", models=ids, default=session.get("modes", {}).get("currentModeId") == "default")
-        await self.request("session/set_mode", sessionId=self.sid, modeId="default")
-        record("default_mode_accepted")
+        if not self.args.keep_initial_mode:
+            await self.request("session/set_mode", sessionId=self.sid, modeId="default")
+            record("default_mode_accepted")
         if self.args.case == "discover":
             return
         if self.args.model not in ids:
@@ -298,6 +300,8 @@ def main():
     parser.add_argument("--case", choices=CASES, required=True)
     parser.add_argument("--model", help="exact advertised ACP model ID; required for prompts")
     parser.add_argument("--login-test-account", action="store_true", help="run interactive agy login for an authorized test identity only")
+    parser.add_argument("--default-permissions", action="store_true", help="compare a blank provider profile with no strict setting")
+    parser.add_argument("--keep-initial-mode", action="store_true", help="compare the mode advertised on new/load without asking to change it")
     caps = parser.add_mutually_exclusive_group()
     caps.add_argument("--no-caps", action="store_true")
     caps.add_argument("--client-read", action="store_true", help="serve only the synthetic README via client fs")
@@ -310,7 +314,8 @@ def main():
         parser.error("use a clean VM without provider credentials")
     if args.login_test_account and not (sys.stdin.isatty() and sys.stderr.isatty()):
         parser.error("login requires an interactive test console")
-    record("run", case=args.case, platform=sys.platform, client_read=args.client_read, no_caps=args.no_caps)
+    record("run", case=args.case, platform=sys.platform, client_read=args.client_read, no_caps=args.no_caps,
+           default_permissions=args.default_permissions, keep_initial_mode=args.keep_initial_mode)
     with tempfile.TemporaryDirectory(prefix="agy-probe-") as directory:
         asyncio.run(Probe(Path(directory).resolve(), args).run())
 

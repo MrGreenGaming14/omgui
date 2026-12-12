@@ -244,6 +244,11 @@ impl Application {
         }
         self.resolve_launch_role(harness, &mut config).await?;
         let config = self.session_config(harness, config, None);
+        let saved_approval = if harness == "codex" {
+            session_controls::launch_approval(&config)
+        } else {
+            saved_approval
+        };
         self.start_inner(harness, config, None, saved_approval).await
     }
 
