@@ -119,31 +119,38 @@ async fn create_rename_delete_restores_both_files() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn transient_selector_during_save_cannot_turn_an_edit_into_a_no_op() {
+const REPLACEMENT: &str = "modelRoles:\n  default: vendor/default\n  DEEP: vendor/changed\n  OTHER: vendor/other\n";
+
+// Swap paths before EOF so each open sees one version, then restore the regular file.
+#[cfg(unix)]
+fn serve_config(files: &WorkflowFiles, reads: &'static [&str]) -> std::thread::JoinHandle<()> {
     use std::io::Write;
 
+    let config = files.config.clone();
+    let last = config.with_extension("last");
+    std::fs::rename(&config, &last).unwrap();
+    let mut pipes = vec![config.clone()];
+    pipes.extend((1..reads.len()).map(|i| config.with_extension(i.to_string())));
+    assert!(std::process::Command::new("mkfifo").args(&pipes).status().unwrap().success());
+    std::thread::spawn(move || {
+        for (replacement, text) in pipes.into_iter().skip(1).chain([last]).zip(reads) {
+            let mut pipe = std::fs::OpenOptions::new().write(true).open(&config).unwrap();
+            std::fs::rename(replacement, &config).unwrap();
+            pipe.write_all(text.as_bytes()).unwrap();
+        }
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn transient_selector_during_save_cannot_turn_an_edit_into_a_no_op() {
     for with_notes in [false, true] {
-        let (dir, files) = setup("", CONFIG);
+        let (_dir, files) = setup("", CONFIG);
         let (mut workflow, snapshot) = find(&files, "DEEP");
         workflow.models = vec![Selector::parse("vendor/changed").unwrap()];
         if with_notes { workflow.rules = research("DEEP").rules; }
 
-        // After load, serve the original to Save's first check, then the requested
-        // selector for one read only. Swap paths before EOF so the next open sees the replacement.
-        let config = files.config.clone();
-        let original = dir.path().join("original");
-        let next = dir.path().join("next");
-        std::fs::rename(&config, &original).unwrap();
-        assert!(std::process::Command::new("mkfifo").arg(&config).arg(&next).status().unwrap().success());
-        let writer = std::thread::spawn(move || {
-            let transient = CONFIG.replace("vendor/model:high", "vendor/changed");
-            for (replacement, text) in [(next, CONFIG), (original, transient.as_str())] {
-                let mut pipe = std::fs::OpenOptions::new().write(true).open(&config).unwrap();
-                std::fs::rename(replacement, &config).unwrap();
-                pipe.write_all(text.as_bytes()).unwrap();
-            }
-        });
+        let writer = serve_config(&files, &[CONFIG, REPLACEMENT]);
         let result = files.save(&workflow, Some("DEEP"), &snapshot, &Omp(true)).await;
         writer.join().unwrap();
         assert_eq!(result.unwrap_err().code, Errc::Conflict);
@@ -152,6 +159,28 @@ async fn transient_selector_during_save_cannot_turn_an_edit_into_a_no_op() {
         files.save(&workflow, Some("DEEP"), &snapshot, &Omp(true)).await.unwrap();
         assert_eq!(find(&files, "DEEP").0, workflow);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_cannot_adopt_a_replacement_role_as_its_write_baseline() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let (_dir, files) = setup(DEEP, CONFIG);
+    let (_, snapshot) = find(&files, "DEEP");
+    // The replacement appears during Delete, disappears through validation,
+    // then returns at the final checked write. Only CONFIG was confirmed.
+    std::fs::write(&files.config, REPLACEMENT).unwrap();
+    let writer = serve_config(&files, &[CONFIG, REPLACEMENT, CONFIG, CONFIG, CONFIG]);
+    let result = files.delete("DEEP", &snapshot, &Omp(true)).await;
+    // An early conflict leaves some of the simulated reads unused.
+    while files.config.metadata().unwrap().file_type().is_fifo() {
+        read(&files.config);
+    }
+    writer.join().unwrap();
+    assert_eq!(result.unwrap_err().code, Errc::Conflict);
+    assert_eq!(read(&files.config), REPLACEMENT);
+    assert_eq!(read(&files.rules), DEEP);
 }
 
 #[tokio::test]
