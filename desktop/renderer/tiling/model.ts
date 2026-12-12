@@ -50,7 +50,7 @@ export const TILE_CATALOG = [
 export type BuiltinTile = (typeof TILE_CATALOG)[number]['id'];
 export const BUILTIN_TILES: readonly BuiltinTile[] = TILE_CATALOG.map(entry => entry.id);
 
-// Legacy tile IDs used when decoding Electron layouts or applying Rust profile layouts.
+// Legacy tile IDs used when decoding Electron layouts or applying profile layouts.
 export const LEGACY_TILE_IDS: Readonly<Record<string, BuiltinTile>> = {
   'screen.decisions': 'decisions',
 };
@@ -680,7 +680,7 @@ export function profileLayoutToElectronLayout(
 }
 
 /**
- * Converts an Electron layout into a profile layout the Rust app can read: legacy IDs are
+ * Converts an Electron layout into the stored profile format: legacy IDs are
  * restored and user tile instances become `tile.<id>` tabs.
  */
 export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout {
@@ -728,7 +728,7 @@ export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout
 
 /**
  * The layout to store when leaving a profile. An untouched layout returns nothing, so a
- * switch never rewrites Rust-only detached windows or tabs this app does not know.
+ * switch never rewrites unsupported detached windows or tabs this app does not know.
  */
 export function profileLayoutForSave(layout: LayoutState | undefined, dirty: boolean): ProfileLayout | undefined {
   return layout && dirty ? electronLayoutToProfileLayout(layout) : undefined;

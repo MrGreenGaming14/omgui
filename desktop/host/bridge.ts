@@ -170,6 +170,13 @@ export function createOmguiBridge(
     withdrawQueuedMessage: (...args: unknown[]) => invoke(requests.withdrawQueuedMessage, args),
     interrupt: (...args: unknown[]) => invoke(requests.interrupt, args),
     answer: (...args: unknown[]) => invoke(requests.answer, args),
+    backgroundMode: (...args: unknown[]) => invoke(requests.backgroundMode, args),
+    setBackgroundMode: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.setBackgroundMode, args)
+      : Promise.reject(new Error('Changing background mode requires a user gesture.')),
+    quitApp: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.quitApp, args)
+      : Promise.reject(new Error('Quitting requires a user gesture.')),
     loadLayout: (...args: unknown[]) => invoke(requests.loadLayout, args),
     saveLayout: (...args: unknown[]) => invoke(requests.saveLayout, args),
     userTiles: (...args: unknown[]) => invoke(requests.userTiles, args),

@@ -12,7 +12,7 @@ fn theme(id: &str, table: &str, extends: Option<&str>) -> UserTheme {
     }
 }
 
-fn resolved(chain: &[UserTheme], overrides: &toml::Table) -> TokenSet {
+fn resolved(chain: &[&UserTheme], overrides: &toml::Table) -> TokenSet {
     let mut set = (*builtin_tokens(Variant::Dark)).clone();
     for theme in chain {
         let _ = set.apply_table(&theme.table);
@@ -30,18 +30,18 @@ fn expect(fields: &[Field], name: &str, value: &str, source: &str) {
 #[test]
 fn precedence_is_per_field_and_uses_the_state_slot_before_the_layer() {
     let chain = [
-        theme("root", r#"
+        &theme("root", r#"
                 [style.button.secondary.hover]
                 bg = "accent@hover"
                 "border.width" = 2
                 [style.button.secondary.base]
                 padding = 8
             "#, None),
-        theme("middle", r#"
+        &theme("middle", r#"
                 [alpha]
                 hover = 0.4
             "#, Some("root")),
-        theme("active", r##"
+        &theme("active", r##"
                 [color]
                 accent = "#112233"
                 [style.button.secondary.hover]
@@ -73,7 +73,7 @@ fn precedence_is_per_field_and_uses_the_state_slot_before_the_layer() {
 
 #[test]
 fn syntax_color_reports_the_terminal_override_only_when_it_supplies_the_color() {
-    let chain = [theme("paper", r##"
+    let chain = [&theme("paper", r##"
             [style.button.secondary.base]
             fg = "syntax.keyword"
         "##, None)];
@@ -91,7 +91,7 @@ fn syntax_color_reports_the_terminal_override_only_when_it_supplies_the_color() 
 
 #[test]
 fn editor_hover_uses_the_input_base_until_an_editor_hover_entry_exists() {
-    let chain = [theme("blue", r##"
+    let chain = [&theme("blue", r##"
             [style.input.base]
             border = "#123456"
             [style.input.hover]
@@ -109,7 +109,7 @@ fn editor_hover_uses_the_input_base_until_an_editor_hover_entry_exists() {
 
 #[test]
 fn selected_hover_combines_selected_fields_with_hover_feedback() {
-    let chain = [theme("blue", r##"
+    let chain = [&theme("blue", r##"
             [style.button.tab.selected]
             border = "#003399"
             bg = "#112233"
@@ -134,7 +134,7 @@ fn selected_hover_combines_selected_fields_with_hover_feedback() {
 
 #[test]
 fn disabled_fields_win_over_pointer_and_focus_feedback_but_keep_selection() {
-    let chain = [theme("blue", r##"
+    let chain = [&theme("blue", r##"
             [style.button.tab.selected]
             bg = "#112233"
             [style.button.tab.selected_hover]

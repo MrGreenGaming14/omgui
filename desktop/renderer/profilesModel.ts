@@ -1,6 +1,6 @@
 import type {ProfileBar, ProfileButton, ProfilePlace, ProfileSummary} from '../shared/profiles';
 
-/** The composer bar the Rust app keeps visible in its compact composer. */
+/** The profile bar shown in the compact composer. */
 export const PINNED_COMPOSER_BAR = 'pinned';
 
 export const BAR_PLACE_LABELS: Record<ProfilePlace, string> = {
@@ -9,7 +9,7 @@ export const BAR_PLACE_LABELS: Record<ProfilePlace, string> = {
   tile: 'Tile',
 };
 
-/** The Rust editor's ID derivation: lowercase ASCII words joined by hyphens. */
+/** Derive IDs from lowercase ASCII words joined by hyphens. */
 export function deriveControlId(label: string): string {
   return label
     .toLowerCase()

@@ -1,5 +1,6 @@
 [
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "core (omgui-core, omgui-adapter, omgui-surface, omgui-xml, omgui-rewind, omgui-journal, omgui-bus, omgui-config, omgui-exec)",
   "current_lines": 9667,
   "target_lines": 3800,
@@ -96,6 +97,7 @@
   "theming_seams": "This cluster has no widgets, but it owns the theme setting and the contract crates. (1) Replace the closed `omgui_config::Theme { System, Dark, Light }` enum (schema.rs; mapped by hand at omgui/src/app.rs:1421-1435) with `Appearance { theme: ThemeRef(String), overrides: toml::Table }`. Config only names a theme: \\\"system\\\", \\\"dark\\\", \\\"light\\\", or later a user script path. The UI theme layer resolves the name through a `ThemeProvider` registry, so a later scripting language just registers another provider. Config never contains colors, spacing or fonts. Keep the `overrides` table opaque so the future language can store token overrides without a config schema change, which also preserves unknown keys. (2) The generic `Registry<A>` in omgui-contracts should be reusable for `Registry<dyn ThemeProvider>` so theme sources plug in exactly like harness adapters. (3) Do not put any style data in omgui-core's DOM schema. Presentation hints that harnesses emit stay as `x-` extension attributes and are interpreted only by the UI theme layer. (4) The config watcher/store should expose a change notification for `appearance`, so a theme script can hot-reload without the UI polling config."
  },
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "adapters (omgui-adapter-claude, -codex, -opencode, -acp, -omp, -omp2, omgui-omp-rpc, omgui-adapter-testkit, omgui-features)",
   "current_lines": 30337,
   "target_lines": 9600,
@@ -188,6 +190,7 @@
   "theming_seams": "This cluster has no UI, so it has no colors or styles to move into a theme layer (spot checks confirmed none). The theming seam matters here in two places:\n\n1. Adapters must emit semantic data only (ElementKind, status enums, the `kind=thinking` attribute, decision kinds), never presentation hints. Keep stop-reason and status strings as typed enums in omgui-core so a future theme script can style by semantic state (`call[status=error]`, `message[kind=thinking]`, `decision[kind=approval]`) through one token registry in the UI layer.\n\n2. Harness identity and labels move into the HarnessFactory registry (`id`, `label`, and an optional `icon_token: &'static str` such as \"harness.claude\"). The UI then resolves harness badges and colors through the theme token registry, instead of omgui hardcoding per-harness strings (services/harness.rs KNOWN and the per-harness descriptions at areas/harness/mod.rs:323).\n\nNothing in this cluster should import iced or define colors."
  },
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "tools (omgui-mcp, omgui-remote, omgui-omp-bridge, omgui-sandbox, omgui-sandbox-stub)",
   "current_lines": 15696,
   "target_lines": 5000,
@@ -291,6 +294,7 @@
   "theming_seams": "This cluster has no widgets, so it needs no theme tokens of its own. Its job is not to bake presentation decisions in, so a later theme or script layer controls them:\n\n1) No formatted UI text in the domain. ports.rs Prompt::title and body (:95, :111) become a structured PromptView (kind, action, host, target, detail, fingerprint, previous keys). The UI turns these into text and styles them with semantic tokens such as `prompt.danger` for HostKeyChange::Changed and `prompt.warning` for approvals.\n\n2) Status enums are the semantic hooks.\n- omgui_mcp::Status (Starting, Running, Error, Stopped)\n- omgui_sandbox::Availability (Ready, Unconfigured, Unavailable)\n- omgui_sandbox::RunState\n- omgui_remote::audit::Outcome (Ok, Error, Refused, Denied, Cancelled, TimedOut)\n\nEach exposes a stable `fn semantic(&self) -> Semantic { Ok, Warn, Error, Muted, Busy }` or a stable string key via strum, which the UI maps through the token registry. Widgets never match variants to colors directly.\n\n3) Tool descriptions, prompt preambles (sandbox worker PREAMBLE, bridge instructions) and provider describe() strings are content, not style. Keep them as consts in one `text.rs` per crate so a future script layer can override them through a registry if wanted.\n\n4) Provider and tool registries (ProviderRegistry, ToolSet) expose stable kind keys (SandboxKind via strum, tool NAME consts). A theming or scripting layer can then attach icons, labels and colors by key without touching these crates.\n\n5) Keep these crates free of iced and any UI dependency, so the token layer stays in the UI cluster."
  },
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "surfaces (omgui-surface-proto, omgui-surface-browser, omgui-surface-docs, omgui-surface-rfb, omgui-surface-bench, omgui-surface-hub, omgui-ui-surface)",
   "current_lines": 24151,
   "target_lines": 8000,
@@ -391,6 +395,7 @@
   "theming_seams": "- Introduce `trait SurfaceTheme` in omgui-ui-surface/src/theme.rs as a thin adapter over the workspace theme/token registry (omgui-ui-shell). It should expose:\n  - text sizes: `text_size(TextRole::{Body, Caption, Title})`\n  - spacing: `space(Space::{Xs, S, M, L})`\n  - paddings: `padding(Pad::Chip | Row | Section)`\n  - colors: `color(Token::{Warning, Danger, Muted, Accent, CursorRing, CursorFill, CursorStroke})`\n  - stroke widths: `stroke(Stroke::Cursor | Ring)`\n  - widget styles: `button(ButtonRole::{Action, Chip, Toggle})` and `badge(BadgeRole::{Latency { over_budget }, Server})`\n- Today's style.rs functions become the default implementation reading theme.extended_palette() plus shell tokens. A future theming script only needs to provide a different token registry; no widget code changes.\n- Every widget in panel, launcher, picker, viewer and tab takes `&dyn SurfaceTheme` (or reads it from the shell context). Literal f32 sizes, padding arrays and Color values are removed from these files: the panel.rs paddings [6,8]/[4,8], spacings 18/14/6/4 and sizes 13/12/14, picker.rs Length::Fixed(176.0), and the viewer.rs cursor alphas and stroke widths.\n- Icons by surface kind: replace the strip() string match on 'vm'/'browser' with a `SurfaceKindStyle` lookup keyed by provider name. A theme can then remap icons.\n- Document rendering (docs raster: Color::GRAY, LIGHT_GRAY and HEADER; xlsx grid colors; pptx placeholder fills; docx heading sizes 26/20/16/14/12):\n  - This is content rendering, not chrome, but it should still be injectable. Add `struct DocPalette { page_bg, ink, rule, header_bg, placeholder }` and `struct DocTypography { heading_sizes: [f32;5], body, line_height }`, passed through `Fonts`/render options instead of module constants.\n  - The UI side builds them from theme tokens, so a dark document mode or a themed spreadsheet grid comes for free later.\n- Back-end crates (browser, vnc, hub) have no styling and stay theme-free."
  },
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "p2p_updater (omgui-identity, omgui-grants, omgui-net, omgui-share, omgui-node, omgui-updater, omgui-ui-peers, omgui-ui-updates)",
   "current_lines": 18283,
   "target_lines": 5800,
@@ -503,6 +508,7 @@
   "theming_seams": "Both UI crates must stop owning any styles. Today they hardcode the following:\n- omgui-ui-peers/src/style.rs alphas 0.6 and 0.4, radius 6.0 and scrollbar width 4.\n- omgui-ui-updates/src/style.rs BODY 14, SMALL 12 and NOTE 13, alpha 0.08 and dot size 6.\n- Inline widths in omgui-ui-updates lib.rs (110, 180, 90, 220) and padding in omgui-ui-peers lib.rs ([4,8], [10,0], 80.0).\n\nProposed seams:\n- Promote omgui-ui-shell's style::Tokens (theme.rs:166) into a shared theme crate, referred to here as omgui-ui-theme, behind a lookup `fn tokens(theme: &Theme) -> &Tokens`. That crate is the only place a future theme script writes.\n- Extend Tokens with these groups:\n  - type scale: body, small, note, header.\n  - spacing scale: xs, s, m, l.\n  - radii: card, pill, dot.\n  - alphas: muted, disabled, tint.\n  - semantic colors: good, attention, bad, neutral.\n  - layout widths: label column, value column, list width.\n- Widgets get their look only from named style roles, through a StyleRole enum or a registry keyed by role name (\"card\", \"button.flat\", \"button.danger\", \"dot.good\"). A theme script can then override a role without code changes. The shared Tone enum maps to semantic color tokens, never to palette fields directly.\n- User-facing strings stay in the view code for now. The same registry approach could later hold copy, but that is out of scope.\n- Non-UI crates in this cluster (omgui-p2p, omgui-trust, omgui-updater) must expose no presentation data. Snapshot types carry enums such as Availability and Standing, never display strings or colors, so the UI side and its theme decide how they look. In particular, the availability() text mapping in omgui-node/src/ui.rs moves to the app adapter."
  },
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "models_projects (omgui-models, omgui-projects, omgui-ui-models, omgui-ui-projects)",
   "current_lines": 17209,
   "target_lines": 5500,
@@ -612,6 +618,7 @@
   "theming_seams": "- No widget in this cluster may name a number or color. All values go through the shared kit: `tokens.space(Space::M)`, `TextSize::Note`, `ColorToken::Muted`, and style functions resolved by `StyleId` (Card, Popup, ErrorBox, ListRow, FlatButton, DangerButton, Input, Editor, Scrollbar, Selected, StatusDot{on}).\n- Concretely: delete omgui-ui-models/style.rs and omgui-ui-projects/style.rs, and replace the literals in settings.rs, picker.rs (420x360), screen.rs (CONTENT_WIDTH 760, editor 140) and chip.rs (padding [4,6]) with named layout tokens such as `Size::PopupWidth` and `Size::ContentWidth`.\n- Screens receive `&Theme` only through iced's style closures and never construct Colors.\n- Compose the generic components (ListEditor, Form, Section) so that a future script can restyle or re-space every settings screen by overriding the token and style registry, without code changes.\n- Domain crates (omgui-models, omgui-projects) contain no presentation at all.\n- User-facing strings that are really content stay in code. Instructions text and placeholders can move to a const table so a later localisation or theme layer can override them."
  },
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "ui (omgui-ui-shell, omgui-ui-chat, omgui-ui-composer, omgui-ui-decisions, omgui-ui-panel, omgui-ui-terminal, omgui-ui-palette, omgui-ui-tools, omgui-ui-icons)",
   "current_lines": 26320,
   "target_lines": 8500,
@@ -707,6 +714,7 @@
   "theming_seam": "All visual values are resolved through one TokenSet that sits behind a ThemeSource trait in omgui-ui-kit::theme. Widgets never contain hex colors, alpha literals, radii, font sizes or padding literals. They call role-based lookups: `t.color(ColorRole::Text2)`, `t.size(SizeRole::Small)`, `t.space(SpaceRole::Sm)`, `t.radius(RadiusRole::Card)`, or a style recipe such as `style::button(ButtonKind::Ghost)`, `style::container(Surface::Card)` or `style::text(Tone::Muted)`.\n\nRoles are closed enums with stable string names via `as_str`/`FromStr`. A future theming script can therefore address them by name (for example `button.ghost.hover.bg = text2 @ 0.1`) without touching widget code.\n\nBuiltinTheme provides today's dark and light sets. The iced Palette is derived from the TokenSet (not the reverse), so iced built-in widgets follow the same source.\n\nshell::theme::State owns the current `Arc<dyn ThemeSource>` and the Light/Dark variant, and publishes the active TokenSet to a global registry that style closures read, because iced style fns only receive `&iced::Theme`. It also emits a ThemeChanged event so components holding precomputed looks can rebuild them: chat Look/markdown Settings, the decisions markdown settings and the terminal TermPalette, which must take its ANSI base colors from tokens (TermRole slots) and not hue-rotate the iced palette ad hoc.\n\nComponent-level overrides can later be expressed as a `StyleKey` (component, part, state) lookup layered over roles. The recipe functions take that key, so a script can restyle `sidebar.row.selected` without new code.\n\nIcons stay tint-by-role: `icon(Icon, SizeRole, Tone)`."
  },
  {
+  "historical_snapshot": "a0bd80b3",
   "cluster": "app (omgui)",
   "current_lines": 19605,
   "target_lines": 6500,

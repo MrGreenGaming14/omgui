@@ -629,7 +629,7 @@ fn edit_active(data_dir: &Path, what: &str, change: impl FnOnce(&mut Profile) ->
 }
 
 /// Adds `button`, or replaces `previous`, and makes `bars` exactly the bars that hold it.
-/// A renamed button keeps its slots in every bar, like the Rust editor.
+/// A renamed button keeps its slots in every bar.
 fn apply_button(profile: &mut Profile, previous: Option<&str>, button: Button, bars: &[String]) -> Result<()> {
     let index = match previous {
         Some(prev) => profile.buttons.iter().position(|existing| existing.id == prev)

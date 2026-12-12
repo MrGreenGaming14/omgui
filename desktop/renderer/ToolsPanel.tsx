@@ -347,7 +347,8 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
       {GUEST_FIELDS.map(([key, label]) => <TextInput key={key} htmlName={key} label={label} width="100%"
         value={draft[key]} isDisabled={busy} autoComplete="off"
         onChange={value => {setDirty(true); setDraft(current => current && {...current, [key]: value});}} />)}
-      <Text as="span" type="inherit" color="inherit" className="tools-field-label">Saved SSH hosts (Iced only)</Text>
+      <Text as="span" type="inherit" color="inherit" className="tools-field-label">Saved SSH hosts</Text>
+      <Note>These aliases are saved in your configuration. Desktop sessions cannot run sandbox workers over SSH.</Note>
       {draft.sshHosts.length === 0 ? <Note>No SSH hosts saved for sandbox runs.</Note> : <ul className="tools-chips">{draft.sshHosts.map(alias =>
         <li key={alias}><Text as="span" type="inherit" color="inherit">{alias}</Text><Button size="sm" variant="ghost" label={`Remove ${alias}`} isDisabled={busy}
           onClick={() => {setDirty(true); setDraft({...draft, sshHosts: draft.sshHosts.filter(item => item !== alias)});}} /></li>)}</ul>}

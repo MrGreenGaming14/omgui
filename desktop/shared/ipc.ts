@@ -383,6 +383,12 @@ export const requests = {
   withdrawQueuedMessage: request('withdrawQueuedMessage', 2, parseDeliveryReceipt),
   interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
   answer: request('answer', 4, parseAnswer),
+  backgroundMode: request<[]>('backgroundMode', 0, () => []),
+  setBackgroundMode: request<[boolean]>('setBackgroundMode', 1, ([enabled]) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('Invalid background mode');
+    return [enabled];
+  }),
+  quitApp: request<[]>('quitApp', 0, () => []),
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
   authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),

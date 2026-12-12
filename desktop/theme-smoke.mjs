@@ -139,6 +139,10 @@ export async function exerciseTheme(window, detached, data, draft, {clickButton,
   await writeFile(parent, draw('#3b2052', '#4c265e'));
   await colors('rgb(59, 32, 82)', 'rgb(76, 38, 94)');
   await screenshot(main, 'theme-after');
+  // Settings brought the main window to the front. Give the occluded child
+  // a compositor frame before asking Chromium to capture its surface.
+  detached.focus();
+  await settledPaint(child);
   await screenshot(child, 'theme-detached');
   assert.equal(main.getOSProcessId(), mainPid);
   assert.equal(child.getOSProcessId(), childPid);

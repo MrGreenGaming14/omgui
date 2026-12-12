@@ -235,6 +235,9 @@ export interface OmguiApi extends FeatureApi {
   withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
+  backgroundMode(): Promise<boolean>;
+  setBackgroundMode(enabled: boolean): Promise<void>;
+  quitApp(): Promise<void>;
   loadLayout(): Promise<unknown>;
   saveLayout(state: unknown): Promise<void>;
   authorizeTileWindow(tile: Tile): string | null;

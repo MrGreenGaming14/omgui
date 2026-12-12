@@ -17,8 +17,7 @@ use tokio::sync::Mutex;
 use crate::operation_error;
 use crate::runtime::{Lease, blocking, exclusive};
 
-// Do not share the Iced updater's pending swaps or reuse its staged payloads.
-// An Iced launcher can still activate the first Electron release in its own store.
+// Keep authenticated desktop updates separate from older launchers' pending swaps and staged payloads.
 const STORE: &str = "electron-updates";
 const BUILD: &str = env!("CARGO_PKG_VERSION");
 

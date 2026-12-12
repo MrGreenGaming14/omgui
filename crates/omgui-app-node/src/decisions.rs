@@ -361,6 +361,10 @@ mod tests {
         let dom = journal("omp", vec![approval, turn, call, input]);
         let cards = pending(&dom);
         assert_eq!(cards[0]["target"], "/workspace/proj/src/main.rs:1", "the exact argument is shown verbatim");
+        assert_eq!(cards[0]["body"], concat!(
+            "Allow tool: read\nPath: /workspace/proj",
+            "\n\nTool arguments:\n{\"path\":\"/workspace/proj/src/main.rs:1\"}"
+        ), "the File row is separate from the grant scope and arguments");
         assert_eq!(cards[0]["sessionScope"], "directory: /workspace/proj");
         assert_eq!((cards[0]["status"].clone(), cards[0]["reason"].clone()), (json!("waiting"), Value::Null));
 

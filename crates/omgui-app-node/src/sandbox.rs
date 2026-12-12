@@ -116,7 +116,7 @@ fn load(lease: &Lease) -> Result<SandboxSettings> {
 fn desktop_status(mut status: ProviderStatus) -> ProviderStatus {
     let reason = match status.kind {
         SandboxKind::Local | SandboxKind::Docker | SandboxKind::Firecracker | SandboxKind::Vm => None,
-        SandboxKind::Ssh => Some("Desktop sessions don't run sandbox workers over SSH: their commands can't be reviewed or audited here. Use the Iced app for SSH sandboxes."),
+        SandboxKind::Ssh => Some("Desktop sessions don't run sandbox workers over SSH: their commands can't be reviewed or audited here."),
         SandboxKind::Peer => Some("Peer sandbox runs need a peer grant and the peer service, which desktop sessions don't start."),
     };
     if let Some(reason) = reason {

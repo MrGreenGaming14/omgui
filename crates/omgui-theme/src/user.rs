@@ -1,5 +1,5 @@
 use super::tokens::{TokenSet, color_value, export_font, flatten, override_value};
-use super::{ColorRole, THEMES, TextRole, Variant, builtin_tokens, resolve};
+use super::{ColorRole, THEMES, TextRole, Variant, builtin_tokens};
 use omgui_settings::app::{Appearance, ThemeRef};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -7,11 +7,6 @@ use std::io::{self, Read, Write};
 use omgui_util::error::{Context, Errc, Error, Result};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-#[cfg(any(test, feature = "testing"))]
-use std::cell::RefCell;
-#[cfg(not(any(test, feature = "testing")))]
-use std::sync::{LazyLock, RwLock};
 
 /// Override kinds `save_as_theme` always moves into the new theme.
 const LOOK_KINDS: &[&str] = &["color", "radius", "alpha", "style"];
@@ -41,60 +36,35 @@ pub struct UserTheme {
     pub extends: Option<String>,
 }
 
-#[cfg(any(test, feature = "testing"))]
-thread_local! {
-    static USERS: RefCell<Option<Vec<UserTheme>>> = RefCell::new(None);
+/// A validated snapshot of one themes directory. Rescan after changing files.
+#[derive(Debug, Default)]
+pub struct ThemeCatalog {
+    themes: Vec<UserTheme>,
 }
 
-#[cfg(not(any(test, feature = "testing")))]
-static USERS: LazyLock<RwLock<Option<Vec<UserTheme>>>> = LazyLock::new(|| RwLock::new(None));
+impl ThemeCatalog {
+    pub fn user_themes(&self) -> &[UserTheme] { &self.themes }
 
-fn with_users<R>(f: impl FnOnce(&[UserTheme]) -> R) -> R {
-    #[cfg(any(test, feature = "testing"))]
-    { USERS.with(|u| f(u.borrow().as_deref().unwrap_or_default())) }
-    #[cfg(not(any(test, feature = "testing")))]
-    { f(USERS.read().unwrap_or_else(|e| e.into_inner()).as_deref().unwrap_or_default()) }
-}
-
-fn set_users(v: Option<Vec<UserTheme>>) {
-    #[cfg(any(test, feature = "testing"))]
-    {
-        USERS.with(|u| *u.borrow_mut() = v)
+    fn user_theme(&self, id: &str) -> Option<&UserTheme> {
+        self.themes.binary_search_by(|t| t.id.as_str().cmp(id)).ok().map(|i| &self.themes[i])
     }
-    #[cfg(not(any(test, feature = "testing")))]
-    {
-        *USERS.write().unwrap_or_else(|e| e.into_inner()) = v
-    }
-}
 
-pub fn user_themes() -> Vec<UserTheme> { with_users(<[UserTheme]>::to_vec) }
-
-pub(super) fn user_theme(id: &str) -> Option<UserTheme> { with_users(|themes| themes.iter().find(|t| t.id == id).cloned()) }
-/// The chain of themes `id` inherits from, root (deepest ancestor) first, active theme last.
-pub fn theme_chain(id: &str) -> Vec<UserTheme> {
-    with_users(|themes| {
-        let ext_of: HashMap<&str, Option<&str>> = themes.iter().map(|t| (t.id.as_str(), t.extends.as_deref())).collect();
-        let mut chain: Vec<UserTheme> = Vec::new();
-        let mut seen = HashSet::new();
-        let mut cur = Some(id);
-        while let Some(c) = cur {
-            if !seen.insert(c) { break }
-            match themes.iter().find(|t| t.id == c) {
-                Some(t) => chain.push(t.clone()),
-                None => break,
-            }
-            cur = ext_of.get(c).copied().flatten();
+    /// The scan excludes cycles and missing parents. Return root first and active theme last.
+    pub fn theme_chain(&self, id: &str) -> Vec<&UserTheme> {
+        let mut chain = Vec::new();
+        let mut current = self.user_theme(id);
+        while let Some(theme) = current {
+            chain.push(theme);
+            current = theme.extends.as_deref().and_then(|parent| self.user_theme(parent));
         }
         chain.reverse();
         chain
-    })
-}
+    }
 
-/// Ids of user themes that extend `id` directly or transitively, sorted.
-pub fn theme_children(id: &str) -> Vec<String> {
-    with_users(|themes| {
+    /// Ids of user themes that extend `id` directly or transitively, sorted.
+    pub fn theme_children(&self, id: &str) -> Vec<String> {
         let mut kids: HashMap<&str, Vec<&str>> = HashMap::new();
-        for t in themes {
+        for t in &self.themes {
             if let Some(p) = t.extends.as_deref() {
                 kids.entry(p).or_default().push(t.id.as_str());
             }
@@ -108,21 +78,23 @@ pub fn theme_children(id: &str) -> Vec<String> {
         }
         out.sort();
         out
-    })
-}
+    }
 
-pub fn theme_choices() -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = THEMES.iter().map(|(id, name, _)| (id.to_string(), name.to_string())).collect();
-    with_users(|themes| out.extend(themes.iter().map(|t| (t.id.clone(), t.name.clone()))));
-    out
-}
+    pub fn theme_choices(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = THEMES.iter().map(|(id, name, _)| (id.to_string(), name.to_string())).collect();
+        out.extend(self.themes.iter().map(|t| (t.id.clone(), t.name.clone())));
+        out
+    }
 
-/// Every font file the scanned user themes ship.
-pub fn theme_font_files() -> Vec<PathBuf> { with_users(|themes| themes.iter().flat_map(|t| &t.fonts).cloned().collect()) }
+    /// Every font file the scanned user themes ship.
+    pub fn theme_font_files(&self) -> Vec<PathBuf> {
+        self.themes.iter().flat_map(|t| &t.fonts).cloned().collect()
+    }
 
-/// The value user theme `id` sets for the dotted `key`, if it sets one.
-pub fn theme_value(id: &str, key: &str) -> Option<toml::Value> {
-    with_users(|themes| themes.iter().find(|t| t.id == id).and_then(|t| override_value(&t.table, key).cloned()))
+    /// The value user theme `id` sets for the dotted `key`, if it sets one.
+    pub fn theme_value(&self, id: &str, key: &str) -> Option<toml::Value> {
+        override_value(&self.user_theme(id)?.table, key).cloned()
+    }
 }
 
 /// The newest modification time of the themes folder, its entries, and each theme folder's `theme.toml`,
@@ -222,105 +194,106 @@ pub fn local_paths(dir: &Path, limit: usize) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub fn scan_themes(dir: &Path) -> Vec<String> {
-    let mut notices = Vec::new();
-    let mut themes = Vec::new();
-    let entries = match local_paths(dir, MAX_THEMES) {
-        Ok(entries) => entries,
-        Err(e) => {
-            notices.push(format!("can't scan themes in {}: {e}", dir.display()));
-            Vec::new()
-        }
-    };
-    if !entries.is_empty() {
-        let files: Vec<&Path> = entries.iter().map(PathBuf::as_path).filter(|p| local_is_file(p) && p.extension().and_then(|e| e.to_str()) == Some("toml")).collect();
-        let folders: Vec<&Path> = entries.iter().map(PathBuf::as_path).filter(|p| local_is_dir(p) && local_is_file(&p.join(FOLDER_FILE))).collect();
-        let file_ids: Vec<&str> = files.iter().filter_map(|p| p.file_stem().and_then(|s| s.to_str())).collect();
-        for path in files {
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            themes.extend(load_theme(stem, path, &path.display().to_string(), None, Vec::new(), &mut notices));
-        }
-        for folder in folders {
-            let Some(id) = folder.file_name().and_then(|s| s.to_str()) else { continue };
-            let shown = folder.display().to_string();
-            if file_ids.contains(&id) {
-                notices.push(format!("theme folder `{shown}` skipped: theme file `{id}.toml` already uses id `{id}`"));
-                continue;
+impl ThemeCatalog {
+    pub fn scan(dir: &Path) -> (Self, Vec<String>) {
+        let mut notices = Vec::new();
+        let mut themes = Vec::new();
+        let entries = match local_paths(dir, MAX_THEMES) {
+            Ok(entries) => entries,
+            Err(e) => {
+                notices.push(format!("can't scan themes in {}: {e}", dir.display()));
+                Vec::new()
             }
-            let abs = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
-            let fonts = match asset_paths(&folder.join("fonts"), FONT_EXTENSIONS) {
-                Ok(fonts) => fonts,
-                Err(e) => {
-                    notices.push(format!("can't scan fonts in {shown}: {e}"));
-                    Vec::new()
+        };
+        if !entries.is_empty() {
+            let files: Vec<&Path> = entries.iter().map(PathBuf::as_path).filter(|p| local_is_file(p) && p.extension().and_then(|e| e.to_str()) == Some("toml")).collect();
+            let folders: Vec<&Path> = entries.iter().map(PathBuf::as_path).filter(|p| local_is_dir(p) && local_is_file(&p.join(FOLDER_FILE))).collect();
+            let file_ids: Vec<&str> = files.iter().filter_map(|p| p.file_stem().and_then(|s| s.to_str())).collect();
+            for path in files {
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                themes.extend(load_theme(stem, path, &path.display().to_string(), None, Vec::new(), &mut notices));
+            }
+            for folder in folders {
+                let Some(id) = folder.file_name().and_then(|s| s.to_str()) else { continue };
+                let shown = folder.display().to_string();
+                if file_ids.contains(&id) {
+                    notices.push(format!("theme folder `{shown}` skipped: theme file `{id}.toml` already uses id `{id}`"));
+                    continue;
                 }
-            };
-            themes.extend(load_theme(id, &folder.join(FOLDER_FILE), &shown, Some(abs), fonts, &mut notices));
-        }
-        themes.sort_by(|a, b| a.id.cmp(&b.id));
-    }
-    // Chain validation: cycles, missing parents, depth, then effective bases for extends themes.
-    let ext_of: HashMap<&str, Option<&str>> = themes.iter().map(|t| (t.id.as_str(), t.extends.as_deref())).collect();
-    let base_of: HashMap<&str, Variant> = themes.iter().map(|t| (t.id.as_str(), t.base)).collect();
-    let mut skipped: HashSet<String> = HashSet::new();
-    let mut handled: HashSet<String> = HashSet::new();
-    for t in &themes {
-        if handled.contains(&t.id) || ext_of.get(t.id.as_str()).copied().flatten().is_none() { continue }
-        let mut path: Vec<&str> = vec![t.id.as_str()];
-        let mut cur = ext_of.get(t.id.as_str()).copied().flatten();
-        let mut cycle: Option<Vec<&str>> = None;
-        while let Some(p) = cur {
-            if let Some(pos) = path.iter().position(|x| *x == p) {
-                let mut c = path[pos..].to_vec();
-                c.push(p);
-                cycle = Some(c);
-                break;
+                let abs = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+                let fonts = match asset_paths(&folder.join("fonts"), FONT_EXTENSIONS) {
+                    Ok(fonts) => fonts,
+                    Err(e) => {
+                        notices.push(format!("can't scan fonts in {shown}: {e}"));
+                        Vec::new()
+                    }
+                };
+                themes.extend(load_theme(id, &folder.join(FOLDER_FILE), &shown, Some(abs), fonts, &mut notices));
             }
-            path.push(p);
-            cur = ext_of.get(p).copied().flatten();
+            themes.sort_by(|a, b| a.id.cmp(&b.id));
         }
-        if let Some(c) = cycle {
-            for m in &c { handled.insert((*m).to_owned()); }
-            notices.push(format!("theme cycle: {}", c.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" -> ")));
-            for m in c { skipped.insert(m.to_owned()); }
-        }
-    }
-    for t in &themes {
-        if skipped.contains(&t.id) { continue }
-        let mut current = t.id.as_str();
-        while let Some(parent) = ext_of.get(current).copied().flatten() {
-            if !base_of.contains_key(parent) || skipped.contains(parent) {
-                notices.push(format!("theme `{}` skipped: extends `{parent}` not found", t.id));
-                skipped.insert(t.id.clone());
-                break;
+        // Chain validation: cycles, missing parents, depth, then effective bases for extends themes.
+        let ext_of: HashMap<&str, Option<&str>> = themes.iter().map(|t| (t.id.as_str(), t.extends.as_deref())).collect();
+        let base_of: HashMap<&str, Variant> = themes.iter().map(|t| (t.id.as_str(), t.base)).collect();
+        let mut skipped: HashSet<String> = HashSet::new();
+        let mut handled: HashSet<String> = HashSet::new();
+        for t in &themes {
+            if handled.contains(&t.id) || ext_of.get(t.id.as_str()).copied().flatten().is_none() { continue }
+            let mut path: Vec<&str> = vec![t.id.as_str()];
+            let mut cur = ext_of.get(t.id.as_str()).copied().flatten();
+            let mut cycle: Option<Vec<&str>> = None;
+            while let Some(p) = cur {
+                if let Some(pos) = path.iter().position(|x| *x == p) {
+                    let mut c = path[pos..].to_vec();
+                    c.push(p);
+                    cycle = Some(c);
+                    break;
+                }
+                path.push(p);
+                cur = ext_of.get(p).copied().flatten();
             }
-            current = parent;
-        }
-    }
-    for t in &themes {
-        if skipped.contains(&t.id) { continue }
-        let mut depth = 0usize;
-        let mut cur = Some(t.id.as_str());
-        while let Some(id) = cur {
-            depth += 1;
-            if depth > 8 {
-                notices.push(format!("theme `{}` skipped: extends chain deeper than 8", t.id));
-                skipped.insert(t.id.clone());
-                break;
+            if let Some(c) = cycle {
+                for m in &c { handled.insert((*m).to_owned()); }
+                notices.push(format!("theme cycle: {}", c.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" -> ")));
+                for m in c { skipped.insert(m.to_owned()); }
             }
-            cur = ext_of.get(id).copied().flatten();
         }
+        for t in &themes {
+            if skipped.contains(&t.id) { continue }
+            let mut current = t.id.as_str();
+            while let Some(parent) = ext_of.get(current).copied().flatten() {
+                if !base_of.contains_key(parent) || skipped.contains(parent) {
+                    notices.push(format!("theme `{}` skipped: extends `{parent}` not found", t.id));
+                    skipped.insert(t.id.clone());
+                    break;
+                }
+                current = parent;
+            }
+        }
+        for t in &themes {
+            if skipped.contains(&t.id) { continue }
+            let mut depth = 0usize;
+            let mut cur = Some(t.id.as_str());
+            while let Some(id) = cur {
+                depth += 1;
+                if depth > 8 {
+                    notices.push(format!("theme `{}` skipped: extends chain deeper than 8", t.id));
+                    skipped.insert(t.id.clone());
+                    break;
+                }
+                cur = ext_of.get(id).copied().flatten();
+            }
+        }
+        let bases: Vec<(usize, Variant)> = themes.iter().enumerate()
+            .filter(|(_, t)| !skipped.contains(&t.id) && t.extends.is_some())
+            .map(|(i, t)| (i, chain_base(&t.id, &ext_of, &base_of)))
+            .collect();
+        for (i, base) in bases {
+            themes[i].base = base;
+        }
+        themes.retain(|t| !skipped.contains(&t.id));
+        (Self { themes }, notices)
     }
-    let bases: Vec<(usize, Variant)> = themes.iter().enumerate()
-        .filter(|(_, t)| !skipped.contains(&t.id) && t.extends.is_some())
-        .map(|(i, t)| (i, chain_base(&t.id, &ext_of, &base_of)))
-        .collect();
-    for (i, base) in bases {
-        themes[i].base = base;
-    }
-    let themes: Vec<UserTheme> = themes.into_iter().filter(|t| !skipped.contains(&t.id)).collect();
-    set_users(Some(themes));
-    notices
 }
 
 /// Loads one theme's TOML; `shown` names the file or folder in notices.
@@ -412,7 +385,7 @@ fn icon_files(dir: Option<&Path>) -> Result<Vec<PathBuf>> {
     Ok(dir.map(|dir| asset_paths(dir, &["svg"])).transpose()?.unwrap_or_default())
 }
 
-/// Writes `table` plus `name`/`base` as a new theme named after `name`, rescans, and returns its id.
+/// Writes `table` plus `name` and the base variant unless it extends another theme.
 /// With fonts, images or icons, writes the folder form `<id>/theme.toml` and copies them into `<id>/fonts|images|icons/`.
 fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: toml::Table, fonts: &[PathBuf], images: &[PathBuf], icons: &[PathBuf]) -> Result<()> {
     if !valid_id(id) || THEMES.iter().any(|(builtin, ..)| *builtin == id) {
@@ -466,77 +439,78 @@ fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: to
             return Err(e);
         }
     }
-    scan_themes(dir);
     Ok(())
 }
 
-/// Saves the current theme plus the look overrides (and, with `include_sizing`, the font and sizing overrides)
-/// as a new user theme; returns its id and the appearance that selects it with the moved overrides removed.
-/// A source theme folder's fonts travel with the save, so the new theme stands alone on a fresh install.
-pub fn save_as_theme(dir: &Path, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<(String, Appearance)> {
-    let id = slug_free(dir, slugify(name));
-    save_as_theme_named(dir, &id, name, current, variant, include_sizing, extend).map(|appearance| (id, appearance))
-}
+impl ThemeCatalog {
+    /// Saves the current theme plus the look overrides (and, with `include_sizing`, the font and sizing overrides)
+    /// as a new user theme; returns its id and the appearance that selects it with the moved overrides removed.
+    /// A source theme folder's fonts travel with the save, so the new theme stands alone on a fresh install.
+    pub fn save_as_theme(&self, dir: &Path, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<(String, Appearance)> {
+        let id = slug_free(dir, slugify(name));
+        self.save_as_theme_named(dir, &id, name, current, variant, include_sizing, extend).map(|appearance| (id, appearance))
+    }
 
-pub fn save_as_theme_named(dir: &Path, id: &str, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<Appearance> {
-    let moved = |k: &str| {
-        let kind = k.split('.').next().unwrap_or("");
-        LOOK_KINDS.contains(&kind) || (include_sizing && SIZING_KINDS.contains(&kind))
-    };
-    let (final_set, _) = resolve(current, variant);
-    let chain = theme_chain(current.theme.as_str());
-    let extend = extend && !chain.is_empty();
-    if extend && chain.len() >= 8 { return Err(Error::new(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
-    let theme_only = (!chain.is_empty()).then(|| {
-        resolve(&Appearance { theme: current.theme.clone(), ..Appearance::default() }, variant).0
-    });
-    let mut table = toml::Table::new();
-    if extend {
-        table.insert("extends".into(), toml::Value::String(current.theme.as_str().to_owned()));
-    } else if !chain.is_empty() {
-        for theme in &chain {
-            let mut flat = Vec::new();
-            flatten("", &theme.table, &mut flat);
-            for (k, v) in flat {
-                if k.starts_with("font.") { continue; }
-                if let Some(ground) = k.strip_prefix("ground.") {
-                    let canonical = format!("window.ground.{ground}");
-                    if override_value(&theme.table, &canonical).is_none() { copy_key(&mut table, &final_set, canonical, v); }
-                    continue;
+    pub fn save_as_theme_named(&self, dir: &Path, id: &str, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<Appearance> {
+        let moved = |k: &str| {
+            let kind = k.split('.').next().unwrap_or("");
+            LOOK_KINDS.contains(&kind) || (include_sizing && SIZING_KINDS.contains(&kind))
+        };
+        let (final_set, _) = self.resolve(current, variant);
+        let chain = self.theme_chain(current.theme.as_str());
+        let extend = extend && !chain.is_empty();
+        if extend && chain.len() >= 8 { return Err(Error::new(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
+        let theme_only = (!chain.is_empty()).then(|| {
+            self.resolve(&Appearance { theme: current.theme.clone(), ..Appearance::default() }, variant).0
+        });
+        let mut table = toml::Table::new();
+        if extend {
+            table.insert("extends".into(), toml::Value::String(current.theme.as_str().to_owned()));
+        } else if !chain.is_empty() {
+            for theme in &chain {
+                let mut flat = Vec::new();
+                flatten("", &theme.table, &mut flat);
+                for (k, v) in flat {
+                    if k.starts_with("font.") { continue; }
+                    if let Some(ground) = k.strip_prefix("ground.") {
+                        let canonical = format!("window.ground.{ground}");
+                        if override_value(&theme.table, &canonical).is_none() { copy_key(&mut table, &final_set, canonical, v); }
+                        continue;
+                    }
+                    copy_key(&mut table, &final_set, k, v);
                 }
-                copy_key(&mut table, &final_set, k, v);
+            }
+            if let Some(image) = final_set.ground.as_ref().and_then(|g| g.image.as_ref()).and_then(|p| p.file_name()) {
+                table.insert("window.ground.image".into(), toml::Value::String(format!("images/{}", image.to_string_lossy())));
+            }
+            if final_set.icon.dir.is_some() {
+                table.insert("icon.set".into(), toml::Value::String("custom".into()));
             }
         }
-        if let Some(image) = final_set.ground.as_ref().and_then(|g| g.image.as_ref()).and_then(|p| p.file_name()) {
-            table.insert("window.ground.image".into(), toml::Value::String(format!("images/{}", image.to_string_lossy())));
+        if !extend && let Some(set) = if include_sizing { Some(&final_set) } else { theme_only.as_ref() } {
+            for role in TextRole::ALL {
+                table.insert(format!("font.{}", role.as_str()), export_font(set.font(*role)));
+            }
         }
-        if final_set.icon.dir.is_some() {
-            table.insert("icon.set".into(), toml::Value::String("custom".into()));
+        let mut flat = Vec::new();
+        flatten("", &current.overrides, &mut flat);
+        for (k, v) in flat.into_iter().filter(|(k, _)| moved(k)) {
+            if include_sizing && !extend && k.starts_with("font.") { continue }
+            copy_key(&mut table, &final_set, k, v);
         }
+        let builtin = builtin_tokens(final_set.variant);
+        let baseline = if extend { theme_only.as_ref().expect("extends a known theme") } else { &builtin };
+        let styles = final_set.export_styles(Some(baseline));
+        if !styles.is_empty() { table.insert("style".into(), toml::Value::Table(styles)); }
+        let images = (!extend).then(|| final_set.ground.as_ref()?.image.clone()).flatten();
+        let icons = if !extend { icon_files(theme_only.as_ref().and_then(|set| set.icon.dir.as_deref()))? } else { Vec::new() };
+        let fonts = if extend { &[][..] } else { &final_set.fonts[..] };
+        write_theme(dir, id, name, final_set.variant, table, fonts, images.as_slice(), &icons)?;
+        let mut appearance = current.clone();
+        appearance.theme = ThemeRef(id.to_owned());
+        appearance.overrides.retain(|k, _| !moved(k));
+        Ok(appearance)
     }
-    if !extend && let Some(set) = if include_sizing { Some(&final_set) } else { theme_only.as_ref() } {
-        for role in TextRole::ALL {
-            table.insert(format!("font.{}", role.as_str()), export_font(set.font(*role)));
-        }
-    }
-    let mut flat = Vec::new();
-    flatten("", &current.overrides, &mut flat);
-    for (k, v) in flat.into_iter().filter(|(k, _)| moved(k)) {
-        if include_sizing && !extend && k.starts_with("font.") { continue }
-        copy_key(&mut table, &final_set, k, v);
-    }
-    let builtin = builtin_tokens(final_set.variant);
-    let baseline = if extend { theme_only.as_ref().expect("extends a known theme") } else { &builtin };
-    let styles = final_set.export_styles(Some(baseline));
-    if !styles.is_empty() { table.insert("style".into(), toml::Value::Table(styles)); }
-    let images = (!extend).then(|| final_set.ground.as_ref()?.image.clone()).flatten();
-    let icons = if !extend { icon_files(theme_only.as_ref().and_then(|set| set.icon.dir.as_deref()))? } else { Vec::new() };
-    let fonts = if extend { &[][..] } else { &final_set.fonts[..] };
-    write_theme(dir, id, name, final_set.variant, table, fonts, images.as_slice(), &icons)?;
-    let mut appearance = current.clone();
-    appearance.theme = ThemeRef(id.to_owned());
-    appearance.overrides.retain(|k, _| !moved(k));
-    Ok(appearance)
 }
 
 /// Writes every resolved token of `set` as a new theme named `name` (based on `set.variant`); returns its id.
@@ -586,7 +560,6 @@ pub fn delete_theme(dir: &Path, id: &str) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    scan_themes(dir);
     Ok(())
 }
 

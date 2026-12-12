@@ -1,6 +1,6 @@
 [package]
 name = "omgui-button-script"
-description = "Iced-free compiler and shell runner for profile button steps and Rhai scripts"
+description = "Compiler and shell runner for profile button steps and Rhai scripts"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

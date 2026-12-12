@@ -143,6 +143,24 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   contents.copy();
   await waitFor(async () => (await clipboard.readText()) === draft, () => 'Could not copy the stale draft');
   await screenshot(contents, 'notes-stale');
+
+  // Once the external edit is reverted, retry the retained draft without reloading.
+  await writeFile(notePath, original);
+  await clickButton(contents, 'Save', 'notes');
+  await expectPage(contents, 'retry cleared the conflict', ({notes}) =>
+    notes?.innerText.includes('All changes saved') && !notes.querySelector('[role="alert"]'));
+  assert.equal(await readFile(notePath, 'utf8'), draft);
+  await edit(contents, original, false);
+  await clickButton(contents, 'Save', 'notes');
+  await expectPage(contents, 'later edits use the revision from the retry', ({notes}) =>
+    notes?.innerText.includes('All changes saved'));
+  assert.equal(await readFile(notePath, 'utf8'), original);
+
+  await writeFile(notePath, external);
+  await edit(contents, draft, false);
+  await clickButton(contents, 'Save', 'notes');
+  await expectPage(contents, 'a fresh conflict before reloading', ({notes}) =>
+    notes?.querySelector('[role="alert"]')?.innerText.includes('changed on disk'));
   await clickButton(contents, 'Reload saved notes', 'notes');
   await waitNote(contents, external, false);
 

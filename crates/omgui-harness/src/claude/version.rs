@@ -74,7 +74,7 @@ pub(super) fn guidance(endpoint: Option<&str>, error: &str) -> Option<String> {
         return None;
     }
     let Some(endpoint) = endpoint else {
-        return Some("This Claude Code version is unsupported. Run claude update or select a newer executable in Harness settings.".into());
+        return Some("This Claude Code version is unsupported. Run claude update.".into());
     };
     let description = match version {
         Some(version) => format!("requires Claude Code version {}", version.as_str()),

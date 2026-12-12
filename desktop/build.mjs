@@ -42,3 +42,4 @@ await copyFile(new URL('renderer/LICENSE-LobeHub', desktop), new URL('dist/rende
 await copyFile(new URL('node_modules/temml/LICENSE', desktop), new URL('dist/renderer/assets/Temml-LICENSE.txt', desktop));
 await mkdir(new URL('dist/assets', desktop), {recursive: true});
 await copyFile(new URL('assets/omp.ico', desktop), new URL('dist/assets/omp.ico', desktop));
+await copyFile(new URL('assets/tray.png', desktop), new URL('dist/assets/tray.png', desktop));

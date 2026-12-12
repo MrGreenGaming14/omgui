@@ -46,10 +46,10 @@ function rustColor(name, mode, alpha = 1) {
   const modes = /^light-dark\((#[\da-f]{6,8}),\s*(#[\da-f]{6,8})\)$/i.exec(value);
   if (modes) value = modes[mode + 1];
   if (!/^#[\da-f]{6}([\da-f]{2})?$/i.test(value)) throw new Error(`${name}: unsupported native color ${value}`);
-  const rgb = value.slice(1, 7).toLowerCase();
+  const rgb = value.slice(1, 7).match(/../g).map(channel => Number.parseInt(channel, 16)).join(', ');
   const opacity = value.length === 9 ? `${Number.parseInt(value.slice(7), 16)}.0 / 255.0` : '';
-  const factor = [alpha === 1 ? '' : String(alpha), opacity].filter(Boolean).join(' * ');
-  return `color!(0x${rgb}${factor ? `, ${factor}` : ''})`;
+  const factor = [alpha === 1 ? '' : float(alpha), opacity].filter(Boolean).join(' * ');
+  return factor ? `Color::from_rgba8(${rgb}, ${factor})` : `Color::from_rgb8(${rgb})`;
 }
 
 function length(name) {
@@ -66,7 +66,7 @@ function lengths(name, roles, names) {
 const source = [
   `// Generated from @astryxdesign/theme-neutral ${version}. Run npm run theme:generate.`,
   'use super::{ColorRole as C, RadiusRole, SpaceRole, TextRole};',
-  'use iced::{Color, color};',
+  'use crate::model::Color;',
   '',
   'const fn colors(entries: [(C, Color); C::COUNT]) -> [Color; C::COUNT] {',
   '    let mut result = [Color::TRANSPARENT; C::COUNT];',

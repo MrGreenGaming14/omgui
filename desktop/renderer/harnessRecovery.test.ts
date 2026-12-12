@@ -10,7 +10,7 @@ test('executable recovery names the actual OMGUI override and keeps the useful d
     {id: 'claude-code', unavailableReason: '`claude` not found'},
     {id: 'codex', unavailableReason: '`codex` not found'},
     {id: 'omp', unavailableReason: '`/example/old-omp` not found'},
-    {id: 'antigravity', unavailableReason: 'agy: Could not start antigravity (spawn): the executable was not found. Install it or select its executable in Harness settings.'},
+    {id: 'antigravity', unavailableReason: 'agy: Could not start antigravity (spawn): the executable was not found.'},
   ]);
   assert.equal(recovery.get('claude-code')?.executableKey, 'claude-code');
   assert.match(recovery.get('claude-code')!.action, /Claude Code.*claude.*PATH/);
@@ -18,14 +18,8 @@ test('executable recovery names the actual OMGUI override and keeps the useful d
   assert.match(recovery.get('codex')!.action, /Codex.*codex.*PATH/);
   assert.match(recovery.get('omp')!.reason, /old-omp/);
   assert.match(recovery.get('antigravity')!.reason, /spawn.*executable was not found/);
-  assert.doesNotMatch(recovery.get('antigravity')!.reason, /Harness settings/);
+  assert.match(recovery.get('antigravity')!.action, /agy.*config\.toml/);
   assert.equal(recovery.get('antigravity')?.executableKey, 'antigravity');
-});
-
-test('unsupported Claude Code keeps its update advice without pointing at absent settings', () => {
-  const reason = 'This Claude Code version is unsupported. Run claude update or select a newer executable in Harness settings.';
-  assert.equal(harnessRecovery([{id: 'claude-code', unavailableReason: reason}]).get('claude-code')?.reason,
-    'This Claude Code version is unsupported. Run claude update.');
 });
 
 test('omp2 only recommends ordinary omp for an incompatible build when omp is listed as ready', () => {
