@@ -86,11 +86,11 @@ async fn omp_subscription_accounts(rpc: &dyn OmpRpc) -> Vec<SubscriptionAccount>
     }).collect()
 }
 
-/// An edit loads only its own section; the returned view uses the same discovery.
+/// Discovery failure must not make the provider editor inaccessible.
 pub struct SettingsLoad {
     pub settings: ModelSettings,
     pub documents: SettingsDocuments,
-    available: Vec<rpc::ModelInfo>,
+    pub catalog_error: Option<String>,
 }
 
 pub struct SettingsDocuments {
@@ -135,6 +135,7 @@ impl SettingsStamp {
 struct Inner {
     parts: Parts,
     resolved: OnceCell<OmpFiles>,
+    catalog_stamp: tokio::sync::Mutex<Option<(SettingsStamp, Result<()>)>>,
     login_providers: Mutex<Vec<LoginProvider>>,
     logins: Mutex<HashMap<ProviderKey, UnboundedSender<LoginControl>>>,
 }
@@ -153,6 +154,7 @@ impl Backend {
         Self(Arc::new(Inner {
             parts,
             resolved: OnceCell::new(),
+            catalog_stamp: Default::default(),
             login_providers: Mutex::default(),
             logins: Mutex::default(),
         }))
@@ -382,20 +384,56 @@ impl Backend {
         }
     }
 
+    /// OMP reads providers when its no-session RPC process starts. Do not retire
+    /// a chat or disturb an in-flight login to refresh this separate client.
+    pub async fn prepare_catalog(&self, force: bool) -> Result<()> {
+        let files = self.files().await?;
+        let mut current = self.0.catalog_stamp.lock().await;
+        let stamp = SettingsStamp::of(&files);
+        if !force && let Some((previous, result)) = current.as_ref() && *previous == stamp {
+            return result.clone();
+        }
+        if stamp.models.is_some() && (force || current.as_ref().is_none_or(|(old, result)| result.is_err() || old.models != stamp.models)) {
+            let models = ModelsYml::load(&files.models())?;
+            if let Err(error) = models.validate(self.validator()).await {
+                // Do not spawn another CLI on every poll of a rejected document.
+                if error.code == Errc::Rejected { *current = Some((stamp, Err(error.clone()))); }
+                return Err(error);
+            }
+        }
+        self.0.parts.rpc.invalidate_catalog().await;
+        *current = Some((stamp, Ok(())));
+        Ok(())
+    }
+
     pub async fn catalog(&self) -> Result<Catalog> {
         let config = OmpConfig::load(&self.files().await?.config())?;
+        self.prepare_catalog(false).await?;
         let available = self.0.parts.rpc.get_available_models().await?;
         catalog(&available, &config, &self.provider_names().await)
     }
 
     pub async fn load_settings(&self, documents: SettingsDocuments, section: Section) -> SettingsLoad {
-        let available = self.0.parts.rpc.get_available_models().await.unwrap_or_default();
+        // Provider and override edits need only the document. Discover once,
+        // after the write, so the receipt contains the new registry.
+        let (available, catalog_error) = if matches!(section, Section::All | Section::Models | Section::Providers) {
+            let result = match self.prepare_catalog(false).await {
+                Ok(()) => self.0.parts.rpc.get_available_models().await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(models) => (models, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            }
+        } else {
+            (Vec::new(), None)
+        };
         let names = if matches!(section, Section::All | Section::Providers) { self.provider_names().await } else { HashMap::new() };
         let mut settings = settings::settings(&documents.config, &documents.models, &available, &names, section);
         if matches!(section, Section::All | Section::Harnesses) {
             settings.harnesses = self.harness_models();
         }
-        SettingsLoad { settings, documents, available }
+        SettingsLoad { settings, documents, catalog_error }
     }
 
     /// The current on-disk stamp, for detecting edits made outside the page.
@@ -434,14 +472,16 @@ impl Backend {
         for (harness, before, after) in harness_edits {
             write_harness_model(harness.as_ref(), before, after).map_err(|message| err(harness.name(), message))?;
         }
-        drop((config, models));
-        let names = self.provider_names().await;
         // Read back the files just written, so the page shows omp's canonical values, not our draft.
         let files = self.files().await.map_err(|e| err("Model settings", e.to_string()))?;
         let documents = SettingsDocuments::read(&files).map_err(|e| vec![e])?;
-        let mut saved = settings::settings(&documents.config, &documents.models, &loaded.available, &names, Section::All);
-        saved.harnesses = self.harness_models();
-        Ok(SettingsLoad { settings: saved, documents, ..loaded })
+        if edited.models && documents.models.text() == models.text() {
+            // This exact document already passed OMP validation before the write.
+            let mut current = self.0.catalog_stamp.lock().await;
+            self.0.parts.rpc.invalidate_catalog().await;
+            *current = Some((documents.stamp, Ok(())));
+        }
+        Ok(self.load_settings(documents, Section::All).await)
     }
 
     fn harness_models(&self) -> Vec<HarnessModel> {

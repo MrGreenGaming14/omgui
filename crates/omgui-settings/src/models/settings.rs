@@ -62,7 +62,14 @@ pub const OVERRIDE_FIELDS: [(&str, FieldKind); 8] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct CustomProvider { pub id: String, pub base_url: String, pub api: String, pub auth: AuthMode, pub api_key_env: String, pub models: Vec<String> }
+pub struct CustomProvider {
+    pub id: String,
+    pub base_url: String,
+    pub api: String,
+    pub auth: AuthMode,
+    pub api_key: Option<ApiKeySetting>,
+    pub models: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidationError { pub location: String, pub message: String }
@@ -157,9 +164,11 @@ fn overrides(models: &ModelsYml) -> Vec<ModelOverride> {
 }
 
 fn custom_providers(models: &ModelsYml) -> Vec<CustomProvider> {
-    let custom = |e: &super::models_yml::ProviderEntry| e.base_url.is_some() || e.api.is_some() || e.discovery.is_some() || !e.models.is_empty();
+    // Include credential-only entries so adding their endpoint is an edit, never a blind replacement.
+    let custom = |e: &super::models_yml::ProviderEntry| e.base_url.is_some() || e.api.is_some() || e.discovery.is_some()
+        || e.auth.is_some() || e.api_key.is_some() || !e.models.is_empty();
     let provider = |e: super::models_yml::ProviderEntry| CustomProvider {
-        api_key_env: if let Some(ApiKeySetting::EnvVar(name)) = &e.api_key { name.clone() } else { String::new() },
+        api_key: e.api_key,
         base_url: e.base_url.unwrap_or_default(),
         api: e.api.unwrap_or_default(),
         auth: e.auth.unwrap_or_default(),
@@ -300,16 +309,19 @@ fn write_custom_provider(models: &mut ModelsYml, old: Option<&CustomProvider>, n
         }
         edits.push(("api", text(&new.api)));
     }
-    // A newly configured endpoint may share an existing credential-only provider.
-    // Neither an absent key nor the default auth mode is an instruction to erase its credentials.
-    if old.is_some_and(|old| old.api_key_env != new.api_key_env) || old.is_none() && !new.api_key_env.is_empty() {
-        if !new.api_key_env.is_empty() && !is_env_var_name(&new.api_key_env) {
-            return refuse("an environment variable name is upper case letters, digits and `_`");
-        }
-        edits.push(("apiKey", text(&new.api_key_env)));
+    if new.auth == AuthMode::ApiKey && new.api_key.is_none() && !new.models.is_empty() {
+        return refuse("API key: enter an environment variable name such as LOCAL_API_KEY, or choose None or OAuth");
     }
-    if old.is_some_and(|old| old.auth != new.auth) || old.is_none() && new.auth != AuthMode::ApiKey {
-        edits.push(("auth", (old.is_some() || new.auth != AuthMode::ApiKey).then(|| ystr(new.auth.as_str()))));
+    if old.and_then(|p| p.api_key.as_ref()) != new.api_key.as_ref() {
+        let key = match &new.api_key {
+            Some(ApiKeySetting::EnvVar(name)) if new.auth == AuthMode::ApiKey && is_env_var_name(name) => Some(ystr(name.as_str())),
+            None => None,
+            _ => return refuse("API key: enter only an environment variable name such as LOCAL_API_KEY, never a secret"),
+        };
+        edits.push(("apiKey", key));
+    }
+    if old.map_or(AuthMode::ApiKey, |p| p.auth) != new.auth {
+        edits.push(("auth", Some(ystr(new.auth.as_str()))));
     }
     if old.is_none_or(|old| old.models != new.models) {
         if new.models.iter().any(|m| m.trim().is_empty() || m.contains(char::is_control)) {

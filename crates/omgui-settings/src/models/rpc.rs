@@ -42,6 +42,8 @@ pub struct LogoutAccount {
 
 #[async_trait::async_trait]
 pub trait OmpRpc: Send + Sync {
+    /// Drop the cached no-session registry. In-flight calls keep their own client.
+    async fn invalidate_catalog(&self);
     async fn get_login_providers(&self) -> Result<Vec<LoginProvider>>;
     async fn get_available_models(&self) -> Result<Vec<ModelInfo>>;
     async fn model_efforts(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>>;

@@ -562,6 +562,23 @@ if (process.versions.electron) {
       await run(`window.failRead = false`);
     }
 
+    await run(`modelButton('Add custom provider').click(); until(() => modelButton('Save provider'))`);
+    await run(`edit(() => {
+      const form = modelButton('Save provider').form;
+      const auth = form.querySelectorAll('select')[1];
+      auth.value = 'apiKey';
+      auth.dispatchEvent(new Event('change', {bubbles:true}));
+    }); until(() => child.document.querySelector('input[placeholder="LOCAL_API_KEY"]'))`);
+    await run(`edit(() => {
+      const input = child.document.querySelector('input[placeholder="LOCAL_API_KEY"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'LAB_KEY');
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+    }); window.modelStamp = 'broken'; window.failRead = true; tickModels(); until(() => modelButton('Retry'))`);
+    assert.match(await run('child.document.body.textContent'), /settings unavailable/);
+    await run(`window.failRead = false; window.modelStamp = 'repaired'; tickModels(); until(() => !modelButton('Retry'))`);
+    assert.equal(await run(`child.document.querySelector('input[placeholder="LOCAL_API_KEY"]').value`), 'LAB_KEY');
+    await run(`modelButton('Save provider').form.querySelector('button[type="button"]').click(); settle()`);
+
     await run(`window.pendingSelection = Promise.withResolvers(); modelButton('Catalog').click(); until(() => pendingSelection.started)`);
     models.hide();
     await run(`until(() => child.document.hidden)`);
@@ -652,6 +669,7 @@ if (process.versions.electron) {
     await run(`window.failCatalog = false; modelButton('Refresh catalog').click(); until(() => modelButton('Use @B'))`);
     await run(`heldA.resolve(); settle()`);
     assert.equal(await run('editorReads.catalog'), beforeCatalog + 5, 'B and both explicit refreshes each require fresh discovery');
+    assert.equal(await run('manualRefreshes'), 2, 'each explicit refresh requests a new registry');
     assert.deepEqual(await run(`Array.from(child.document.querySelectorAll('input[list]'), input => [input.value, input.list.options[0].value])`),
       [['dirty selector', '@A'], ['', '@B']], 'late suggestions cannot replace the draft or cross the folder boundary');
     assert.equal(await run(`!!modelButton('Use @B') && !modelButton('Use @A')`), true);
@@ -847,7 +865,7 @@ if (process.versions.electron) {
           window.nextSelection = Promise.withResolvers();
           window.revision = 'original';
           window.modelStamp = 'same';
-          const settings = model => ({stamp:modelStamp, revision:'file-revision', providers:[], customProviders:[], models:[], overrides:[],
+          const settings = model => ({stamp:modelStamp, revision:'file-revision', providers:[], customProviders:[], models:[], overrides:[], apis:['openai-completions'],
             harnesses:[{harness:'codex', name:'Codex', model, effort:'', efforts:[]}]});
           Object.assign(window.omgui, {
             async preferencesChooseProject() { return {label:'Same folder', token:window.folder}; },
@@ -869,6 +887,7 @@ if (process.versions.electron) {
             async agentDefinitionDraft(_, ref) {
               return {name:'scout', description:'Search', model:[], thinking:'', tools:[], spawns:[], body:ref.revision};
             },
+            async modelsRefresh() { window.manualRefreshes = (window.manualRefreshes ?? 0) + 1; },
             async modelsCatalog() {
               editorReads.catalog++;
               if (document.hidden) nextCatalog.resolve();
