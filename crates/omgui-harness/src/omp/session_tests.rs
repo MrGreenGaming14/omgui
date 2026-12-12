@@ -341,6 +341,9 @@ fn broker_never_leaks_into_delegated_sandbox_or_unrouted_omp() {
     session.sandbox_only = true;
     check(&session);
     session.sandbox_only = false;
+    session.app_plan = true;
+    check(&session);
+    session.app_plan = false;
     session.lsp_broker = None;
     check(&session);
 }

@@ -337,6 +337,7 @@ impl Application {
     /// discarded, rejected as a duplicate, or used for a native compaction.
     pub(crate) fn stage_lsp(&self, harness: &str, config: &mut SessionConfig) -> Option<Arc<super::Route>> {
         config.lsp_broker = None;
+        if config.app_plan { return None; }
         let mut state = self.0.orchestration.state.locked();
         let interop = &mut state.interop;
         let resources = interop.resources.as_mut()?;

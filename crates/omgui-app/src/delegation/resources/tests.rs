@@ -78,6 +78,7 @@ async fn only_the_registered_harness_can_attach_even_with_full_access() {
     config.delegated_access = Some(AccessLevel::Full);
     assert!(resources.register(&app, &mut config, &ctx).is_none());
 }
+
 #[tokio::test]
 async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
     use omgui_core::{PatchSink, attr};
@@ -106,6 +107,35 @@ async fn a_resumed_fork_owns_a_new_route_and_a_project_move_revokes_it() {
     app.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn plan_transitions_never_restore_a_previous_full_access_route() {
+    use crate::session_controls::Selection;
+    use omgui_core::SessionMode;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, adapter) = application(dir.path(), dir.path().join("not-started"));
+    let id = "planning";
+    app.start("omp", SessionConfig {
+        session_id: id.into(), cwd: dir.path().into(), approval_mode: Some("yolo".into()), ..Default::default()
+    }).await.unwrap();
+    let first = adapter.seen().configs[0].lsp_broker.clone().unwrap();
+    let mut peer = socket(&first).await;
+    assert_eq!(app.set_mode(id, SessionMode::Plan).await.unwrap_err().code, Errc::PermissionDenied);
+    app.set_session_control(id, Selection::Permission("always-ask".into())).await.unwrap();
+    assert_eq!(timeout(Duration::from_secs(2), peer.read(&mut [0])).await.unwrap().unwrap(), 0);
+    app.resume(id, SessionConfig::default()).await.unwrap();
+    app.set_mode(id, SessionMode::Plan).await.unwrap();
+    app.set_mode(id, SessionMode::Normal).await.unwrap();
+    let seen = adapter.seen();
+    assert!(seen.configs[2].app_plan && !seen.configs[3].app_plan);
+    assert!(seen.configs[1..].iter().all(|config| config.lsp_broker.is_none()));
+    app.set_session_control(id, Selection::Permission("yolo".into())).await.unwrap();
+    app.resume(id, SessionConfig::default()).await.unwrap();
+    let seen = adapter.seen();
+    let next = seen.configs.last().unwrap().lsp_broker.as_ref().unwrap();
+    assert!(first.token != next.token);
+    let _peer = socket(next).await;
+    app.shutdown().await.unwrap();
+}
 
 #[tokio::test]
 async fn authenticated_full_session_only_and_revocation_closes_live_transport() {

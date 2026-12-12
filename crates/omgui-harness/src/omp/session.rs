@@ -142,7 +142,7 @@ impl OmpAdapterConfig {
 
     fn spawn_options_with_mcp(&self, session: &SessionConfig, resume: Option<&str>) -> Result<(SpawnOptions, Option<PluginDir>)> {
         let mut options = self.spawn_options(session, resume)?;
-        let route = session.lsp_broker.as_ref().filter(|_| !session.sandbox_only && session.delegated_access.is_none());
+        let route = session.lsp_broker.as_ref().filter(|_| !session.app_plan && !session.sandbox_only && session.delegated_access.is_none());
         if route.is_none() {
             super::lsp_broker::clear_route(&mut options);
             if session.mcp_servers.is_empty() { return Ok((options, None)); }
