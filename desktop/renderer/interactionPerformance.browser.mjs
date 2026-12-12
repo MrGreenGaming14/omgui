@@ -286,6 +286,17 @@ if (process.versions.electron) {
     assert.deepEqual(await run('role.candidates'), ['test/large']);
 
     await run(`workflows('first'); until(() => remoteButton('Edit RAW') && agentReads > 0)`);
+    const editWithoutCatalog = async text => {
+      await run(`until(() => $('#preview input[list]')?.list?.options.length === 2)`);
+      assert.deepEqual(await run(`Array.from($('#preview input[list]').list.options, option => option.value)`), ['@default', 'example:model']);
+      assert.equal(await run(`window.selectorReads = 0;
+        edit(() => type('#preview input[list]', '@default, example:model'));
+        edit(() => type('#preview textarea', '${text}')); selectorReads`), 0,
+        'draft edits must not revisit unchanged selector rows');
+      assert.equal(await run(`$('#preview textarea').value`), text);
+      assert.equal(await run(`$('#preview input[list]').value`), '@default, example:model');
+    };
+    await editWithoutCatalog('workflow notes');
     for (let i = 0; i < 2; i++) {
       await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea[rows]'))`);
       await run(`remoteButton('Edit ROUTE').click(); until(() => $('#preview select'))`);
@@ -351,8 +362,8 @@ if (process.versions.electron) {
 
     await run(`editors(); until(() => remoteButton('Edit scout') && $('#preview input[type=search]'))`);
     await run(`remoteButton('Edit scout').click(); until(() => $('#preview textarea')?.value === 'original')`);
-    await run(`edit(() => type('#preview textarea', 'local prompt'));
-      window.pendingDefinitions = Promise.withResolvers(); remoteButton('Refresh agent list').click();
+    await editWithoutCatalog('local prompt');
+    await run(`window.pendingDefinitions = Promise.withResolvers(); remoteButton('Refresh agent list').click();
       until(() => window.readingDefinitions)`);
     await run(`window.child = open('about:blank'); child.opener = null; child.document.body.append($('#preview'));
       until(() => !child.document.hidden)`);
@@ -466,6 +477,13 @@ if (process.versions.electron) {
     assert.doesNotMatch(await run('child.document.body.textContent'), /tool-B|tools unavailable/);
     assert.match(await run('child.document.body.textContent'), /tool-C/);
     assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), false);
+
+    await run(`window.folder = 'first'; modelButton('Choose project folder…').click();
+      until(() => child.document.querySelector('input[list]')?.list?.options[0]?.value === '@first')`);
+    await run(`window.folder = 'second'; window.failTools = true; modelButton('Change project folder…').click();
+      until(() => modelButton('Retry') && child.document.querySelector('input[list]')?.list?.options[0]?.value === '@second')`);
+    assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), true,
+      'new suggestions for the same folder label do not grant Save without current tools');
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -536,7 +554,7 @@ if (process.versions.electron) {
         window.tab = label => [...document.querySelectorAll('[role=tab]')].find(button => button.textContent.trim() === label);
         window.type = (selector, value) => {
           const input = $(selector);
-          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, value);
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value);
           input.dispatchEvent(new Event('input', {bubbles: true}));
         };
 
@@ -577,6 +595,11 @@ if (process.versions.electron) {
         window.firstListing = Promise.withResolvers();
         window.freshListing = Promise.withResolvers();
         window.slowAgents = Promise.withResolvers();
+        window.selectorReads = 0;
+        const catalog = () => ({
+          roles:[{role:window.folder ?? 'default', selector:'example:model'}],
+          models:[{get selector() { window.selectorReads++; return 'example:model'; }, name:'Example', provider:'example'}],
+        });
         window.workflows = session => edit(() => preview.render(<WorkflowsScreen session={session} harness="omp"/>));
         window.editors = () => {
           window.editorReads = {definitions:0, choices:0, catalog:0, selection:0};
@@ -587,6 +610,7 @@ if (process.versions.electron) {
           const settings = model => ({revision:'same', providers:[], customProviders:[], models:[], overrides:[],
             harnesses:[{harness:'codex', name:'Codex', model, effort:'', efforts:[]}]});
           Object.assign(window.omgui, {
+            async preferencesChooseProject() { return {label:'Same folder', token:window.folder}; },
             async agentDefinitions() {
               editorReads.definitions++;
               if (window.pendingDefinitions) {
@@ -608,7 +632,7 @@ if (process.versions.electron) {
             async modelsCatalog() {
               editorReads.catalog++;
               if (document.hidden) nextCatalog.resolve();
-              return {models:[{selector:'example:model', name:'Example', provider:'example'}], roles:[]};
+              return catalog();
             },
             async sessionControls(session) {
               editorReads.selection++;
@@ -676,7 +700,7 @@ if (process.versions.electron) {
         window.peerSnapshot = () => ({node:{running:false}, tailscale:{mode:'off', hostname:'', sshRouting:false},
           peers:[], nearby:[], remoteSessions:[], sharedFolders:[], resources:[], grants:[], screen:window.peerScreen});
         Object.assign(window.omgui, {
-          async modelsCatalog() { return {roles:[], models:[]}; },
+          async modelsCatalog() { return catalog(); },
           async workflowEdit(revision, {workflow}) {
             window.savedWorkflow = workflow;
             window.pendingSave = Promise.withResolvers();

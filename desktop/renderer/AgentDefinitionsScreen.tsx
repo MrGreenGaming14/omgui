@@ -1,10 +1,10 @@
-import {useCallback, useId, useRef, useState} from 'react';
+import {useCallback, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
 import type {PreferencesProject} from '../shared/preferences';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useDomainResource, type PollTarget} from './domainScreenControls';
+import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors, useDomainResource, type PollTarget} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
 const loadCatalog = () => window.omgui.modelsCatalog();
@@ -71,7 +71,6 @@ function Definitions({actions, session, projectToken}: {actions: PollTarget; ses
   const listing = useDomainResource(load, actions);
   const choices = useDomainResource(tools, actions, deferred);
   const catalog = useDomainResource(loadCatalog, actions, deferred);
-  const modelsId = useId();
   const [editor, setEditor] = useState(() => selection());
   const [modelText, setModelText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -146,11 +145,7 @@ function Definitions({actions, session, projectToken}: {actions: PollTarget; ses
           </select></label>}
           <label>Name<input value={draft.name} required maxLength={64} onChange={event => update({name: event.currentTarget.value})} /></label>
           <label>Description<input value={draft.description} required onChange={event => update({description: event.currentTarget.value})} /></label>
-          <label>Model selectors<input value={modelText} list={modelsId} placeholder="omp default" onChange={event => setModelText(event.currentTarget.value)} /></label>
-          <datalist id={modelsId}>
-            {catalog.value?.roles.map(role => <option value={`@${role.role}`} key={`@${role.role}`} />)}
-            {catalog.value?.models.map(model => <option value={model.selector} key={model.selector} />)}
-          </datalist>
+          <ModelSelectors catalog={catalog.value} value={modelText} placeholder="omp default" onChange={setModelText} />
           <label>Thinking level<select value={draft.thinking} onChange={event => update({thinking: event.currentTarget.value})}>
             <option value="">Default</option>
             {draft.thinking && !choices.value?.thinking.includes(draft.thinking) && <option>{draft.thinking}</option>}

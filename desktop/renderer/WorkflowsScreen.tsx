@@ -1,9 +1,9 @@
-import {useId, useMemo, useRef, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ManagedRules, Workflow, WorkflowChange} from '../shared/domainScreens';
-import {Feedback, POLL_MS, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
+import {Feedback, ModelSelectors, POLL_MS, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
 
 const loadWorkflows = () => window.omgui.workflowDefinitions();
 const loadCatalog = () => window.omgui.modelsCatalog();
@@ -131,7 +131,6 @@ export function WorkflowsScreen(target: SessionTarget) {
   const {session} = target;
   const [pendingAgents] = useState(() => new Set<string | null>());
   const loadAgents = useMemo(() => routingReader(session, pendingAgents), [session, pendingAgents]);
-  const selectorsId = useId();
   const apply = useApplyModel(target);
   const [editor, setEditor] = useState<{revision: string; previousRole: string | null; draft: Workflow; models: string}>();
   const [busy, setBusy] = useState(false);
@@ -198,11 +197,7 @@ export function WorkflowsScreen(target: SessionTarget) {
           <label>Role<input value={draft.role} maxLength={128} readOnly={draft.rules.kind === 'external'}
             placeholder={previousRole ? '' : 'Generated from the workflow name if blank'} onChange={event => update({...draft, role: event.currentTarget.value})} /></label>
           {draft.rules.kind === 'external' && <Text type="supporting">This workflow was edited outside Oh My GUI and cannot be renamed here.</Text>}
-          <label>Model selectors<input value={modelText} list={selectorsId} placeholder="provider/model, @default" onChange={event => update(draft, event.currentTarget.value)} /></label>
-          <datalist id={selectorsId}>
-            {catalog.value?.roles.map(role => <option value={`@${role.role}`} key={`@${role.role}`} />)}
-            {catalog.value?.models.map(model => <option value={model.selector} key={model.selector} />)}
-          </datalist>
+          <ModelSelectors catalog={catalog.value} value={modelText} placeholder="provider/model, @default" onChange={value => update(draft, value)} />
           {draft.rules.kind === 'managed' ?
             <ManagedFields rules={draft.rules} loadAgents={loadAgents} update={rules => update({...draft, rules})} />
             : draft.rules.kind === 'none' ? <Text type="supporting">No RULES.md section for this role.</Text>

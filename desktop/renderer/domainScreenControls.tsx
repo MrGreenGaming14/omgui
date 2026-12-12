@@ -1,7 +1,8 @@
-import {useCallback, useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
+import {useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import type {ModelCatalog} from '../shared/domainScreens';
 import {setLaunchModelChoice} from './SessionControls';
 import './preferences.css';
 
@@ -103,6 +104,20 @@ export function useApplyModel({session, harness, project}: SessionTarget) {
       finally { setBusy(false); }
     },
   };
+}
+
+export function ModelSelectors({catalog, value, placeholder, onChange}: {
+  catalog?: ModelCatalog; value: string; placeholder: string; onChange: (value: string) => void;
+}) {
+  const id = useId();
+  const suggestions = useMemo(() => <datalist id={id}>
+    {catalog?.roles.map(({role}) => <option key={`@${role}`} value={`@${role}`} />)}
+    {catalog?.models.map(({selector}) => <option key={selector} value={selector} />)}
+  </datalist>, [catalog, id]);
+  return <>
+    <label>Model selectors<input value={value} list={id} placeholder={placeholder} onChange={event => onChange(event.currentTarget.value)} /></label>
+    {suggestions}
+  </>;
 }
 
 export function splitSelectors(value: string) {
