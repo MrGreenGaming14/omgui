@@ -33,6 +33,8 @@ const SYNC_PATCHES: usize = 64;
 const SYNC_DELAY: Duration = Duration::from_millis(200);
 const LOCK_WAIT: Duration = Duration::from_millis(100);
 const SNAPSHOT_RETRY_PATCHES: u64 = 64;
+// Seek short catch-up reads directly to a frame, without retaining any patch payloads.
+const RECENT_FRAMES: usize = 8;
 
 #[derive(Clone, PartialEq, prost::Message)]
 struct Header {
@@ -280,7 +282,7 @@ impl Patches {
             let (tail_from, reason) = match self.read()? {
                 Frame::Whole { len, batch } => {
                     self.accept(len, batch, Some(self.next_seq))?;
-                    (inner.end, inner.last_seq, inner.last_record) = (self.offset, self.finish_frame(), Some(self.record));
+                    inner.record_frame(self.record, self.offset, self.finish_frame());
                     continue;
                 }
                 Frame::Short => return Ok(()),
@@ -434,7 +436,8 @@ struct Inner {
     data_start: u64,
     end: u64,
     last_seq: u64,
-    last_record: Option<(u64, u64)>,
+    recent: [(u64, u64); RECENT_FRAMES],
+    cursor: usize,
     version: u32,
     snapshots: Vec<Snapshot>,
     snapshot_retry_at: u64,
@@ -607,7 +610,12 @@ impl Journal {
             }
             let (from, to) = (src.data_start, out.data_start);
             let shift = move |offset: u64| offset - from + to;
-            (out.end, out.last_seq, out.last_record, out.pending) = (shift(cut), copied_seq, at_record.map(|(offset, seq)| (shift(offset), seq)), 1);
+            out.pending = 1;
+            if let Some((offset, seq)) = at_record {
+                out.record_frame((shift(offset), seq), shift(cut), copied_seq);
+            } else {
+                (out.end, out.last_seq) = (shift(cut), copied_seq);
+            }
             for patch in partial_frame { out.append(&patch)?; }
             if let Some(root) = dom.root().map(|n| n.id) {
                 let ts = now_ms();
@@ -671,6 +679,18 @@ impl Inner {
         Ok(())
     }
 
+    fn record_frame(&mut self, record: (u64, u64), end: u64, last_seq: u64) {
+        self.recent[self.cursor] = record;
+        self.cursor = (self.cursor + 1) % RECENT_FRAMES;
+        (self.end, self.last_seq) = (end, last_seq);
+    }
+
+    // Newest first. Sequence zero marks an unused slot; a batch has just one start.
+    fn recent_frames(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let (head, tail) = self.recent.split_at(self.cursor);
+        head.iter().rev().chain(tail.iter().rev()).copied().take_while(|&(_, seq)| seq != 0)
+    }
+
     fn append(&mut self, patch: &Patch) -> Result<()> {
         self.writable()?;
         if patch.seq != self.last_seq + 1 {
@@ -685,7 +705,7 @@ impl Inner {
             self.damaged = truncate_file(&self.path, self.end).is_err();
             return Err(e).with_context(|| self.path.display());
         }
-        (self.last_record, self.end, self.last_seq) = (Some((self.end, patch.seq)), self.end + len, patch.seq);
+        self.record_frame((self.end, patch.seq), self.end + len, patch.seq);
         self.pending += 1;
         let oldest = *self.oldest.get_or_insert_with(Instant::now);
         if self.pending >= SYNC_PATCHES || oldest.elapsed() >= SYNC_DELAY { self.sync() } else { Ok(()) }
@@ -719,7 +739,7 @@ impl Inner {
         let written = encoded.and_then(|()| self.publish_batch(&buf));
         self.buf = buf;
         written?;
-        (self.last_record, self.end, self.last_seq) = (Some((self.end, first_seq)), self.end + len, last_seq);
+        self.record_frame((self.end, first_seq), self.end + len, last_seq);
         (self.pending, self.oldest) = (0, None);
         Ok(())
     }
@@ -798,7 +818,7 @@ impl Inner {
 
     fn write_snapshot(&mut self, dom: &Dom) -> Result<()> {
         self.file()?;
-        let Some((prev, _)) = self.last_record.filter(|_| dom.seq() == self.last_seq) else {
+        let Some((prev, _)) = self.recent_frames().next().filter(|_| dom.seq() == self.last_seq) else {
             return fail(Errc::InvalidArgument, format!("the DOM is at seq {}, the journal at seq {}", dom.seq(), self.last_seq));
         };
         if self.snapshots.last().is_some_and(|s| s.seq == self.last_seq) { return Ok(()); }
@@ -866,10 +886,12 @@ impl Inner {
         if seq > self.last_seq + 1 {
             return fail(Errc::InvalidArgument, format!("seq {seq} is past the last patch {}", self.last_seq));
         }
-        let (offset, next) = match self.last_record {
-            _ if seq == self.last_seq + 1 => (self.end, seq),
-            Some((offset, first_seq)) if seq >= first_seq => (offset, first_seq),
-            _ => self.snapshots.iter().rev().find(|s| s.seq < seq).map_or((self.data_start, 1), |s| (s.offset, s.seq + 1)),
+        let (offset, next) = if seq == self.last_seq + 1 {
+            (self.end, seq)
+        } else if let Some(frame) = self.recent_frames().find(|&(_, first)| first <= seq) {
+            frame
+        } else {
+            self.snapshots.iter().rev().find(|s| s.seq < seq).map_or((self.data_start, 1), |s| (s.offset, s.seq + 1))
         };
         let mut reader = Patches::new(&self.path, offset, self.end, next)?;
         while reader.next_seq < seq { reader.expect(seq)?; }
@@ -903,6 +925,7 @@ fn recover_at(dir: &Path, options: JournalOptions, sample: (Header, u32, u64, u6
     let (header, version, data_start, file_len) = sample;
     let mut inner = Inner::new(dir, options, data_start);
     inner.version = version;
+    let mut latest = None;
     for s in Snapshot::list(dir)? {
         let mut probe = Patches::new(&path, s.prev_offset, file_len, s.seq)?;
         if (data_start..file_len).contains(&s.prev_offset)
@@ -910,10 +933,11 @@ fn recover_at(dir: &Path, options: JournalOptions, sample: (Header, u32, u64, u6
             && probe.accept(len, batch, None).is_ok()
             && probe.offset == s.offset && probe.finish_frame() == s.seq
         {
-            (inner.end, inner.last_seq, inner.last_record) = (s.offset, s.seq, Some(probe.record));
+            latest = Some((probe.record, s.offset, s.seq));
             inner.snapshots.push(s);
         }
     }
+    if let Some((record, end, seq)) = latest { inner.record_frame(record, end, seq); }
     Patches::new(&path, inner.end, file_len, inner.last_seq + 1)?.scan(&mut inner)?;
     Ok((header, file_len, inner))
 }

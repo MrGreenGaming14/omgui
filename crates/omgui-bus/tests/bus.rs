@@ -405,3 +405,34 @@ fn committed_batch_keeps_sequences_available_for_replay_and_fork() {
     assert_eq!(repaired.load().unwrap(), replay(&patches, 4));
     assert_eq!(path.metadata().unwrap().len(), legacy.len() as u64);
 }
+
+#[test]
+fn recent_suffix_seeks_to_its_first_frame_and_checks_the_whole_batch() {
+    let patches = history(530);
+    let (dir, store, _) = store(0, &patches[..4]);
+    let path = dir.path().join("s/journal.loaj");
+    let mut journal = Arc::new(store.open("s").unwrap());
+    for patch in &patches[4..525] { journal.append(patch).unwrap(); }
+    let batch = path.metadata().unwrap().len();
+    journal.append_batch(&patches[525..529]).unwrap();
+    journal.append(&patches[529]).unwrap();
+    journal.sync().unwrap();
+
+    for reopen in [false, true] {
+        if reopen {
+            journal.close().unwrap();
+            journal = Arc::new(store.open("s").unwrap());
+        }
+        let suffix = |seq| journal.patches(seq)?.collect::<Result<Vec<_>>>();
+        assert_eq!(suffix(19).unwrap(), patches[18..]);
+        // Damage outside the requested frames must not be read to find the suffix.
+        flip(&path, batch - 1);
+        assert_eq!(suffix(529).unwrap(), patches[528..]);
+        assert_eq!(suffix(525).unwrap_err().code, Errc::Corrupt);
+        flip(&path, batch - 1);
+        // Starting inside the batch must still validate its prefix.
+        flip(&path, batch + 8);
+        assert_eq!(suffix(529).unwrap_err().code, Errc::Corrupt);
+        flip(&path, batch + 8);
+    }
+}
