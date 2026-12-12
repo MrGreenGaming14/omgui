@@ -362,8 +362,8 @@ mod tests {
         for file in ["src/Main", "main.rs", "domain.rs", "node_modules/main"] {
             fs::write(path.join(file), "").unwrap();
         }
-        let root = Root::open(&path).unwrap();
-        let search = |query: &str| parse(search_root(&root, query));
+        // One Root per request, as callers use it: a Windows root handle keeps its listing position.
+        let search = |query: &str| parse(search_root(&Root::open(&path).unwrap(), query));
         assert_eq!(search("MAIN"), json!({
             "status":"complete", "paths":["src/Main", "main.rs", "domain.rs"]
         }));
