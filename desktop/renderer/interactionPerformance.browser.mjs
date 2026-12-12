@@ -301,7 +301,9 @@ if (process.versions.electron) {
 
     await run(`workflows('first'); until(() => remoteButton('Edit RAW') && agentReads > 0)`);
     const editWithoutCatalog = async text => {
-      await run(`until(() => $('#preview input[list]')?.list?.options.length === 2)`);
+      assert.equal(await run(`edit(() => type('#preview textarea', 'unsaved')); $('#preview input[list]').list.options.length`), 0);
+      await run(`$('#preview input[list]').focus(); until(() => $('#preview input[list]').list.options.length === 2)`);
+      assert.equal(await run(`$('#preview textarea').value`), 'unsaved');
       assert.deepEqual(await run(`Array.from($('#preview input[list]').list.options, option => option.value)`), ['@default', 'example:model']);
       assert.equal(await run(`window.selectorReads = 0;
         edit(() => type('#preview input[list]', '@default, example:model'));
@@ -384,7 +386,7 @@ if (process.versions.electron) {
     assert.deepEqual(await run('savedWorkflow.rules.disallowed'), ['retire']);
     assert.equal(await run('savedWorkflow.rules.description'), 'latest description');
 
-    await run(`editors(); until(() => remoteButton('Edit scout') && $('#preview input[type=search]'))`);
+    await run(`modelClock(); editors(); until(() => remoteButton('Edit scout') && $('#preview input[type=search]'))`);
     await run(`remoteButton('Edit scout').click(); until(() => $('#preview textarea')?.value === 'original')`);
     await editWithoutCatalog('local prompt');
     await run(`window.pendingDefinitions = Promise.withResolvers(); remoteButton('Refresh agent list').click();
@@ -396,12 +398,15 @@ if (process.versions.electron) {
     await run(`until(() => child.document.hidden)`);
     const beforeHide = await run('editorReads');
     await run(`pendingDefinitions.reject(Error('late error')); window.pendingDefinitions = null;
-      window.revision = 'external'; new Promise(resolve => setTimeout(resolve, 1650))`);
+      window.revision = 'external'; settle()`);
+    await run(`tickModels(); settle()`);
     assert.deepEqual(await run('editorReads'), beforeHide, 'hidden editors skip listings, catalog and selection');
     assert.doesNotMatch(await run('child.document.body.textContent'), /late error|changed on disk/);
     window.hide();
     editors.show();
-    await run(`Promise.all([nextDefinitions.promise, nextCatalog.promise, nextSelection.promise])`);
+    await run(`const changed = doc => new Promise(resolve => doc.addEventListener('visibilitychange', () => resolve(), {once:true}));
+      Promise.all([document.hidden || changed(document), !child.document.hidden || changed(child.document)])`);
+    await run(`tickModels(); Promise.all([nextDefinitions.promise, nextCatalog.promise, nextSelection.promise])`);
     window.show();
     await run(`until(() => child.document.body.textContent.includes('changed on disk'))`);
     assert.equal(await run(`child.document.querySelector('textarea').value`), 'local prompt');
@@ -410,7 +415,7 @@ if (process.versions.electron) {
 
     await run(`window.child = open('about:blank'); child.opener = null; until(() => !child.document.hidden)`);
     const models = BrowserWindow.getAllWindows().find(other => other !== window && other.isVisible());
-    await run(`modelClock(); workflows('fresh'); until(() => remoteButton('Edit RAW'))`);
+    await run(`workflows('fresh'); until(() => remoteButton('Edit RAW'))`);
     await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea')?.value === 'Raw')`);
     await run(`edit(() => type('#preview textarea', 'local')); window.heldPoll = Promise.withResolvers();
       window.pendingSave = null; tickModels(); remoteButton('Save workflow').click(); until(() => window.pendingSave)`);
@@ -580,9 +585,9 @@ if (process.versions.electron) {
     assert.deepEqual(await run('editorReads'), settled, 'a hidden session switch does not discover tools or models');
     models.show();
     await run(`until(() => !child.document.hidden)`);
-    await run(`tickModels(); until(() => child.document.body.textContent.includes('tool-C') && child.document.querySelector('datalist option'))`);
+    await run(`tickModels(); until(() => child.document.body.textContent.includes('tool-C'))`);
     await run('tickModels(); settle()');
-    assert.equal(await run('editorReads.catalog'), settled.catalog + 1);
+    assert.equal(await run('editorReads.catalog'), settled.catalog, 'revealing tools does not open the model picker');
     assert.equal(await run('editorReads.choices'), settled.choices + 1, 'discovery is not a recurring poll');
 
     await run(`window.slowTools = Promise.withResolvers(); agentsFor('B'); until(() => slowTools.started)`);
@@ -595,21 +600,41 @@ if (process.versions.electron) {
     assert.match(await run('child.document.body.textContent'), /tool-C/);
     assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), false);
 
-    await run(`window.folder = 'first'; modelButton('Choose project folder…').click();
-      until(() => child.document.querySelector('input[list]')?.list?.options[0]?.value === '@first')`);
+    await run(`window.pick = (index = 0) => child.document.querySelectorAll('input[list]')[index];
+      window.folder = 'first'; modelButton('Choose project folder…').click();
+      until(() => modelButton('Change project folder…') && pick())`);
+    await run(`window.failCatalog = true; pick().focus(); settle()`);
+    assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), false);
+    models.focus();
+    const press = keyCode => {
+      for (const type of ['keyDown', 'keyUp']) models.webContents.sendInputEvent({type, keyCode});
+    };
+    await run(`window.failCatalog = false; window.heldCatalog = Promise.withResolvers();
+      pick().blur(); pick().focus(); pick().addEventListener('keydown', () => heldCatalog.resolve(), {once:true});
+      until(() => heldCatalog.started)`);
+    press('Down');
+    await run(`until(() => pick().list.options[0]?.value === '@first')`);
+    await run('settle()');
+    press('Down');
+    press('Enter');
+    await run(`until(() => pick().value === '@first')`);
     await run(`window.folder = 'second'; window.failTools = true; modelButton('Change project folder…').click();
-      until(() => modelButton('Retry') && child.document.querySelector('input[list]')?.list?.options[0]?.value === '@second')`);
+      until(() => modelButton('Retry') && pick())`);
+    await run(`pick().focus(); until(() => pick().list.options[0]?.value === '@second')`);
     assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), true,
       'new suggestions for the same folder label do not grant Save without current tools');
 
     const beforeCatalog = await run('editorReads.catalog');
     await run(`window.folder = 'A'; window.failTools = false; window.heldCatalog = Promise.withResolvers();
       catalogViews(); until(() => heldCatalog.started && modelButton('Edit NEW') && modelButton('Edit scout'))`);
-    assert.equal(await run('editorReads.catalog'), beforeCatalog + 1, 'three simultaneous visible views share one discovery');
+    assert.equal(await run('editorReads.catalog'), beforeCatalog + 1, 'only the visible Catalog requests models at mount');
+    await run(`edit(() => { pick().focus(); pick(1).focus(); }); until(() => editorReads.catalog > ${beforeCatalog + 1})`);
+    assert.equal(await run('editorReads.catalog'), beforeCatalog + 2, 'simultaneous focus requests share one fresh discovery');
     await run(`window.heldA = heldCatalog; window.heldCatalog = null;
-      edit(() => type(child.document.querySelector('input[list]'), 'dirty selector'));
+      edit(() => type(pick(), 'dirty selector'));
       window.folder = 'B'; window.failTools = true; modelButton('Choose project folder…').click();
-      until(() => modelButton('Retry') && child.document.querySelectorAll('input[list]')[1]?.list.options[0]?.value === '@B')`);
+      until(() => modelButton('Retry') && pick(1))`);
+    await run(`pick(1).focus(); until(() => pick(1).list.options[0]?.value === '@B')`);
     models.hide();
     await run(`until(() => child.document.hidden)`);
     await run(`window.workflowDisk = {...workflowDisk, revision:'changed'}; tickModels(); settle()`);
@@ -619,7 +644,7 @@ if (process.versions.electron) {
       until(() => child.document.body.textContent.includes('catalog unavailable') && modelButton('Reload saved workflow'))`);
     await run(`window.failCatalog = false; modelButton('Refresh catalog').click(); until(() => modelButton('Use @B'))`);
     await run(`heldA.resolve(); settle()`);
-    assert.equal(await run('editorReads.catalog'), beforeCatalog + 4, 'B and both explicit refreshes each require fresh discovery');
+    assert.equal(await run('editorReads.catalog'), beforeCatalog + 5, 'B and both explicit refreshes each require fresh discovery');
     assert.deepEqual(await run(`Array.from(child.document.querySelectorAll('input[list]'), input => [input.value, input.list.options[0].value])`),
       [['dirty selector', '@A'], ['', '@B']], 'late suggestions cannot replace the draft or cross the folder boundary');
     assert.equal(await run(`!!modelButton('Use @B') && !modelButton('Use @A')`), true);
@@ -633,8 +658,23 @@ if (process.versions.electron) {
     assert.equal(await run('editorReads.catalog'), beforeHidden, 'hidden Workflows mount defers suggestions');
     models.show();
     await run(`until(() => !child.document.hidden)`);
-    await run(`tickModels(); until(() => child.document.querySelector('input[list]')?.list.options[0]?.value === '@B')`);
-    assert.equal(await run('editorReads.catalog'), beforeHidden + 1);
+    await run(`tickModels(); until(() => pick() && child.document.querySelector('textarea'))`);
+    await run(`window.notes = child.document.querySelector('textarea'); edit(() => type(notes, 'keep'))`);
+    assert.equal(await run('editorReads.catalog'), beforeHidden, 'notes alone need no catalog even after reveal');
+    models.focus();
+    await run(`window.folder = 'fresh'; window.heldCatalog = Promise.withResolvers();
+      child.document.querySelector('form input').focus()`);
+    press('Tab');
+    await run(`until(() => heldCatalog.started && child.document.activeElement === pick())`);
+    press('Down');
+    press('Escape');
+    await models.webContents.insertText('manual');
+    await run(`notes.focus(); notes.setSelectionRange(4, 4); heldCatalog.resolve();
+      until(() => pick().list.options[0]?.value === '@fresh')`);
+    await models.webContents.insertText(' typing');
+    assert.deepEqual(await run(`[child.document.activeElement === notes, notes.value, pick().value]`), [true, 'keep typing', 'manual']);
+    await run(`pick().focus(); settle()`);
+    assert.equal(await run('editorReads.catalog'), beforeHidden + 1, 'returning to completed suggestions needs no second read');
     app.quit();
   }).catch(error => {
     console.error(error);

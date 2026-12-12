@@ -4,7 +4,7 @@ import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
 import type {PreferencesProject} from '../shared/preferences';
-import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors, useDomainResource, useEditorListing, type PollTarget} from './domainScreenControls';
+import {Feedback, ModelSelectors, ResourceStatus, Screen, splitSelectors, useDomainResource, type PollTarget} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
 const reference = ({id, revision}: AgentRef): AgentRef => ({id, revision});
@@ -56,9 +56,16 @@ export function AgentDefinitionsScreen({session, embedded}: {session: string | n
 
 function Definitions({actions, session, projectToken}: {actions: PollTarget; session: string | null; projectToken: string | null}) {
   const target = {session, projectToken};
-  const load = useCallback(() => window.omgui.agentDefinitions({session, projectToken}), [session, projectToken]);
+  const deferred = useRef<(() => void) | null>(null);
+  const load = useCallback(() => {
+    const listing = window.omgui.agentDefinitions({session, projectToken});
+    // The first visible listing wakes tool discovery for a target opened while hidden.
+    deferred.current?.();
+    deferred.current = null;
+    return listing;
+  }, [session, projectToken]);
   const tools = useCallback(() => window.omgui.agentDefinitionChoices({session, projectToken}), [session, projectToken]);
-  const {listing, catalog, deferred} = useEditorListing(load, actions);
+  const listing = useDomainResource(load, actions);
   const choices = useDomainResource(tools, actions, deferred);
   const [editor, setEditor] = useState(() => selection());
   const [modelText, setModelText] = useState('');
@@ -134,7 +141,7 @@ function Definitions({actions, session, projectToken}: {actions: PollTarget; ses
           </select></label>}
           <label>Name<input value={draft.name} required maxLength={64} onChange={event => update({name: event.currentTarget.value})} /></label>
           <label>Description<input value={draft.description} required onChange={event => update({description: event.currentTarget.value})} /></label>
-          <ModelSelectors catalog={catalog} value={modelText} placeholder="omp default" onChange={setModelText} />
+          <ModelSelectors value={modelText} placeholder="omp default" onChange={setModelText} />
           <label>Thinking level<select value={draft.thinking} onChange={event => update({thinking: event.currentTarget.value})}>
             <option value="">Default</option>
             {draft.thinking && !choices.value?.thinking.includes(draft.thinking) && <option>{draft.thinking}</option>}

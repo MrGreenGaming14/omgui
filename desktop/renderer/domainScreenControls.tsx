@@ -12,8 +12,8 @@ export type PollTarget = RefObject<HTMLElement | null>;
 type DomainLoader<T> = (isCurrent: () => boolean, revision: string | null) => Promise<T | null> | undefined;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
-export function useDomainResource<T>(load: DomainLoader<T>,
-  poll?: PollTarget, policy?: Set<() => void> | (() => Promise<string>)) {
+export function useDomainResource<T>(load: DomainLoader<T> | null,
+  poll?: PollTarget, policy?: RefObject<(() => void) | null> | (() => Promise<string>)) {
   const stamp = typeof policy === 'function' ? policy : undefined;
   const deferred = typeof policy === 'object' ? policy : undefined;
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
@@ -31,13 +31,14 @@ export function useDomainResource<T>(load: DomainLoader<T>,
     setState({load, value: next});
   }, [load, stamp]);
   useEffect(() => {
+    if (!load) return;
     let active = true;
     let reading = false;
     // Only a visible result (including an error) or an accepted Save satisfies this refresh.
     const refreshGeneration = generation.current;
     // The portal can move between documents even while a request is in flight.
     const visible = () => !poll || poll.current?.ownerDocument.hidden === false;
-    async function read() {
+    const read = async () => {
       if (reading || !visible()) return;
       reading = true;
       const started = generation.current;
@@ -58,11 +59,15 @@ export function useDomainResource<T>(load: DomainLoader<T>,
         if (!stamp) revision.current = null;
         setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
       } finally { reading = false; }
-    }
-    if (deferred && !visible()) deferred.add(read);
+    };
+    if (deferred && !visible()) deferred.current = read;
     else void read();
     const timer = poll && !deferred ? setInterval(read, POLL_MS) : undefined;
-    return () => { active = false; deferred?.delete(read); clearInterval(timer); };
+    return () => {
+      active = false;
+      if (deferred) deferred.current = null;
+      clearInterval(timer);
+    };
   }, [load, poll, deferred, refresh, setValue, stamp]);
   return {
     value: state?.load === load ? state.value : undefined,
@@ -80,22 +85,6 @@ export function loadCatalog() {
     queuedCatalog = undefined;
     return window.omgui.modelsCatalog();
   });
-}
-
-/** The first visible listing read also wakes the editor's one-shot discovery. */
-export function useEditorListing<T>(load: DomainLoader<T>, screen: PollTarget) {
-  const [deferred] = useState(() => new Set<() => void>());
-  const read = useCallback<DomainLoader<T>>((isCurrent, revision) => {
-    const request = load(isCurrent, revision);
-    if (deferred.size) {
-      for (const discover of deferred) discover();
-      deferred.clear();
-    }
-    return request;
-  }, [load, deferred]);
-  const listing = useDomainResource(read, screen);
-  const {value: catalog} = useDomainResource(loadCatalog, screen, deferred);
-  return {listing, catalog, deferred};
 }
 
 export function Screen({title, children, embedded = false, ref}: {
@@ -141,16 +130,33 @@ export function useApplyModel({session, harness, project}: SessionTarget) {
   };
 }
 
-export function ModelSelectors({catalog, value, placeholder, onChange}: {
-  catalog?: ModelCatalog; value: string; placeholder: string; onChange: (value: string) => void;
+export function ModelSelectors({value, placeholder, onChange}: {
+  value: string; placeholder: string; onChange: (value: string) => void;
 }) {
   const id = useId();
+  const [requested, setRequested] = useState(false);
+  const {value: catalog, error, reload} = useDomainResource(requested ? loadCatalog : null);
+  // Chromium updates a typed query when options arrive, but drops Down on an empty list.
+  const openOnArrival = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    const input = openOnArrival.current;
+    openOnArrival.current = null;
+    if (catalog && input?.matches(':enabled:focus') && input.ownerDocument.defaultView?.navigator.userActivation.isActive) {
+      input.showPicker();
+    }
+  }, [catalog, error]);
   const suggestions = useMemo(() => <datalist id={id}>
     {catalog?.roles.map(({role}) => <option key={`@${role}`} value={`@${role}`} />)}
     {catalog?.models.map(({selector}) => <option key={selector} value={selector} />)}
   </datalist>, [catalog, id]);
   return <>
-    <label>Model selectors<input value={value} list={id} placeholder={placeholder} onChange={event => onChange(event.currentTarget.value)} /></label>
+    <label>Model selectors<input value={value} list={id} placeholder={placeholder}
+      onFocus={() => error ? reload() : setRequested(true)}
+      onKeyDown={event => {
+        openOnArrival.current = !catalog && !value && event.key === 'ArrowDown' ? event.currentTarget : null;
+      }}
+      onBlur={() => { openOnArrival.current = null; }}
+      onChange={event => onChange(event.currentTarget.value)} /></label>
     {suggestions}
   </>;
 }
