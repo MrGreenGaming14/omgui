@@ -515,7 +515,7 @@ impl Run {
         let Some(row) = self.agent_row(path) else { return Vec::new() };
         let node = &mut self.nodes[row];
         if node.outcome.is_some() {
-            return self.finish_agent(row, NodeState::Done);
+            return self.finish_worker(row, NodeState::Done);
         }
         if matches!(node.execution, Some(ExecutionBinding::Native { .. })) {
             return self.fault(path, FaultKind::NoOutcome, "Native worker exited without reporting an outcome");
@@ -534,25 +534,13 @@ impl Run {
         let Some(row) = self.agent_row(path) else { return Vec::new() };
         if !matches!(self.nodes[row].execution, Some(ExecutionBinding::Native { .. })) { return Vec::new() }
         if self.nodes[row].outcome.is_some() {
-            return self.finish_agent(row, NodeState::Done);
+            return self.finish_worker(row, NodeState::Done);
         }
         let kind = match reason {
             "native_worker_owner_lost" | "native_worker_status_unavailable" | "native_worker_attempt_lost" => FaultKind::Disconnected,
             _ => FaultKind::Exited,
         };
         self.fault(path, kind, reason)
-    }
-
-    fn fail_agent(&mut self, row: usize, detail: &str) -> Vec<Action> {
-        self.set_fault_failure(row, detail.into());
-        self.finish_agent(row, NodeState::Failed)
-    }
-
-    fn finish_agent(&mut self, row: usize, state: NodeState) -> Vec<Action> {
-        let group = self.agents.remove(&row).unwrap().group;
-        self.count_live(self.groups[group].scope, false);
-        self.complete(row, group, state);
-        self.pump()
     }
 
     pub fn control(&mut self, control: Control, by: &str) -> Vec<Action> {
@@ -823,7 +811,7 @@ impl Run {
             added_by: context.progress[group.node.unwrap()].added_by.clone(), added_at: context.progress[group.node.unwrap()].added_at,
             pending: None, invocation: None, approval: None, approval_at: None,
         };
-        match &model.kind {
+        let action = match &model.kind {
             NodeKind::Agent(agent) => {
                 let start = Start {
                     label: path.clone(), path, agent: agent.agent.clone(), prompt: expand(&agent.prompt),
@@ -838,11 +826,8 @@ impl Run {
                     Some(folder) => RoleOrigin::Bundle(folder.to_owned()),
                     None => RoleOrigin::Standalone,
                 });
-                self.begin_node(node);
-                self.groups[job.group].rows.push(row);
                 self.agents.insert(row, Agent { group: job.group, start: start.clone(), restart: false, faulted: false, role_origin });
-                self.count_live(scope, true);
-                Some(Action::Start(start))
+                Action::Start(start)
             }
             NodeKind::Program(program) => {
                 let exec = Exec {
@@ -851,27 +836,27 @@ impl Run {
                     timeout_ms: self.program_timeout_ms(program), main: context.main.clone(), channel,
                 };
                 let live = program::LiveProgram { group: job.group, exec: exec.clone(), exit: program.exit.clone(), restart: false, faulted: false };
-                self.begin_node(node);
-                self.groups[job.group].rows.push(row);
                 self.programs.insert(row, live);
-                self.count_live(scope, true);
-                Some(Action::Exec(exec))
+                Action::Exec(exec)
             }
             NodeKind::Graph { args, .. } => {
                 let args = args.iter().map(|(key, template)| (key.clone(), expand(template))).collect();
                 let graph = self.loaded.instance_key(&context.graph, model).unwrap().to_owned();
                 let main = channel.unwrap_or_else(|| context.main.clone());
-                self.begin_node(node);
-                self.groups[job.group].rows.push(row);
+                self.begin_node(node, job.group);
                 self.open(graph, path, main, args, Some((row, job.group)));
-                None
+                return None;
             }
-        }
+        };
+        self.begin_node(node, job.group);
+        self.count_live(scope, true);
+        Some(action)
     }
 
-    fn begin_node(&mut self, node: NodeRun) {
+    fn begin_node(&mut self, node: NodeRun, group: usize) {
         let text = format!("{} started, visit {}", node.path, node.visit);
         let row = self.nodes.len();
+        self.groups[group].rows.push(row);
         self.nodes.push(node);
         self.log(Some(row), text);
     }
@@ -994,21 +979,34 @@ impl Run {
             .chain(self.programs.iter().map(|(&row, program)| (row, program.group)))
     }
 
-    fn stop(&mut self, row: usize, actions: &mut Vec<Action>) {
-        let (group, faulted) = match self.agents.remove(&row) {
-            Some(agent) => (agent.group, agent.faulted),
+    // A fault holds its group open but has already returned its slot. Only
+    // cancellation needs the program path to stop a still-running process.
+    fn remove_worker(&mut self, row: usize) -> (usize, bool, Option<String>) {
+        let (group, faulted, program_path) = match self.agents.remove(&row) {
+            Some(agent) => (agent.group, agent.faulted, None),
             None => {
                 let program = self.programs.remove(&row).unwrap();
-                if !program.faulted { actions.push(Action::Kill { path: program.exec.path }); }
-                (program.group, program.faulted)
+                (program.group, program.faulted, Some(program.exec.path))
             }
         };
         if !faulted { self.count_live(self.groups[group].scope, false); }
+        (group, faulted, program_path)
+    }
+
+    fn finish_worker(&mut self, row: usize, state: NodeState) -> Vec<Action> {
+        let (group, _, _) = self.remove_worker(row);
+        self.complete(row, group, state);
+        self.pump()
+    }
+
+    fn stop(&mut self, row: usize, actions: &mut Vec<Action>) {
+        let (_, faulted, program_path) = self.remove_worker(row);
         self.finish_node(row, NodeState::Cancelled);
         if faulted {
             self.cancel_incident(row);
             return;
         }
+        if let Some(path) = program_path { actions.push(Action::Kill { path }); }
         let node = &self.nodes[row];
         if let Some(ExecutionBinding::Native { owner_session, attempt_id, worker_id }) = &node.execution {
             actions.push(Action::StopNative {

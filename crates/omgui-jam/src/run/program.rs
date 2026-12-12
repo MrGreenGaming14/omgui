@@ -224,11 +224,9 @@ impl Run {
 
     pub fn exited_with_stderr(&mut self, path: &str, code: Option<i32>, stdout: &str, stderr: &str) -> Vec<Action> {
         let Some(row) = self.program_row(path) else { return Vec::new() };
-        if self.nodes[row].state != NodeState::Running || self.programs[&row].restart { return Vec::new() }
-        let program = self.programs.remove(&row).unwrap();
-        let group = &self.groups[program.group];
-        let scope = group.scope;
-        let allowed = group.outcomes.as_deref().unwrap_or_else(|| &self.graph(scope).nodes[group.node.unwrap()].outcomes);
+        let program = &self.programs[&row];
+        if self.nodes[row].state != NodeState::Running || program.restart { return Vec::new() }
+        let allowed = self.row_outcomes(row);
         let report = code.and_then(|_| stdout.lines().rev().find(|line| !line.trim().is_empty()))
             .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter(|value| value.get("outcome").and_then(serde_json::Value::as_str).is_some_and(|outcome| allowed.iter().any(|name| name == outcome)));
@@ -254,20 +252,15 @@ impl Run {
         let visit = node.current_visit();
         visit.exit = code;
         visit.output = Some(output);
-        self.count_live(scope, false);
-        self.complete(row, program.group, state);
-        self.pump()
+        self.finish_worker(row, state)
     }
 
     pub fn denied(&mut self, path: &str) -> Vec<Action> {
         let Some(row) = self.program_row(path) else { return Vec::new() };
         if self.nodes[row].state != NodeState::Held { return Vec::new() }
-        let group = self.programs.remove(&row).unwrap().group;
         self.nodes[row].outcome = Some("denied".into());
         self.nodes[row].summary = Some("Denied by the user".into());
-        self.count_live(self.groups[group].scope, false);
-        self.complete(row, group, NodeState::Failed);
-        self.pump()
+        self.finish_worker(row, NodeState::Failed)
     }
 
     pub fn hold(&mut self, path: &str, invocation: &ResolvedInvocation) {

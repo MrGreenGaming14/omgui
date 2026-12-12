@@ -882,6 +882,20 @@ fn skipping_a_faulted_program_routes_the_chosen_outcome() {
 }
 
 #[test]
+fn skipping_a_faulted_program_keeps_the_siblings_slot_occupied() {
+    let source = format!("{CHECK}\n[[node]]\nid = 'sibling'\nprompt = ''\noutcomes = ['done']\n");
+    let mut run = program_run(&source, &[], 1);
+    assert_eq!(only_exec(&run.start()).path, "check");
+    assert!(matches!(&run.fault("check", FaultKind::ProgramDidNotStart, "missing")[..],
+        [Action::Start(start), Action::Incident { id: 1 }] if start.path == "sibling"));
+
+    let mut run = round_trip(&run);
+    assert!(run.resolve(1, Resolve::Skip { outcome: "pass".into() }, "operator").unwrap().is_empty());
+    assert_eq!(paths(&finish(&mut run, "sibling", "done", "", &[])), ["ok"]);
+    assert_eq!(finish(&mut run, "ok", "done", "", &[]), finished("done"));
+}
+
+#[test]
 fn restart_does_not_relaunch_or_recover_faulted_rows() {
     let mut run = program_run(r#"
 [[node]]
