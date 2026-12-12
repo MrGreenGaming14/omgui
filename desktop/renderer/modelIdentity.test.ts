@@ -7,6 +7,12 @@ const baseState: SessionControlState = {
   harness: 'omp',
   model: null,
   role: null,
+  roleModels: {},
+  effort: null,
+  effortSupported: true,
+  mode: 'normal',
+  planRequiresAsk: true,
+  planUnavailable: null,
   permission: null,
   delegatedAccess: null,
   models: [],
@@ -177,9 +183,10 @@ test('buildModelControlPlan handles default, inherited, role, manual, uncatalogu
   assert.equal(rawProviderModel.description, 'my-gw');
   assert.equal(rawProviderModel.brand, null);
 
-  // Draft with role falls back to sparkle (no inherited model)
+  // A role may select a different model from the harness default.
   const roleDraft = buildModelControlPlan({
-    state: {...baseState, model: 'anthropic/claude-sonnet-4-5', models: catalog},
+    state: {...baseState, model: 'anthropic/claude-sonnet-4-5', models: catalog,
+      roleModels: {review: {model: 'openai/o3', effort: 'high'}}},
     draft: {role: 'review'},
     isDraft: true,
     needsModel: false,
@@ -187,10 +194,10 @@ test('buildModelControlPlan handles default, inherited, role, manual, uncatalogu
     emptyChoice: '\0',
     resetChoice: '\0reset-model',
   });
-  assert.equal(roleDraft.effectiveModel, null);
-  assert.equal(roleDraft.activeBrand, null);
+  assert.equal(roleDraft.effectiveModel, 'openai/o3');
+  assert.equal(roleDraft.activeBrand, 'openai');
   assert.equal(roleDraft.inheritedModel, undefined);
-  assert.equal(roleDraft.modelDefault, 'From role review');
+  assert.equal(roleDraft.modelDefault, 'From role review (o3)');
 
   // Manual ModelEntry derives brand when known and preserves unknown fallback
   const manualBranded = buildModelControlPlan({

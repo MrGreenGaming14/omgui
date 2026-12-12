@@ -155,7 +155,7 @@ fn validate(app: &Runtime, pending: &Pending) -> Result<(), &'static str> {
     let config = app.services.config.load().map_err(|_| "interop_disabled")?;
     let policy = &config.interop;
     if !policy.target(&pending.harness) || pending.graph && !policy.inject("omp") { return Err("target_disabled"); }
-    if app.target_adapter(&pending.harness).is_none_or(|adapter| !Arc::ptr_eq(&adapter, &pending.adapter)) {
+    if !app.target_adapter(&pending.harness).is_ok_and(|adapter| Arc::ptr_eq(&adapter, &pending.adapter)) {
         return Err("target_unavailable");
     }
     let access = if pending.graph {

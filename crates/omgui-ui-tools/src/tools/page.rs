@@ -235,9 +235,22 @@ fn servers_view<'a>(t: &'a State, servers: Vec<(&'a Server, Vec<&'a ToolInfo>)>,
     let header = row![label("Servers", T::Caption, Tone::Muted), label(servers.len().to_string(), T::Caption, Tone::Faint), space().width(Fill), actions].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     let empty = servers.is_empty().then(|| card([note_row(if t.filtering() { "No server matches the filter" } else { "No MCP servers" })]));
     let add = t.server_form.as_ref().map(|f| {
-        let kind = |name: &'static str, http: bool| button(plain(name, T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Tab { active: f.http == http })).on_press(m(Msg::FormKind(http)));
+        let draft = &f.draft;
+        let kind = |name: &'static str, http: bool| button(plain(name, T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)])
+            .style(style::button(ButtonKind::Tab { active: draft.http == http }))
+            .on_press_maybe((!f.connecting).then(|| m(Msg::FormKind(http))));
         let kinds = row![kind("stdio", false), kind("HTTP", true)].spacing(sp(Sp::Xs) / 2.0);
-        form_card("Add server", Some(kinds.into()), form_view(f, &f.errors, |k, v| m(Msg::FormEdit(true, k, v)), None), Msg::FormSubmit(true), Msg::FormCancel(true))
+        let content = if f.connecting {
+            column(draft.fields().iter().map(|field| label(draft.get(field.key), T::Label, Tone::Muted).into()))
+                .push(label("Connecting…", T::Caption, Tone::Muted)).spacing(sp(Sp::S)).into()
+        } else {
+            column![
+                form_view(draft, &draft.errors, |k, v| m(Msg::FormEdit(true, k, v)), None),
+                f.error.as_ref().map(|error| label(error, T::Caption, Tone::Danger)),
+            ].spacing(sp(Sp::S)).into()
+        };
+        form_card("Add server", Some(kinds.into()), content, (!t.adding_server).then_some(Msg::FormSubmit(true)),
+            if f.connecting { "Close" } else { "Cancel" }, Msg::FormCancel(true))
     });
     let cards = grid(servers.into_iter().map(|(s, tools)| server_view(t, s, tools)).collect(), wide);
     column![header, add, import_view(t), empty, cards].spacing(sp(Sp::S)).into()
@@ -308,7 +321,7 @@ fn hosts_view<'a>(t: &'a State, hosts: Vec<(&'a String, &'a RemoteHost)>, wide: 
         let head = row![label("Waiting for you", T::Caption, Tone::Warn), label(t.prompts.len().to_string(), T::Caption, Tone::Faint)].spacing(sp(Sp::Xs));
         Column::new().push(head).extend(t.prompts.iter().map(prompt_card)).spacing(sp(Sp::Xs))
     });
-    let add = t.host_form.as_ref().map(|f| form_card("Add host", None, form_view(f, &f.errors, |k, v| m(Msg::FormEdit(false, k, v)), None), Msg::FormSubmit(false), Msg::FormCancel(false)));
+    let add = t.host_form.as_ref().map(|f| form_card("Add host", None, form_view(f, &f.errors, |k, v| m(Msg::FormEdit(false, k, v)), None), Some(Msg::FormSubmit(false)), "Cancel", Msg::FormCancel(false)));
     let actions = row![ghost("Import from ssh config", None).on_press(m(Msg::ImportSshHosts)), ghost("Add host", Some(Icon::Plus)).on_press(m(Msg::FormOpen(false)))].spacing(sp(Sp::Xs) / 2.0);
     let header = block_header(t, "hosts", "Hosts".to_owned(), hosts.len(), Some(actions.into()));
     let list = t.block_open("hosts").then(|| if hosts.is_empty() { card([note_row("No remote hosts")]) } else { card(hosts.into_iter().map(|(alias, h)| host_view(t, alias, h, wide))) });
@@ -764,9 +777,9 @@ fn card<'a>(rows: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a,
     container(content).padding(sp(Sp::Xs)).width(Fill).style(style::container(Surface::Card)).into()
 }
 
-fn form_card<'a>(title: &'a str, trailing: Option<Element<'a, Message>>, content: Element<'a, Message>, on_submit: Msg, on_cancel: Msg) -> Element<'a, Message> {
+fn form_card<'a>(title: &'a str, trailing: Option<Element<'a, Message>>, content: Element<'a, Message>, on_submit: Option<Msg>, cancel: &'a str, on_cancel: Msg) -> Element<'a, Message> {
     let head = row![plain(title, T::Label).font(bold()), space().width(Fill), trailing].align_y(Alignment::Center);
-    let buttons = row![primary("Add", Some(on_submit)), ghost("Cancel", None).on_press(m(on_cancel))].spacing(sp(Sp::S));
+    let buttons = row![primary("Add", on_submit), ghost(cancel, None).on_press(m(on_cancel))].spacing(sp(Sp::S));
     omgui_ui_kit::widgets::card(column![head, content, buttons].spacing(sp(Sp::S))).width(Fill).into()
 }
 

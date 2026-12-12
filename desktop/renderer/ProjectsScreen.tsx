@@ -343,7 +343,7 @@ export function ProjectsScreen({
                 />
               </HStack>
               <Text type="supporting" color="secondary">
-                New chats in this project start here. Its .omgui folder links to every folder the project’s chats run in.
+                This is the working folder for new chats in this project.
               </Text>
             </VStack>
             <VStack gap={1}>

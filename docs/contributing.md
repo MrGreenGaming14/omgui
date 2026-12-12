@@ -34,6 +34,27 @@ CI selects Rust, Go, Electron, and generated-theme checks by changed path. A doc
 
 PR and branch CI test Electron but do not stage release archives. To stage one locally with Node.js 24, run `npm ci --prefix desktop` followed by `bash scripts/stage-release.sh`. On `main`, [release.yml](../.github/workflows/release.yml) builds the versioned Windows and Linux x64 archives; [nightly.yml](../.github/workflows/nightly.yml) attests and publishes them only after CI passes. See the [release runbook](release-runbook.md).
 
+### Opt-in checks for real sandbox providers
+
+These tests are ignored by default. Use a disposable project and provider assets prepared outside the tests. The tests do not install a provider, elevate privileges, pull an image, or provision a guest. Missing prerequisites fail the selected test, not skip it.
+
+| Filter | Prerequisites |
+| --- | --- |
+| `real_provider_docker` | Linux, a working local Docker Unix socket, an already available native-architecture Linux image in `OMGUI_TEST_DOCKER_IMAGE`, and the absolute path of an image-compatible Linux stub in `OMGUI_SANDBOX_STUB`. The image must be able to write its working directory and have `/bin/sh`, `cat`, and `tar`. |
+| `real_provider_qemu` | Linux x86-64 with `qemu-system-x86_64`; accessible KVM enables acceleration, otherwise QEMU uses software emulation. Set `OMGUI_TEST_VM_DISK` to an absolute disposable raw disk. Optionally set `OMGUI_TEST_VM_KERNEL` to an absolute bootable `bzImage` when the filesystem is directly on `/dev/vda`; otherwise the disk must boot on its own. |
+| `real_provider_firecracker` | Linux x86-64 with Firecracker and working access to `/dev/kvm`. Set `OMGUI_TEST_FIRECRACKER_KERNEL` to an absolute guest ELF kernel and `OMGUI_TEST_FIRECRACKER_ROOTFS` to an absolute disposable raw Linux root filesystem. The kernel must support the serial console, virtio block and the guest filesystem. |
+| `real_ovnfs_checkout_isolated_patch_and_unmount` | Git and a current [ovnfs](https://github.com/stencil-hq/ovnfs) on `PATH`; Linux with working FUSE and `fusermount3`, or macOS with working ovnfs mounts. The user must be able to create mounts under their temporary directory without elevation. |
+
+For both VM tests, boot a Linux guest that brings up devtmpfs and sysfs and has a writable `/workspace`, `/bin/sh`, `cat` and `tar`. Its init must set `/dev/ttyS0` to raw, no-echo mode, stop any console/getty output there, and connect the matching `omgui-sandbox-stub /workspace` stdin and stdout to that serial port. Keep stderr off the protocol port. The tests exercise the real handshake, command status and file round trip, and check that the VM has no network device other than loopback, the input disk is unchanged, and the process and temporary state are removed without a guest shutdown handshake. The Docker check also inspects the daemon for leftover containers. The ovnfs check requires a real mount and verifies patch isolation, source Git metadata and unmount on both close and drop.
+
+After preparing a provider, run only its filter from the repository root:
+
+```sh
+cargo test -p omgui-sandbox --lib --features vm,ovnfs --profile ci --locked <filter> -- --ignored --nocapture
+```
+
+For the separate offline Electron path, build the desktop and native addon normally, then run `xvfb-run -a npm --prefix desktop run smoke -- --sandbox-providers-only` on Linux. This checks the real Sandbox tile and settings confirmation with the provider binaries absent from the desktop's isolated `PATH`; it is not evidence of a real daemon, guest, or mount.
+
 ## Drive an isolated desktop copy
 
 On Linux, a second launch with the same app data directory asks the running app to show its main window (or requests attention on Wayland). For parallel UI checks, give each copy its own data directory, project and virtual display. From the repository root, with a built `omgui` and Xvfb installed:

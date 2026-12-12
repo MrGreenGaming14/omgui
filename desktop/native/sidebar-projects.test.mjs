@@ -21,7 +21,7 @@ test('project controls migrate pins and sessions without touching the project fo
   const session = async () => JSON.parse(await native.listSessions(data)).find(row => row.id === 's');
   assert.equal((await session()).project, 'Orchard');
   assert.deepEqual(await native.listProjectPins(data), ['Orchard']);
-  assert.equal(await native.projectSessionFolder(data, 'Orchard'), await realpath(folder));
+  assert.deepEqual(await native.projectSessionFolder(data, 'Orchard'), {folder: await realpath(folder), available: true});
   await native.deleteProject(data, 'Orchard');
   assert.equal((await session()).project, null);
   assert.deepEqual(await native.listProjectPins(data), []);

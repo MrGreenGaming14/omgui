@@ -13,9 +13,9 @@ import type { LayoutState, Tile } from "../renderer/tiling/model";
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
-  SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
+  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
@@ -29,11 +29,13 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {registerProfiles, type ProfilesNative} from './profiles';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
+import {createNotesCloseGate} from './notesClose';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localImagePath, type InspectedImage, type LocalImageStatus} from '../shared/localImage';
 import {registerJam, type JamNative} from './jam';
 import {registerProjects, type ProjectsNative} from './projects';
 import {registerSessions, type SessionsNative} from './sessions';
+import {startSessionInWorkspace, type SessionStartNative} from './sessionStart';
 import {registerSurfaces, type SurfacesNative} from './surfaces';
 import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../shared/surfaces';
 import {registerTheme, type ThemeNative} from './theme';
@@ -42,7 +44,7 @@ import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -58,9 +60,7 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCh
   readFullOutput(dataDir: string, id: string, callId: string): Promise<string | null | undefined>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
-  startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
   reconnectSession(dataDir: string, id: string): Promise<void>;
-  projectSessionFolder(dataDir: string, project: string): Promise<string | null | undefined>;
   listNoteProjects(dataDir: string): Promise<string>;
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
@@ -173,7 +173,7 @@ async function start(): Promise<void> {
     "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
-    "renameProject", "deleteProject",
+    "renameProject", "deleteProject", "repairProjectFolder",
     "sessionExportExtension", "exportSession", "importSession",
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "profilesSnapshot", "profilesSwitch", "profilesCreate", "profilesRename", "profilesDelete", "profilesSaveLayout",
@@ -212,6 +212,14 @@ async function start(): Promise<void> {
   let quitState: "running" | "stopping" | "stopped" = "running";
   let restartExecutable: string | undefined;
   let mainWindow: BrowserWindow | undefined;
+  const notesClose = createNotesCloseGate();
+  function sendNotesClose(window: BrowserWindow, id: number): void {
+    window.webContents.send(NOTES_CLOSE_CHANNEL, id);
+  }
+  function resetNotesClose(): void {
+    if (notesClose.setReady(false)) restartExecutable = undefined;
+  }
+  let closingApproved = false;
   const sessionChanges = startSessionChanges(native, dataDir, message => {
     if (!mainWindow || mainWindow.isDestroyed() || quitState !== "running") return;
     const contents = mainWindow.webContents;
@@ -224,6 +232,13 @@ async function start(): Promise<void> {
     if (quitState === "stopped") return;
     event.preventDefault();
     if (quitState === "stopping") return;
+    const window = mainWindow;
+    if (window && !window.isDestroyed() && !closingApproved &&
+        notesClose.request('quit', id => sendNotesClose(window, id))) return;
+    beginQuit();
+  });
+
+  function beginQuit(): void {
     quitState = "stopping";
     sessionChanges.stop();
     void (async () => {
@@ -241,7 +256,7 @@ async function start(): Promise<void> {
       if (restartExecutable) relaunch(restartExecutable);
       else app.quit();
     })();
-  });
+  }
 
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setPermissionCheckHandler(() => false);
@@ -333,6 +348,25 @@ async function start(): Promise<void> {
     parseProjectNote(JSON.parse(await native.loadProjectNote(dataDir, project))));
   handle(requests.saveProjectNote, async (_window, project, revision, text, shared) =>
     parseProjectNote(JSON.parse(await native.saveProjectNote(dataDir, project, revision, text, shared))));
+  handle(requests.answerNotesClose, async (window, id, answer) => {
+    switch (notesClose.answer(id, answer)) {
+      case 'prompt':
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+        break;
+      case 'cancel':
+        restartExecutable = undefined;
+        break;
+      case 'quit':
+        beginQuit();
+        break;
+      case 'close':
+        closingApproved = true;
+        window.close();
+        break;
+    }
+  });
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
@@ -510,12 +544,25 @@ async function start(): Promise<void> {
     startingSession = true;
     try {
       const frame = window.webContents.mainFrame;
-      const configuredFolder = project ? await native.projectSessionFolder(dataDir, project) : null;
-      if (quitState !== "running" || window.isDestroyed()) return "";
-      requireMainWindow({sender: window.webContents, senderFrame: frame});
-      const cwd = configuredFolder ?? await chooseFolder(window);
-      if (cwd === null) return "";
-      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices), project));
+      return await startSessionInWorkspace(native, dataDir, {
+        authorized() {
+          if (quitState !== "running" || window.isDestroyed()) return false;
+          requireMainWindow({sender: window.webContents, senderFrame: frame});
+          return true;
+        },
+        choose: title => chooseFolder(window, title),
+        async confirmRepair(options) {
+          const {response} = await dialog.showMessageBox(window, {
+            ...options,
+            type: "warning",
+            buttons: ["Cancel", "Choose replacement…"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          return response === 1;
+        },
+      }, harness, choices, project);
     } finally {
       startingSession = false;
     }
@@ -550,9 +597,37 @@ async function start(): Promise<void> {
     profiles.watchWindow(window);
     bindWindowTheme(window, false);
     bindProjectTools(window);
-    window.on("closed", () => { mainWindow = undefined; });
+    window.on("close", event => {
+      if (quitState === "stopped" || closingApproved) return;
+      if (quitState === "stopping" || notesClose.request('close', id => sendNotesClose(window, id))) {
+        event.preventDefault();
+      }
+    });
+    window.on("closed", () => {
+      resetNotesClose();
+      closingApproved = false;
+      mainWindow = undefined;
+    });
     const contents = window.webContents;
     restrictNavigation(contents);
+    contents.on("render-process-gone", resetNotesClose);
+    contents.on("did-start-navigation", details => {
+      if (details.isMainFrame && !details.isSameDocument) resetNotesClose();
+    });
+    const readiness = requests.notesCloseReady;
+    contents.ipc.on(readiness.channel, (event, ...args: unknown[]) => {
+      let registered = false;
+      try {
+        requireMainWindow(event);
+        const [ready] = readiness.parse(args);
+        if (ready) notesClose.setReady(true);
+        else resetNotesClose();
+        registered = true;
+      } catch {
+        // A readiness flag is only accepted from the authenticated main frame.
+      }
+      event.returnValue = registered;
+    });
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
     const detachedGesture = createDetachedGestureGate();

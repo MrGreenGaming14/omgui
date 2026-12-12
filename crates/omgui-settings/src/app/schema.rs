@@ -11,6 +11,16 @@ pub const CURRENT_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 31415;
 pub const CHAT_LINE_LENGTH_MIN: u16 = 20;
 pub const CHAT_LINE_LENGTH_MAX: u16 = 240;
+/// Chat transcript text size, as a percentage of the theme's size.
+pub const CHAT_TEXT_SIZE_MIN: u16 = 80;
+pub const CHAT_TEXT_SIZE_MAX: u16 = 200;
+pub const CHAT_TEXT_SIZE_STEP: u16 = 10;
+pub const CHAT_TEXT_SIZE_DEFAULT: u16 = 100;
+
+/// Whether `size` is an allowed chat text size percentage.
+pub fn valid_chat_text_size(size: u16) -> bool {
+    (CHAT_TEXT_SIZE_MIN..=CHAT_TEXT_SIZE_MAX).contains(&size) && size % CHAT_TEXT_SIZE_STEP == 0
+}
 
 pub const JAM_MAX_DEPTH: usize = 8;
 
@@ -35,6 +45,8 @@ fn port() -> u16 { DEFAULT_PORT }
 fn default_profile() -> String { "default".to_owned() }
 fn six_hours() -> u64 { 6 * 60 * 60 }
 fn docker_image() -> String { "debian:stable-slim".to_owned() }
+fn chat_text_size() -> u16 { CHAT_TEXT_SIZE_DEFAULT }
+fn is_default_chat_text_size(size: &u16) -> bool { *size == CHAT_TEXT_SIZE_DEFAULT }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +98,9 @@ pub struct Config {
     /// Maximum chat transcript line length in characters; `None` uses the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_line_length: Option<u16>,
+    /// Chat transcript text size as a percentage of the theme's size; the default is not saved.
+    #[serde(default = "chat_text_size", skip_serializing_if = "is_default_chat_text_size")]
+    pub chat_text_size: u16,
     /// Electron's default when sending a message to a busy session.
     #[serde(default, skip_serializing_if = "BusySendMode::is_queue")]
     pub busy_message_mode: BusySendMode,

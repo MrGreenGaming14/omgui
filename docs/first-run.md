@@ -34,7 +34,9 @@ Set-Content -LiteralPath (Join-Path $project.FullName 'hello.txt') -Value 'Oh My
 $project.FullName
 ```
 
-In the app sidebar, click **+** next to **Projects**. In **New project**, set **Name** to `First run`, and paste the path under **Folder** or use **Choose…**. Leave **Shared instructions** blank and click **Create project**. Click the project in the sidebar if needed to open it. On its page use **New chat** (or the **+** on the project's sidebar row). Use the composer harness picker if it isn't already set to `omp`.
+On a new chat, open **Projects** next to the composer and choose **New project**. Set **Name** to `First run`. Click **Choose…** and select the folder you created. Leave **Shared instructions** blank and click **Create project**, then **New chat**. The path shown above the composer is the working folder your harness will start in. Use the harness picker if it isn't already set to `omp`.
+
+If you don't need a saved project, start a chat or send your first message without one. The app asks for a working folder before the harness starts; if you cancel, it leaves your draft in place.
 
 ## 3. Sign in and select a model
 

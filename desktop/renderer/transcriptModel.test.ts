@@ -70,6 +70,11 @@ test('transcript refresh preserves OMP inventory-only updates and clears', () =>
   assert.equal(sameTranscript(previous, {...empty, commands: [second, first]}), false);
 });
 
+test('the reported child model updates even when the transcript did not change', () => {
+  const before: Transcript = {messages: [], status: 'Working', working: true, decisions: []};
+  assert.equal(sameTranscript(before, {...before, model: 'actual/model'}), false);
+});
+
 test('a long activity run spans pages, rolls the old tool into history, and folds completely on reply', () => {
   const messages: Transcript['messages'] = [{id: 'prompt', role: 'user', text: 'Go'}];
   for (let i = 1; i <= 30; i++) {

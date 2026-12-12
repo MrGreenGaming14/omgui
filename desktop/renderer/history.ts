@@ -10,6 +10,10 @@ interface SessionGroups {
   recent: SessionRow[];
 }
 
+export function showSession(row: SessionRow, pins: ReadonlySet<string> | null, showDelegated: boolean) {
+  return showDelegated || !row.delegated || pins?.has(row.id) === true;
+}
+
 export function groupSessions(rows: SessionRow[], terms: string[], pins: ReadonlySet<string> | null, showDelegated = false): SessionGroups {
   const projects = new Map<string, SessionRow[]>();
   const pinned: SessionRow[] = [];
@@ -24,8 +28,8 @@ export function groupSessions(rows: SessionRow[], terms: string[], pins: Readonl
     else if (project) {
       let group = projects.get(project);
       if (!group) projects.set(project, group = []);
-      if (!row.delegated || showDelegated) group.push(row);
-    } else recent.push(row);
+      if (showSession(row, pins, showDelegated)) group.push(row);
+    } else if (showSession(row, pins, showDelegated)) recent.push(row);
   }
   return {pinned, projects, recent};
 }

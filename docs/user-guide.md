@@ -4,9 +4,12 @@
 
 ## Projects, sessions and history
 
-- Use the folder picker to set the working folder for new chats. To keep related sessions together, use **+** beside **Projects** in the sidebar, or open an existing project from the list. A project groups sessions and can have its own folder, instructions and ideas. Changing the workspace folder is not a way to move a running harness. Deleting a project removes its project settings and leaves its sessions outside any project.
+- In Electron, open **Projects** next to a new chat and choose **New project** to save a named folder for future chats. Use **New chat** on a project to start in that folder. If you start or send without selecting a project, the app asks for a working folder first. The chat shows the working folder the harness uses. Deleting a project removes its settings and leaves its sessions outside any project.
+- If the project's folder is unavailable, restore the displayed path and try again, or choose **Choose replacement…** to update the saved folder. Canceling doesn't launch a harness or send your draft. Choosing a replacement doesn't start a chat either: review the new path and start or send again. Changing the saved folder does not move existing chats.
 - Start a **New session** with Ctrl/Cmd+N. Use the sidebar search, **Pinned** and **Recents** to find and reopen a conversation; use **Pin session** in the palette to keep one handy. On a project page, **OMP terminal history** lists matching saved terminal conversations when available. Open a row to import it into the project. Its **Delete** action deletes the terminal conversation, not just a shortcut to it.
-- In the Electron sidebar, **Projects → Show delegated sessions** includes agent-created sessions in project lists. They are hidden by default. Pinned sessions remain visible.
+- **Recents** moves a chat to the top when you send a message or a turn finishes. Opening the chat or completing a background tool does not change its position.
+- In Electron, press Ctrl/Cmd+Shift+F to focus **Search sessions**. Ctrl/Cmd+1 opens the first visible session in sidebar order without changing what you typed. To see a truncated session title in full before opening it, hover over the title or move keyboard focus to its row with Tab.
+- In Electron, **Show delegated sessions** in the sidebar or **Sessions** tile reveals agent-created sessions in project and recent history. They are hidden by default; pinned sessions and **Session tree** branches remain visible.
 - Chat folds consecutive tool calls and thoughts into one expandable row. The latest call stays open until the next call or reply. IRC messages appear in labeled, monospaced boxes.
 - Use the **Session tree** tile (**Add tile → Session tree** in Electron) to navigate related conversations and delegated child branches. Expand or collapse session branches, click **Open** to switch to another branch, **Fork** on a turn to start a separate branch from that point, or **Rewind** to go back to an earlier turn and restore its prompt into your composer (or a fresh draft on recovery). Read the rewind dialog before confirming; don't rely on a conversation rewind to reverse external changes. **Import native session…** and **Export session as native file** are for supported harness formats, not general transcript conversion. See [Data and backups](data.md) before deleting or moving history.
 - In Electron, open **Sessions** or **Projects** from **Add tile** (+). **Sessions** gives a searchable list with pin, move, rename, delete, native file import (via the system open dialog), and native/XML export (via the system save dialog). **Projects** lists each project's folder path and session count, lets you create projects, change a project's folder, edit shared instructions, pinned files and digest model, toggle which project sessions share digests in context, start a new chat in a project, and rename or delete projects.
@@ -16,6 +19,14 @@
 - In Electron, use **Attach files** in the composer to add PNG images, text and code, Word and Excel files, and PowerPoint presentations (including `.ppt`). PNGs appear as image previews. Other files are available to the local harness as file references; reading a document may require the harness's file tools and permission to use them.
 - In Electron chat, the latest command, edit or write opens automatically. Its shaded preview reveals incoming text token by token. Long lines end visually in an ellipsis rather than wrapping; the underlying output is unchanged. Command elapsed time stops when execution finishes. Select an activity row to collapse it or inspect an earlier call.
 
+### Composer settings
+
+- **Model** selects a model. For omp, **Model role** selects a configured workflow that can choose a model and effort together. A role named `plan` does not restrict tools or put the chat in Plan mode.
+- **Chat mode** is separate from the model role. **Normal** uses the selected tool permissions. Use **Plan** when available to plan before making edits; OMGUI-managed Plan mode requires **Ask first** access. Selecting a mode does not grant more access.
+- **Effort** shows the reasoning levels reported for the selected model in new, project and running chats. Open the picker to see the names before choosing. Search **Effort** in the command palette for alternatives to the current value. Models or harnesses that do not report levels may not offer an effort choice.
+- **Rules** explains where this chat gets instructions and opens the rules editor. Configured files shown there are not a transcript of what the harness loaded. Rules are not permissions.
+- In a local omp chat, Tab completes command names and model arguments, including a blank `/model ` argument. `/switch`, `/role` and `/effort` offer matching values when available. Use the arrow keys to highlight a result, then Tab or Enter to insert it; completing a value does not send it.
+
 ## Approvals and declines
 
 A request that needs your input appears as a card in chat. For a tool approval, review the command or change before choosing **Allow once**, **Allow for this session** (only when offered), or **Deny**. You can add a reason when declining. Denying answers the request without authorizing it; it does not undo earlier work or necessarily stop the turn. For plan review, use **Reject** to decline the plan. Questions and forms have their own reply controls.
@@ -24,11 +35,15 @@ When a decision card has focus, number keys pick an option and Enter confirms. E
 
 ## Agents and Background Jobs
 
+When a session delegates work through OMGUI, open its child's tab beside **Parent session** in Electron Chat. The child tab streams a read-only transcript without switching the selected session. It shows the child's harness, reported model, granted access and status. **Stop child** cancels that task; the transcript remains available. Choose **Open child session** to answer the child's own pending input. Use **Session tree** to see which harness owns each branch.
+
 Use **Add tile → Live Agents** in Electron (or **Open Live Agents tab**, Alt+A, in Iced) for the current session's subagents grouped under **Live**, **Idle**, and **Asleep** newest first, or **Open Agent Definitions tab** to edit the reusable definitions. In Live Agents, open **Details** where shown for information the harness reports, such as tool activity or usage; a missing field is not a zero. **Open** switches to a child session when available; **Transcript** opens an available read-only transcript viewer. **Detach**, when offered on a child run, keeps that child session open when its parent closes. This is different from moving the tile to another window. A session that delegates work can wait for a child with `task_wait`, which returns the child's result or its waiting question, and gives up after at most 25 minutes if the child is still running.
 
 In Electron, select **Preview** on a subagent card to see the last five lines of its transcript. When the latest entry is a command or file change, its output or diff opens automatically. Select a tool row to show or hide its details. Previews start collapsed. **Expand All** and **Collapse All** apply across Live, Idle, and Asleep without changing the card's details or job output.
 
 Use **Add tile → Background Jobs** in Electron (or **Open Background Jobs tab** in Iced) for shell jobs reported by the active session, sorted newest first. Expand a row to see the output tail (with **Show all** when truncated), and check its status and exit code rather than assuming output means success. **Stop** and **Cancel** appear only when the job offers a stop path; cancelling a shell job can interrupt the turn that runs it. Neither tile is a list of every process on your computer.
+
+Chat and Background Jobs preserve basic ANSI colors and emphasis when the harness supplies them. If the harness strips formatting before sending output, both views show plain text.
 
 ## Side questions and Harnesses
 
@@ -39,6 +54,10 @@ Use **Add tile → Harnesses** in Electron to inspect registered harnesses, avai
 ## Usage
 
 In the desktop sidebar, select **Usage** for an overview, or expand a provider and select an account to focus its quota details. Each window shows the highest reported usage independently. **0%** means a measured zero; **<1%** means positive usage that would round to zero. **Not reported** means there is no reading for that window. After a failed refresh, cached readings are marked **last reported**.
+
+Opening **Usage** for a saved conversation also reads its **Session** spend and token totals directly from the local journal, including after restarting the app; it does not resume the model. **Not reported** is different from a measured **$0.0000** or **0 tokens**. **Partial** means some turns have no comparable reading, so the displayed number is only the known amount. Provider quota windows remain separate from the session totals.
+
+When a provider reports saved resets that are usable now, **Use a reset** is available only while the report and its account identifier remain valid. The account row explains when a refresh is needed or the report lacks a valid credential ID; the app never guesses an account to redeem. Clicking the action consumes a saved reset, so refresh the report before using it if the account details have changed.
 
 ## Process Manager
 
@@ -108,6 +127,10 @@ Open a tile through the command palette (for example, **Open Files tab**, **Open
 
 In the desktop workbench, choose **Arrange layout → Split horizontally → Notes** on Chat to keep a project note beside the conversation. **Add tile → Notes** opens it as a tab instead. Choose a project in Notes, edit, and click **Save**; no session is required. Leave **Use notes as agent context** unchecked to keep the note private, or check it and save to share it with new chats in that project.
 
+Closing just the Notes tile keeps its draft in the workspace. If you close the desktop window or quit with an unsaved note, the app names the project and offers **Save**, **Discard**, or **Keep editing**, even when the tile is hidden or detached. Only **Save** applies changes to **Use notes as agent context**. If a save fails, keep editing to return to the draft.
+
+If the note changed on disk after you opened it, Save won't overwrite the newer version. You can still select and copy your draft. **Reload saved notes** replaces the unsaved text and sharing setting with the saved versions.
+
 In the Iced desktop, keep two local conversations visible by choosing **Add tile → Split right → Chat: ‹recent session›**, or search **Open Chat for** and the session name in the command palette. The pinned Chat keeps its own conversation, draft, and approvals when you select another session in the sidebar. Select a chat before using its composer or approval shortcuts. To change a session's model or use workspace slash commands, select it in the main Chat. Closing a pinned Chat tile does not close the session.
 
 Use **Add tile → Peers** to run this node's peer endpoint and manage who can reach what. The tile starts the node on first use and keeps it running while the app is open; **Restart endpoint** applies saved network settings. Add peers by public key or from **Discovered nearby**, filter and sort the list, rename or remove a saved peer, and pick a peer to create, renew or revoke grants. A grant chooses one resource (a prompt, session, configured SSH host, sandbox or folder), a permission (view, suggest, drive or fork), a lifetime and whether re-sharing is allowed; folder grants use **Choose folder…** and a host folder dialog, and SSH grants require an explicit confirmation. **Shared with you** lists sessions a peer shares: **Open** follows one in this app, or **Fork to this node** copies it into a new local session. **Shared folders** opens a read-only or read-write browser over the peer's folder. **Tailscale** offers off, system and built-in modes, a tailnet scan, and a sign-in link or auth key for built-in mode. Copies of node keys and login links go through the host, never renderer clipboard access.
@@ -116,7 +139,7 @@ Use **Add tile → Peers** to run this node's peer endpoint and manage who can r
 
 Use **Add tile → Remote shell** for a login shell on a host already configured under remote hosts in the omp config (listed in **Configs → Tools & MCP**). The tile never starts a local shell: it opens the configured host over the SSH transport, shows the host key for you to trust or reject, and keeps the shell open across a renderer reload or a detached window. Enter one command line at a time, or use **Interrupt (Ctrl+C)** and **End input (Ctrl+D)**. Unconfigured or unreachable hosts report an error; there is no local fallback.
 
-From a project conversation, open **Files**, **Diff** or **Terminal** in the same menus. Files previews text without sending it to Chat. Diff shows the selected project’s working-tree changes. Terminal starts only after you request a shell and confirm its folder. Commands you submit run locally with your user permissions. Close the project tile to return to your draft.
+From a project conversation, open **Files**, **Diff** or **Terminal** in the same menus. Files previews text without sending it to Chat. In Electron, hover over a truncated file or folder name, or move keyboard focus to its row with Tab, to see the full name before opening it. Diff shows the selected project’s working-tree changes. Terminal starts only after you request a shell and confirm its folder. Commands you submit run locally with your user permissions. Close the project tile to return to your draft.
 
 The project shell and diff viewer currently require Linux. The shell accepts one submitted line at a time (no full-screen terminal programs); the diff viewer needs local Git metadata inside the project, not a linked worktree. Files supports local Windows folders and Linux. Unsupported targets report an error rather than falling back to another folder.
 
@@ -124,9 +147,10 @@ In the Iced desktop, look under **Help** in the machine menu for the getting-sta
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl/Cmd+K | Open the command palette; use Up/Down, Enter and Esc to navigate, run or close it. |
+| Ctrl/Cmd+K | Open the command palette from outside text fields. In Electron you can also open **Command palette** in the composer controls. Use Up/Down, Enter and Esc to navigate, run or close it. |
 | Ctrl/Cmd+N | Start a new session. |
 | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next / previous sidebar session. |
+| Ctrl/Cmd+1 (Electron) | Open the first visible sidebar session without changing the search. |
 | Ctrl/Cmd+Shift+F | Focus sidebar session search. |
 | Ctrl/Cmd+L | Focus the composer. |
 | Ctrl/Cmd+B | Toggle the dock. |
@@ -138,11 +162,11 @@ After a turn finishes in the session you're viewing, a small model (OMP's `@smol
 
 ## Files and Surfaces
 
-In desktop Chat, paste PNGs and send them with or without text. **Open image 1**, **Open image 2**, and so on inspect the images in send order, including when you reopen the session. Press **Esc** to return to the same button. Inspection does not resend the prompt.
+In desktop Chat, paste or attach PNGs and send them with or without text. Previews appear in the message, including when you reopen the session. Click a preview or focus it and press **Enter** to inspect the full image. Press **Esc** to return to the preview. Inspection does not resend the prompt.
 
 For assistant Markdown, a PNG image reference and an ordinary link to the same PNG each have their own **Open** button when the file is available inside the local session folder. If it is missing, restore the file and choose **Retry**. Chat does not fetch remote images or open a system viewer.
 
-- **Files** browses the working folder. Open a text file in the editor and save with Ctrl/Cmd+S. Text files over 1 MiB are read-only; binary files and files over 8 MiB don't get a text view. If the disk file changes while you have edits, choose **Reload** or **Keep mine**. Save or discard explicitly when closing an edited file.
+- In Electron, **Files** and **Diff** follow the selected chat, not the last project you viewed. They require a local chat whose working folder still matches its saved project. If you reopen a chat without a matching project folder, these tiles are unavailable rather than showing a different checkout. In the native workspace, **Files** can open an editable text file; save with Ctrl/Cmd+S. Text files over 1 MiB are read-only; binary files and files over 8 MiB don't get a text view. If the disk file changes while you have edits, choose **Reload** or **Keep mine**.
 - **Open document surface** opens the Surfaces launcher. Use the **Document** section to choose a PDF, XLSX/XLSM, DOCX, PPTX, PNG, JPEG, GIF, WebP or BMP file. This is a viewer, not an Office editor; documents are rendered inside the app for local scrolling and zoom. File changes can reload an open document. Supported file links in chat or the Files tile open in Surfaces; HTML files can open in the browser when available.
 - **Open browser surface** opens the launcher's **Browser** section. Enter a URL and choose **Open**. This uses Chrome or Chromium detected by the app, not an existing personal browser tab. The launcher reports when no browser is found. **Headless screencast** is available with a detected browser; **Headed on a virtual display** requires the virtual-display prerequisites and is disabled if unavailable.
 - The launcher also offers **VM or desktop (VNC)** for a reachable VNC server you already have, and **From MCP servers** for servers that declare a surface. Neither creates a VM. Session-owned surfaces follow the session they were opened for. Pixel surfaces do not expose page contents as screen-reader text.
@@ -159,7 +183,11 @@ Open **Add tile → Buttons** to run and edit the profile's button bars. A **Top
 
 In Electron, **Settings → Appearance** shows the **Active profile** by name. Use **Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
 
-Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
+In Electron, change **Text size** to make the open transcript and message draft easier to read. Choose a percentage with the keyboard or pointer; it takes effect immediately and is remembered across launches and profiles. **Reset text size** returns to 100% without changing the theme, motion, or chat line length.
+
+In Electron, **Chat line length** changes the reading width independently of text size. Select **Apply line length** to save your edit. If you leave **Appearance** in Settings with an unapplied edit, choose **Apply**, **Discard**, or **Continue editing**. Your draft message and any settings you already saved stay as they are.
+
+In the Rust app, **Appearance → Chat transcript** also offers **Chat line length**. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
 Try a theme by saving `harbor.toml` in the [themes folder](themes.md#where-theme-files-live):
 
@@ -188,21 +216,29 @@ Choose **Harbor** in Electron's Theme selector (or **Theme: Harbor** in the Rust
 
 Imported buttons ask before untrusted code runs shell commands or sends prompts; this is not a blanket lock on all button actions. In Electron, any button from an imported profile asks before its prepared effects run. Imported scripted tiles have a separate enable step and effect approvals; see [scripted tile trust](tiles.md#trust). Only import controls you can review. A profile archive is not an export of your session history or instance state.
 
-### Delegate from Antigravity
+### Configure delegation
 
-In **Settings → Interop → Antigravity**, turn on **Inject session tools** and confirm. By default Antigravity can only delegate read-only work. To allow more, also turn on **Let Antigravity delegate at its approval level** and confirm the separate warning. Make sure the harness you want to delegate to is enabled as a target.
+In **Settings → Interop**, turn app session tools on or off for supported harnesses and choose which harnesses can be delegation targets. Injection takes effect on new or reopened sessions. Turning interop or a harness's injection off also blocks calls from already-open sessions. Disabling a target prevents new delegations to it; it does not stop a child that is already running.
 
-In a new Antigravity session, pick **Ask when needed** for Ask access, **Accept edits** for Edits, or **Automatic** for Full. In Plan mode, or without a confirmed choice, delegation stays read-only. Antigravity can lower that ceiling during the session, but it cannot raise it itself. The delegation card shows the access the child actually got.
+Use **Delegation limits** to cap nesting depth, live delegated children per parent and live work across the app. A zero limit blocks new work subject to that limit. These settings do not cap ordinary native omp `task` workers. An app delegation made from an omp worker still counts against its owning session. Jam graph work shares the global live limit.
 
-At Full, an omp child can edit and run allowed commands without asking. It uses its own provider and credentials, not Antigravity's. Turning off the approval-level setting blocks new elevated delegations; it does not stop children that already started.
+Targets must be available and able to enforce the granted access. A compatible omp can be a target. Claude Code and Codex callers currently delegate at most Read-only; neither harness is a delegation target yet. The OpenCode server adapter cannot isolate app session tools by session. Antigravity interop, both session tools and targeting, is unavailable for personal or unverified sign-in. Ordinary Antigravity sessions remain available.
 
 ## Tools and MCP
 
 In Electron, reconnect after changing a project's tool settings or moving a live session to another project. Its existing workspace tools stop accepting new calls when their project or settings change. OpenCode can use its own MCP configuration, but Electron does not inject workspace tools into OpenCode: its registrations are shared by folder rather than scoped to a session.
 
-Open **Show tools** or **Configs → Tools & MCP**. The page has five sections with a shared filter and a project picker for tool toggles: **Built in** shows app tools, including `sandbox_task` with the sandbox providers this machine can run, and the selected harness’s tools where it reports them. **MCP servers** lists registered servers, their live status and tools. Use **Add server** for a **stdio** command or an **HTTP** URL, or **Import** from `.claude`, `.cursor` and `.codex` to review discovered entries before importing. Imported servers stay disabled until **Start**, which confirms before running a local program. Only register trusted commands or URLs: a stdio server runs a local program. **Plugins** reads each harness’s installed plugins when you open it and loads marketplaces or catalogs only when you ask; **Refresh** reloads what was already loaded. Install, update, enable, disable and remove show the exact command a harness will run, and only **Confirm** runs it. **Remote hosts** imports `~/.ssh/config` or adds hosts by hand, then controls each host’s allowed paths, read-only mode, command access and audit log; saving more access asks for confirmation. **Peers** shows which tools each peer’s grant allows. Servers report their status while the page is open; use **Refresh** after changing harness configuration elsewhere. Sandbox settings in **Built in** choose the Docker image, network access and SSH hosts, **Check again** re-probes the providers without discarding an unsaved edit, and saving network access or SSH hosts asks for confirmation. In Electron, **Add tile → Tools** opens the same page as a tile and **Add tile → Sandbox** opens the Sandbox card in its own tile. Both reload when shown and keep their live status while detached into a window, and the two tiles share one sandbox probe. See the [OMP tools bridge](omp-tools-bridge.md) for how compatible non-OMP harnesses can use selected OMP tools, and its limits. Installed language servers and debug adapters are still required for the tools that use them.
+Open **Show tools** or **Configs → Tools & MCP**. The page has five sections with a shared filter and a project picker for tool toggles: **Built in** shows app tools, including `sandbox_task`, and the selected harness’s tools where it reports them. **MCP servers** lists registered servers, their live status and tools. Use **Add server** for a **stdio** command or an **HTTP** URL, or **Import** from `.claude`, `.cursor` and `.codex` to review discovered entries before importing. Imported servers stay disabled until **Start**, which confirms before running a local program. Only register trusted commands or URLs: a stdio server runs a local program. **Plugins** reads each harness’s installed plugins when you open it and loads marketplaces or catalogs only when you ask; **Refresh** reloads what was already loaded. Install, update, enable, disable and remove show the exact command a harness will run, and only **Confirm** runs it. **Remote hosts** imports `~/.ssh/config` or adds hosts by hand, then controls each host’s allowed paths, read-only mode, command access and audit log; saving more access asks for confirmation. **Peers** shows which tools each peer’s grant allows. Servers report their status while the page is open; use **Refresh** after changing harness configuration elsewhere. The Sandbox settings in **Built in** share their status with the Sandbox tile. **Check again** rechecks prerequisites without discarding your draft; **Save sandbox settings** shows a confirmation. In Electron, **Add tile → Tools** opens the same page as a tile and **Add tile → Sandbox** opens the Sandbox card in its own tile. See the [OMP tools bridge](omp-tools-bridge.md) for how compatible non-OMP harnesses can use selected OMP tools, and its limits. Installed language servers and debug adapters are still required for the tools that use them.
 
-Electron's **Sandbox** tile shows the status, result and changes of each recent `sandbox_task` run. Local runs operate directly in the workspace; Docker runs produce a patch you can inspect before choosing **Apply patch**. A local omp session must be in **Full access** and use an omp version that supports restricted workers. Other harnesses and SSH, peer and VM sandboxes are unavailable in Electron; the tile explains why. Sandbox runs do not grant their own approvals.
+Open the Electron **Sandbox** tile to configure providers, check their prerequisites, and review recent `sandbox_task` results. The tool is available to eligible local, top-level omp sessions in **Full access** using an omp version that supports restricted workers. The agent chooses one of the providers that passed its launch checks. Save changes and start or reconnect the session to pick up the new settings. The desktop refuses worker approval requests and does not offer SSH or peer sandboxes.
+
+- **Local** runs commands on this machine without an OS sandbox.
+- **Docker** needs a local Linux daemon, the sandbox stub, and a compatible image already in the daemon's image store. Use a trusted image that can run the stub and includes `/bin/sh` and `tar`. Network access is off unless you enable it in the Sandbox tile.
+- **QEMU** uses a raw x86-64 Linux guest disk and, optionally, a separate Linux kernel. **Firecracker** uses a Linux x86-64 host with KVM, a guest kernel, and a raw root filesystem. Supply trusted guest files with absolute paths. Each guest must start the matching sandbox stub on its first serial port; no guest or hypervisor is downloaded automatically. The desktop configures neither VM with network access. A provider's prerequisite check does not boot the guest.
+
+Request **isolation** in the task to work in a separate Git checkout and return a patch. On Linux or macOS, OMGUI prefers an installed [ovnfs](https://github.com/stencil-hq/ovnfs) when creating the checkout. An ovnfs mount failure stops the run; without ovnfs, OMGUI uses a Git worktree or clone. Review the result in **Sandbox**, then choose **Apply patch** to change the original checkout. Without change isolation, successful Docker and VM changes are copied back to the workspace and Local commands use it directly. Closing the parent session cancels its worker runs; it does not undo changes already made without isolation.
+
+In Iced, if an **Add server** connection fails, the form stays open with its values and the error. Correct the command or URL and retry; a failed connection does not register the server.
 
 ## Accessibility limits
 

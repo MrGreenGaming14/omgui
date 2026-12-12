@@ -111,6 +111,8 @@ pub struct AgentItem {
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     pub presence: AgentPresence,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -850,6 +852,7 @@ pub fn project_session_activity(
                 node_id: job.id.0,
                 id: attr_of(job, attr::ID).map(str::to_owned),
                 child_session_id,
+                harness: attr_of(job, attr::HARNESS).map(str::to_owned),
                 presence: presence_tab,
                 title,
                 full_title,

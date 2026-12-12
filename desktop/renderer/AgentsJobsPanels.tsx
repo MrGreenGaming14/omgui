@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -14,7 +14,6 @@ import type {
   AgentPresence,
   AgentTranscriptPayload,
   BackgroundJobItem,
-  SessionActivitySnapshot,
 } from '../shared/sessionActivity';
 import {MessageContent} from './ConversationContent';
 import {FullOutputAction} from './FullOutputAction';
@@ -31,27 +30,14 @@ import {
   tailLines,
   toneClassName,
   usePanelNavigationGuard,
+  useSessionActivity,
   useSessionSnapshot,
 } from './sessionActivityModel';
+import {paintTerminalRange} from './terminalOutputText';
+import {parseTerminalOutput, type TerminalOutput} from './terminalPalette';
 import './sessionActivity.css';
 
 const loadActivity = (id: string) => window.omgui.sessionActivity(id);
-
-function affectsAgents(
-  snapshot: SessionActivitySnapshot | undefined,
-  changed: readonly string[],
-  removed: readonly string[],
-): boolean {
-  // Before the first snapshot, a child update could race the initial read.
-  if (!snapshot) return changed.length > 0 || removed.length > 0;
-  return snapshot.agents.some(({childSessionId: id}) => id !== undefined
-    && (changed.includes(id) || removed.includes(id)));
-}
-
-function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): number | undefined {
-  // A bound child's driver can change its pending-input state without a journal event.
-  if (snapshot?.agents.some(agent => agent.childSessionId && agent.presence !== 'asleep')) return 2_500;
-}
 
 function Elapsed({elapsedMs, sampledAt, running}: {
   elapsedMs: number;
@@ -73,9 +59,24 @@ function Elapsed({elapsedMs, sampledAt, running}: {
   );
 }
 
+function jobOutputPreview(output: TerminalOutput) {
+  const text = output.text.trimEnd();
+  if (!text) return null;
+  const line = text.slice(text.lastIndexOf('\n') + 1).trimStart();
+  const start = text.length - line.length;
+  // The native preview limits the last nonblank line to 200 characters.
+  // ANSI bytes must neither consume that budget nor lose paint from earlier lines.
+  let end = start;
+  for (let count = 0; count < 200 && end < text.length; count++) {
+    end += text.codePointAt(end)! > 0xffff ? 2 : 1;
+  }
+  return <>{paintTerminalRange(output, start, end)}{end < text.length ? '…' : null}</>;
+}
+
 function OutputSection({
   output,
   preview,
+  shell,
   expanded,
   sessionId,
   fullOutput,
@@ -85,6 +86,7 @@ function OutputSection({
 }: {
   output: string;
   preview?: string;
+  shell?: boolean;
   expanded: boolean;
   sessionId?: string;
   fullOutput?: FullOutputRef;
@@ -92,16 +94,19 @@ function OutputSection({
   onToggleExpand: () => void;
   onToggleShowAll: () => void;
 }) {
-  if (!output && !preview) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
+  const terminal = useMemo(() => shell ? parseTerminalOutput(output) : undefined, [shell, output]);
+  const text = terminal?.text ?? output;
+  if (!text && (terminal || !preview)) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
+  const collapsed = expanded ? null : terminal && text !== output ? jobOutputPreview(terminal) : preview;
   const tail = expanded
-    ? (showAll ? {shown: output, totalLines: output.split(/\r?\n/).length, truncated: false} : tailLines(output, AGENT_TAIL_LINES))
+    ? (showAll ? {shown: text, totalLines: text.split(/\r?\n/).length, truncated: false} : tailLines(text, AGENT_TAIL_LINES))
     : undefined;
 
   return (
     <VStack gap={1} className="activity-output">
-      {!expanded && preview && (
+      {collapsed && (
         <Text type="supporting" color="secondary" maxLines={2}>
-          {preview}
+          {collapsed}
         </Text>
       )}
       <HStack gap={2} wrap="wrap" vAlign="center">
@@ -122,7 +127,9 @@ function OutputSection({
         )}
       </HStack>
       {expanded && tail && (
-        <pre className="activity-output-pre">{tail.shown || '(no output)'}</pre>
+        <pre className="activity-output-pre">
+          {tail.shown ? terminal?.spans ? paintTerminalRange(terminal, text.length - tail.shown.length) : tail.shown : '(no output)'}
+        </pre>
       )}
       {expanded && <FullOutputAction sessionId={sessionId} output={fullOutput} />}
     </VStack>
@@ -399,8 +406,7 @@ export function LiveAgentsPanel(props: LiveAgentsProps) {
 }
 
 function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps) {
-  const {current: {snapshot, error}, refresh} =
-    useSessionSnapshot(sessionId, shown, loadActivity, affectsAgents, pollDelegatedPresence);
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown);
   const canNavigate = usePanelNavigationGuard();
   const [presence, setPresence] = useState<AgentPresence>('live');
   const pickedPresenceRef = useRef(false);
@@ -680,6 +686,7 @@ function JobCard({
       <OutputSection
         output={job.output}
         preview={job.outputPreview}
+        shell
         expanded={expanded}
         sessionId={sessionId}
         fullOutput={job.fullOutput}

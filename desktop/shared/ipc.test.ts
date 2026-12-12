@@ -665,3 +665,13 @@ test('detached gesture requests carry only an allowlisted tile action', () => {
   }
   assert.throws(() => requests.detachedGesture.parse(['surfacesOpenFile', 'extra']), /expects 1 arguments/);
 });
+
+test('notes close IPC accepts only correlated decisions and explicit readiness', () => {
+  assert.deepEqual(requests.answerNotesClose.parse([1, 'cancel']), [1, 'cancel']);
+  assert.deepEqual(requests.notesCloseReady.parse([false]), [false]);
+  for (const id of [null, '1', 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => requests.answerNotesClose.parse([id, 'allow']), /Invalid notes close answer/);
+  }
+  assert.throws(() => requests.answerNotesClose.parse([1, 'save']), /Invalid notes close answer/);
+  assert.throws(() => requests.notesCloseReady.parse([1]), /Invalid notes close readiness/);
+});

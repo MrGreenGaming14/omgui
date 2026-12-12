@@ -1,3 +1,6 @@
+export const PROJECT_NOTE_STALE = 'Project notes changed on disk since they were loaded.';
+export type NotesCloseAnswer = 'prompt' | 'allow' | 'cancel';
+
 export interface ProjectNote {
   text: string;
   shared: boolean;

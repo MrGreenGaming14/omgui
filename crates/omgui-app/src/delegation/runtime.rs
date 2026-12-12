@@ -103,8 +103,12 @@ impl Runtime<'_> {
         let adapter = self.handle.adapter(id)?;
         target.is_current(&adapter).then_some((target, adapter))
     }
-    pub(super) fn target_adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> {
-        self.target(id).and_then(|(target, adapter)| target.available.then_some(adapter))
+    pub(super) fn target_adapter(&self, id: &str) -> Result<Arc<dyn Adapter>, &'static str> {
+        let adapter = self.handle.adapter(id).ok_or("target_unavailable")?;
+        if adapter.interop_restriction().is_some() { return Err("target_interop_restricted"); }
+        if !adapter.can_be_delegation_target() { return Err("target_access_unsupported"); }
+        self.state.targets.get(id).filter(|target| target.available && target.is_current(&adapter))
+            .map(|_| adapter).ok_or("target_unavailable")
     }
     pub(super) fn target_label(&self, id: &str) -> Option<&str> {
         self.target(id).map(|(target, _)| target.label.as_str())
@@ -116,18 +120,20 @@ impl Runtime<'_> {
     pub(super) fn available_targets(&self) -> impl Iterator<Item = (&str, &[String], Arc<dyn Adapter>)> + '_ {
         self.state.targets.iter().filter(|(_, target)| target.available).filter_map(|(id, target)| {
             let adapter = self.handle.adapter(id)?;
-            target.is_current(&adapter).then_some((id.as_str(), target.models.as_slice(), adapter))
+            (target.is_current(&adapter) && adapter.can_be_delegation_target())
+                .then_some((id.as_str(), target.models.as_slice(), adapter))
         })
     }
 
     pub fn needs_target_probe(&self, id: &str) -> bool {
-        self.handle.adapter(id).is_some_and(|adapter|
-            self.state.targets.get(id).is_none_or(|target| !target.is_current(&adapter)))
+        self.handle.adapter(id).is_some_and(|adapter| adapter.can_be_delegation_target()
+            && self.state.targets.get(id).is_none_or(|target| !target.is_current(&adapter)))
     }
 
-    pub(super) fn has_unprobed_targets(&self) -> bool {
+    pub(super) fn has_unprobed_targets(&self, policy: &omgui_settings::app::InteropSettings) -> bool {
         self.handle.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter()
-            .any(|(&id, row)| self.state.targets.get(id).is_none_or(|target| !target.is_current(&row.adapter)))
+            .any(|(&id, row)| policy.target(id) && row.adapter.can_be_delegation_target()
+                && self.state.targets.get(id).is_none_or(|target| !target.is_current(&row.adapter)))
     }
     pub(super) fn configured_access(&self, id: &str) -> Option<String> {
         self.services.config.load().ok()?.harness.approval_modes.get(id).map(|preference| preference.mode.clone())
@@ -294,8 +300,16 @@ impl Application {
     pub fn interop_tools(&self) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.tools() }
     pub fn session_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.session_tools(harness) }
     pub fn interop_server(&self) -> ToolServer {
-        ToolServer::new(self.interop_tools(), "loa").with_tool_filter(|name, ctx| {
-            name != "subagent" || ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent)
+        let mut tools = self.interop_tools();
+        tools.push(child_decisions::question_spec(&self.0.orchestration.state.locked().interop.send));
+        let app = Arc::downgrade(&self.0);
+        ToolServer::new(tools, "loa").with_tool_filter(move |name, ctx| match name {
+            "subagent" => ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent),
+            "task_question" => ctx.is_some_and(|ctx| app.upgrade().is_some_and(|app| {
+                let state = app.orchestration.state.locked();
+                state.interop.live.contains_key(&ctx.session_id) || state.interop.idle.contains_key(&ctx.session_id)
+            })),
+            _ => true,
         })
     }
     pub fn set_interop_host(&self, host: Arc<HttpHost>) { self.0.orchestration.state.locked().interop.host = Some(host); }
@@ -314,8 +328,15 @@ impl Application {
 
     pub fn delegated_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.delegated_tools(harness) }
 
+    pub fn interop_injects(&self, harness: &str) -> bool {
+        self.adapter(harness).is_some_and(|adapter| adapter.interop_restriction().is_none())
+            && self.config().load().is_ok_and(|config| config.interop.inject(harness))
+    }
+
     pub fn register_interop_caller(&self, config: &mut SessionConfig, harness: &str, capabilities: &Capabilities, parent: Option<String>) {
-        self.0.orchestration.state.locked().interop.register(config, harness, capabilities, parent);
+        if self.interop_injects(harness) {
+            self.0.orchestration.state.locked().interop.register(config, harness, capabilities, parent);
+        }
     }
 
     pub fn prepare_interop(&self, harness: &str, config: &mut SessionConfig) {
@@ -336,7 +357,11 @@ impl Application {
             config.delegated_commands = settings.interop.commands(harness);
             config.delegation_source_cwd = parent.as_deref().and_then(|parent| self.delegation_source_cwd(parent));
         }
-        if !settings.interop.inject(harness) || !(caps.host_tools || caps.mcp_servers) { return; }
+        if !settings.interop.inject(harness) || !(caps.host_tools || caps.mcp_servers)
+            || self.adapter(harness).is_none_or(|adapter| adapter.interop_restriction().is_some())
+        {
+            return;
+        }
         let mut state = self.0.orchestration.state.locked();
         state.interop.register(config, harness, caps, parent);
         let use_mcp = state.interop.host.is_some() && (caps.mcp_servers
@@ -552,10 +577,12 @@ impl Application {
     /// Returns false if a current adapter's availability could not be determined.
     pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) -> bool {
         let _probe = self.0.orchestration.target_probe.lock().await;
+        let Ok(config) = self.config().load() else { return false };
         let candidates = {
             let state = self.0.orchestration.state.locked();
             let adapters = self.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             adapters.iter().filter(|(id, row)| target.is_none_or(|target| target == **id)
+                && config.interop.target(id) && row.adapter.can_be_delegation_target()
                 && state.targets.get(**id).is_none_or(|target| !target.is_current(&row.adapter)))
                 .map(|(&id, row)| (id, row.adapter.clone())).collect::<Vec<_>>()
         };
