@@ -93,6 +93,17 @@ pub(super) fn enroll(owner: Owner) -> io::Result<Option<Enrollment>> {
     }
 }
 
+/// Pin the actual leaf while this child is still owned and unreaped. A PID is
+/// only a way to read membership at launch, never an exit-time lookup key.
+pub fn tracked_child(pid: u32) -> Option<Enrollment> {
+    let manager = MANAGER.get()?.as_ref().ok()?;
+    let membership = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let group = manager.groups.locked().member(&membership)?;
+    // Retaining the enrollment must not count an already running task as pending.
+    group.entered();
+    Some(group)
+}
+
 struct Manager {
     root: PathBuf,
     limits: Limits,
@@ -115,6 +126,7 @@ struct Leaf {
     stopped: Arc<AtomicBool>,
     entered: AtomicBool,
     closing: Mutex<bool>,
+    kill_requested: Mutex<bool>,
 }
 
 pub struct Enrollment(Arc<Leaf>);
@@ -123,6 +135,20 @@ impl Enrollment {
     pub fn cgroup_procs(&self) -> &Path { &self.0.procs }
 
     pub fn entered(&self) { self.0.entered.store(true, Ordering::Relaxed); }
+
+    /// Exact cgroup v2 name, as reported by the kernel and systemd-oomd.
+    pub fn cgroup_name(&self) -> Option<&str> {
+        self.0.path.to_str()?.strip_prefix(CGROUP).filter(|path| path.starts_with('/'))
+    }
+
+    pub fn kill_requested(&self) -> bool {
+        self.0.stopped.load(Ordering::Acquire) || *self.0.kill_requested.locked()
+    }
+
+    pub fn kernel_oom_kills(&self) -> Option<u64> {
+        let events = fs::read_to_string(self.0.path.join("memory.events.local")).ok()?;
+        events.lines().find_map(|line| line.strip_prefix("oom_kill ")?.parse().ok())
+    }
 
     pub fn terminal_closed(&self) -> io::Result<()> {
         let mut closing = self.0.closing.locked();
@@ -168,7 +194,7 @@ impl Manager {
     }
 
     fn shutdown(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Release);
         drop(self.keeper.locked().take());
     }
 
@@ -197,6 +223,7 @@ impl Manager {
         }
         let leaf = Arc::new(Leaf {
             owner, path, procs, stopped: Arc::clone(&self.stopped), entered: AtomicBool::new(false), closing: Mutex::new(false),
+            kill_requested: Mutex::new(false),
         });
         groups.last_id = id;
         groups.rows.insert(id, Arc::clone(&leaf));
@@ -226,7 +253,14 @@ impl Manager {
         let leaf = self.groups.locked().rows.get(&id).cloned()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "This workload has already exited"))?;
         match action {
-            Control::Kill => fs::write(leaf.path.join("cgroup.kill"), "1"),
+            Control::Kill => {
+                // Serialize exit attribution with the kernel write. A failed
+                // request must not mask a later unrelated kill.
+                let mut requested = leaf.kill_requested.locked();
+                fs::write(leaf.path.join("cgroup.kill"), "1")?;
+                *requested = true;
+                Ok(())
+            }
             Control::Pause | Control::Resume if matches!(leaf.owner, Owner::Terminal { .. }) => {
                 let closing = leaf.closing.locked();
                 if *closing {
@@ -247,6 +281,13 @@ impl Drop for Manager {
 }
 
 impl Groups {
+    fn member(&self, membership: &str) -> Option<Enrollment> {
+        let path = membership.lines().find_map(|line| line.strip_prefix("0::/"))?;
+        let id = path.rsplit('/').next()?.parse::<u64>().ok()?;
+        let group = Enrollment(self.rows.get(&id)?.clone());
+        (group.cgroup_name()?.strip_prefix('/')? == path).then_some(group)
+    }
+
     fn reap(&mut self) {
         self.rows.retain(|_, leaf| Arc::strong_count(leaf) > 1 || match fs::remove_dir(&leaf.path) {
             Ok(()) => false,

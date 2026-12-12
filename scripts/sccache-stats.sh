@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Report sccache hit rates for this CI job (#657): human table into the job
-# summary, JSON into target/sccache-stats.json for the uploaded artifact.
+# Report sccache hit rates for this CI job (#657) in the job summary.
 set -euo pipefail
 
-mkdir -p target
-sccache --show-stats --stats-format=json > target/sccache-stats.json
 {
   echo "### sccache ($RUNNER_OS)"
   echo '```'

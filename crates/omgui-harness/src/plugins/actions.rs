@@ -22,6 +22,8 @@ const CODEX_TOGGLE: &str = "Codex has no command to turn a plugin on or off. Rem
 const CODEX_SIGN_IN: &str = "Codex may ask you to sign in to this plugin's service the first time it is used.";
 
 pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
+    #[cfg(feature = "opencode")]
+    if harness == crate::opencode::HARNESS { return super::opencode::capabilities(plugin) }
     let Some(plugin) = plugin else {
         return match harness {
             "omp" => vec![Capability::Native(ActionKind::AddMarketplace)],
@@ -33,6 +35,7 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
     let (installed, enabled) = match plugin.installed {
         Installed::Yes { enabled } => (true, enabled),
         Installed::No => (false, None),
+        Installed::Configured => return Vec::new(),
     };
     #[cfg(feature = "acp")]
     if harness == agy::ID { return agy::capabilities(plugin) }
@@ -181,6 +184,8 @@ fn claude_settings(scope: &str, cwd: &Path) -> String {
 pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, String> {
     let (harness, kind) = (action.harness.clone(), action.kind);
     match (harness.as_str(), kind) {
+        #[cfg(feature = "opencode")]
+        ("opencode", _) => super::opencode::preview(action, program, cwd, None, TRUSTED),
         #[cfg(feature = "acp")]
         (agy::ID, _) => agy::preview(action, program, cwd),
         ("omp", ActionKind::AddMarketplace) => {
@@ -198,6 +203,8 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 warnings: vec!["Catalogs you add can point at third-party code; install only from publishers you trust.".into()],
                 reload: None,
                 expected: None,
+                #[cfg(feature = "opencode")]
+                opencode_edit: None,
             })
         }
         ("omp", kind @ (ActionKind::Install | ActionKind::Update | ActionKind::Remove | ActionKind::Enable | ActionKind::Disable)) => {
@@ -245,6 +252,8 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 warnings,
                 reload: Some(reload.into()),
                 expected: None,
+                #[cfg(feature = "opencode")]
+                opencode_edit: None,
             })
         }
         ("claude", kind @ (ActionKind::Install | ActionKind::Update | ActionKind::Remove | ActionKind::Enable | ActionKind::Disable)) => {
@@ -302,6 +311,8 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 warnings,
                 reload: Some(RELOAD_CLAUDE.into()),
                 expected: None,
+                #[cfg(feature = "opencode")]
+                opencode_edit: None,
             })
         }
         ("codex", kind @ (ActionKind::Install | ActionKind::Remove)) => {
@@ -331,6 +342,8 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 warnings,
                 reload: Some(RELOAD_CODEX.into()),
                 expected: None,
+                #[cfg(feature = "opencode")]
+                opencode_edit: None,
             })
         }
         _ => Err(format!(
@@ -342,6 +355,8 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
 
 /// Name-based native commands must still refer to the installation shown at preview.
 pub fn preview_with_row(action: Action, program: &Path, cwd: &Path, row: Option<Plugin>) -> Result<Preview, String> {
+    #[cfg(feature = "opencode")]
+    if action.harness == crate::opencode::HARNESS { return super::opencode::preview(action, program, cwd, row, TRUSTED) }
     let mut plan = preview(action, program, cwd)?;
     if plan.action.harness == "antigravity" && plan.action.kind != ActionKind::Install {
         let row = row.filter(|row| row.id == plan.action.target && row.local.is_some() && matches!(row.installed, Installed::Yes { .. }))
@@ -463,6 +478,8 @@ fn repo_reference(source: &str) -> bool {
 }
 
 pub async fn run(preview: Preview) -> Outcome {
+    #[cfg(feature = "opencode")]
+    if preview.action().harness == crate::opencode::HARNESS { return super::opencode::run(preview).await }
     #[cfg(feature = "acp")]
     if preview.action().harness == agy::ID { return agy::run(preview).await }
     #[cfg(feature = "omp")]

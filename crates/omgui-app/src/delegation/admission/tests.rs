@@ -2,11 +2,12 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
 use omgui_contracts_base::{delegation::AccessLevel, tools::{self, CallCtx}};
-use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, SessionConfig};
+use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, Prompt, SessionConfig};
 use omgui_core::{CallStatus, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::library::Library;
 use omgui_util::error::{Errc, Result, fail};
+use serde_json::{Value as Json, json};
 
 use super::*;
 
@@ -110,6 +111,9 @@ async fn pressure_delegate_queue_deduplicates_cancels_and_wakes_one_per_sample()
     let last = tool(&app, "delegate", args).await;
     let last_id = last["id"].as_str().unwrap();
     assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["delegates"], 2);
+    let admission = app.launch_admission_status();
+    assert_eq!(admission.queued.delegates, 2);
+    assert!(admission.recovering);
     assert!(adapter.seen().configs.is_empty());
 
     // A sample changes without an app command. The scheduled wake must admit the first child.
@@ -121,6 +125,28 @@ async fn pressure_delegate_queue_deduplicates_cancels_and_wakes_one_per_sample()
     sample(&app, PressureState::Watch, 12, true, true);
     until(|| app.binding(last_id)).await;
     assert_eq!(adapter.seen().configs.iter().map(|c| c.session_id.as_str()).collect::<Vec<_>>(), [first_id, last_id]);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pressure_hold_leaves_existing_interactive_sessions_responsive() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let harness = ScriptedAdapter::new("omp");
+    app.register_adapter(Arc::new(harness.clone()), &[]);
+    for id in ["chat-a", "chat-b"] {
+        app.start("omp", SessionConfig {
+            session_id: id.into(), cwd: dir.path().into(), ..Default::default()
+        }).await.unwrap();
+    }
+    sample(&app, PressureState::Hold, 1, true, true);
+    let first = app.send("chat-a", Prompt { text: "first chat".into(), ..Default::default() });
+    let second = app.send("chat-b", Prompt { text: "second chat".into(), ..Default::default() });
+    tokio::time::timeout(Duration::from_secs(3), async { tokio::try_join!(first, second) })
+        .await.unwrap().unwrap();
+    let mut delivered = harness.seen().prompts;
+    delivered.sort_unstable();
+    assert_eq!(delivered, ["first chat", "second chat"]);
     app.shutdown().await.unwrap();
 }
 

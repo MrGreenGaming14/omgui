@@ -41,6 +41,7 @@ Copy this table into the release record. For each applicable platform, record **
 | Rollback or manual recovery | Not run | Not run | Exercise **Roll back to** if a managed prior exists (use two successive managed installs where available); otherwise follow manual recovery. Record recovered version and retained project/history/settings |
 | Verification mismatch | Not run | Not run | Use disposable copies with a wrong checksum and, separately, nonmatching provenance. Confirm verification rejects both before installing; don't launch them |
 | Permission spot-check | Not run | Not run | Follow [Permissions](permissions.md) with a view-only grant or harmless imported button; record what was actually denied or prompted for |
+| Session Activity | Not run | Not run | Live and reopened timeline; keyboard and Chat navigation; coverage, comparison and grant boundaries; [large-session target](design/session-activity.md#metrics-and-release-fixture) |
 
 Record unavailable channels or methods rather than fabricating test coverage. For two-machine netd coverage, link results from [#635](https://github.com/MrGreenGaming14/omp-gui/issues/635) or record it as not run; an archive test is not evidence that a networking mode works. Check public Markdown links and anchors and walk README → Install → First run → Troubleshooting as a signed-out reader. If the Wiki is available, verify its links lead to the canonical pages; it is not a release prerequisite or the only place for an instruction.
 

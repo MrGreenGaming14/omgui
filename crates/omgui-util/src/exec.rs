@@ -256,13 +256,21 @@ pub struct StderrTail(Arc<Mutex<VecDeque<String>>>, tokio::sync::watch::Receiver
 
 impl StderrTail {
     pub fn spawn(r: impl AsyncRead + Unpin + Send + 'static, lines: usize) -> Self {
+        Self::spawn_filtered(r, lines, |_| true)
+    }
+
+    /// Inspect complete lines before they enter the diagnostic ring. A filter
+    /// can consume sensitive protocol notices without retaining their payloads.
+    pub fn spawn_filtered(
+        r: impl AsyncRead + Unpin + Send + 'static, lines: usize, mut keep: impl FnMut(&[u8]) -> bool + Send + 'static,
+    ) -> Self {
         let (done, closed) = tokio::sync::watch::channel(false);
         let tail = Self(Arc::default(), closed);
         let ring = tail.0.clone();
         tokio::spawn(async move {
             let (mut reader, mut line) = (BufReader::new(r), Vec::new());
             while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-                push(&ring, &line, lines);
+                if keep(&line) { push(&ring, &line, lines); }
                 line.clear();
             }
             done.send_replace(true);

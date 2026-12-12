@@ -38,6 +38,49 @@ fn confirmed_terminal_does_not_count_as_a_pending_task() {
 }
 
 #[test]
+fn child_membership_requires_the_exact_registered_leaf() {
+    let mut groups = Groups::default();
+    let path = Path::new(CGROUP).join("user.slice/omgui-work-123-0123456789abcdef.scope/work/29");
+    groups.rows.insert(29, Arc::new(Leaf {
+        owner: Owner::Session("chat".into()), procs: path.join("cgroup.procs"), path,
+        stopped: Arc::default(), entered: AtomicBool::new(false), closing: Mutex::default(), kill_requested: Mutex::default(),
+    }));
+    let membership = "0::/user.slice/omgui-work-123-0123456789abcdef.scope/work/29\n";
+    let group = groups.member(membership).unwrap();
+    assert_eq!(group.cgroup_name(), Some("/user.slice/omgui-work-123-0123456789abcdef.scope/work/29"));
+    for wrong in ["0::/unrelated/29", "0::/29", "0::/user.slice/omgui-work-123-0123456789abcdef.scope/work/029"] {
+        assert!(groups.member(wrong).is_none());
+    }
+    assert!(groups.member(&membership.replace("012345", "112345")).is_none());
+}
+
+#[test]
+fn child_observes_only_its_local_oom_events_and_successful_app_stops() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("pids.current"), "0").unwrap();
+    fs::write(temp.path().join("memory.events"), "oom_kill 8\n").unwrap();
+    let manager = Manager {
+        root: temp.path().into(), limits: Limits { tasks: 4, ..Limits::default() }, workload_pids: 1,
+        keeper: Mutex::new(None), stopped: Arc::default(), groups: Mutex::default(),
+    };
+    let first = manager.enroll(Owner::Session("chat".into())).unwrap();
+    let second = manager.enroll(Owner::Session("other".into())).unwrap();
+    assert_eq!(first.kernel_oom_kills(), None);
+    fs::write(first.0.path.join("memory.events.local"), "high 500\noom 2\noom_kill 0\n").unwrap();
+    assert_eq!(first.kernel_oom_kills(), Some(0));
+    let kill = first.0.path.join("cgroup.kill");
+    fs::create_dir(&kill).unwrap();
+    assert!(manager.control(1, Control::Kill).is_err());
+    assert!(!first.kill_requested());
+    fs::remove_dir(&kill).unwrap();
+    manager.control(1, Control::Kill).unwrap();
+    assert!(first.kill_requested());
+    assert!(!second.kill_requested());
+    manager.shutdown();
+    assert!(second.kill_requested());
+}
+
+#[test]
 fn closing_terminal_is_thawed_and_cannot_be_paused_again() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("pids.current"), "0").unwrap();
@@ -82,6 +125,7 @@ fn enrollment_can_reuse_a_command_without_advancing_the_file_offset() {
         stopped: Arc::clone(&stopped),
         entered: AtomicBool::new(false),
         closing: Mutex::new(false),
+        kill_requested: Mutex::default(),
     }));
     let mut command = Command::new("/bin/true");
     enrollment.attach(&mut command).unwrap();

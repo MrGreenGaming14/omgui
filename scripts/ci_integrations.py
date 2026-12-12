@@ -46,6 +46,22 @@ def workspace():
         ['cargo', 'metadata', '--format-version=1', '--locked', '--no-deps'], encoding='utf-8'))
 
 
+def build_dependencies(packages, start):
+    """Local normal and build dependencies, including optional and non-host targets."""
+    chains = {start: packages[start]['name']}
+    pending = [start]
+    while pending:
+        directory = pending.pop()
+        for dep in packages[directory]['dependencies']:
+            if dep['kind'] == 'dev' or not dep.get('path'):
+                continue
+            child = Path(dep['path'])
+            if child not in chains:
+                chains[child] = f"{dep['name']} → {chains[directory]}"
+                pending.append(child)
+    return chains
+
+
 def check_targets(expected, actual):
     if missing := actual - expected:
         raise ValueError(f'Unregistered integration targets: {sorted(missing)}. Update {REGISTRY.name}')

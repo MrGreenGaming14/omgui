@@ -8,6 +8,7 @@ import {
   chooseInitialAgentPresence,
   filterAgentsByPresence,
   formatDurationMs,
+  formatTimelineDuration,
   harnessStatusPresentation,
   isBtwBusy,
   runningJobCount,
@@ -52,6 +53,12 @@ test('agent presence grouping and initial tab selection follow live -> idle -> a
   assert.equal(chooseInitialAgentPresence([makeAgent(3, 'idle'), makeAgent(4, 'asleep')]), 'idle');
   assert.equal(chooseInitialAgentPresence([makeAgent(4, 'asleep')]), 'asleep');
   assert.equal(chooseInitialAgentPresence([]), 'live');
+});
+
+test('timeline comparisons preserve sub-minute differences across the seconds boundary', () => {
+  assert.equal(formatTimelineDuration(975), '975ms');
+  assert.equal(formatTimelineDuration(2914), `${new Intl.NumberFormat().format(2.91)}s`);
+  assert.equal(formatTimelineDuration(60_000), '1m');
 });
 
 test('tailLines truncates to the requested tail lines and formatDurationMs formats concisely', () => {

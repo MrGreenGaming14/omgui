@@ -5,6 +5,7 @@ use omgui_settings::models::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{GOAL_CONTINUATION, HARNESS, MEMORY_OFF};
 use super::todo::{self, CurrentTodos};
+use crate::kit::proc::ExitCause;
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
@@ -746,9 +747,9 @@ impl OmpAdapter {
         let (client, mut events) = loop {
             match RpcClient::start(options.clone()).await {
                 Ok(spawned) => break spawned,
-                Err(StartFailure { error: RpcError::Exited { stderr, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
+                Err(StartFailure { error: RpcError::Exited { stderr, cause: ExitCause::Other, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
                 #[cfg(unix)]
-                Err(StartFailure { stage: "ready", error: RpcError::Exited { .. } }
+                Err(StartFailure { stage: "ready", error: RpcError::Exited { cause: ExitCause::Other, .. } }
                     | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension.is_some() => {
                     options.jam_extension = None;
                 }
@@ -887,7 +888,7 @@ impl OmpAdapter {
                 }
                 if let Err(error) = reader.feed(Input::Frame(incoming)) {
                     if let Some(client) = reader.client.upgrade() { client.kill(); }
-                    break format!("omp event handling failed: {error}");
+                    break format!("OMGUI requested shutdown because omp event handling failed: {error}");
                 }
             };
             drop(events);

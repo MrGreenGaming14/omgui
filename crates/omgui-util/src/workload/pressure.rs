@@ -24,6 +24,7 @@ pub enum PressureReason {
     SustainedMemoryStalls,
     LowMemoryHeadroom,
     SustainedMemoryPressure,
+    SustainedWorkloadReclaim,
     OomKill,
     Recovered,
     ScopeChanged,
@@ -34,6 +35,12 @@ pub struct PressureReadings {
     pub memory_some_avg10_pct: Option<f64>,
     pub memory_full_avg10_pct: Option<f64>,
     pub memory_headroom_pct: Option<f64>,
+    pub memory_current_bytes: Option<u64>,
+    pub memory_high_bytes: Option<u64>,
+    pub swap_current_bytes: Option<u64>,
+    pub swap_max_bytes: Option<u64>,
+    pub memory_high_events: Option<u64>,
+    pub memory_high_delta: Option<u64>,
     pub oom_kill_count: Option<u64>,
     pub oom_kill_delta: Option<u64>,
 }
@@ -51,6 +58,8 @@ pub struct PressureThresholds {
     pub watch_headroom_below_pct: f64,
     pub hold_full_avg10_pct: f64,
     pub hold_headroom_below_pct: f64,
+    pub hold_memory_high_used_pct: f64,
+    pub hold_swap_used_pct: f64,
     pub recover_full_avg10_below_pct: f64,
     pub recover_hold_headroom_above_pct: f64,
     pub entry_seconds: u64,
@@ -62,6 +71,8 @@ const THRESHOLDS: PressureThresholds = PressureThresholds {
     watch_headroom_below_pct: 10.0,
     hold_full_avg10_pct: 2.0,
     hold_headroom_below_pct: 5.0,
+    hold_memory_high_used_pct: 95.0,
+    hold_swap_used_pct: 90.0,
     recover_full_avg10_below_pct: 1.0,
     recover_hold_headroom_above_pct: 8.0,
     entry_seconds: 10,
@@ -118,13 +129,9 @@ pub fn pressure_status() -> PressureStatus {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        static STATUS: LazyLock<PressureStatus> = LazyLock::new(|| PressureStatus::new(enforce()));
+        static STATUS: LazyLock<PressureStatus> = LazyLock::new(|| PressureStatus::new(false));
         *STATUS
     }
-}
-
-fn enforce() -> bool {
-    std::env::var_os("OMGUI_PRESSURE_MODE").is_some_and(|mode| mode == "enforce")
 }
 
 #[cfg(target_os = "linux")]
@@ -144,9 +151,11 @@ mod linux {
     const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 
     pub(super) fn start(shared: &'static LazyLock<Mutex<PressureStatus>>) -> Mutex<PressureStatus> {
-        let mut machine = Machine::new(enforce());
         let start = Instant::now();
         let current = current_cgroup();
+        // Shadow remains available for observation without changing any kernel limits.
+        let enforce = std::env::var_os("OMGUI_PRESSURE_MODE").is_none_or(|mode| mode != "shadow");
+        let mut machine = Machine::new(enforce);
         machine.update(Duration::ZERO, unix_ms(), read_signals(current.as_deref()));
         let initial = machine.status;
         // A thread creation failure leaves admission permissive and marks the sampler unavailable.
@@ -194,17 +203,26 @@ mod linux {
             if let Ok(text) = fs::read_to_string(root.join("memory.pressure")) {
                 read_psi(&text, &mut signals.cgroup);
             }
-            signals.cgroup.memory_headroom_pct =
-                fs::read_to_string(root.join("memory.max")).ok().and_then(|max| {
-                    let max = max.trim().parse::<u64>().ok()?;
-                    let current = fs::read_to_string(root.join("memory.current")).ok()?.trim().parse().ok()?;
-                    percent(max.saturating_sub(current), max)
-                });
-            if let Ok(text) = fs::read_to_string(root.join("memory.events")) {
-                signals.cgroup.oom_kill_count = field(&text, "oom_kill");
+            let group = &mut signals.cgroup;
+            let current = read_number(root, "memory.current");
+            group.memory_headroom_pct = read_number(root, "memory.max").zip(current)
+                .and_then(|(max, current)| percent(max.saturating_sub(current), max));
+            if kind == PressureScope::Omgui {
+                group.memory_current_bytes = current;
+                group.memory_high_bytes = read_number(root, "memory.high");
+                group.swap_current_bytes = read_number(root, "memory.swap.current");
+                group.swap_max_bytes = read_number(root, "memory.swap.max");
+                if let Ok(text) = fs::read_to_string(root.join("memory.events")) {
+                    group.memory_high_events = field(&text, "high");
+                    group.oom_kill_count = field(&text, "oom_kill");
+                }
             }
         }
         signals
+    }
+
+    fn read_number(root: &Path, file: &str) -> Option<u64> {
+        fs::read_to_string(root.join(file)).ok()?.trim().parse().ok()
     }
 
     fn read_psi(text: &str, signals: &mut PressureReadings) {
@@ -233,8 +251,8 @@ mod linux {
         percent(available.min(total), total)
     }
 
-    fn percent(headroom: u64, total: u64) -> Option<f64> {
-        (total != 0).then(|| 100.0 * (headroom as f64 / total as f64))
+    fn percent(value: u64, total: u64) -> Option<f64> {
+        (total != 0).then(|| 100.0 * (value as f64 / total as f64))
     }
 
     #[derive(Default)]
@@ -256,6 +274,7 @@ mod linux {
         some: Timer,
         low: Timer,
         severe: Timer,
+        reclaim: Timer,
         recovery: Timer,
         held: bool,
     }
@@ -282,14 +301,22 @@ mod linux {
                 values.memory_some_avg10_pct.is_some_and(|value| value >= t.watch_some_avg10_pct), t.entry_seconds);
             let low = self.low.observe(now,
                 values.memory_headroom_pct.is_some_and(|value| value < t.watch_headroom_below_pct), t.entry_seconds);
-            let severe = self.severe.observe(now,
-                values.memory_full_avg10_pct.is_some_and(|value| value >= t.hold_full_avg10_pct)
+            let full_stalls = values.memory_full_avg10_pct.is_some_and(|value| value >= t.hold_full_avg10_pct);
+            let severe = self.severe.observe(now, full_stalls
                 && values.memory_headroom_pct.is_some_and(|value| value < t.hold_headroom_below_pct), t.entry_seconds);
+            // A managed subtree can spend seconds in direct reclaim near memory.high,
+            // and be selected by oomd, while memory.max still has plenty of headroom.
+            let reclaim = self.reclaim.observe(now, managed && full_stalls
+                && values.memory_high_delta.is_some_and(|count| count > 0)
+                && (usage_at_least(values.memory_current_bytes, values.memory_high_bytes, t.hold_memory_high_used_pct)
+                    || usage_at_least(values.swap_current_bytes, values.swap_max_bytes, t.hold_swap_used_pct)),
+                t.entry_seconds);
             let oom = managed && values.oom_kill_delta.is_some_and(|count| count > 0);
             let hold = if oom {
                 Some(Trigger { reason: PressureReason::OomKill, duration_s: 0 })
             } else {
                 severe.map(|duration_s| Trigger { reason: PressureReason::SustainedMemoryPressure, duration_s })
+                    .or_else(|| reclaim.map(|duration_s| Trigger { reason: PressureReason::SustainedWorkloadReclaim, duration_s }))
             };
             let watch = stalls.map(|duration_s| Trigger { reason: PressureReason::SustainedMemoryStalls, duration_s })
                 .or_else(|| low.map(|duration_s| Trigger { reason: PressureReason::LowMemoryHeadroom, duration_s }));
@@ -304,6 +331,11 @@ mod linux {
             }
             ScopeDecision { watch, hold, recovered }
         }
+    }
+
+    fn usage_at_least(current: Option<u64>, limit: Option<u64>, threshold_pct: f64) -> bool {
+        current.zip(limit).and_then(|(current, limit)| percent(current, limit))
+            .is_some_and(|used| used >= threshold_pct)
     }
 
     fn has_pressure_data(readings: &PressureReadings) -> bool {
@@ -325,6 +357,7 @@ mod linux {
         watch_recovery: Timer,
         last_sample: Option<Duration>,
         last_oom_count: Option<u64>,
+        last_high_count: Option<u64>,
     }
 
     impl Machine {
@@ -332,6 +365,7 @@ mod linux {
             Self {
                 status: PressureStatus::new(enforce), host: ScopeTiming::default(), cgroup: ScopeTiming::default(),
                 watch_recovery: Timer::default(), last_sample: None, last_oom_count: None,
+                last_high_count: None,
             }
         }
 
@@ -340,6 +374,7 @@ mod linux {
                 self.host.reset_timers();
                 self.cgroup.reset_timers();
                 self.watch_recovery = Timer::default();
+                self.last_high_count = None;
             }
             let previous_scope = self.status.signals.cgroup_scope;
             let changed_scope = previous_scope != signals.cgroup_scope;
@@ -347,6 +382,7 @@ mod linux {
             if changed_scope {
                 self.cgroup = ScopeTiming::default();
                 self.last_oom_count = None;
+                self.last_high_count = None;
                 self.watch_recovery = Timer::default();
             }
             let cgroup_scope = signals.cgroup_scope;
@@ -354,6 +390,9 @@ mod linux {
             if let Some(count) = signals.cgroup.oom_kill_count {
                 signals.cgroup.oom_kill_delta = self.last_oom_count.replace(count).and_then(|last| count.checked_sub(last));
             }
+            let high_count = signals.cgroup.memory_high_events;
+            signals.cgroup.memory_high_delta = high_count.zip(std::mem::replace(&mut self.last_high_count, high_count))
+                .and_then(|(current, previous)| current.checked_sub(previous));
             self.status.sample_seq += 1;
             self.status.sampled_at_unix_ms = Some(wall_ms);
             self.status.available = has_pressure_data(&signals.host) || has_pressure_data(&signals.cgroup)
@@ -512,6 +551,75 @@ mod linux {
             }
             assert_eq!(at(&mut machine, 76, signals), Watch);
             assert_eq!(machine.status.last_transition.unwrap().scope, Some(PressureScope::Omgui));
+        }
+
+        #[test]
+        fn sustained_workload_reclaim_holds_without_kernel_oom_or_hard_limit_shortage() {
+            for (memory, swap) in [(1_384, 0), (1_200, 215)] {
+                let mut machine = Machine::new(true);
+                let mut signals = PressureSignals {
+                    cgroup: PressureReadings {
+                        memory_current_bytes: Some(memory), memory_high_bytes: Some(1_384),
+                        swap_current_bytes: Some(swap), swap_max_bytes: Some(216),
+                        memory_high_events: Some(30_000), oom_kill_count: Some(0),
+                        ..readings(55.0, 12.0, 20.0)
+                    },
+                    cgroup_scope: Some(PressureScope::Omgui),
+                    host: readings(0.0, 0.0, 40.0),
+                };
+                for t in 0..=12 {
+                    // High use, historical reclaim and PSI are not evidence of ongoing direct reclaim.
+                    assert_ne!(at(&mut machine, t, signals), Hold);
+                }
+                for t in 13..=23 {
+                    signals.cgroup.memory_high_events = Some(30_000 + t * 100);
+                    assert_eq!(at(&mut machine, t, signals), if t < 23 { Watch } else { Hold });
+                }
+                let change = machine.status.last_transition.unwrap();
+                assert_eq!(change.reason, PressureReason::SustainedWorkloadReclaim);
+                assert_eq!(change.scope, Some(PressureScope::Omgui));
+                assert_eq!(change.observed.cgroup.oom_kill_delta, Some(0));
+                assert_eq!(change.observed.cgroup.memory_high_delta, Some(100));
+
+                signals.cgroup.memory_full_avg10_pct = Some(0.0);
+                signals.cgroup.memory_some_avg10_pct = Some(0.0);
+                for t in 24..54 {
+                    assert_eq!(at(&mut machine, t, signals), Hold);
+                }
+                assert_eq!(at(&mut machine, 54, signals), Watch);
+            }
+        }
+
+        #[test]
+        fn reclaim_cannot_bridge_counter_resets_missing_samples_or_other_cgroups() {
+            let mut machine = Machine::new(true);
+            let mut signals = PressureSignals {
+                cgroup: PressureReadings {
+                    memory_current_bytes: Some(950), memory_high_bytes: Some(1_000),
+                    swap_current_bytes: Some(0), swap_max_bytes: Some(0), oom_kill_count: Some(0),
+                    ..readings(6.0, 2.0, 20.0)
+                },
+                cgroup_scope: Some(PressureScope::Omgui),
+                ..PressureSignals::default()
+            };
+            for (first, last, counter) in [(0, 9, 1_000), (10, 19, 0), (21, 30, 5_000), (35, 44, 6_000)] {
+                for t in first..=last {
+                    signals.cgroup.memory_high_events = Some(counter + t - first);
+                    assert_ne!(at(&mut machine, t, signals), Hold);
+                    if t == first {
+                        assert_eq!(machine.status.signals.cgroup.memory_high_delta, None);
+                    }
+                }
+                if last == 19 {
+                    signals.cgroup.memory_high_events = None;
+                    assert_ne!(at(&mut machine, 20, signals), Hold);
+                }
+            }
+            signals.cgroup_scope = Some(PressureScope::CurrentCgroup);
+            for t in 45..=60 {
+                signals.cgroup.memory_high_events = Some(8_000 + t);
+                assert_ne!(at(&mut machine, t, signals), Hold);
+            }
         }
 
         #[test]

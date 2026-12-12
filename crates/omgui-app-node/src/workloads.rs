@@ -12,8 +12,8 @@ use omgui_session::rewind::recovery_block;
 use omgui_util::LockExt;
 use omgui_util::text::{ellipsize, random_hex};
 use omgui_util::workload::{
-    self, Control, Group, Limits, Owner, PressureReason, PressureState, PressureStatus, Protection,
-    Snapshot, Usage,
+    self, Control, Group, Limits, Owner, PressureReason, PressureScope, PressureState, PressureStatus,
+    Protection, Snapshot, Usage,
 };
 use serde::Serialize;
 
@@ -77,9 +77,28 @@ struct ExportPressure {
     sampled_at_unix_ms: Option<u64>,
     host_headroom_pct: Option<f64>,
     cgroup_headroom_pct: Option<f64>,
+    psi_scope: Option<PressureScope>,
     memory_some_avg10_pct: Option<f64>,
     memory_full_avg10_pct: Option<f64>,
+    memory_current_bytes: Option<u64>,
+    memory_high_bytes: Option<u64>,
+    swap_current_bytes: Option<u64>,
+    swap_max_bytes: Option<u64>,
+    memory_high_events: Option<u64>,
+    memory_high_delta: Option<u64>,
+    oom_kill_count: Option<u64>,
     last_reason: Option<PressureReason>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportAdmission {
+    delegates: usize,
+    launch_reviews: usize,
+    jam_agents: usize,
+    jam_programs: usize,
+    recovering: bool,
+    shadow_would_defer: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -158,6 +177,8 @@ struct WorkloadSnapshotReport {
     sampled_at_unix_ms: u64,
     protection: ExportProtection,
     pressure: ExportPressure,
+    admission: Option<ExportAdmission>,
+    largest_group_id: Option<String>,
     total: ExportUsage,
     groups: Vec<ExportGroup>,
 }
@@ -361,10 +382,18 @@ fn finite(value: Option<f64>) -> Option<f64> {
 
 fn export_pressure(pressure: PressureStatus) -> ExportPressure {
     let available = pressure.available || pressure.state != PressureState::Normal;
-    let some = finite(pressure.signals.cgroup.memory_some_avg10_pct)
-        .or_else(|| finite(pressure.signals.host.memory_some_avg10_pct));
-    let full = finite(pressure.signals.cgroup.memory_full_avg10_pct)
-        .or_else(|| finite(pressure.signals.host.memory_full_avg10_pct));
+    let psi = |readings: workload::PressureReadings| {
+        (finite(readings.memory_some_avg10_pct), finite(readings.memory_full_avg10_pct))
+    };
+    let (some, full) = psi(pressure.signals.cgroup);
+    let (psi_scope, some, full) = match pressure.signals.cgroup_scope {
+        Some(scope) if some.is_some() || full.is_some() => (Some(scope), some, full),
+        _ => {
+            let (some, full) = psi(pressure.signals.host);
+            let scope = (some.is_some() || full.is_some()).then_some(PressureScope::Host);
+            (scope, some, full)
+        }
+    };
     ExportPressure {
         available,
         state: pressure.state,
@@ -373,8 +402,16 @@ fn export_pressure(pressure: PressureStatus) -> ExportPressure {
         sampled_at_unix_ms: pressure.sampled_at_unix_ms,
         host_headroom_pct: finite(pressure.signals.host.memory_headroom_pct),
         cgroup_headroom_pct: finite(pressure.signals.cgroup.memory_headroom_pct),
+        psi_scope,
         memory_some_avg10_pct: some,
         memory_full_avg10_pct: full,
+        memory_current_bytes: pressure.signals.cgroup.memory_current_bytes,
+        memory_high_bytes: pressure.signals.cgroup.memory_high_bytes,
+        swap_current_bytes: pressure.signals.cgroup.swap_current_bytes,
+        swap_max_bytes: pressure.signals.cgroup.swap_max_bytes,
+        memory_high_events: pressure.signals.cgroup.memory_high_events,
+        memory_high_delta: pressure.signals.cgroup.memory_high_delta,
+        oom_kill_count: pressure.signals.cgroup.oom_kill_count,
         last_reason: pressure.last_transition.map(|transition| transition.reason),
     }
 }
@@ -384,9 +421,11 @@ fn build_report(
     sampled_at_unix_ms: u64,
     mut snapshot: Snapshot,
     pressure: PressureStatus,
+    admission: Option<ExportAdmission>,
     sessions: &HashMap<String, SessionMeta>,
 ) -> WorkloadSnapshotReport {
     snapshot.groups.sort_unstable_by_key(|group| group.id);
+    let largest_group_id = snapshot.largest_workload().map(|group| group.id.to_string());
     let mut active_session_counts: HashMap<String, usize> = HashMap::new();
     for group in &snapshot.groups {
         if group.usage.tasks > 0
@@ -456,6 +495,8 @@ fn build_report(
         sampled_at_unix_ms,
         protection,
         pressure: export_pressure(pressure),
+        admission,
+        largest_group_id,
         total: snapshot.total.into(),
         groups,
     }
@@ -483,7 +524,25 @@ pub(crate) async fn process_manager_snapshot(data_dir: String) -> Result<String>
         let snapshot = workload::snapshot();
         let pressure = workload::pressure_status();
         let sessions = collect_session_meta(app.as_ref(), &snapshot.groups);
-        let report = build_report(sampled_ms, sampled_at_unix_ms, snapshot, pressure, &sessions);
+        let admission = app.as_ref().map(|app| {
+            let status = app.launch_admission_status();
+            ExportAdmission {
+                delegates: status.queued.delegates,
+                launch_reviews: status.queued.launch_reviews,
+                jam_agents: status.queued.jam_agents,
+                jam_programs: status.queued.jam_programs,
+                recovering: status.recovering,
+                shadow_would_defer: status.shadow_would_defer,
+            }
+        });
+        let report = build_report(
+            sampled_ms,
+            sampled_at_unix_ms,
+            snapshot,
+            pressure,
+            admission,
+            &sessions,
+        );
         serde_json::to_string(&report)
             .map_err(|error| operation_error("Serialize workload snapshot", error))
     })
@@ -695,7 +754,7 @@ mod tests {
     use crate::runtime::test_host::with_workspace;
     use omgui_core::{DomWriter, MemorySink, Value as Attr};
     use omgui_util::workload::{
-        PressureReadings, PressureScope, PressureSignals, PressureThresholds, PressureTransition,
+        PressureReadings, PressureSignals, PressureThresholds, PressureTransition,
     };
 
     fn sample_thresholds() -> PressureThresholds {
@@ -704,6 +763,8 @@ mod tests {
             watch_headroom_below_pct: 10.0,
             hold_full_avg10_pct: 2.0,
             hold_headroom_below_pct: 5.0,
+            hold_memory_high_used_pct: 95.0,
+            hold_swap_used_pct: 90.0,
             recover_full_avg10_below_pct: 1.0,
             recover_hold_headroom_above_pct: 8.0,
             entry_seconds: 10,
@@ -745,6 +806,46 @@ mod tests {
                 observed: PressureSignals::default(),
             }),
         }
+    }
+
+    #[test]
+    fn exports_reclaim_even_without_kernel_oom_kills() {
+        let mut status = sample_pressure(PressureState::Hold, true, true);
+        status.last_transition.as_mut().unwrap().reason = PressureReason::SustainedWorkloadReclaim;
+        let readings = &mut status.signals.cgroup;
+        readings.memory_current_bytes = Some(14_000);
+        readings.memory_high_bytes = Some(13_800);
+        readings.swap_current_bytes = Some(2_159);
+        readings.swap_max_bytes = Some(2_160);
+        readings.memory_high_events = Some(2_312_276);
+        readings.memory_high_delta = Some(81);
+        readings.oom_kill_count = Some(0);
+        let json = serde_json::to_value(export_pressure(status)).unwrap();
+        assert_eq!(json["lastReason"], "sustained_workload_reclaim");
+        assert_eq!(json["psiScope"], "omgui");
+        assert_eq!(json["memoryCurrentBytes"], 14_000);
+        assert_eq!(json["memoryHighBytes"], 13_800);
+        assert_eq!(json["swapCurrentBytes"], 2_159);
+        assert_eq!(json["swapMaxBytes"], 2_160);
+        assert_eq!(json["memoryHighEvents"], 2_312_276);
+        assert_eq!(json["memoryHighDelta"], 81);
+        assert_eq!(json["oomKillCount"], 0);
+    }
+
+    #[test]
+    fn exports_psi_from_one_scope_even_when_a_reading_is_missing() {
+        let mut status = sample_pressure(PressureState::Watch, true, true);
+        status.signals.cgroup.memory_full_avg10_pct = None;
+        let partial = export_pressure(status);
+        assert_eq!(partial.psi_scope, Some(PressureScope::Omgui));
+        assert_eq!(partial.memory_some_avg10_pct, Some(2.0));
+        assert_eq!(partial.memory_full_avg10_pct, None);
+
+        status.signals.cgroup.memory_some_avg10_pct = None;
+        let fallback = export_pressure(status);
+        assert_eq!(fallback.psi_scope, Some(PressureScope::Host));
+        assert_eq!(fallback.memory_some_avg10_pct, Some(1.5));
+        assert_eq!(fallback.memory_full_avg10_pct, Some(0.25));
     }
 
     #[test]
@@ -888,8 +989,10 @@ mod tests {
             1_700_000_002_500,
             snapshot,
             sample_pressure(PressureState::Watch, false, true),
+            None,
             &sessions,
         );
+        assert_eq!(report.largest_group_id.as_deref(), Some("10"));
         assert_eq!(
             report.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
             ["10", "20", "30"]
@@ -977,6 +1080,7 @@ mod tests {
             1_700_000_000_100,
             snapshot,
             sample_pressure(PressureState::Normal, false, false),
+            None,
             &sessions,
         );
         assert!(!report.groups[0].can_interrupt);

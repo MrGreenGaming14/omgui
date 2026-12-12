@@ -223,7 +223,7 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
         let binding = app.binding(&id);
         let (dom, stream) = session_changes::snapshot(app, &id, binding.is_some())?;
-        let mut projected = transcript::project(&dom);
+        let mut projected = transcript::project_local_chat(&dom);
         if let Some(model) = dom.root().and_then(|root| root.str_attr(omgui_core::attr::MODEL)) {
             projected["model"] = Value::String(model.to_owned());
         }

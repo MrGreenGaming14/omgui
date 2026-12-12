@@ -1,5 +1,6 @@
 use super::no_session;
 use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
+use omgui_contracts_base::activity_timeline::{self, Change, TimelineUpdate};
 use omgui_contracts_base::session::is_summary_neutral_progress;
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const SNAPSHOT_CACHE_SIZE: usize = 8;
+const MAX_ACTIVITY_DELTA: u64 = 512;
 type CachedSnapshot = (String, JournalFingerprint, Arc<Dom>);
 
 #[derive(Clone)]
@@ -208,6 +210,42 @@ impl Library {
         self.live.locked().get(id).filter(|entry| !entry.closing).map(|entry| entry.live.clone())
     }
 
+    /// Read a session in this local library without opening it for writing.
+    /// Closing writers still own the canonical state until their last commit.
+    pub fn live_for_read(&self, id: &str) -> Option<Live> {
+        self.live.locked().get(id).map(|entry| entry.live.clone())
+    }
+
+    /// Project only local journal state. A current live reader borrows the writer's DOM.
+    pub fn activity_timeline(&self, id: &str, after: Option<u64>) -> Result<TimelineUpdate> {
+        let read_live = |live: Live| live.writer.with_dom(|dom| -> Result<_> {
+            let current = dom.seq();
+            match after {
+                Some(after) if after == current => Ok(activity_timeline::delta(dom, [])),
+                Some(after) if after < current && current - after <= MAX_ACTIVITY_DELTA => {
+                    let changes = live.journal.patches(after + 1)?
+                        .take((current - after) as usize)
+                        .map(|patch| patch.map(|patch| Change::from_patch(&patch)))
+                        .collect::<Result<Vec<_>>>()?;
+                    if changes.len() as u64 == current - after { Ok(activity_timeline::delta(dom, changes)) }
+                    else { Ok(activity_timeline::snapshot(dom)) }
+                }
+                _ => Ok(activity_timeline::snapshot(dom)),
+            }
+        });
+        if let Some(live) = self.live_for_read(id) {
+            match read_live(live) {
+                Err(error) if error.code == Errc::Closed => {}
+                result => return result,
+            }
+        }
+        match self.load_saved(id) {
+            Ok(dom) if after == Some(dom.seq()) => Ok(activity_timeline::delta(&dom, [])),
+            Ok(dom) => Ok(activity_timeline::snapshot(&dom)),
+            Err(error) => self.live_for_read(id).map_or(Err(error), read_live),
+        }
+    }
+
     /// Include closing writers, whose canonical snapshot can still publish final updates.
     pub fn live_sessions(&self) -> Vec<(String, Live)> {
         self.live.locked().iter().map(|(id, entry)| (id.clone(), entry.live.clone())).collect()
@@ -257,13 +295,12 @@ impl Library {
     }
 
     pub fn load(&self, id: &str) -> Result<Arc<Dom>> {
-        if let Some(dom) = self.live_dom(id) {
-            return Ok(dom);
-        }
-        let fingerprint = match self.store.fingerprint(id) {
-            Ok(fingerprint) => fingerprint,
-            Err(error) => return self.live_dom(id).ok_or(error),
-        };
+        if let Some(dom) = self.live_dom(id) { return Ok(dom); }
+        self.load_saved(id).or_else(|error| self.live_dom(id).ok_or(error))
+    }
+
+    fn load_saved(&self, id: &str) -> Result<Arc<Dom>> {
+        let fingerprint = self.store.fingerprint(id)?;
         {
             let mut cache = self.cache.locked();
             if let Some(index) = cache.iter().position(|(cached, at, _)| cached == id && *at == fingerprint) {
@@ -273,10 +310,7 @@ impl Library {
                 return Ok(dom);
             }
         }
-        let dom = match self.store.read(id) {
-            Ok(dom) => Arc::new(dom),
-            Err(e) => return self.live_dom(id).ok_or(e),
-        };
+        let dom = Arc::new(self.store.read(id)?);
         // Key by the fingerprint sampled before reading. If a writer changed
         // the journal concurrently, the next lookup must refresh this view.
         let mut cache = self.cache.locked();

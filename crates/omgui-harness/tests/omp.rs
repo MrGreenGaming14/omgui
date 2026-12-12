@@ -9,7 +9,7 @@ use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
 use omgui_harness::omp::mapper::{Input, Mapper};
-use omgui_harness::omp::rpc::Incoming;
+use omgui_harness::omp::rpc::{Incoming, RpcClient, SpawnOptions};
 use omgui_harness::omp::{MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
 use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, round_trip};
 use omgui_settings::models::login::OmpProviderAccount;
@@ -1280,6 +1280,113 @@ async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
             sink.inner.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::NATIVE_ID), Some("native-1")));
         }
     }
+}
+
+#[tokio::test]
+async fn omp_reopens_pending_calls_for_inspection_and_accepts_an_explicit_new_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.jsonl");
+    std::fs::write(&path, concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"native-1\"}\n",
+        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"Earlier prompt\"}}\n",
+        "{\"type\":\"message\",\"id\":\"a\",\"parentId\":\"u\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"stale\",\"name\":\"fixture_tool\",\"arguments\":{\"path\":\"/private/fixture-stale\"}}]}}\n",
+        "{\"type\":\"custom\",\"id\":\"started\",\"parentId\":\"a\",\"customType\":\"tool_execution_start\",\"data\":{\"toolCallId\":\"stale\",\"toolName\":\"fixture_tool\",\"startedAt\":\"2026-01-01T00:00:00Z\"}}\n",
+    )).unwrap();
+    let mut script = String::from("stderr Previous session ended while 1 tool call remained pending: fixture_tool stale path `/private/fixture-stale`. The prior OMP process exited before recording tool result(s).\n");
+    script.push_str(&handshake_v2());
+    for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
+        script.push_str(&reply(command, "{}"));
+    }
+    script.push_str(r#"< set_host_tools tools
+> {"type":"host_tool_call","id":"stale","toolName":"fixture_tool","arguments":{"path":"/private/fixture-stale"}}
+< host_tool_result
+> {"type":"response","id":"{{tools}}","command":"set_host_tools","success":true,"data":{}}
+"#);
+    script.push_str(&reply("get_state", r#"{"sessionId":"native-1","sessionFile":"native.jsonl","isStreaming":false}"#));
+    script.push_str(&failure("live_stop", "Unknown command: live_stop"));
+    script.push_str(r#"< prompt fresh
+> {"type":"response","id":"{{fresh}}","command":"prompt","success":true,"data":{"agentInvoked":true}}
+> {"type":"host_tool_call","id":"fresh-tool","toolName":"fixture_tool","arguments":{"path":"new-work"}}
+< host_tool_result
+> {"type":"prompt_result","id":"{{fresh}}","status":"completed","agentInvoked":true}
+"#);
+
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    DomWriter::new(&sink.inner).insert(NodeId::DOCUMENT, ElementKind::Session, vec![
+        (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+        (attr::CREATED, 1_i64.into()), (attr::TITLE, "Named".into()), ("x-omp-session-file", "native.jsonl".into()),
+    ], "").unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let tool = ToolSpec {
+        name: "fixture_tool".into(), description: "Record an explicit tool request".into(),
+        input_schema: json!({"type":"object"}), read_only: false, destructive: false,
+        run: Arc::new({
+            let calls = calls.clone();
+            move |_: CallCtx, args: Value| {
+                let calls = calls.clone();
+                async move {
+                    calls.lock().unwrap().push(args);
+                    Ok(ToolOutput::text("fresh tool ran"))
+                }.boxed()
+            }
+        }),
+    };
+    let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), host_tools: vec![tool], ..Default::default() };
+    let session = tokio::time::timeout(
+        Duration::from_secs(5), adapter(dir.path(), &fake).resume(config, &sink.inner.dom(), sink.clone()),
+    ).await.expect("reopening must not wait for a stale tool to run").unwrap();
+    assert!(fake.args().windows(2).any(|args| args[0] == "--resume" && args[1] == "native.jsonl"));
+    let before = fake.received();
+    let rejected = before.iter().find(|frame| frame["type"] == "host_tool_result" && frame["id"] == "stale").unwrap();
+    assert_eq!(rejected["isError"], true);
+    let reason = rejected["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(reason.contains("while reopening a session") && !reason.contains("fixture-stale"), "{reason}");
+    assert!(calls.lock().unwrap().is_empty(), "reopening ran the previously pending tool");
+    assert!(!before.iter().any(|frame| matches!(frame["type"].as_str(), Some("prompt" | "resume"))));
+
+    sink.until("a safe pending-call recovery notice", |dom| dom.iter().any(|node| {
+        node.str_attr(attr::BY) == Some("recovery") && node.text.contains("OMGUI did not resubmit them")
+            && node.text.contains("Check the transcript and any changes before retrying")
+    })).await;
+    sink.inner.with_dom(|dom| assert!(!omgui_core::xml::to_string(dom).contains("/private/fixture-stale")));
+    tokio::time::timeout(Duration::from_secs(3), session.send(Prompt { text: "New work".into(), by: "owner".into(), ..Default::default() }))
+        .await.expect("the explicit prompt should be acknowledged").unwrap();
+    sink.until("the new turn to finish", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && node.int_attr(attr::ENDED).is_some())).await;
+    session.shutdown().await.unwrap();
+    assert_eq!(*calls.lock().unwrap(), [json!({"path":"new-work"})]);
+    let frames = fake.received();
+    let prompts: Vec<_> = frames.iter().filter(|frame| frame["type"] == "prompt").collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["message"], "New work");
+    assert!(frames.iter().any(|frame| frame["id"] == "fresh-tool"
+        && frame["result"]["content"][0]["text"] == "fresh tool ran" && frame["isError"].is_null()));
+}
+
+#[tokio::test]
+async fn omp_pending_call_warning_is_redacted_from_an_exit_before_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    // The command argument is unescaped: a convincing footer can itself be
+    // followed by sensitive content. Neither reaches the retained diagnostics.
+    let fake = FakeProcess::install(dir.path(), concat!(
+        "stderr earlier diagnostic\n",
+        "stderr \x1b[33mPrevious session ended while 1 tool call remained pending: bash old command `private-first-line\x1b[39m\n",
+        "stderr \x1b[33mThe prior OMP process exited before recording tool result(s).\x1b[39m\n",
+        "stderr \x1b[33mprivate-continuation`. The prior OMP process exited before recording tool result(s).\x1b[39m\n",
+        "exit 7\n",
+    )).unwrap();
+    let mut options = SpawnOptions::new(fake.executable());
+    options.cwd = Some(dir.path().to_owned());
+    options.args.extend(["--resume".into(), "native.jsonl".into()]);
+    let result = tokio::time::timeout(Duration::from_secs(3), RpcClient::start(options)).await
+        .expect("the child exit should complete startup without waiting for ready");
+    let Err(failure) = result else { panic!("fixture never sends ready") };
+    assert_eq!(failure.stage, "ready");
+    let omgui_harness::kit::RpcError::Exited { status, stderr, .. } = failure.error else {
+        panic!("expected the child exit diagnostic");
+    };
+    assert_eq!(status.and_then(|status| status.code()), Some(7));
+    assert_eq!(stderr, "earlier diagnostic");
 }
 
 #[tokio::test]

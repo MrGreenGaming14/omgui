@@ -130,12 +130,15 @@ export function sandboxApplyConfirmation(detail: SandboxRunDetail): Confirmation
   };
 }
 
-export function pluginConfirmation(preview: Pick<PluginPreview, 'title' | 'label' | 'command' | 'cwd'>): Confirmation {
+export function pluginConfirmation(preview: Pick<PluginPreview, 'title' | 'label' | 'operation' | 'command' | 'cwd' | 'effects' | 'warnings' | 'reload'>): Confirmation {
+  const config = preview.operation === 'config';
+  const change = config ? 'Oh My GUI makes this change to the native configuration:' :
+    `Oh My GUI runs this command in ${dialogText(preview.cwd)}:`;
   return {
     title: `${preview.title}?`,
     message: `${dialogText(preview.title)} with ${dialogText(preview.label)}?`,
-    detail: `Oh My GUI runs this command in ${dialogText(preview.cwd)}:\n\n${dialogText(preview.command)}`,
-    button: 'Run',
+    detail: [change, preview.command, ...preview.effects, ...preview.warnings, ...(preview.reload ? [preview.reload] : [])].map(dialogText).join('\n\n'),
+    button: config ? 'Apply change' : 'Run',
   };
 }
 
@@ -239,7 +242,10 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
     dropNative(prunePlans(plansForWindow, Date.now()));
     if (!plansForWindow.has(id)) throw new Error('Plan the plugin action again');
     const claim = await claimPlan(plansForWindow, id, Date.now(), plan => confirm(window, pluginConfirmation(plan)));
-    if (claim.status === 'declined') return null;
+    if (claim.status === 'declined') {
+      await native.toolsPluginCancel(dataDir, id).catch(() => {});
+      return null;
+    }
     if (claim.status === 'stale') {
       await native.toolsPluginCancel(dataDir, id).catch(() => {});
       throw new Error('Plan the plugin action again');

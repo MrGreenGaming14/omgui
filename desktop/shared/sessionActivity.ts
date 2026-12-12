@@ -1,5 +1,6 @@
 import type {FullOutputRef, Transcript} from './api';
 import {parseFullOutputRef, parseSessionId, parseTranscript, type Request} from './ipc';
+import {isTimelineRevision, type TimelineUpdate} from './sessionTimeline';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
 
@@ -175,6 +176,7 @@ export interface HarnessesOverview {
 
 export interface SessionActivityApi {
   sessionActivity(sessionId: string): Promise<SessionActivitySnapshot>;
+  sessionTimeline(sessionId: string, revision: string | null): Promise<TimelineUpdate>;
   sessionAgentTranscript(sessionId: string, nodeId: number): Promise<AgentTranscriptPayload>;
   sessionAgentTranscriptPreview(sessionId: string, nodeId: number): Promise<Transcript['messages']>;
   sessionAgentDetach(sessionId: string, nodeId: number): Promise<string>;
@@ -246,6 +248,10 @@ function parseBtwRecordId(value: unknown): string | null {
 
 export const sessionActivityRequests = {
   sessionActivity: request('sessionActivity', 1, ([id]): [string] => [parseSessionId(id)]),
+  sessionTimeline: request('sessionTimeline', 2, ([id, revision]): [string, string | null] => {
+    if (revision !== null && !isTimelineRevision(revision)) throw new TypeError('Invalid Session Activity revision');
+    return [parseSessionId(id), revision];
+  }),
   sessionAgentTranscript: request('sessionAgentTranscript', 2, ([id, nodeId]): [string, number] => [
     parseSessionId(id),
     parseNodeId(nodeId),

@@ -4,6 +4,8 @@ mod claude;
 mod details;
 #[cfg(feature = "omp")]
 mod omp;
+#[cfg(feature = "opencode")]
+mod opencode;
 
 pub use actions::{capabilities, preview, preview_with_row, run};
 pub use details::details;
@@ -54,6 +56,8 @@ pub struct Plugin {
 pub enum Installed {
     #[default]
     No,
+    /// Declared in native config; no evidence that the runtime loaded it.
+    Configured,
     Yes { enabled: Option<bool> },
 }
 
@@ -176,6 +180,8 @@ pub struct Preview {
     warnings: Vec<String>,
     reload: Option<String>,
     expected: Option<Box<Plugin>>,
+    #[cfg(feature = "opencode")]
+    opencode_edit: Option<opencode::Edit>,
 }
 
 impl Preview {
@@ -185,8 +191,12 @@ impl Preview {
     pub fn warnings(&self) -> &[String] { &self.warnings }
     pub fn reload(&self) -> Option<&str> { self.reload.as_deref() }
 
-    /// The program and argv as one shell-quoted line.
+    /// The config edit, or the program and argv as one shell-quoted line.
     pub fn command(&self) -> String {
+        #[cfg(feature = "opencode")]
+        if self.opencode_edit.is_some() {
+            return format!("Edit {}", self.program.display());
+        }
         std::iter::once(self.program.display().to_string()).chain(self.args.iter().cloned())
             .map(|word| if shell_safe(&word) { word } else { omgui_util::exec::shell_quote(&word) })
             .collect::<Vec<_>>()
@@ -258,9 +268,11 @@ fn resolve_local(root: Option<&Path>, source: &Path) -> Option<PathBuf> {
 }
 
 pub async fn installed(id: &str, program: &Path, cwd: &Path) -> Listing {
-    #[cfg(not(any(feature = "codex", feature = "acp")))]
+    #[cfg(not(any(feature = "codex", feature = "acp", feature = "opencode")))]
     let _ = program;
     match id {
+        #[cfg(feature = "opencode")]
+        "opencode" => opencode::installed(program, cwd).await,
         #[cfg(feature = "acp")]
         "antigravity" => actions::agy::installed(program, cwd).await,
         #[cfg(feature = "codex")]
@@ -277,6 +289,8 @@ pub async fn available(id: &str, program: &Path, cwd: &Path) -> Listing {
     #[cfg(not(feature = "codex"))]
     let _ = program;
     match id {
+        #[cfg(feature = "opencode")]
+        "opencode" => Listing::noticed("No OpenCode gallery is available here. Enter an exact npm name, name@1.2.3, or an absolute local plugin path. OpenCode resolves it after restart.".into()),
         #[cfg(feature = "codex")]
         "codex" => codex_available(program, cwd).await,
         #[cfg(feature = "claude")]

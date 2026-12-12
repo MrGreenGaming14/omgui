@@ -46,7 +46,7 @@ fn failed_writes_release_output_before_reporting_exit() {
     let status = ExitStatus::from_raw(1 << 8);
     #[cfg(windows)]
     let status = ExitStatus::from_raw(1);
-    let exit = Exit { status: Some(status), stderr: "test process failed".to_owned(), stream_failure: None };
+    let exit = Exit { status: Some(status), stderr: "test process failed".to_owned(), stream_failure: None, cause: ExitCause::Other };
     let assert_exit = |error| match error {
         RpcError::Exited { status, stderr, .. } => {
             assert_eq!(status, exit.status);
@@ -164,8 +164,39 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
         drop(observed.wait_for(|&last| last == 4).await.unwrap());
         let status = rpc.shutdown(Duration::from_millis(20)).await.unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert!(matches!(rpc.closed().await, RpcError::Exited { cause: ExitCause::AppShutdown, .. }));
+        assert!(rpc.disconnect_reason().unwrap().contains("OMGUI requested"));
         assert_eq!(received.try_recv().unwrap(), json!(3));
     }).await.expect("forced shutdown should reap the child without draining notifications");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn natural_child_exit_resolves_pending_requests_even_when_stdout_dispatch_is_blocked() {
+    struct Notifications(mpsc::Sender<Json>, Arc<tokio::sync::Notify>);
+
+    #[async_trait]
+    impl Inbound for Notifications {
+        async fn on_notification(&self, _: &str, params: Json) {
+            if params == 2 { self.1.notify_one(); }
+            let _ = self.0.send(params).await;
+        }
+        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+    }
+
+    let (events, _received) = mpsc::channel(1);
+    let dispatching = Arc::new(tokio::sync::Notify::new());
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "read -r frame; printf '%s\\n' 1 2; read -r finish; exit 7"]);
+    let rpc = StdioRpc::spawn(cmd, TestFraming, Arc::new(Notifications(events, dispatching.clone()))).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(3), async {
+        let pending = rpc.begin_request_as(json!(1), "test", Json::Null).unwrap();
+        dispatching.notified().await;
+        // Exit only after stdout dispatch reaches the full event queue.
+        rpc.send(&json!(2)).unwrap();
+        pending.await
+    }).await.expect("a full event queue must not hide the child's exit").unwrap_err();
+    assert!(matches!(error, RpcError::Exited { status: Some(status), cause: ExitCause::Other, .. } if status.code() == Some(7)));
 }
 
 #[tokio::test]
@@ -202,7 +233,7 @@ async fn duplicate_live_host_calls_keep_the_original_owner() {
     let response: Json = serde_json::from_slice(&frames.recv().await.unwrap()).unwrap();
     assert_eq!(response, json!({"id":"unique","result":"control"}));
 
-    core.exited(&Exit { status: None, stderr: String::new(), stream_failure: None });
+    core.exited(&Exit { status: None, stderr: String::new(), stream_failure: None, cause: ExitCause::Other });
     tokio::task::yield_now().await;
     let duplicates: Vec<_> = std::iter::from_fn(|| active.try_recv().ok()).map(|(name, _)| name).collect();
     let original_stopped = matches!(original.try_recv(), Err(oneshot::error::TryRecvError::Closed));
@@ -435,7 +466,7 @@ async fn requests_during_stderr_drain_receive_final_exit_diagnostics() {
                     drain_done.await.unwrap();
                     "final stderr".to_owned()
                 };
-                finish_transport(&core, writer, async { (Some(exited.await.unwrap()), None) }, stderr).await
+                finish_transport(&core, writer, async { (Some(exited.await.unwrap()), None, std::future::ready(ExitCause::Other)) }, stderr).await
             }
         });
         core.send(&json!(0)).unwrap();
@@ -466,5 +497,22 @@ async fn losing_stdout_rejects_pending_commands_even_when_the_process_keeps_runn
     let rpc = StdioRpc::spawn(cmd, TestFraming, Arc::new(TestInbound)).unwrap();
     let error = tokio::time::timeout(Duration::from_secs(3), rpc.request_as(json!(1), "test", Json::Null))
         .await.expect("a pending command must not hang after stdout closes").unwrap_err();
-    assert!(matches!(&error, RpcError::Exited { stream_failure: Some(cause), .. } if cause == "the harness output stream closed"));
+    assert!(matches!(&error, RpcError::Exited { stream_failure: Some(cause), cause: ExitCause::StreamCleanup, .. } if cause == "the harness output stream closed"));
+    let reason = rpc.disconnect_reason().unwrap();
+    assert!(reason.contains("OMGUI stopped") && !reason.contains("oomd"), "{reason}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigkill_without_a_managed_group_stays_unknown_even_with_suggestive_stderr() {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "read -r frame; echo 'systemd-oomd: private detail' >&2; kill -KILL $$"]);
+    let rpc = StdioRpc::spawn(cmd, TestFraming, Arc::new(TestInbound)).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(3), rpc.request_as(json!(1), "test", Json::Null))
+        .await.expect("a pending command must receive the SIGKILL diagnostic").unwrap_err();
+    assert!(matches!(error, RpcError::Exited { cause: ExitCause::UnknownKill, .. }));
+    let reason = rpc.disconnect_reason().unwrap();
+    assert!(reason.contains("SIGKILL") && reason.contains("unknown source") && !reason.contains("oomd"), "{reason}");
+    let startup = startup_error("omp", "ready", error);
+    assert!(startup.msg.contains("unknown source") && !startup.msg.contains("private detail"));
 }
