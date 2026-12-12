@@ -9,6 +9,9 @@ from ci_integrations import build_dependencies
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'desktop/native'
 ADDON = 'crates/omgui-app-node/src/'
+FILES = 'crates/omgui-project-files/src/'
+# No Electron runner compiles the macOS file backend or its helper yet (#630).
+MACOS_ONLY = {FILES + 'macos.rs', FILES + 'helper.rs', FILES + 'sandbox.rs', FILES + 'bin/omgui-files.rs'}
 JOURNALS = 'crates/omgui-bus/tests/fixtures/journal/'
 CODEX = ('desktop/smoke-codex.mjs', 'desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs')
 
@@ -28,9 +31,8 @@ INPUTS = {
     'notes.test.mjs': (),
     'preferences.test.mjs': (),
     'project-diff.test.mjs': ('desktop/host/projectDiff.ts', 'desktop/shared/projectDiff.ts',
-                              ADDON + 'project_diff.rs', ADDON + 'project_files.rs', ADDON + 'project_files_linux.rs'),
-    'project-files.test.mjs': (ADDON + 'project_files.rs', ADDON + 'project_files_linux.rs',
-                               ADDON + 'project_files_windows.rs'),
+                              ADDON + 'project_diff.rs', FILES + 'lib.rs', FILES + 'linux.rs'),
+    'project-files.test.mjs': (ADDON + 'project_files.rs', FILES),
     'project-root.test.mjs': CODEX,
     'session-activity.test.mjs': (
         'crates/omgui-harness/fixtures/omp/native/call_timing.jsonl',
@@ -145,10 +147,12 @@ def select(paths, metadata, event, ref, mode):
     for path in paths:
         if matches := list(readers(path)):
             for platform, tests in plan.selected.items():
-                if platform == 'windows' and path == ADDON + 'project_files_linux.rs':
+                if platform == 'windows' and path == FILES + 'linux.rs':
                     continue
-                if platform == 'linux' and (path in {ADDON + 'project_files_windows.rs', ADDON + 'chrome.rs'}
+                if platform == 'linux' and (path in {FILES + 'windows.rs', ADDON + 'chrome.rs'}
                                             or path.startswith(ADDON + 'chrome/')):
+                    continue
+                if path in MACOS_ONLY:
                     continue
                 for name in matches:
                     if platform != 'windows' or name not in LINUX_ONLY:

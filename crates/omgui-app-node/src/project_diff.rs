@@ -5,7 +5,7 @@ use napi_derive::napi;
 
 #[cfg(target_os = "linux")]
 use {
-    crate::project_files::Root,
+    omgui_project_files::Root,
     rustix::fs::{AtFlags, CWD, OFlags, linkat},
     std::io,
     std::os::fd::IntoRawFd,

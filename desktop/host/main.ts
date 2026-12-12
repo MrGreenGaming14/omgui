@@ -212,6 +212,11 @@ async function start(): Promise<void> {
   // Local Electron builds keep the companion with the addon, not with the Electron runtime.
   const bridgePath = join(__dirname, '..', 'native', process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge');
   if (!process.env.OMGUI_LSP_BRIDGE && existsSync(bridgePath)) process.env.OMGUI_LSP_BRIDGE = bridgePath;
+  // macOS confines file browsing to a sandboxed helper process; see omgui-project-files.
+  const filesHelperPath = join(__dirname, '..', 'native', 'omgui-files');
+  if (process.platform === 'darwin' && !process.env.OMGUI_FILES_HELPER && existsSync(filesHelperPath)) {
+    process.env.OMGUI_FILES_HELPER = filesHelperPath;
+  }
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "watchSessionChanges", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",

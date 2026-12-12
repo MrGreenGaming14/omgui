@@ -45,12 +45,19 @@ class ElectronSelection(unittest.TestCase):
                 native = self.select(path)
                 self.assertTrue(native.command('linux', 'select').startswith('native/'))
                 self.assertEqual(native.command('windows', 'select'), 'none')
-        windows = self.select(electron.ADDON + 'project_files_windows.rs')
+        windows = self.select(electron.FILES + 'windows.rs')
         self.assertEqual(windows.command('linux', 'select'), 'none')
         self.assertEqual(windows.command('windows', 'select'), 'native/project-files.test.mjs')
-        both = self.select(electron.ADDON + 'project_files_linux.rs', electron.ADDON + 'project_files_windows.rs')
+        both = self.select(electron.FILES + 'linux.rs', electron.FILES + 'windows.rs')
         self.assertEqual(both.command('linux', 'select'), 'native/project-diff.test.mjs native/project-files.test.mjs')
         self.assertEqual(both.command('windows', 'select'), 'native/project-files.test.mjs')
+        for path in sorted(electron.MACOS_ONLY):
+            with self.subTest(path=path):
+                macos = self.select(path)
+                self.assertEqual([macos.command(platform, 'select') for platform in electron.PLATFORMS], ['none', 'none'])
+        shared = self.select(electron.FILES + 'lib.rs')
+        self.assertEqual(shared.command('linux', 'select'), 'native/project-diff.test.mjs native/project-files.test.mjs')
+        self.assertEqual(shared.command('windows', 'select'), 'native/project-files.test.mjs')
 
     def test_backend_only_and_mixed_production_changes_schedule_the_addon(self):
         for path in ('crates/omgui-settings/src/lib.rs', 'crates/omgui-jam/src/lib.rs',
@@ -102,7 +109,7 @@ class ElectronSelection(unittest.TestCase):
 
     def test_mixed_edits_union_tests_and_shared_inputs_win(self):
         paths = ['desktop/host/projectDiff.ts', 'desktop/native/notes.test.mjs',
-                 'crates/omgui-app-node/src/project_files_linux.rs', 'desktop/renderer/theme.css']
+                 electron.FILES + 'linux.rs', 'desktop/renderer/theme.css']
         for order in (paths, paths[::-1]):
             self.assertEqual(self.select(*order).command('linux', 'select').split(), [
                 'native/notes.test.mjs', 'native/project-diff.test.mjs', 'native/project-files.test.mjs'])

@@ -152,6 +152,11 @@
     "requires": "Loopback networking; Unix-specific symlink checks."
   },
   {
+    "id": "omgui-project-files:sandbox",
+    "covers": "The macOS Files helper end to end, and Seatbelt refusing FIFOs, outside links and moved directories in the kernel.",
+    "requires": "macOS; the target is empty elsewhere."
+  },
+  {
     "id": "omgui-remote:remote",
     "covers": "SSH host verification, proxy jumps, SFTP, execution limits, approvals and session access.",
     "inputs": ["crates/omgui-remote/tests/support/mod.rs", "netd/"],

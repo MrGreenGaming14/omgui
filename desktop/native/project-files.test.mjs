@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {closeSync, constants, openSync, readSync} from 'node:fs';
 import {mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 
+// macOS reads project files in the sandboxed helper that build.mjs copies beside the addon.
+if (process.platform === 'darwin') process.env.OMGUI_FILES_HELPER ??= join(dirname(fileURLToPath(import.meta.url)), 'omgui-files');
 const {projectFiles, searchProjectFiles} = createRequire(import.meta.url)('./omgui_app.node');
 const inspect = async (root, path = [], read = false) => JSON.parse(await projectFiles(root, path, read));
 const search = async (root, query) => JSON.parse(await searchProjectFiles(root, query));
-const supported = process.platform === 'linux' || process.platform === 'win32';
+const supported = ['darwin', 'linux', 'win32'].includes(process.platform);
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-files-')));
@@ -127,14 +133,37 @@ test('preview returns literal UTF-8 and refuses binary and oversized contents', 
   assert.deepEqual(await inspect(root, ['big.txt'], true), {status: 'tooLarge'});
 });
 
-test('Linux refuses FIFOs and direct file symlinks without opening their data', {skip: process.platform !== 'linux', timeout: 2000}, async t => {
+test('FIFOs and direct file symlinks are refused without opening their data', {skip: !['darwin', 'linux'].includes(process.platform), timeout: 2000}, async t => {
   const root = await fixture(t);
+  const pipe = join(root, 'pipe.txt');
   await writeFile(join(root, 'regular.txt'), 'file');
   await symlink('regular.txt', join(root, 'linked.txt'));
-  execFileSync('mkfifo', [join(root, 'pipe.txt')]);
+  execFileSync('mkfifo', [pipe]);
+  // The writer reports, then blocks opening the FIFO until a reader opens it, and writes one byte.
+  const script = "const fs = require('node:fs'); fs.writeSync(1, 'ready'); fs.writeSync(fs.openSync(process.argv[1], 'w'), 'x');";
+  const writer = spawn(process.execPath, ['-e', script, pipe], {stdio: ['ignore', 'pipe', 'ignore']});
+  const exited = once(writer, 'close');
+  t.after(async () => {
+    writer.kill();
+    await exited;
+  });
+  await once(writer.stdout, 'data');
+  await pause(50);
   const listing = await inspect(root);
   assert.deepEqual(listing.entries, [{name: 'regular.txt', kind: 'file'}]);
   assert.deepEqual(await inspect(root, ['linked.txt'], true), {status: 'inaccessible'});
   assert.deepEqual(await inspect(root, ['pipe.txt'], true), {status: 'inaccessible'});
   assert.deepEqual(await search(root, '.txt'), {status: 'complete', paths: ['regular.txt']});
+  await pause(50);
+  // Only a writer that is still blocked can deliver its byte to this reader. If a lookup had opened
+  // the FIFO, the writer would have been released into that reader and lost its byte or died.
+  const reader = openSync(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    await exited;
+    const byte = Buffer.alloc(1);
+    assert.equal(readSync(reader, byte), 1, 'a lookup released the blocked writer');
+    assert.equal(byte.toString(), 'x');
+  } finally {
+    closeSync(reader);
+  }
 });

@@ -3096,6 +3096,7 @@ dependencies = [
  "omgui-mcp",
  "omgui-models",
  "omgui-p2p",
+ "omgui-project-files",
  "omgui-projects",
  "omgui-remote",
  "omgui-sandbox",
@@ -3194,8 +3195,10 @@ dependencies = [
  "num-traits",
  "once_cell",
  "percent-encoding",
+ "proc-macro2",
  "process-wrap",
  "quick-xml 0.42.0",
+ "quote",
  "regex",
  "regex-automata",
  "regex-syntax",
@@ -3433,6 +3436,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "omgui-project-files"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
