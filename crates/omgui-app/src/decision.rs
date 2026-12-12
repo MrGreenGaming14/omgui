@@ -97,6 +97,7 @@ pub(crate) struct DecisionWatch {
     binding: Weak<dyn HarnessSession>,
     writer: Weak<SessionWriter>,
     delegated: bool,
+    pub(crate) released: tokio::sync::Notify,
 }
 
 impl DecisionWatch {
@@ -107,6 +108,7 @@ impl DecisionWatch {
 struct Watch {
     origin: Arc<DecisionWatch>,
     entries: HashMap<NodeId, Entry>,
+    denials: Vec<NodeId>,
 }
 
 impl Drop for Watch {
@@ -139,7 +141,7 @@ struct Schedule {
 enum Phase {
     Waiting,
     Armed { token: u64, due: Schedule, abort: AbortHandle },
-    Claimed(u64),
+    Claimed { token: u64, denial_pending: bool },
     /// Delivery may have occurred. Only the journal can settle this entry, not cancellation or an RPC error.
     Submitted,
 }
@@ -163,12 +165,17 @@ impl Entry {
         }
     }
 
-    fn claim(&mut self, token: u64) -> Result<()> {
-        if matches!(self.phase, Phase::Claimed(_) | Phase::Submitted) {
+    fn claim(&mut self, token: u64, plan_denial: bool) -> Result<()> {
+        // Register the missed review under the same lock as release. Once
+        // submitted, even an uncertain delivery must never schedule a retry.
+        if let Phase::Claimed { denial_pending, .. } = &mut self.phase {
+            *denial_pending |= plan_denial;
+        }
+        if matches!(self.phase, Phase::Claimed { .. } | Phase::Submitted) {
             return Err(Error::new(Errc::Busy, "this decision is already being answered"));
         }
         self.stop_timer();
-        self.phase = Phase::Claimed(token);
+        self.phase = Phase::Claimed { token, denial_pending: false };
         Ok(())
     }
 
@@ -184,6 +191,7 @@ enum Source {
 
 enum Cleanup {
     Release,
+    RetryDenial,
     RearmTimer,
     SuppressTimer,
     Submitted,
@@ -227,7 +235,7 @@ impl DispatchClaim {
         let State { sessions, generation, policy, .. } = &mut *state;
         let entry = sessions.get_mut(self.id.as_ref()).filter(|watch| Arc::ptr_eq(&watch.origin, &self.origin))
             .and_then(|watch| watch.entries.get_mut(&self.decision))
-            .filter(|entry| entry.created == self.created && matches!(entry.phase, Phase::Claimed(token) if token == self.token))
+            .filter(|entry| entry.created == self.created && matches!(entry.phase, Phase::Claimed { token, .. } if token == self.token))
             .ok_or_else(|| Error::new(Errc::Conflict, "the answer claim is no longer current"))?;
         let mut answer = match &mut self.source {
             Source::Manual { captured, request, answer } => {
@@ -268,8 +276,14 @@ impl Drop for DispatchClaim {
         if matches!(self.cleanup, Cleanup::Submitted) { return; }
         {
             let mut state = self.app.0.decisions.state.locked();
-            let Some(entry) = state.watch(&self.id, &self.origin).and_then(|watch| watch.entries.get_mut(&self.decision)) else { return };
-            if entry.created != self.created || !matches!(entry.phase, Phase::Claimed(token) if token == self.token) { return; }
+            let Some(watch) = state.watch(&self.id, &self.origin) else { return };
+            let Some(entry) = watch.entries.get_mut(&self.decision) else { return };
+            let Phase::Claimed { token, denial_pending } = entry.phase else { return };
+            if entry.created != self.created || token != self.token { return; }
+            if denial_pending || matches!(self.cleanup, Cleanup::RetryDenial) {
+                watch.denials.push(self.decision);
+                self.origin.released.notify_one();
+            }
             entry.phase = Phase::Waiting;
             if matches!(self.cleanup, Cleanup::SuppressTimer) && let Source::Timer(due) = &self.source {
                 entry.suppressed = Some(*due);
@@ -284,11 +298,17 @@ impl Application {
     pub(crate) fn install_decision_watch(&self, id: &str, binding: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>, delegated: bool) -> Arc<DecisionWatch> {
         let decisions = &self.0.decisions;
         decisions.runtime.get_or_init(Handle::current);
-        let origin = Arc::new(DecisionWatch { binding: Arc::downgrade(binding), writer: Arc::downgrade(writer), delegated });
+        let origin = Arc::new(DecisionWatch {
+            binding: Arc::downgrade(binding), writer: Arc::downgrade(writer), delegated, released: Default::default(),
+        });
         let mut state = decisions.state.locked();
         state.policy(self);
-        state.sessions.insert(id.to_owned(), Watch { origin: Arc::clone(&origin), entries: HashMap::new() });
+        state.sessions.insert(id.to_owned(), Watch { origin: Arc::clone(&origin), entries: HashMap::new(), denials: Vec::new() });
         origin
+    }
+
+    pub(crate) fn released_denials(&self, id: &str, origin: &Arc<DecisionWatch>) -> Vec<NodeId> {
+        self.0.decisions.state.locked().watch(id, origin).map(|watch| std::mem::take(&mut watch.denials)).unwrap_or_default()
     }
 
     pub(crate) fn has_watched_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) -> bool {
@@ -311,7 +331,7 @@ impl Application {
             });
             for node in dom.iter().filter(|node| node.is_waiting_decision()) {
                 let entry = watch.entries.entry(node.id).or_insert_with(|| Entry::new(node.created, now));
-                if matches!(entry.phase, Phase::Claimed(_) | Phase::Submitted) { continue; }
+                if matches!(entry.phase, Phase::Claimed { .. } | Phase::Submitted) { continue; }
                 let due = Decision::from_node(dom, node).and_then(|decision| entry.answer_at(&decision, policy.as_ref().unwrap(), delegated))
                     .map(|(at, _)| Schedule { generation: *generation, at });
                 if matches!(&entry.phase, Phase::Armed { due: armed, .. } if Some(*armed) == due) { continue; }
@@ -414,6 +434,20 @@ impl Application {
 
     fn claim_answer(&self, id: &str, binding: Option<&Arc<dyn HarnessSession>>, writer: Option<&Arc<SessionWriter>>, decision: NodeId, answer: Answer) -> Result<DispatchClaim> {
         let origin = self.decision_origin(id, binding, writer).ok_or_else(|| Error::new(Errc::Closed, "the selected binding is no longer running"))?;
+        self.claim_on(id, origin, decision, answer, false)
+    }
+
+    pub(crate) async fn deny_for_plan(&self, id: &str, origin: &Arc<DecisionWatch>, decision: NodeId, denial: Answer) -> Result<()> {
+        let mut claim = self.claim_on(id, origin.clone(), decision, denial, true)?;
+        let result = self.dispatch_answer(id, &mut claim).await;
+        // Close can be reserved while dispatch waits on the answer lock.
+        if matches!(claim.cleanup, Cleanup::Release) && result.as_ref().is_err_and(|error| error.code == Errc::Closed) {
+            claim.cleanup = Cleanup::RetryDenial;
+        }
+        result
+    }
+
+    fn claim_on(&self, id: &str, origin: Arc<DecisionWatch>, decision: NodeId, answer: Answer, plan_denial: bool) -> Result<DispatchClaim> {
         let writer = origin.writer.upgrade().ok_or_else(|| Error::new(Errc::Closed, "the selected journal is no longer open"))?;
         writer.with_dom(|dom| {
             let (node, captured) = waiting(dom, decision)?;
@@ -426,7 +460,7 @@ impl Application {
                 entry.stop_timer();
                 *entry = Entry::new(node.created, omgui_util::time::now_ms());
             }
-            entry.claim(token)?;
+            entry.claim(token, plan_denial)?;
             let source = Source::Manual { captured, request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer };
             Ok(DispatchClaim { app: self.clone(), id: Arc::from(id), origin, decision, created: node.created, token, source, cleanup: Cleanup::Release })
         })
@@ -452,7 +486,7 @@ impl Application {
         if *armed != token { return None; }
         let due = *due;
         // This is the timer's own task; drop the abort handle without aborting it.
-        entry.phase = Phase::Claimed(token);
+        entry.phase = Phase::Claimed { token, denial_pending: false };
         Some(DispatchClaim {
             app: self.clone(), id: Arc::from(id), origin: Arc::clone(&watch.origin), decision, created: entry.created,
             token, source: Source::Timer(due), cleanup: Cleanup::Release,

@@ -567,6 +567,58 @@ async fn plan_readiness_follows_each_patch_of_an_atomic_batch() {
 }
 
 #[tokio::test]
+async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
+    use omgui_core::{Draft, Role};
+    for (close, burst) in [(false, 4097), (true, 4097), (true, 0)] {
+        let (data, app) = application();
+        let id = "claimed";
+        let mut feed = app.subscribe();
+        let (_, denied) = start_with_close(&app, ScriptedAdapter::new("scripted"), plan_config(&data, id, Some(SessionMode::Plan))).await;
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let wait = Duration::from_secs(2);
+        tokio::time::timeout(wait, async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+        }).await.unwrap();
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap().node;
+        let msg = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
+        let attrs = [(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+            (attr::OPTIONS, Value::List(vec![answer::DENY.into()])), (attr::REQUEST_ID, "blocked".into())];
+        let approval = writer.commit(Draft::insert(turn, ElementKind::Decision, attrs, "blocked")).unwrap();
+        let manual = app.answer(id, approval.node, decide(if close { answer::DENY } else { answer::ALLOW_ONCE }));
+        tokio::time::timeout(wait, async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == approval.seq) {}
+        }).await.unwrap();
+        let reservation = close.then(|| app.request_close(id).unwrap());
+        assert_eq!(manual.await.unwrap_err().code, if close { Errc::Closed } else { Errc::PermissionDenied });
+        if burst == 0 {
+            tokio::task::yield_now().await;
+            assert!(writer.with_dom(|dom| dom.get(approval.node).unwrap().is_waiting_approval()));
+        }
+        drop(reservation);
+        for _ in 0..burst { writer.commit(Draft::append(msg, "x")).unwrap(); }
+        let (_, mut writes) = writer.subscribe(omgui_bus::Policy::every_patch(16));
+        // The harness reserves close on delivery. The answer must survive
+        // cancellation and the subsequent journal drain exactly once.
+        drop(tokio::time::timeout(wait, denied).await.unwrap().unwrap());
+        let through = writer.seq();
+        tokio::time::timeout(wait, async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
+        }).await.unwrap();
+        let answers = std::iter::from_fn(|| writes.try_recv()).filter(|event| {
+            matches!(event, omgui_bus::Event::Patch(p) if p.node == approval.node && matches!(&p.op, omgui_core::Op::Set { name, .. } if name == attr::ANSWER))
+        });
+        assert_eq!(answers.count(), 1);
+        writer.with_dom(|dom| {
+            let node = dom.get(approval.node).unwrap();
+            assert_eq!(node.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [answer::DENY]);
+            assert_eq!(node.str_attr(attr::BY), Some("plan-mode"));
+        });
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_paused_denial_preserves_the_next_ready_position_of_an_unsubmitted_turn() {
     use omgui_core::{Draft, Role};
     use TurnStatus::{Cancelled, Done};

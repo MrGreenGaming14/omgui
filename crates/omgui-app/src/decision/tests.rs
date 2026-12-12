@@ -226,9 +226,12 @@ async fn abandonment_after_the_dispatch_boundary_does_not_retry() {
     let test = TestSession::new();
     let (running, writer, id) = test.start().await;
     let mut claim = test.app.claim_answer(SESSION, Some(&running), Some(&writer), id, reply(answer::ALLOW_ONCE)).unwrap();
+    let origin = claim.origin.clone();
+    assert_eq!(test.app.deny_for_plan(SESSION, &origin, id, reply(answer::DENY)).await.unwrap_err().code, Errc::Busy);
     // The owner might have received this answer even though a cancelled caller never received its result.
     writer.with_dom(|dom| claim.begin_dispatch(dom)).unwrap();
     drop(claim);
+    assert!(test.app.released_denials(SESSION, &origin).is_empty());
     test.app.set_unattended(policy(answer::DENY));
     assert!(armed_token(&test.app, id).is_none(), "an uncertain delivery must not arm another answer");
     assert_eq!(test.app.answer(SESSION, id, reply(answer::DENY)).await.unwrap_err().code, Errc::Busy);

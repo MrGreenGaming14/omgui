@@ -225,6 +225,28 @@ async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches
     assert_eq!(replica, writer.with_dom(Dom::clone));
 }
 
+#[test]
+fn dropping_an_unread_projection_releases_its_payload_on_an_idle_writer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    struct Item;
+    impl Drop for Item {
+        fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::Relaxed); }
+    }
+
+    let (_dir, store, _) = store(0, &[]);
+    let writer = journal_writer(Arc::new(store.open("s").unwrap()));
+    let (_, changes) = writer.watch(Dom::seq, |_, _| Some(()), |items: &mut Vec<Item>, _, _| {
+        LIVE.fetch_add(1, Ordering::Relaxed);
+        items.push(Item);
+    });
+    writer.commit(draft(0)).unwrap();
+    writer.commit_batch_if_revision(1, [draft(1), draft(2)]).unwrap();
+    assert_eq!(LIVE.load(Ordering::Relaxed), 3);
+    drop(changes);
+    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
+}
+
 #[tokio::test]
 async fn failed_batches_leave_pending_projections_and_peer_history_untouched() {
     let (_dir, store, _) = store(0, &[]);

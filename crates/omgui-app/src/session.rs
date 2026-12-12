@@ -1262,7 +1262,24 @@ impl BindingObserver {
         self.publish(&app, seq);
         self.reconcile_plan(&app, completed).await;
         drop(app);
-        while let Some(batch) = revisions.recv().await {
+        loop {
+            let batch = tokio::select! {
+                biased;
+                _ = self.decisions.released.notified() => {
+                    let Some(app) = inner.upgrade().map(Application) else { return; };
+                    for node in app.released_denials(&self.id, &self.decisions) {
+                        if !self.current(&app).await { return; }
+                        if app.library().live_for_read(&self.id).is_some_and(|live| Arc::ptr_eq(&live.writer, &self.writer)) {
+                            observe_plan(&app, &mut self, node).await;
+                        }
+                    }
+                    continue;
+                }
+                next = revisions.recv() => match next {
+                    Some(batch) => batch,
+                    None => return,
+                }
+            };
             let Some(app) = inner.upgrade().map(Application) else { return; };
             if batch.decisions || batch.removed && app.has_watched_decisions(&self.id, &self.decisions) {
                 if !self.current(&app).await { return; }
@@ -1379,7 +1396,7 @@ async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: 
         (node.and_then(plan::verdict), node.is_some_and(|node| node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
     });
     if let Some(denial) = denial {
-        if let Err(error) = app.answer_bound(id, running, event, denial).await
+        if let Err(error) = app.deny_for_plan(id, &observer.decisions, event, denial).await
             && !matches!(error.code, Errc::Busy | Errc::Conflict | Errc::Closed)
         {
             app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });

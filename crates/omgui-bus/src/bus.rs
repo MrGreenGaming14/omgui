@@ -47,12 +47,21 @@ type Observer = Box<dyn FnMut(Observation<'_>) -> bool + Send>;
 
 /// Single-consumer projection. Never expose a watch borrow to code that might
 /// take the writer lock: publication holds that lock while updating the batch.
-pub struct Changes<T>(watch::Receiver<Mutex<T>>);
+pub struct Changes<T>(watch::Receiver<Mutex<Option<T>>>);
+
+impl<T> Drop for Changes<T> {
+    fn drop(&mut self) {
+        // The writer can stay idle indefinitely. Leave a tombstone so a
+        // publication racing teardown cannot refill the abandoned batch.
+        let pending = self.0.borrow().locked().take();
+        drop(pending);
+    }
+}
 
 impl<T: Default> Changes<T> {
     pub async fn recv(&mut self) -> Option<T> {
         self.0.changed().await.ok()?;
-        Some(std::mem::take(&mut *self.0.borrow_and_update().locked()))
+        self.0.borrow_and_update().locked().as_mut().map(std::mem::take)
     }
 }
 
@@ -110,7 +119,7 @@ impl SessionWriter {
         project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &Patch, Option<E>)) -> (S, Changes<T>)
     {
         let mut inner = self.inner.locked();
-        let (tx, rx) = watch::channel(Mutex::<T>::default());
+        let (tx, rx) = watch::channel(Mutex::new(Some(T::default())));
         if !inner.closed {
             inner.observers.retain_mut(|observe| observe(Observation::Prune));
             let mut staged = Vec::new();
@@ -120,7 +129,11 @@ impl SessionWriter {
                     Observation::Prune => {}
                     Observation::Single(dom, patch) => {
                         let event = project(dom, patch);
-                        tx.send_modify(|batch| apply(batch.get_mut().unwrap_or_else(PoisonError::into_inner), patch, event));
+                        tx.send_modify(|batch| {
+                            if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
+                                apply(batch, patch, event);
+                            }
+                        });
                     }
                     Observation::Stage(dom, patch) => {
                         if let Some(event) = project(dom, patch) { staged.push((patch.seq, event)); }
@@ -129,7 +142,7 @@ impl SessionWriter {
                     Observation::Finish(patches) => {
                         let mut events = std::mem::take(&mut staged).into_iter().peekable();
                         tx.send_modify(|batch| {
-                            let batch = batch.get_mut().unwrap_or_else(PoisonError::into_inner);
+                            let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) else { return };
                             for patch in patches {
                                 let event = events.next_if(|(seq, _)| *seq == patch.seq);
                                 apply(batch, patch, event.map(|(_, event)| event));
