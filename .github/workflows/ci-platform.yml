@@ -8,7 +8,7 @@ on:
       go:
         type: boolean
         required: true
-      integrations:
+      rust_plan:
         type: string
         default: full
 
@@ -43,7 +43,7 @@ jobs:
     if: inputs.rust
     name: Rust backend (${{ matrix.os }})
     env:
-      CI_INTEGRATION_TARGETS: ${{ github.event_name == 'pull_request' && inputs.integrations || 'full' }}
+      CI_RUST_PLAN: ${{ github.event_name == 'pull_request' && inputs.rust_plan || 'full' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -57,26 +57,50 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+      - uses: ./.github/actions/rust/cache
         with:
           cache-key: backend-ci
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      # --target all --all-features covers Windows, the addon and remote-video.
+      - name: Check workspace dependencies for all targets and features
+        if: runner.os == 'Linux'
+        run: python3 scripts/ci-rust.py backend --check-only
       - name: Check integration selection and registrations
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s scripts -p test_ci_integrations.py
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           tool: cargo-nextest@0.9.152
+      - name: Compile backend unit, binary and integration tests
+        id: compile
+        run: python scripts/ci-rust.py backend --skip-dependency-check --compile-to "$RUNNER_TEMP/backend.json"
+      - name: Locate the test-tagged omgui-netd
+        if: steps.compile.outputs.netd == 'true'
+        run: echo "OMGUI_NETD=$RUNNER_TEMP/omgui-netd${{ runner.os == 'Windows' && '.exe' || '' }}" >> "$GITHUB_ENV"
+      - name: Restore the test-tagged omgui-netd
+        if: steps.compile.outputs.netd == 'true'
+        id: netd
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.OMGUI_NETD }}
+          # go.mod pins Go; include the build recipe and all source, embed and workspace inputs.
+          key: netd-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netd/**', 'go.work', 'go.work.sum', '.gitattributes', '.github/workflows/ci-platform.yml') }}
       - uses: actions/setup-go@v5
+        if: steps.compile.outputs.netd == 'true' && steps.netd.outputs.cache-hit != 'true'
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
       - name: Build the test-tagged omgui-netd
-        run: |
-          netd="$RUNNER_TEMP/omgui-netd${{ runner.os == 'Windows' && '.exe' || '' }}"
-          go build -C netd -tags omgui_netd_test -o "$netd" ./cmd/omgui-netd
-          echo "OMGUI_NETD=$netd" >> "$GITHUB_ENV"
+        if: steps.compile.outputs.netd == 'true' && steps.netd.outputs.cache-hit != 'true'
+        run: go build -C netd -buildvcs=false -tags omgui_netd_test -o "$OMGUI_NETD" ./cmd/omgui-netd
+      - name: Cache the test-tagged omgui-netd
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.netd.outcome == 'success' && steps.netd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.OMGUI_NETD }}
+          key: ${{ steps.netd.outputs.cache-primary-key }}
       - name: Add Git for Windows Bash for test fixtures
         if: runner.os == 'Windows'
         shell: pwsh
@@ -86,6 +110,7 @@ jobs:
           if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "Git for Windows Bash not found at $bin" }
           Add-Content $env:GITHUB_PATH $bin
       - name: Install OMP for bridge integration tests
+        if: steps.compile.outputs.omp == 'true'
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/omgui-ci-omp"
@@ -100,23 +125,22 @@ jobs:
           echo "$sum  $dir/$bin" | sha256sum --check
           chmod +x "$dir/$bin"
           echo "$dir" >> "$GITHUB_PATH"
-      - name: Compile backend unit, binary and integration tests
-        id: compile
-        run: python scripts/ci-rust.py backend --compile-to "$RUNNER_TEMP/backend.json"
       - name: Run backend unit and binary tests
-        run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'not kind(test)'
+        id: units
+        # A selected library can contain no unit cases on this OS.
+        run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'not kind(test)' --no-tests "${{ env.CI_RUST_PLAN == 'full' && 'fail' || 'warn' }}"
       - name: Run backend integration tests
-        if: "!cancelled() && steps.compile.outcome == 'success'"
+        if: "!cancelled() && steps.units.outcome != 'skipped' && steps.compile.outputs.integrations == 'true'"
         # A selection can contain only ignored or platform-gated cases.
         run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'kind(test)' --no-tests warn
       - name: Run backend doctests
         if: runner.os == 'Linux'
-        run: python scripts/ci-rust.py doctests
+        run: python scripts/ci-rust.py doctests --skip-dependency-check
       - name: Compile remote-video tests
-        if: runner.os == 'Linux'
-        run: python scripts/ci-rust.py remote-video --compile-to "$RUNNER_TEMP/remote-video.json"
+        if: runner.os == 'Linux' && steps.compile.outputs.remote_video == 'true'
+        run: python scripts/ci-rust.py remote-video --skip-dependency-check --compile-to "$RUNNER_TEMP/remote-video.json"
       - name: Run remote-video tests
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.compile.outputs.remote_video == 'true'
         run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/remote-video.json" --no-fail-fast
       - name: Report Rust compiler cache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'

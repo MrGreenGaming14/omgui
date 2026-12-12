@@ -121,10 +121,44 @@ export async function exerciseAurora(window, ui) {
   ui.pressKey(main, 'Escape');
   await ui.expectPage(main, 'frosted panes with a clear transcript', () =>
     !document.querySelector('dialog[open]') &&
-    [...document.querySelectorAll('.tile-pane')].every(pane => getComputedStyle(pane).backdropFilter.includes('blur')) &&
+    [...document.querySelectorAll('.tile-pane')].every(pane =>
+      getComputedStyle(pane, pane.dataset.activeTile === 'chat' ? '::before' : null).backdropFilter.includes('blur')) &&
     getComputedStyle(document.querySelector('.astryx-chat-message-list')).backdropFilter === 'none');
   await settledPaint(main);
   await ui.screenshot(main, 'aurora');
+
+  const wheel = await ui.expectPage(main, 'scrollable chat with session todos', ({main}) => {
+    const layout = main.querySelector('.chat-layout');
+    if (!layout.querySelector('.session-todos[open]') || layout.scrollHeight <= layout.clientHeight) return null;
+    const {left, top, width} = layout.getBoundingClientRect();
+    return {x: Math.round(left + width / 2), y: Math.round(top + 40)};
+  });
+  main.sendInputEvent({type: 'mouseWheel', ...wheel, deltaX: 0, deltaY: 480});
+  for (const open of [true, false]) {
+    // Sample the empty gap between labels and controls, not the foreground.
+    // A computed blur alone doesn't prove Chromium actually frosted the text.
+    const {rect, toggle} = await ui.expectPage(main, 'text behind the glass dock', ({main, transcript, point}, open) => {
+      const todos = main.querySelector('.session-todos');
+      if (todos.open !== open) return null;
+      const band = (open ? todos : main.querySelector('.composer-toolbar')).getBoundingClientRect();
+      const reply = [...transcript.querySelectorAll('[data-transcript-message]')].at(-1).getBoundingClientRect();
+      if (reply.top > band.top || reply.bottom < band.bottom) return null;
+      const rect = {x: Math.round(band.left + band.width / 2) - 40, y: Math.ceil(band.top),
+        width: 80, height: Math.floor(band.height)};
+      return {rect, toggle: point(todos.querySelector('summary'))};
+    }, open);
+    await settledPaint(main);
+    await ui.screenshot(main, open ? 'aurora-todos' : 'aurora-toolbar');
+    const pixels = (await main.capturePage(rect)).toBitmap();
+    let low = 1, high = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const light = luminance(pixels.readUInt32LE(i));
+      low = Math.min(low, light);
+      high = Math.max(high, light);
+    }
+    assert.ok(pixels.length && contrast(low, high) < 2, `Sharp transcript behind ${open ? 'todos' : 'toolbar'}`);
+    if (open) ui.mouseClick(main, toggle);
+  }
 }
 
 export async function exerciseThemeFallback(window, data, draft, ui) {
