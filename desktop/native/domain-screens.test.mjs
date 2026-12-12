@@ -245,6 +245,37 @@ test('disabling the only enabled namesake invalidates routing, not workflow rule
   assert.equal(await readFile(`${local}.disabled`, 'utf8'), body);
 });
 
+test('switching omp to identical workflow files invalidates the draft and pending Delete', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const other = await fixture(t);
+  const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
+  const rules = '## Research Mode\nWhen the active model role is `RESEARCH`, investigate.\n';
+  const config = await readFile(join(agentDir, 'config.yml'), 'utf8');
+  for (const dir of [agentDir, other.agentDir]) await writeFile(join(dir, 'RULES.md'), rules);
+  const before = await read(null);
+  const workflow = before.workflows.find(row => row.role === 'RESEARCH');
+  const save = {kind: 'save', previousRole: workflow.role, workflow: {...workflow, models: ['test/large']}};
+  const remove = {kind: 'delete', role: workflow.role};
+
+  await writeFile(join(data, 'config.toml'), await readFile(join(other.data, 'config.toml')));
+  const current = await read(before.revision);
+  assert.deepEqual(current.workflows, before.workflows);
+  assert.notEqual(current.revision, before.revision);
+  assert.equal(await read(current.revision), null);
+  await Promise.all([save, remove].map(change =>
+    assert.rejects(native.workflowEdit(data, before.revision, JSON.stringify(change)), /Changed on disk/)));
+  for (const dir of [agentDir, other.agentDir]) {
+    assert.equal(await readFile(join(dir, 'config.yml'), 'utf8'), config);
+    assert.equal(await readFile(join(dir, 'RULES.md'), 'utf8'), rules);
+  }
+
+  const path = join(other.agentDir, 'RULES.md');
+  await rm(path);
+  const absent = await read(current.revision);
+  await writeFile(path, '');
+  assert.notEqual((await read(absent.revision)).revision, absent.revision);
+});
+
 test('a config change and undo during workflow load cannot pin the wrong selectors for a notes edit', unsupported, async t => {
   const {data, agentDir} = await fixture(t);
   const config = join(agentDir, 'config.yml');

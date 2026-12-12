@@ -46,8 +46,8 @@ pub enum Rules {
 pub struct WorkflowSnapshot { config: Snapshot, rules: Snapshot }
 
 impl WorkflowSnapshot {
-    pub fn contents(&self) -> [Option<&[u8]>; 2] {
-        [self.config.contents(), self.rules.contents()]
+    pub fn files(&self) -> [&Snapshot; 2] {
+        [&self.config, &self.rules]
     }
 }
 

@@ -429,7 +429,12 @@ enum WorkflowChange { Save { previous_role: Option<String>, workflow: WorkflowIn
 
 fn workflow_revision(snapshot: &WorkflowSnapshot) -> String {
     let mut hash = Sha256::new();
-    for content in snapshot.contents() {
+    // Switching omp can select byte-identical files while a confirmation is open.
+    for file in snapshot.files() {
+        let path = file.path().as_os_str().as_encoded_bytes();
+        hash.update(path.len().to_le_bytes());
+        hash.update(path);
+        let content = file.contents();
         hash.update([u8::from(content.is_some())]);
         let content = content.unwrap_or_default();
         hash.update(content.len().to_le_bytes());
