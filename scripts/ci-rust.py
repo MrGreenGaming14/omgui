@@ -97,6 +97,10 @@ def main():
         targets = {key for key in targets if key.startswith("omgui-surfaces:")}
     elif packages is not None:
         selection = [arg for package in sorted(packages) for arg in ("-p", package)]
+        # Match the cached workspace's third-party features on broad builds.
+        # Don't pull the whole feature graph into a cold leaf-crate build.
+        if packages & {"omgui-app", "omgui-app-node", "omgui-harness", "omgui-mcp", "omgui-surfaces"}:
+            selection.extend(("-p", "omgui-ci-features"))
         # Keep the features normally enabled on these crates by other workspace members.
         features = {f"{dep['name']}/{feature}" for pkg in metadata["packages"]
                     for dep in pkg["dependencies"] if dep.get("path") and dep["name"] in packages

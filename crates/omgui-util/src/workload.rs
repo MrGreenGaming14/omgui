@@ -80,6 +80,60 @@ pub fn snapshot() -> Snapshot { platform::snapshot() }
 
 pub fn task_budget() -> Option<TaskBudget> { platform::task_budget() }
 
+/// Linux OMP extensions can observe the same admission decision as the host.
+#[cfg(target_os = "linux")]
+pub fn launch_marker() -> Option<std::path::PathBuf> {
+    platform::budget::marker()
+}
+
+/// Check without reserving so the pool can evict an idle server before retrying.
+pub fn analyzer_admission() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    platform::analyzer_admission()?;
+    Ok(())
+}
+
+/// Keep the startup allocation until the private daemon exits, including failed handshakes.
+pub struct AnalyzerReservation {
+    #[cfg(target_os = "linux")]
+    _reservation: platform::Reservation,
+}
+
+pub fn track_analyzer(command: &mut tokio::process::Command) -> io::Result<AnalyzerReservation> {
+    let owner = Owner::Job("OMP LSP mux".into());
+    #[cfg(target_os = "linux")]
+    {
+        let reservation = platform::reserve_analyzer(command.as_std_mut(), owner)?;
+        Ok(AnalyzerReservation { _reservation: reservation })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        track_tokio(command, owner)?;
+        Ok(AnalyzerReservation {})
+    }
+}
+
+/// Highest observed simultaneous process RSS per workload; no commands, paths or PIDs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySample {
+    pub group_id: String,
+    pub sampled_at_unix_ms: u64,
+    pub peak_bytes: u64,
+    pub analyzer_bytes: u64,
+    pub compiler_bytes: u64,
+    pub agent_bytes: u64,
+    pub other_bytes: u64,
+    pub exited: bool,
+}
+
+pub fn recent_memory() -> Vec<MemorySample> {
+    #[cfg(target_os = "linux")]
+    { platform::recent_memory() }
+    #[cfg(not(target_os = "linux"))]
+    { Vec::new() }
+}
+
 pub mod broker;
 
 #[path = "workload/pressure.rs"]

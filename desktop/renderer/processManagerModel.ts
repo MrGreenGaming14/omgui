@@ -131,7 +131,7 @@ export function formatCgroupPressure(pressure: WorkloadPressure) {
   // The reader reports both a missing file and the kernel's "max" as null.
   const noLimit = 'unlimited or unavailable';
   return {
-    memory: `memory.current ${reading(memoryCurrentBytes)} · memory.high ${reading(memoryHighBytes, noLimit)}`,
+    memory: `memory.current ${reading(memoryCurrentBytes)} · Adaptive memory.high ${reading(memoryHighBytes, noLimit)}`,
     swap: `Swap current ${reading(swapCurrentBytes)} · Swap limit ${reading(swapMaxBytes, noLimit)}`,
     events: `memory.high events: ${memoryHighEvents ?? '—'} · Since last pressure sample: ${delta} · Kernel OOM kills: ${oomKillCount ?? '—'}`,
   };

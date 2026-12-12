@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
+  parseRustSharingStatus,
   parseStopTicket,
   parseWorkloadGroupId,
   parseWorkloadSnapshot,
@@ -93,6 +94,32 @@ test('validates workload group IDs, stop tickets, and IPC request arity', () => 
     processManagerRequests.processManagerConfirmStop.parse(['12', validTicket]),
     ['12', validTicket],
   );
+});
+
+test('Rust status retains route diagnostics and configured paths but not native-only fields', () => {
+  const status = {state: 'active', reason: 'Connected', servers: 1, consumers: 2,
+    executable: '/toolchain/rust-analyzer', workspaces: ['/checkout', '/sibling']};
+  for (const state of ['off', 'ready', 'active', 'unavailable']) {
+    const source = {...status, state, environmentOverride: true, token: 'secret'};
+    assert.deepEqual(parseRustSharingStatus(JSON.stringify(source), false), {...status, state, environmentOverride: false});
+  }
+  for (const invalid of [{state: 'enabled'}, {reason: 1}, {servers: -1}, {consumers: 0.5},
+    {workspaces: [true]}, {executable: {}}, {workspaces: ['x'.repeat(4097)]}]) {
+    assert.throws(() => parseRustSharingStatus(JSON.stringify({...status, ...invalid}), false));
+  }
+});
+
+test('supports absent memory history and preserves only consistent, non-identifying peak samples after exit', () => {
+  const record = {groupId: '9', sampledAtUnixMs: 1_700_000_000_000, exited: true,
+    peakBytes: 100, analyzerBytes: 60, compilerBytes: 30, agentBytes: 10, otherBytes: 0};
+  const parse = (recentMemory?: unknown) => parseWorkloadSnapshot(JSON.stringify({...baseSnapshot, recentMemory}));
+  assert.equal(parse().recentMemory, undefined);
+  assert.deepEqual(parse([{...record, args: ['private'], pid: 42}]).recentMemory, [record]);
+  for (const invalid of [null, {}, [null], [{...record, groupId: '0'}], [{...record, sampledAtUnixMs: 1e20}],
+    [{...record, exited: 1}], [{...record, analyzerBytes: -1}], [{...record, peakBytes: 90}],
+    [{...record, otherBytes: '0'}], Array(33).fill(record)]) {
+    assert.throws(() => parse(invalid));
+  }
 });
 
 test('parses workload snapshots and strips unexpected fields', () => {

@@ -93,7 +93,7 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
     '[interop.harness.codex]', 'app_rules = false', 'future_codex = "keep"', '',
   ].join('\n'));
   const edit = async (kind, value, other) => JSON.parse(await native.preferencesEditSetting(dir, JSON.stringify({kind, value, ...other})));
-  assert.equal((await edit('chatLineLength', 90)).chatLineLength, 90);
+  assert.equal((await edit('chatLineLength', 480)).chatLineLength, 480);
   assert.equal((await edit('chatLineLength', null)).chatLineLength, null);
   assert.equal((await edit('interopEnabled', true)).interopEnabled, true);
   const changed = await edit('appRules', true, {harness: 'codex'});
@@ -103,7 +103,7 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   for (const key of ['top', 'harness', 'interop', 'codex']) assert.match(onDisk, new RegExp(`future_${key} = "keep"`));
   assert.match(onDisk, /# This comment belongs to the user\./);
   assert.doesNotMatch(onDisk, /app_rules|chat_line_length/);
-  await assert.rejects(edit('chatLineLength', 241), /between 20 and 240/);
+  await assert.rejects(edit('chatLineLength', 481), /between 20 and 480/);
   assert.equal(await readFile(file, 'utf8'), onDisk);
 });
 

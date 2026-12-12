@@ -33,6 +33,7 @@ async fn verilator_build_inputs_coalesce_but_source_changes_invalidate() {
     started.await.unwrap();
     let mut joined = pin!(pool.acquire(inputs, || async { Ok("duplicate".into()) }, |_| true));
     assert_pending(joined.as_mut()).await;
+    assert_eq!(pool.usage(|_| true), (0, 0));
 
     // An unrelated build can finish while the first key is still starting.
     let changed = Inputs { digest: 2, ..inputs };
@@ -46,6 +47,15 @@ async fn verilator_build_inputs_coalesce_but_source_changes_invalidate() {
     assert_eq!(&*joined, "first artifact");
     assert_eq!(&*other, "second artifact");
     assert_eq!(pool.status(), serde_json::json!({"capacity": 2, "allocated": 2, "consumers": 3}));
+    assert_eq!(pool.usage(|_| true), (2, 3));
+    pool.retire_where(|key| key == &inputs);
+    assert_eq!(pool.usage(|_| true), (1, 1));
+    assert_eq!(pool.acquire(inputs, pending, |_| true).await.err().unwrap().code, Errc::Busy);
+    drop((first, joined));
+    assert_eq!(pool.status()["allocated"], 1);
+    drop(other);
+    pool.retire_where(|key| key == &changed);
+    assert_eq!(pool.status()["allocated"], 0);
 }
 
 #[tokio::test]

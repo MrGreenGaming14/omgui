@@ -53,7 +53,7 @@
   {
     "id": "omgui-app:orchestration",
     "covers": "Delegation, caller-scoped MCP tools, worker lifecycle and Jam projections.",
-    "inputs": ["crates/omgui-app/tests/common/mod.rs"],
+    "inputs": ["crates/omgui-app/tests/common/mod.rs", "crates/omgui-harness/fixtures/fake-harness.rs"],
     "requires": "Unix process cases use sh and ps; native worker case uses Bash on Linux x86_64 or aarch64."
   },
   {
@@ -64,7 +64,7 @@
   {
     "id": "omgui-app:sessions",
     "covers": "Session history, approvals, queueing, steering, plans and harness rebinding.",
-    "requires": "Bash for the scripted harness."
+    "inputs": ["crates/omgui-harness/fixtures/fake-harness.rs"]
   },
   {
     "id": "omgui-bus:bus",
@@ -75,24 +75,26 @@
   {
     "id": "omgui-harness:acp",
     "covers": "ACP turns, file access, permissions and model and effort negotiation.",
-    "requires": "acp and testing features; Bash."
+    "inputs": ["crates/omgui-harness/fixtures/fake-harness.rs"],
+    "requires": "acp and testing features."
   },
   {
     "id": "omgui-harness:antigravity",
     "covers": "Antigravity version and account checks, delegation policy, launch review and tool approvals.",
-    "requires": "acp and testing features; Bash and platform-specific Unix or Windows fixtures."
+    "inputs": ["crates/omgui-harness/fixtures/fake-harness.rs"],
+    "requires": "acp and testing features; platform-specific Unix or Windows fixtures."
   },
   {
     "id": "omgui-harness:claude_driver",
     "covers": "Claude control frames, approvals, MCP, steering, subagents and transcript recovery.",
     "inputs": ["crates/omgui-harness/fixtures/claude/"],
-    "requires": "claude feature; shell fixture via sh or Git Bash; some Unix-only checks."
+    "requires": "claude and testing features; some Unix-only checks."
   },
   {
     "id": "omgui-harness:codex_adapter",
     "covers": "Codex process startup, overrides, turns, thread resume and startup failure handling.",
-    "inputs": ["crates/omgui-harness/fixtures/codex/driver.script"],
-    "requires": "codex and testing features; Bash; silent startup timeout case is Unix only."
+    "inputs": ["crates/omgui-harness/fixtures/codex/driver.script", "crates/omgui-harness/fixtures/fake-harness.rs"],
+    "requires": "codex and testing features; silent startup timeout case is Unix only."
   },
   {
     "id": "omgui-harness:native",
@@ -107,13 +109,14 @@
   {
     "id": "omgui-harness:omp",
     "covers": "OMP event mapping, native history, launch options, delegated policy and session behavior.",
-    "inputs": ["crates/omgui-harness/fixtures/omp/native/"],
-    "requires": "omp and testing features; Bash; some Unix-only launch and process checks."
+    "inputs": ["crates/omgui-harness/fixtures/omp/native/", "crates/omgui-harness/fixtures/fake-harness.rs"],
+    "requires": "omp and testing features; some Unix-only launch and process checks."
   },
   {
     "id": "omgui-harness:omp2",
     "covers": "OMP2 DOM subscription, streamed turns, approvals and replay timing.",
-    "requires": "omp2 and testing features; Bash."
+    "inputs": ["crates/omgui-harness/fixtures/fake-harness.rs"],
+    "requires": "omp2 and testing features."
   },
   {
     "id": "omgui-harness:opencode",
@@ -123,7 +126,8 @@
   {
     "id": "omgui-harness:rpc",
     "covers": "OMP RPC handshake, request correlation, chunk reassembly, UI events and host tools.",
-    "requires": "omp and testing features; Bash."
+    "inputs": ["crates/omgui-harness/fixtures/fake-harness.rs"],
+    "requires": "omp and testing features."
   },
   {
     "id": "omgui-jam:graph_names",
@@ -132,7 +136,8 @@
   {
     "id": "omgui-mcp:mcp",
     "covers": "MCP stdio lifecycle, registry imports, filtering, host routing and the OMP tools bridge.",
-    "requires": "Custom libtest-mimic harness (harness = false); Bash for scripted OMP; Windows-only descendant cleanup."
+    "inputs": ["crates/omgui-harness/fixtures/fake-harness.rs"],
+    "requires": "Custom libtest-mimic harness (harness = false); Windows-only descendant cleanup."
   },
   {
     "id": "omgui-net:ipc",

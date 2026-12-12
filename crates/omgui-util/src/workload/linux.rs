@@ -10,6 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[path = "budget.rs"]
+pub(crate) mod budget;
+#[path = "history.rs"]
+pub(crate) mod history;
+pub(super) use budget::{Reservation, analyzer_admission, reserve_analyzer};
+pub(super) use history::recent_memory;
+
 const CGROUP: &str = "/sys/fs/cgroup";
 const SCOPE_PREFIX: &str = "omgui-work-";
 const MAX_GROUPS: usize = 128;
@@ -56,7 +63,11 @@ fn configured_pids(name: &str, fallback: u64) -> u64 {
 
 pub(super) fn init() -> Protection {
     match MANAGER.get_or_init(|| host_limits().and_then(Manager::start).map_err(|e| format!("Linux cgroup protection unavailable: {e}"))) {
-        Ok(manager) => Protection::Active(manager.limits),
+        Ok(manager) => {
+            // Sampling and admission must be active even with Process Manager closed.
+            super::pressure_status();
+            Protection::Active(manager.live_limits())
+        }
         Err(reason) => Protection::Unavailable(reason.clone()),
     }
 }
@@ -88,7 +99,7 @@ pub(super) fn control(id: u64, action: Control) -> io::Result<()> {
 
 pub(super) fn enroll(owner: Owner) -> io::Result<Option<Enrollment>> {
     match MANAGER.get() {
-        Some(Ok(manager)) => manager.enroll(owner).map(Some),
+        Some(Ok(manager)) => manager.enroll_as(owner, false).map(Some),
         _ => Ok(None),
     }
 }
@@ -117,6 +128,7 @@ struct Manager {
 struct Groups {
     last_id: u64,
     rows: BTreeMap<u64, Arc<Leaf>>,
+    applied: Option<(u64, u64)>,
 }
 
 struct Leaf {
@@ -127,6 +139,8 @@ struct Leaf {
     entered: AtomicBool,
     closing: Mutex<bool>,
     kill_requested: Mutex<bool>,
+    analyzer: bool,
+    created: std::time::Instant,
 }
 
 pub struct Enrollment(Arc<Leaf>);
@@ -186,7 +200,8 @@ impl Manager {
             keeper: Mutex::new(Some(stdin)), stopped: Arc::default(), groups: Mutex::default(),
         };
 
-        let group = manager.enroll(Owner::Job("Process protection probe".into()))?;
+        // The enrollment probe must work even when all ordinary launches are held.
+        let group = manager.create(&mut manager.groups.locked(), Owner::Job("Process protection probe".into()), false)?;
         let mut probe = Command::new("/bin/true");
         group.attach(&mut probe)?;
         if !probe.status()?.success() { return Err(io::Error::other("could not enter the delegated workload scope")); }
@@ -198,8 +213,22 @@ impl Manager {
         drop(self.keeper.locked().take());
     }
 
-    fn enroll(&self, owner: Owner) -> io::Result<Enrollment> {
+    fn live_limits(&self) -> Limits {
+        Limits {
+            memory_high: number(&self.root, "memory.high").unwrap_or(self.limits.memory_high),
+            memory_max: number(&self.root, "memory.max").unwrap_or(self.limits.memory_max),
+            ..self.limits
+        }
+    }
+
+    fn enroll_as(&self, owner: Owner, analyzer: bool) -> io::Result<Enrollment> {
+        let status = super::pressure_status();
         let mut groups = self.groups.locked();
+        self.admit(&mut groups, &owner, analyzer, status)?;
+        self.create(&mut groups, owner, analyzer)
+    }
+
+    fn create(&self, groups: &mut Groups, owner: Owner, analyzer: bool) -> io::Result<Enrollment> {
         if self.stopped.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "OMGUI process manager is shutting down"));
         }
@@ -224,6 +253,7 @@ impl Manager {
         let leaf = Arc::new(Leaf {
             owner, path, procs, stopped: Arc::clone(&self.stopped), entered: AtomicBool::new(false), closing: Mutex::new(false),
             kill_requested: Mutex::new(false),
+            analyzer, created: std::time::Instant::now(),
         });
         groups.last_id = id;
         groups.rows.insert(id, Arc::clone(&leaf));
@@ -246,7 +276,7 @@ impl Manager {
                 id, owner, usage: usage(&path).ok()?, paused,
             })
         }).collect();
-        Ok(Snapshot { protection: Protection::Active(self.limits), total, groups })
+        Ok(Snapshot { protection: Protection::Active(self.live_limits()), total, groups })
     }
 
     fn control(&self, id: u64, action: Control) -> io::Result<()> {
@@ -299,7 +329,6 @@ impl Groups {
 fn host_limits() -> io::Result<Limits> {
     let mem = fs::read_to_string("/proc/meminfo")?;
     let mut memory = field(&mem, "MemTotal:") * 1024;
-    let available = field(&mem, "MemAvailable:") * 1024;
     let mut tasks = u64::MAX;
     let relative = fs::read_to_string("/proc/self/cgroup")?;
     let relative = relative.lines().find_map(|line| line.strip_prefix("0::/"))
@@ -309,13 +338,12 @@ fn host_limits() -> io::Result<Limits> {
         if let Ok(value) = number(ancestor, "memory.max") { memory = memory.min(value); }
         if let Ok(value) = number(ancestor, "pids.max") { tasks = tasks.min(value); }
     }
-    if available != 0 { memory = memory.min(available.max(memory / 2)); }
     let cores = std::thread::available_parallelism()?.get() as u64;
     let tasks = (tasks / 4 * 3).min(configured_pids("OMGUI_INSTANCE_PIDS_MAX", INSTANCE_PIDS));
     if tasks == 0 || memory < 64 * 1024 * 1024 {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "not enough resources for a separate workload budget"));
     }
-    let memory_max = memory / 4 * 3;
+    let memory_max = memory / 8 * 7;
     let budget_cores = (cores * 3 / 4).min((memory_max / (1024 * 1024 * 1024)).max(1));
     Ok(Limits { tasks, memory_high: memory / 5 * 3, memory_max, cpu_percent: (budget_cores * 100).max(50) })
 }

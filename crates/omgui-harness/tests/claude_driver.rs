@@ -8,17 +8,10 @@ use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
 use omgui_harness::testing::WatchSink;
 use omgui_util::error::Errc;
 use serde_json::{Value, json};
-use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-static FAKE_CLAUDE: LazyLock<(tempfile::TempDir, PathBuf)> = LazyLock::new(|| {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("claude");
-    omgui_util::exec::write_executable(&path, include_str!("../fixtures/claude/fake-cli.sh")).unwrap();
-    let path = omgui_util::exec::resolve(&path);
-    (dir, path)
-});
+const FAKE_CLAUDE: &str = env!("OMGUI_FAKE_CLAUDE");
 
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
 
@@ -61,7 +54,7 @@ impl Files {
                 name: "browser".into(),
                 transport: McpTransport::Stdio { command: "browser-mcp".into(), args: vec!["--headless".into()], env: Default::default() },
             }],
-            executable: Some(FAKE_CLAUDE.1.clone()),
+            executable: Some(FAKE_CLAUDE.into()),
             ..SessionConfig::default()
         };
         if let Some(calls) = calls {
@@ -85,7 +78,7 @@ impl Files {
 }
 
 fn claude() -> ClaudeAdapter {
-    ClaudeAdapter::with_executable(FAKE_CLAUDE.1.clone())
+    ClaudeAdapter::with_executable(FAKE_CLAUDE)
 }
 
 fn prompt(text: &str) -> Prompt {

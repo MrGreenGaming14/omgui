@@ -9,16 +9,20 @@ const workspace = new URL('../../', import.meta.url);
 const packageName = 'omgui-app-node';
 const manifest = await realpath(new URL(`crates/${packageName}/Cargo.toml`, workspace));
 const output = new URL('./omgui_app.node', import.meta.url);
+const bridge = new URL(process.platform === 'win32' ? './omgui-bridge.exe' : './omgui-bridge', output);
 
 async function addonArtifact(stdout) {
   let artifact;
+  let helper;
   for await (const line of createInterface({input: stdout, crlfDelay: Infinity})) {
     if (!line.startsWith('{')) {
       console.log(line);
       continue;
     }
     const message = JSON.parse(line);
-    if (message.reason !== 'compiler-artifact' || !message.target.crate_types.includes('cdylib')) continue;
+    if (message.reason !== 'compiler-artifact') continue;
+    if (message.target.name === 'omgui-bridge' && message.executable) helper = message.executable;
+    if (!message.target.crate_types.includes('cdylib')) continue;
     if (await realpath(message.manifest_path) !== manifest) continue;
     for (const filename of message.filenames) {
       if (!['.dll', '.dylib', '.so'].includes(extname(filename))) continue;
@@ -26,7 +30,7 @@ async function addonArtifact(stdout) {
       artifact = filename;
     }
   }
-  return artifact;
+  return {artifact, helper};
 }
 
 // Local desktop builds should use the same optimized profile as shipped builds.
@@ -35,16 +39,19 @@ const args = process.argv.slice(2);
 const profile = args.includes('--release') || args.some(arg => arg === '--profile' || arg.startsWith('--profile='))
   ? [] : ['--release'];
 const cargo = spawn(process.env.CARGO || 'cargo', [
-  'build', '--locked', '--package', packageName, '--message-format=json-render-diagnostics', ...profile, ...args,
+  'build', '--locked', '--package', packageName, '--package', 'omgui-mcp',
+  '--message-format=json-render-diagnostics', ...profile, ...args,
 ], {cwd: workspace, stdio: ['ignore', 'pipe', 'inherit']});
-const [[status, signal], artifact] = await Promise.all([once(cargo, 'close'), addonArtifact(cargo.stdout)]);
+const [[status, signal], {artifact, helper}] = await Promise.all([once(cargo, 'close'), addonArtifact(cargo.stdout)]);
 if (status !== 0) throw new Error(`cargo build failed (${signal ?? `exit ${status}`})`);
-if (!artifact) throw new Error(`Cargo did not report a shared library for ${packageName}`);
-// The current desktop may still have the previous shared library memory-mapped.
-const staging = new URL(`./omgui_app.${randomUUID()}.tmp`, import.meta.url);
-try {
-  await copyFile(artifact, staging);
-  await rename(staging, output);
-} finally {
-  await rm(staging, {force: true});
+if (!artifact || !helper) throw new Error(`Cargo did not report both ${packageName} and omgui-bridge`);
+// The current desktop may still have a previous build memory-mapped.
+for (const [source, destination] of [[helper, bridge], [artifact, output]]) {
+  const staging = new URL(`./omgui_app.${randomUUID()}.tmp`, import.meta.url);
+  try {
+    await copyFile(source, staging);
+    await rename(staging, destination);
+  } finally {
+    await rm(staging, {force: true});
+  }
 }

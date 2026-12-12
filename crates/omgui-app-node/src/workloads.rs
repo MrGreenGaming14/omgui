@@ -181,6 +181,7 @@ struct WorkloadSnapshotReport {
     largest_group_id: Option<String>,
     total: ExportUsage,
     groups: Vec<ExportGroup>,
+    recent_memory: Vec<workload::MemorySample>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -499,6 +500,7 @@ fn build_report(
         largest_group_id,
         total: snapshot.total.into(),
         groups,
+        recent_memory: workload::recent_memory(),
     }
 }
 

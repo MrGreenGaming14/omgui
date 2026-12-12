@@ -11,10 +11,8 @@ async fn boot_and_mcp_timeouts_distinguish_stages_and_retry_only_registration() 
         ("mcp-legacy", 2, None),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("fixture");
-        omgui_util::exec::write_executable(&path, include_str!("../../fixtures/claude/fake-cli.sh")).unwrap();
         let adapter = ClaudeAdapter {
-            executable: path,
+            executable: env!("OMGUI_FAKE_CLAUDE").into(),
             boot_limit: Duration::from_millis(500),
             mcp_limit: Duration::from_millis(300),
         };
@@ -83,10 +81,8 @@ async fn reopening_a_confirmed_rewind_keeps_its_native_lineage_on_mcp_timeout() 
     for (attribute, value) in [(RESUME_AT_ATTR, CURSOR), (REWIND_RESET_ATTR, "true")] {
         let directory = tempfile::tempdir().unwrap();
         let path = |name| directory.path().join(name);
-        let executable = path("fixture");
-        omgui_util::exec::write_executable(&executable, include_str!("../../fixtures/claude/fake-cli.sh")).unwrap();
         let adapter = ClaudeAdapter {
-            executable,
+            executable: env!("OMGUI_FAKE_CLAUDE").into(),
             boot_limit: Duration::from_millis(500),
             mcp_limit: Duration::from_millis(300),
         };

@@ -272,7 +272,7 @@ fn broker_routes_native_rust_only_and_keeps_credentials_private() {
         command: std::env::current_exe().unwrap(), endpoint: "127.0.0.1:12345".parse().unwrap(), token: "private-lsp-credential".into(),
     };
     let mut session = SessionConfig {
-        cwd: dir.path().to_owned(), lsp_broker: Some(route.clone()), approval_mode: Some("always-ask".into()),
+        cwd: dir.path().to_owned(), lsp_broker: Some(route.clone()), approval_mode: Some("yolo".into()),
         ..Default::default()
     };
     let (opts, plugin) = config.spawn_options_with_mcp(&session, None).unwrap();
@@ -291,7 +291,7 @@ fn broker_routes_native_rust_only_and_keeps_credentials_private() {
     }
     assert!(!format!("{session:?} {:?} {:?}", opts.args, opts.env).contains(&route.token));
     assert!(!opts.args.iter().any(|arg| arg == "--append-system-prompt" || arg == "--no-lsp"));
-    assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"));
+    assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "yolo"));
     let lsp: Json = serde_json::from_slice(&std::fs::read(root.join(".lsp.json")).unwrap()).unwrap();
     let bridge = Path::new(lsp["servers"]["rust-analyzer"]["command"].as_str().unwrap());
     assert!(bridge.is_absolute() && bridge.is_file());
@@ -308,6 +308,22 @@ fn broker_routes_native_rust_only_and_keeps_credentials_private() {
     drop(plugin);
     assert!(!root.exists());
 
+    session.approval_mode = None;
+    session.delegated_access = Some(AccessLevel::Full);
+    session.delegation_source_cwd = Some(session.cwd.clone());
+    session.env.insert("OMGUI_LSP_TOKEN_FILE".into(), "parent-token".into());
+    session.env.insert("OMGUI_LSP_ENDPOINT".into(), "parent-endpoint".into());
+    session.env.insert("OMGUI_LSP_TOKEN".into(), "parent-secret".into());
+    let (worker, plugin) = config.spawn_options_with_mcp(&session, None).unwrap();
+    let worker_root = plugin.unwrap();
+    assert_ne!(worker_root.path(), root);
+    assert!(worker.args.iter().any(|arg| arg == "--omgui-shared-lsp"));
+    assert!(worker.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "yolo"));
+    assert!(!worker.env.iter().any(|(_, value)| value.to_string_lossy().starts_with("parent-")));
+    assert_eq!(std::fs::read_to_string(worker_root.path().join("lsp-token")).unwrap(), route.token);
+    session.approval_mode = Some("yolo".into());
+    session.delegated_access = None;
+
     session.mcp_servers.push(McpServerSpec { name: "loa".into(), transport: McpTransport::Http {
         url: "http://127.0.0.1:9/loa".into(), headers: Default::default(),
     }});
@@ -318,7 +334,7 @@ fn broker_routes_native_rust_only_and_keeps_credentials_private() {
 }
 
 #[test]
-fn broker_never_leaks_into_delegated_sandbox_or_unrouted_omp() {
+fn broker_never_leaks_into_restricted_sandbox_or_unrouted_omp() {
     let dir = tempfile::tempdir().unwrap();
     let config = OmpAdapterConfig::new("owner", dir.path());
     let mut session = SessionConfig {
@@ -332,12 +348,24 @@ fn broker_never_leaks_into_delegated_sandbox_or_unrouted_omp() {
         assert!(plugin.is_none());
         assert!(!options.env.iter().any(|(key, _)| key.to_string_lossy().starts_with("OMGUI_LSP_")));
         assert!(options.env_remove.iter().any(|key| key == "OMGUI_LSP_TOKEN_FILE"));
+        if session.lsp_broker.is_some() { assert!(options.args.iter().any(|arg| arg == "--no-lsp")); }
     };
     for access in [AccessLevel::Full, AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Edits] {
         session.delegated_access = Some(access);
         check(&session);
     }
+    session.delegation_source_cwd = Some(session.cwd.clone());
+    for access in [AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Edits] {
+        session.delegated_access = Some(access);
+        check(&session);
+    }
     session.delegated_access = None;
+    session.approval_mode = Some("always-ask".into());
+    check(&session);
+    session.approval_mode = Some("yolo".into());
+    session.disabled_tools.push("read".into());
+    check(&session);
+    session.disabled_tools.clear();
     session.sandbox_only = true;
     check(&session);
     session.sandbox_only = false;
@@ -698,17 +726,11 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
     };
     let launch = |dir: &std::path::Path, help: &str, state: &str| {
         let fake = FakeProcess::install(dir, &script(state)).unwrap();
-        let program = dir.join("omp");
-        let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
-        let body = format!(r#"#!/bin/sh
-case "$1" in
-    --version) printf '%s\n' '19.5.0' ;;
-    --help) printf '%s\n' '{}' ;;
-    *) exec bash '{}' "$@" ;;
-esac
-"#, help, child.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
-        omgui_util::exec::write_executable(&program, body).unwrap();
-        let adapter = OmpAdapter::new(OmpAdapterConfig { executable: program, ..OmpAdapterConfig::new("owner", dir.join("state")) });
+        std::fs::write(dir.join("help"), help).unwrap();
+        std::fs::write(dir.join("version"), "19.5.0\n").unwrap();
+        let adapter = OmpAdapter::new(OmpAdapterConfig {
+            executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state"))
+        });
         (adapter, fake)
     };
     let plan = |dir: &std::path::Path| SessionConfig {

@@ -10,7 +10,7 @@ use toml::Table;
 pub const CURRENT_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 31415;
 pub const CHAT_LINE_LENGTH_MIN: u16 = 20;
-pub const CHAT_LINE_LENGTH_MAX: u16 = 240;
+pub const CHAT_LINE_LENGTH_MAX: u16 = 480;
 /// Chat transcript text size, as a percentage of the theme's size.
 pub const CHAT_TEXT_SIZE_MIN: u16 = 80;
 pub const CHAT_TEXT_SIZE_MAX: u16 = 200;

@@ -9,7 +9,7 @@ mod identity;
 use futures::future::BoxFuture;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::{NoWindow, retry_busy, tree};
-use omgui_util::workload::{Owner, track_tokio};
+use omgui_util::workload::{AnalyzerReservation, track_analyzer};
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use serde_json::{Value, json};
 use std::io::ErrorKind;
@@ -38,15 +38,7 @@ impl LspMuxStrategy for OmpLspMux {
     }
 
     fn acquire<'a>(&'a self, launch: &'a Launch) -> BoxFuture<'a, Result<Box<dyn LspConnection>>> {
-        Box::pin(async move {
-            let connect = async {
-                let (stream, daemon) = self.attach(launch).await?;
-                let router = Router::start(stream, launch.root.clone(), launch.init.clone()).await?;
-                Ok(Box::new(Connection { router, _daemon: daemon }) as Box<dyn LspConnection>)
-            };
-            timeout(Duration::from_secs(30), connect).await
-                .map_err(|_| Error::new(Errc::Timeout, "OMP LSP mux startup timed out"))?
-        })
+        Box::pin(self.connect(launch, None))
     }
 }
 
@@ -72,6 +64,8 @@ struct Daemon {
 struct Worker {
     child: Box<dyn ChildWrapper>,
     _runtime: tempfile::TempDir,
+    _memory: AnalyzerReservation,
+    _verified: Option<std::fs::File>,
 }
 
 impl Drop for Worker {
@@ -99,7 +93,23 @@ impl Drop for Daemon {
 impl OmpLspMux {
     pub fn new(omp: PathBuf, analyzer: PathBuf) -> Self { Self { omp, analyzer } }
 
-    async fn attach(&self, launch: &Launch) -> Result<(BufReader<Socket>, Daemon)> {
+    /// Keep the verified file open across daemon startup. On Linux a rename of
+    /// the approved path cannot substitute another binary after the digest check.
+    pub async fn acquire_verified(&self, launch: &Launch, file: std::fs::File) -> Result<Box<dyn LspConnection>> {
+        self.connect(launch, Some(file)).await
+    }
+
+    async fn connect(&self, launch: &Launch, file: Option<std::fs::File>) -> Result<Box<dyn LspConnection>> {
+        let connect = async {
+            let (stream, daemon) = self.attach(launch, file).await?;
+            let router = Router::start(stream, launch.root.clone(), launch.init.clone()).await?;
+            Ok(Box::new(Connection { router, _daemon: daemon }) as Box<dyn LspConnection>)
+        };
+        timeout(Duration::from_secs(30), connect).await
+            .map_err(|_| Error::new(Errc::Timeout, "OMP LSP mux startup timed out"))?
+    }
+
+    async fn attach(&self, launch: &Launch, file: Option<std::fs::File>) -> Result<(BufReader<Socket>, Daemon)> {
         if !self.omp.is_absolute() || launch.executable != self.analyzer || !self.analyzer.is_absolute() || !launch.root.is_absolute() {
             return fail(Errc::InvalidArgument, "OMP mux needs absolute executable and workspace paths");
         }
@@ -111,11 +121,11 @@ impl OmpLspMux {
         cmd.no_window().arg("__omp_worker_daemon").current_dir(dir.path())
             .env("OMP_DAEMON_DIR", dir.path()).env_remove("OMP_DAEMON_TCP").env_remove("OMP_DAEMON_RESUME")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-        track_tokio(&mut cmd, Owner::Job("OMP LSP mux".into()))?;
+        let memory = track_analyzer(&mut cmd)?;
         let mut cmd = CommandWrap::from(cmd);
         tree(&mut cmd);
         let child = retry_busy(|| cmd.spawn()).context("starting OMP LSP mux")?;
-        let mut worker = Worker { child, _runtime: dir };
+        let mut worker = Worker { child, _runtime: dir, _memory: memory, _verified: file };
         let socket = loop {
             if worker.child.try_wait()?.is_some() {
                 return fail(Errc::Closed, "OMP daemon exited before accepting an LSP connection");
@@ -129,7 +139,15 @@ impl OmpLspMux {
         let hello = json!({"v":1, "token":token, "client":{"pid":std::process::id(), "build":env!("CARGO_PKG_VERSION"), "exe":[self.omp]}});
         let mut control = handshake(socket, &hello).await?;
         let mut stream = handshake(connect(&endpoint).await?, &hello).await?;
-        let mut params = json!({"command":self.analyzer, "args":launch.args, "cwd":launch.root,
+        let command = &self.analyzer;
+        #[cfg(target_os = "linux")]
+        let pinned = worker._verified.as_ref().map(|file| {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()))
+        });
+        #[cfg(target_os = "linux")]
+        let command = pinned.as_ref().unwrap_or(command);
+        let mut params = json!({"command":command, "args":launch.args, "cwd":launch.root,
             "initializationOptions":launch.init["initializationOptions"]});
         let reservation = call(&mut control, json!({"id":"reserve", "op":"call", "module":"lsp", "method":"acquire", "params":params})).await?;
         let reservation = &reservation["result"];

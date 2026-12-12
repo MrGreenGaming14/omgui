@@ -305,6 +305,11 @@ class IntegrationSelection(unittest.TestCase):
                               'crates/omgui-harness/fixtures/omp/native/new.jsonl')
         self.assertEqual(moved, {'omgui-harness:claude_driver', 'omgui-harness:native', 'omgui-harness:omp'})
         self.assertIn('omgui-app:jam_runner', self.selected('crates/omgui-app/tests/common/mod.rs'))
+        self.assertEqual(self.selected('crates/omgui-harness/fixtures/fake-harness.rs'), {
+            'omgui-app:orchestration', 'omgui-app:sessions', 'omgui-mcp:mcp',
+            'omgui-harness:acp', 'omgui-harness:antigravity', 'omgui-harness:codex_adapter',
+            'omgui-harness:omp', 'omgui-harness:omp2', 'omgui-harness:rpc',
+        })
 
     def test_runtime_inputs_cross_job_and_language_boundaries(self):
         jobs, _, selected, _ = scope(['netd/go.mod'], self.tests, 'pull_request', '', 'select')

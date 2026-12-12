@@ -123,7 +123,7 @@ test('formats bytes, CPU utilization, events, and pressure summaries', () => {
 
 test('distinguishes real zeroes from missing counters and unbounded or unreadable limits', () => {
   assert.deepEqual(formatCgroupPressure({...basePressure, memoryHighEvents: 0}), {
-    memory: 'memory.current 1.0 KB · memory.high 1.0 KB',
+    memory: 'memory.current 1.0 KB · Adaptive memory.high 1.0 KB',
     swap: 'Swap current 0 B · Swap limit 0 B',
     events: 'memory.high events: 0 · Since last pressure sample: +0 · Kernel OOM kills: 0',
   });
@@ -131,7 +131,7 @@ test('distinguishes real zeroes from missing counters and unbounded or unreadabl
     ...basePressure, memoryCurrentBytes: 0, memoryHighBytes: null, swapCurrentBytes: null,
     swapMaxBytes: null, memoryHighEvents: null, memoryHighDelta: null, oomKillCount: null,
   }), {
-    memory: 'memory.current 0 B · memory.high unlimited or unavailable',
+    memory: 'memory.current 0 B · Adaptive memory.high unlimited or unavailable',
     swap: 'Swap current — · Swap limit unlimited or unavailable',
     events: 'memory.high events: — · Since last pressure sample: — · Kernel OOM kills: —',
   });

@@ -12,6 +12,8 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {
   PROCESS_MANAGER_REFRESH_MS,
   type ProcessManagerApi,
+  type RustSharingStatus,
+  type WorkloadMemorySample,
   type WorkloadGroup,
   type WorkloadSnapshot,
   type WorkloadStopTicket,
@@ -71,6 +73,124 @@ const ownerFilterOptions: {value: OwnerFilter; label: string}[] = [
   {value: 'job', label: 'Jobs'},
 ];
 
+const sharingLabels = {
+  off: 'Off',
+  ready: 'Ready · no active route',
+  active: 'Active',
+  unavailable: 'Unavailable',
+};
+
+function RustSharing({result, api, refresh}: {
+  result: PromiseSettledResult<RustSharingStatus>;
+  api: ProcessManagerApi;
+  refresh: (force: boolean) => Promise<void>;
+}) {
+  const [pending, setPending] = useState<'trust' | number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const status = result.status === 'fulfilled' ? result.value : null;
+  const state = status?.state ?? 'unavailable';
+
+  async function review(action: 'trust' | number) {
+    if (pending !== null) return;
+    setPending(action);
+    setError(null);
+    try {
+      if (action === 'trust') await api.processManagerRustTrust();
+      else await api.processManagerRustRevoke(action);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setPending(null);
+      void refresh(true);
+    }
+  }
+
+  return (
+    <VStack as="section" aria-label="Rust sharing" gap={1}>
+      <HStack align="center" justify="between" gap={2} wrap="wrap">
+        <HStack align="center" gap={2} wrap="wrap">
+          <Text as="h3" type="label" weight="semibold">Rust sharing</Text>
+          <Text role="status" weight="semibold"
+            className={toneClass(state === 'active' ? 'normal' : state === 'unavailable' ? 'warn' : 'muted')}>
+            {sharingLabels[state]}
+          </Text>
+          {status && <Text type="supporting" hasTabularNumbers>Servers: {status.servers} · Consumers: {status.consumers}</Text>}
+        </HStack>
+        <Button label="Trust workspace…" size="sm" isLoading={pending === 'trust'}
+          isDisabled={!status || status.environmentOverride || pending !== null}
+          onClick={() => void review('trust')} />
+      </HStack>
+      <Text type="supporting" wordBreak="break-word">
+        {result.status === 'rejected' ? errorMessage(result.reason) : result.value.reason}
+      </Text>
+      {error && <Text type="supporting" role="alert" className="process-manager-tone-danger">{error}</Text>}
+      {status && (
+        <Text type="supporting" color="secondary">
+          {status.environmentOverride
+            ? 'To use saved trust, unset OMGUI_BROKER_RUST_ANALYZER and restart. Revoking saved trust does not disable the override.'
+            : 'Choose a workspace and the toolchain’s rust-analyzer, not a rustup proxy. Trust persists until revoked. Start a new local Full-access OMP session with interop enabled.'}
+          {' '}Indexing can run Cargo build scripts and procedural macros.
+        </Text>
+      )}
+      {status?.executable && <Text type="supporting" wordBreak="break-word">Executable: {status.executable}</Text>}
+      {status && status.workspaces.length > 0 && (
+        <>
+          <Text type="supporting" color="secondary">
+            Saved workspaces · Revoke all before changing the executable or its hash.
+          </Text>
+          <List density="compact" edge="flush" hasDividers>
+            {status.workspaces.map((workspace, index) => (
+              <ListItem key={workspace} label={<Text type="supporting" wordBreak="break-word">{workspace}</Text>}
+                endContent={<Button label="Revoke…" aria-label={`Revoke trust for ${workspace}`} size="sm" variant="ghost"
+                  isLoading={pending === index} isDisabled={pending !== null} onClick={() => void review(index)} />} />
+            ))}
+          </List>
+        </>
+      )}
+    </VStack>
+  );
+}
+
+const sampleTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'short', timeStyle: 'medium'});
+const previewCount = 2;
+
+function RecentMemory({samples}: {samples: WorkloadMemorySample[]}) {
+  const [expanded, setExpanded] = useState(false);
+  const visible = !expanded && samples.length > previewCount ? samples.slice(0, previewCount) : samples;
+  return (
+    <VStack as="section" aria-label="Recent memory peaks" gap={1}>
+      <HStack align="center" justify="between" wrap="wrap" gap={2}>
+        <Text as="h3" type="label" weight="semibold">Recent memory peaks</Text>
+        {samples.length > previewCount && (
+          <Button label={expanded ? 'Show fewer' : `Show all ${samples.length}`} size="sm" variant="ghost"
+            aria-expanded={expanded} onClick={() => setExpanded(!expanded)} />
+        )}
+      </HStack>
+      <Text type="supporting" color="secondary">
+        Highest sampled process RSS per group, not cgroup charge. Classes are measured together. Shared pages may count more than once.
+      </Text>
+      <List density="compact" edge="flush" hasDividers>
+        {visible.map(row => (
+          <ListItem key={row.groupId}
+            label={
+              <HStack gap={2} wrap="wrap" align="center">
+                <Text weight="semibold" hasTabularNumbers>
+                  Group #{row.groupId} · {row.exited ? 'Exited' : 'Active'} · {formatBytes(row.peakBytes)} RSS
+                </Text>
+                <Text type="supporting" color="secondary" hasTabularNumbers>{sampleTime.format(row.sampledAtUnixMs)}</Text>
+              </HStack>
+            }
+            description={
+              <Text type="supporting" hasTabularNumbers>
+                Analyzer {formatBytes(row.analyzerBytes)} · Compiler {formatBytes(row.compilerBytes)} · Agent {formatBytes(row.agentBytes)} · Other {formatBytes(row.otherBytes)}
+              </Text>
+            } />
+        ))}
+      </List>
+    </VStack>
+  );
+}
+
 export function ProcessManagerTile({
   isVisible,
   isDetached,
@@ -82,6 +202,7 @@ export function ProcessManagerTile({
 }) {
   const backend = api ?? window.omgui;
   const [sample, setSample] = useState<WorkloadSnapshot | null>(null);
+  const [rust, setRust] = useState<PromiseSettledResult<RustSharingStatus> | null>(null);
   const [previous, setPrevious] = useState<WorkloadSnapshot | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
@@ -112,8 +233,13 @@ export function ProcessManagerTile({
     inFlight.current = true;
     setRefreshing(true);
     try {
-      const next = await backend.processManagerSnapshot();
+      const [snapshot, sharing] = await Promise.allSettled([
+        backend.processManagerSnapshot(), backend.processManagerRustStatus(),
+      ]);
       if (!mounted.current || seq !== requestSeq.current) return;
+      setRust(sharing);
+      if (snapshot.status === 'rejected') throw snapshot.reason;
+      const next = snapshot.value;
       setPrevious(sampleRef.current);
       setSample(next);
       setSampleError(null);
@@ -374,7 +500,7 @@ export function ProcessManagerTile({
             {sample.groups.length} {sample.groups.length === 1 ? 'workload' : 'workloads'} · Tasks{' '}
             {sample.total.tasks} / {activeProtection.limits.tasks} · CPU {formatCpuPercent(totalCpu)} /{' '}
             {activeProtection.limits.cpuPercent}% · Charged memory {formatBytes(sample.total.memory)} (soft limit{' '}
-            {formatBytes(activeProtection.limits.memoryHigh)}, hard limit {formatBytes(activeProtection.limits.memoryMax)})
+            {formatBytes(activeProtection.limits.memoryHigh)}, adaptive safety limit {formatBytes(activeProtection.limits.memoryMax)})
           </Text>
           {activeProtection.limits.memoryMax > 0 && (
             <ProgressBar
@@ -392,6 +518,10 @@ export function ProcessManagerTile({
           </Text>
         </VStack>
       )}
+
+      {rust && <RustSharing result={rust} api={backend} refresh={refresh} />}
+
+      {sample?.recentMemory && sample.recentMemory.length > 0 && <RecentMemory samples={sample.recentMemory} />}
 
       <Text type="supporting" color="secondary">
         Only managed local workloads are included. Remote processes and external daemons are not measured or controlled here.

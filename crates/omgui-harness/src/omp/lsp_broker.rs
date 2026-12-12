@@ -9,6 +9,7 @@ use std::path::Path;
 const ENDPOINT: &str = "OMGUI_LSP_ENDPOINT";
 const TOKEN_FILE: &str = "OMGUI_LSP_TOKEN_FILE";
 const DISABLE_MUX: &str = "PI_DISABLE_LSPMUX";
+pub(super) const ROUTE_ENV: [&str; 3] = [ENDPOINT, TOKEN_FILE, "OMGUI_LSP_TOKEN"];
 
 fn env_key(key: &OsStr, name: &str) -> bool {
     key == name || cfg!(windows) && key.to_str().is_some_and(|key| key.eq_ignore_ascii_case(name))
@@ -16,9 +17,8 @@ fn env_key(key: &OsStr, name: &str) -> bool {
 
 /// An inherited route must never confer access on a different session.
 pub(super) fn clear_route(options: &mut SpawnOptions) {
-    let keys = [ENDPOINT, TOKEN_FILE, "OMGUI_LSP_TOKEN"];
-    options.env.retain(|(key, _)| !keys.iter().any(|name| env_key(key, name)));
-    options.env_remove.extend(keys.map(OsString::from));
+    options.env.retain(|(key, _)| !ROUTE_ENV.iter().any(|name| env_key(key, name)));
+    options.env_remove.extend(ROUTE_ENV.map(OsString::from));
 }
 
 /// Route OMP's native Rust server, including automatic diagnostics, through the session bridge.
@@ -65,7 +65,8 @@ pub fn configure_lsp_broker(route: &LspBroker, cwd: &Path, dir: &Path, options: 
     // Wait until a live app binding exists before the first authorization.
     write_atomic(&policy, br#"{"lsp":{"lazy":true,"shared":false},"task":{"workerThreads":0}}"#, Some(0o600))?;
     let guard = dir.join("lsp-route.ts");
-    write_atomic(&guard, include_bytes!("lsp-route.ts"), Some(0o600))?;
+    let extension = concat!(include_str!("launch-admission.ts"), "\n", include_str!("lsp-route.ts"));
+    write_atomic(&guard, extension.as_bytes(), Some(0o600))?;
     let token = dir.join("lsp-token");
     write_atomic(&token, route.token.as_bytes(), Some(0o600))?;
 

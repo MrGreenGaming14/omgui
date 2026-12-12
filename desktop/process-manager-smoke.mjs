@@ -37,6 +37,7 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
     const pressure = tile?.querySelector('section[aria-label="Memory pressure"]');
     return visible(pressure) && paneRect('process-manager')?.width > innerWidth * 0.9 &&
       pressure.innerText.includes('Kernel OOM kills:') && /Protection (active|unavailable)/.test(tile.innerText) &&
+      tile.querySelector('section[aria-label="Rust sharing"]')?.innerText.includes('Servers:') &&
       !tile.innerText.includes('Could not read workload usage');
   });
   // Stop above the shared budget: its charge leader can name a real workload.
@@ -61,11 +62,24 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
     protection: {kind: 'active', limits: {tasks: 512, memoryHigh: 7.5 * GiB, memoryMax: 10 * GiB, cpuPercent: 400}},
     total: {...groups[0].usage, tasks: 8, memory: 8 * GiB, resident: 2.5 * GiB, memoryThrottles: 512},
   };
+  const off = {state: 'off', reason: 'Fixture: no trusted workspace', executable: null,
+    workspaces: [], servers: 0, consumers: 0, environmentOverride: false};
+  let rust = off;
+  const recentMemory = [
+    {groupId: '25', sampledAtUnixMs: 1_700_000_000_000, exited: true, peakBytes: 9.5 * GiB,
+      analyzerBytes: 8 * GiB, compilerBytes: GiB, agentBytes: 0.25 * GiB, otherBytes: 0.25 * GiB},
+    {groupId: '2', sampledAtUnixMs: 1_700_000_002_000, exited: false, peakBytes: 2 * GiB,
+      analyzerBytes: 0, compilerBytes: GiB, agentBytes: GiB, otherBytes: 0},
+    {groupId: '1', sampledAtUnixMs: 1_700_000_001_000, exited: false, peakBytes: 1.5 * GiB,
+      analyzerBytes: 0, compilerBytes: 0, agentBytes: GiB, otherBytes: 0.5 * GiB},
+  ];
   let snapshot;
   let sampleSeq = 0;
   const channel = 'omgui:processManagerSnapshot';
   ipcMain.removeHandler(channel);
   ipcMain.handle(channel, () => snapshot);
+  ipcMain.removeHandler('omgui:processManagerRustStatus');
+  ipcMain.handle('omgui:processManagerRustStatus', () => rust);
   async function refresh(next, ...readings) {
     sampleSeq++;
     const sampledMs = sampleSeq * 2_000;
@@ -78,16 +92,22 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
     }, readings);
   }
   await refresh(shadow, 'Hold (shadow mode) · memory pressure would defer launches',
-    'Queued: 0', 'Shadow would have deferred: 2');
+    'Queued: 0', 'Shadow would have deferred: 2', 'Fixture: no trusted workspace', 'Cargo build scripts');
+  rust = {...off, state: 'active', reason: 'Fixture: one analyzer shared by two sessions (synthetic)',
+    executable: '/fixture/toolchain/bin/rust-analyzer', workspaces: ['/fixture/checkout'], servers: 1, consumers: 2};
   const hold = {
     ...shadow,
+    recentMemory,
     pressure: {...pressure, enforce: true},
     admission: {delegates: 2, launchReviews: 1, jamAgents: 1, jamPrograms: 1, recovering: true, shadowWouldDefer: 0},
   };
   await refresh(hold, 'Hold · queuing new background launches',
     'Queued: 5 · Delegates 2 · Launch reviews 1 · Jam agents 1 · Jam programs 1',
     'Largest cgroup charge: Fixture build (all readings synthetic) · 6.0 GB (75.0% of shared charge)',
-    'memory.current 8.0 GB · memory.high 7.5 GB', 'Swap current 1.9 GB · Swap limit 2.0 GB',
+    'memory.current 8.0 GB · Adaptive memory.high 7.5 GB', 'adaptive safety limit 10.0 GB',
+    'Swap current 1.9 GB · Swap limit 2.0 GB', 'Servers: 1 · Consumers: 2',
+    'Group #25 · Exited · 9.5 GB RSS', 'Group #2 · Active · 2.0 GB RSS',
+    'Analyzer 8.0 GB · Compiler 1.0 GB · Agent 256.0 MB · Other 256.0 MB',
     'omgui cgroup PSI avg10 · some 14.25% · full 7.50%', 'Last transition: Sustained workload reclaim',
     'memory.high events: 512 · Since last pressure sample: +80 · Kernel OOM kills: 0');
   await expectPage(contents, 'only the larger charged-memory workload marked as the leader', ({visible}) => {
@@ -102,18 +122,42 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
   });
   // The fixture label is visible above the crop boundary; group controls are below it.
   await captureSummary('fixture', 'Shared local budget');
+  await expectPage(contents, 'reviewable Rust trust and compact memory history', ({button, ready}) => {
+    const tile = document.querySelector('section[aria-label="Process Manager"]');
+    return ready(button('Trust workspace…', tile)) && ready(button('Revoke trust for /fixture/checkout', tile)) &&
+      ready(button('Show all 3', tile)) && !tile.innerText.includes('Group #1 · Active');
+  });
+  await clickButton(contents, 'Show all 3', {pane: 'process-manager'});
+  const details = await expectPage(contents, 'expanded memory classes and sharing without horizontal overflow', async ({visible}) => {
+    const tile = document.querySelector('section[aria-label="Process Manager"]');
+    const sharing = tile?.querySelector('section[aria-label="Rust sharing"]');
+    const history = tile?.querySelector('section[aria-label="Recent memory peaks"]');
+    if (!visible(sharing) || !history?.innerText.includes('Group #1 · Active · 1.5 GB RSS')) return null;
+    history.scrollIntoView({block: 'end', behavior: 'instant'});
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const {left, top, right} = sharing.getBoundingClientRect();
+    const {bottom} = history.getBoundingClientRect();
+    if (sharing.scrollWidth > sharing.clientWidth || history.scrollWidth > history.clientWidth ||
+        top < tile.getBoundingClientRect().top || bottom > innerHeight) return null;
+    const x = Math.ceil(left), y = Math.ceil(top);
+    return {x, y, width: Math.floor(right) - x, height: Math.floor(bottom) - y};
+  });
+  await screenshot(contents, 'sharing-fixture', details);
 
+  rust = {...rust, state: 'ready', reason: 'Fixture: waiting for an eligible request', servers: 0, consumers: 0};
   await refresh({
     ...hold,
     pressure: {...hold.pressure, state: 'watch', lastReason: 'recovered', memoryHighDelta: 0,
       memorySomeAvg10Pct: 0, memoryFullAvg10Pct: 0, swapCurrentBytes: 0, swapMaxBytes: 0},
     admission: {...hold.admission, delegates: 1},
-  }, 'Recovering · resuming queued background launches gradually', 'Queued: 4',
+  }, 'Recovering · resuming queued background launches gradually', 'Queued: 4', 'Ready · no active route',
     'omgui cgroup PSI avg10 · some 0.00% · full 0.00%',
     'Since last pressure sample: +0', 'Swap current 0 B · Swap limit 0 B');
 
+  rust = {...rust, state: 'unavailable', reason: 'Fixture: analyzer start refused under pressure', environmentOverride: true};
   await refresh({
     ...hold,
+    recentMemory: [recentMemory[0]],
     protection: {kind: 'unavailable', reason: 'Fixture: workload budget unavailable'},
     pressure: {...hold.pressure, available: false, state: 'normal', lastReason: null,
       psiScope: null, memorySomeAvg10Pct: null, memoryFullAvg10Pct: null,
@@ -122,10 +166,13 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
     admission: null, largestGroupId: null, groups: [],
     total: {tasks: 0, memory: 0, resident: 0, cpuUsec: 0, taskLimitHits: 0, memoryThrottles: 0, oomKills: 0},
   }, 'Protection unavailable', 'Memory pressure unavailable', 'Launch queue unavailable',
-    'memory.current — · memory.high unlimited or unavailable', 'Swap current — · Swap limit unlimited or unavailable',
+    'memory.current — · Adaptive memory.high unlimited or unavailable', 'Swap current — · Swap limit unlimited or unavailable',
+    'Fixture: analyzer start refused under pressure', 'Group #25 · Exited · 9.5 GB RSS',
     'Memory PSI avg10 · some — · full —', 'memory.high events: — · Since last pressure sample: — · Kernel OOM kills: —');
-  await expectPage(contents, 'no stale available budget or charge leader', ({visible}) => {
+  await expectPage(contents, 'override disables trust without hiding revocation or exited samples', ({visible, button, ready}) => {
     const tile = document.querySelector('section[aria-label="Process Manager"]');
-    return visible(tile) && !tile.querySelector('section[aria-label="Shared local budget"], section[aria-label="Managed workloads"]');
+    const trust = button('Trust workspace…', tile);
+    return visible(tile) && visible(trust) && !ready(trust) && ready(button('Revoke trust for /fixture/checkout', tile)) &&
+      !tile.querySelector('section[aria-label="Shared local budget"], section[aria-label="Managed workloads"]');
   });
 }

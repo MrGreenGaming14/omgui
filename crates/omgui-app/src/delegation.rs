@@ -181,8 +181,8 @@ pub(crate) struct Interop {
 }
 
 impl Interop {
-    fn new(send: mpsc::Sender<Request>) -> Self {
-        Self { host: None, resources: resources::Resources::configured(), callers: Default::default(), send, starting: None, cancelled_start: HashSet::new(), live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
+    fn new(send: mpsc::Sender<Request>, data: &Path) -> Self {
+        Self { host: None, resources: resources::Resources::configured(data), callers: Default::default(), send, starting: None, cancelled_start: HashSet::new(), live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
     }
 }
 
@@ -1182,9 +1182,11 @@ fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Pat
 /// slip in startup files the user didn't see.
 fn start_child(app: &Runtime, isolation: &Isolation, existing: Option<Checkout>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts_harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
     let library = Arc::clone(app.handle.library());
+    let handle = app.handle.clone();
     let worktree = matches!(isolation, Isolation::Worktree).then(|| app.handle.data_dir().join("delegations"));
     let (parent, title) = (parent.to_owned(), title.to_owned());
     Arc::new(move |mut config| {
+        let handle = handle.clone();
         let (library, worktree, existing, parent, title, adapter, approved) = (library.clone(), worktree.clone(), existing.clone(), parent.clone(), title.clone(), Arc::clone(&adapter), approved.clone());
         Box::pin(async move {
             let checkout = if let Some(worktree) = worktree {
@@ -1207,6 +1209,9 @@ fn start_child(app: &Runtime, isolation: &Isolation, existing: Option<Checkout>,
             // Adapters can write an untitled root long before their handshake finishes.
             // Keep it out of live and on-disk history until the child has its lineage.
             let creation = library.stage(&config.session_id).map_err(|error| error.to_string())?;
+            // Only now has isolation selected the actual checkout. The launch
+            // lane owns the route, just as for a regular start or resume.
+            handle.stage_turn_hooks(adapter.harness(), &mut config);
             let harness = adapter.start(config, creation.writer.clone()).await.map_err(|error| error.to_string())?;
             let publish = record_lineage(&creation.writer, &parent, call, &title, access)
                 .and_then(|()| library.publish(creation).map_err(|error| error.to_string()));

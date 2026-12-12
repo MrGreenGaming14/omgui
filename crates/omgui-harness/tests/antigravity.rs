@@ -203,11 +203,9 @@ async fn a_delegated_ask_session_gets_strict_settings_a_private_temp_and_the_ask
     assert_eq!(std::fs::read_to_string(gemini.join("omgui-delegated").join("settings.json")).unwrap(), r#"{"toolPermission":"strict"}"#);
     assert!(std::fs::read_dir(&tmp).unwrap().next().is_none(), "the stale scratch file must be cleared");
     let env = fake.env();
-    // git bash reports TEMP and friends in its own POSIX form of the same Windows folder.
-    let tail = format!("{}/private/tmp", dir.path().file_name().unwrap().to_string_lossy());
     for key in ["TEMP", "TMP", "TMPDIR"] {
         let value = env.get(key).unwrap_or_else(|| panic!("{key} is not set"));
-        assert!(value.replace('\\', "/").ends_with(&tail), "{key} is {value}, not inside the private folder");
+        assert_eq!(Path::new(value), tmp, "{key} must point to the private folder");
     }
     assert_eq!(env.get("OMGUI_DELEGATED").map(String::as_str), Some("kept"));
     assert!(!env.contains_key("GEMINI_API_KEY") && !env.contains_key("GOOGLE_API_KEY"), "provider keys must not reach a delegated child");

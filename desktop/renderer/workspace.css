@@ -394,9 +394,19 @@ body,
   overscroll-behavior: contain;
 }
 
-.chat-layout .astryx-chat-message-list {
-  inline-size: min(calc(100% - 2 * var(--spacing-3)), 43.75rem);
+.chat-layout .astryx-chat-message-list,
+.composer-area {
+  inline-size: min(100%, var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
   margin-inline: auto;
+}
+
+/* Astryx pads the message and dock wrappers differently. Measure the
+   theme gutter once from their shared pane, not from either wrapper. */
+.chat-layout :is(.astryx-chat-message-list, .composer-area) {
+  max-inline-size: calc(100cqi - 2 * var(--omgui-gutter, var(--spacing-3)));
+}
+
+.chat-layout .astryx-chat-message-list {
   padding-block-start: var(--spacing-3);
 }
 
@@ -430,8 +440,6 @@ body,
 }
 
 .composer-area {
-  inline-size: min(100%, 43.75rem);
-  margin-inline: auto;
   padding-block-end: var(--spacing-2);
   background: var(--color-background-surface);
 }

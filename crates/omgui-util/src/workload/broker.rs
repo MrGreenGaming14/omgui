@@ -152,6 +152,25 @@ impl<K: Eq + Hash + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Poo
         retired.len()
     }
 
+    /// Stop sharing matching generations. The owner revokes the consumers;
+    /// the last lease then releases the server without the usual idle delay.
+    pub fn retire_where(&self, matches: impl Fn(&K) -> bool) {
+        let retired = self.state.locked().entries.extract_if(|key, slot| {
+            if !matches(key) { return false; }
+            slot.draining = true;
+            slot.consumers == 0
+        }).collect::<Vec<_>>();
+        drop(retired);
+    }
+
+    /// Ready resources and consumers, excluding pending or retired slots.
+    /// The health predicate must be a nonblocking observation.
+    pub fn usage(&self, healthy: fn(&V) -> bool) -> (usize, usize) {
+        self.state.locked().entries.values().filter(|slot|
+            !slot.draining && slot.cell.get().is_some_and(|result| result.as_ref().is_ok_and(healthy))
+        ).fold((0, 0), |(ready, consumers), slot| (ready + 1, consumers + slot.consumers))
+    }
+
     /// Stop admission, cancel pending acquisitions and release idle resources.
     /// Already issued leases remain usable until their owners drop them.
     pub fn shutdown(&self) {
