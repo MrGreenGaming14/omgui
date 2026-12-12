@@ -41,7 +41,7 @@ import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import type {SessionChangeFeed} from './sessionChanges';
-import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, isLatestIrc, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus, Elapsed} from './ComposerStatus';
 import {ComposerIcon} from './ComposerIcons';
@@ -1222,7 +1222,7 @@ function Conversation({options, read, messages, shown, detached, changes, positi
       }
       const key = `${index === latest ? 'latest' : 'row'}:${message.id}`;
       const row = <Message key={key} sessionId={id} {...message}
-        autoExpandPreview={index === latest} working={working && message.role === 'tool'} />;
+        autoExpandPreview={index === latest || isLatestIrc(messages, index)} working={working && message.role === 'tool'} />;
       rows.push(index === jumpIndex ? <ChatSource key={key} anchor={message.id}>{row}</ChatSource> : row);
       appendVoice(index);
     }

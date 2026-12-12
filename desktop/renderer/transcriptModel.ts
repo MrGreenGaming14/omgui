@@ -66,6 +66,11 @@ export function activityPageStart(messages: Messages, first: number) {
   return first;
 }
 
+// Unlike tool previews, IRC messages fold even for pending input or reasoning.
+export function isLatestIrc(messages: Messages, index: number) {
+  return index === messages.length - 1 && messages[index].role === 'irc';
+}
+
 export function latestToolIndex(messages: Messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const {role} = messages[i];
