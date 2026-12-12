@@ -103,7 +103,7 @@ export function utc(atMs: number): string {
 
 // ---- Plugins ----
 
-export type StateFilter = 'any' | 'installed' | 'missing';
+export type StateFilter = 'any' | 'installed' | 'configured' | 'missing';
 export interface PluginFilters {harness: PluginHarness | null; state: StateFilter; catalog: string | null; component: string | null}
 export const NO_FILTERS: PluginFilters = {harness: null, state: 'any', catalog: null, component: null};
 export const COMPONENT_KINDS: [string, string][] = [
@@ -125,18 +125,15 @@ export function groupCatalogs(rows: PluginRow[]): CatalogGroup[] {
     .map(([name, rows]) => ({name, rows: rows.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))}));
 }
 
-export function isInstalled(row: PluginRow): boolean {
-  return row.installed !== 'no';
-}
-
 /** Whether a row was inspected and its bundle lists a component of the kind; undefined when unknown. */
 export function hasComponent(details: PluginDetails | null | undefined, kind: string): boolean | undefined {
   return details?.components?.some(component => component.kind === kind);
 }
 
 function pluginMatch(row: PluginRow, filters: PluginFilters, query: string, details?: PluginDetails): boolean | undefined {
-  if (filters.state === 'installed' && !isInstalled(row)) return false;
-  if (filters.state === 'missing' && isInstalled(row)) return false;
+  if (filters.state === 'installed' && (row.installed === 'no' || row.installed === 'configured')) return false;
+  if (filters.state === 'configured' && row.installed !== 'configured') return false;
+  if (filters.state === 'missing' && row.installed !== 'no') return false;
   if (filters.catalog !== null && row.catalog !== filters.catalog) return false;
   if (!hit(query, row.name, row.id, row.publisher, row.description, row.catalog)) return false;
   return filters.component === null || hasComponent(row.details ?? details, filters.component);
@@ -170,7 +167,8 @@ export function narrowing(filters: PluginFilters, query: string): boolean {
 
 export function installedLabel(row: PluginRow): string {
   switch (row.installed) {
-    case 'no': return 'no';
+    case 'no': return 'not installed';
+    case 'configured': return 'configured; load not verified';
     case 'enabled': return 'installed, enabled';
     case 'disabled': return 'installed, disabled';
     case 'installed': return 'installed';
@@ -178,8 +176,10 @@ export function installedLabel(row: PluginRow): string {
 }
 
 export function pluginFacts(row: PluginRow): string {
-  return ([['catalog', row.catalog], ['version', row.version], ['scope', row.scope]] as const)
-    .filter(([, value]) => value).map(([key, value]) => `${key} ${value}`).join(' · ');
+  const metadata = ([['catalog', row.catalog], ['version', row.version], ['scope', row.scope]] as const)
+    .filter(([, value]) => value).map(([key, value]) => `${key} ${value}`);
+  if (row.installed !== 'no') metadata.unshift(installedLabel(row));
+  return metadata.join(' · ');
 }
 
 /** Codex and Antigravity act user-wide; the others ask where an Install goes. */

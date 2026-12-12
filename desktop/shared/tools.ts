@@ -3,7 +3,7 @@ import {fitsUtf8, flag as bool, int, plainText, record} from './validation';
 
 /** How often the Tools and Sandbox tiles refetch while they are visible. */
 export const TOOLS_REFRESH_MS = 3_000;
-export const PLUGIN_HARNESSES = ['codex', 'claude', 'omp', 'antigravity'] as const;
+export const PLUGIN_HARNESSES = ['codex', 'claude', 'omp', 'antigravity', 'opencode'] as const;
 export type PluginHarness = (typeof PLUGIN_HARNESSES)[number];
 export const PLUGIN_ACTIONS = ['addMarketplace', 'install', 'update', 'remove', 'enable', 'disable'] as const;
 export type PluginActionKind = (typeof PLUGIN_ACTIONS)[number];
@@ -77,22 +77,24 @@ export interface PluginRow {
   publisher: string | null;
   homepage: string | null;
   source: string | null;
-  installed: 'no' | 'enabled' | 'disabled' | 'installed';
+  installed: 'no' | 'enabled' | 'disabled' | 'installed' | 'configured';
   details: PluginDetails | null;
   capabilities: Capability[];
 }
 export interface PluginListing {harness: PluginHarness; label: string; cwd: string; rows: PluginRow[]; notices: string[]; capabilities: Capability[]}
-export interface PluginAction {harness: PluginHarness; kind: PluginActionKind; target: string; scope: string | null}
+export interface PluginAction {harness: PluginHarness; kind: PluginActionKind; target: string; scope: string | null; previous?: string}
 export interface PluginPreview {
   id: number;
   harness: PluginHarness;
   label: string;
   kind: PluginActionKind;
   title: string;
+  operation: 'command' | 'config';
   command: string;
   cwd: string;
   effects: string[];
   warnings: string[];
+  reload: string | null;
 }
 export interface PluginOutcome {harness: PluginHarness; ok: boolean; summary: string; code: number | null; stderr: string; reload: string | null}
 
@@ -295,13 +297,17 @@ export function parseHostLimits(value: unknown): HostLimits {
 }
 
 export function parsePluginAction(value: unknown): PluginAction {
-  const action = formRecord(value, ['harness', 'kind', 'target', 'scope'], 'plugin action');
+  const action = record(value, 'plugin action');
+  const harness = parsePluginHarness(action.harness);
+  const updatePin = harness === 'opencode' && action.kind === 'update';
+  formRecord(action, updatePin ? ['harness', 'kind', 'target', 'scope', 'previous'] : ['harness', 'kind', 'target', 'scope'], 'plugin action');
   if (!PLUGIN_ACTIONS.includes(action.kind as PluginActionKind)) throw new TypeError('Invalid plugin action');
   return {
-    harness: parsePluginHarness(action.harness),
+    harness,
     kind: action.kind as PluginActionKind,
     target: string(action.target, 'plugin target', 1024),
     scope: action.scope === null ? null : string(action.scope, 'plugin scope', 64),
+    ...(updatePin ? {previous: string(action.previous, 'previous OpenCode plugin', 1024)} : {}),
   };
 }
 

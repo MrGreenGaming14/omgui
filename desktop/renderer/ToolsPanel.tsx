@@ -16,12 +16,12 @@ import {
 import {
   CATALOG_PAGE, COLLAPSE_AT, COMPONENT_KINDS, NO_FILTERS, NO_OMP_MARKETPLACES, PREVIEW, addAllowedPath, actionFor,
   availabilityLabel, availabilityTone, choosesScope, detailKey, hit, hostSummary, hostTarget,
-  installedLabel, narrowing, peerMatrix, pluginFacts, shownPlugins, sandboxEmptyText, sandboxRunSummary, scoped, serverStatus,
+  installedLabel, narrowing, peerMatrix, pluginFacts, shownPlugins, sandboxEmptyText, sandboxRunSummary, serverStatus,
   shownGroups, shownServers, utc, type PluginFilters, type StateFilter, type Tone, type ToolsSection,
 } from './toolsModel';
 import './tools.css';
 
-const HARNESS_LABELS: Record<PluginHarness, string> = {codex: 'Codex', claude: 'Claude Code', omp: 'omp', antigravity: 'Antigravity'};
+const HARNESS_LABELS: Record<PluginHarness, string> = {codex: 'Codex', claude: 'Claude Code', omp: 'omp', antigravity: 'Antigravity', opencode: 'OpenCode'};
 const ACTION_LABELS: Record<PluginActionKind, string> = {
   addMarketplace: 'Add marketplace', install: 'Install', update: 'Update', remove: 'Remove', enable: 'Enable', disable: 'Disable',
 };
@@ -834,6 +834,7 @@ function usePluginReads<T>() {
 
 interface ActionState {
   pending?: PluginAction;
+  planning?: boolean;
   preview?: PluginPreview;
   outcome?: PluginOutcome;
   running?: boolean;
@@ -841,28 +842,28 @@ interface ActionState {
   notice?: string;
 }
 
-function PluginDetailsView({harness, project, row, details, onAction, busy}: {
-  harness: PluginHarness; project: string; row: PluginRow; details: Load<PluginDetails> | undefined;
+function PluginDetailsView({harness, row, details, onAction, busy}: {
+  harness: PluginHarness; row: PluginRow; details: Load<PluginDetails> | undefined;
   onAction: (harness: PluginHarness, row: PluginRow, capability: Capability) => void; busy: boolean;
 }) {
   const found = details?.value ?? row.details;
   return <Stack className="tools-plugin-details" style={{display: 'grid'}}>
     <dl>
-      <dt>Plugin</dt><dd>{row.name} · {row.id}</dd>
+      <dt>Plugin</dt><dd>{row.name}{harness !== 'opencode' && ` · ${row.id}`}</dd>
       <dt>Publisher</dt><dd>{row.publisher ?? 'unknown'}</dd>
       <dt>Description</dt><dd>{row.description ?? 'no description'}</dd>
       <dt>Catalog</dt><dd>{row.catalog ?? 'none'}</dd>
       <dt>Source</dt><dd>{row.source ?? 'unknown'}</dd>
       <dt>Version</dt><dd>{row.version ?? 'unknown'}</dd>
       <dt>Scope</dt><dd>{row.scope ?? 'default'}</dd>
-      <dt>Installed</dt><dd>{installedLabel(row)}</dd>
+      <dt>State</dt><dd>{installedLabel(row)}</dd>
       <dt>Homepage</dt><dd>{row.homepage ?? 'none'}</dd>
       {found?.facts.map(([key, value]) => <Fragment key={key}><dt>{key}</dt><dd>{value}</dd></Fragment>)}
     </dl>
     {details?.error && <Alert>{details.error}</Alert>}
     {!found && !details?.error && <Note>Reading details…</Note>}
     {found?.componentsError && <Alert>{found.componentsError}</Alert>}
-    {found && (found.components?.length ?? 0) === 0 && <Note>No components found</Note>}
+    {found?.components?.length === 0 && <Note>No components found</Note>}
     {found?.components && found.components.length > 0 && <ul className="tools-details">
       {COMPONENT_KINDS.map(([kind, label]) => {
         const names = found.components?.filter(component => component.kind === kind).map(component => component.name) ?? [];
@@ -874,16 +875,16 @@ function PluginDetailsView({harness, project, row, details, onAction, busy}: {
       ? <Button key={capability.kind} size="sm" variant="secondary" label={capability.label} isDisabled={busy}
         onClick={() => onAction(harness, row, capability)} />
       : <Text key={capability.kind} type="supporting" className={toneClass(capability.mode === 'unavailable' ? 'muted' : 'warn')}>
-        {capability.mode === 'unavailable' ? `${capability.label} unavailable: ${capability.text}` : `${capability.label}: ${capability.text}`}
+        {capability.mode === 'unavailable' ? `${capability.label} unavailable: ${capability.text}` : `${capability.label} in ${HARNESS_LABELS[harness]} (outside OMGUI): ${capability.text}`}
       </Text>)}</Stack>
-    {scoped(harness) && row.installed !== 'no' && <Text type="supporting" color="secondary">Changes here apply to {project ? 'this project' : 'the home folder'}.</Text>}
   </Stack>;
 }
 
-function PluginActionCard({state, harnessLabel, onConfirm, onCancel, onDone, onScope, onPreview, onCloseError}: {
+function PluginActionCard({state, harnessLabel, hasProject, onConfirm, onCancel, onDone, onScope, onSource, onPreview, onCloseError}: {
   state: ActionState; harnessLabel: (id: PluginHarness) => string;
   onConfirm: (id: number) => void; onCancel: () => void; onDone: () => void;
-  onScope: (scope: 'project' | 'user') => void; onPreview: () => void; onCloseError: () => void;
+  hasProject: boolean; onScope: (scope: 'project' | 'user') => void; onSource: (source: string) => void;
+  onPreview: () => void; onCloseError: () => void;
 }) {
   if (state.outcome) {
     const outcome = state.outcome;
@@ -895,19 +896,29 @@ function PluginActionCard({state, harnessLabel, onConfirm, onCancel, onDone, onS
       <Stack direction="horizontal" className="tools-actions"><Button size="sm" variant="secondary" label="Done" onClick={onDone} /></Stack>
     </Card>;
   }
-  if (state.running) return <Card title="Running plugin action"><Text type="supporting" color="secondary">Running the command…</Text></Card>;
+  if (state.running) return <Card title="Running plugin action"><Text type="supporting" color="secondary">Applying the confirmed change…</Text></Card>;
+  if (state.planning) return <Card title="Planning plugin action"><Text type="supporting" color="secondary">Reading the current plugin configuration…</Text></Card>;
   if (state.pending) {
     const action = state.pending;
-    return <Card title={`Install ${action.target}`}>
-      <Text type="supporting" color="secondary">{harnessLabel(action.harness)} · pick where Install goes</Text>
-      <Stack direction="horizontal" className="tools-actions">
-        <Button size="sm" variant={action.scope === 'project' ? 'primary' : 'secondary'} label="Project (this workspace)" onClick={() => onScope('project')} />
-        <Button size="sm" variant={action.scope === 'user' ? 'primary' : 'secondary'} label="User (every project)" onClick={() => onScope('user')} />
-      </Stack>
+    const openCode = action.harness === 'opencode';
+    const update = action.kind === 'update';
+    return <Card title={openCode ? `${ACTION_LABELS[action.kind]} OpenCode plugin` : `Install ${action.target}`}>
+      {openCode && <TextInput label={update ? 'Replacement source' : 'Exact plugin source'} size="sm"
+        description={update ? 'Enter a new version of the same npm package or an updated local plugin source.' : 'Use an npm package name, an exact version like name@1.2.3, or an absolute path to a trusted local plugin.'}
+        value={action.target} autoComplete="off" hasAutoFocus onChange={onSource} />}
+      {update ? <Note>Update at {action.scope === 'project' ? 'project' : 'user'} scope.</Note> : <>
+        <Text type="supporting" color="secondary">{harnessLabel(action.harness)} · pick where Install goes</Text>
+        <Stack direction="horizontal" className="tools-actions">
+          <Button size="sm" variant={action.scope === 'project' ? 'primary' : 'secondary'} label="Project (this workspace)"
+            isDisabled={!hasProject} onClick={() => onScope('project')} />
+          <Button size="sm" variant={action.scope === 'user' ? 'primary' : 'secondary'} label="User (every project)" onClick={() => onScope('user')} />
+        </Stack>
+        {!hasProject && <Note>Choose a project above to use project scope.</Note>}
+      </>}
       {action.harness === 'claude' && action.scope === 'project'
         && <Note>Claude Code records project plugins in .claude/settings.json, which is usually committed.</Note>}
       <Stack direction="horizontal" className="tools-actions">
-        <Button size="sm" variant="primary" label="Preview" onClick={onPreview} />
+        <Button size="sm" variant="primary" label="Preview" isDisabled={action.scope === null || !action.target.trim()} onClick={onPreview} />
         <Button size="sm" variant="ghost" label="Cancel" onClick={onCancel} />
       </Stack>
     </Card>;
@@ -917,11 +928,12 @@ function PluginActionCard({state, harnessLabel, onConfirm, onCancel, onDone, onS
     return <Card title={`Preview · ${harnessLabel(preview.harness)}`}>
       <Text type="supporting" color="secondary">{ACTION_LABELS[preview.kind]}</Text>
       <dl className="tools-preview">
-        <dt>Command</dt><dd className="tools-mono">{preview.command}</dd>
+        <dt>{preview.operation === 'config' ? 'Config change' : 'Command'}</dt><dd className="tools-mono">{preview.command}</dd>
         <dt>Workspace</dt><dd className="tools-mono">{preview.cwd}</dd>
       </dl>
       {preview.effects.map(effect => <Text key={effect} type="supporting" color="secondary">{effect}</Text>)}
       {preview.warnings.map(warning => <Text key={warning} type="supporting" className={toneClass('warn')}>{warning}</Text>)}
+      {preview.reload && <Note>After the change: {preview.reload}</Note>}
       <Stack direction="horizontal" className="tools-actions">
         <Button size="sm" variant="primary" label="Confirm" onClick={() => onConfirm(preview.id)} />
         <Button size="sm" variant="ghost" label="Cancel" onClick={onCancel} />
@@ -947,6 +959,10 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   const [action, setAction] = useState<ActionState>({});
   const [marketplace, setMarketplace] = useState<{harness: PluginHarness; source: string} | null>(null);
 
+  const generation = useRef(0);
+  const activePreview = useRef<number | undefined>(undefined);
+  const actionBusy = Boolean(marketplace || action.pending || action.preview || action.planning || action.running);
+
   function loadCatalogs(id: PluginHarness) {
     requested.current.add(id);
     void catalogs.read(id, window.omgui.toolsPlugins(id, project, true));
@@ -966,13 +982,21 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     requested.current.clear();
     catalogs.clear();
     refreshPlugins(PLUGIN_HARNESSES);
+    setAction({});
+    return () => {
+      generation.current++;
+      if (activePreview.current !== undefined) {
+        void window.omgui.toolsPluginCancel(activePreview.current).catch(() => {});
+        activePreview.current = undefined;
+      }
+    };
   }, [project]);
 
   function label(id: PluginHarness) {
     return installed.entries[id]?.value?.label ?? catalogs.entries[id]?.value?.label ?? HARNESS_LABELS[id] ?? id;
   }
 
-  function pluginRow(harness: PluginHarness, row: PluginRow) {
+  function pluginRow(harness: PluginHarness, row: PluginRow, loading: boolean) {
     const key = detailKey(harness, row);
     const expanded = openDetail === key;
     const found = details.entries[key];
@@ -985,28 +1009,37 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     return <li key={key} className="tools-plugin">
       <button type="button" className="tools-plugin-row" aria-expanded={expanded} onClick={toggle}>
         <strong>{row.name}</strong>
-        <code>{row.id}</code>
+        {harness !== 'opencode' && <code>{row.id}</code>}
         <Text as="span" type="inherit" color="inherit" className="tools-row-copy">{pluginFacts(row)}</Text>
         <Text as="span" type="inherit" color="inherit" aria-hidden="true">{expanded ? '▴' : '▾'}</Text>
       </button>
-      {expanded && <PluginDetailsView harness={harness} project={project} row={row} details={found} onAction={act} busy={!!action.running} />}
+      {expanded && <PluginDetailsView harness={harness} row={row} details={found} onAction={act} busy={actionBusy || loading} />}
     </li>;
   }
 
   async function preview(planned: PluginAction) {
-    const previous = action.preview?.id;
-    setAction({});
-    if (previous !== undefined) await window.omgui.toolsPluginCancel(previous).catch(() => {});
+    const current = generation.current;
+    setAction({planning: true});
     try {
       const next = await window.omgui.toolsPluginPreview(project, planned);
+      if (generation.current !== current) {
+        void window.omgui.toolsPluginCancel(next.id).catch(() => {});
+        return;
+      }
+      activePreview.current = next.id;
       setAction({preview: next});
     } catch (cause) {
+      if (generation.current !== current) return;
       setAction({error: String(cause)});
     }
   }
 
   function act(harness: PluginHarness, row: PluginRow, capability: Capability) {
     const planned = actionFor(harness, row, capability.kind);
+    if (harness === 'opencode' && capability.kind === 'update') {
+      setAction({pending: {...planned, previous: row.id, target: ''}});
+      return;
+    }
     if (choosesScope(capability, planned)) {
       setAction({pending: planned});
       return;
@@ -1015,23 +1048,29 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   }
 
   async function confirm(id: number) {
+    const current = generation.current;
     setAction(current => ({...current, running: true, error: undefined, notice: undefined}));
     try {
       const outcome = await window.omgui.toolsPluginRun(id);
+      if (generation.current !== current) return;
+      activePreview.current = undefined;
       if (!outcome) {
-        await window.omgui.toolsPluginCancel(id).catch(() => {});
         setAction({notice: 'The plugin action was cancelled.'});
         return;
       }
       setAction({outcome});
       refreshPlugins([outcome.harness]);
     } catch (cause) {
+      if (generation.current !== current) return;
+      activePreview.current = undefined;
+      void window.omgui.toolsPluginCancel(id).catch(() => {});
       setAction({error: String(cause)});
     }
   }
 
   async function cancel() {
-    const id = action.preview?.id;
+    const id = activePreview.current;
+    activePreview.current = undefined;
     setAction({});
     if (id === undefined) return;
     await window.omgui.toolsPluginCancel(id).catch(() => {});
@@ -1048,9 +1087,6 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   }, [installed.entries, catalogs.entries]);
 
   const filterNarrowing = narrowing(filters, query);
-  const catalogsMissing = filterNarrowing ? PLUGIN_HARNESSES
-    .filter(id => id !== 'antigravity' && !catalogs.entries[id]?.value && !catalogs.entries[id]?.pending)
-    .map(id => HARNESS_LABELS[id]) : [];
   const results = useMemo(() => PLUGIN_HARNESSES
     .filter(id => !filters.harness || filters.harness === id)
     .map(id => ({
@@ -1058,18 +1094,26 @@ function PluginsSection({project, query}: {project: string; query: string}) {
       ...shownPlugins(id, installed.entries[id]?.value?.rows ?? [], catalogs.entries[id]?.value?.rows ?? [], filters, query, details.entries),
     })), [installed.entries, catalogs.entries, details.entries, filters, query]);
   const uninspected = results.reduce((sum, result) => sum + result.uninspected, 0);
+  const catalogsMissing = filterNarrowing ? results
+    .filter(({id}) => id !== 'antigravity' && id !== 'opencode' && !catalogs.entries[id]?.value && !catalogs.entries[id]?.pending)
+    .map(({id}) => HARNESS_LABELS[id]) : [];
 
   const capabilityRows = (id: PluginHarness, capabilities: Capability[]): ReactNode => {
     return capabilities.map(capability => {
       if (capability.mode === 'native' && capability.kind === 'addMarketplace' && id === 'omp') {
         return <Button key={capability.kind} size="sm" variant="secondary" label="Add marketplace"
-          onClick={() => setMarketplace({harness: id, source: ''})} />;
+          isDisabled={actionBusy} onClick={() => setMarketplace({harness: id, source: ''})} />;
+      }
+      if (capability.mode === 'native' && capability.kind === 'install' && id === 'opencode') {
+        return <Button key={capability.kind} size="sm" variant="secondary" label="Install by exact source"
+          isDisabled={actionBusy || Boolean(installed.entries[id]?.pending)}
+          onClick={() => setAction({pending: {harness: id, kind: 'install', scope: null, target: ''}})} />;
       }
       if (capability.mode === 'native') {
         return <Text key={capability.kind} type="supporting" className={toneClass('muted')}>{capability.label}</Text>;
       }
       return <Text key={capability.kind} type="supporting" className={toneClass(capability.mode === 'unavailable' ? 'muted' : 'warn')}>
-        {capability.mode === 'unavailable' ? `${capability.label} unavailable: ${capability.text}` : `${capability.label}: ${capability.text}`}
+        {capability.mode === 'unavailable' ? `${capability.label} unavailable: ${capability.text}` : `${capability.label} in ${HARNESS_LABELS[id]} (outside OMGUI): ${capability.text}`}
       </Text>;
     });
   };
@@ -1084,9 +1128,10 @@ function PluginsSection({project, query}: {project: string; query: string}) {
       {local?.pending && !listing && <Note>Reading plugins…</Note>}
       {local?.error && <Alert>{local.error}</Alert>}
       {listing && <>
-        <Heading level={4}>Installed</Heading>
-        {listing.rows.length === 0 && <Note>No plugins installed</Note>}
-        <ul className="tools-list">{rows.map(row => pluginRow(id, row))}</ul>
+        <Heading level={4}>{id === 'opencode' ? 'Configured' : 'Installed'}</Heading>
+        {!local.pending && listing.rows.length === 0 && listing.notices.length === 0
+          && <Note>{id === 'opencode' ? 'No plugins configured' : 'No plugins installed'}</Note>}
+        <ul className="tools-list">{rows.map(row => pluginRow(id, row, Boolean(local.pending)))}</ul>
         {listing.notices.map(note => <Note key={note}>{note}</Note>)}
       </>}
       {id === 'antigravity' ? <>
@@ -1094,14 +1139,17 @@ function PluginsSection({project, query}: {project: string; query: string}) {
         <Note>Browse Google&apos;s and partners&apos; catalogs on the official Marketplace.</Note>
         <Stack direction="horizontal" className="tools-actions">
           <Button size="sm" variant="secondary" label="Open official Marketplace" onClick={() => void window.omgui.toolsOpenAgyMarketplace()} />
-          <Button size="sm" variant="secondary" label="Install by catalog ID" isDisabled={action.running ?? false}
+          <Button size="sm" variant="secondary" label="Install by catalog ID" isDisabled={actionBusy}
             onClick={() => setMarketplace({harness: id, source: ''})} />
         </Stack>
+      </> : id === 'opencode' ? <>
+        <Heading level={4}>Available</Heading>
+        <Note>OpenCode does not provide a browsable catalog here. Use an exact source you trust.</Note>
       </> : <>
         <Heading level={4}>Available</Heading>
         {available?.pending && <Note>Reading catalogs…</Note>}
         {available?.error && <Alert>{available.error}</Alert>}
-        {!available && <>
+        {!catalog && !available?.pending && <>
           <Note>Catalogs load on request.</Note>
           <Button size="sm" variant="secondary" label="Show catalogs" onClick={() => loadCatalogs(id)} />
         </>}
@@ -1119,7 +1167,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
               })} />
             {open && <>
               <ul className="tools-list">
-                {(matched > limit ? group.rows.slice(0, limit) : group.rows).map(row => pluginRow(id, row))}
+                {(matched > limit ? group.rows.slice(0, limit) : group.rows).map(row => pluginRow(id, row, Boolean(available?.pending)))}
               </ul>
               {matched > limit && <Button size="sm" variant="ghost" label={`Show ${Math.min(CATALOG_PAGE, matched - limit)} more (${matched - limit} left)`}
                 onClick={() => setShownCatalogs(current => ({...current, [key]: limit + CATALOG_PAGE}))} />}
@@ -1154,31 +1202,36 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     </Card>;
   });
 
+  function changeFilter<K extends keyof PluginFilters>(key: K, value: PluginFilters[K]) {
+    setFilters(current => ({...current, [key]: value}));
+  }
+
   const allHarnesses = [{value: '', label: 'All harnesses'}, ...PLUGIN_HARNESSES.map(id => ({value: id, label: HARNESS_LABELS[id]}))];
   const states: {value: StateFilter; label: string}[] = [
-    {value: 'any', label: 'Any'}, {value: 'installed', label: 'Installed'}, {value: 'missing', label: 'Not installed'},
+    {value: 'any', label: 'Any'}, {value: 'installed', label: 'Installed'}, {value: 'configured', label: 'Configured'},
+    {value: 'missing', label: 'Not installed'},
   ];
   return <>
     <Stack direction="horizontal" className="tools-toolbar">
-      <Button size="sm" variant="secondary" label="Refresh" onClick={() => refreshPlugins(PLUGIN_HARNESSES)} />
+      <Button size="sm" variant="secondary" label="Refresh plugins" isDisabled={actionBusy} onClick={() => refreshPlugins(PLUGIN_HARNESSES)} />
       <label>Harness
-        <select value={filters.harness ?? ''} onChange={event => setFilters({...filters, harness: (event.currentTarget.value || null) as PluginHarness | null})}>
+        <select value={filters.harness ?? ''} onChange={event => changeFilter('harness', (event.currentTarget.value || null) as PluginHarness | null)}>
           {allHarnesses.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
         </select>
       </label>
       <label>State
-        <select value={filters.state} onChange={event => setFilters({...filters, state: event.currentTarget.value as StateFilter})}>
+        <select value={filters.state} onChange={event => changeFilter('state', event.currentTarget.value as StateFilter)}>
           {states.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
         </select>
       </label>
       <label>Catalog
-        <select value={filters.catalog ?? ''} onChange={event => setFilters({...filters, catalog: event.currentTarget.value || null})}>
+        <select value={filters.catalog ?? ''} onChange={event => changeFilter('catalog', event.currentTarget.value || null)}>
           <option value="">All catalogs</option>
           {catalogNames.map(name => <option key={name} value={name}>{name}</option>)}
         </select>
       </label>
       <label>Component
-        <select value={filters.component ?? ''} onChange={event => setFilters({...filters, component: event.currentTarget.value || null})}>
+        <select value={filters.component ?? ''} onChange={event => changeFilter('component', event.currentTarget.value || null)}>
           <option value="">Any component</option>
           {COMPONENT_KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}
         </select>
@@ -1186,8 +1239,9 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     </Stack>
     {catalogsMissing.length > 0 && <Note>Catalogs not loaded: {catalogsMissing.join(', ')}</Note>}
     {uninspected > 0 && <Note>{uninspected} plugins not inspected</Note>}
-    <PluginActionCard state={action} harnessLabel={label} onConfirm={id => void confirm(id)} onCancel={() => void cancel()}
-      onDone={() => setAction({})} onScope={scope => setAction(current => ({pending: current.pending ? {...current.pending, scope} : undefined}))}
+    <PluginActionCard state={action} harnessLabel={label} hasProject={Boolean(project)} onConfirm={id => void confirm(id)} onCancel={() => void cancel()}
+      onDone={() => setAction({})} onScope={scope => setAction(current => ({pending: current.pending && {...current.pending, scope}}))}
+      onSource={target => setAction(current => ({pending: current.pending && {...current.pending, target: target.slice(0, 1024)}}))}
       onPreview={() => {
         if (action.pending) void preview(action.pending);
       }} onCloseError={() => setAction({})} />
@@ -1276,7 +1330,7 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
           {PLUGIN_HARNESSES.map(id => <option key={id} value={id}>{HARNESS_LABELS[id]}</option>)}
         </select>
       </label>}
-      <Button size="sm" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => void load(false)} />
+      {section !== 'plugins' && <Button size="sm" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => void load(false)} />}
     </Stack>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     {error && <Alert>{error}</Alert>}

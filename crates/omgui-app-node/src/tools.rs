@@ -3,7 +3,7 @@
 //! The MCP registry is opened lazily, the first time the tile asks for it, and its servers stop with the
 //! workspace. Nothing here sends commands, arguments, environment variables, headers or credentials to the
 //! renderer: a stdio server shows its program name and an HTTP server its URL without user info or query.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,7 +35,8 @@ const AUDIT_ROWS: usize = 200;
 const SURFACE_TOOL: &str = "surface_";
 const OMP: &str = omgui_harness::omp::HARNESS;
 const AGY: &str = "antigravity";
-const PLUGIN_HARNESSES: [&str; 4] = ["codex", "claude", OMP, AGY];
+const OPENCODE: &str = "opencode";
+const PLUGIN_HARNESSES: [&str; 5] = ["codex", "claude", OMP, AGY, OPENCODE];
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_PATHS: usize = 64;
 const RELIST_AFTER: Duration = Duration::from_secs(30);
@@ -43,6 +44,7 @@ const RELIST_AFTER: Duration = Duration::from_secs(30);
 const PREVIEW_TTL: Duration = Duration::from_secs(5 * 60);
 /// Pending plans kept before the oldest is dropped; the host caps each window well below this.
 const MAX_PLANS: usize = 16;
+const MAX_PLUGIN_LISTINGS: usize = 32;
 
 #[derive(Default)]
 enum OmpTools {
@@ -52,8 +54,9 @@ enum OmpTools {
     Ready(Instant, std::result::Result<Vec<(String, String)>, String>),
 }
 
-/// One harness listing, kept for the workspace it was read in so details and previews resolve the same rows.
-type Listings = HashMap<(&'static str, bool), (PathBuf, Listing)>;
+/// Recent inventories keyed by harness, inventory kind and workspace. Separate windows can
+/// inspect the same harness in different projects without replacing each other's rows.
+type Listings = VecDeque<((&'static str, bool, PathBuf), Listing)>;
 
 /// The configured hosts whose resolution is published in the shared service.
 #[derive(Default)]
@@ -122,7 +125,7 @@ pub(crate) struct Runtime {
     sandbox: Mutex<Option<(omgui_settings::app::SandboxSettings, Vec<ProviderStatus>)>>,
     imports: Mutex<Option<(u64, Vec<Found>)>>,
     listings: Mutex<Listings>,
-    preview: Mutex<BTreeMap<u64, (Instant, Preview)>>,
+    preview: Mutex<BTreeMap<u64, (Instant, String, Preview)>>,
     running: AtomicBool,
     stamp: AtomicU64,
 }
@@ -355,12 +358,17 @@ fn load_config(data_dir: &Path) -> Result<Config> {
     ConfigStore::in_dir(data_dir).load().map_err(|e| operation_error("Read app config", e))
 }
 
+fn registry_id(id: &str) -> &str {
+    if id == "claude" { omgui_harness::claude::HARNESS } else { id }
+}
+
 pub(crate) fn program(config: &Config, id: &str) -> PathBuf {
+    let id = registry_id(id);
     config.harness.executable(id).map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from(find(id).map_or(id, |row| row.executable)))
 }
 
-fn harness_label(id: &str) -> &str { find(id).map_or(id, |row| row.label) }
+fn harness_label(id: &str) -> &str { find(registry_id(id)).map_or(id, |row| row.label) }
 
 /// The project a toggle applies to: none (`""`), one with saved tool settings, or a known project.
 fn tool_project(lease: &Lease, config: &Config, project: &str) -> Result<String> {
@@ -370,15 +378,19 @@ fn tool_project(lease: &Lease, config: &Config, project: &str) -> Result<String>
     Ok(project.to_owned())
 }
 
-/// The folder plugin listings and actions run in: the project's folder, or the home folder.
+fn project_folder(lease: &Lease, project: &str) -> Result<Option<PathBuf>> {
+    let store = omgui_projects::FileSettingsStore::in_data_dir(lease.data_dir());
+    crate::notes::require_project(lease, &store, project)?;
+    let settings = store.load(project).map_err(|e| operation_error("Read project folder", e))?;
+    Ok(settings.folder.filter(|folder| folder.is_absolute() && folder.is_dir()))
+}
+
+/// Never fall back to the home folder when the user explicitly selected a project.
 fn plugin_cwd(lease: &Lease, project: &str) -> Result<PathBuf> {
-    if !project.is_empty() {
-        let store = omgui_projects::FileSettingsStore::in_data_dir(lease.data_dir());
-        crate::notes::require_project(lease, &store, project)?;
-        let folder = store.load(project).map_err(|e| operation_error("Read project folder", e))?.folder;
-        if let Some(folder) = folder.filter(|folder| folder.is_absolute() && folder.is_dir()) { return Ok(folder); }
+    if project.is_empty() {
+        return omgui_util::fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"));
     }
-    omgui_util::fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))
+    project_folder(lease, project)?.ok_or_else(|| Error::from_reason("Choose a project with an existing local folder."))
 }
 
 // ---- Snapshot ----
@@ -619,7 +631,7 @@ fn issued_grants(data_dir: &Path) -> std::result::Result<Vec<IssuedRecord>, Stri
 
 #[napi]
 pub(crate) async fn tools_snapshot(data_dir: String, project: String, harness: Option<String>) -> Result<String> {
-    if let Some(id) = &harness && find(id).is_none() { return Err(invalid("Unknown harness")); }
+    if let Some(id) = &harness && find(registry_id(id)).is_none() { return Err(invalid("Unknown harness")); }
     let lease = Lease::acquire(data_dir).await?;
     let runtime = lease.tools();
     let registry = runtime.mcp_registry(lease.data_dir()).await;
@@ -632,6 +644,9 @@ pub(crate) async fn tools_snapshot(data_dir: String, project: String, harness: O
         let project = tool_project(&lease, &config, &project)?;
         let settings = config.project_tools(&project);
         let mut projects: BTreeSet<String> = config.projects.keys().cloned().collect();
+        let store = omgui_projects::FileSettingsStore::in_data_dir(lease.data_dir());
+        projects.extend(store.note_projects().map_err(|error| operation_error("List projects", error))?
+            .into_iter().filter(|name| crate::notes::valid_project(name)));
         projects.insert(project.clone());
         projects.remove("");
         let statuses = runtime.sandbox_statuses(&config.sandbox);
@@ -780,7 +795,7 @@ pub(crate) async fn tools_import_scan(data_dir: String, project: String) -> Resu
     let names: BTreeSet<String> = registry.specs().await.into_iter().map(|spec| spec.name).collect();
     let (found, errors) = blocking(move || {
         let home = omgui_util::fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
-        let project = (!project.is_empty()).then(|| plugin_cwd(&lease, &project)).transpose()?.filter(|folder| folder != &home);
+        let project = if project.is_empty() { None } else { project_folder(&lease, &project)?.filter(|folder| folder != &home) };
         let (found, errors) = import::scan(&import::defaults(&home, project.as_deref()));
         let mut notes: Vec<String> = errors.iter().map(|error| format!("{}: {}", error.file.display(), error.message)).collect();
         notes.extend(found.iter().filter_map(|entry| entry.spec.as_ref().err().map(|reason| format!("{} in {}: {reason}", entry.name, entry.file.display()))));
@@ -1117,6 +1132,7 @@ fn plugin_view(id: &str, plugin: &Plugin) -> PluginView {
         source: plugin.source.as_ref().map(ToString::to_string),
         installed: match plugin.installed {
             Installed::No => "no",
+            Installed::Configured => "configured",
             Installed::Yes { enabled: Some(true) } => "enabled",
             Installed::Yes { enabled: Some(false) } => "disabled",
             Installed::Yes { enabled: None } => "installed",
@@ -1146,12 +1162,17 @@ pub(crate) async fn tools_plugins(data_dir: String, harness: String, project: St
         rows: listing.rows.iter().map(|plugin| plugin_view(id, plugin)).collect(), notices: listing.notices.clone(),
         capabilities: capabilities(id, None),
     };
-    runtime.listings.locked().insert((id, available), (cwd, listing));
+    let mut listings = runtime.listings.locked();
+    let key = (id, available, cwd);
+    listings.retain(|(cached, _)| cached != &key);
+    listings.push_back((key, listing));
+    if listings.len() > MAX_PLUGIN_LISTINGS { listings.pop_front(); }
     encode(view)
 }
 
 fn find_plugin(listings: &Listings, id: &'static str, cwd: &Path, plugin: &str, scope: Option<&str>) -> Option<Plugin> {
-    [false, true].into_iter().filter_map(|available| listings.get(&(id, available)).filter(|(at, _)| at == cwd))
+    [false, true].into_iter()
+        .filter_map(|want| listings.iter().find(|((cached, available, at), _)| *cached == id && *available == want && at == cwd))
         .flat_map(|(_, listing)| listing.rows.iter())
         .find(|row| row.id == plugin && row.scope.as_deref() == scope).cloned()
 }
@@ -1173,13 +1194,16 @@ pub(crate) async fn tools_plugin_details(data_dir: String, harness: String, proj
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ActionRequest { harness: String, kind: String, target: String, scope: Option<String> }
+struct ActionRequest { harness: String, kind: String, target: String, scope: Option<String>, previous: Option<String> }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PreviewView { id: u64, harness: String, label: String, kind: &'static str, title: &'static str, command: String, cwd: String, effects: Vec<String>, warnings: Vec<String> }
+struct PreviewView {
+    id: u64, harness: String, label: String, kind: &'static str, title: &'static str, operation: &'static str,
+    command: String, cwd: String, effects: Vec<String>, warnings: Vec<String>, reload: Option<String>,
+}
 
-fn plugin_action(request: ActionRequest) -> Result<PluginAction> {
+fn plugin_action(request: ActionRequest) -> Result<(PluginAction, Option<String>)> {
     let harness = plugin_harness(&request.harness)?;
     let kind = match request.kind.as_str() {
         "addMarketplace" => ActionKind::AddMarketplace,
@@ -1193,34 +1217,53 @@ fn plugin_action(request: ActionRequest) -> Result<PluginAction> {
     let target = request.target.trim().to_owned();
     plugin_text(&target)?;
     if let Some(scope) = &request.scope { plugin_text(scope)?; }
-    Ok(PluginAction { harness: harness.to_owned(), kind, target, scope: request.scope })
+    match (harness, kind, request.previous.as_deref()) {
+        (OPENCODE, ActionKind::Update, Some(previous)) => plugin_text(previous)?,
+        (OPENCODE, ActionKind::Update, None) => return Err(invalid("Select the existing OpenCode package to update.")),
+        (_, _, Some(_)) => return Err(invalid("A previous package is only valid for an OpenCode update.")),
+        (_, _, None) => {}
+    }
+    Ok((PluginAction { harness: harness.to_owned(), kind, target, scope: request.scope }, request.previous))
 }
 
-/// Plan a native plugin action without running it. The plan replaces any earlier one.
+/// Plan without changing harness state. The opaque plan stays tied to the workspace shown in review.
 #[napi]
 pub(crate) async fn tools_plugin_preview(data_dir: String, project: String, action: String) -> Result<String> {
-    let action = plugin_action(decode(&action)?)?;
+    let (action, previous) = plugin_action(decode(&action)?)?;
     let lease = Lease::acquire(data_dir).await?;
     let runtime = lease.tools();
     if runtime.running.load(Ordering::Acquire) { return Err(Error::from_reason("Another plugin action is running")); }
-    let acting = action.harness.clone();
-    let (cwd, program) = blocking(move || {
+    if project.is_empty() && matches!(action.scope.as_deref(), Some("project" | "local")) {
+        return Err(invalid("Choose a project before planning a project-scoped action."));
+    }
+    let runtime_for_preview = runtime.clone();
+    let (project, preview) = blocking(move || {
         let cwd = plugin_cwd(&lease, &project)?;
-        Ok((cwd, program(&load_config(lease.data_dir())?, &acting)))
+        let program = program(&load_config(lease.data_dir())?, &action.harness);
+        let row_identity = match (action.harness.as_str(), action.kind) {
+            (AGY, kind) if kind != ActionKind::Install => Some((AGY, action.target.as_str())),
+            (OPENCODE, ActionKind::Remove) => Some((OPENCODE, action.target.as_str())),
+            (OPENCODE, ActionKind::Update) => previous.as_deref().map(|previous| (OPENCODE, previous)),
+            _ => None,
+        };
+        let row = row_identity.and_then(|(id, target)| {
+            find_plugin(&runtime_for_preview.listings.locked(), id, &cwd, target, action.scope.as_deref())
+        });
+        let preview = harness::preview_with_row(action, &program, &cwd, row).map_err(Error::from_reason)?;
+        Ok((project, preview))
     }).await?;
-    let row = (action.harness == AGY && action.kind != ActionKind::Install)
-        .then(|| find_plugin(&runtime.listings.locked(), AGY, &cwd, &action.target, action.scope.as_deref())).flatten();
-    let preview = harness::preview_with_row(action, &program, &cwd, row).map_err(Error::from_reason)?;
     let id = runtime.next();
     let planned = preview.action();
     let view = PreviewView {
         id, harness: planned.harness.clone(), label: harness_label(&planned.harness).to_owned(), kind: action_id(planned.kind), title: planned.kind.label(),
+        operation: if planned.harness == OPENCODE { "config" } else { "command" },
         command: preview.command(), cwd: preview.cwd().display().to_string(), effects: preview.effects().to_vec(), warnings: preview.warnings().to_vec(),
+        reload: preview.reload().map(str::to_owned),
     };
     let mut plans = runtime.preview.locked();
     let now = Instant::now();
-    plans.retain(|_, (at, _)| now.duration_since(*at) < PREVIEW_TTL);
-    plans.insert(id, (now, preview));
+    plans.retain(|_, (at, _, _)| now.duration_since(*at) < PREVIEW_TTL);
+    plans.insert(id, (now, project, preview));
     while plans.len() > MAX_PLANS {
         let Some(oldest) = plans.keys().next().copied() else { break };
         plans.remove(&oldest);
@@ -1248,24 +1291,31 @@ impl Drop for Running<'_> { fn drop(&mut self) { self.0.store(false, Ordering::R
 pub(crate) async fn tools_plugin_run(data_dir: String, id: u32) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let runtime = lease.tools();
-    let config = load_config(lease.data_dir())?;
-    drop(lease);
-    let preview = {
+    let (project, preview) = {
         if runtime.running.load(Ordering::Acquire) { return Err(Error::from_reason("Another plugin action is running")); }
         let planned = runtime.preview.locked().remove(&u64::from(id));
         match planned {
-            Some((at, preview)) if at.elapsed() < PREVIEW_TTL => preview,
+            Some((at, project, preview)) if at.elapsed() < PREVIEW_TTL => (project, preview),
             Some(_) => return Err(Error::from_reason("Plan the plugin action again")),
             None => return Err(Error::from_reason("Plan the plugin action again")),
         }
     };
     if runtime.running.swap(true, Ordering::AcqRel) { return Err(Error::from_reason("Another plugin action is running")); }
     let _running = Running(&runtime.running);
-    if preview.action().harness == AGY && harness::agy_executable(&program(&config, AGY)).as_deref() != Ok(preview.program()) {
-        return Err(Error::from_reason("The Antigravity executable changed. Plan the action again."));
+    let cwd = plugin_cwd(&lease, &project)?;
+    if cwd != preview.cwd() {
+        return Err(Error::from_reason("The project folder changed. Plan the action again."));
+    }
+    let config = (preview.action().harness == AGY).then(|| load_config(lease.data_dir())).transpose()?;
+    drop(lease);
+    if let Some(config) = config {
+        if harness::agy_executable(&program(&config, AGY)).as_deref() != Ok(preview.program()) {
+            return Err(Error::from_reason("The Antigravity executable changed. Plan the action again."));
+        }
     }
     let outcome = harness::run(preview).await;
-    runtime.listings.locked().retain(|(harness, _), _| *harness != outcome.action.harness);
+    let project_only = matches!(outcome.action.scope.as_deref(), Some("project" | "local"));
+    runtime.listings.locked().retain(|((harness, _, folder), _)| *harness != outcome.action.harness || project_only && folder != &cwd);
     encode(OutcomeView { harness: outcome.action.harness, ok: outcome.ok, summary: outcome.summary, code: outcome.code, stderr: outcome.stderr, reload: outcome.reload })
 }
 

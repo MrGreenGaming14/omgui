@@ -30,3 +30,13 @@ test('host limits reject invalid grants before a confirmation and count UTF-8 by
     assert.throws(() => save(invalid), TypeError);
   }
 });
+
+test('an OpenCode update is bound to the selected configured row and replacement source', () => {
+  const update = {harness: 'opencode', kind: 'update', scope: 'project', target: '@example/plugin@1.2.3', previous: 'opencode:edit:abcd'};
+  const preview = (action: unknown) => toolsRequests.toolsPluginPreview.parse(['Orchard', action]);
+  assert.deepEqual(preview(update), ['Orchard', update]);
+  const {previous: _previous, ...withoutRow} = update;
+  assert.throws(() => preview(withoutRow), /plugin action/);
+  assert.throws(() => preview({...update, harness: 'codex'}), /plugin action/);
+  assert.throws(() => preview({...update, kind: 'install'}), /plugin action/);
+});

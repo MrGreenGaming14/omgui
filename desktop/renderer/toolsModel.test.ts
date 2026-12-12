@@ -120,6 +120,15 @@ test('component totals only count uninspected matches and distinguish scopes bef
   assert.deepEqual(shownPlugins('claude', [local], [], skills, '', inspected), {rows: [], groups: [], uninspected: 1});
 });
 
+test('a configured OpenCode package is discoverable without claiming it was loaded', () => {
+  const configured = row('@sample/plugin@1.0.0', {installed: 'configured', scope: 'project', catalog: 'npm'});
+  assert.match(installedLabel(configured), /load not verified/);
+  assert.deepEqual(shownPlugins('opencode', [configured], [], {...NO_FILTERS, state: 'configured'}, '@sample/plugin', {}).rows, [configured]);
+  for (const state of ['installed', 'missing'] as const) {
+    assert.deepEqual(shownPlugins('opencode', [configured], [], {...NO_FILTERS, state}, '', {}).rows, []);
+  }
+});
+
 test('actions pick the scope their harness supports before anything is previewed', () => {
   const plugin = row('one', {scope: 'project'});
   assert.deepEqual(actionFor('codex', plugin, 'install'), {harness: 'codex', kind: 'install', target: 'one', scope: 'user'});
