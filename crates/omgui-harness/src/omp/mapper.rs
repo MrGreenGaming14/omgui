@@ -11,6 +11,7 @@ use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
+use std::sync::Arc;
 
 pub const COMMANDS: &str = "available_commands_update";
 pub const COMMANDS_SINCE: &str = "x-omgui-host-omp-commands-since";
@@ -58,6 +59,14 @@ pub struct Reply {
     pub steer: Option<String>,
 }
 
+#[derive(Debug)]
+struct TextBlock {
+    message: Option<Arc<str>>,
+    index: u32,
+    node: NodeId,
+    text: String,
+}
+
 #[derive(Debug, Default)]
 struct Open {
     primary: Option<String>,
@@ -68,19 +77,63 @@ struct Open {
     /// native task tool's structured feed apart from unrelated tool results.
     tools: HashMap<String, String>,
     pending_calls: HashSet<NodeId>,
-    messages: HashMap<String, NodeId>,
+    /// Usage belongs to the last inserted block even after its stream has ended.
+    last_block: HashMap<Arc<str>, NodeId>,
+    last_anonymous: Option<NodeId>,
     jobs: HashMap<String, NodeId>,
     decisions: HashMap<String, NodeId>,
     requests: HashMap<NodeId, UiRequest>,
-    blocks: HashMap<u32, String>,
+    blocks: Vec<TextBlock>,
+    /// A message_end can precede the final delta or corrected text_end. These
+    /// blocks still accept content but no longer participate in settlement.
+    late_blocks: Vec<TextBlock>,
     tool_blocks: HashMap<u32, String>,
-    text: HashMap<String, String>,
     inputs: HashMap<String, ToolInput>,
     closed: HashSet<NodeId>,
     typed: Option<String>,
 }
 
 impl Open {
+    fn text_block(&mut self, w: &DomWriter, message: Option<&str>, current: Option<&str>, index: u32) -> Result<Option<(&mut Vec<TextBlock>, usize)>> {
+        let find = |blocks: &[TextBlock]| {
+            let exact = message.or(current).and_then(|id| blocks.iter().rposition(|b| b.index == index && b.message.as_deref() == Some(id)));
+            // An untagged continuation can follow a user echo that changed current_message.
+            exact.or_else(|| if message.is_none() { blocks.iter().rposition(|b| b.index == index) } else { None })
+        };
+        if let Some(i) = find(&self.blocks) {
+            return Ok(Some((&mut self.blocks, i)));
+        }
+        if let Some(i) = find(&self.late_blocks) {
+            return Ok(Some((&mut self.late_blocks, i)));
+        }
+        // The first ID may arrive on a delta or end. Prefer an exact match above,
+        // even a late one, before assigning the anonymous slot at this index.
+        if let Some(id) = message {
+            for blocks in [&mut self.blocks, &mut self.late_blocks] {
+                if let Some(i) = blocks.iter().position(|b| b.index == index && b.message.is_none()) {
+                    let block = &mut blocks[i];
+                    w.set(block.node, attr::ID, id)?;
+                    let id = Arc::<str>::from(id);
+                    block.message = Some(id.clone());
+                    if self.last_anonymous == Some(block.node) {
+                        self.last_anonymous = None;
+                    }
+                    self.last_block.entry(id).and_modify(|last| *last = (*last).max(block.node)).or_insert(block.node);
+                    return Ok(Some((blocks, i)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn settle_blocks(&mut self, w: &DomWriter, status: MessageStatus) -> Result<()> {
+        for block in self.blocks.drain(..) {
+            w.set(block.node, attr::STATUS, status)?;
+        }
+        self.late_blocks.clear();
+        Ok(())
+    }
+
     fn insert(&mut self, w: &DomWriter, turn: Option<NodeId>, draft: Draft) -> Result<NodeId> {
         let direct = matches!(&draft, Draft::Insert { parent, .. } if Some(*parent) == turn);
         let node = w.commit(draft)?;
@@ -529,21 +582,28 @@ impl Mapper {
     }
 
     fn message_end(&mut self, w: &DomWriter, message: &Json, message_id: Option<&str>) -> Result<()> {
-        let prefix = format!("{}:", message_id.or(self.current_message.as_deref()).unwrap_or(""));
+        let id = message_id.or(self.current_message.as_deref());
+        let assistant = message["role"] == "assistant";
+        if id.is_none() && !assistant { return Ok(()) }
         let status = match message["stopReason"].as_str() {
             Some("aborted") => MessageStatus::Cancelled,
             Some("error") => MessageStatus::Error,
             _ => MessageStatus::Done,
         };
-        let blocks: Vec<NodeId> = self.open.messages.iter().filter(|(key, _)| key.starts_with(&prefix)).map(|(_, id)| *id).collect();
-        for id in blocks.iter().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>() {
-            self.close(w, id, status)?;
+        for i in (0..self.open.blocks.len()).rev() {
+            if self.open.blocks[i].message.as_deref() == id {
+                w.set(self.open.blocks[i].node, attr::STATUS, status)?;
+                self.open.late_blocks.push(self.open.blocks.remove(i));
+            }
         }
-        if message["role"] == "assistant" {
-            self.current_message = None;
-            if let (Some(target), Some(attrs)) = (blocks.into_iter().max().or(self.turn()), usage(message)) {
+        if assistant {
+            let anonymous = if id.is_none() { self.open.last_anonymous.take() } else { None };
+            if let Some(attrs) = usage(message)
+                && let Some(target) = id.and_then(|id| self.open.last_block.get(id).copied()).or(anonymous).or(self.turn())
+            {
                 self.insert(w, target, K::Usage, attrs, "")?;
             }
+            self.current_message = None;
         }
         Ok(())
     }
@@ -728,35 +788,39 @@ impl Mapper {
     }
 
     fn assistant(&mut self, w: &DomWriter, event: &AssistantEvent, message_id: Option<&str>) -> Result<()> {
-        let prefix = message_id.or(self.current_message.as_deref()).unwrap_or("assistant").to_owned();
         match event {
             AssistantEvent::TextStart { content_index } | AssistantEvent::ThinkingStart { content_index } => {
-                if self.open.blocks.contains_key(content_index) {
+                let id = message_id.or(self.current_message.as_deref());
+                if self.open.blocks.iter().any(|b| b.index == *content_index && b.message.as_deref() == id) {
                     return Ok(());
                 }
-                let key = format!("{prefix}:{content_index}");
-                self.open.blocks.insert(*content_index, key.clone());
+                // A restart supersedes the previous generation, including its pending correction.
+                self.open.late_blocks.retain(|b| b.index != *content_index || b.message.as_deref() != id);
+                let id = id.map(Arc::<str>::from);
                 let kind = if matches!(event, AssistantEvent::ThinkingStart { .. }) { MessageKind::Thinking } else { MessageKind::Text };
                 let turn = self.ensure_turn(w)?;
-                let attrs = [(attr::ROLE, "assistant"), (attr::KIND, kind.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::ID, prefix.as_str())];
+                let attrs = [(attr::ROLE, "assistant"), (attr::KIND, kind.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::ID, id.as_deref().unwrap_or("assistant"))];
                 let node = self.insert(w, turn, K::Message, attrs, "")?;
-                self.open.messages.insert(key, node);
+                if let Some(id) = &id {
+                    self.open.last_block.insert(id.clone(), node);
+                } else {
+                    self.open.last_anonymous = Some(node);
+                }
+                self.open.blocks.push(TextBlock { message: id, index: *content_index, node, text: String::new() });
             }
             AssistantEvent::TextDelta { content_index, delta } | AssistantEvent::ThinkingDelta { content_index, delta } => {
-                let Some(key) = self.open.blocks.get(content_index) else { return Ok(()) };
-                self.open.text.entry(key.clone()).or_default().push_str(delta);
-                if let Some(node) = self.open.messages.get(key) {
-                    w.append(*node, delta.as_str())?;
-                }
+                let Some((blocks, i)) = self.open.text_block(w, message_id, self.current_message.as_deref(), *content_index)? else { return Ok(()) };
+                let block = &mut blocks[i];
+                block.text.push_str(delta);
+                w.append(block.node, delta.as_str())?;
             }
             AssistantEvent::TextEnd { content_index, content } | AssistantEvent::ThinkingEnd { content_index, content } => {
-                let Some(key) = self.open.blocks.remove(content_index) else { return Ok(()) };
-                let old = self.open.text.remove(&key).unwrap_or_default();
-                let Some(node) = self.open.messages.get(&key).copied() else { return Ok(()) };
-                if old != *content {
-                    w.set(node, TEXT, content.as_str())?;
+                let Some((blocks, i)) = self.open.text_block(w, message_id, self.current_message.as_deref(), *content_index)? else { return Ok(()) };
+                let block = blocks.remove(i);
+                if block.text != *content {
+                    w.set(block.node, TEXT, content.as_str())?;
                 }
-                self.close(w, node, MessageStatus::Done)?;
+                w.set(block.node, attr::STATUS, MessageStatus::Done)?;
             }
             AssistantEvent::ToolcallStart { content_index, block, partial } => {
                 let block = block.as_ref().or_else(|| partial.as_ref().and_then(|p| p["content"].get(*content_index as usize)));
@@ -795,11 +859,8 @@ impl Mapper {
             }
             AssistantEvent::Done | AssistantEvent::Error => {
                 let status = if matches!(event, AssistantEvent::Error) { MessageStatus::Error } else { MessageStatus::Done };
-                self.open.blocks.clear();
                 self.open.tool_blocks.clear();
-                for id in self.open.messages.values().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>() {
-                    self.close(w, id, status)?;
-                }
+                self.open.settle_blocks(w, status)?;
             }
             AssistantEvent::Other => {}
         }
@@ -1277,8 +1338,8 @@ impl Mapper {
         if let Some(id) = open.primary.take() {
             self.delivered.insert(id, DeliveredPrompt::Primary(turn));
         }
+        open.settle_blocks(w, message)?;
         let still = |map: &HashMap<String, NodeId>| map.values().copied().filter(|id| !open.closed.contains(id)).collect::<Vec<_>>();
-        still(&open.messages).into_iter().try_for_each(|id| w.set(id, attr::STATUS, message))?;
         let (call_status, job_status) = if status == TurnStatus::Error {
             (CallStatus::Error, JobStatus::Error)
         } else {

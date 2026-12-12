@@ -9,6 +9,97 @@ fn setup() -> (MemorySink, Mapper) {
 }
 
 #[test]
+fn late_text_and_usage_follow_the_message_not_the_content_index() {
+    let (sink, mut mapper) = setup();
+    let w = DomWriter::new(&sink);
+    let update = |id: &str, event: Json| json!({
+        "type":"message_update","messageId":id,"message":{"role":"assistant"},"assistantMessageEvent":event
+    });
+    let end = |id: &str, output: i64| json!({
+        "type":"message_end","messageId":id,"message":{"role":"assistant","usage":{"output":output}}
+    });
+    for frame in [
+        update("m", json!({"type":"text_start","contentIndex":0})),
+        update("m", json!({"type":"text_delta","contentIndex":0,"delta":"draft"})),
+        update("m:2", json!({"type":"text_start","contentIndex":0})),
+        end("m", 3),
+        update("m:2", json!({"type":"text_delta","contentIndex":0,"delta":"second"})),
+        update("m", json!({"type":"text_end","contentIndex":0,"content":"corrected"})),
+        update("m:2", json!({"type":"done"})),
+        end("m:2", 5),
+        update("m", json!({"type":"text_start","contentIndex":0})),
+        update("m", json!({"type":"text_end","contentIndex":0,"content":"again"})),
+        update("m", json!({"type":"done"})),
+        end("m", 7),
+    ] {
+        mapper.apply(Input::Frame(Incoming::from_json(frame)), &w).unwrap();
+    }
+    mapper.settle(&w).unwrap();
+    let dom = sink.dom();
+    for (text, id, output) in [("corrected", "m", 3), ("second", "m:2", 5), ("again", "m", 7)] {
+        let node = dom.iter().find(|node| node.kind == K::Message && node.text == text).unwrap();
+        assert_eq!(node.str_attr(attr::ID), Some(id));
+        assert_eq!(node.str_attr(attr::STATUS), Some("done"));
+        let usage = dom.children_of_kind(node.id, K::Usage).next().unwrap();
+        assert_eq!(usage.int_attr(attr::OUTPUT_TOKENS), Some(output));
+    }
+}
+
+#[test]
+fn anonymous_start_binds_to_the_first_tagged_continuation() {
+    let (sink, mut mapper) = setup();
+    let w = DomWriter::new(&sink);
+    mapper.assistant(&w, &AssistantEvent::TextStart { content_index: 0 }, None).unwrap();
+    for (id, delta) in [(None, "a"), (Some("m"), "b"), (Some("other"), "wrong"), (None, "c")] {
+        mapper.assistant(&w, &AssistantEvent::TextDelta { content_index: 0, delta: delta.into() }, id).unwrap();
+    }
+    assert!(sink.dom().iter().any(|node| node.kind == K::Message && node.text == "abc"));
+    mapper.assistant(&w, &AssistantEvent::TextEnd { content_index: 0, content: "corrected".into() }, Some("m")).unwrap();
+    mapper.message_end(&w, &json!({"role":"assistant","usage":{"output":3}}), Some("m")).unwrap();
+    let dom = sink.dom();
+    let node = dom.iter().find(|node| node.kind == K::Message && node.text == "corrected").unwrap();
+    assert_eq!(node.str_attr(attr::ID), Some("m"));
+    assert_eq!(dom.children_of_kind(node.id, K::Usage).next().unwrap().int_attr(attr::OUTPUT_TOKENS), Some(3));
+}
+
+#[test]
+fn restarting_a_message_slot_retires_older_late_corrections() {
+    let (sink, mut mapper) = setup();
+    let w = DomWriter::new(&sink);
+    for delta in ["first", "second", "third"] {
+        mapper.assistant(&w, &AssistantEvent::TextStart { content_index: 0 }, Some("m")).unwrap();
+        mapper.assistant(&w, &AssistantEvent::TextDelta { content_index: 0, delta: delta.into() }, Some("m")).unwrap();
+        mapper.message_end(&w, &json!({"role":"assistant"}), Some("m")).unwrap();
+    }
+    for content in ["corrected", "duplicate"] {
+        mapper.assistant(&w, &AssistantEvent::TextEnd { content_index: 0, content: content.into() }, Some("m")).unwrap();
+    }
+    let dom = sink.dom();
+    for text in ["first", "second", "corrected"] {
+        assert!(dom.iter().any(|node| node.kind == K::Message && node.text == text));
+    }
+}
+
+#[test]
+fn terminal_events_settle_only_still_streaming_blocks() {
+    let (sink, mut mapper) = setup();
+    let w = DomWriter::new(&sink);
+    for id in ["aborted", "failed", "unfinished"] {
+        mapper.assistant(&w, &AssistantEvent::TextStart { content_index: 0 }, Some(id)).unwrap();
+        match id {
+            "aborted" => mapper.message_end(&w, &json!({"role":"assistant","stopReason":"aborted"}), Some(id)).unwrap(),
+            "failed" => mapper.assistant(&w, &AssistantEvent::Error, Some(id)).unwrap(),
+            _ => mapper.finish(&w, TurnStatus::Done).unwrap(),
+        }
+    }
+    let dom = sink.dom();
+    for (id, status) in [("aborted", "cancelled"), ("failed", "error"), ("unfinished", "done")] {
+        let node = dom.iter().find(|node| node.str_attr(attr::ID) == Some(id)).unwrap();
+        assert_eq!(node.str_attr(attr::STATUS), Some(status));
+    }
+}
+
+#[test]
 fn only_live_evidence_breaks_a_tie_between_reused_run_ids() {
     let (sink, mut mapper) = setup();
     let mut send = |ts, frame| {
