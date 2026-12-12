@@ -9,6 +9,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -66,5 +67,4 @@ windows-sys = { version = "0.61", features = [
 napi-build = "2"
 
 [dev-dependencies]
-async-trait.workspace = true
 omgui-harness = { workspace = true, features = ["testing"] }

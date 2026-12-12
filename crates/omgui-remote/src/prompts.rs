@@ -34,6 +34,13 @@ pub struct ApprovalRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalApproval {
+    pub session_id: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Approval {
     AllowOnce,
     AllowSession,
@@ -55,6 +62,17 @@ impl Approval {
 pub enum Prompt {
     HostKey(HostKeyPrompt),
     Approval(ApprovalRequest),
+    LocalApproval(LocalApproval),
+}
+
+impl Prompt {
+    pub fn approval_session(&self) -> Option<&str> {
+        match self {
+            Self::HostKey(_) => None,
+            Self::Approval(request) => Some(&request.session_id),
+            Self::LocalApproval(request) => Some(&request.session_id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +146,7 @@ impl PromptQueue {
     }
 
     pub fn deny_session(&self, session_id: &str) {
-        for view in self.pending().into_iter().filter(|v| matches!(&v.prompt, Prompt::Approval(r) if r.session_id == session_id)) {
+        for view in self.pending().into_iter().filter(|v| v.prompt.approval_session() == Some(session_id)) {
             self.answer(view.id, Approval::Deny { reason: Some("the session ended".into()) });
         }
     }
@@ -139,5 +157,9 @@ impl PromptQueue {
 
     pub(crate) async fn approve(&self, request: ApprovalRequest) -> Approval {
         self.ask(Prompt::Approval(request)).await.unwrap_or(Approval::Deny { reason: Some("no answer".into()) })
+    }
+
+    pub async fn confirm_local(&self, request: LocalApproval) -> bool {
+        matches!(self.ask(Prompt::LocalApproval(request)).await, Some(Approval::AllowOnce))
     }
 }

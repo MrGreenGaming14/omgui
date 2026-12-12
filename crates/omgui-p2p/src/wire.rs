@@ -79,6 +79,7 @@ macro_rules! frame {
 
 messages! {
     Ack { #[prost(string, tag = "1")] error: String }
+    ViewSurface { #[prost(string, tag = "1")] uri: String }
     ProtocolVersion { #[prost(string, tag = "1")] name: String, #[prost(uint32, tag = "2")] version: u32 }
     Hello {
         #[prost(string, tag = "1")] app_version: String,
@@ -154,10 +155,11 @@ frame!(ControlFrame, Control, "Control", "1, 2, 3, 4, 5, 6, 7" {
     GrantRenewalResult(GrantRenewalResult) = "5", GrantRevocation(GrantRevocation) = "6", Ack(Ack) = "7",
 });
 
-frame!(Frame, Body, "Body", "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12" {
+frame!(Frame, Body, "Body", "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13" {
     Subscribe(Subscribe) = "1", Update(WireUpdate) = "2", Drive(Drive) = "3", Challenge(Challenge) = "4",
     Present(Present) = "5", ListSessions(ListSessions) = "6", SessionList(SessionList) = "7", Seed(Seed) = "8",
     DriveResult(DriveResult) = "9", Prompt(Prompt) = "10", Ack(Ack) = "11", Answer(Answer) = "12",
+    ViewSurface(ViewSurface) = "13",
 });
 
 impl Envelope for FolderReply {

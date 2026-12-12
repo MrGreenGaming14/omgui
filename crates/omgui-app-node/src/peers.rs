@@ -194,6 +194,7 @@ async fn start(lease: &Lease, app: &Application, inner: &mut Inner) -> Result<()
     inner.system_tailscale = system_tailscale;
     inner.application = Some(app.clone());
     inner.started = true;
+    crate::surfaces::peer_docker::register(app, lease.data_dir());
     inner.start_error = app.start_peer_node(node, &identity, key_source, grants).await.err().map(|error| error.to_string());
     Ok(())
 }
@@ -237,7 +238,8 @@ impl Permission {
             (Resource::Folder { .. } | Resource::Ssh { .. }, Self::View) => &[A::Read],
             (Resource::Folder { .. }, Self::Drive) => &[A::Read, A::Write],
             (Resource::Ssh { .. }, Self::Drive) => &[A::Read, A::Write, A::Exec],
-            (Resource::Folder { .. } | Resource::Ssh { .. } | Resource::Surface { .. }, Self::Suggest | Self::Fork) => return None,
+            (Resource::Surface { .. }, right) if right != Self::View => return None,
+            (Resource::Folder { .. } | Resource::Ssh { .. }, Self::Suggest | Self::Fork) => return None,
             (_, Self::View) => &[A::View],
             (_, Self::Suggest) => &[A::Suggest],
             (_, Self::Drive) => &[A::Drive],
@@ -466,8 +468,8 @@ fn resource_key(resource: &Resource) -> String {
     serde_json::to_string(resource).unwrap_or_default()
 }
 
-/// Grantable resources: the node's own plus configured SSH hosts, like the native panel.
-fn resources(node: &Node, config: &omgui_settings::app::Config) -> Vec<(Resource, String)> {
+/// Grantable resources: the node's own, configured SSH hosts, and open Docker views.
+fn resources(node: &Node, config: &omgui_settings::app::Config, data_dir: &Path) -> Vec<(Resource, String)> {
     let mut out = node.resources();
     for host in config.remote_hosts.keys() {
         let resource = Resource::Ssh { host: host.clone() };
@@ -476,6 +478,7 @@ fn resources(node: &Node, config: &omgui_settings::app::Config) -> Vec<(Resource
             out.push((resource, label));
         }
     }
+    out.extend(crate::surfaces::peer_docker::resources(data_dir));
     out
 }
 
@@ -558,7 +561,7 @@ async fn snapshot(lease: &Lease, app: &Application, slot: &Slot) -> Result<Value
     let remote = app.cached_remote_sessions();
     let peers = node.peers();
     let online = |key: NodeId| peers.iter().any(|peer| peer.key == key && peer.online);
-    let resources = resources(&node, &config);
+    let resources = resources(&node, &config, lease.data_dir());
     let key_source = match &status.key_source {
         KeySource::Keychain => "OS keychain".to_owned(),
         KeySource::File { path, keychain_error } => format!("{} (keychain unavailable: {keychain_error})", path.display()),
@@ -778,7 +781,7 @@ async fn peers_issue_grant(data_dir: String, input: String, chosen_folder: Optio
         Resource::Folder { path: chosen_folder.ok_or_else(|| invalid("Choose a folder to share first"))? }
     } else {
         let config = load_config(&lease).await?;
-        resources(&node, &config).into_iter().map(|(resource, _)| resource).find(|resource| resource_key(resource) == input.resource)
+        resources(&node, &config, lease.data_dir()).into_iter().map(|(resource, _)| resource).find(|resource| resource_key(resource) == input.resource)
             .ok_or_else(|| Error::from_reason("This resource is no longer available"))?
     };
     if matches!(resource, Resource::Ssh { .. }) && !input.ssh_confirmed {

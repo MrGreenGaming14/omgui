@@ -381,7 +381,7 @@ async fn added_protocols_serve_only_peers_with_a_covering_grant() {
         }
         .boxed()
     };
-    owner.node.add_protocol(AddedProtocol { name: "omgui-echo", version: 1, required: required.clone(), handler: Arc::new(echo) });
+    owner.node.add_protocol(AddedProtocol { name: "omgui-echo", version: 1, handler: omgui_p2p::ProtocolHandler::Fixed { required: required.clone(), serve: Arc::new(echo) } });
     owner.node.stop().await;
     owner.node.start().await.unwrap();
     assert!(owner.node.resources().iter().any(|(resource, label)| *resource == Resource::Sandbox && *label == omgui_p2p::resource_label(&Resource::Sandbox)));
@@ -403,6 +403,37 @@ async fn added_protocols_serve_only_peers_with_a_covering_grant() {
 
     owner.node.revoke_grant(&id).await.unwrap();
     assert!(guest.node.open_stream(owner.node.key(), "omgui-echo", 1).await.is_err());
+
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docker_surface_views_require_the_exact_unrevoked_grant() {
+    use omgui_contracts_base::surface::SurfaceUri;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (owner, guest) = (peer("owner-box").await, peer("guest-box").await);
+    let uri: SurfaceUri = "surface://docker/containers".parse().unwrap();
+    let sister: SurfaceUri = "surface://docker/logs/another".parse().unwrap();
+    owner.node.add_protocol(AddedProtocol {
+        name: "omgui-docker-view", version: 1,
+        handler: omgui_p2p::ProtocolHandler::SurfaceView { server: "docker", serve: Arc::new(|_, uri, mut stream| async move {
+            stream.send.write_all(uri.as_str().as_bytes()).await.unwrap();
+            stream.send.shutdown().await.unwrap();
+        }.boxed()) },
+    });
+    owner.node.stop().await;
+    owner.node.start().await.unwrap();
+    meet(&owner.node, &guest.node).await;
+    let open = |uri| guest.node.open_surface_view(owner.node.key(), "omgui-docker-view", 1, uri);
+    assert!(open(&uri).await.is_err());
+    let id = grant(&owner.node, &guest.node, Resource::Surface { uri: uri.to_string() }, Action::View).await;
+    eventually("the Docker view grant at the guest", || guest.node.shared_surfaces() == [(owner.node.key(), uri.clone())]).await;
+    assert!(open(&sister).await.is_err(), "a container list grant cannot open logs");
+    let mut view = open(&uri).await.unwrap();
+    let mut actual = String::new();
+    view.recv.read_to_string(&mut actual).await.unwrap();
+    assert_eq!(actual, uri.as_str());
+    owner.node.revoke_grant(&id).await.unwrap();
+    assert!(open(&uri).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

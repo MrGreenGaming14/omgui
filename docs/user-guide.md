@@ -193,6 +193,14 @@ For assistant Markdown, a PNG image reference and an ordinary link to the same P
 
 In the desktop workbench, choose **Add tile → Surfaces** from a pane's **+** menu. The tile shows the surfaces open for the selected session (and those shared with every session) as tabs, with **Open…** for the launcher and **Close** for the shown surface. The browser opens only http and https pages; **Open a file…** asks for the document or HTML file in the system's open dialog. Click a live browser or VNC surface to send it the pointer and keyboard; it follows the tile's size. Documents scroll and zoom in the tile, reload when the file changes on disk, follow links to other pages, and open web links in your browser. Surfaces stay open while you reload the window, detach the tile, or switch sessions; they close with **Close** or when the app quits. The desktop tile doesn't yet show slide animations, speaker notes or a document's source. Sessions whose harness takes MCP servers can open and drive these surfaces, so their agent's tabs appear here as they are opened.
 
+### Docker surfaces
+
+With a local Docker Engine running, choose **Surfaces → Open… → From MCP servers**. Open **Docker containers** for status, published ports and container actions; **Docker logs** follows the selected container and can scroll back; **Docker exec** opens a terminal. Opening the terminal tab alone does not run a shell. Restart, other container changes and starting a shell ask the local operator before contacting the Engine. Close the tab to disconnect its logs or terminal.
+
+The local `docker` MCP server gives supported local harness sessions the same surfaces and structured container, image, volume, network, logs, inspect and exec tools. The server uses the selected local Docker context, never a TCP or SSH daemon. Inspect omits environment values. Agent reads of log and terminal contents and requests to run or change anything require a local decision. OpenCode's shared MCP registrations do not receive the per-session Docker server.
+
+To let a peer see a Docker surface, open it, then grant **View** for that exact surface in **Peers**. The peer finds it under **From MCP servers**. The grant does not let the peer send input, start a shell, manage Docker, or open another container's surface. Close the owner tab or revoke the grant to stop new pictures. Share logs and terminal views only with peers who should see their output.
+
 ## Settings, profiles and themes
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.

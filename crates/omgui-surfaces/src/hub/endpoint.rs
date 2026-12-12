@@ -1,3 +1,4 @@
+use crate::docker::{self, Approve, Authorize};
 use crate::hub::mcp_surface::SurfaceMeta;
 use crate::hub::{SurfaceHub, tools};
 use base64::Engine;
@@ -37,6 +38,19 @@ struct Scoped {
     tools: ToolServer,
     hub: Arc<SurfaceHub>,
     scope: &'static str,
+    approval: Option<Approve>,
+    authorize: Option<Authorize>,
+}
+
+impl Scoped {
+    async fn check_access(&self, owner: Option<&str>, tool: &str) -> Result<(), ErrorData> {
+        if let Some(authorize) = &self.authorize {
+            let denied = |e: Error| ErrorData::invalid_request(e.msg, None);
+            self.hub.check_docker_owner(owner).map_err(denied)?;
+            authorize(owner.unwrap_or_default().to_owned(), tool.to_owned()).await.map_err(denied)?;
+        }
+        Ok(())
+    }
 }
 
 impl ServerHandler for Scoped {
@@ -49,11 +63,16 @@ impl ServerHandler for Scoped {
     }
 
     async fn call_tool(&self, r: CallToolRequestParams, c: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        self.check_access(owner_of(&c), &r.name).await?;
         self.tools.call_tool(r, c).await
     }
 
     async fn list_resources(&self, _: Option<PaginatedRequestParams>, c: RequestContext<RoleServer>) -> Result<ListResourcesResult, ErrorData> {
         let owner = owner_of(&c);
+        if self.scope == docker::SERVER_NAME {
+            self.check_access(owner, "surface_list").await?;
+            self.hub.refresh_docker().await;
+        }
         let listed = self.hub.list().await;
         let ours = listed.iter().filter(|l| l.info.uri.server() == self.scope && super::visible_to(l.owner.as_deref(), owner));
         let resources = ours.filter_map(|l| serde_json::from_value::<Resource>(resource(&l.info)).ok());
@@ -67,6 +86,12 @@ impl ServerHandler for Scoped {
             return Err(not_found());
         }
         let owner = owner_of(&c);
+        if self.scope == docker::SERVER_NAME {
+            self.check_access(owner, "surface_screenshot").await?;
+            docker::approve_read(self.approval.as_ref(), owner.unwrap_or_default(), &uri).await
+                .map_err(|e| ErrorData::invalid_request(e.msg, None))?;
+            self.hub.check_docker_owner(owner).map_err(|_| not_found())?;
+        }
         let opened = self.hub.open(&uri, owner.map(str::to_owned)).await.map_err(|_| not_found())?;
         if !super::visible_to(opened.owner.as_deref(), owner) {
             return Err(not_found());
@@ -92,17 +117,47 @@ pub struct McpEndpoint {
     host: HttpHost,
     token: String,
     tokens: Mutex<HashMap<String, String>>,
+    docker_only: bool,
 }
 
 impl McpEndpoint {
     pub async fn start(hub: Arc<SurfaceHub>) -> Result<Self> {
         let routes = SERVERS.iter().map(|&scope| {
             let tools = ToolServer::new(tools::scoped(&hub, Some(scope)), &format!("{SERVER_PREFIX}{scope}"));
-            (scope.to_owned(), Scoped { tools, hub: hub.clone(), scope })
+            (scope.to_owned(), Scoped { tools, hub: hub.clone(), scope, approval: None, authorize: None })
         });
         let host = HttpHost::start(routes.collect()).await?;
         let token = host.token(CallCtx::default());
-        Ok(Self { host, token, tokens: Mutex::default() })
+        Ok(Self { host, token, tokens: Mutex::default(), docker_only: false })
+    }
+
+    /// A separate loopback service and bearer namespace for the local Docker MCP server.
+    pub async fn start_docker(hub: Arc<SurfaceHub>, approval: Approve, authorize: Authorize) -> Result<Option<Self>> {
+        hub.refresh_docker().await;
+        let weak = Arc::downgrade(&hub);
+        let guarded: Approve = Arc::new(move |owner, title, detail| {
+            let weak = weak.clone();
+            let approval = approval.clone();
+            Box::pin(async move {
+                let hub = weak.upgrade().ok_or_else(docker::not_approved)?;
+                hub.check_docker_owner(Some(&owner))?;
+                approval(owner.clone(), title, detail).await?;
+                hub.check_docker_owner(Some(&owner))
+            })
+        });
+        let Some(specs) = hub.docker_tools(guarded.clone()) else { return Ok(None) };
+        let handler = Scoped {
+            tools: ToolServer::new(specs, docker::MCP_NAME), hub,
+            scope: docker::SERVER_NAME, approval: Some(guarded), authorize: Some(authorize),
+        };
+        let host = HttpHost::start(vec![(docker::SERVER_NAME.to_owned(), handler)]).await?;
+        Ok(Some(Self { host, token: String::new(), tokens: Mutex::default(), docker_only: true }))
+    }
+
+    pub fn forget(&self, owner: &str) {
+        let mut tokens = self.tokens.locked();
+        tokens.remove(owner);
+        self.host.forget(owner);
     }
 
     pub fn url(&self, server: &str) -> String {
@@ -114,6 +169,9 @@ impl McpEndpoint {
     }
 
     pub fn specs(&self, owner: Option<&str>) -> Vec<McpServerSpec> {
+        if self.docker_only && owner.is_none_or(str::is_empty) {
+            return Vec::new();
+        }
         let token = match owner.filter(|s| !s.is_empty()) {
             None => self.token.clone(),
             Some(owner) => self
@@ -123,6 +181,9 @@ impl McpEndpoint {
                 .or_insert_with(|| self.host.token(CallCtx { session_id: owner.to_owned(), ..Default::default() }))
                 .clone(),
         };
+        if self.docker_only {
+            return vec![self.host.spec(docker::MCP_NAME, docker::SERVER_NAME, &token)];
+        }
         SERVERS.iter().map(|server| self.host.spec(&format!("{SERVER_PREFIX}{server}"), server, &token)).collect()
     }
 }
