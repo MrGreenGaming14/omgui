@@ -1,3 +1,8 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use omgui_bus::SessionWriter;
+use omgui_util::LockExt;
 use super::no_session;
 use omgui_contracts_harness::{Answer, HarnessSession};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, answer, attr};
@@ -63,15 +68,30 @@ fn is_open_step(node: &Node) -> bool {
 pub struct ReviewWindow {
     first_step: std::cell::OnceCell<Option<NodeId>>,
     last_card: NodeId,
+    ready: BTreeMap<NodeId, u64>,
+    candidates: BTreeSet<(u64, Reverse<NodeId>)>,
 }
 
 impl ReviewWindow {
     pub fn new(dom: &Dom) -> Self {
         let recorded = dom.root().and_then(|root| root.str_attr(attr::PLAN_REVIEWED))
             .and_then(|id| id.parse::<u64>().ok()).map(NodeId).unwrap_or(NodeId::DOCUMENT);
-        let last_card = dom.iter().filter(|node| is_app_plan(dom, node.id)).map(|node| node.id)
-            .max().unwrap_or(NodeId::DOCUMENT).max(recorded);
-        Self { first_step: std::cell::OnceCell::new(), last_card }
+        let last_card = dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Decision))
+            .filter(|node| is_app_plan(dom, node.id)).map(|node| node.id).max().unwrap_or(NodeId::DOCUMENT).max(recorded);
+        let mut window = Self {
+            first_step: std::cell::OnceCell::new(), last_card,
+            ready: BTreeMap::new(), candidates: BTreeSet::new(),
+        };
+        // A restored snapshot has no completion order. Prefer its latest usable
+        // turn, then older survivors, ahead of all subsequent live completions.
+        if let Some(root) = dom.root().filter(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())) {
+            for &turn in root.children.iter().rev() {
+                if window.includes(dom, turn) && dom.get(turn).is_some_and(|node| node.kind == ElementKind::Turn) && ready_turn(dom, turn) {
+                    window.offer(turn, 0);
+                }
+            }
+        }
+        window
     }
 
     pub fn last_card(&self) -> NodeId { self.last_card }
@@ -82,9 +102,18 @@ impl ReviewWindow {
         }).is_none_or(|first| turn > first)
     }
 
+    fn offer(&mut self, turn: NodeId, seq: u64) {
+        let rank = *self.ready.entry(turn).or_insert(seq);
+        self.candidates.insert((rank, Reverse(turn)));
+    }
+
     /// Committed batches, not intermediate edits, determine membership.
-    pub fn committed(&mut self, dom: &Dom, patches: &[Patch]) {
+    fn committed(&mut self, dom: &Dom, patches: &[Patch], events: &[(u64, NodeId)]) {
+        let previous = self.last_card;
         for patch in patches {
+            if matches!(patch.op, Op::Remove) && let Some(rank) = self.ready.remove(&patch.node) {
+                self.candidates.remove(&(rank, Reverse(patch.node)));
+            }
             if patch.node > self.last_card && is_app_plan(dom, patch.node) {
                 self.last_card = patch.node;
             }
@@ -95,6 +124,25 @@ impl ReviewWindow {
         {
             self.last_card = self.last_card.max(recorded);
         }
+        if self.last_card != previous {
+            self.ready.retain(|turn, _| *turn > self.last_card);
+            self.candidates.retain(|&(_, Reverse(turn))| turn > self.last_card);
+        }
+        if dom.root().is_none_or(|root| root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str())) {
+            self.ready.clear();
+            self.candidates.clear();
+            self.first_step.take();
+            return;
+        }
+        self.invalidate_step(dom, patches);
+        for &(seq, turn) in events {
+            if dom.contains(turn) && self.includes(dom, turn) {
+                self.offer(turn, seq);
+            }
+        }
+    }
+
+    fn invalidate_step(&mut self, dom: &Dom, patches: &[Patch]) {
         let Some(&first) = self.first_step.get() else { return; };
         for patch in patches {
             if first.is_some_and(|id| patch.node > id) { continue; }
@@ -112,6 +160,45 @@ impl ReviewWindow {
             }
         }
     }
+}
+
+/// Created before the writer escapes the library. The writer lock serializes
+/// both commit and subscription; bindings never own or consume the turn ranks.
+#[derive(Clone)]
+pub struct ReviewOrder(Arc<Mutex<ReviewWindow>>);
+
+impl ReviewOrder {
+    pub(crate) fn track(writer: &SessionWriter) -> Self {
+        let window = Arc::new(Mutex::new(writer.with_dom(ReviewWindow::new)));
+        let state = window.clone();
+        writer.track(ready_patch, move |dom, patches, events| state.locked().committed(dom, patches, events));
+        Self(window)
+    }
+
+    pub fn seed(&self) -> Vec<NodeId> {
+        self.0.locked().candidates.iter().map(|&(_, Reverse(turn))| turn).collect()
+    }
+
+    /// Re-admit in writer order under the answer lock. A failed check parks
+    /// that turn until another usable edit; a FIFO waiter may restore it
+    /// before the next admission. Never look ahead across a later effect.
+    pub fn text_through<'a>(&self, dom: &'a Dom, step: NodeId, through: NodeId) -> Option<&'a str> {
+        let mut window = self.0.locked();
+        let end = (*window.ready.get(&through)?, Reverse(through));
+        loop {
+            let key @ (_, Reverse(turn)) = window.candidates.range(..=end).find(|(_, Reverse(turn))| *turn > step).copied()?;
+            if dom.get(turn)?.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())
+                && let Some(text) = plan_text(dom, turn)
+            {
+                return Some(text);
+            }
+            window.candidates.remove(&key);
+        }
+    }
+
+    pub fn contains(&self, turn: NodeId) -> bool { self.0.locked().ready.contains_key(&turn) }
+
+    pub fn last_card(&self) -> NodeId { self.0.locked().last_card }
 }
 
 /// Leave Plan mode and cancel only the reviews and steps this app raised.
@@ -145,7 +232,7 @@ pub fn is_app_plan(dom: &Dom, decision: NodeId) -> bool {
     node.kind == ElementKind::Decision
         && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.as_str())
         && node.attr(attr::OPTIONS).is_none()
-        && dom.root().is_some_and(|root| root.children.contains(&decision))
+        && dom.root().is_some_and(|root| node.parent == root.id)
 }
 
 fn message_text(message: &Node) -> Option<&str> {
@@ -162,7 +249,7 @@ pub fn plan_text(dom: &Dom, turn: NodeId) -> Option<&str> {
     dom.children(turn).filter_map(message_text).last()
 }
 
-pub fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
+fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
     dom.get(turn).is_some_and(|n| n.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))
         && dom.root().is_some_and(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str()))
         && dom.children(turn).any(|message| message_text(message).is_some())
@@ -170,8 +257,11 @@ pub fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
 
 /// A turn may already be Done when its first usable text arrives. Capture the
 /// turn at publication: the message itself can disappear before review.
-pub fn completed_message(dom: &Dom, patch: &Patch) -> Option<NodeId> {
+pub fn ready_patch(dom: &Dom, patch: &Patch) -> Option<NodeId> {
     match &patch.op {
+        Op::Set { name, .. } if name == attr::STATUS => {
+            return (dom.get(patch.node)?.kind == ElementKind::Turn && ready_turn(dom, patch.node)).then_some(patch.node);
+        }
         Op::Insert { kind: ElementKind::Message, .. } | Op::Append { .. } => {}
         Op::Set { name, .. } if matches!(name.as_str(), omgui_core::schema::TEXT | attr::ROLE | attr::KIND) => {}
         _ => return None,

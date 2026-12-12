@@ -403,6 +403,72 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
 }
 
 #[tokio::test]
+async fn the_same_live_writer_keeps_completion_order_without_a_binding() {
+    use omgui_core::{Draft, Role};
+    use TurnStatus::{Cancelled, Done, Running};
+    for schedule in ["bound", "late", "rebound", "restored"] {
+        for (reverse, second) in [(false, Done), (true, Done), (false, Cancelled)] {
+            for fillers in [0, 4096] {
+                let (data, app) = application();
+                let id = "ordered";
+                let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
+                let writer = app.library().create(id).unwrap().writer;
+                let adapter = ScriptedAdapter::new("scripted");
+                let running: Arc<dyn HarnessSession> = Arc::from(adapter.start(config.clone(), writer.clone()).await.unwrap());
+                let dom = writer.with_dom(Dom::clone);
+                omgui_session::plan::begin(&dom, writer.as_ref()).unwrap();
+                let root = dom.root().unwrap().id;
+                let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+                let filler = turn(Cancelled);
+                let [a, b] = ["A", "B"].map(|text| {
+                    let node = turn(Running);
+                    writer.commit(Draft::insert(node, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
+                    if text == "A" {
+                        let failed = writer.commit_batch_if_revision(writer.seq(), [
+                            Draft::set(node, attr::STATUS, Done), Draft::remove(NodeId(u64::MAX)),
+                        ]);
+                        assert_eq!(failed.unwrap_err().code, Errc::NotFound);
+                    }
+                    node
+                });
+                let mut feed = app.subscribe();
+                if matches!(schedule, "bound" | "rebound") { app.bind(id, running.clone()).unwrap(); }
+                for _ in 0..fillers { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
+                let mut statuses = [Draft::set(a, attr::STATUS, Done), Draft::set(b, attr::STATUS, second)];
+                if reverse { statuses.reverse(); }
+                writer.commit_batch_if_revision(writer.seq(), statuses).unwrap();
+                match schedule {
+                    "late" => app.bind(id, running).unwrap(),
+                    "rebound" => {
+                        app.retire(id, &running).unwrap().await.unwrap();
+                        app.resume(id, config).await.unwrap();
+                    }
+                    "restored" => {
+                        running.shutdown().await.unwrap();
+                        assert!(app.library().close(id).unwrap());
+                        app.resume(id, config).await.unwrap();
+                    }
+                    _ => {}
+                }
+                assert_eq!(Arc::ptr_eq(&app.library().live(id).unwrap().writer, &writer), schedule != "restored");
+                let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+                // A snapshot has no live ordering evidence. Keep the latest usable turn there.
+                let expected = if reverse || schedule == "restored" && second == Done { "B" } else { "A" };
+                let dom = app.snapshot(id).unwrap();
+                assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(),
+                    [expected], "{schedule} {reverse} {second:?} {fillers}");
+                approve_plan(&app, id, review).await;
+                let sent = app.snapshot(id).unwrap();
+                let mut prompts = sent.iter().filter(|n| n.is_user_message());
+                assert!(prompts.next().unwrap().text.ends_with(&format!("\n\n{expected}")));
+                assert!(prompts.next().is_none());
+                app.shutdown().await.unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;

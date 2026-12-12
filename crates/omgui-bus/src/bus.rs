@@ -116,44 +116,28 @@ impl SessionWriter {
     /// them once per successful commit, with the final DOM and the full patch
     /// slice (including patches with no event). Only `apply` advances the
     /// producer cursor. All callbacks run under the writer lock; never block.
-    pub fn watch<S, C: Send + 'static, T: Default + Send + 'static, E: Send + 'static>(&self, seed: fn(&Dom) -> (S, C),
+    pub fn watch<S, C: Send + 'static, T: Default + Send + 'static, E: Send + 'static>(&self, seed: impl FnOnce(&Dom) -> (S, C),
         project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &mut C, &Dom, &[Patch], &mut [(u64, E)])) -> (S, Changes<T>)
     {
         let mut inner = self.inner.locked();
         let (initial, mut cursor) = seed(&inner.dom);
         let (tx, rx) = watch::channel(Mutex::new(Some(T::default())));
-        if !inner.closed {
-            inner.observers.retain_mut(|observe| observe(Observation::Prune));
-            let mut staged = Vec::new();
-            inner.observers.push(Box::new(move |observation| {
-                if tx.is_closed() { return false; }
-                match observation {
-                    Observation::Prune => {}
-                    Observation::Single(dom, patch) => {
-                        let mut event = project(dom, patch).map(|event| (patch.seq, event));
-                        tx.send_modify(|batch| {
-                            if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
-                                apply(batch, &mut cursor, dom, std::slice::from_ref(patch), event.as_mut_slice());
-                            }
-                        });
-                    }
-                    Observation::Stage(dom, patch) => {
-                        if let Some(event) = project(dom, patch) { staged.push((patch.seq, event)); }
-                    }
-                    Observation::Finish(_, []) => staged = Vec::new(),
-                    Observation::Finish(dom, patches) => {
-                        let mut events = std::mem::take(&mut staged);
-                        tx.send_modify(|batch| {
-                            if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
-                                apply(batch, &mut cursor, dom, patches, &mut events);
-                            }
-                        });
-                    }
+        let sender = tx.clone();
+        inner.observe(project, move || !tx.is_closed(), move |dom, patches, events| {
+            sender.send_modify(|batch| {
+                if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
+                    apply(batch, &mut cursor, dom, patches, events);
                 }
-                true
-            }));
-        }
+            });
+        });
         (initial, Changes(rx))
+    }
+
+    /// A writer-lifetime projection, including commits between subscriptions.
+    pub fn track<E: Send + 'static>(&self, project: fn(&Dom, &Patch) -> Option<E>,
+        apply: impl FnMut(&Dom, &[Patch], &mut [(u64, E)]) + Send + 'static)
+    {
+        self.inner.locked().observe(project, || true, apply);
     }
 
     pub fn request(&self, requester: &NodeKey, expected_seq: Option<u64>, draft: Draft, ts: i64) -> Result<Patch> {
@@ -218,6 +202,30 @@ impl SessionWriter {
 }
 
 impl Inner {
+    fn observe<E: Send + 'static>(&mut self, project: fn(&Dom, &Patch) -> Option<E>,
+        active: impl Fn() -> bool + Send + 'static, mut apply: impl FnMut(&Dom, &[Patch], &mut [(u64, E)]) + Send + 'static)
+    {
+        if self.closed { return; }
+        self.observers.retain_mut(|observe| observe(Observation::Prune));
+        let mut staged = Vec::new();
+        self.observers.push(Box::new(move |observation| {
+            if !active() { return false; }
+            match observation {
+                Observation::Prune => {}
+                Observation::Single(dom, patch) => {
+                    let mut event = project(dom, patch).map(|event| (patch.seq, event));
+                    apply(dom, std::slice::from_ref(patch), event.as_mut_slice());
+                }
+                Observation::Stage(dom, patch) => {
+                    if let Some(event) = project(dom, patch) { staged.push((patch.seq, event)); }
+                }
+                Observation::Finish(_, []) => staged = Vec::new(),
+                Observation::Finish(dom, patches) => apply(dom, patches, &mut std::mem::take(&mut staged)),
+            }
+            true
+        }));
+    }
+
     fn check_revision(&self, expected: Option<u64>) -> Result<()> {
         let actual = self.dom.seq();
         if let Some(expected) = expected.filter(|e| *e != actual) {
