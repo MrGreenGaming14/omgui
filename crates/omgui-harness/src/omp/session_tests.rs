@@ -698,17 +698,11 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
     };
     let launch = |dir: &std::path::Path, help: &str, state: &str| {
         let fake = FakeProcess::install(dir, &script(state)).unwrap();
-        let program = dir.join("omp");
-        let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
-        let body = format!(r#"#!/bin/sh
-case "$1" in
-    --version) printf '%s\n' '19.5.0' ;;
-    --help) printf '%s\n' '{}' ;;
-    *) exec bash '{}' "$@" ;;
-esac
-"#, help, child.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
-        omgui_util::exec::write_executable(&program, body).unwrap();
-        let adapter = OmpAdapter::new(OmpAdapterConfig { executable: program, ..OmpAdapterConfig::new("owner", dir.join("state")) });
+        std::fs::write(dir.join("help"), help).unwrap();
+        std::fs::write(dir.join("version"), "19.5.0\n").unwrap();
+        let adapter = OmpAdapter::new(OmpAdapterConfig {
+            executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state"))
+        });
         (adapter, fake)
     };
     let plan = |dir: &std::path::Path| SessionConfig {
