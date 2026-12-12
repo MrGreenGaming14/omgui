@@ -60,12 +60,14 @@ export function deleteProjectDescription(sessionCount: number | null): string {
   return `${removed} Its ${kept} kept, in no project.`;
 }
 
-export function draftFromOverview(overview: ProjectOverview): ProjectSettingsEdit {
-  return {
-    instructions: overview.instructions,
-    pinned: overview.pinned.map(pin => pin.note ? {path: pin.path, note: pin.note} : {path: pin.path}),
-    digestModel: overview.digestModel,
-  };
+export type ProjectEditor = {overview: ProjectOverview; draft: ProjectSettingsEdit};
+
+export function projectEditor(overview: ProjectOverview, current?: ProjectEditor): ProjectEditor {
+  const {instructions, pinned, digestModel} = overview;
+  const draft = current && isProjectSettingsDirty(current.overview, current.draft)
+    ? current.draft
+    : {instructions, pinned, digestModel};
+  return {overview, draft};
 }
 
 function samePins(a: readonly PinnedProjectFile[], b: readonly PinnedProjectFile[]): boolean {
