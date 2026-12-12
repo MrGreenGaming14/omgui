@@ -42,6 +42,8 @@ In Electron, choosing **Permissions → Full access** in a saved OMP chat lets t
 
 In Electron, Tab or Shift+Tab through the controls to the approval hint or to a choice on the card you want. Number keys select a choice there; press Enter to confirm it. Reaching the hint does not answer the request, and numbers typed in a text field stay in that field. With several approvals open, focus a choice on the specific card rather than using numbers at the shared hint. Esc can deny a focused approval or reject a focused plan; outside a prompt it may close a UI layer or interrupt the turn. If you leave a session running unattended, review **Unattended prompt settings** rather than assuming it will time out. The [permissions guide](permissions.md) explains other trust boundaries.
 
+When Oh My GUI is unfocused or running in the system tray, new requests for input can show a desktop notification with the chat name and a short summary. Start Oh My GUI with `OMGUI_NO_SYSTEM_NOTIFICATIONS=1` to turn off system notifications without changing background or tray behavior.
+
 ## Agents and Background Jobs
 
 When a session delegates work through OMGUI, open its child's tab beside **Parent session** in Electron Chat. The child tab streams a read-only transcript without switching the selected session. It shows the child's harness, reported model, granted access and status. **Stop child** cancels that task; the transcript remains available. Choose **Open child session** to answer the child's own pending input. Use **Session tree** to see which harness owns each branch.

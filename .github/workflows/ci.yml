@@ -103,6 +103,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       NATIVE_TESTS: ${{ fromJSON(needs.setup.outputs.native)[matrix.platform] }}
+      OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
       # Without backend CI, Linux still audits every target, even for a Windows-only selection.
       CHECK_ADDON: >-
         ${{ matrix.platform == 'linux' && needs.setup.outputs.rust != 'true' &&
