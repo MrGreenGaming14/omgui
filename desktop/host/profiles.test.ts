@@ -501,6 +501,22 @@ test('imported confirmation denies disallowed commands and releases the plan', a
   }
 });
 
+test('a shell request cannot bypass a denied imported plan by skipping confirmation', async () => {
+  const showMessageBox = mock.fn(async () => ({response: 0, checkboxChecked: false}));
+  const profilesRunButtonShell = mock.fn(async () => null);
+  const {call} = setup({
+    profilesPrepareButton: async () => prepared([
+      {kind: 'shell', value: 'echo hi'}, {kind: 'command', value: 'session.new'},
+    ], '/tmp/work', 'imported'),
+    profilesRunButtonShell,
+  }, {showMessageBox});
+  await call('profilesPrepareButton', 'work', 'run', context);
+  await assert.rejects(call('profilesRunButtonShell', 'plan-1', 0), /not allowed for imported/);
+  assert.equal(showMessageBox.mock.callCount(), 0);
+  assert.equal(profilesRunButtonShell.mock.callCount(), 0);
+  await assert.rejects(call('profilesConfirmButton', 'plan-1'), /Unknown button run/);
+});
+
 test('imported confirmation allows the Diff command and denies after expiry or navigation', async () => {
   let at = 0;
   const profilesFinishButton = mock.fn(async () => {});

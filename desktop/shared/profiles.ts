@@ -109,6 +109,24 @@ export type ButtonAction =
   | {kind: 'command' | 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy'; value: string}
   | {kind: 'set'; key: string; value: string};
 
+/** Imported buttons may only invoke the Diff command. Check the exact retained
+ * action, not the renderer destination (which can have other aliases). */
+export function importedPolicyViolation(action: ButtonAction): string | null {
+  let command: string;
+  switch (action.kind) {
+    case 'command': command = action.value; break;
+    case 'open': command = `tab.${action.value}`; break;
+    case 'theme': command = `theme.${action.value}`; break;
+    case 'profile': command = `profile.${action.value}`; break;
+    default: return null;
+  }
+  return command === 'tab.diff' ? null : `Command \`${command}\` is not allowed for imported profiles.`;
+}
+
+export function isShellStep(action: ButtonAction): boolean {
+  return action.kind === 'shell' && !!action.value.trim();
+}
+
 /** The read-only values a Rhai button may inspect. Everything here is untrusted for authorization. */
 export interface ProfileButtonContext {
   session: string | null;

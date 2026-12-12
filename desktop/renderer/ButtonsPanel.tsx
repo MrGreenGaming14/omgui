@@ -317,13 +317,13 @@ export function ButtonsPanel({run}: ButtonsPanelProps) {
                     {draft.steps.length > 0 && (
                       <List aria-label="Button steps" edge="flush" density="compact" hasDividers>
                         {draft.steps.map((step, index) => {
-                          const result = mapButtonStep(step);
+                          const result = mapButtonStep(step, index, active.origin);
                           return (
                             <ListItem key={`${index}:${step}`}
                               label={<Text type="code" className="buttons-step-code">{step}</Text>}
-                              description={result.mappable
-                                ? result.action.kind === 'shell' ? 'Runs after confirmation in the host shell.' : undefined
-                                : `Can't run here: ${result.reason}`}
+                              description={'reason' in result
+                                ? `Can't run here: ${result.reason}`
+                                : result.shell ? 'Runs after confirmation in the host shell.' : undefined}
                               endContent={<HStack gap={1} vAlign="center">
                                 <Button label="Up" size="sm" variant="ghost" isDisabled={busy || index === 0}
                                   onClick={() => moveStep(index, index - 1)} />

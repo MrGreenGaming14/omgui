@@ -1,4 +1,5 @@
 import {
+  importedPolicyViolation, isShellStep,
   isValidControlId, isValidProfileSlug, type ButtonAction, type PreparedButton, type ProfileButton, type ProfileOrigin,
 } from '../shared/profiles';
 import {builtinShortcutFor, isPaneShortcut, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from './keymap';
@@ -9,54 +10,14 @@ import {resolveTileId, type Tile} from '../shared/layout';
 const UNARY_STEP_KINDS = [
   'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',
 ] as const satisfies readonly Exclude<ButtonAction['kind'], 'command' | 'set'>[];
-type UnaryStepKind = (typeof UNARY_STEP_KINDS)[number];
 const THEME_OVERRIDE_KEY_RE = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/;
 const MAX_THEME_OVERRIDE_VALUE_BYTES = 4096;
-/** The only command an unapproved imported button may run (`check_command` in the Rust runtime). */
-const IMPORTED_ALLOWED_COMMAND = 'tab.diff';
 
-export type ParsedButtonStep =
-  | {kind: 'empty'}
-  | {kind: 'malformedSet'; raw: string}
-  | {kind: 'nestedButton'; raw: string}
-  | {kind: 'set'; key: string; value: string; raw: string}
-  | {kind: UnaryStepKind; value: string; raw: string}
-  | {kind: 'command'; id: string; raw: string};
-
-export type MappedButtonAction =
-  | {kind: 'prompt'; text: string}
-  | {kind: 'insert'; text: string}
-  | {kind: 'openTile'; tile: Tile}
-  | {kind: 'closeTile'; tile: Tile}
-  | {kind: 'focusTile'; tile: Tile}
-  | {kind: 'closeActiveTile'}
-  | {kind: 'maximizeActivePane'}
-  | {kind: 'resetLayout'}
-  | {kind: 'layoutCommand'; command: LayoutShortcutId}
-  | {kind: 'sessionNew'}
-  | {kind: 'sessionStep'; direction: 'next' | 'previous'}
-  | {kind: 'projectStep'; direction: 'next' | 'previous'}
-  | {kind: 'sidebarSearch'}
-  | {kind: 'toggleSessionPin'}
-  | {kind: 'showKeymap'}
-  | {kind: 'openPage'; page: 'Configs'}
-  | {kind: 'theme'; id: string}
-  | {kind: 'themeOverride'; key: string; value: string}
-  | {kind: 'profile'; slug: string}
-  | {kind: 'notify'; text: string}
-  | {kind: 'copy'; text: string}
-  | {kind: 'shell'; index: number}
-  | {kind: 'interruptSession'}
-  | {kind: 'focusComposer'}
-  | {kind: 'noop'};
-
-/**
- * A mapped step. `command` is the palette command the Rust runtime checks for imported
- * profiles; `privileged` steps (prompts) need confirmation there.
- */
-export type StepMappingResult =
-  | {mappable: true; raw: string; action: MappedButtonAction; command: string | null; privileged: boolean}
-  | {mappable: false; raw: string; reason: string};
+/** Resolve the entire native plan before giving any step access to the host.
+ * A binding captures arguments only; navigation and other live state belong to the run. */
+type Effect = (host: RendererActionHost) => void | Promise<void>;
+type Step = {run: Effect; shell: boolean} | {reason: string};
+const emptyStep: Step = {run: () => {}, shell: false};
 
 /** What the editor and keymap list say about a button without compiling it. */
 export interface ButtonEligibility {
@@ -69,13 +30,8 @@ export interface ButtonEligibility {
 
 /** The result of mapping every native action before any of them runs. */
 export type PreparedButtonAnalysis =
-  | {runnable: false; actions: MappedButtonAction[]; reason: string}
-  | {
-    runnable: true;
-    actions: MappedButtonAction[];
-    unmappable: Extract<StepMappingResult, {mappable: false}>[];
-    needsConfirmation: boolean;
-  };
+  | {runnable: false; reason: string}
+  | {runnable: true; actions: Effect[]; needsConfirmation: boolean};
 
 export interface RendererActionHost {
   /** Brackets one button run so navigation applies to the actions that follow it. */
@@ -108,32 +64,24 @@ export interface RendererActionHost {
   runShell(index: number): Promise<string | null>;
 }
 
-export function parseButtonStep(rawStep: string): ParsedButtonStep {
+export function parseButtonStep(rawStep: string): ButtonAction | string {
   const trimmed = rawStep.trim();
-  if (!trimmed) return {kind: 'empty'};
+  if (!trimmed) return 'Step is empty.';
   const colon = trimmed.indexOf(':');
   if (colon >= 0) {
     const prefix = trimmed.slice(0, colon).trim();
     const rest = trimmed.slice(colon + 1).trim();
     const kind = UNARY_STEP_KINDS.find(name => name === prefix);
-    if (kind) return {kind, value: rest, raw: trimmed};
+    if (kind) return {kind, value: rest};
     if (prefix === 'set') {
       const eq = rest.indexOf('=');
       const key = eq >= 0 ? rest.slice(0, eq).trim() : '';
-      if (eq >= 0 && key) return {kind: 'set', key, value: rest.slice(eq + 1).trim(), raw: trimmed};
-      return {kind: 'malformedSet', raw: trimmed};
+      if (eq >= 0 && key) return {kind: 'set', key, value: rest.slice(eq + 1).trim()};
+      return 'Malformed `set:` step (expected `set: key=value`).';
     }
   }
-  if (trimmed.startsWith('button.')) return {kind: 'nestedButton', raw: trimmed};
-  return {kind: 'command', id: trimmed, raw: trimmed};
-}
-
-function mapped(raw: string, action: MappedButtonAction, command: string | null = null, privileged = false): StepMappingResult {
-  return {mappable: true, raw, action, command, privileged};
-}
-
-function deferred(raw: string, reason: string): Extract<StepMappingResult, {mappable: false}> {
-  return {mappable: false, raw, reason};
+  if (trimmed.startsWith('button.')) return 'Nested `button.*` references are not allowed.';
+  return {kind: 'command', value: trimmed};
 }
 
 const commandDestinations: Readonly<Record<string, string>> = {
@@ -173,153 +121,140 @@ function unmappableCommandReason(id: string): string {
 
 const PROFILE_BAR_TAB = /^bar\.[a-z0-9-]+$/;
 
-function mapTile(raw: string, rawTile: string, kind: 'openTile' | 'closeTile' | 'focusTile', command: string | null): StepMappingResult {
+function mapTile(rawTile: string, method: 'openTile' | 'closeTile' | 'focusTile'): Effect | string {
   // A profile button bar lives in the Buttons tile, so its tab id opens that tile.
   const tile = PROFILE_BAR_TAB.test(rawTile) ? 'buttons' : resolveTileId(rawTile);
-  return tile
-    ? mapped(raw, {kind, tile}, command)
-    : deferred(raw, `Tile \`${rawTile}\` does not exist in Electron.`);
+  return tile ? host => host[method](tile) : `Tile \`${rawTile}\` does not exist in Electron.`;
 }
 
-function mapTheme(raw: string, id: string, command: string): StepMappingResult {
-  return isValidControlId(id)
-    ? mapped(raw, {kind: 'theme', id}, command)
-    : deferred(raw, `Invalid theme ID \`${id}\`.`);
+function mapTheme(id: string): Effect | string {
+  return isValidControlId(id) ? host => host.selectTheme(id) : `Invalid theme ID \`${id}\`.`;
 }
 
-function mapProfile(raw: string, slug: string, command: string): StepMappingResult {
-  return isValidProfileSlug(slug)
-    ? mapped(raw, {kind: 'profile', slug}, command)
-    : deferred(raw, `Invalid profile slug \`${slug}\`.`);
+function mapProfile(slug: string): Effect | string {
+  return isValidProfileSlug(slug) ? host => host.switchProfile(slug) : `Invalid profile slug \`${slug}\`.`;
 }
 
-function mapCommand(id: string, raw: string): StepMappingResult {
+function mapCommand(id: string): Effect | string {
   switch (id) {
-    case 'session.new': return mapped(raw, {kind: 'sessionNew'}, id);
-    case 'session.interrupt': return mapped(raw, {kind: 'interruptSession'}, id);
-    case 'composer.focus': return mapped(raw, {kind: 'focusComposer'}, id);
-    case 'session.next': return mapped(raw, {kind: 'sessionStep', direction: 'next'}, id);
-    case 'session.previous': return mapped(raw, {kind: 'sessionStep', direction: 'previous'}, id);
-    case 'project.tab.next': return mapped(raw, {kind: 'projectStep', direction: 'next'}, id);
-    case 'project.tab.previous': return mapped(raw, {kind: 'projectStep', direction: 'previous'}, id);
-    case 'sidebar.search': return mapped(raw, {kind: 'sidebarSearch'}, id);
-    case 'sidebar.pin': return mapped(raw, {kind: 'toggleSessionPin'}, id);
-    case 'keymap.show': return mapped(raw, {kind: 'showKeymap'}, id);
-    case 'panel.toggle': return mapped(raw, {kind: 'layoutCommand', command: 'sidebar.toggle'}, id);
+    case 'session.new': return host => host.newSession();
+    case 'session.interrupt': return host => host.interruptSession();
+    case 'composer.focus': return host => host.focusComposer();
+    case 'session.next': return host => host.stepSession('next');
+    case 'session.previous': return host => host.stepSession('previous');
+    case 'project.tab.next': return host => host.stepProject('next');
+    case 'project.tab.previous': return host => host.stepProject('previous');
+    case 'sidebar.search': return host => host.focusSidebarSearch();
+    case 'sidebar.pin': return host => host.toggleSessionPin();
+    case 'keymap.show': return host => host.showKeymap();
+    case 'panel.toggle': return host => host.runLayoutCommand('sidebar.toggle');
     case 'profile.new':
     case 'profile.import':
     case 'profile.export':
     case 'profile.preview-chat-first':
-      return deferred(raw, `Command \`${id}\` opens a profile flow; use the Profiles tile in Electron.`);
-    case 'tile.close': return mapped(raw, {kind: 'closeActiveTile'}, id);
-    case 'tile.maximize': return mapped(raw, {kind: 'maximizeActivePane'}, id);
-    case 'layout.reset': return mapped(raw, {kind: 'resetLayout'}, id);
-    case 'panel.agents': return mapped(raw, {kind: 'openTile', tile: 'agents'}, id);
-    case 'appearance.open': return mapped(raw, {kind: 'openTile', tile: 'appearance'}, id);
-    case 'profiles.open': return mapped(raw, {kind: 'openTile', tile: 'profiles'}, id);
-    case 'sidebar.peers': return mapped(raw, {kind: 'openTile', tile: 'peers'}, id);
+      return `Command \`${id}\` opens a profile flow; use the Profiles tile in Electron.`;
+    case 'tile.close': return host => host.closeActiveTile();
+    case 'tile.maximize': return host => host.maximizeActivePane();
+    case 'layout.reset': return host => host.resetLayout();
+    case 'panel.agents': return host => host.openTile('agents');
+    case 'appearance.open': return host => host.openTile('appearance');
+    case 'profiles.open': return host => host.openTile('profiles');
+    case 'sidebar.peers': return host => host.openTile('peers');
     case 'models.settings':
-    case 'sidebar.tools': return mapped(raw, {kind: 'openPage', page: 'Configs'}, id);
+    case 'sidebar.tools': return host => host.openPage('Configs');
     case 'updater.open':
     case 'updater.check':
-      return mapped(raw, {kind: 'openTile', tile: 'screen.updates'}, id);
+      return host => host.openTile('screen.updates');
   }
-  if (id === 'layout.lock.toggle' || isPaneShortcut(id)) return mapped(raw, {kind: 'layoutCommand', command: id}, id);
-  if (id.startsWith('tab.')) return mapTile(raw, id.slice('tab.'.length), 'openTile', id);
-  if (id.startsWith('panel.reveal.')) return mapTile(raw, id.slice('panel.reveal.'.length), 'openTile', id);
-  if (id.startsWith('theme.')) return mapTheme(raw, id.slice('theme.'.length), id);
+  if (id === 'layout.lock.toggle' || isPaneShortcut(id)) return host => host.runLayoutCommand(id);
+  if (id.startsWith('tab.')) return mapTile(id.slice('tab.'.length), 'openTile');
+  if (id.startsWith('panel.reveal.')) return mapTile(id.slice('panel.reveal.'.length), 'openTile');
+  if (id.startsWith('theme.')) return mapTheme(id.slice('theme.'.length));
   if (id.startsWith('profile.')) {
     const rest = id.slice('profile.'.length);
     const slug = rest.startsWith('switch.') ? rest.slice('switch.'.length) : rest;
-    return mapProfile(raw, slug, id);
+    return mapProfile(slug);
   }
-  return deferred(raw, unmappableCommandReason(id));
+  return id ? unmappableCommandReason(id) : 'Command step is empty.';
 }
 
-/** Maps one button step to a renderer action, or explains why Electron cannot run it. */
-export function mapButtonStep(rawStep: string, index = 0): StepMappingResult {
-  const parsed = parseButtonStep(rawStep);
-  switch (parsed.kind) {
-    case 'empty': return deferred(rawStep, 'Step is empty.');
-    case 'malformedSet': return deferred(parsed.raw, 'Malformed `set:` step (expected `set: key=value`).');
-    case 'nestedButton': return deferred(parsed.raw, 'Nested `button.*` references are not allowed.');
-    case 'command': return mapCommand(parsed.id, parsed.raw);
-    default:
-      // The editor rejects missing prompt text; compiled empty prompts are no-ops.
-      if (parsed.kind === 'prompt' && !parsed.value) return deferred(parsed.raw, 'Prompt step text is empty.');
-      return mapAction(parsed, parsed.raw, index);
-  }
-}
-
-/**
- * Maps one native compiler action to the renderer control that performs it. `index` is the
- * action's position in the native plan, so a shell step resolves to its retained command.
- */
-export function mapButtonAction(action: ButtonAction, index = 0): StepMappingResult {
-  return mapAction(action, action.kind === 'set' ? action.key : action.value, index);
-}
-
-function mapAction(action: ButtonAction, raw: string, index: number): StepMappingResult {
+function mapAction(action: ButtonAction, index: number): Effect | string {
   const {kind, value} = action;
   switch (kind) {
     case 'set':
       if (!THEME_OVERRIDE_KEY_RE.test(action.key) || action.key.length > 160 || !value ||
           value.length > MAX_THEME_OVERRIDE_VALUE_BYTES || value.includes('\0')) {
-        return deferred(raw, `Invalid theme override \`${action.key}\`.`);
+        return `Invalid theme override \`${action.key}\`.`;
       }
-      return mapped(raw, {kind: 'themeOverride', key: action.key, value});
-    case 'shell': return mapped(raw, value.trim() ? {kind, index} : {kind: 'noop'});
-    case 'prompt': return mapped(raw, value.trim() ? {kind, text: value} : {kind: 'noop'}, null, true);
-    case 'insert':
-    case 'notify':
-    case 'copy': return mapped(raw, {kind, text: value});
-    case 'open': return mapTile(raw, value, 'openTile', `tab.${value}`);
-    case 'close': return mapTile(raw, value, 'closeTile', null);
-    case 'focus': return mapTile(raw, value, 'focusTile', null);
-    case 'theme': return mapTheme(raw, value, `theme.${value}`);
-    case 'profile': return mapProfile(raw, value, `profile.${value}`);
-    case 'command': {
-      const id = value.trim();
-      return id ? mapCommand(id, raw) : deferred(raw, 'Command step is empty.');
-    }
+      return host => host.setThemeOverride(action.key, value);
+    case 'shell':
+      // Use the original native index; the host never accepts a command or cwd.
+      return async host => {
+        const output = await host.runShell(index);
+        if (output) host.notify(output);
+      };
+    case 'prompt': return host => host.sendPrompt(value);
+    case 'insert': return host => host.insertDraft(value);
+    case 'notify': return host => host.notify(value);
+    case 'copy': return host => host.copyText(value);
+    case 'open': return mapTile(value, 'openTile');
+    case 'close': return mapTile(value, 'closeTile');
+    case 'focus': return mapTile(value, 'focusTile');
+    case 'theme': return mapTheme(value);
+    case 'profile': return mapProfile(value);
+    case 'command': return mapCommand(value.trim());
   }
 }
 
-function checkSteps(steps: readonly (string | ButtonAction)[], origin: ProfileOrigin, actions?: MappedButtonAction[]) {
-  const unmappable: Extract<StepMappingResult, {mappable: false}>[] = [];
+/** Editor diagnostics, shortcut eligibility and execution resolve the same actions. */
+export function mapButtonStep(step: string | ButtonAction, index: number, origin: ProfileOrigin): Step {
+  const action = typeof step === 'string' ? parseButtonStep(step) : step;
+  if (typeof action === 'string') return {reason: action};
+  // The editor rejects missing prompt text; compiled empty prompts and shells are no-ops.
+  if (action.kind === 'prompt' && !action.value.trim()) {
+    return typeof step === 'string' ? {reason: 'Prompt step text is empty.'} : emptyStep;
+  }
+  const shell = isShellStep(action);
+  if (action.kind === 'shell' && !shell) return emptyStep;
+  const run = mapAction(action, index);
+  if (typeof run === 'string') return {reason: run};
+  const reason = origin === 'imported' && importedPolicyViolation(action);
+  return reason ? {reason} : {run, shell};
+}
+
+function checkSteps(steps: readonly (string | ButtonAction)[], origin: ProfileOrigin, actions?: Effect[]) {
+  const reasons: string[] = [];
   let hasShell = false;
   steps.forEach((step, index) => {
-    const result = typeof step === 'string' ? mapButtonStep(step, index) : mapButtonAction(step, index);
-    if (!result.mappable) {
-      unmappable.push(result);
-    } else if (origin === 'imported' && result.command !== null && result.command !== IMPORTED_ALLOWED_COMMAND) {
-      unmappable.push(deferred(result.raw, `Command \`${result.command}\` is not allowed for imported profiles.`));
+    const result = mapButtonStep(step, index, origin);
+    if ('reason' in result) {
+      if (typeof step === 'string') reasons.push(result.reason);
+      else reasons.push(`${step.kind === 'set' ? step.key : step.value}: ${result.reason}`);
     } else {
-      actions?.push(result.action);
-      if (result.action.kind === 'shell') hasShell = true;
+      actions?.push(result.run);
+      if (result.shell) hasShell = true;
     }
   });
-  return {unmappable, hasShell};
+  return {reasons, hasShell};
 }
 
 /**
  * Preflights every action the native compiler returned. Imported profiles are rechecked
- * against the runtime's Diff-only command policy; any unsupported action stops the run
+ * against the host's Diff-only command policy; any unsupported action stops the run
  * before the renderer or host performs a write.
  */
 export function analyzePreparedButton(prepared: PreparedButton): PreparedButtonAnalysis {
-  const actions: MappedButtonAction[] = [];
-  const {unmappable, hasShell} = checkSteps(prepared.actions, prepared.origin, actions);
+  const actions: Effect[] = [];
+  const {reasons, hasShell} = checkSteps(prepared.actions, prepared.origin, actions);
   if (hasShell && prepared.shellCwd === null) {
-    return {runnable: false, actions, reason: 'The button run did not provide a safe shell folder.'};
+    return {runnable: false, reason: 'The button run did not provide a safe shell folder.'};
   }
-  if (unmappable.length > 0) {
-    return {runnable: false, actions, reason: unmappable.map(step => `${step.raw}: ${step.reason}`).join(' ')};
+  if (reasons.length > 0) {
+    return {runnable: false, reason: reasons.join(' ')};
   }
   return {
     runnable: true,
     actions,
-    unmappable,
     // Imported code always needs review; local shell steps need it because they leave the app.
     needsConfirmation: prepared.origin === 'imported' || hasShell,
   };
@@ -346,54 +281,26 @@ export function buttonEligibility(
   if (button.steps.length === 0) {
     return {runnable: false, checkedOnRun: false, summary: 'No steps or script', reasons: ['The button has no steps.']};
   }
-  const {unmappable, hasShell} = checkSteps(button.steps, origin);
+  const {reasons, hasShell} = checkSteps(button.steps, origin);
   const count = `${button.steps.length} step${button.steps.length === 1 ? '' : 's'}`;
   const confirmation = imported ? ' · asks before running' : hasShell
     ? ' · shell steps ask before running'
     : '';
   return {
-    runnable: unmappable.length === 0,
+    runnable: reasons.length === 0,
     checkedOnRun: false,
-    summary: unmappable.length === 0 ? `${count}${confirmation}` : `${count} · some steps cannot run here`,
-    reasons: unmappable.map(step => step.reason),
+    summary: reasons.length === 0 ? `${count}${confirmation}` : `${count} · some steps cannot run here`,
+    reasons,
   };
 }
 
-export async function executeMappedActions(actions: readonly MappedButtonAction[], host: RendererActionHost): Promise<void> {
+export async function executeMappedActions(actions: readonly Effect[], host: RendererActionHost): Promise<void> {
   host.beginButtonRun();
   try {
     for (const action of actions) {
-      switch (action.kind) {
-        case 'prompt': await host.sendPrompt(action.text); break;
-        case 'insert': host.insertDraft(action.text); break;
-        case 'openTile': host.openTile(action.tile); break;
-        case 'closeTile': host.closeTile(action.tile); break;
-        case 'focusTile': host.focusTile(action.tile); break;
-        case 'closeActiveTile': host.closeActiveTile(); break;
-        case 'maximizeActivePane': host.maximizeActivePane(); break;
-        case 'resetLayout': host.resetLayout(); break;
-        case 'layoutCommand': host.runLayoutCommand(action.command); break;
-        case 'sessionNew': host.newSession(); break;
-        case 'sessionStep': host.stepSession(action.direction); break;
-        case 'projectStep': host.stepProject(action.direction); break;
-        case 'sidebarSearch': host.focusSidebarSearch(); break;
-        case 'toggleSessionPin': await host.toggleSessionPin(); break;
-        case 'showKeymap': host.showKeymap(); break;
-        case 'openPage': host.openPage(action.page); break;
-        case 'theme': await host.selectTheme(action.id); break;
-        case 'themeOverride': await host.setThemeOverride(action.key, action.value); break;
-        case 'profile': await host.switchProfile(action.slug); break;
-        case 'notify': host.notify(action.text); break;
-        case 'copy': await host.copyText(action.text); break;
-        case 'interruptSession': await host.interruptSession(); break;
-        case 'focusComposer': host.focusComposer(); break;
-        case 'shell': {
-          const output = await host.runShell(action.index);
-          if (output) host.notify(output);
-          break;
-        }
-        case 'noop': break;
-      }
+      // Keep synchronous controls in the same turn, but don't overtake an async effect.
+      const pending = action(host);
+      if (pending && typeof pending.then === 'function') await pending;
     }
   } finally {
     host.endButtonRun();
