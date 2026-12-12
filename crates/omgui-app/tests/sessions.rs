@@ -339,6 +339,41 @@ async fn start_with_close(app: &Application, adapter: ScriptedAdapter, config: S
 }
 
 #[tokio::test]
+async fn cancelled_first_poll_recovers_only_preexisting_done_before_ordered_plan_reviews() {
+    use omgui_core::{Draft, Role};
+    for preexisting in [false, true] {
+        let (data, app) = application();
+        let id = "seed";
+        let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
+        let writer = app.library().create(id).unwrap().writer;
+        let running = ScriptedAdapter::new("scripted").start(config, writer.clone()).await.unwrap();
+        let dom = writer.with_dom(Dom::clone);
+        omgui_session::plan::begin(&dom, writer.as_ref()).unwrap();
+        let root = dom.root().unwrap().id;
+        let complete = |text| {
+            let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+            writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
+            writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+        };
+        if preexisting { complete("first"); }
+        let mut feed = app.subscribe();
+        app.bind(id, Arc::from(running)).unwrap();
+        let close = app.request_close(id).unwrap();
+        tokio::task::yield_now().await;
+        drop(close);
+        if !preexisting {
+            complete("first");
+            complete("second");
+        }
+        let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+        assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "first");
+        approve_plan(&app, id, review).await;
+        assert!(app.snapshot(id).unwrap().iter().any(|n| n.is_user_message() && n.text.ends_with("\n\nfirst")));
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;

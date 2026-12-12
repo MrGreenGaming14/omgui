@@ -108,7 +108,7 @@ async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_r
     let msg = first.commit(Draft::insert(turn_a, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
     let wait = async || {
         let op = Operation::Session(session_tools::Operation::Wait(vec![b.clone()]));
-        let Some(Reply::Session(Ok(session_tools::Answer::Wait(states, events)))) = app.interop("parent", op).await else { panic!() };
+        let Some(Reply::Session(Ok(session_tools::Answer::Wait(states, Some(events))))) = app.interop("parent", op).await else { panic!() };
         (states[0]["status"].clone(), events)
     };
     for with_questions in [false, true] {
@@ -124,7 +124,7 @@ async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_r
         assert_eq!(state, "working");
         first.commit(Draft::append(msg, "more")).unwrap();
         app.observe_orchestration(&a);
-        assert!(!events.has_changed().unwrap());
+        assert!(!events.receiver.has_changed().unwrap());
         if with_questions {
             second.commit(Draft::set(turn_b, attr::STATUS, TurnStatus::Waiting)).unwrap();
             // Overrun the app broadcast before the orchestration reader can run.
@@ -133,7 +133,7 @@ async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_r
                 app.publish(crate::AppEvent::Problem { session: a.clone(), message: "unrelated".into() });
             }
             assert!(matches!(stalled.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
-            tokio::time::timeout(Duration::from_secs(2), events.changed()).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), events.receiver.changed()).await.unwrap().unwrap();
             let ready = tool(&app, "session_wait", json!({"ids":[b], "timeout_ms":0})).await;
             assert_eq!(ready["timed_out"], false);
             assert_eq!(ready["sessions"][0]["status"], "waiting_for_input");

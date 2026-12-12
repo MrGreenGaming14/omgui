@@ -540,8 +540,8 @@ impl Application {
             Some(creation) => self.library().publish(creation),
             None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open")).map(|live| live.writer),
         }?;
-        let ((seq, delegated), revisions) = writer.watch(|dom| {
-            (dom.seq(), dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()))
+        let ((seq, delegated, completed), revisions) = writer.watch(|dom| {
+            (dom.seq(), dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()), completed_plan_turn(dom))
         }, Revision::apply);
         let (begin, ready) = tokio::sync::oneshot::channel();
         let decisions = self.install_decision_watch(id, &running, &writer, delegated);
@@ -550,7 +550,7 @@ impl Application {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
             decisions: decisions.clone(), changed: prompts.changed.clone(),
         };
-        let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, revisions, ready));
+        let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, completed, revisions, ready));
         let exit_observer = {
             let (app, id, binding) = (Arc::downgrade(&self.0), id.to_owned(), Arc::clone(&running));
             tokio::spawn(async move {
@@ -1191,6 +1191,15 @@ impl Revision {
     }
 }
 
+// Only a turn already complete at the subscription cut may precede the ordered
+// reviews. Looking up the latest turn on first poll can skip the first plan.
+fn completed_plan_turn(dom: &Dom) -> Option<NodeId> {
+    let root = dom.root()?;
+    if root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }
+    let turn = root.children.iter().rev().filter_map(|id| dom.get(*id)).find(|n| n.kind == ElementKind::Turn)?;
+    (turn.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())).then_some(turn.id)
+}
+
 struct BindingObserver {
     id: String,
     running: Arc<dyn HarnessSession>,
@@ -1200,13 +1209,15 @@ struct BindingObserver {
 }
 
 impl BindingObserver {
-    async fn run(self, inner: Weak<crate::Inner>, seq: u64, mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>) {
+    async fn run(self, inner: Weak<crate::Inner>, seq: u64, completed: Option<NodeId>,
+        mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>)
+    {
         if ready.await.is_err() { return; }
         let Some(app) = inner.upgrade().map(Application) else { return; };
         if !self.current(&app).await { return; }
         app.rescan_decisions(&self.id, &self.decisions);
         self.publish(&app, seq);
-        self.reconcile_plan(&app).await;
+        self.reconcile_plan(&app, completed).await;
         drop(app);
         while let Some(batch) = revisions.recv().await {
             let Some(app) = inner.upgrade().map(Application) else { return; };
@@ -1221,7 +1232,7 @@ impl BindingObserver {
                 && let Err(error) = self.replay(&app, from, through).await
             {
                 app.publish(AppEvent::Problem { session: self.id.clone(), message: format!("Can't recover session reviews: {error}") });
-                self.reconcile_plan(&app).await;
+                self.reconcile_plan(&app, self.writer.with_dom(completed_plan_turn)).await;
             }
             if !self.current(&app).await { return; }
             self.publish(&app, batch.seq);
@@ -1248,16 +1259,16 @@ impl BindingObserver {
         self.changed.notify_one();
     }
 
-    async fn reconcile_plan(&self, app: &Application) {
+    async fn reconcile_plan(&self, app: &Application, completed: Option<NodeId>) {
         let Some(reg) = app.registered(self.running.harness()) else { return; };
-        let nodes = self.writer.with_dom(|dom| {
+        let approvals = self.writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return Vec::new(); }
-            let root = dom.root().expect("a plan requires a root");
-            let mut nodes = dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect::<Vec<_>>();
-            if let Some(turn) = dom.children_of_kind(root.id, ElementKind::Turn).last() { nodes.push(turn.id); }
-            nodes
+            dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect()
         });
-        for node in nodes { observe_plan(app, &self.id, &self.running, &self.writer, node).await; }
+        for node in approvals.into_iter().chain(completed) {
+            if !self.current(app).await { return; }
+            observe_plan(app, &self.id, &self.running, &self.writer, node).await;
+        }
     }
 
     async fn review(&self, app: &Application, node: NodeId) {
