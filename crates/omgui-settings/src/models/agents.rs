@@ -139,33 +139,97 @@ pub struct AgentFile {
     pub enabled: bool,
 }
 
-pub fn list(agent_dir: &Path, project: Option<&Path>) -> (Vec<AgentFile>, Vec<(PathBuf, Error)>) {
-    let (mut files, mut broken) = (Vec::new(), Vec::new());
+struct Candidate {
+    path: PathBuf,
+    source: AgentSource,
+    enabled: bool,
+}
+
+type Listing = (Vec<AgentFile>, Vec<(PathBuf, Error)>);
+
+fn read(candidate: Candidate, (files, broken): &mut Listing) {
+    let Candidate { path, source, enabled } = candidate;
+    match std::fs::read_to_string(&path).with_context(|| path.display()).and_then(|text| parse(&text)) {
+        Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
+        Err(e) => broken.push((path, e)),
+    }
+}
+
+fn ordered((mut files, mut broken): Listing) -> Listing {
+    files.sort_by(|a, b| a.definition.name().to_lowercase().cmp(&b.definition.name().to_lowercase()).then_with(|| a.path.cmp(&b.path)));
+    broken.sort_by(|a, b| a.0.cmp(&b.0));
+    (files, broken)
+}
+
+fn scan(
+    agent_dir: &Path,
+    project: Option<&Path>,
+    listing: &mut Listing,
+    mut visit: impl FnMut(Candidate, std::fs::Metadata, &mut Listing),
+) -> bool {
+    let mut complete = true;
     let dirs = [(agent_dir.join("agents"), AgentSource::User)].into_iter().chain(project.map(|p| (p.join(".omp").join("agents"), AgentSource::Project)));
     for (dir, source) in dirs {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
-                broken.push((dir.clone(), Error::from(e)));
+                listing.1.push((dir, Error::from(e)));
+                complete = false;
                 continue;
             }
         };
-        for path in entries.flatten().map(|e| e.path()) {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        for entry in entries {
+            let Ok(entry) = entry else { complete = false; continue };
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
             let enabled = name.ends_with(".md");
-            if !(enabled || name.ends_with(".md.disabled")) || !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-                continue;
-            }
-            match std::fs::read_to_string(&path).with_context(|| path.display()).and_then(|text| parse(&text)) {
-                Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
-                Err(e) => broken.push((path, e)),
-            }
+            if !(enabled || name.ends_with(".md.disabled")) { continue }
+            let Ok(meta) = path.symlink_metadata() else { complete = false; continue };
+            if meta.is_file() { visit(Candidate { path, source, enabled }, meta, listing); }
         }
     }
-    files.sort_by(|a: &AgentFile, b| a.definition.name().to_lowercase().cmp(&b.definition.name().to_lowercase()).then_with(|| a.path.cmp(&b.path)));
-    broken.sort_by(|a, b| a.0.cmp(&b.0));
-    (files, broken)
+    complete
+}
+
+pub fn list(agent_dir: &Path, project: Option<&Path>) -> Listing {
+    let mut listing = Listing::default();
+    scan(agent_dir, project, &mut listing, |candidate, _, listing| read(candidate, listing));
+    ordered(listing)
+}
+
+/// A pre-read snapshot for callers that can skip loading unchanged definitions.
+pub struct Discovery {
+    entries: Vec<(Candidate, std::fs::Metadata)>,
+    listing: Listing,
+    complete: bool,
+}
+
+pub fn discover(agent_dir: &Path, project: Option<&Path>) -> Discovery {
+    let mut entries = Vec::new();
+    let mut listing = Listing::default();
+    let complete = scan(agent_dir, project, &mut listing, |file, meta, _| entries.push((file, meta)));
+    entries.sort_unstable_by(|a, b| a.0.path.cmp(&b.0.path));
+    Discovery { entries, listing, complete }
+}
+
+impl Discovery {
+    pub fn metadata(&self) -> Option<impl Iterator<Item = (&Path, &std::fs::Metadata)>> {
+        self.complete.then(|| self.entries.iter().map(|(file, meta)| (file.path.as_path(), meta)))
+    }
+
+    pub fn load(mut self) -> Listing {
+        for (file, _) in self.entries {
+            // Keep the regular-file check next to the read, even when discovery
+            // was earlier. A vanished or non-regular entry invalidates the hint.
+            match file.path.symlink_metadata() {
+                Ok(meta) if meta.is_file() => read(file, &mut self.listing),
+                Ok(_) => self.listing.1.push((file.path, invalid("agent", "not a regular file"))),
+                Err(e) => self.listing.1.push((file.path, Error::from(e))),
+            }
+        }
+        ordered(self.listing)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

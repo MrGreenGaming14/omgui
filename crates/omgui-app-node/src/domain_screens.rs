@@ -249,27 +249,10 @@ pub(crate) async fn agent_definitions(data_dir: String, project: Option<String>)
     blocking(move || encode(agents_json(&dir, project.as_deref().map(Path::new))?)).await
 }
 
-// A short-lived re-entry hint, never an edit revision. Inspect both roots before
-// reading definitions so a concurrent change can't stamp old rows with new metadata.
-fn routing_stamp(dir: &Path, project: Option<&Path>) -> Option<String> {
-    let mut files = BTreeMap::new();
-    for root in [Some(dir.join("agents")), project.map(|p| p.join(".omp/agents"))].into_iter().flatten() {
-        let entries = match fs::read_dir(root) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => return None,
-        };
-        for entry in entries {
-            let entry = entry.ok()?;
-            if !entry.file_name().to_str().is_some_and(|name| name.ends_with(".md") || name.ends_with(".md.disabled")) {
-                continue;
-            }
-            let meta = entry.metadata().ok()?;
-            if meta.is_file() { files.insert(entry.path(), meta); }
-        }
-    }
+// A short-lived re-entry hint, never an edit revision.
+fn routing_stamp(discovery: &agents::Discovery) -> Option<String> {
     let mut hash = Sha256::new();
-    for (path, meta) in files {
+    for (path, meta) in discovery.metadata()? {
         let path = path.as_os_str().as_encoded_bytes();
         hash.update(path.len().to_le_bytes());
         hash.update(path);
@@ -293,9 +276,10 @@ pub(crate) async fn workflow_agents(data_dir: String, project: Option<String>, p
     blocking(move || {
         let project = project.as_deref().map(Path::new);
         agent_dir_check(&dir, project)?;
-        let stamp = routing_stamp(&dir, project);
+        let discovery = agents::discover(&dir, project);
+        let stamp = routing_stamp(&discovery);
         if stamp.is_some() && stamp == previous { return encode(Value::Null); }
-        let (files, broken) = agents::list(&dir, project);
+        let (files, broken) = discovery.load();
         #[derive(Serialize)]
         struct Row<'a> { name: &'a str, enabled: bool }
         #[derive(Serialize)]

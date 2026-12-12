@@ -112,6 +112,35 @@ test('workflow routing validates both roots without returning prompt bodies or e
   assert.deepEqual(await read(changed.stamp), {agents: [changed.agents[1]], stamp: null});
 });
 
+test('disabling the only enabled namesake invalidates routing, not workflow rules or editor grants', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const local = join(project, '.omp', 'agents', 'scout.md');
+  const user = join(agentDir, 'agents', 'scout.md.disabled');
+  await mkdir(join(project, '.omp', 'agents'), {recursive: true});
+  const body = '---\nname: scout\n---\nPrivate prompt.\n';
+  await writeFile(user, body);
+  await writeFile(local, body);
+  const rules = {kind: 'managed', name: 'Research', description: 'Research sources', allowed: ['scout'], disallowed: [],
+    notes: '', routing: [{agent: 'scout', note: 'Find sources.'}], steps: [], blocks: []};
+  const before = JSON.parse(await native.workflowDefinitions(data));
+  await native.workflowEdit(data, before.revision, JSON.stringify({kind: 'save', previousRole: 'RESEARCH',
+    workflow: {role: 'RESEARCH', models: ['test/small'], rules}}));
+  const first = JSON.parse(await native.workflowAgents(data, project, null));
+  assert.deepEqual(first.agents.map(row => row.enabled).sort(), [false, true]);
+  await rename(local, `${local}.disabled`);
+  const [session, global, saved] = await Promise.all([native.workflowAgents(data, project, first.stamp),
+    native.workflowAgents(data, null, first.stamp), native.workflowDefinitions(data)]);
+  const disabled = JSON.parse(session);
+  assert.deepEqual(disabled.agents, Array(2).fill({name: 'scout', enabled: false}));
+  assert.deepEqual(JSON.parse(global).agents, [disabled.agents[0]]);
+  assert.deepEqual(JSON.parse(saved).workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
+  const forged = {kind: 'delete', base: {id: 'scout', revision: disabled.stamp}};
+  await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(forged)), /Changed on disk/);
+  assert.equal(await readFile(user, 'utf8'), body);
+  assert.equal(await readFile(`${local}.disabled`, 'utf8'), body);
+});
+
 test('saving managed workflow routing round-trips rules without overwriting unrelated edits', unsupported, async t => {
   const {data, agentDir} = await fixture(t);
   const path = join(agentDir, 'RULES.md');
