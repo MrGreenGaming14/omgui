@@ -86,23 +86,40 @@
   "omgui-app": {
     "files": {
       "jam-actions": ["jam/actions.rs"],
-      "jam-snapshots": ["jam/snapshot.rs"]
+      "jam-snapshots": ["jam/snapshot.rs"],
+      "jam-programs": ["jam/exec.rs"],
+      "native-board": ["jam/native_board.rs"]
     },
     "reviews": [
       {
-        "targets": ["omgui-app:jam_actions", "omgui-app:jam_board", "omgui-app:jam_programs"],
+        "targets": ["omgui-app:jam_actions", "omgui-app:jam_programs"],
+        "uses": ["jam-actions", "jam-snapshots", "jam-programs"],
+        "why": "Both approve or rerun program nodes using human actions and snapshot review tokens."
+      },
+      {
+        "targets": ["omgui-app:jam_board"],
         "uses": ["jam-actions", "jam-snapshots"],
-        "why": "Human actions use snapshot resolution and review tokens; these targets exercise both."
+        "why": "The scripted board tests inspect actions and snapshots, not program execution or native worker RPC callbacks."
       },
       {
-        "targets": ["omgui-app:jam_runner", "omgui-app:orchestration"],
+        "targets": ["omgui-app:jam_runner"],
         "uses": ["jam-snapshots"],
-        "why": "These read session snapshots but control runs via orchestration rather than the human action API."
+        "why": "The runner exercises session workers and snapshots, not program nodes or native worker callbacks. Shared routing and scheduling are not narrowed."
       },
       {
-        "targets": ["omgui-app:decisions", "omgui-app:host_prompts", "omgui-app:jam_access", "omgui-app:live_broker_lsp", "omgui-app:live_native_jam", "omgui-app:live_pressure_delegates", "omgui-app:session_controls", "omgui-app:sessions"],
+        "targets": ["omgui-app:orchestration"],
+        "uses": ["jam-snapshots", "jam-programs", "native-board"],
+        "why": "Covers program approval and cancellation, projections and native OMP cancellation while a worker holds board tools."
+      },
+      {
+        "targets": ["omgui-app:live_native_jam"],
+        "uses": ["native-board"],
+        "why": "The opt-in OMP test uses native workers with board tools, not program nodes or human review."
+      },
+      {
+        "targets": ["omgui-app:decisions", "omgui-app:host_prompts", "omgui-app:jam_access", "omgui-app:live_broker_lsp", "omgui-app:live_pressure_delegates", "omgui-app:session_controls", "omgui-app:sessions"],
         "uses": [],
-        "why": "These do not issue human Jam actions or query the session Jam snapshot and review APIs. Shared board and runner changes still run all app consumers."
+        "why": "No program nodes, native Jam worker callbacks, human Jam actions or snapshot queries. Access tests start scripted session agents."
       }
     ]
   }

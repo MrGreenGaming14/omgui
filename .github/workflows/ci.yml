@@ -24,7 +24,7 @@ jobs:
       electron: ${{ steps.scope.outputs.electron }}
       native: ${{ steps.scope.outputs.native }}
       theme: ${{ steps.scope.outputs.theme }}
-      integrations: ${{ steps.scope.outputs.integrations }}
+      rust_plan: ${{ steps.scope.outputs.rust_plan }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -88,7 +88,7 @@ jobs:
     with:
       rust: ${{ needs.setup.outputs.rust == 'true' }}
       go: ${{ needs.setup.outputs.go == 'true' }}
-      integrations: ${{ needs.setup.outputs.integrations }}
+      rust_plan: ${{ needs.setup.outputs.rust_plan }}
 
   electron:
     name: Electron (${{ matrix.os }})
