@@ -322,7 +322,7 @@
 [data-omgui-glass] .tile-pane[data-focused='true'] {
   outline-color: var(--color-border-emphasized);
 }
-[data-omgui-glass] .tile-separator:not(:hover, :focus-visible, [data-resizing='true']) {
+[data-omgui-glass] .tile-separator {
   background: transparent;
 }
 [data-omgui-glass] .workbench-command-picker::backdrop {

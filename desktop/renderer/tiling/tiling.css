@@ -73,9 +73,29 @@
   inset: calc(var(--tile-divider) / -2) 0;
 }
 
-.tile-separator[tabindex]:is(:hover, :focus-visible, [data-resizing='true']) {
+.tile-separator[tabindex]:where(:hover, :focus-visible, [data-resizing='true'])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  max-inline-size: var(--spacing-10);
+  max-block-size: var(--spacing-10);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--color-text-secondary) 70%, transparent);
+  pointer-events: none;
+}
+
+.tile-separator[data-resizing='true']::after {
+  background: var(--color-text-primary);
+}
+
+.tile-separator[tabindex]:focus-visible {
   outline: none;
+}
+
+.tile-separator[tabindex]:focus-visible::after {
   background: var(--color-info);
+  outline: thin solid var(--color-info);
 }
 
 .tile-pane {
