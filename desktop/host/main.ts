@@ -16,7 +16,7 @@ import type {MermaidPreview} from '../shared/mermaid';
 import type {Request} from '../shared/request';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
-  parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
+  bridgeRequests, parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
   NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
@@ -347,7 +347,7 @@ async function start(): Promise<void> {
     });
   }
   if (source) {
-    handle(requests.toggleFastRefresh, async window => {
+    handle(bridgeRequests.toggleFastRefresh, async window => {
       if (switching) throw new Error('Fast Refresh is already switching.');
       switching = true;
       try {
@@ -454,7 +454,7 @@ async function start(): Promise<void> {
   });
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
-  handle(requests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
+  handle(bridgeRequests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
@@ -741,7 +741,7 @@ async function start(): Promise<void> {
     contents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) resetNotesClose();
     });
-    const readiness = requests.notesCloseReady;
+    const readiness = bridgeRequests.notesCloseReady;
     contents.ipc.on(readiness.channel, (event, ...args: unknown[]) => {
       let registered = false;
       try {
@@ -759,7 +759,7 @@ async function start(): Promise<void> {
     const detached = new Set<Tile>();
     const detachedGesture = createDetachedGestureGate();
     let detachedUserTiles = 0;
-    const authorize = requests.authorizeTileWindow;
+    const authorize = bridgeRequests.authorizeTileWindow;
     contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
       let frameName: string | null = null;
       try {
@@ -771,7 +771,7 @@ async function start(): Promise<void> {
       }
       event.returnValue = frameName;
     });
-    const detachedGestureRequest = requests.detachedGesture;
+    const detachedGestureRequest = bridgeRequests.detachedGesture;
     contents.ipc.on(detachedGestureRequest.channel, (event, ...args: unknown[]) => {
       let granted = false;
       try {

@@ -1,5 +1,6 @@
 import type {BusySendMode} from './preferences';
-import {requestsFor} from './request';
+import {requestsFor, type Request} from './request';
+import type {FeatureApi} from './features';
 import {
   MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES,
   type ComposerCommand, type FullOutputRef, type HarnessChoice, type OmguiApi, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
@@ -306,14 +307,14 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
   return [parseSessionId(id), receipt];
 }
 
-// These internal bridge channels aren't methods on the renderer API.
-type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady';
-const request = requestsFor<OmguiApi & Record<BridgeChannels, unknown>>();
+// Sync calls and event handshakes are never exposed by the async method binder.
+type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady' | 'authorizeTileWindow';
+export type AsyncApi = Omit<OmguiApi, 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;
+type CoreApi = Omit<AsyncApi, keyof FeatureApi>;
+const request = requestsFor<CoreApi & Record<BridgeChannels, unknown>>();
 
 export const requests = {
-  toggleFastRefresh: request<[]>('toggleFastRefresh', 0, () => []),
   listSessions: request<[]>('listSessions', 0, () => []),
-  sessionChangesSnapshot: request<[]>('sessionChangesSnapshot', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),
   setSessionPinned: request<[string, boolean]>('setSessionPinned', 2, ([id, pinned]) => {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid session pin state');
@@ -369,13 +370,6 @@ export const requests = {
   quitApp: request<[]>('quitApp', 0, () => []),
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
-  authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
-  detachedGesture: request<[string]>('detachedGesture', 1, ([action]) => {
-    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
-      throw new TypeError('Invalid detached gesture action');
-    }
-    return [action];
-  }),
   userTiles: request<[string | null]>('userTiles', 1, ([revision]) => {
     if (revision !== null && !isCatalogRevision(revision)) throw new TypeError('Invalid user tile catalog revision');
     return [revision];
@@ -390,17 +384,29 @@ export const requests = {
   chooseNoteProject: request<[]>('chooseNoteProject', 0, () => []),
   loadProjectNote: request<[string]>('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
   saveProjectNote: request('saveProjectNote', 4, parseSaveProjectNote),
-  notesCloseReady: request<[boolean]>('notesCloseReady', 1, ([ready]) => {
-    if (typeof ready !== 'boolean') throw new TypeError('Invalid notes close readiness');
-    return [ready];
-  }),
   answerNotesClose: request<[number, NotesCloseAnswer]>('answerNotesClose', 2, ([id, answer]) => {
     if (!isNotesCloseId(id) || (answer !== 'prompt' && answer !== 'allow' && answer !== 'cancel')) {
       throw new TypeError('Invalid notes close answer');
     }
     return [id, answer];
   }),
-};
+} satisfies {[K in keyof CoreApi]: Request<Parameters<CoreApi[K]>>};
+
+export const bridgeRequests = {
+  toggleFastRefresh: request<[]>('toggleFastRefresh', 0, () => []),
+  sessionChangesSnapshot: request<[]>('sessionChangesSnapshot', 0, () => []),
+  authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
+  detachedGesture: request<[string]>('detachedGesture', 1, ([action]) => {
+    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
+      throw new TypeError('Invalid detached gesture action');
+    }
+    return [action];
+  }),
+  notesCloseReady: request<[boolean]>('notesCloseReady', 1, ([ready]) => {
+    if (typeof ready !== 'boolean') throw new TypeError('Invalid notes close readiness');
+    return [ready];
+  }),
+} satisfies Record<BridgeChannels, Request<unknown[]>>;
 
 export function assertRendererSender(
   senderIsMainFrame: boolean,
