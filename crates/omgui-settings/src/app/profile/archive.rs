@@ -354,13 +354,13 @@ fn folder_has_media(folder: &Path) -> bool {
 /// ends: a missing key, a parse failure, or a non-string value. Nothing is
 /// reported — a theme whose bytes aren't valid TOML is still bundled/installed
 /// as-is, and the app's theme scanner reports the problem later.
-fn theme_extends(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let doc: toml::Table = text.parse().ok()?;
-    match doc.get("extends") {
-        Some(toml::Value::String(parent)) => Some(parent.clone()),
-        _ => None,
+fn theme_extends(bytes: &[u8]) -> Option<toml::Spanned<String>> {
+    #[derive(serde::Deserialize)]
+    struct Theme {
+        extends: Option<toml::Spanned<String>>,
     }
+
+    toml::from_str::<Theme>(std::str::from_utf8(bytes).ok()?).ok()?.extends
 }
 
 /// Bundles a folder theme's `images/` or `icons/` tree as
@@ -456,6 +456,7 @@ fn bundle_theme_chain(
         let Some(parent) = theme_extends(&theme.bytes) else {
             return Ok(());
         };
+        let parent = parent.into_inner();
         if BUILTIN_THEMES.contains(&parent.as_str()) {
             return Ok(());
         }
@@ -622,78 +623,13 @@ struct ArchivedTheme {
     icons: Vec<(PathBuf, Vec<u8>)>,
 }
 
-/// Rewrites top-level `extends = "<id>"` string values whose id was installed
-/// under a new name, preserving everything else in the file (comments,
-/// formatting, other keys). Unknown or malformed values are left untouched.
-fn rewrite_extends(bytes: &[u8], mapping: &HashMap<String, String>) -> Vec<u8> {
-    let text = match std::str::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(_) => return bytes.to_vec(),
-    };
-    let mut out = String::with_capacity(text.len());
-    for orig in text.split_inclusive('\n') {
-        let eol = if orig.ends_with("\r\n") {
-            "\r\n"
-        } else if orig.ends_with('\n') {
-            "\n"
-        } else {
-            ""
-        };
-        let body = orig.strip_suffix(eol).unwrap_or(orig);
-        let Some(after) = body.strip_prefix("extends") else {
-            out.push_str(orig);
-            continue;
-        };
-        if !after.starts_with(' ') && !after.starts_with('\t') && !after.starts_with('=') {
-            out.push_str(orig);
-            continue;
-        }
-        let Some(rest) = after.trim_start().strip_prefix('=') else {
-            out.push_str(orig);
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(quote) = rest.chars().next() else {
-            out.push_str(orig);
-            continue;
-        };
-        if quote != '"' && quote != '\'' {
-            out.push_str(orig);
-            continue;
-        }
-        let raw = &rest[1..];
-        let mut close = None;
-        let mut escaped = false;
-        for (i, ch) in raw.char_indices() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' && quote == '"' {
-                escaped = true;
-                continue;
-            }
-            if ch == quote {
-                close = Some(i);
-                break;
-            }
-        }
-        let Some(close) = close else {
-            out.push_str(orig);
-            continue;
-        };
-        let Some(replacement) = mapping.get(&raw[..close]) else {
-            out.push_str(orig);
-            continue;
-        };
-        out.push_str(&body[..body.len() - rest.len()]);
-        out.push(quote);
-        out.push_str(replacement);
-        out.push(quote);
-        out.push_str(&raw[close + 1..]);
-        out.push_str(eol);
-    }
-    out.into_bytes()
+/// Collision names only append a portable slug and possibly a number. Insert
+/// that suffix inside the parsed string, keeping even the original escapes.
+fn append_theme_suffix(bytes: &mut Vec<u8>, span: std::ops::Range<usize>, suffix: &str) {
+    let value = &bytes[span.clone()];
+    let delimiter = if value.starts_with(b"\"\"\"") || value.starts_with(b"'''") { 3 } else { 1 };
+    let end = span.end - delimiter;
+    bytes.splice(end..end, suffix.bytes());
 }
 
 enum Kind {
@@ -861,52 +797,50 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     // installed id). A different theme already holding an id moves the newcomer
     // to a fresh suffixed id; identical themes are reused under their own id.
     let themes_dir = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes");
-    let theme_id = profile.appearance.theme.0.clone();
-    let mut mapping: HashMap<String, String> = HashMap::new();
-    let mut installed_theme_ids = Vec::new();
+    let theme_id = &profile.appearance.theme.0;
     let mut root_installed: Option<String> = None;
     if !BUILTIN_THEMES.contains(&theme_id.as_str()) {
-        let mut chain = Vec::new();
-        if !themes.contains_key(&theme_id) {
+        if !themes.contains_key(theme_id) {
             notices.push(format!("Theme `{theme_id}` is not in the archive; the profile still references it"));
         } else {
-            let mut seen = HashSet::new();
-            chain.push(theme_id.clone());
-            seen.insert(theme_id.clone());
-            let mut i = 0;
-            while i < chain.len() {
-                let id = &chain[i];
-                i += 1;
-                let Some(theme) = themes.get(id) else { continue };
-                let Some(bytes) = theme.toml.as_deref().or(theme.flat.as_deref()) else { continue };
-                let Some(parent) = theme_extends(bytes) else { continue };
-                if !seen.insert(parent.clone()) {
-                    notices.push(format!("Themes `{}` form a cycle in their `extends` chain; the import truncated it", chain.join(" -> ")));
+            let mut chain = Vec::new();
+            let mut id = theme_id.clone();
+            while let Some(theme) = themes.get(&id) {
+                let Some(bytes) = theme.toml.as_deref().or(theme.flat.as_deref()) else { break };
+                let parent = theme_extends(bytes);
+                chain.push((id, parent.as_ref().map(|p| p.span())));
+                let Some(parent) = parent else { break };
+                id = parent.into_inner();
+                if chain.iter().any(|(visited, _)| visited == &id) {
+                    let ids = chain.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+                    notices.push(format!("Themes `{}` form a cycle in their `extends` chain; the import truncated it", ids.join(" -> ")));
                     break;
                 }
-                chain.push(parent);
             }
-            for id in chain.iter().rev() {
-                let Some(theme) = themes.get(id) else { continue };
-                let Some(bytes) = theme.toml.as_deref().or(theme.flat.as_deref()) else { continue };
-                let rewritten = rewrite_extends(bytes, &mapping);
-                let installed = if theme.toml.is_some() {
-                    install_theme_folder_exclusive(&themes_dir, id, &slug, &rewritten, &theme.images, &theme.icons)?
+            let mut parent_suffix = String::new();
+            for (id, span) in chain.into_iter().rev() {
+                let mut theme = themes.remove(&id).unwrap();
+                let folder = theme.toml.is_some();
+                let bytes = theme.toml.as_mut().or(theme.flat.as_mut()).unwrap();
+                if let Some(span) = span && !parent_suffix.is_empty() {
+                    append_theme_suffix(bytes, span, &parent_suffix);
+                }
+                let installed = if folder {
+                    install_theme_folder_exclusive(&themes_dir, &id, &slug, bytes, &theme.images, &theme.icons)?
                 } else {
-                    install_theme_exclusive(&themes_dir, id, &slug, &rewritten)?
+                    install_theme_exclusive(&themes_dir, &id, &slug, bytes)?
                 };
-                mapping.insert(id.clone(), installed.clone());
-                installed_theme_ids.push(id.clone());
-                if id == &theme_id {
+                if &id == theme_id {
                     root_installed = Some(installed);
+                } else {
+                    parent_suffix.clear();
+                    parent_suffix.push_str(&installed[id.len()..]);
                 }
             }
         }
     }
-    for (id, _) in &themes {
-        if !installed_theme_ids.contains(id) {
-            notices.push(format!("Ignored archive theme `{id}`; only the profile's theme and its `extends` chain are imported"));
-        }
+    for id in themes.keys() {
+        notices.push(format!("Ignored archive theme `{id}`; only the profile's theme and its `extends` chain are imported"));
     }
 
     store.stage(&slug, |staging| {
