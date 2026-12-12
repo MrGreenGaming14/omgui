@@ -46,7 +46,7 @@ export type Claim<T> = {status: 'ready'; value: T} | {status: 'declined'} | {sta
 
 /**
  * Asks the user to confirm one plan, then checks again that the plan is still the same unexpired
- * entry before consuming it. A declined dialog leaves the plan in place; a stale one runs nothing.
+ * entry before consuming it. Declined and stale plans run nothing.
  */
 export async function claimPlan<T>(
   plans: Map<number, PendingPlan<T>>, id: number, now: number, ask: (value: T) => Promise<boolean>,
@@ -56,12 +56,10 @@ export async function claimPlan<T>(
     plans.delete(id);
     return {status: 'stale'};
   }
-  if (!await ask(plan.value)) return {status: 'declined'};
+  const accepted = await ask(plan.value);
   const current = plans.get(id);
-  if (!current || current.expiresAt <= Date.now()) {
-    plans.delete(id);
-    return {status: 'stale'};
-  }
+  if (current !== plan) return {status: 'stale'};
   plans.delete(id);
-  return {status: 'ready', value: current.value};
+  if (plan.expiresAt <= Date.now()) return {status: 'stale'};
+  return accepted ? {status: 'ready', value: plan.value} : {status: 'declined'};
 }
