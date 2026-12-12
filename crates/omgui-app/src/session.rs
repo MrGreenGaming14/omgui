@@ -154,8 +154,6 @@ impl CloseSession {
         self.app.forget_host_prompts(&self.id);
         let (bound, retiring) = {
             let mut state = self.slot.state.locked();
-            state.starting_hooks = None;
-            state.starting_btw = None;
             (state.bound.take(), state.retiring.take())
         };
         // Cancel and await integration work (for example a sandbox worker) before the binding's
@@ -254,7 +252,9 @@ impl Application {
         self.start_inner(harness, config, None, saved_approval).await
     }
 
-    pub(super) async fn prepare_native_interop(&self, harness: &str, config: &mut SessionConfig) -> Result<()> {
+    // Probing may change the adapter's capabilities. Validate host startup here, but
+    // don't replace a live caller's credentials until its destination owns the lane.
+    pub(super) async fn ensure_native_interop(&self, harness: &str, config: &mut SessionConfig) -> Result<()> {
         let adapter = self.require_adapter(harness)?.adapter;
         let caps = adapter.capabilities();
         if config.app_plan || (config.mode == Some(SessionMode::Plan) && !caps.has(Feature::PlanMode)) {
@@ -271,8 +271,28 @@ impl Application {
         {
             self.ensure_interop_host().await?;
         }
-        self.prepare_interop(harness, config);
         Ok(())
+    }
+
+    async fn prepare_native_interop(&self, harness: &str, config: &mut SessionConfig) -> Result<()> {
+        self.ensure_native_interop(harness, config).await?;
+        if !config.app_plan { self.prepare_interop(harness, config); }
+        Ok(())
+    }
+
+    // Keep the effective Normal launch for a later approve or explicit Normal exit.
+    // Only the process being launched gets this binding's hooks and event channel.
+    async fn stage_binding(&self, harness: &str, config: &mut SessionConfig, app_plan: bool) -> Result<SessionConfig> {
+        let mut ordinary = config.clone();
+        if app_plan {
+            ordinary.app_plan = false;
+            self.prepare_native_interop(harness, &mut ordinary).await?;
+            config.host_tools.clear();
+            config.mcp_servers.clear();
+        }
+        self.stage_turn_hooks(harness, config);
+        self.stage_btw_events(harness, config);
+        Ok(ordinary)
     }
 
     /// Launch into a journal already created by the frontend to display startup state.
@@ -312,22 +332,7 @@ impl Application {
                 }
             };
             self.add_project_context(&mut config).await;
-            // Keep the effective Normal launch for a later approve or explicit Normal exit.
-            let ordinary = if app_plan {
-                let mut ordinary = config.clone();
-                ordinary.app_plan = false;
-                ordinary.mode = reg.adapter.launch_session_mode(None);
-                if let Err(error) = self.prepare_native_interop(harness, &mut ordinary).await {
-                    return Err(error);
-                }
-                config.app_plan = true;
-                config.mode = reg.adapter.launch_session_mode(None);
-                config.host_tools.clear();
-                config.mcp_servers.clear();
-                Some(ordinary)
-            } else { Some(config.clone()) };
-            self.stage_turn_hooks(harness, &mut config);
-            self.stage_btw_events(harness, &mut config);
+            let ordinary = self.stage_binding(harness, &mut config, app_plan).await?;
             let ceiling = config.delegated_access;
             let running = reg.adapter.start(config, writer.clone()).await?;
             let admission = persist_ceiling(self, &id, &writer, ceiling, creation.as_ref())
@@ -337,7 +342,7 @@ impl Application {
                 let _ = running.shutdown().await;
                 return Err(error);
             }
-            Ok((Arc::from(running), creation, ordinary))
+            Ok((Arc::from(running), creation, Some(ordinary)))
         }).await
     }
 
@@ -389,18 +394,7 @@ impl Application {
                 config.mode = reg.adapter.launch_session_mode(None);
             }
             if interop { self.prepare_native_interop(&harness, &mut config).await?; }
-            // Keep the effective Normal launch for a later approve or explicit Normal exit.
-            let ordinary = if app_plan {
-                let mut ordinary = config.clone();
-                ordinary.app_plan = false;
-                ordinary.mode = reg.adapter.launch_session_mode(None);
-                self.prepare_native_interop(&harness, &mut ordinary).await?;
-                config.host_tools.clear();
-                config.mcp_servers.clear();
-                Some(ordinary)
-            } else { Some(config.clone()) };
-            self.stage_turn_hooks(&harness, &mut config);
-            self.stage_btw_events(&harness, &mut config);
+            let ordinary = self.stage_binding(&harness, &mut config, app_plan).await?;
             let selected_role = pending_model.then(|| config.model_role.clone()).flatten();
             let running = reg.adapter.resume(config, &dom, live.writer.clone()).await?;
             if app_plan && !running.plan_only() {
@@ -424,7 +418,7 @@ impl Application {
                     return Err(error);
                 }
             }
-            Ok((Arc::from(running), None, ordinary))
+            Ok((Arc::from(running), None, Some(ordinary)))
         }).await
     }
 
@@ -472,10 +466,10 @@ impl Application {
         {
             let mut state = slot.state.locked();
             state.retiring = None;
-            state.starting_hooks = None;
             state.lsp = None;
-            state.starting_btw = None;
         }
+        // Only this lane stages hooks and event receivers. Binding consumes them;
+        // failure or cancellation drops them before another launch or close can enter.
         struct ClearStagedLaunch<'a>(&'a Slot);
         impl Drop for ClearStagedLaunch<'_> {
             fn drop(&mut self) {
@@ -530,31 +524,19 @@ impl Application {
         self.start_host_prompts();
         let mut state = slot.state.locked();
         if state.closing {
-            state.starting_hooks = None;
-            state.starting_btw = None;
             return fail(Errc::Closed, "the session is closing");
         }
         if let Some(bound) = &state.bound {
             if Arc::ptr_eq(&bound.running, &running) {
                 return Ok(());
             }
-            state.starting_hooks = None;
-            state.starting_btw = None;
             return fail(Errc::AlreadyExists, "the session already has a binding");
         }
         // No fallible binding steps may follow publication of a new session.
         let writer = match creation {
             Some(creation) => self.library().publish(creation),
             None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open")).map(|live| live.writer),
-        };
-        let writer = match writer {
-            Ok(writer) => writer,
-            Err(error) => {
-                state.starting_hooks = None;
-                state.starting_btw = None;
-                return Err(error);
-            }
-        };
+        }?;
         let (dom, subscription) = writer.subscribe(Policy::every_patch(4096));
         let (begin, ready) = tokio::sync::oneshot::channel();
         let delegated = dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
@@ -958,7 +940,7 @@ impl Application {
         // The effective Normal launch survives both directions: the restricted copy strips only
         // its own contributions, so a managed executable, disabled tools and contributed tools
         // are not lost on the way back.
-        let base = slot.state.locked().bound.as_ref().and_then(|bound| bound.ordinary.clone());
+        let base = slot.state.locked().bound.as_mut().and_then(|bound| bound.ordinary.take());
         // Retire the previous process under this same exclusive lane; the launch below waits
         // for its shutdown before reopening the native session.
         if let Some(running) = slot.binding() { self.retire(id, &running); }
@@ -1001,10 +983,6 @@ impl Application {
             self.stage_turn_hooks(harness, &mut config);
             self.stage_btw_events(harness, &mut config);
             let running = reg.adapter.resume(config, &dom, live.writer.clone()).await?;
-            if running.plan_only() != plan {
-                let _ = running.shutdown().await;
-                return fail(Errc::Unsupported, "the harness didn't apply the requested Plan restriction");
-            }
             Ok((Arc::from(running), None, Some(ordinary)))
         };
         self.launch_locked(slot, id, None, false, Some(plan), start).await.map(drop)

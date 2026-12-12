@@ -89,6 +89,48 @@ async fn until<T>(mut predicate: impl FnMut() -> Option<T>) -> T {
 }
 
 #[tokio::test]
+async fn discarded_branches_cannot_replace_a_live_interop_caller() {
+    use omgui_contracts_harness::Feature;
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let caps = Capabilities::builder().host_tools().features(&[Feature::Compaction]).build();
+    let adapter = ScriptedAdapter::new("omp").capabilities(caps);
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask", "yolo"]);
+    let config = |id: &str, mode: &str| SessionConfig {
+        session_id: id.into(), cwd: dir.path().into(), approval_mode: Some(mode.into()), ..Default::default()
+    };
+    let live = app.start("omp", config("source", "always-ask")).await.unwrap();
+    assert!(app.compact("source", config("unused", "yolo"), None).await.unwrap().is_none());
+    let error = app.fork("source", None, config("source", "yolo")).await.err().unwrap();
+    assert_eq!(error.code, Errc::AlreadyExists);
+    assert!(Arc::ptr_eq(&live, &app.binding("source").unwrap()));
+    app.try_orchestration(|runtime| {
+        let callers = &runtime.state.interop.callers;
+        assert!(!callers.contains_key("unused"));
+        assert_eq!(callers["source"].approval_mode.as_deref(), Some("always-ask"));
+    }).unwrap();
+    app.fork("source", None, config("fork", "always-ask")).await.unwrap();
+    assert!(adapter.seen().configs[1].host_tools.iter().any(|tool| tool.name == "delegate"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn translated_compaction_binds_only_the_admitted_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    let config = |id: &str| SessionConfig { session_id: id.into(), cwd: dir.path().into(), ..Default::default() };
+    let error = app.compact("parent", config("parent"), None).await.err().unwrap();
+    assert_eq!(error.code, Errc::InvalidArgument);
+    let summarize: omgui_contracts_base::Summarize = Arc::new(|_, _| Box::pin(async { Ok("summary".into()) }));
+    let next = app.compact_prepared("parent", config("next"), None, summarize).await.unwrap().unwrap();
+    assert!(app.binding("parent").is_none());
+    assert!(Arc::ptr_eq(&next, &app.binding("next").unwrap()));
+    let dom = app.snapshot("next").unwrap();
+    assert_eq!(dom.root().unwrap().str_attr(attr::PARENT_SESSION), Some("parent"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn pressure_delegate_queue_deduplicates_cancels_and_wakes_one_per_sample() {
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path(), false).await;
