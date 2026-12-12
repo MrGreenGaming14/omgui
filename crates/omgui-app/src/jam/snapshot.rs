@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use omgui_jam::USER;
 use omgui_jam::board::{AutoState, Board, BoardSnapshot, Post};
 use omgui_jam::graph::Edge;
 use omgui_jam::run::{FaultKind, Incident, NodeState, Resolution, Run, RunStatus, RunStore};
+use omgui_util::LockExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{Application, delegation::{self, Runtime}};
@@ -75,7 +76,7 @@ struct RunSnapshot {
     open_incidents: usize,
     detailed: bool,
     #[serde(flatten)]
-    detail: Option<RunDetail>,
+    detail: Option<Arc<RunDetail>>,
 }
 
 #[derive(Serialize)]
@@ -85,6 +86,21 @@ struct RunDetail {
     positions: BTreeMap<String, (f32, f32)>,
     activity: Vec<ActivitySnapshot>,
     incidents: Vec<IncidentSnapshot>,
+}
+
+// Share only the rendered details, never the source JSON or scheduler data.
+// A separate history slot keeps the primary hot when the selection changes.
+#[derive(Default)]
+pub(super) struct RunSnapshots {
+    primary: Mutex<Option<CachedDetail>>,
+    history: Mutex<Option<CachedDetail>>,
+}
+
+struct CachedDetail {
+    root: String,
+    id: String,
+    revisions: (u64, u64),
+    detail: Arc<RunDetail>,
 }
 
 #[derive(Serialize)]
@@ -152,6 +168,8 @@ struct ActivitySnapshot {
 // the rest of the stored graph or scheduler state (including environment variables and outputs).
 #[derive(Deserialize)]
 struct RunState {
+    #[serde(default)]
+    graph_revision: u32,
     status: RunStatus,
     nodes: Vec<NodeRecord>,
     #[serde(default)]
@@ -384,11 +402,11 @@ impl Application {
     ) -> Result<Option<JamSnapshot>, String> {
         let context = self.try_orchestration(|runtime| {
             session_board_root(runtime, session_id).map(|root| root.map(|root| {
-                (root, runtime.services.boards.clone(), runtime.services.run_store.clone())
+                (root, runtime.services.boards.clone(), runtime.services.run_store.clone(), runtime.state.jam.snapshots.clone())
             }))
         })??;
         let empty = || (known != Some("")).then(JamSnapshot::default);
-        let Some((root, boards, run_store)) = context else { return Ok(empty()); };
+        let Some((root, boards, run_store, snapshots)) = context else { return Ok(empty()); };
         // Capture these before reading run data so a concurrent write cannot
         // be acknowledged by a revision whose data the caller has not seen.
         let run_revision = run_store.revision(&root);
@@ -429,7 +447,9 @@ impl Application {
         // The human viewer sees every channel, including agent-only channels.
         let label = board.label(USER);
         let posts = board.posts.iter().rev().map(|post| post_snapshot(&board, post, label)).collect();
-        let runs = run_snapshots(&run_store, &board, detail)?;
+        // A running node may show its member's journaled status, but never
+        // ephemeral presence. Key details on the unmodified board sequence.
+        let runs = run_snapshots(&run_store, &board, detail, &snapshots, (seq, run_revision))?;
         let revision = format!("{root}:{}:{run_revision}", seq.wrapping_add(presence_offset));
         Ok(Some(JamSnapshot { revision, root: Some(root), channels, members, posts, runs }))
     }
@@ -469,7 +489,9 @@ fn post_snapshot(board: &Board, post: &Post, label: &str) -> PostSnapshot {
     }
 }
 
-fn run_snapshots(run_store: &RunStore, board: &Board, requested: Option<&str>) -> Result<Vec<RunSnapshot>, String> {
+fn run_snapshots(
+    run_store: &RunStore, board: &Board, requested: Option<&str>, snapshots: &RunSnapshots, revisions: (u64, u64),
+) -> Result<Vec<RunSnapshot>, String> {
     let mut runs = Vec::with_capacity(board.runs.len());
     let mut live = None;
     for entry in board.runs.iter().rev() {
@@ -488,21 +510,32 @@ fn run_snapshots(run_store: &RunStore, board: &Board, requested: Option<&str>) -
     // Only the primary run and the requested history entry need graph data.
     let primary = live.unwrap_or(0);
     for (index, run) in runs.iter_mut().enumerate() {
-        if index == primary || requested == Some(run.id.as_str()) {
-            run.detail = run_detail(run_store, board, &run.id)?;
-            run.detailed = run.detail.is_some();
+        let slot = if index == primary { &snapshots.primary }
+            else if requested == Some(run.id.as_str()) { &snapshots.history }
+            else { continue };
+        run.detail = slot.locked().as_ref()
+            .filter(|cached| cached.revisions == revisions && cached.root == board.root && cached.id == run.id)
+            .map(|cached| Arc::clone(&cached.detail));
+        if run.detail.is_none() && let Some(detail) = run_detail(run_store, board, &run.id)? {
+            let detail = Arc::new(detail);
+            *slot.locked() = Some(CachedDetail {
+                root: board.root.clone(), id: run.id.clone(), revisions, detail: Arc::clone(&detail),
+            });
+            run.detail = Some(detail);
         }
+        run.detailed = run.detail.is_some();
     }
     Ok(runs)
 }
 
 fn run_detail(run_store: &RunStore, board: &Board, id: &str) -> Result<Option<RunDetail>, String> {
     let root = &board.root;
-    let Some((state_json, graph_json)) = run_store.read(root, id).map_err(|error| error.to_string())? else {
+    let Some(state_json) = run_store.read_state(root, id).map_err(|error| error.to_string())? else {
         return Ok(None);
     };
-    let RunState { status, nodes: mut recorded, scopes, activity, mut agents, mut programs, incidents } =
+    let RunState { graph_revision, status, nodes: mut recorded, scopes, activity, mut agents, mut programs, incidents } =
         serde_json::from_str(&state_json).map_err(|error| format!("Read jam run {id}: {error}"))?;
+    let graph_json = run_store.read_graph(root, id, graph_revision).map_err(|error| error.to_string())?;
     let incidents = incident_snapshots(id, incidents, &state_json, &graph_json)?;
     let loaded: GraphIndex = serde_json::from_str(&graph_json)
         .map_err(|error| format!("Read graph for jam run {id}: {error}"))?;

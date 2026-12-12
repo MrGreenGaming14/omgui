@@ -81,9 +81,7 @@ impl RunStore {
             write_atomic(&graph, &json, None).with_context(|| graph.display())?;
         }
         let path = dir.join("state.json");
-        if let Err(error) = write_atomic(&path, state.as_bytes(), None).with_context(|| path.display())
-            .and_then(|()| self.publish(&mut cache, &revision, next))
-        {
+        if let Err(error) = self.write_and_publish(&mut cache, &path, state.as_bytes(), &revision, next) {
             cache.runs.remove(&run.id);
             return Err(error);
         }
@@ -126,9 +124,13 @@ impl RunStore {
 
         validate(root)?;
         let cache = self.root_state(root);
-        if let Some(cached) = cache.locked().runs.get(run_id) {
-            return Ok(Some((cached.status.clone(), cached.open_incidents)));
-        }
+        let revision = {
+            let cache = cache.locked();
+            if let Some(cached) = cache.runs.get(run_id) {
+                return Ok(Some((cached.status.clone(), cached.open_incidents)));
+            }
+            cache.revision
+        };
 
         let path = self.run_dir(root, run_id)?.join("state.json");
         let Some(state) = optional_text(&path)? else { return Ok(None); };
@@ -139,26 +141,22 @@ impl RunStore {
         if let Some(cached) = cache.runs.get(run_id) {
             return Ok(Some((cached.status.clone(), cached.open_incidents)));
         }
-        cache.runs.insert(run_id.to_owned(), CachedRun { hash: None, status: status.clone(), open_incidents });
+        // A failed publication can instead have evicted the old summary.
+        if cache.revision == revision {
+            cache.runs.insert(run_id.to_owned(), CachedRun { hash: None, status: status.clone(), open_incidents });
+        }
         Ok(Some((status, open_incidents)))
     }
 
-    pub fn read(&self, root: &str, run_id: &str) -> Result<Option<(String, String)>> {
-        #[derive(Deserialize)]
-        struct State {
-            #[serde(default)]
-            graph_revision: u32,
-        }
+    pub fn read_state(&self, root: &str, run_id: &str) -> Result<Option<String>> {
+        optional_text(&self.run_dir(root, run_id)?.join("state.json"))
+    }
 
-        let dir = self.run_dir(root, run_id)?;
-        let path = dir.join("state.json");
-        let Some(state) = optional_text(&path)? else { return Ok(None) };
-        let State { graph_revision } = serde_json::from_str(&state).with_context(|| path.display())?;
-        // Graph revisions are immutable, so this state still points to the right graph
-        // even if a newer state was published since the read above.
-        let graph = graph_path(&dir, graph_revision);
-        let graph = fs::read_to_string(&graph).with_context(|| graph.display())?;
-        Ok(Some((state, graph)))
+    /// Use the revision decoded with the state, not the latest revision.
+    /// Graphs are immutable even if a newer state has since been published.
+    pub fn read_graph(&self, root: &str, run_id: &str, revision: u32) -> Result<String> {
+        let path = graph_path(&self.run_dir(root, run_id)?, revision);
+        fs::read_to_string(&path).with_context(|| path.display())
     }
 
     pub fn layout(&self, root: &str, run_id: &str) -> Result<Option<String>> {
@@ -171,8 +169,7 @@ impl RunStore {
         let mut cache = cache.locked();
         let revision = self.revision_path(root);
         let next = cache.next_revision(&revision)?;
-        write_atomic(&path, layout.as_bytes(), None).with_context(|| path.display())?;
-        self.publish(&mut cache, &revision, next)
+        self.write_and_publish(&mut cache, &path, layout.as_bytes(), &revision, next)
     }
 
     pub fn revision(&self, root: &str) -> u64 {
@@ -204,11 +201,25 @@ impl RunStore {
         path
     }
 
-    fn publish(&self, cache: &mut RootState, path: &Path, next: u64) -> Result<()> {
-        write_atomic(path, next.to_string().as_bytes(), None).with_context(|| path.display())?;
+    fn write_and_publish(&self, cache: &mut RootState, path: &Path, bytes: &[u8], revision: &Path, next: u64) -> Result<()> {
+        let result = match write_atomic(path, bytes, None) {
+            Ok(()) => write_atomic(revision, next.to_string().as_bytes(), None).with_context(|| revision.display()),
+            Err(error) => {
+                // Directory sync can fail after rename. Only skip live
+                // invalidation if we can rule out publication.
+                let visible = match fs::metadata(path) {
+                    Ok(meta) => meta.is_file() && meta.len() == bytes.len() as u64
+                        && !fs::read(path).is_ok_and(|contents| contents != bytes),
+                    Err(err) => !matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+                };
+                let result = Err(error).with_context(|| path.display());
+                if !visible { return result; }
+                result
+            }
+        };
         cache.revision = Some(next);
         self.0.changes.send_modify(|change| *change = change.wrapping_add(1));
-        Ok(())
+        result
     }
 }
 
