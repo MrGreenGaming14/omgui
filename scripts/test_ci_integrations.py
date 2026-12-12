@@ -245,7 +245,13 @@ class IntegrationSelection(unittest.TestCase):
         self.assertEqual(needed('crates/omgui-surfaces/tests/hub.rs'), {'remote_video', 'integrations'})
         self.assertEqual(needed('netd/go.mod'), {'netd', 'integrations'})
         self.assertTrue(ci.runtime_requirements(self.tests, {'omgui-p2p'}, set())['netd'])
-        self.assertTrue(needed('crates/omgui-app/tests/orchestration.rs') >= {'omp', 'integrations'})
+        for path in ('crates/omgui-mcp/src/bridge/mod.rs', 'crates/omgui-harness/src/omp/rpc.rs',
+                     'crates/omgui-harness/src/omp/session.rs', 'crates/omgui-harness/src/kit/rpc.rs'):
+            with self.subTest(path=path):
+                self.assertIn('omp', needed(path))
+        for path in ('crates/omgui-app/tests/common/mod.rs', 'crates/omgui-harness/src/claude/driver.rs'):
+            with self.subTest(path=path):
+                self.assertNotIn('omp', needed(path))
         self.assertTrue(all(ci.runtime_requirements(self.tests, None, set(self.tests)).values()))
 
     def test_unreviewed_target_keeps_cargo_coverage(self):

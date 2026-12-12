@@ -107,6 +107,69 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   assert.equal(await readFile(file, 'utf8'), onDisk);
 });
 
+test('caller opt-ins persist independently without enabling injection or delegation targets', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  await writeFile(file, 'version = 1\n[interop.harness.codex]\ninject = false\nfuture = "keep"\n');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir)).harnesses;
+  const edit = async change => native.preferencesEditSetting(dir, JSON.stringify(change));
+  const opt = (harness, value) => edit({kind: 'interopCallerMode', harness, value});
+  const modes = async () => {
+    const rows = await read();
+    return ['claude-code', 'codex'].map(id => rows.find(h => h.id === id).interopCallerMode);
+  };
+  assert.deepEqual(await modes(), [false, false]);
+  await opt('claude-code', true);
+  assert.deepEqual(await modes(), [true, false]);
+  await opt('codex', true);
+  assert.deepEqual(await modes(), [true, true]);
+  await opt('claude-code', false);
+  assert.deepEqual(await modes(), [false, true]);
+  const rows = await read();
+  assert.equal(rows.find(h => h.id === 'codex').interopInject, false);
+  const before = await readFile(file, 'utf8');
+  assert.match(before, /future = "keep"/);
+  assert.match(before, /caller_access = "mode"/);
+  for (const harness of ['claude-code', 'codex']) {
+    assert.equal(rows.find(h => h.id === harness).interopTarget, null);
+    await assert.rejects(edit({kind: 'interopHarness', harness, injection: false, value: true}), /does not support delegated access/);
+  }
+  for (const harness of ['omp', 'opencode', 'unknown']) {
+    await assert.rejects(opt(harness, true));
+  }
+  await assert.rejects(opt('codex', 'mode'));
+  await assert.rejects(edit({kind: 'interopCallerMode', harness: 'codex', value: false, target: true}));
+  assert.equal(await readFile(file, 'utf8'), before);
+  await opt('codex', false);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /caller_access/);
+});
+
+test('Antigravity tools, permission ceiling and target can each be enabled and revoked independently', async t => {
+  const dir = await fixture(t);
+  const harness = 'antigravity';
+  const state = async () => {
+    const row = JSON.parse(await native.preferencesSettings(dir)).harnesses.find(h => h.id === harness);
+    assert.equal(row.interopRestriction, null);
+    return [row.interopInject, row.interopCallerMode, row.interopTarget];
+  };
+  const set = (change, value) => native.preferencesEditSetting(dir, JSON.stringify({...change, harness, value}));
+  const tools = {kind: 'interopHarness', injection: true};
+  const caller = {kind: 'interopCallerMode'};
+  const target = {kind: 'interopHarness', injection: false};
+  assert.deepEqual(await state(), [false, false, false]);
+  await set(target, true);
+  assert.deepEqual(await state(), [false, false, true]);
+  await set(tools, true);
+  assert.deepEqual(await state(), [true, false, true]);
+  await set(target, false);
+  await set(caller, true);
+  assert.deepEqual(await state(), [true, true, false]);
+  await set(tools, false);
+  assert.deepEqual(await state(), [false, true, false]);
+  await set(caller, false);
+  assert.deepEqual(await state(), [false, false, false]);
+});
+
 test('interop settings retain independent overrides and apply all limits or none', async t => {
   const dir = await fixture(t);
   const file = join(dir, 'config.toml');
@@ -123,16 +186,12 @@ test('interop settings retain independent overrides and apply all limits or none
   await edit({kind: 'interopLimits', value: limits});
   assert.deepEqual((await read()).interopLimits, limits);
   const before = await readFile(file, 'utf8');
-  for (const harness of ['opencode', 'antigravity']) {
-    const row = (await read()).harnesses.find(h => h.id === harness);
-    assert.equal(row.interopInject, null);
-    assert.equal(row.interopTarget, null);
-    await assert.rejects(edit({kind: 'interopHarness', harness, injection: true, value: true}), /unavailable|shares MCP/);
-  }
+  const opencode = (await read()).harnesses.find(h => h.id === 'opencode');
+  assert.equal(opencode.interopInject, null);
+  assert.equal(opencode.interopTarget, null);
+  await assert.rejects(edit({kind: 'interopHarness', harness: 'opencode', injection: true, value: true}), /shares MCP/);
   const claude = (await read()).harnesses.find(h => h.id === 'claude-code');
   assert.equal(claude.interopInject, true);
-  assert.equal(claude.interopTarget, null);
-  await assert.rejects(edit({kind: 'interopHarness', harness: claude.id, injection: false, value: true}), /does not support delegated access/);
   await assert.rejects(edit({kind: 'interopLimits', value: {depth: '5', children: '-1', live: '6'}}), /non-negative whole number/);
   assert.equal(await readFile(file, 'utf8'), before);
   assert.match(before, /future = "keep"[\s\S]*future = "keep"/);

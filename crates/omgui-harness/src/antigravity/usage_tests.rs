@@ -217,11 +217,12 @@ fn a_delegated_session_attributes_its_usage_to_the_parent() {
 fn an_unverified_version_reports_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut recorder = reported(dir.path(), None);
-    for version in ["1.6.0", "1.5.24", "not a version", ""] {
-        recorder.set_version(Some(version));
+    for version in [None, Some("1.6.0"), Some("agy_acp_server_1.6.1+build"), Some("2.0.0"), Some("1.5.24"), Some("1.5.25-beta"),
+                    Some("1.5.25+build."), Some("1.5.025"), Some("unknown1.5.25"), Some("not a version"), Some("")] {
+        recorder.set_version(version);
         recorder.turn_end(Some(CONVERSATION), None);
         recorder.flush();
-        assert!(lines(dir.path()).is_empty(), "{version} must report nothing");
+        assert!(lines(dir.path()).is_empty(), "{version:?} must report nothing");
     }
 }
 

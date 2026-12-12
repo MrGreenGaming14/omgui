@@ -73,6 +73,20 @@ test('busy message settings accept only Queue and Steer', () => {
   }
 });
 
+test('caller opt-in requires a supported harness and a boolean, without target or injection fields', () => {
+  const parse = requests.preferencesEditSetting.parse;
+  for (const harness of ['antigravity', 'claude-code', 'codex']) {
+    for (const value of [false, true]) {
+      const edit = {kind: 'interopCallerMode', harness, value};
+      assert.deepEqual(parse([edit]), [edit]);
+    }
+  }
+  const edit = {kind: 'interopCallerMode', harness: 'codex', value: true};
+  for (const invalid of [{value: 'mode'}, {value: null}, {harness: 'omp'}, {harness: '../codex'}, {injection: false}, {target: true}]) {
+    assert.throws(() => parse([{...edit, ...invalid}]), /preference change/);
+  }
+});
+
 test('delegation limits use exact TOML integers and reject malformed edits', () => {
   const value = {depth: '0', children: '0008', live: '9223372036854775807'};
   const edit = {kind: 'interopLimits', value};

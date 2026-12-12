@@ -10,7 +10,7 @@ use omgui_util::time::now_ms;
 use tokio::sync::mpsc;
 
 
-use super::{Checkout, Effects, HOST_CAPACITY, Isolation, Operation, ParentJournal, Request, Runtime, caller_access, check_capacity, finish, launch_wait_reason, run_agy_mode, run_board_cap, run_source_access, sessions, show_queued, start_child, working};
+use super::{Checkout, Effects, HOST_CAPACITY, Isolation, Operation, ParentJournal, Request, Runtime, caller_access, check_capacity, finish, launch_wait_reason, run_board_cap, run_native_mode, run_source_access, sessions, show_queued, start_child, working};
 use super::admission::{self, Attempt, Entry, SESSION_TASKS};
 
 pub(super) const REQUEST: &str = "loa-launch-review";
@@ -160,7 +160,7 @@ fn validate(app: &Runtime, pending: &Pending) -> Result<(), &'static str> {
     }
     let access = if pending.graph {
         let cap = run_board_cap(app, &pending.parent)?;
-        let mode = run_agy_mode(app, &pending.parent, policy);
+        let mode = run_native_mode(app, &pending.parent, policy);
         let source = child.writer.read(|dom| dom.root().map(|root| run_source_access(app, &pending.parent, dom, root, mode.as_deref())))
             .map_err(|_| "parent_not_active")?.ok_or("parent_not_active")?;
         cap.min(source)

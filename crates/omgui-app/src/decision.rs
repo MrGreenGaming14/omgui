@@ -45,7 +45,11 @@ pub fn unattended_answer(decision: &Decision, since: i64, policy: &UnattendedSet
         let after = i64::try_from(default.timeout_secs.saturating_mul(1000)).unwrap_or(i64::MAX);
         Some((since.saturating_add(after), policy_answer(default, decision)?))
     })?;
-    let grants = decision.kind == DecisionKind::Approval && !matches!(answer.values.as_slice(), [value] if value == answer::DENY);
+    let grants = match decision.kind {
+        DecisionKind::Approval => !matches!(answer.values.as_slice(), [value] if value == answer::DENY),
+        DecisionKind::Plan => !matches!(answer.values.as_slice(), [value] if value == answer::REJECT),
+        _ => false,
+    };
     (!(delegated && grants)).then_some((at, answer))
 }
 

@@ -45,7 +45,9 @@ Entry points: `OmpExecutor::start(&OmpBridgeConfig)`, `OmpExecutor::tool_set()`,
 
 Default tools: `read`, `edit`, `ast_grep`, `ast_edit`, `lsp`, `debug`. `read` is included because `edit` needs the tags it returns.
 
-Tests (`cargo test -p omgui-mcp --test mcp`) drive the bridge's MCP server with a fake omp RPC process, checking tool schemas, successful and failed calls, and unknown-tool rejection. The bridge still needs a live installed-omp end-to-end smoke run for tool execution and cancellation.
+Tests (`cargo test -p omgui-mcp --test mcp`) drive the bridge's MCP server with a fake omp RPC process, checking tool schemas, successful and failed calls, and unknown-tool rejection.
+
+On Linux and Windows, CI also starts the pinned omp offline on `main` and on PRs that select the MCP integration tests. It checks RPC v2 startup, the `read` tool schema and clean shutdown without sending a prompt. To run it locally, set `OMGUI_TEST_OMP` to the absolute path of the omp executable and run `cargo test -p omgui-mcp --lib real_omp_rpc_smoke -- --ignored`. This does not exercise live tool execution or cancellation.
 
 ## If omp grows a direct path
 

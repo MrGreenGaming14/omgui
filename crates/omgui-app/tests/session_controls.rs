@@ -3,8 +3,8 @@ use std::sync::Arc;
 use omgui_app::{Application, session_controls::{LaunchChoices, Selection}};
 use omgui_bus::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Capabilities, ModelSwitch, SessionConfig};
-use omgui_core::attr;
+use omgui_contracts_harness::{Capabilities, ModelSwitch, Prompt, SessionConfig};
+use omgui_core::{ElementKind, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_settings::app::ApprovalPreference;
 use omgui_util::error::Errc;
@@ -105,6 +105,36 @@ async fn launch_and_permission_picks_are_local_and_offline_model_pick_waits_for_
     assert_eq!(controls(&reopened, "first", false).await["modelPending"], false);
     assert!(reopened.config().load().unwrap().harness.approval_modes.is_empty());
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_keeps_the_current_preset_when_forking_an_older_turn_and_resuming() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Application::open_local(directory.path().to_owned(), NodeKey([7; 32]), "local".into()).unwrap();
+    let harness = ScriptedAdapter::new("codex");
+    app.register_adapter(Arc::new(harness.clone()), &["auto", "read-only", "ask", "full"]);
+    app.config().edit(|config| {
+        config.harness.approval_modes.insert("codex".into(), ApprovalPreference { mode: "full".into(), selection: "global".into() });
+    }).unwrap();
+    app.start("codex", SessionConfig {
+        session_id: "parent".into(), cwd: directory.path().to_owned(), ..Default::default()
+    }).await.unwrap();
+    app.send("parent", Prompt { text: "Review the notes".into(), ..Default::default() }).await.unwrap();
+    let dom = app.snapshot("parent").unwrap();
+    let turn = dom.children_of_kind(dom.root().unwrap().id, ElementKind::Turn).next().unwrap().id;
+    assert_eq!(app.set_session_control("parent", Selection::Permission("ask".into())).await.unwrap_err().code, Errc::Unsupported);
+    app.close("parent", false).await.unwrap();
+    assert_eq!(controls(&app, "parent", false).await["permission"], "full");
+    app.set_session_control("parent", Selection::Permission("ask".into())).await.unwrap();
+
+    let fork = app.fork_at_turn("parent", turn.0).await.unwrap();
+    app.close(&fork, false).await.unwrap();
+    app.resume(&fork, SessionConfig::default()).await.unwrap();
+    let seen = harness.seen();
+    let presets: Vec<_> = seen.configs.iter().map(|config| config.approval_mode.as_deref()).collect();
+    assert_eq!(presets, [Some("full"), Some("ask"), Some("ask")]);
+    assert!(seen.configs.iter().all(|config| config.cwd == directory.path()));
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]

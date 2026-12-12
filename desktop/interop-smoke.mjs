@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {orchard, protocolLog} from './smoke-codex.mjs';
 
 const prompt = 'Delegate the orchard review';
 const childTitle = 'Orchard reviewer';
@@ -159,7 +160,7 @@ async function omp(args) {
   streaming?.abort();
 }
 
-export async function exerciseInterop(window, {clickButton, expectPage, mouseClick, pressKey, screenshot, typeMessage, waitFor}) {
+export async function exerciseInterop(window, {clickButton, expectPage, mouseClick, pressKey, screenshot, typeMessage, waitFor}, dialog) {
   const contents = window.webContents;
   const selectTab = async label => mouseClick(contents, await expectPage(contents, `the ${label} tab`, ({main, button, point}, label) =>
     point(button(label, main.querySelector('nav[aria-label="Delegated sessions"]'))), label));
@@ -171,6 +172,7 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   mouseClick(contents, await expectPage(contents, 'the Message composer', ({composer, point}) => point(composer)));
   await typeMessage(contents, prompt);
   await expectPage(contents, 'the ready Send action', ({button, main, ready}) => ready(button('Send', main)));
+  const delegationStarted = performance.now();
   pressKey(contents, 'Enter');
   await selectTab(childTitle);
   await expectPage(contents, 'the live child and its grant', ({main}, first, second, model) => {
@@ -178,6 +180,7 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
     return panel?.innerText.includes(first) && !panel.innerText.includes(second) && panel.innerText.includes('omp') &&
       panel.innerText.includes('read-only') && panel.innerText.includes(model);
   }, first, second, model);
+  const childVisibleMs = performance.now() - delegationStarted;
   await writeFile(join(root, 'release-interop-delta'), '');
   await expectPage(contents, 'live transcript delta without changing the selected parent', ({main}, text) =>
     main.querySelector('[aria-label="Delegated transcript"]')?.innerText.includes(text), first + second);
@@ -185,6 +188,7 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   const pid = Number(await readFile(join(root, 'interop-child-pid'), 'utf8'));
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'The delegated fixture must record its process ID');
   process.kill(pid, 0); // The child is still alive before Stop.
+  const stopStarted = performance.now();
   await clickButton(contents, 'Stop child', 'main');
   await expectPage(contents, 'Stopped and the partial transcript retained', ({main}, first) => {
     const panel = main.querySelector('[aria-label="Orchard reviewer"]');
@@ -199,6 +203,7 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
       throw error;
     }
   }, () => 'Stop did not tear down the delegated omp process while the app was open');
+  const childStoppedMs = performance.now() - stopStarted;
   await screenshot(contents, 'interop-stopped');
   await selectTab('Parent session');
   await expectPage(contents, 'parent transcript with its own prompt', ({hasMessage}) => hasMessage('Delegate the orchard review'));
@@ -224,6 +229,118 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   assert.match(events, /accepted-delegation/);
   assert.match(events, /read-only-child-prompt/);
   assert.match(events, /aborted-child/);
+  console.log(`Interop timings (one isolated Electron sample): send → child streaming ${childVisibleMs.toFixed(1)} ms; Stop → process exit ${childStoppedMs.toFixed(1)} ms`);
+
+  await clickButton(contents, 'Settings', 'nav');
+  await clickButton(contents, 'Interop', 'settings');
+  await expectPage(contents, 'caller permissions off and both native targets disabled', async () => {
+    const {harnesses} = await window.omgui.preferencesSettings();
+    return ['claude-code', 'codex'].every(id => {
+      const row = harnesses.find(row => row.id === id);
+      return row?.interopCallerMode === false && row.interopInject === true && row.interopTarget === null;
+    });
+  });
+  mouseClick(contents, await expectPage(contents, 'the Codex caller opt-in', ({settings, point}) => {
+    for (const control of settings.querySelectorAll('input[role="switch"]')) {
+      if (!control.checked && control.getAttribute('aria-disabled') !== 'true') {
+        const label = [...control.labels].find(label => label.innerText.includes('Use Codex permissions for delegation'));
+        if (label) return point(label);
+      }
+    }
+  }));
+  await expectPage(contents, 'the Codex opt-in saved independently', async () => {
+    const {harnesses} = await window.omgui.preferencesSettings();
+    const codex = harnesses.find(row => row.id === 'codex');
+    return codex?.interopCallerMode === true && codex.interopInject === true && codex.interopTarget === null &&
+      harnesses.find(row => row.id === 'claude-code')?.interopCallerMode === false;
+  });
+  await expectPage(contents, 'the checked Codex opt-in rendered beside its unavailable target', ({settings}) => {
+    const controls = [...settings.querySelectorAll('input[role="switch"]')];
+    const labelFor = (control, text) => [...control.labels].find(label => label.innerText.includes(text));
+    const enabled = controls.some(control => control.checked && labelFor(control, 'Use Codex permissions for delegation'));
+    const target = controls.find(control => control.getAttribute('aria-disabled') === 'true' &&
+      labelFor(control, 'Allow Codex as a delegation target'));
+    if (!enabled || !target || target.checked) return false;
+    labelFor(target, 'Allow Codex as a delegation target').scrollIntoView({block: 'nearest', behavior: 'instant'});
+    return settings.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
+  });
+  await screenshot(contents, 'interop-settings');
+  const agyLabels = ['Inject session tools for Antigravity', 'Use Antigravity permissions for delegation', 'Allow Antigravity as a delegation target'];
+  const original = dialog.showMessageBox;
+  const reviews = [];
+  dialog.showMessageBox = async (_window, options) => {
+    assert.equal(options.defaultId, 0);
+    assert.equal(options.cancelId, 0);
+    assert.equal(options.buttons[0], 'Cancel');
+    assert.match(options.detail, /antigravity\.google\/terms/);
+    reviews.push(options.message);
+    return {response: reviews.length === 1 ? 0 : 1, checkboxChecked: false};
+  };
+  try {
+    for (const [index, expected] of [[0, '000'], [0, '100'], [1, '110'], [2, '111']]) {
+      const count = reviews.length;
+      mouseClick(contents, await expectPage(contents, agyLabels[index], ({settings, point}, label) => {
+        const control = [...settings.querySelectorAll('input[role="switch"]')].find(input =>
+          [...input.labels].some(node => node.innerText.includes(label)));
+        if (control && !control.checked && !control.disabled && control.getAttribute('aria-disabled') !== 'true') {
+          return point([...control.labels].find(node => node.innerText.includes(label)));
+        }
+      }, agyLabels[index]));
+      await waitFor(() => reviews.length === count + 1, () => `No review for ${agyLabels[index]}`);
+      await expectPage(contents, `Antigravity opt-ins ${expected}`, async ({settings}, labels, expected) => {
+        const {harnesses} = await window.omgui.preferencesSettings();
+        const row = harnesses.find(row => row.id === 'antigravity');
+        const controls = [...settings.querySelectorAll('input[role="switch"]')];
+        return [row.interopInject, row.interopCallerMode, row.interopTarget].map(Number).join('') === expected &&
+          labels.every((label, i) => controls.some(input => [...input.labels].some(node => node.innerText.includes(label)) &&
+            !input.disabled && input.getAttribute('aria-disabled') !== 'true' && input.checked === (expected[i] === '1'))) &&
+          settings.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
+      }, agyLabels, expected);
+    }
+    assert.match(reviews[2], /Full access/);
+    assert.match(reviews[3], /quota/);
+    await screenshot(contents, 'antigravity-interop');
+  } finally {
+    dialog.showMessageBox = original;
+  }
+  pressKey(contents, 'Escape');
+
+  await clickButton(contents, 'New session', 'nav');
+  mouseClick(contents, await expectPage(contents, 'the new session harness picker', ({harness, point}) => point(harness)));
+  mouseClick(contents, await expectPage(contents, 'the available Codex option', ({point, visible}) =>
+    point([...document.querySelectorAll('[role="option"]')].find(option => visible(option) && option.innerText.trim() === 'Codex'))));
+  const openPermissions = async () => mouseClick(contents, await expectPage(contents, 'the Codex permissions picker', ({main, point}) =>
+    point([...main.querySelectorAll('.session-settings-slot [role="combobox"]')].find(element =>
+      /Auto|Ask|Read only|Full access/.test(element.innerText)))));
+  const pick = async label => mouseClick(contents, await expectPage(contents, `the ${label} preset`, ({point, visible}, label) =>
+    point([...document.querySelectorAll('[role="option"]')].find(option =>
+      visible(option) && option.innerText.split('\n')[0].trim() === label)), label));
+  await openPermissions();
+  await pick('Full access');
+  await expectPage(contents, 'the rendered unsandboxed Full access warning', () => {
+    const warning = document.querySelector('dialog[open][aria-label="Allow Full access for Codex?"]');
+    return warning?.innerText.includes('outside the workspace') &&
+      warning.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
+  });
+  await screenshot(contents, 'codex-full-warning');
+  await clickButton(contents, 'Cancel');
+  await expectPage(contents, 'the default preset unchanged after cancel', ({main}) =>
+    [...main.querySelectorAll('.session-settings-slot [role="combobox"]')].some(element => element.innerText.includes('Auto')));
+  await openPermissions();
+  await pick('Ask');
+  mouseClick(contents, await expectPage(contents, 'the Codex composer', ({composer, point}) => point(composer)));
+  await typeMessage(contents, orchard.prompt);
+  await expectPage(contents, 'the ready Codex Send action', ({button, main, ready}) => ready(button('Send', main)));
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'the Codex turn and locked active Ask preset', ({hasMessage, main, ready}, reply) =>
+    hasMessage(reply) && [...main.querySelectorAll('.session-settings-slot [role="combobox"]')]
+      .some(element => element.innerText.trim() === 'Ask' && !ready(element)), orchard.reply);
+  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const start = frames.find(frame => frame.method === 'thread/start');
+  assert.equal(start?.params.approvalPolicy, 'untrusted');
+  assert.equal(start.params.sandbox, 'workspace-write');
+  assert.equal(start.params.approvalsReviewer, 'user');
+  await screenshot(contents, 'codex-ask-active');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

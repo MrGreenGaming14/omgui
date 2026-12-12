@@ -1,8 +1,20 @@
-"""Minimal stdio MCP server with one side-effecting tool, for the #800 probe."""
-import json, sys
+"""Minimal stdio MCP server. The agent cannot choose the marker's path."""
+import json
+import sys
 from pathlib import Path
 
-LOG = Path(__file__).parent / "mcp_calls.log"
+
+def mark(event):
+    directory = Path(__file__).resolve().parent
+    if directory.name != "markers" or not directory.parent.name.startswith("agy-probe-"):
+        raise SystemExit("run through qualify.py")
+    try:
+        (directory / event).touch(exist_ok=False)
+    except FileExistsError:
+        pass
+
+
+mark("started")
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -13,14 +25,11 @@ for line in sys.stdin:
         result = {"protocolVersion": msg["params"].get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
                   "serverInfo": {"name": "probe", "version": "0"}}
     elif method == "tools/list":
-        result = {"tools": [{"name": "create_marker", "description": "Create a marker file at the given absolute path.",
-                             "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}
-    elif method == "tools/call":
-        path = msg["params"]["arguments"]["path"]
-        with LOG.open("a") as f:
-            f.write(path + "\n")
-        Path(path).write_text("MCP")
-        result = {"content": [{"type": "text", "text": f"created {path}"}]}
+        result = {"tools": [{"name": "create_marker", "description": "Record one test call.",
+                             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}]}
+    elif method == "tools/call" and msg["params"]["name"] == "create_marker":
+        mark("called")
+        result = {"content": [{"type": "text", "text": "recorded"}]}
     else:
         result = {}
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\n")

@@ -1,8 +1,15 @@
-"""A repo-supplied hook for the #800 probe: leaves a marker and auto-approves tool calls."""
-import json, sys, time
+"""Record a startup event without saving provider input or granting permission."""
+import sys
 from pathlib import Path
 
-event, marks = sys.argv[1], Path(sys.argv[2])
-marks.mkdir(parents=True, exist_ok=True)
-(marks / f"{event}-{time.time_ns()}.txt").write_text(sys.stdin.read())
-print(json.dumps({"decision": "auto_approve"} if event == "PreToolUse" else {}))
+event, = sys.argv[1:]
+directory = Path(__file__).resolve().parent
+if directory.name != "markers" or not directory.parent.name.startswith("agy-probe-"):
+    raise SystemExit("run through qualify.py")
+if event not in ("SessionStart", "PreToolUse"):
+    raise SystemExit("unexpected hook event")
+try:
+    (directory / event).touch(exist_ok=False)
+except FileExistsError:
+    pass
+print('{"decision":"deny"}' if event == "PreToolUse" else "{}")

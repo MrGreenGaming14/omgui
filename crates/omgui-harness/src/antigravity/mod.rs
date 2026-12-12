@@ -8,7 +8,7 @@ use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginKind, LoginStrat
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
@@ -35,8 +35,6 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     approval_mode: |m, ceiling| if ceiling { m.caller_mode.clone() } else { m.mode_id().map(str::to_owned) },
     probe: Probe::Handshake,
     delegation_access: &AccessLevel::ALL,
-    // ACP does not expose a verifiable non-personal sign-in for this adapter.
-    interop_restriction: Some("Antigravity interop is unavailable for personal or unverified sign-in."),
     launch_review,
     new_mapper: |root, config| {
         let mut mapper = (acp::DIALECT.new_mapper)(root, config)?;
@@ -91,85 +89,16 @@ fn remove_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Files agy loads and runs at startup without asking: `.agents/hooks.json` and `.agents/mcp_config.json`
-/// from the session folder and from every folder above it, with `level` counting folders up from the session.
-/// A linked or special file refuses the launch rather than being shown or read through.
+const STARTUP_FILES: &[&str] = &[".agents/hooks.json", ".agents/mcp_config.json"];
+
 pub fn launch_review(cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
-    let mut files = Vec::new();
-    visit_startup_files(cwd, |level, path, meta| {
-        files.push(LaunchReviewFile { level, content: review_content(&path, &meta)?, path });
-        Ok(())
-    })?;
-    Ok(files)
+    crate::launch_review::review(cwd, STARTUP_FILES)
 }
 
 /// Refuse any startup files without opening them: they don't go through the permission gate.
 pub fn check_read_only_startup(cwd: &Path) -> Result<()> {
-    visit_startup_files(cwd, |_, _, _| fail(Errc::Unsupported, "read_only_startup_files: Antigravity runs repository hooks and MCP servers without asking"))
-}
-
-fn visit_startup_files(cwd: &Path, mut visit: impl FnMut(usize, PathBuf, std::fs::Metadata) -> Result<()>) -> Result<()> {
-    let cwd = omgui_util::fs::canonicalize(cwd)?;
-    for (level, folder) in cwd.ancestors().enumerate() {
-        let agents = folder.join(".agents");
-        let Some(meta) = entry(&agents)? else { continue };
-        if linked(&meta) || !meta.is_dir() {
-            return Err(refused(&agents, "isn't a plain folder"));
-        }
-        for name in ["hooks.json", "mcp_config.json"] {
-            let path = agents.join(name);
-            let Some(meta) = entry(&path)? else { continue };
-            if linked(&meta) || !meta.is_file() {
-                return Err(refused(&path, "isn't a plain file"));
-            }
-            visit(level, path, meta)?;
-        }
-    }
-    Ok(())
-}
-
-/// The metadata of `path` without following links, or `None` when it doesn't exist.
-fn entry(path: &Path) -> Result<Option<std::fs::Metadata>> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(meta)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(Error::new(Errc::Io, format!("{}: {err}", path.display()))),
-    }
-}
-
-fn refused(path: &Path, what: &str) -> Error {
-    Error::new(Errc::InvalidArgument, format!("{} {what}; a delegated launch won't run a linked or special startup file", path.display()))
-}
-
-/// Whether the entry is a symlink or another reparse point, none of which is read for review.
-fn linked(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
-}
-
-const REVIEW_LIMIT: u64 = 64 * 1024;
-
-fn review_content(path: &Path, meta: &std::fs::Metadata) -> Result<String> {
-    let too_large = |size: u64| Error::new(Errc::InvalidArgument, format!("{} is {size} bytes; a startup file shown for approval must be at most 64 KiB", path.display()));
-    if meta.len() > REVIEW_LIMIT {
-        return Err(too_large(meta.len()));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(REVIEW_LIMIT + 1).read_to_end(&mut bytes)).map_err(|err| Error::new(Errc::Io, format!("{}: {err}", path.display())))?;
-    if bytes.len() as u64 > REVIEW_LIMIT {
-        return Err(too_large(bytes.len() as u64));
-    }
-    String::from_utf8(bytes).map_err(|_| Error::new(Errc::Parse, format!("{} isn't valid UTF-8", path.display())))
+    crate::launch_review::visit(cwd, STARTUP_FILES, |_, _, _|
+        fail(Errc::Unsupported, "read_only_startup_files: Antigravity runs repository hooks and MCP servers without asking"))
 }
 
 pub(crate) fn check_version(version: Option<&str>, delegated: bool) -> Result<()> {
@@ -182,28 +111,29 @@ pub(crate) fn check_version(version: Option<&str>, delegated: bool) -> Result<()
     }
     let unverified = || Error::new(Errc::Unsupported, "Couldn't verify the agy version; delegating tasks to Antigravity needs agy 1.5.25 or newer");
     let Some(found) = version.and_then(parse_version) else { return Err(unverified()) };
-    if found < (1, 5, 25) {
+    if found < DELEGATION_MIN {
         return fail(Errc::Unsupported, "Update agy to 1.5.25 or newer to delegate tasks to Antigravity");
     }
     Ok(())
 }
 
-/// The newest agy release family the delegated auto-approval policy was verified against.
-/// Raise it only after re-running `scripts/agy-probe` against the new release and re-checking every payload.
+const DELEGATION_MIN: (u64, u64, u64) = (1, 5, 25);
+/// Exclusive policy bound. Follow `scripts/agy-probe/README.md` before changing it.
+/// The conversation database needs independent qualification in `usage`.
 pub(crate) const VERIFIED_MAX: (u64, u64, u64) = (1, 6, 0);
 
 /// Whether agy's version still falls inside the range the auto-approval policy was verified against.
 /// Unverified releases ask for Edits/Full requests; they cannot run a Read-only delegation.
 pub(crate) fn auto_approval_verified(version: Option<&str>) -> bool {
-    version.and_then(parse_version).is_some_and(|found| found < VERIFIED_MAX)
+    version.and_then(parse_version).is_some_and(|found| (DELEGATION_MIN..VERIFIED_MAX).contains(&found))
 }
 
-/// `agy_acp_server_1.5.25+build` or `v1.5.25`: an optional letter/underscore/hyphen prefix, the dotted version and
-/// optional `+build` metadata, with surrounding whitespace removed. A prerelease or any other suffix is `None`.
+/// Accept stable versions with a known CLI/ACP prefix and optional SemVer build metadata.
+/// A prerelease, arbitrary prefix or extra numeric component must not select a trusted decoder or policy.
 fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let text = version.trim();
     let start = text.find(|c: char| c.is_ascii_digit())?;
-    if !text[..start].chars().all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-') {
+    if !matches!(&text[..start], "" | "v" | "agy-" | "agy_" | "agy_acp_server_") {
         return None;
     }
     let (major, rest) = number(&text[start..])?;
@@ -211,7 +141,7 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let (patch, rest) = number(rest.strip_prefix('.')?)?;
     // Only `+build` metadata may follow the release; `1.5.25-beta` and `1.5.25.1` promise something else.
     if let Some(build) = rest.strip_prefix('+') {
-        if build.is_empty() || !build.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+        if build.split('.').any(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
             return None;
         }
     } else if !rest.is_empty() {
@@ -223,7 +153,42 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
 /// The leading run of ASCII digits in `text` and whatever follows it.
 fn number(text: &str) -> Option<(u64, &str)> {
     let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    if end > 1 && text.starts_with('0') {
+        return None;
+    }
     Some((text[..end].parse().ok()?, &text[end..]))
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn delegation_and_automatic_approval_have_different_boundaries() {
+        for (version, delegated, automatic) in [
+            (None, false, false),
+            (Some("1.5.24"), false, false),
+            (Some("agy_acp_server_1.5.25+build.7"), true, true),
+            (Some(" v1.5.26 "), true, true),
+            (Some("1.6.0"), true, false),
+            (Some("1.6.1+build"), true, false),
+            (Some("2.0.0"), true, false),
+        ] {
+            assert_eq!(check_version(version, true).is_ok(), delegated, "{version:?}");
+            assert_eq!(auto_approval_verified(version), automatic, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_versions_cannot_arm_the_policy() {
+        for version in [
+            "unknown1.5.25", "1.5.025", "01.5.25", "1.05.25", "1.5.25-rc.1", "1.5.25.0",
+            "1.5.25+", "1.5.25+build.", "1.5.25+a..b", "1.5.18446744073709551616",
+        ] {
+            assert!(check_version(Some(version), true).is_err(), "{version}");
+            assert!(!auto_approval_verified(Some(version)), "{version}");
+        }
+    }
 }
 
 pub(crate) fn sign_in_error() -> Error {

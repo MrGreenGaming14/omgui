@@ -130,7 +130,7 @@ jobs:
           $bin = Join-Path (Split-Path (Split-Path $git)) 'bin'
           if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "Git for Windows Bash not found at $bin" }
           Add-Content $env:GITHUB_PATH $bin
-      - name: Install OMP for bridge integration tests
+      - name: Smoke-test the offline bridge with pinned OMP
         if: steps.compile.outputs.omp == 'true'
         run: |
           set -euo pipefail
@@ -145,7 +145,8 @@ jobs:
             "https://github.com/can1357/oh-my-pi/releases/download/v19.0.0/$asset" -o "$dir/$bin"
           echo "$sum  $dir/$bin" | sha256sum --check
           chmod +x "$dir/$bin"
-          echo "$dir" >> "$GITHUB_PATH"
+          OMGUI_TEST_OMP="$dir/$bin" cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" \
+            --run-ignored only --no-tests fail -E 'package(=omgui-mcp) & test(=bridge::tests::real_omp_rpc_smoke)'
       - name: Run backend unit and binary tests
         id: units
         # A selected library can contain no unit cases on this OS.
