@@ -16,8 +16,6 @@ import {FullOutputAction} from './FullOutputAction';
 import {ImageInspector} from './ImageInspector';
 import {MermaidPreview} from './MermaidPreview';
 import {ProjectFileLink} from './ProjectFileLink';
-import {paintTerminalRange} from './terminalOutputText';
-import {parseTerminalOutput} from './terminalPalette';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
@@ -271,26 +269,22 @@ function previewEnd(text: string) {
   return last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
 }
 
-function Output({role, text}: {role: 'tool' | 'reasoning'; text: string}) {
+function Reasoning({text}: {text: string}) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
-  const terminal = useMemo(() => role === 'tool' ? parseTerminalOutput(text) : undefined, [role, text]);
-  const visibleText = terminal?.text ?? text;
-  const end = previewEnd(visibleText);
-  const hasMore = end < visibleText.length;
+  const end = previewEnd(text);
+  const hasMore = end < text.length;
   const cropped = hasMore && !expanded;
-  const visibleEnd = cropped ? end : visibleText.length;
-  const label = role === 'tool' ? 'tool output' : 'reasoning';
 
   return (
     <VStack gap={2} style={{minWidth: 0}}>
-      <Text id={id} as="p" display="block" type={role === 'tool' ? 'code' : 'supporting'} data-transcript-message=""
+      <Text id={id} as="p" display="block" type="supporting" data-transcript-message=""
         tabIndex={expanded && hasMore ? 0 : undefined} style={outputStyle}>
-        {terminal?.spans ? paintTerminalRange(terminal, 0, visibleEnd) : visibleText.slice(0, visibleEnd)}
+        {cropped ? text.slice(0, end) : text}
         {cropped && '\n…'}
       </Text>
       {hasMore && (
-        <Button size="sm" variant="ghost" label={`${expanded ? 'Show less' : 'Show full'} ${label}`}
+        <Button size="sm" variant="ghost" label={`${expanded ? 'Show less' : 'Show full'} reasoning`}
           aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(open => !open)} />
       )}
     </VStack>
@@ -388,7 +382,7 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
     <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}
-      data-transcript-message={expanded && preview ? '' : undefined}>
+      data-transcript-message={expanded && kind !== 'thought' ? '' : undefined}>
       {filePreview && <header className="transcript-file-header">
         <Icon icon={FileIcon} size="xsm" />
         <strong>{filePreview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
@@ -399,8 +393,9 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
           {counts.removed ? <span data-count="removed">-{counts.removed}</span> : null}
         </span> : null}
       </header>}
-      {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
-        : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
+      {expanded && (kind === 'thought' ? <Reasoning text={text} />
+        : preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
+        : <ToolPreview kind="text" output={text} live={live} animateInitially={false} />)}
       {expanded && activity.fullOutput && <FullOutputAction sessionId={sessionId} output={activity.fullOutput} />}
       {commandFooter && duration && <footer className="transcript-command-clock" aria-label="Command execution time">
         execute · <Icon icon="clock" size="xsm" /><time className="transcript-activity-duration">{duration}</time>

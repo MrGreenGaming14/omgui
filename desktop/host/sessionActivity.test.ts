@@ -32,6 +32,14 @@ test('short transcripts include textless activity labels and omit missing messag
   ]);
 });
 
+test('a plain search result is one expandable row without losing its first lines or status', () => {
+  const search = {id: 'search', role: 'tool', text: 'one\ntwo\nthree\nfour\nfive\nsix',
+    activity: {kind: 'search', label: 'Search files', status: 'streaming', durationMs: null}} as const;
+  assert.deepEqual(agentTranscriptPreview([
+    {id: 'before', role: 'assistant', text: 'old\nkeep\nthese\nfour\nlines'}, search,
+  ]), [{id: 'before', role: 'assistant', text: 'keep\nthese\nfour\nlines'}, search]);
+});
+
 test('command output, edits and writes remain inspectable within the five-line tail', () => {
   const tools = [
     {kind: 'command', input: 'npm test', output: 'running\nok'},

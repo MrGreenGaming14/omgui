@@ -39,8 +39,8 @@ export function agentTranscriptPreview(messages: Transcript['messages']): Transc
   let remaining = PREVIEW_LINES;
   for (let i = messages.length - 1; i >= 0 && remaining; i--) {
     const {id, role, text, activity} = messages[i];
-    if (activity?.preview) {
-      rows.push({id, role, text: '', activity});
+    if (activity && role === 'tool' && (activity.preview || text)) {
+      rows.push({id, role, text: activity.preview ? '' : text, activity});
       remaining--;
       continue;
     }

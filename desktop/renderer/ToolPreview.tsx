@@ -3,6 +3,7 @@
 import {Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {tokenize} from '@astryxdesign/core/CodeBlock';
 import {VStack} from '@astryxdesign/core/Layout';
+import {Text} from '@astryxdesign/core/Text';
 import type {TranscriptActivityPreview} from '../shared/api';
 import {paintTerminalRange} from './terminalOutputText';
 import {parseTerminalOutput, type TerminalOutput} from './terminalPalette';
@@ -175,14 +176,15 @@ function previewRows(text: string, mode: PreviewMode, language: string | undefin
   return rows;
 }
 
-const PreviewLine = memo(function PreviewLine({row, length, terminal}: {
-  row: PreviewRow; length: number; terminal?: TerminalOutput;
+const PreviewLine = memo(function PreviewLine({row, length, terminal, past}: {
+  row: PreviewRow; length: number; terminal?: TerminalOutput; past: boolean;
 }) {
   const {line, tone, sourceStart, language, changed} = row;
   const tokens = useMemo(() => language && sourceStart !== undefined
     ? tokenize(line.slice(sourceStart), language)[0] : undefined, [line, sourceStart, language]);
-  if (terminal) return <code>{paintTerminalRange(terminal, row.start, row.start + length)}</code>;
-  if (!tokens?.length && !changed) return <code data-diff={tone}>{line.slice(0, length)}</code>;
+  const lineClass = past ? 'tool-past-lines' : undefined;
+  if (terminal) return <code className={lineClass}>{paintTerminalRange(terminal, row.start, row.start + length)}</code>;
+  if (!tokens?.length && !changed) return <code className={lineClass} data-diff={tone}>{line.slice(0, length)}</code>;
 
   const parts: ReactNode[] = [];
   function append(start: number, end: number, className?: string, diffFragment?: boolean) {
@@ -211,12 +213,18 @@ const PreviewLine = memo(function PreviewLine({row, length, terminal}: {
     }
   }
   paint(offset, length);
-  return <code data-diff={tone}>{parts}</code>;
+  return <code className={lineClass} data-diff={tone}>{parts}</code>;
 });
 
-const PreviewText = memo(function PreviewText({text, end, label, part, mode, language, terminal}: {
+// A trailing newline or indentation for the next line isn't new output yet.
+function latestLineStart(text: string, end: number) {
+  while (end && /\s/.test(text[end - 1])) end--;
+  return end ? text.lastIndexOf('\n', end - 1) + 1 : -1;
+}
+
+const PreviewText = memo(function PreviewText({text, end, label, part, mode, language, terminal, latest}: {
   text: string; end: number; label: string; part: 'input' | 'output'; mode: PreviewMode; language?: string;
-  terminal?: TerminalOutput;
+  terminal?: TerminalOutput; latest: number;
 }) {
   const rows = useMemo(() => previewRows(text, mode, language), [text, mode, language]);
   const lastBreak = end > 0 ? text.lastIndexOf('\n', end - 1) : -1;
@@ -225,23 +233,23 @@ const PreviewText = memo(function PreviewText({text, end, label, part, mode, lan
     for (const row of rows) {
       if (row.start > lastBreak) break;
       // Keep the actual separator in the DOM for copying; the code blocks break visually.
-      lines.push(<Fragment key={row.start}><PreviewLine row={row} length={row.line.length} terminal={terminal} />{'\n'}</Fragment>);
+      lines.push(<Fragment key={row.start}><PreviewLine row={row} length={row.line.length}
+        terminal={terminal} past={row.start < latest} />{'\n'}</Fragment>);
     }
     return lines;
-  }, [rows, lastBreak, terminal]);
+  }, [rows, lastBreak, terminal, latest]);
 
   if (!end) return null;
   const tail = rows[completed.length];
   return <pre className={`transcript-activity-preview-${part}`} aria-label={label}>
     {completed}
-    <Fragment key={tail.start}><PreviewLine row={tail} length={end - tail.start} terminal={terminal} /></Fragment>
+    <PreviewLine key={tail.start} row={tail} length={end - tail.start} terminal={terminal} past={tail.start < latest} />
   </pre>;
 });
 
-export const ToolPreview = memo(function ToolPreview({kind, input, output, path, live, animateInitially}: TranscriptActivityPreview & {
-  live: boolean; animateInitially: boolean;
+function StructuredPreview({kind, input, output, path, live, animateInitially, label}: TranscriptActivityPreview & {
+  live: boolean; animateInitially: boolean; label: string;
 }) {
-  const label = kind === 'command' ? 'Command' : kind === 'edit' ? 'Changes' : 'File content';
   const reduceMotion = useSyncExternalStore(live ? subscribeReducedMotion : ignoreMotionChanges,
     live ? readReducedMotion : motionNotUsed);
   const animate = live && !reduceMotion;
@@ -255,16 +263,39 @@ export const ToolPreview = memo(function ToolPreview({kind, input, output, path,
   const showEditOutput = kind === 'edit' && output.length > 0;
   const outputLanguage = useMemo(() => showEditOutput ? language ?? patchLanguage(input) : undefined,
     [showEditOutput, language, input]);
+  const latestOutput = latestLineStart(visibleOutput, outputEnd);
+  return <>
+    <PreviewText text={input} end={inputEnd} label={label} part="input" language={language}
+      latest={latestOutput < 0 ? latestLineStart(input, inputEnd) : input.length}
+      mode={kind === 'command' ? 'plain' : editPatch ? 'patch' : 'source'} />
+    <PreviewText text={visibleOutput} end={outputEnd} label="Tool output" part="output" language={outputLanguage}
+      latest={latestOutput} mode={kind === 'edit' ? 'diff' : 'plain'} terminal={terminal?.spans ? terminal : undefined} />
+  </>;
+}
+
+// Keep wrapped output in two runs, not one React element per line of a large read.
+const PlainOutput = memo(function PlainOutput({output}: {output: string}) {
+  const terminal = parseTerminalOutput(output);
+  const latest = Math.max(0, latestLineStart(terminal.text, terminal.text.length));
+  return <pre className="transcript-activity-preview-output tool-wrapped-output">
+    {latest > 0 && <Text type="inherit" color="inherit" className="tool-past-lines">{paintTerminalRange(terminal, 0, latest)}</Text>}
+    {paintTerminalRange(terminal, latest)}
+  </pre>;
+});
+
+// Native scrolling holds the reader's position. Only the follow strategy writes
+// to the viewport, after layout rather than for every incoming token.
+function followTail(element: HTMLElement) {
+  element.scrollTop = Number.MAX_SAFE_INTEGER;
+}
+
+function ToolViewport({label, live, children}: {label: string; live: boolean; children: ReactNode}) {
   const viewport = useRef<HTMLDivElement>(null);
   const contents = useRef<HTMLDivElement>(null);
-  const follows = useRef(live);
+  const onResize = useRef(live ? followTail : undefined);
   useLayoutEffect(() => {
     const element = viewport.current!;
-    const resize = new ResizeObserver(() => {
-      // Already laid out. Don't read scrollHeight or scroll to the same row
-      // every time another token in that row is revealed.
-      if (follows.current) element.scrollTop = Number.MAX_SAFE_INTEGER;
-    });
+    const resize = new ResizeObserver(() => onResize.current?.(element));
     resize.observe(contents.current!);
     resize.observe(element);
     return () => resize.disconnect();
@@ -273,13 +304,21 @@ export const ToolPreview = memo(function ToolPreview({kind, input, output, path,
   return <VStack ref={viewport} gap={0} className="transcript-activity-preview" role="region"
     aria-label={label} tabIndex={0} onScroll={event => {
       const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
-      follows.current = scrollHeight - scrollTop - clientHeight <= 1;
+      onResize.current = scrollHeight - scrollTop - clientHeight <= 1 ? followTail : undefined;
     }}>
     <VStack ref={contents} gap={0} className="transcript-activity-preview-content">
-      <PreviewText text={input} end={inputEnd} label={label} part="input" language={language}
-        mode={kind === 'command' ? 'plain' : editPatch ? 'patch' : 'source'} />
-      <PreviewText text={visibleOutput} end={outputEnd} label="Tool output" part="output" language={outputLanguage}
-        mode={kind === 'edit' ? 'diff' : 'plain'} terminal={terminal?.spans ? terminal : undefined} />
+      {children}
     </VStack>
   </VStack>;
+}
+
+const previewLabels = {command: 'Command', edit: 'Changes', write: 'File content', text: 'Tool output'};
+
+export const ToolPreview = memo(function ToolPreview(props: (TranscriptActivityPreview | {kind: 'text'; output: string}) & {
+  live: boolean; animateInitially: boolean;
+}) {
+  const label = previewLabels[props.kind];
+  return <ToolViewport label={label} live={props.live}>
+    {props.kind === 'text' ? <PlainOutput output={props.output} /> : <StructuredPreview {...props} label={label} />}
+  </ToolViewport>;
 });

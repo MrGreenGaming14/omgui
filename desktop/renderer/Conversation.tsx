@@ -236,7 +236,7 @@ function ActivityHistory({messages, start, end, label, sessionId, working}: {
   if (open) for (let i = start; i < end; i++) {
     const message = messages[i];
     rows.push(<Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
-      working={working && Boolean(message.activity?.preview)} />);
+      working={working && message.role === 'tool'} />);
   }
   return <VStack gap={1} className="transcript-activity">
     <Button label={label} variant="ghost" size="sm" className="transcript-activity-trigger"
@@ -1047,7 +1047,7 @@ function DelegatedTranscript({parentId, agent, changes, positions, refresh, open
         {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
         {messages?.slice(first).map((message, index) =>
           <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
-            working={data?.working === true && Boolean(message.activity?.preview)} />)}
+            working={data?.working === true && message.role === 'tool'} />)}
         {!!data?.decisions.length && <Text type="supporting" color="secondary">Open the child session to answer its pending input.</Text>}
       </ChatMessageList>
     </ChatLayout>
@@ -1141,7 +1141,7 @@ function Conversation({options, read, messages, shown, detached, changes, positi
         continue;
       }
       rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
-        autoExpandPreview={index === latest} working={working && Boolean(message.activity?.preview)} />);
+        autoExpandPreview={index === latest} working={working && message.role === 'tool'} />);
       appendVoice(index);
     }
     return rows;

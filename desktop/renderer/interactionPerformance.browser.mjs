@@ -119,6 +119,56 @@ if (process.versions.electron) {
     await run(`$('.transcript-activity-preview').scrollTop = 0; settle()`);
     await run(`showPreview(${JSON.stringify(reveal.output + '\nlast line')}); settle()`);
     assert.equal(await run(`$('.transcript-activity-preview').scrollTop`), 0, 'growth does not override a user scrolling back');
+    await run(`showPreview('first\\nsecond\\n  \\n'); settle()`);
+    assert.deepEqual(await run(`Array.from($('.transcript-activity-preview').querySelectorAll('code'))
+      .filter(line => line.textContent.trim()).map(line => Number(getComputedStyle(line).opacity) < 1)`),
+      [true, true, false], 'only the latest nonblank line across command and output stays at full contrast');
+    for (const kind of ['edit', 'write']) {
+      await run(`showFile('${kind}', ${JSON.stringify(reveal.output)}); settle()`);
+      assert.ok(await run('atEnd()'), `${kind} follows new file content`);
+      assert.ok(await run(`(() => {
+        const rows = Array.from(call(0).querySelectorAll('code')).filter(row => row.textContent.trim());
+        return getComputedStyle(rows.at(-1)).opacity === '1' && getComputedStyle(rows.at(-2)).opacity < 1;
+      })()`), `${kind} emphasizes only the last line`);
+    }
+
+    await run(`showCalls(20); settle()`);
+    assert.ok(await run('atEnd(call(0)) && atEnd(call(1))'), 'search and read output open at the live tail');
+    assert.equal(await run('call(0).textContent'), reveal.output + '\n',
+      'one expansion includes the full available output');
+    assert.equal(await run(`(() => {
+      const prefix = call(0).querySelector('pre').firstElementChild;
+      return getComputedStyle(prefix).opacity < 1 && prefix.textContent;
+    })()`), reveal.output.slice(0, reveal.output.lastIndexOf('\n') + 1), 'the final newline does not mute the latest result');
+    await run(`call(0).scrollTop = 0; settle()`);
+    await run(`showCalls(30); settle()`);
+    assert.ok(await run('call(0).scrollTop === 0 && atEnd(call(1))'), 'each disclosure follows independently');
+    await run(`call(0).scrollTop = call(0).scrollHeight; settle()`);
+    await run(`showCalls(35); settle()`);
+    assert.ok(await run('atEnd(call(0))'), 'returning to the bottom resumes following');
+    await run(`call(0).scrollTop = 0; settle()`);
+    await run(`showCalls(40, 'done'); settle()`);
+    assert.ok(await run('call(0).scrollTop === 0 && atEnd(call(1))'), 'completion respects both reading positions');
+    if (process.env.OMGUI_SCREENSHOT) {
+      await run(`call(1).scrollIntoView({block: 'end'}); settle()`);
+      await writeFile(process.env.OMGUI_SCREENSHOT, (await window.webContents.capturePage()).toPNG());
+    }
+    await run(`document.querySelectorAll('.transcript-activity-trigger')[1].click(); settle()`);
+    assert.equal(await run(`document.querySelectorAll('#preview .transcript-activity-preview').length`), 1,
+      'collapsing a call leaves only its sibling viewport');
+    await run(`document.querySelectorAll('.transcript-activity-trigger')[1].click(); settle()`);
+    assert.equal(await run('call(1).scrollTop'), 0, 'reopening a completed call starts at the top');
+    await run(`showText('\\x1b[31mfirst\\nlast\\x1b[0m'); settle()`);
+    assert.ok(await run(`(() => {
+      const el = call(0), pre = el.querySelector('pre');
+      const first = pre.firstElementChild.firstElementChild, last = pre.lastElementChild;
+      return el.clientHeight === el.scrollHeight && pre.textContent === 'first\\nlast'
+        && getComputedStyle(first).color === getComputedStyle(last).color
+        && getComputedStyle(last).color !== getComputedStyle(pre).color;
+    })()`), 'short output fits and preserves ANSI color across the contrast change');
+    await run(`showText('x'.repeat(5000)); settle()`);
+    assert.ok(await run(`call(0).scrollWidth === call(0).clientWidth && call(0).scrollHeight > call(0).clientHeight
+      && call(0).textContent === 'x'.repeat(5000)`), 'long unbroken results wrap without a second disclosure');
 
     await run(`showComposer('ultrathink ' + 'a line of text\\n'.repeat(24)); settle()`);
     const sizes = await run(`(() => {
@@ -159,6 +209,7 @@ if (process.versions.electron) {
         import {COLUMN_PITCH, ROW_PITCH, layoutJamGraph} from './renderer/jamGraphLayout';
         import {NotesPanel} from './renderer/NotesPanel';
         import {ToolPreview} from './renderer/ToolPreview';
+        import {MessageContent} from './renderer/ConversationContent';
         import {ComposerTextarea} from './renderer/ComposerTextarea';
         import './renderer/workspace.css';
 
@@ -227,8 +278,17 @@ if (process.versions.electron) {
         const preview = createRoot($('#preview'));
         document.documentElement.dataset.omguiReduceMotion = 'false';
         window.showPreview = output => edit(() => preview.render(<ToolPreview kind="command" input="command" output={output} live animateInitially />));
-        window.atEnd = () => {
-          const el = $('.transcript-activity-preview');
+        window.showFile = (kind, input) => edit(() => preview.render(
+          <ToolPreview key={kind} kind={kind} path="result.ts" input={input} output="" live animateInitially />));
+        window.showText = output => edit(() => preview.render(
+          <ToolPreview kind="text" output={output} live={false} animateInitially={false} />));
+        window.call = index => document.querySelectorAll('#preview .transcript-activity-preview')[index];
+        window.showCalls = (count, status = 'streaming') => {
+          const text = Array.from({length: count}, (_, i) => 'line ' + i + '\\n').join('');
+          edit(() => preview.render(['search', 'file'].map(kind => <MessageContent key={kind} role="tool"
+            text={text} activity={{kind, label: kind, status, durationMs: null}} working={status !== 'done'} autoExpandPreview />)));
+        };
+        window.atEnd = (el = window.call(0)) => {
           return el.scrollHeight > el.clientHeight && Math.abs(el.scrollTop + el.clientHeight - el.scrollHeight) <= 1;
         };
         const composer = createRoot($('#composer'));
