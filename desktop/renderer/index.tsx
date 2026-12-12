@@ -20,8 +20,9 @@ import {BackgroundJobsPanel, LiveAgentsPanel} from './AgentsJobsPanels';
 import {SideQuestionsPanel} from './BtwPanel';
 import {HarnessesPanel} from './HarnessesPanel';
 import {SessionTreePanel} from './SessionTreePanel';
+import {SessionActivityPanel} from './SessionActivityPanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
-import {ConversationTile, ConversationTilesProvider, type QueuedAction} from './Conversation';
+import {ConversationTile, ConversationTilesProvider, type ActivityChatJump, type QueuedAction} from './Conversation';
 import {ComposerIcon} from './ComposerIcons';
 import type {BusySendMode} from '../shared/preferences';
 import type {ProjectWorkspace} from '../shared/projects';
@@ -201,6 +202,7 @@ export function Workspace() {
   }, []);
   const [created, setCreated] = useState<SessionRow>();
   const [selectedId, setId] = useState<SessionKey>();
+  const [activityChatJump, setActivityChatJump] = useState<ActivityChatJump>();
   const id = selectedId ?? null;
   const selection = useRef<SessionKey>(null);
   const listedSelection = useRef<SessionKey>(null);
@@ -315,6 +317,7 @@ export function Workspace() {
     selection.current = session;
     markSeen(session);
     setId(session);
+    setActivityChatJump(undefined);
     setNewProject(project);
     setPicker(false);
   }, [markSeen]);
@@ -434,6 +437,14 @@ export function Workspace() {
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
   const workbench = useRef<TileWorkbenchCommands>(null);
+  const activitySessions = useMemo(() => visibleRows.map(row => ({
+    id: row.id, title: sessionTitle(row), harness: row.harness ?? '',
+  })), [visibleRows]);
+  const jumpToActivitySource = useCallback((sessionId: string, anchor: string) => {
+    if (selection.current !== sessionId) return;
+    workbench.current?.openTile('chat');
+    setActivityChatJump({sessionId, anchor});
+  }, []);
   const newInProject = useCallback((project: string) => {
     if (!compact) workbench.current?.openTile('chat');
     select(null, project);
@@ -924,6 +935,7 @@ export function Workspace() {
     project: id === null ? newProject : active?.project,
     harness: id ? active?.harness : harness,
     openRules,
+    activityChatJump,
     openChildSession: select,
     onControlAccess: setControlAccess,
     waiting: active?.waiting ?? false,
@@ -1021,6 +1033,10 @@ export function Workspace() {
             ? <LiveAgentsPanel sessionId={id} shown={visible.has(tile)} onSelectSession={select} />
           : tile === 'jobs'
             ? <BackgroundJobsPanel sessionId={id} shown={visible.has(tile)} />
+          : tile === 'session-activity'
+            ? visible.has(tile) && <SessionActivityPanel sessionId={id} shown={true} sessions={activitySessions}
+                onOpenTimeline={activateSession} onJumpToChat={jumpToActivitySource}
+                onOpenDecisions={() => workbench.current?.openTile('decisions')} />
           : tile === 'session'
             ? (
               <SessionTreePanel

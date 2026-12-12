@@ -224,3 +224,60 @@
   overflow: auto;
   padding: var(--spacing-1);
 }
+
+/* Fixed row geometry keeps large timelines virtualized without measuring text. */
+.activity-timeline-panel {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity-timeline-tree {
+  --activity-row-size: var(--spacing-12);
+  block-size: min(calc(10 * var(--activity-row-size)), 45dvh, calc(var(--activity-count) * var(--activity-row-size)));
+  flex: none;
+  overflow-anchor: none;
+  border-radius: var(--radius-container);
+  box-shadow: inset 0 0 0 var(--border-width) var(--color-border);
+}
+
+.activity-timeline-canvas {
+  position: relative;
+  flex: none;
+  block-size: calc(var(--activity-count) * var(--activity-row-size));
+}
+
+.activity-timeline-row {
+  box-sizing: border-box;
+  position: absolute;
+  inset-block-start: calc(var(--activity-index) * var(--activity-row-size));
+  inset-inline: 0;
+  block-size: var(--activity-row-size);
+  padding-inline: calc(var(--spacing-2) * (1 + var(--activity-indent))) var(--spacing-2);
+  border-block-end: var(--border-width) solid var(--color-border);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.activity-timeline-row[data-kind='turn'] {
+  background: var(--color-background-surface);
+  border-block-end-color: var(--color-border-emphasized);
+}
+
+.activity-timeline-row:is(:hover, [aria-selected='true']) {
+  background: color-mix(in srgb, var(--color-info) 10%, transparent);
+}
+
+.activity-timeline-row[aria-selected='true'] {
+  box-shadow: inset 0 0 0 var(--border-width) var(--color-border-emphasized);
+}
+
+.activity-timeline-tree:focus-visible,
+.activity-timeline-tree:focus-visible [data-activity-focused] {
+  outline: var(--border-width) solid var(--color-info);
+  outline-offset: calc(-1 * var(--border-width));
+}
+
+.activity-timeline-readings,
+.activity-timeline-readings dd {
+  margin: 0;
+}

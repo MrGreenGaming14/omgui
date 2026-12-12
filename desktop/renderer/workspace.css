@@ -708,6 +708,11 @@ body,
   background: var(--color-background-body);
 }
 
+.transcript-activity-source:focus {
+  outline: var(--border-width) solid currentColor;
+  outline-offset: var(--spacing-1);
+}
+
 .transcript-activity {
   min-inline-size: 0;
 }

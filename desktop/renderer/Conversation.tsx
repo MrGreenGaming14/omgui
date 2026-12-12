@@ -151,10 +151,16 @@ function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Tra
   );
 }
 
-const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working}:
-  Transcript['messages'][number] & {
-    sessionId: string; autoExpandPreview: boolean; working: boolean;
-  }) {
+type SourceMessageProps = Transcript['messages'][number] & {
+  sessionId: string; autoExpandPreview: boolean; working: boolean;
+};
+
+function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
+  return <VStack as="section" gap={0} tabIndex={-1} aria-label="Session Activity source"
+    data-activity-chat-anchor={anchor} className="transcript-activity-source">{children}</VStack>;
+}
+
+const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working}: SourceMessageProps) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -231,15 +237,18 @@ const VoiceHistoryBlock = memo(function VoiceHistoryBlock({block}: {block: Voice
   </>;
 });
 
-function ActivityHistory({messages, start, end, label, sessionId, working}: {
+function ActivityHistory({messages, start, end, label, sessionId, working, target}: {
   messages: Transcript['messages']; start: number; end: number; label: string; sessionId: string; working: boolean;
+  target?: ActivityChatJump;
 }) {
   const [open, setOpen] = useState(false);
+  useLayoutEffect(() => { if (target) setOpen(true); }, [target]);
   const rows = [];
   if (open) for (let i = start; i < end; i++) {
     const message = messages[i];
-    rows.push(<Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
-      working={working && message.role === 'tool'} />);
+    const row = <Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
+      working={working && message.role === 'tool'} />;
+    rows.push(target?.anchor === message.id ? <ChatSource key={message.id} anchor={message.id}>{row}</ChatSource> : row);
   }
   return <VStack gap={1} className="transcript-activity">
     <Button label={label} variant="ghost" size="sm" className="transcript-activity-trigger"
@@ -334,8 +343,14 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
   );
 }
 
+export interface ActivityChatJump {
+  sessionId: string;
+  anchor: string;
+}
+
 interface ConversationOptions extends QueuedControls {
   id: string | null;
+  activityChatJump?: ActivityChatJump;
   title: string;
   project?: string | null;
   openRules: () => void;
@@ -861,7 +876,8 @@ const messagePageSize = 32;
 type ReadingPosition = {first: number; top: number};
 
 function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean,
-  positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined) {
+  positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined,
+  jump?: ActivityChatJump, jumpIndex = -1) {
   const ref = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
@@ -917,6 +933,33 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     if (id && !followingRef.current) positions.set(id, {first, top: scroller.scrollTop});
   }, [first, id, positions]);
 
+  const completedJump = useRef<ActivityChatJump>(undefined);
+  useLayoutEffect(() => {
+    const scroller = ref.current;
+    if (!ready || !id || !scroller || !jump || jumpIndex < 0 || completedJump.current === jump) return;
+    if (first > jumpIndex) {
+      setStart(jumpIndex);
+      return;
+    }
+    const view = scroller.ownerDocument.defaultView!;
+    // Let ChatLayout finish its initial follow/restore before positioning an older row.
+    let frame = view.requestAnimationFrame(() => {
+      frame = view.requestAnimationFrame(() => {
+        const target = transcript.current?.querySelector<HTMLElement>(
+          `[data-activity-chat-anchor="${CSS.escape(jump.anchor)}"]`);
+        if (!target) return;
+        completedJump.current = jump;
+        restoringRef.current = false;
+        followingRef.current = false;
+        target.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+        target.focus({preventScroll: true});
+        lastTopRef.current = scroller.scrollTop;
+        positions.set(id, {first, top: scroller.scrollTop});
+      });
+    });
+    return () => view.cancelAnimationFrame(frame);
+  }, [id, ready, first, jump, jumpIndex, positions]);
+
   useEffect(() => {
     const scroller = ref.current;
     if (!id || !ready || !scroller) return;
@@ -963,6 +1006,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
         restore?.disconnect();
         restore = undefined;
         restoreFrame = view.requestAnimationFrame(() => {
+          if (!restoringRef.current) return;
           scroller.scrollTo({top: saved.top, behavior: 'instant'});
           lastTopRef.current = scroller.scrollTop;
           restoringRef.current = false;
@@ -1087,7 +1131,7 @@ function DelegatedTranscript({parentId, agent, changes, positions, refresh, open
 
 type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' |
-    'topbarControls' | 'openChildSession'> & QueuedControls;
+    'topbarControls' | 'openChildSession' | 'activityChatJump'> & QueuedControls;
   read: TranscriptRead;
   messages?: Transcript['messages'];
   shown: boolean;
@@ -1112,6 +1156,10 @@ function Conversation({options, read, messages, shown, detached, changes, positi
     [activity.snapshot]);
   const [childTab, setChildTab] = useState('parent');
   const selectedChild = children?.find(child => child.childSessionId === childTab);
+  const jump = options.activityChatJump?.sessionId === id ? options.activityChatJump : undefined;
+  useLayoutEffect(() => { if (jump) setChildTab('parent'); }, [jump]);
+  const jumpIndex = useMemo(() => jump && messages ? messages.findIndex(row => row.id === jump.anchor) : -1,
+    [jump, messages]);
   const parentVisible = shown && !selectedChild;
   const getVoiceHistory = useCallback(() => voiceTranscript.getSnapshot(id), [id, voiceTranscript]);
   const voiceHistory = useSyncExternalStore(voiceTranscript.subscribe, getVoiceHistory);
@@ -1132,7 +1180,8 @@ function Conversation({options, read, messages, shown, detached, changes, positi
   const hasMessages = Boolean(messages?.length || (transcriptReady && voiceHistory.length));
   const streamingVoice = transcriptReady && voiceHistory.some(block => !block.ended && block.turns.some(turn => !turn.isFinal));
   const {scroll, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
-    useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)), Boolean(composer), positions, messages);
+    useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)), Boolean(composer), positions,
+      messages, jump, jumpIndex);
   const find = useConversationFind(parentVisible && Boolean(id && hasMessages), detached, transcript, scroll, revealHistory);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
@@ -1166,17 +1215,19 @@ function Conversation({options, read, messages, shown, detached, changes, positi
       const history = activityHistory(messages, index, latest);
       if (history) {
         rows.push(<ActivityHistory key={`history:${message.id}`} messages={messages} sessionId={id}
-          start={index} {...history} working={working} />);
+          start={index} {...history} working={working} target={index <= jumpIndex && jumpIndex < history.end ? jump : undefined} />);
         appendVoice(index, history.end - 1);
         index = history.end - 1;
         continue;
       }
-      rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
-        autoExpandPreview={index === latest} working={working && message.role === 'tool'} />);
+      const key = `${index === latest ? 'latest' : 'row'}:${message.id}`;
+      const row = <Message key={key} sessionId={id} {...message}
+        autoExpandPreview={index === latest} working={working && message.role === 'tool'} />;
+      rows.push(index === jumpIndex ? <ChatSource key={key} anchor={message.id}>{row}</ChatSource> : row);
       appendVoice(index);
     }
     return rows;
-  }, [id, first, messages, working, queued, withdrawQueued, transcriptReady, voiceHistory]);
+  }, [id, first, messages, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -1197,6 +1248,8 @@ function Conversation({options, read, messages, shown, detached, changes, positi
           {compactNew}
         </HStack>
         {find.panel}
+        {jump && jumpIndex === -1 && transcriptReady && !read.revalidating && parentVisible &&
+          <Text role="status" type="supporting" color="secondary">That activity source is no longer available in Chat.</Text>}
         {Boolean(children?.length) && <HStack paddingInline={2}>
           <TabList aria-label="Delegated sessions" size="sm" overflow="scroll" value={selectedChild?.childSessionId ?? 'parent'}
             onChange={setChildTab}>
