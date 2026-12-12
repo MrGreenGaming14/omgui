@@ -327,7 +327,7 @@ impl WorkflowFiles {
         if workflow.role.eq_ignore_ascii_case("default") { return Err(invalid("role", "`default` is reserved")); }
         let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| invalid("RULES.md", e.to_string()))?;
         let parsed = parse(text)?;
-        let mut config = OmpConfig::load(&self.config)?;
+        let mut config = OmpConfig::from_snapshot(&snapshot.config)?;
         self.check_snapshot(snapshot)?;
         let old = previous_role.map(|role| config.model_role(role)).transpose()?.flatten();
         if previous_role.is_some() && old.is_none() { return Err(invalid("role", "workflow role no longer exists")); }

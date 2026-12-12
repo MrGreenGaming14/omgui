@@ -118,6 +118,42 @@ async fn create_rename_delete_restores_both_files() {
     assert!(!read(&files.config).contains("DEEP") && !files.rules.exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn transient_selector_during_save_cannot_turn_an_edit_into_a_no_op() {
+    use std::io::Write;
+
+    for with_notes in [false, true] {
+        let (dir, files) = setup("", CONFIG);
+        let (mut workflow, snapshot) = find(&files, "DEEP");
+        workflow.models = vec![Selector::parse("vendor/changed").unwrap()];
+        if with_notes { workflow.rules = research("DEEP").rules; }
+
+        // After load, serve the original to Save's first check, then the requested
+        // selector for one read only. Swap paths before EOF so the next open sees the replacement.
+        let config = files.config.clone();
+        let original = dir.path().join("original");
+        let next = dir.path().join("next");
+        std::fs::rename(&config, &original).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&config).arg(&next).status().unwrap().success());
+        let writer = std::thread::spawn(move || {
+            let transient = CONFIG.replace("vendor/model:high", "vendor/changed");
+            for (replacement, text) in [(next, CONFIG), (original, transient.as_str())] {
+                let mut pipe = std::fs::OpenOptions::new().write(true).open(&config).unwrap();
+                std::fs::rename(replacement, &config).unwrap();
+                pipe.write_all(text.as_bytes()).unwrap();
+            }
+        });
+        let result = files.save(&workflow, Some("DEEP"), &snapshot, &Omp(true)).await;
+        writer.join().unwrap();
+        assert_eq!(result.unwrap_err().code, Errc::Conflict);
+        assert_eq!(read(&files.config), CONFIG);
+        assert_eq!(read(&files.rules), "");
+        files.save(&workflow, Some("DEEP"), &snapshot, &Omp(true)).await.unwrap();
+        assert_eq!(find(&files, "DEEP").0, workflow);
+    }
+}
+
 #[tokio::test]
 async fn refused_edits_write_nothing() {
     type Make = fn(Option<Workflow>) -> (Workflow, Option<&'static str>);
