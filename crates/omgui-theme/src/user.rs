@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use omgui_util::error::{Context, Errc, Error, Result};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 /// Override kinds `save_as_theme` always moves into the new theme.
@@ -49,10 +50,22 @@ impl ThemeCatalog {
         self.themes.binary_search_by(|t| t.id.as_str().cmp(id)).ok().map(|i| &self.themes[i])
     }
 
+    fn theme_layer(&self, id: &str) -> Option<&UserTheme> {
+        static AURORA_GLASS: LazyLock<UserTheme> = LazyLock::new(|| {
+            let mut table: toml::Table = toml::from_str(include_str!("aurora-glass.toml"))
+                .expect("valid Aurora Glass theme TOML");
+            let Some(toml::Value::String(name)) = table.remove("name") else { panic!("missing Aurora Glass theme name") };
+            let base = table.remove("base").as_ref().and_then(toml::Value::as_str).and_then(Variant::parse)
+                .expect("valid Aurora Glass base variant");
+            UserTheme { id: ThemeRef::AURORA_GLASS.into(), name, base, table, fonts: Vec::new(), folder: None, extends: None }
+        });
+        if id == ThemeRef::AURORA_GLASS { Some(&AURORA_GLASS) } else { self.user_theme(id) }
+    }
+
     /// The scan excludes cycles and missing parents. Return root first and active theme last.
     pub fn theme_chain(&self, id: &str) -> Vec<&UserTheme> {
         let mut chain = Vec::new();
-        let mut current = self.user_theme(id);
+        let mut current = self.theme_layer(id);
         while let Some(theme) = current {
             chain.push(theme);
             current = theme.extends.as_deref().and_then(|parent| self.user_theme(parent));
@@ -91,9 +104,9 @@ impl ThemeCatalog {
         self.themes.iter().flat_map(|t| &t.fonts).cloned().collect()
     }
 
-    /// The value user theme `id` sets for the dotted `key`, if it sets one.
+    /// The value the theme layer declares for the dotted `key`, if any.
     pub fn theme_value(&self, id: &str, key: &str) -> Option<toml::Value> {
-        override_value(&self.user_theme(id)?.table, key).cloned()
+        override_value(&self.theme_layer(id)?.table, key).cloned()
     }
 }
 
@@ -458,7 +471,8 @@ impl ThemeCatalog {
         };
         let (final_set, _) = self.resolve(current, variant);
         let chain = self.theme_chain(current.theme.as_str());
-        let extend = extend && !chain.is_empty();
+        // Built-in layers are copied into standalone themes, never recorded as parents.
+        let extend = extend && self.user_theme(current.theme.as_str()).is_some();
         if extend && chain.len() >= 8 { return Err(Error::new(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
         let theme_only = (!chain.is_empty()).then(|| {
             self.resolve(&Appearance { theme: current.theme.clone(), ..Appearance::default() }, variant).0

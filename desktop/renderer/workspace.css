@@ -299,6 +299,43 @@ body,
   padding-block: var(--spacing-2);
 }
 
+/* In a narrow Linux window share the top line with navigation, leaving
+   session details the full width below it. Other windows keep one row. */
+.chat-header-row > .compact-navigation {
+  display: contents;
+}
+
+@container conversation-pane not style(--window-height: 0rem) {
+  .tile-workbench[data-compact='true'] .chat-header-row {
+    position: relative;
+    padding-block-start: calc(max(var(--window-height), var(--spacing-8)) + var(--spacing-2));
+  }
+
+  .chat-header-row > .compact-navigation {
+    display: flex;
+    position: absolute;
+    inset: 0 0 auto;
+    min-block-size: max(var(--window-height), var(--spacing-8));
+    padding-inline: calc(var(--window-left) + var(--spacing-1)) var(--window-right);
+    background: var(--color-background-body);
+  }
+
+  .compact-navigation::after {
+    content: '';
+    flex: 1;
+    block-size: var(--window-height);
+    app-region: drag;
+  }
+}
+
+.tile-workbench[data-compact='true'] > .tile-placeholder::before {
+  content: '';
+  position: absolute;
+  inset: 0 var(--window-right) auto var(--window-left);
+  block-size: var(--window-height);
+  app-region: drag;
+}
+
 .conversation-find {
   padding-inline: var(--spacing-6);
 }

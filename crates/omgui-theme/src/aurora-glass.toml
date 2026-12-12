@@ -1,0 +1,139 @@
+name = "Aurora Glass"
+base = "dark"
+
+[window]
+glass = true
+
+[window.ground.gradient]
+angle = 145
+stops = [
+    ["#191b1f", 0.0],
+    ["#090a0c", 0.48],
+    ["#121417", 1.0],
+]
+
+[color]
+# Opaque bases stay legible without renderer blur.
+ground = "#0e0f11"
+side = "#161719"
+card = "#212225"
+raised = "#303236"
+hover = "#ffffff12"
+pressed = "#ffffff23"
+selected = "#ffffff19"
+line = "#ffffff1a"
+"line.strong" = "#ffffff33"
+"line.control" = "#ffffff42"
+
+text = "#f3f4f5"
+"text.2" = "#bfc1c6"
+"text.3" = "#a3a6ad"
+"text.disabled" = "#969aa2"
+accent = "#e4ebf5"
+"on.accent" = "#111317"
+focus = "#adcdf7"
+info = "#b5d4fa"
+mention = "info"
+"cursor.ring" = "accent"
+"effort.handle" = "accent"
+
+ok = "#a7e6a1"
+warn = "#f6cf91"
+"warn.fill" = "#332b20"
+"on.warn.fill" = "#ffe1ad"
+danger = "#ffa5b6"
+"danger.fill" = "#392125"
+"on.danger.fill" = "#ffc7d2"
+"diff.added" = "#79e6a323"
+"diff.removed" = "#ff85a625"
+scrim = "#00000094"
+shadow = "#00000085"
+
+"chip.1" = "#a7c2ff"
+"chip.2" = "#86e7f2"
+"chip.3" = "#ceaaff"
+"chip.4" = "#a6edbd"
+"chip.5" = "#f4a9c8"
+
+"syntax.comment" = "#9b9ea6"
+"syntax.variable" = "#e5e6e8"
+"syntax.string" = "#abe5a9"
+"syntax.type" = "#8ee1ed"
+"syntax.function" = "#a9c6ff"
+"syntax.keyword" = "#ceaeff"
+"syntax.support" = "#8de6c7"
+"syntax.constant" = "#f4acc6"
+"syntax.number" = "#f9cf95"
+
+"term.0" = "#0e0f11"
+"term.1" = "#f4869e"
+"term.2" = "#a1d89d"
+"term.3" = "#eac079"
+"term.4" = "#94afff"
+"term.5" = "#c4a0f3"
+"term.6" = "#76d9da"
+"term.7" = "#c8cacf"
+"term.8" = "#8f9299"
+"term.9" = "#ffafbd"
+"term.10" = "#bbf3ad"
+"term.11" = "#ffe1a8"
+"term.12" = "#bacdff"
+"term.13" = "#e2bdff"
+"term.14" = "#a3f3f3"
+"term.15" = "#f3f4f5"
+
+[alpha]
+disabled = 0.82
+
+[radius]
+chip = 7
+card = 12
+composer = 20
+
+# Keep the built-in ground recipe so it yields to the window gradient.
+[style.container.raised.base]
+border = "line"
+
+[style.container.popup.base]
+bg = "#1c1d20"
+border = "line.strong"
+shadow_y = 12
+shadow_blur = 36
+
+[style.container.well.base]
+bg = "#0a0b0d"
+border = "line"
+
+[style.container.composer.base]
+bg = "#282a2e"
+border = "line.strong"
+shadow = "shadow"
+shadow_y = 6
+shadow_blur = 22
+
+[style.button.new_session.base]
+bg = "text@0.08"
+border = "line.strong"
+border_width = 1
+fg = "text"
+
+[style.button.new_session.hover]
+bg = "text@0.14"
+
+[style.button.new_session.pressed]
+bg = "text@0.18"
+
+[style.button.secondary.hover]
+border = "text@0.45"
+
+[style.button.row.selected_hover]
+bg = "text@0.15"
+
+[style.button.tab.selected]
+fg = "accent"
+
+[style.button.tab.selected_hover]
+bg = "text@0.15"
+
+[style.progress.fill.base]
+bg = "accent"

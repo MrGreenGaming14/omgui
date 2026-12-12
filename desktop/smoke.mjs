@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
-import {exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
+import {exerciseAurora, exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
@@ -900,6 +900,27 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
     return innerWidth === 1280 && innerHeight === 800 && visible(chat) && chat.getAttribute('aria-selected') === 'true' &&
       {chat: paneFor('chat').dataset.pane, panes: paneIds()};
   });
+  await expectPage(contents, 'tile actions clear of the native Linux window controls', () => {
+    const overlay = navigator.windowControlsOverlay;
+    if (!overlay?.visible) return false;
+    const safe = overlay.getTitlebarAreaRect();
+    return [...document.querySelectorAll('.tile-bar')].every(bar => {
+      const rect = bar.getBoundingClientRect();
+      return rect.top === 0 && rect.left >= safe.left && rect.right <= safe.right && rect.bottom >= safe.bottom;
+    });
+  });
+  window.setContentSize(360, 600);
+  await expectPage(contents, 'compact navigation clear of the window buttons at minimum width', ({button, visible}) => {
+    const safe = navigator.windowControlsOverlay.getTitlebarAreaRect();
+    return innerWidth === 360 && ['Sessions', 'Manage tiles'].every(label => {
+      const control = button(label);
+      if (!visible(control)) return false;
+      const rect = control.getBoundingClientRect();
+      return rect.left >= safe.left && rect.right <= safe.right && rect.top < safe.bottom;
+    });
+  });
+  window.setContentSize(1280, 800);
+  await expectPage(contents, 'Chat tab after leaving compact mode', ({tabFor, visible}) => visible(tabFor('chat')));
   const expectChoice = (pane, title, added) => expectPage(contents, `the ${title} choice in the open ${pane} split menu`,
     ({button, menu, paneFor, paneIds, ready, visible}, pane, title, count) =>
       visible(menu) && menu.closest('[data-pane]') === paneFor(pane) && ready(button(title, menu)) && paneIds().length === count,
@@ -981,6 +1002,8 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
   const child = detached.webContents;
   detached.focus();
   child.focus();
+  assert.equal(await child.executeJavaScript('navigator.windowControlsOverlay?.visible ?? false'), false,
+    'detached tiles retain their native title bar');
   await focusButtonByKeyboard(child, 'Return to workspace');
   pressKey(child, 'K', ['control']);
   await chooseFromPicker(child, 'commandPalette', 'open tile catalog', 'Open tile catalog');
@@ -2248,6 +2271,7 @@ function runInElectron() {
           contents.focus();
           window.setContentSize(1280, 800);
           await selectSession(contents, orchard, station);
+          if (process.argv.includes('--themes-only')) await exerciseAurora(window, {clickButton, expectPage, mouseClick, pressKey, screenshot});
           await clickButton(contents, 'Arrange layout', {pane: 'chat'});
           await clickButton(contents, 'Split vertically', 'menu');
           await clickButton(contents, 'Composer', 'menu');

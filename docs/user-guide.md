@@ -134,6 +134,8 @@ While a node runs, its box in the graph (and its row in **Outline**) shows what 
 
 ## Layout and shortcuts
 
+On Linux, the main window shares its top row with the tile tabs. Drag the empty space beside the tabs to move the window, or drag an edge to resize it. In compact mode, drag the space beside **Manage tiles**. Detached tiles keep their own title bars.
+
 Open a tile through the command palette (for example, **Open Files tab**, **Open Diff tab** or **Open Terminal tab**) or the **Add tile** (+) menu. Group tiles as tabs or split the focused pane with **Split pane left**, **right**, **up** or **down** (Ctrl/Cmd+Left, Right, Up or Down), drag tabs to rearrange them, and resize split panes with their divider. Use **Open in a window** to move a tile into a separate window and **Reattach** to put it back. If layout editing is locked, use **Unlock tile layout** in the palette. **Reset layout** restores the default arrangement for the current profile. For custom panels rather than built-in tiles, see the [scripted tile reference](tiles.md).
 
 In the desktop workbench, open **Arrange layout → Layout templates** or search for **Layout templates** in the command palette. You can also find them under **Profiles → New profile**. Enter an optional profile name, then choose a preview:
@@ -199,6 +201,8 @@ In Electron, open **Add tile → Profiles** to list profiles, switch, duplicate,
 Open **Add tile → Buttons** to run and edit the profile's button bars. A **Topbar** bar appears in the chat header, a **Composer** bar beside the composer controls (the bar with ID `pinned` comes first), and a **Tile** bar in the Buttons tile itself. Buttons compile through the same Rust action compiler as the Rust app and run their actions through Electron's own controls. Steps with no Electron equivalent are listed in the editor with the reason and stop the whole run before anything happens. Inline Rhai scripts and script files under the profile's `scripts/` folder also run locally; the compiler checks them on each run. Local `shell:` steps ask for confirmation with the exact command and working folder, then the main process shows its own system dialog for the same retained command and folder. A button from an imported profile asks before its effects run; the main process rechecks that plan's window, expiry and allowed commands before any imported effect starts. Each approved run is one-shot: Electron does not record standing button approvals. The **Keyboard shortcuts** list also shows each profile button shortcut with its run eligibility.
 
 In Electron, **Settings → Appearance** shows the **Active profile** by name. Use **Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
+
+Choose **Aurora Glass** for dark graphite panes with frosted controls and subtle edge highlights. Turn on **Plain background** to keep the dark palette without the gradient or translucency.
 
 In Electron, change **Text size** to make the open transcript and message draft easier to read. Choose a percentage with the keyboard or pointer; it takes effect immediately and is remembered across launches and profiles. **Reset text size** returns to 100% without changing the theme, motion, or chat line length.
 

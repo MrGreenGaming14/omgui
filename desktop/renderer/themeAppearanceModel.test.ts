@@ -1,6 +1,6 @@
 import {strict as assert} from 'node:assert';
 import {test} from 'node:test';
-import {availableThemeId, contrastRatio, dependentThemes, keyGroups, recipeKeys} from './themeAppearanceModel';
+import {availableThemeId, contrastRatio, dependentThemes, isUserTheme, keyGroups, recipeKeys} from './themeAppearanceModel';
 
 const choices = [
   {id: 'monochrome', name: 'Monochrome'},
@@ -14,6 +14,12 @@ test('derive valid IDs from display names without overwriting themes', () => {
   assert.equal(availableThemeId(' Mónochrome! ', choices), 'monochrome-3');
   assert.equal(availableThemeId('Dark', []), 'dark-2');
   assert.equal(availableThemeId('星空', [{id: 'theme', name: '星空'}]), 'theme-2');
+});
+
+test('Aurora Glass is a built-in, not a deletable or extendable user theme', () => {
+  assert.equal(isUserTheme('omgui-aurora-glass'), false);
+  assert.equal(isUserTheme('aurora-glass'), true);
+  assert.equal(availableThemeId('Omgui Aurora Glass', []), 'omgui-aurora-glass-2');
 });
 
 test('deleting a parent warns about direct and transitive children only', () => {

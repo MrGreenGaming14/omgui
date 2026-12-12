@@ -12,7 +12,7 @@ const MAX_BYTES: u64 = 50 * 1024 * 1024;
 const SCRIPT_EXT: &str = "rhai";
 const FONT_EXTS: &[&str] = &["ttf", "otf", "ttc"];
 const THEME_EXT: &str = "toml";
-const BUILTIN_THEMES: &[&str] = &["system", "dark", "light"];
+const BUILTIN_THEMES: &[&str] = &[ThemeRef::SYSTEM, "dark", "light", ThemeRef::AURORA_GLASS];
 
 fn zip_error(e: zip::result::ZipError) -> Error {
     match e {

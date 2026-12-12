@@ -109,9 +109,33 @@ export async function exerciseProfileContrast(window, data, ui) {
   console.log('Active workspace profile smoke passed: both stock themes meet WCAG AA; profile rename and switch update without changing the theme');
 }
 
+export async function exerciseAurora(window, ui) {
+  const main = window.webContents;
+  await openAppearance(window, ui.clickButton);
+  await selectTheme(main, 'Aurora Glass', ui);
+  await settledPaint(main);
+  await ui.expectPage(main, 'frosted settings over a shared gradient', () =>
+    getComputedStyle(document.querySelector('dialog[open].preferences-dialog')).backdropFilter.includes('blur') &&
+    getComputedStyle(document.querySelector('.workspace')).backgroundImage.includes('radial-gradient'));
+  await ui.screenshot(main, 'aurora-settings');
+  ui.pressKey(main, 'Escape');
+  await ui.expectPage(main, 'frosted panes with a clear transcript', () =>
+    !document.querySelector('dialog[open]') &&
+    [...document.querySelectorAll('.tile-pane')].every(pane => getComputedStyle(pane).backdropFilter.includes('blur')) &&
+    getComputedStyle(document.querySelector('.astryx-chat-message-list')).backdropFilter === 'none');
+  await settledPaint(main);
+  await ui.screenshot(main, 'aurora');
+}
+
 // Runs inside the isolated smoke profile with a live draft in a detached Composer.
 export async function exerciseTheme(window, detached, data, draft, {clickButton, expectPage, mouseClick, pressKey, screenshot}) {
   const main = window.webContents, child = detached.webContents;
+  if (process.argv.includes('--themes-only')) {
+    await expectPage(child, 'glass and draft carried to the detached composer', ({composer}, draft) =>
+      composer?.value === draft && getComputedStyle(document.querySelector('.detached-tile-body')).backdropFilter.includes('blur'), draft);
+    await settledPaint(child);
+    await screenshot(child, 'aurora-detached');
+  }
   const folder = join(data, 'themes');
   const parent = join(folder, 'smoke-parent.toml');
   const draw = (side, composer) => `name = "Smoke parent"\nbase = "dark"\n[style.container.side.base]\nbg = "${side}"\n[style.container.composer.base]\nbg = "${composer}"\n`;
@@ -135,6 +159,9 @@ export async function exerciseTheme(window, detached, data, draft, {clickButton,
   const mainPid = main.getOSProcessId(), childPid = child.getOSProcessId();
   await select('Smoke child');
   await colors('rgb(22, 50, 74)', 'rgb(35, 55, 77)');
+  for (const contents of [main, child]) {
+    assert.equal(await contents.executeJavaScript(`getComputedStyle(document.querySelector('.tile-pane, .detached-tile-body')).backdropFilter`), 'none');
+  }
   await screenshot(main, 'theme-before');
   await writeFile(parent, draw('#3b2052', '#4c265e'));
   await colors('rgb(59, 32, 82)', 'rgb(76, 38, 94)');
