@@ -788,7 +788,13 @@ body,
 }
 
 .transcript-activity-preview .tool-past-lines {
-  opacity: 0.82;
+  opacity: 0.6;
+}
+
+@media (forced-colors: active) {
+  .transcript-activity-preview .tool-past-lines {
+    opacity: 1;
+  }
 }
 
 .transcript-activity-preview [data-diff='added'] {

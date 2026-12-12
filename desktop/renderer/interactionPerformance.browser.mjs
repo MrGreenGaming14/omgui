@@ -120,9 +120,11 @@ if (process.versions.electron) {
     await run(`showPreview(${JSON.stringify(reveal.output + '\nlast line')}); settle()`);
     assert.equal(await run(`$('.transcript-activity-preview').scrollTop`), 0, 'growth does not override a user scrolling back');
     await run(`showPreview('first\\nsecond\\n  \\n'); settle()`);
-    assert.deepEqual(await run(`Array.from($('.transcript-activity-preview').querySelectorAll('code'))
-      .filter(line => line.textContent.trim()).map(line => Number(getComputedStyle(line).opacity) < 1)`),
-      [true, true, false], 'only the latest nonblank line across command and output stays at full contrast');
+    const contrast = await run(`Array.from($('.transcript-activity-preview').querySelectorAll('code'))
+      .filter(line => line.textContent.trim()).map(line => Number(getComputedStyle(line).opacity))`);
+    assert.equal(contrast.pop(), 1, 'the last nonblank line stays at full contrast');
+    assert.ok(contrast.length === 2 && contrast.every(alpha => alpha >= 0.5 && alpha <= 0.7),
+      'earlier command and output lines remain readable but noticeably dimmer');
     for (const kind of ['edit', 'write']) {
       await run(`showFile('${kind}', ${JSON.stringify(reveal.output)}); settle()`);
       assert.ok(await run('atEnd()'), `${kind} follows new file content`);
@@ -138,7 +140,8 @@ if (process.versions.electron) {
       'one expansion includes the full available output');
     assert.equal(await run(`(() => {
       const prefix = call(0).querySelector('pre').firstElementChild;
-      return getComputedStyle(prefix).opacity < 1 && prefix.textContent;
+      const opacity = Number(getComputedStyle(prefix).opacity);
+      return opacity >= 0.5 && opacity <= 0.7 && prefix.textContent;
     })()`), reveal.output.slice(0, reveal.output.lastIndexOf('\n') + 1), 'the final newline does not mute the latest result');
     await run(`call(0).scrollTop = 0; settle()`);
     await run(`showCalls(30); settle()`);
