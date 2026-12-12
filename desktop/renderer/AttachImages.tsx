@@ -3,11 +3,10 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {FileInput} from '@astryxdesign/core/FileInput';
-import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../shared/promptFiles';
-import {PlusIcon} from './SidebarIcons';
+import {ComposerIcon} from './ComposerIcons';
 
 export function AttachFiles({isNonlocal = false, insert, mention}: {
   isNonlocal?: boolean;
@@ -33,7 +32,7 @@ export function AttachFiles({isNonlocal = false, insert, mention}: {
 
   return <>
     <Button label="Attach files" tooltip="Attach files" size="sm" variant="ghost" isIconOnly
-      icon={<Icon icon={PlusIcon} size="sm" />} onClick={() => { setFiles([]); setError(undefined); setOpen(true); }} />
+      icon={<ComposerIcon name="plus" />} onClick={() => { setFiles([]); setError(undefined); setOpen(true); }} />
     {open && <Dialog isOpen aria-label="Attach files" onOpenChange={setOpen}>
       <DialogHeader title="Attach files" onOpenChange={setOpen} />
       <VStack gap={3} padding={3}>

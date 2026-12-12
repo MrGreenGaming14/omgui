@@ -12,7 +12,7 @@ const labels = {
   interrupting: 'Interrupting…',
 };
 
-function Elapsed({startedAt}: {startedAt: number}) {
+export function Elapsed({startedAt}: {startedAt: number}) {
   const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - startedAt) / 1000));
   useEffect(() => {
     let timer: number;
@@ -32,10 +32,9 @@ function Elapsed({startedAt}: {startedAt: number}) {
   return <Text type="supporting" color="secondary" className="composer-elapsed" hasTabularNumbers>{elapsed}</Text>;
 }
 
-export function ComposerStatus({phase, transcript, startedAt, canInterrupt}: {
+export function ComposerStatus({phase, transcript, canInterrupt}: {
   phase?: keyof typeof labels;
   transcript?: Transcript;
-  startedAt?: number;
   canInterrupt: boolean;
 }) {
   const activity = phase === 'working' ? transcript?.composerActivity : undefined;
@@ -54,7 +53,6 @@ export function ComposerStatus({phase, transcript, startedAt, canInterrupt}: {
               color={phase === 'waiting' ? 'secondary' : 'primary'} wordBreak="break-word" aria-hidden="true">
               {label}
             </Text>
-            {startedAt !== undefined && <Elapsed key={startedAt} startedAt={startedAt} />}
           </HStack>
           {canInterrupt && <Text type="supporting" color="secondary" className="composer-interrupt-hint">esc to interrupt</Text>}
         </HStack>

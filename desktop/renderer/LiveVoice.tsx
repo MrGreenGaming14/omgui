@@ -1,8 +1,10 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
-import {Icon} from '@astryxdesign/core/Icon';
-import {HStack, VStack} from '@astryxdesign/core/Layout';
+import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
+import {HStack} from '@astryxdesign/core/Layout';
+import {ComposerIcon} from './ComposerIcons';
+import {Elapsed} from './ComposerStatus';
 import {Text} from '@astryxdesign/core/Text';
 import type {VoicePhase, VoiceStatus} from '../shared/voice';
 import type {VoiceBlock} from './liveVoiceTranscript';
@@ -11,17 +13,18 @@ import {VoicePeer, type VoiceSignal} from './voicePeer';
 import './liveVoice.css';
 
 const labels: Record<Exclude<VoicePhase, 'ended'>, string> = {
-  connecting: 'Connecting live voice…',
-  listening: 'Live voice is listening',
-  working: 'Live voice is working',
-  speaking: 'Live voice is speaking',
-  muted: 'Live voice is muted',
+  connecting: 'Connecting…',
+  listening: 'Listening…',
+  working: 'Thinking…',
+  speaking: 'Speaking…',
+  muted: 'Muted',
   error: 'Live voice has a problem',
   stopping: 'Ending live voice…',
 };
 
 interface Capture {
   token: string;
+  startedAt: number;
   after: string | undefined;
   reported: boolean;
   reading?: Promise<void>;
@@ -39,7 +42,8 @@ function message(error: unknown, fallback: string): string {
 
 interface LiveVoiceProps {
   session: string | null;
-  idleHost: HTMLElement;
+  controlsHost: HTMLElement;
+  onLabel: (label?: string) => void;
   after: string | undefined;
   onTranscript: (session: string, update: VoiceBlock) => void;
   transcriptReady: boolean;
@@ -51,7 +55,7 @@ export function LiveVoice({session, ...props}: LiveVoiceProps) {
   return session === null ? null : <SessionVoice key={session} session={session} {...props} />;
 }
 
-function SessionVoice({session, idleHost, after, transcriptReady, onTranscript, onSignal}: LiveVoiceProps & {session: string}) {
+function SessionVoice({session, controlsHost, after, transcriptReady, onTranscript, onSignal, onLabel}: LiveVoiceProps & {session: string}) {
   const glow = useGlowSettings()?.glow;
   const [available, setAvailable] = useState(false);
   const [interaction, setInteraction] = useState<'idle' | 'connecting' | 'active' | 'stopping'>('idle');
@@ -172,6 +176,7 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript, 
     if (!available || !transcriptReady || active.current) return;
     const capture: Capture = {
       token: crypto.randomUUID().replaceAll('-', ''), after, reported: false, stopping: false, muting: false,
+      startedAt: performance.now(),
       muteRevision: 0,
     };
     active.current = capture;
@@ -215,35 +220,33 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript, 
 
   const phase = interaction === 'idle' ? 'ended' : status?.phase ?? (interaction === 'stopping' ? 'stopping' : 'connecting');
   const problem = error ?? status?.error;
-  const idleTrigger = phase === 'ended' && available
-    ? <Button label="Live voice" tooltip="Live voice" isIconOnly variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />}
-        isDisabled={!transcriptReady} onClick={() => void start()} />
-    : null;
-  const showPanel = phase !== 'ended' || Boolean(problem);
-  if (!idleTrigger && !showPanel) return null;
-  return (
-    <>
-      {idleTrigger && createPortal(idleTrigger, idleHost)}
-      {showPanel && (
-        <VStack className="live-voice" gap={2}>
-          {phase !== 'ended' && (
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <Text type="supporting" color="secondary" role="status">{labels[phase]}</Text>
-              {status?.voice != null && phase !== 'stopping' && (
-                <>
-                  <meter aria-label="Microphone level" min={0} max={1} value={status.input} />
-                  <meter aria-label="Speaker level" min={0} max={1} value={status.output} />
-                  <Button label={status.muted ? 'Unmute' : 'Mute'} variant="secondary" size="sm"
-                    isDisabled={muteRequest || status.mutePending} onClick={() => void toggleMute()} />
-                </>
-              )}
-              <Button label="End live voice" variant="secondary" size="sm" isDisabled={phase === 'stopping'}
-                onClick={() => { if (active.current) void end(active.current); }} />
-            </HStack>
-          )}
-          {problem && <Text role="alert" type="supporting">{problem}</Text>}
-        </VStack>
-      )}
-    </>
-  );
+  const label = phase === 'ended' ? undefined : labels[phase];
+  useLayoutEffect(() => {
+    onLabel(label);
+    return () => onLabel(undefined);
+  }, [label, onLabel]);
+  const muteLabel = status?.muted ? 'Unmute' : 'Mute';
+  const controls = phase === 'ended'
+    ? available && <Button label="Live voice" tooltip="Live voice" isIconOnly variant="ghost" size="sm"
+        icon={<ComposerIcon name="microphone" />} isDisabled={!transcriptReady} onClick={() => void start()} />
+    : <HStack gap={3} vAlign="center" className="live-voice">
+        <VisuallyHidden role="status">{label}</VisuallyHidden>
+        {status?.voice != null && phase !== 'stopping' && <>
+          <VisuallyHidden>
+            <meter aria-label="Microphone level" min={0} max={1} value={status.input} />
+            <meter aria-label="Speaker level" min={0} max={1} value={status.output} />
+          </VisuallyHidden>
+          <Button label={muteLabel} tooltip={muteLabel} variant="ghost" size="sm" isIconOnly
+            className={status.muted ? 'voice-muted' : 'voice-active'} icon={<ComposerIcon name="microphone" />}
+            isDisabled={muteRequest || status.mutePending} onClick={() => void toggleMute()} />
+        </>}
+        {active.current && <Elapsed startedAt={active.current.startedAt} />}
+        <Button label="End live voice" tooltip="End live voice" variant="secondary" size="sm" isIconOnly
+          className="composer-stop" icon={<ComposerIcon name="stop" />} isDisabled={phase === 'stopping'}
+          onClick={() => { if (active.current) void end(active.current); }} />
+      </HStack>;
+  return <>
+    {createPortal(controls, controlsHost)}
+    {problem && <Text role="alert" type="supporting">{problem}</Text>}
+  </>;
 }
