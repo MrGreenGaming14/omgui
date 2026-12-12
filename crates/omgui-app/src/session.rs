@@ -46,7 +46,8 @@ struct SlotState {
     bound: Option<Bound>,
     retiring: Option<Retirement>,
     starting_hooks: Option<omgui_session::hooks::TurnHooks>,
-    starting_lsp: Option<Arc<crate::delegation::Route>>,
+    /// Staged under the launch lane; retained only while its binding is current.
+    lsp: Option<Arc<crate::delegation::Route>>,
     starting_btw: Option<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>,
     disconnect: Option<String>,
     closing: bool,
@@ -54,7 +55,6 @@ struct SlotState {
 
 struct Bound {
     running: Arc<dyn HarnessSession>,
-    lsp: Option<Arc<crate::delegation::Route>>,
     writer: Arc<SessionWriter>,
     decisions: Arc<DecisionWatch>,
     turn_policy: Arc<Mutex<TurnPolicy>>,
@@ -271,7 +271,6 @@ impl Application {
             config.mode = reg.adapter.launch_session_mode(None);
         }
         self.launch_inner(&id, None, false, async {
-            if writer.is_none() { self.prepare_native_interop(harness, &mut config).await?; }
             let (creation, writer) = match writer {
                 Some(writer) => {
                     if !self.library().live(&id).is_some_and(|live| Arc::ptr_eq(&live.writer, &writer)) {
@@ -280,6 +279,7 @@ impl Application {
                     (None, writer)
                 }
                 None => {
+                    self.prepare_native_interop(harness, &mut config).await?;
                     let creation = self.library().stage(&id)?;
                     let writer = creation.writer.clone();
                     (Some(creation), writer)
@@ -394,7 +394,7 @@ impl Application {
             let mut state = slot.state.locked();
             state.retiring = None;
             state.starting_hooks = None;
-            state.starting_lsp = None;
+            state.lsp = None;
             state.starting_btw = None;
         }
         struct ClearStagedLaunch<'a>(&'a Slot);
@@ -402,7 +402,7 @@ impl Application {
             fn drop(&mut self) {
                 let mut state = self.0.state.locked();
                 state.starting_hooks = None;
-                state.starting_lsp = None;
+                if state.bound.is_none() { state.lsp = None; }
                 state.starting_btw = None;
             }
         }
@@ -499,8 +499,7 @@ impl Application {
             spawn_btw_observer(Arc::clone(&running), Arc::clone(&btw), rx)
         });
         state.disconnect = None;
-        let lsp = state.starting_lsp.take();
-        state.bound = Some(Bound { running: running.clone(), lsp, writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts: PromptQueue::default(), btw, btw_observer });
+        state.bound = Some(Bound { running: running.clone(), writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), exit_observer, answer: Arc::default(), prompts: PromptQueue::default(), btw, btw_observer });
         drop(state);
         self.publish(AppEvent::Bound { session: id.to_owned() });
         let _ = begin.send(());
@@ -514,7 +513,7 @@ impl Application {
         let mut state = slot.state.locked();
         if !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.running, running)) { return None; }
         let mut bound = state.bound.take()?;
-        bound.lsp.take();
+        state.lsp = None;
         state.disconnect = bound.closed_reason();
         self.forget_decisions(id, &bound.decisions);
         let hooks = self.take_close_hooks(id);
@@ -546,7 +545,7 @@ impl Application {
             let lsp = self.stage_lsp(harness, config);
             let mut state = slot.state.locked();
             state.starting_hooks = Some(hooks);
-            state.starting_lsp = lsp;
+            state.lsp = lsp;
         }
     }
 
