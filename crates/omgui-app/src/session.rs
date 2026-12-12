@@ -1233,9 +1233,8 @@ impl Revision {
         for (_, change) in changes {
             if let Change::Review(Review::Plan(turn)) | Change::Status(turn) = *change
                 && !self.pending.contains(&turn)
-                && let Some(first) = order.first_for(turn)
+                && order.contains(turn)
             {
-                if first != turn { self.plan(first); }
                 self.plan(turn);
             }
             let effect = match *change {
@@ -1289,7 +1288,7 @@ impl BindingObserver {
                     for node in app.released_denials(&self.id, &self.decisions) {
                         if !self.current(&app).await { return; }
                         if app.library().live_for_read(&self.id).is_some_and(|live| Arc::ptr_eq(&live.writer, &self.writer)) {
-                            observe_plan(&app, &self, node).await;
+                            self.deny(&app, node).await;
                         }
                     }
                     continue;
@@ -1304,9 +1303,7 @@ impl BindingObserver {
                 if !self.current(&app).await { return; }
                 app.rescan_decisions(&self.id, &self.decisions);
             }
-            for review in batch.reviews {
-                self.review(&app, review).await;
-            }
+            self.review(&app, batch.reviews.into_iter()).await;
             if !self.current(&app).await { return; }
             self.publish(&app, batch.seq);
         }
@@ -1338,42 +1335,50 @@ impl BindingObserver {
             if !app_plan_active(&reg, dom) { return Vec::new(); }
             dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect()
         });
-        for node in approvals {
-            self.review(app, Review::Decision(node)).await;
-        }
-        for turn in completed {
-            self.review(app, Review::Plan(turn)).await;
-        }
+        let decisions = approvals.into_iter().map(Review::Decision);
+        self.review(app, decisions.chain(completed.into_iter().map(Review::Plan))).await;
     }
 
-    async fn review(&self, app: &Application, review: Review) {
-        if !self.current(app).await { return; }
-        match review {
-            Review::Decision(node) | Review::Plan(node) => observe_plan(app, self, node).await,
-            Review::Advisor(turn) if self.writer.with_dom(|dom| dom.get(turn).is_some_and(|node|
-                node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))) =>
-            {
-                app.observe_advisor(&self.id, &self.running, &self.writer, turn);
+    async fn review(&self, app: &Application, reviews: impl Iterator<Item = Review>) {
+        let mut initial = true;
+        for review in reviews {
+            if !self.current(app).await { return; }
+            match review {
+                Review::Decision(node) => self.deny(app, node).await,
+                Review::Plan(turn) => {
+                    let Some(reg) = app.registered(self.running.harness()) else { continue; };
+                    while let Some(event) = self.writer.with_dom(|dom| {
+                        if !app_plan_active(&reg, dom) { return None; }
+                        self.order.opportunity(dom, turn, initial)
+                    }) {
+                        self.submit(app, &reg, event).await;
+                        initial = false;
+                        if event == turn { break; }
+                    }
+                }
+                Review::Advisor(turn) if self.writer.with_dom(|dom| dom.get(turn).is_some_and(|node|
+                    node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))) =>
+                {
+                    app.observe_advisor(&self.id, &self.running, &self.writer, turn);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
-}
 
-async fn observe_plan(app: &Application, observer: &BindingObserver, event: NodeId) {
-    let BindingObserver { id, running, writer, .. } = observer;
-    let Some(reg) = app.registered(running.harness()) else { return; };
-    let (denial, reviewable) = writer.with_dom(|dom| {
-        if !app_plan_active(&reg, dom) { return (false, false); }
-        (dom.get(event).is_some_and(|node| node.is_waiting_approval()), observer.order.has_work(dom, event))
-    });
-    if denial {
-        if let Err(error) = app.deny_for_plan(id, &observer.decisions, event).await
+    async fn deny(&self, app: &Application, event: NodeId) {
+        let Self { id, running, writer, .. } = self;
+        let Some(reg) = app.registered(running.harness()) else { return; };
+        if writer.with_dom(|dom| app_plan_active(&reg, dom) && dom.get(event).is_some_and(|node| node.is_waiting_approval()))
+            && let Err(error) = app.deny_for_plan(id, &self.decisions, event).await
             && !matches!(error.code, Errc::Busy | Errc::Conflict | Errc::Closed)
         {
             app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
         }
-    } else if reviewable {
+    }
+
+    async fn submit(&self, app: &Application, reg: &RegisteredAdapter, event: NodeId) {
+        let Self { id, running, writer, .. } = self;
         let Some(slot) = app.existing_slot(id) else { return; };
         let Ok(serial) = answer_lock(&slot, running) else { return; };
         let _answer = loop {
@@ -1382,11 +1387,11 @@ async fn observe_plan(app: &Application, observer: &BindingObserver, event: Node
             // A real close needs this lock to settle decisions. Release it
             // before parking, then retry only for the same installation.
             drop(guard);
-            if !observer.current(app).await { return; }
+            if !self.current(app).await { return; }
         };
         let review = writer.with_dom(|dom| {
-            if !app_plan_active(&reg, dom) { return None; }
-            let (step, text) = observer.order.text_through(dom, event)?;
+            if !app_plan_active(reg, dom) { return None; }
+            let (step, text) = self.order.text_through(dom, event)?;
             Some((dom.root()?.id, step, text.to_owned()))
         });
         if let Some((root, step, text)) = review

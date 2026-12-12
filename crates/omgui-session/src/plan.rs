@@ -1,6 +1,7 @@
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, Mutex};
 use omgui_bus::SessionWriter;
 use omgui_util::LockExt;
@@ -72,8 +73,8 @@ pub struct ReviewWindow {
     step: Option<NodeId>,
     reconsider: bool,
     last_card: NodeId,
-    // Keep precedence across withdrawal. Index only currently Done turns;
-    // step permission filters that order without rebuilding it.
+    // Preserve precedence across withdrawal, but index only Done turns
+    // permitted by the current step. Readers never walk the excluded prefix.
     ready: BTreeMap<NodeId, u64>,
     candidates: BTreeSet<Rank>,
     // A pure fact about this commit, never a cursor into the FIFO.
@@ -111,11 +112,28 @@ impl ReviewWindow {
 
     fn offer(&mut self, turn: NodeId, seq: u64) {
         let rank = *self.ready.entry(turn).or_insert(seq);
-        self.candidates.insert((rank, Reverse(turn)));
+        if self.includes(turn) { self.candidates.insert((rank, Reverse(turn))); }
     }
 
-    fn eligible(&self) -> impl Iterator<Item = Rank> + '_ {
-        self.candidates.iter().copied().filter(|&(_, Reverse(turn))| self.includes(turn))
+    fn select_step(&mut self, dom: &Dom) {
+        let next = open_step(dom);
+        if next == self.step { return; }
+        // Only turns between the two steps can gain or lose permission.
+        match (self.step, next) {
+            (_, None) => self.candidates.clear(),
+            (Some(old), Some(new)) if old < new => {
+                for (&turn, &seq) in self.ready.range((Excluded(old), Excluded(new))) {
+                    self.candidates.remove(&(seq, Reverse(turn)));
+                }
+            }
+            (old, Some(new)) => {
+                for (&turn, &seq) in self.ready.range((Excluded(new), old.map_or(Unbounded, Excluded))) {
+                    if done(dom, turn) { self.candidates.insert((seq, Reverse(turn))); }
+                }
+                self.reconsider = !self.candidates.is_empty();
+            }
+        }
+        self.step = next;
     }
 
     /// Committed batches, not intermediate edits, determine membership.
@@ -127,10 +145,11 @@ impl ReviewWindow {
             if matches!(patch.op, Op::Remove) && let Some(rank) = self.ready.remove(&patch.node) {
                 self.candidates.remove(&(rank, Reverse(patch.node)));
             } else if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS)
+                && self.includes(patch.node)
                 && let Some(&seq) = self.ready.get(&patch.node)
             {
                 let rank = (seq, Reverse(patch.node));
-                if dom.get(patch.node).is_some_and(|n| n.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())) {
+                if done(dom, patch.node) {
                     self.candidates.insert(rank);
                 } else {
                     self.candidates.remove(&rank);
@@ -162,10 +181,7 @@ impl ReviewWindow {
             .is_some_and(|node| is_open_step(node) && dom.root().is_some_and(|root| node.parent == root.id))
             || matches!(&patch.op, Op::Set { name, .. } if name == attr::MODE))
         {
-            let step = open_step(dom);
-            self.reconsider = !self.candidates.is_empty()
-                && step.is_some_and(|new| self.step.is_none_or(|old| new < old));
-            self.step = step;
+            self.select_step(dom);
         }
         if previous == self.last_card && patches.iter().any(|patch| patch.node == self.last_card)
             && !dom.get(self.last_card).is_some_and(Node::is_waiting_decision)
@@ -190,7 +206,7 @@ impl ReviewWindow {
     fn first_usable(&self, dom: &Dom) -> Option<Rank> {
         *self.usable.get_or_init(|| {
             if dom.get(self.last_card).is_some_and(Node::is_waiting_decision) { return None; }
-            self.eligible().find(|&(_, Reverse(turn))| {
+            self.candidates.iter().copied().find(|&(_, Reverse(turn))| {
                 dom.children(turn).any(|message| message_text(message).is_some())
             })
         })
@@ -211,25 +227,26 @@ impl ReviewOrder {
     }
 
     pub fn seed(&self) -> Vec<NodeId> {
-        self.0.locked().eligible().map(|(_, Reverse(turn))| turn).collect()
+        self.0.locked().candidates.iter().map(|&(_, Reverse(turn))| turn).collect()
     }
 
     pub fn reconsider(&self) -> bool { self.0.locked().reconsider }
 
-    /// A drained predecessor gets the same first opportunity on new
-    /// competition as it would in a freshly attached binding's seed.
-    pub fn first_for(&self, turn: NodeId) -> Option<NodeId> {
-        let window = self.0.locked();
-        window.rank(turn)?;
-        window.eligible().next().map(|(_, Reverse(first))| first)
+    pub fn contains(&self, turn: NodeId) -> bool {
+        self.0.locked().rank(turn).is_some()
     }
 
-    /// One FIFO opportunity for the blank prefix, then the live competitor.
-    /// Checking for work neither spends that opportunity nor selects text.
-    pub fn has_work(&self, dom: &Dom, through: NodeId) -> bool {
+    /// The first actionable event in a drain gives a blank prefix one
+    /// FIFO opportunity. Its head can change after the event was queued.
+    pub fn opportunity(&self, dom: &Dom, through: NodeId, initial: bool) -> Option<NodeId> {
         let window = self.0.locked();
-        let Some(end) = window.rank(through) else { return false; };
-        window.first_usable(dom).is_some_and(|live| end >= live || window.eligible().next() == Some(end))
+        let end = window.rank(through)?;
+        let live = window.first_usable(dom)?;
+        if initial && let Some(&first) = window.candidates.first() && first < live {
+            let (_, Reverse(turn)) = first;
+            return Some(turn);
+        }
+        (end >= live).then_some(through)
     }
 
     pub fn text_through<'a>(&self, dom: &'a Dom, through: NodeId) -> Option<(NodeId, &'a str)> {
@@ -291,8 +308,12 @@ pub fn plan_text(dom: &Dom, turn: NodeId) -> Option<&str> {
     dom.get(turn)?.children.iter().rev().find_map(|&id| message_text(dom.get(id)?))
 }
 
-fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
+fn done(dom: &Dom, turn: NodeId) -> bool {
     dom.get(turn).is_some_and(|n| n.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))
+}
+
+fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
+    done(dom, turn)
         && dom.root().is_some_and(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str()))
         && dom.children(turn).any(|message| message_text(message).is_some())
 }
