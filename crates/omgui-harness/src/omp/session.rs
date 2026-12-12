@@ -84,8 +84,15 @@ impl OmpAdapterConfig {
                 || session.host_tools.iter().any(|tool| tool.name == "delegate"),
             _ => false,
         };
+        let brokered = session.brokered_rust_symbols && !session.sandbox_only && session.delegated_access.is_none()
+            && (session.host_tools.iter().any(|tool| tool.name == "rust_symbols")
+                || session.mcp_servers.iter().any(|server| server.name == "loa"));
+        if brokered {
+            arg("--extension", write_state_file(&self.state_dir, "broker-outlines.ts", include_str!("broker-outlines.ts"))?.into());
+        }
         let prompt: Vec<&str> = context.into_iter().chain(instructions)
-            .chain(native_subagents.then_some(NATIVE_SUBAGENT_ROUTING)).collect();
+            .chain(native_subagents.then_some(NATIVE_SUBAGENT_ROUTING))
+            .chain(brokered.then_some("For Rust file outlines use the app's `rust_symbols` tool with a relative .rs path, not native lsp symbols.")).collect();
         if !prompt.is_empty() {
             arg("--append-system-prompt", write_state_file(&self.state_dir, &format!("context-{id}.md"), &prompt.join("\n\n"))?.into());
         }

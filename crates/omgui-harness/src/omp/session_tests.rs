@@ -254,6 +254,23 @@ fn omp_routes_host_delegate_to_native_tasks_by_default_only_outside_capped_acces
 }
 
 #[test]
+fn brokered_outline_guard_requires_an_attached_route_and_preserves_other_lsp_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = OmpAdapterConfig::new("owner", dir.path());
+    let mut session = SessionConfig { cwd: dir.path().to_owned(), brokered_rust_symbols: true, ..Default::default() };
+    let launch = |session: &SessionConfig| config.spawn_options(session, None).unwrap().args;
+    assert!(!launch(&session).iter().any(|a| a == "--extension"));
+    session.mcp_servers.push(McpServerSpec { name: "loa".into(), transport: McpTransport::Http {
+        url: "http://127.0.0.1:9/loa".into(), headers: Default::default(),
+    }});
+    let args = launch(&session);
+    assert!(args.windows(2).any(|w| w[0] == "--extension" && Path::new(&w[1]).is_file()));
+    assert!(!args.iter().any(|a| a == "--no-lsp"));
+    session.brokered_rust_symbols = false;
+    assert!(!launch(&session).iter().any(|a| a == "--extension"));
+}
+
+#[test]
 fn omp_serves_session_mcp_servers_from_a_plugin_dir() {
     let dir = tempfile::tempdir().unwrap();
     let config = OmpAdapterConfig::new("owner", dir.path());

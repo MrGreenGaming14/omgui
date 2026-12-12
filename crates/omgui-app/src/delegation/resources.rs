@@ -7,7 +7,7 @@ use std::time::Duration;
 use omgui_contracts_base::delegation::{AccessLevel, mode_access};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec, interop_tool};
 use omgui_contracts_harness::SessionConfig;
-use omgui_mcp::{CancellationToken, rust_analyzer::Analyzer};
+use omgui_mcp::{CancellationToken, lsp::{LspConnection, LspMuxStrategy, OmpLspMux}};
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::workload::{PressureState, broker::Pool, pressure_status};
 use schemars::JsonSchema;
@@ -26,10 +26,10 @@ pub(super) struct Resources {
 }
 
 struct RustOutlines {
-    executable: PathBuf,
-    // Launch policy and executable are fixed for this pool. Never key by Git common dir:
+    mux: Box<dyn LspMuxStrategy>,
+    // One strategy and launch policy per pool. Never key by Git common dir:
     // worktrees may have different contents even at the same revision.
-    pool: Pool<PathBuf, Analyzer>,
+    pool: Pool<PathBuf, Box<dyn LspConnection>>,
 }
 
 struct Client {
@@ -45,17 +45,22 @@ impl Resources {
             tracing::warn!("OMGUI_BROKER_RUST_ANALYZER must be an absolute executable path");
             return None;
         }
-        Some(Self::new(executable))
+        let Some(omp) = omgui_util::exec::which("omp").filter(|path| path.is_absolute()) else {
+            tracing::warn!("Shared Rust outlines require OMP on PATH");
+            return None;
+        };
+        Some(Self::new(Box::new(OmpLspMux::new(omp, executable))))
     }
 
-    fn new(executable: PathBuf) -> Self {
-        let rust = Arc::new(RustOutlines { executable, pool: Pool::new(1, IDLE) });
+    fn new(mux: Box<dyn LspMuxStrategy>) -> Self {
+        let rust = Arc::new(RustOutlines { mux, pool: Pool::new(1, IDLE) });
         Self { rust, clients: HashMap::new() }
     }
 
     pub(super) fn register(&mut self, config: &SessionConfig, ctx: &CallCtx) {
         self.forget(&ctx.session_id);
-        if config.sandbox_only || config.delegated_access.is_some() || !config.cwd.is_absolute()
+        if ctx.harness.as_deref() != Some(self.rust.mux.harness()) || ctx.parent.is_some()
+            || config.sandbox_only || config.delegated_access.is_some() || !config.cwd.is_absolute()
             || mode_access(ctx.harness.as_deref().unwrap_or_default(), ctx.approval_mode.as_deref()) != AccessLevel::Full
             || config.disabled_tools.iter().any(|tool| disabled(tool)) { return; }
         let Ok(root) = omgui_util::fs::canonicalize(&config.cwd) else { return };
@@ -87,6 +92,7 @@ fn authorize(app: &Runtime, id: &str) -> Result<(Arc<RustOutlines>, Arc<Client>)
     let config = app.services.config.load().map_err(|_| denied())?;
     if caller_access(app, id, Some(&config)) != Ok(AccessLevel::Full) { return Err(denied()); }
     let live = app.handle.binding(id).ok_or_else(denied)?;
+    if live.harness() != resources.rust.mux.harness() { return Err(denied()); }
     if let Some(mode) = live.effective_approval_mode()
         && mode_access(live.harness(), Some(&mode)) != AccessLevel::Full { return Err(denied()); }
     let project = config.project_tools(client.project.as_deref().unwrap_or_default());
@@ -126,8 +132,8 @@ impl RustOutlines {
             if pressure.enforce && pressure.state == PressureState::Hold {
                 return fail(Errc::Busy, "Memory pressure is high; retry after recovery");
             }
-            Analyzer::start(&self.executable, root).await
-        }, Analyzer::healthy).await?;
+            self.mux.acquire(root).await
+        }, |connection| connection.healthy()).await?;
         analyzer.symbols(&file).await
     }
 }

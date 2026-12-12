@@ -1,18 +1,13 @@
-//! One stdio rust-analyzer, exposing only an outline of a snapshot read from disk.
+//! Serialized saved-file requests over one leased OMP tunnel.
 
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use futures::future::BoxFuture;
 use std::time::Duration;
 
-use omgui_util::LockExt;
-use omgui_util::error::{Context, Errc, Error, Result, fail};
-use omgui_util::exec::{NoWindow, retry_busy};
-use omgui_util::workload::{Owner, track_tokio};
-use process_wrap::tokio::{ChildWrapper, CommandWrap};
+use crate::lsp::{LspConnection, OmpLspMux, Tunnel};
+use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
@@ -23,10 +18,9 @@ const MAX_HEADER: u64 = 4096;
 const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
 
-pub struct Analyzer {
+pub(crate) struct Analyzer {
     // Take the turn *before* reading the file. Queued clients hold neither stale snapshots nor large buffers.
     turn: tokio::sync::Mutex<mpsc::Sender<Query>>,
-    process: Arc<Process>,
     worker: JoinHandle<()>,
 }
 
@@ -36,61 +30,47 @@ struct Query {
     reply: oneshot::Sender<Result<Value>>,
 }
 
-struct Process(Mutex<Option<Box<dyn ChildWrapper>>>);
-
-impl Process {
-    fn stop(&self) {
-        if let Some(mut child) = self.0.locked().take() {
-            // Kill the group, not just the direct child covered by Tokio's kill_on_drop.
-            let _ = child.start_kill();
-        }
-    }
-}
-
 struct Session {
-    process: Arc<Process>,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    tunnel: Tunnel,
     id: i32,
 }
 
-impl Drop for Session {
-    fn drop(&mut self) { self.process.stop(); }
-}
-
 impl Drop for Analyzer {
-    fn drop(&mut self) { self.stop(); }
+    fn drop(&mut self) { self.worker.abort(); }
 }
 
 impl Analyzer {
-    pub async fn start(executable: &Path, root: &Path) -> Result<Self> {
+    pub(crate) async fn attach(mux: &OmpLspMux, root: &Path) -> Result<Self> {
+        timeout(DEADLINE, Self::connect(mux, root)).await.map_err(|_| timed_out())?
+    }
+
+    async fn connect(mux: &OmpLspMux, root: &Path) -> Result<Self> {
         let uri = file_uri(root)?;
-        let mut command = Command::new(executable);
-        command.no_window().current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        track_tokio(&mut command, Owner::Job(format!("rust-analyzer: {}", root.display())))?;
-        let mut command = CommandWrap::from(command);
-        omgui_util::exec::tree(&mut command);
-        let mut child = retry_busy(|| command.spawn()).context("starting rust-analyzer")?;
-        let input = child.stdin().take().expect("piped stdin");
-        let output = BufReader::new(child.stdout().take().expect("piped stdout"));
-        let process = Arc::new(Process(Mutex::new(Some(child))));
-        let mut session = Session { process: process.clone(), input, output, id: 0 };
-        timeout(DEADLINE, session.initialize(&uri)).await.map_err(|_| timed_out())??;
+        // The mux identity must include the same options sent in initialize.
+        let options = json!({
+            "linkedProjects": [{"crates": []}],
+            "cargo": {"buildScripts": {"enable": false}, "autoreload": false, "sysroot": null},
+            "procMacro": {"enable": false},
+            "checkOnSave": false,
+            "diagnostics": {"enable": false},
+            "cachePriming": {"enable": false},
+            "numThreads": 2
+        });
+        let tunnel = mux.attach(root, &options).await?;
+        let mut session = Session { tunnel, id: 0 };
+        session.initialize(&uri, options).await?;
         let (send, receive) = mpsc::channel(1);
         let worker = tokio::spawn(session.run(receive));
-        Ok(Self { turn: tokio::sync::Mutex::new(send), process, worker })
+        Ok(Self { turn: tokio::sync::Mutex::new(send), worker })
     }
+}
 
-    pub fn healthy(&self) -> bool { self.process.0.locked().is_some() }
-
-    fn stop(&self) {
-        self.process.stop();
-        self.worker.abort();
-    }
+impl LspConnection for Analyzer {
+    fn healthy(&self) -> bool { !self.worker.is_finished() }
 
     /// The caller authorizes the canonical file within this analyzer's workspace.
-    pub async fn symbols(&self, file: &Path) -> Result<Value> {
-        timeout(DEADLINE, async {
+    fn symbols<'a>(&'a self, file: &'a Path) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async move { timeout(DEADLINE, async {
             let turn = self.turn.lock().await;
             if !self.healthy() { return Err(closed()); }
             let uri = file_uri(file)?;
@@ -103,7 +83,7 @@ impl Analyzer {
             let (reply, receive) = oneshot::channel();
             turn.send(Query { uri, text, reply }).await.map_err(|_| closed())?;
             receive.await.map_err(|_| closed())?
-        }).await.map_err(|_| timed_out())?
+        }).await.map_err(|_| timed_out())? })
     }
 }
 
@@ -116,21 +96,12 @@ fn timed_out() -> Error { Error::new(Errc::Timeout, "rust-analyzer timed out") }
 fn protocol(message: &str) -> Error { Error::new(Errc::Protocol, format!("rust-analyzer: {message}")) }
 
 impl Session {
-    async fn initialize(&mut self, root: &Url) -> Result<()> {
+    async fn initialize(&mut self, root: &Url, options: Value) -> Result<()> {
         let result = self.request("initialize", json!({
             "processId": std::process::id(),
             "rootUri": root.as_str(),
             "capabilities": {"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": true}}},
-            "initializationOptions": {
-                // Outlines are syntactic. An explicit empty project skips Cargo workspace discovery.
-                "linkedProjects": [{"crates": []}],
-                "cargo": {"buildScripts": {"enable": false}, "autoreload": false, "sysroot": null},
-                "procMacro": {"enable": false},
-                "checkOnSave": false,
-                "diagnostics": {"enable": false},
-                "cachePriming": {"enable": false},
-                "numThreads": 2
-            }
+            "initializationOptions": options
         })).await?;
         let provider = &result["capabilities"]["documentSymbolProvider"];
         if provider != true && !provider.is_object() {
@@ -151,11 +122,10 @@ impl Session {
                     if reply.is_closed() { continue; }
                     let result = timeout(DEADLINE, self.outline(&uri, text)).await.unwrap_or_else(|_| Err(timed_out()));
                     let fatal = result.as_ref().is_err_and(|e| e.code != Errc::Rejected);
-                    if fatal { self.process.stop(); }
                     let _ = reply.send(result);
                     if fatal { return; }
                 }
-                ready = self.output.fill_buf() => {
+                ready = self.tunnel.stream.fill_buf() => {
                     if !ready.is_ok_and(|bytes| !bytes.is_empty()) { return; }
                     if !matches!(timeout(DEADLINE, self.receive(None)).await, Ok(Ok(None))) { return; }
                 }
@@ -206,16 +176,18 @@ impl Session {
         let bytes = serde_json::to_vec(&message)?;
         drop(message);
         if bytes.len() > MAX_MESSAGE { return Err(protocol("outgoing message too large")); }
-        self.input.write_all(format!("Content-Length: {}\r\n\r\n", bytes.len()).as_bytes()).await?;
-        self.input.write_all(&bytes).await?;
-        self.input.flush().await?;
+        let stream = &mut self.tunnel.stream;
+        stream.write_all(format!("Content-Length: {}\r\n\r\n", bytes.len()).as_bytes()).await?;
+        stream.write_all(&bytes).await?;
+        stream.flush().await?;
         Ok(())
     }
 
     async fn receive(&mut self, expected: Option<i32>) -> Result<Option<Value>> {
-        let mut message = read_frame(&mut self.output).await?;
+        let mut message = read_frame(&mut self.tunnel.stream).await?;
         if message["jsonrpc"] != "2.0" { return Err(protocol("invalid JSON-RPC version")); }
         if let Some(method) = message.get("method") {
+            if method == "omp/muxServerExited" { return Err(closed()); }
             if !method.is_string() || message.get("result").is_some() || message.get("error").is_some() {
                 return Err(protocol("invalid server message"));
             }
@@ -263,6 +235,7 @@ async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lsp::LspMuxStrategy;
 
     #[tokio::test]
     async fn rejects_ambiguous_or_truncated_frames() {
@@ -278,7 +251,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires an installed rust-analyzer on PATH"]
+    #[ignore = "requires OMP with daemon LSP v1 and rust-analyzer on PATH"]
     async fn two_clients_observe_current_disk_symbols() -> Result<()> {
         let executable = omgui_util::exec::which("rust-analyzer").expect("rust-analyzer on PATH");
         let dir = tempfile::Builder::new().prefix("outline project ").tempdir()?;
@@ -289,13 +262,13 @@ mod tests {
         let other = root.join("src/other.rs");
         std::fs::write(&lib, "pub struct Before;\n")?;
         std::fs::write(&other, "pub fn other() {}\n")?;
-        let first = Arc::new(Analyzer::start(&executable, &root).await?);
-        let second = first.clone();
-        let (a, b) = tokio::try_join!(first.symbols(&lib), second.symbols(&other))?;
+        let mux = OmpLspMux::new(omgui_util::exec::which("omp").unwrap(), executable);
+        let first = mux.acquire(&root).await?;
+        let (a, b) = tokio::try_join!(first.symbols(&lib), first.symbols(&other))?;
         assert_eq!(a[0]["name"], "Before");
         assert_eq!(b[0]["name"], "other");
         std::fs::write(&lib, "pub struct After;\n")?;
-        assert_eq!(second.symbols(&lib).await?[0]["name"], "After");
+        assert_eq!(first.symbols(&lib).await?[0]["name"], "After");
         std::fs::write(&lib, "")?;
         assert_eq!(first.symbols(&lib).await?, json!([]));
         Ok(())

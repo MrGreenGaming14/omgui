@@ -4,7 +4,8 @@ mod manager;
 mod loa_bridge;
 pub use loa_bridge::run_loa_bridge;
 mod registry;
-pub mod rust_analyzer;
+pub mod lsp;
+mod rust_analyzer;
 mod serve;
 mod spec;
 
