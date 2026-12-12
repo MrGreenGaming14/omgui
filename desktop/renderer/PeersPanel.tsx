@@ -16,6 +16,7 @@ import {
 } from '../shared/peers';
 import {DecisionCards} from './DecisionCard';
 import {MessageContent} from './ConversationContent';
+import {isLatestIrc} from './transcriptModel';
 import {
   arrangeContacts, chosenFolderResource, emptyGrantForm, formatBytes, folderCrumbs, grantRequest, joinFolderPath,
   keyProblem, PEER_SORTS, scanNotice, selectResource, type GrantForm, type PeerSort,
@@ -654,10 +655,10 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
         {transcript.messages.length === 0 && transcript.decisions.length === 0
           ? <Text color="secondary">No messages yet.</Text>
           : <VStack gap={3}>
-            {transcript.messages.map(message => <VStack key={message.id} gap={1}>
+            {transcript.messages.map((message, index, messages) => <VStack key={message.id} gap={1}>
               <Text type="label" color="secondary">{message.role}</Text>
               <MessageContent role={message.role} text={message.text} sessionId={screen.session}
-                activity={message.activity} working={transcript.working} />
+                activity={message.activity} autoExpandPreview={isLatestIrc(messages, index)} working={transcript.working} />
             </VStack>)}
             <DecisionCards decisions={transcript.decisions}
               onAnswer={(decision, values, reason) => window.omgui.peersAnswerRemoteDecision(screen.id, decision, values, reason)} />

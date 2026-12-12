@@ -5,10 +5,55 @@ import runpy
 import tempfile
 import unittest
 
+import ci_electron as electron
 import ci_integrations as ci
 
 
-scope = runpy.run_path(str(Path(__file__).with_name('ci-scope.py')))['scope']
+driver = runpy.run_path(str(Path(__file__).with_name('ci-scope.py')))
+scope = driver['scope']
+native_plan = driver['native_plan']
+
+
+class ElectronSelection(unittest.TestCase):
+    def test_desktop_only_keeps_unit_checks_without_the_addon(self):
+        paths = ['desktop/renderer/theme.css', 'desktop/host/bridge.ts', 'desktop/shared/ipc.ts',
+                 'desktop/smoke.mjs', 'desktop/composer-smoke.mjs', 'desktop/build.mjs']
+        jobs, _, _ = scope(paths, ci.inventory(), 'pull_request', '', 'select')
+        self.assertEqual(jobs, {'electron'})
+        self.assertEqual(native_plan(paths, 'pull_request', '', 'select')[0], 'none')
+
+    def test_shared_fixtures_run_every_reader(self):
+        self.assertEqual(electron.select(['desktop/host/projectDiff.ts']), 'native/project-diff.test.mjs')
+        self.assertEqual(electron.select(['desktop/image-smoke.mjs']).split(),
+                         ['native/local-image.test.mjs', 'native/project-root.test.mjs', 'native/test.mjs'])
+        self.assertEqual(electron.select(['crates/omgui-bus/tests/fixtures/journal/s/log']).split(),
+                         ['native/sidebar-projects.test.mjs', 'native/sidebar-sessions.test.mjs', 'native/test.mjs'])
+
+    def test_mixed_edits_union_tests_and_shared_inputs_win(self):
+        paths = ['desktop/host/projectDiff.ts', 'desktop/native/notes.test.mjs',
+                 'crates/omgui-app-node/src/project_files_linux.rs', 'desktop/renderer/theme.css']
+        for order in (paths, paths[::-1]):
+            self.assertEqual(electron.select(order).split(), [
+                'native/notes.test.mjs', 'native/project-diff.test.mjs', 'native/project-files.test.mjs'])
+            for shared in ('desktop/package-lock.json', 'desktop/native/build.mjs', 'desktop/native/new.test.mjs',
+                           'crates/omgui-app-node/src/runtime.rs', 'crates/omgui-settings/src/lib.rs',
+                           'scripts/ci_electron.py', '.github/workflows/ci.yml'):
+                with self.subTest(shared=shared):
+                    self.assertEqual(electron.select([*order, shared]), 'full')
+
+    def test_main_manual_full_and_uncertain_comparisons_force_electron(self):
+        for paths, event, ref, mode in [
+            (['README.md'], 'push', 'refs/heads/main', 'select'),
+            ([], 'workflow_dispatch', '', 'select'),
+            (['README.md'], 'pull_request', '', 'full'),
+            (None, 'pull_request', '', 'select'),
+        ]:
+            with self.subTest(event=event, mode=mode):
+                jobs, _, _ = scope(paths, ci.inventory(), event, ref, mode)
+                self.assertIn('electron', jobs)
+                self.assertEqual(native_plan(paths, event, ref, mode)[0], 'full')
+        self.assertEqual(native_plan(['crates/omgui-app-node/src/voice.rs'], 'pull_request', '', 'shadow'),
+                         ('full', 'native/voice.test.mjs'))
 
 
 class IntegrationSelection(unittest.TestCase):

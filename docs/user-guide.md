@@ -10,6 +10,7 @@
 - **Recents** moves a chat to the top when you send a message or a turn finishes. Opening the chat or completing a background tool does not change its position.
 - In Electron, press Ctrl/Cmd+Shift+F to focus **Search sessions**. Ctrl/Cmd+1 opens the first visible session in sidebar order without changing what you typed. To see a truncated session title in full before opening it, hover over the title or move keyboard focus to its row with Tab.
 - In Electron, **Show delegated sessions** in the sidebar or **Sessions** tile reveals agent-created sessions in project and recent history. They are hidden by default; pinned sessions and **Session tree** branches remain visible.
+- Scroll up near the top of **Chat** to load older messages without losing your place. For keyboard scrolling, focus the transcript and use Page Up or the Up Arrow. **Show earlier messages** loads one page, and Home jumps to the beginning of the conversation. Scroll back to the bottom to follow new messages again.
 - Chat folds consecutive tool calls and thoughts into one expandable row. The latest call stays open until the next call or reply. IRC messages appear in labeled, monospaced boxes.
 - At the bottom of a chat, the transcript follows your message and the reply. Scroll up to read earlier messages without losing your place when you send. Scroll back to the bottom to resume following.
 - In Electron, expand a tool call to scroll through its output. Live output follows the newest line until you scroll up. Scroll back to the bottom to resume following. Earlier lines are slightly muted, and completed calls open at the top.
@@ -22,6 +23,8 @@
 - In Electron chat, the latest command, edit or write opens automatically. Its shaded preview reveals incoming text token by token. Long lines end visually in an ellipsis rather than wrapping; the underlying output is unchanged. Command elapsed time stops when execution finishes. Select an activity row to collapse it or inspect an earlier call.
 
 ### Composer settings
+
+- In a short window the message editor scrolls within the composer, leaving room for the transcript, chat controls and **Send**. Resizing the window does not change your draft.
 
 - **Model** selects a model. For omp, **Model role** selects a configured workflow that can choose a model and effort together. A role named `plan` does not restrict tools or put the chat in Plan mode.
 - **Chat mode** is separate from the model role. **Normal** uses the selected tool permissions. Use **Plan** when available to plan before making edits; OMGUI-managed Plan mode requires **Ask first** access. Selecting a mode does not grant more access.

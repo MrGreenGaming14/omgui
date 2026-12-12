@@ -24,6 +24,7 @@ import {exerciseNotesClose} from './notes-smoke.mjs';
 import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace-smoke.mjs';
 import {exerciseInterop} from './interop-smoke.mjs';
 import {exerciseComposer} from './composer-smoke.mjs';
+import {exerciseChat, seedChat} from './chat-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -53,6 +54,7 @@ const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
 const dockerOnly = process.argv.includes('--docker-only');
 const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
+const chatOnly = process.argv.includes('--chat-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
 const interceptSessionConsent = dialog => dockerOnly ? undefined : interceptUserTileConsent(dialog);
 
@@ -233,6 +235,15 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (chatOnly) {
+      await childRun('Native chat history seed', process.execPath, [script, '--seed', '--chat-only'], env, 25_000);
+      await childRun('Desktop chat smoke', electron,
+        ['--disable-background-networking', '--disable-smooth-scrolling', '--disable-features=OverlayScrollbar', script, '--chat-only'],
+        electronEnv, 40_000,
+        {processGroup: true});
+      console.log('Desktop chat smoke passed: history input, anchoring, restoration, live follow and compact drafts');
+      return;
+    }
     if (sessionSummaryOnly) return await childRun('Desktop session summary smoke', electron,
       ['--disable-background-networking', script, '--session-summary-only'], electronEnv, 22_000, {processGroup: true});
     if (composerOnly) {
@@ -470,6 +481,13 @@ async function seed() {
   assert.ok(root, 'Seed only through npm run smoke');
   const native = require('./native/omgui_app.node');
   const data = appData();
+  if (chatOnly) {
+    try {
+      return await seedChat(native, data, root, waitFor);
+    } finally {
+      await native.shutdown(data);
+    }
+  }
   async function expectReply(id, text, working, status) {
     let transcript;
     await waitFor(async () => {
@@ -1661,6 +1679,32 @@ async function exerciseSteer(window) {
   assert.equal(timeline[3].focus, steeringTurn.focus);
 }
 
+async function traceScrollReversal(contents) {
+  await evaluate(contents, ({transcript}) => {
+    const chat = transcript.closest('.chat-layout');
+    let previous = chat.scrollTop;
+    let previousHeight = chat.clientHeight;
+    let reversal = 0;
+    const sample = () => {
+      const {scrollHeight, clientHeight, scrollTop} = chat;
+      // Resizing can clamp the old offset before the draft reflows. Track
+      // reversals within each viewport, not across different scroll ranges.
+      if (clientHeight === previousHeight) {
+        reversal = Math.max(reversal, Math.min(previous, scrollHeight - clientHeight) - scrollTop);
+      }
+      previousHeight = clientHeight;
+      previous = scrollTop;
+    };
+    chat.addEventListener('scroll', sample);
+    window.finishScrollTrace = () => {
+      chat.removeEventListener('scroll', sample);
+      delete window.finishScrollTrace;
+      return reversal;
+    };
+  });
+  return () => evaluate(contents, () => window.finishScrollTrace());
+}
+
 async function exerciseStreaming(window, reads) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
@@ -1674,23 +1718,7 @@ async function exerciseStreaming(window, reads) {
   };
   await expectPage(contents, 'a scrollable transcript following the latest message', atBottom);
   await typeMessage(contents, streamingTurn.prompt);
-  await evaluate(contents, ({transcript}) => {
-    const chat = transcript.closest('.chat-layout');
-    let previous = chat.scrollTop;
-    let reversal = 0;
-    const sample = () => {
-      const {scrollHeight, clientHeight, scrollTop} = chat;
-      // Shrinking the pending bubble can clamp scrollTop to a smaller bottom.
-      // Only count backwards motion that exposes a gap below the viewport.
-      reversal = Math.max(reversal, Math.min(previous, scrollHeight - clientHeight) - scrollTop);
-      previous = scrollTop;
-    };
-    chat.addEventListener('scroll', sample);
-    window.finishSendTrace = () => {
-      chat.removeEventListener('scroll', sample);
-      return reversal;
-    };
-  });
+  const finishTrace = await traceScrollReversal(contents);
   pressKey(contents, 'Enter');
   const advance = step => writeFile(join(process.env.OMGUI_SMOKE_ROOT, `stream-${step}`), '');
   const expectReply = (text, working) => expectPage(contents, `exact ${working ? 'partial' : 'final'} reply: ${text}`,
@@ -1717,12 +1745,14 @@ async function exerciseStreaming(window, reads) {
   await advance('finish');
   await expectReply(prefix, false);
   const latest = await expectPage(contents, 'the streamed reply at the bottom', atBottom);
-  const reversal = await evaluate(contents, () => window.finishSendTrace());
+  const reversal = await finishTrace();
   assert.ok(reversal <= 1, `Sending scrolled back ${reversal}px before following the reply`);
 
   await typeMessage(contents, 'A long draft\n'.repeat(12));
   await expectPage(contents, 'composer growth keeps the last message above the draft', atBottom, latest);
-  pressKey(contents, 'a', ['control']);
+  pressKey(contents, 'A', ['control']);
+  await expectPage(contents, 'the long draft selected before replacing it', ({composer}) =>
+    composer.selectionStart === 0 && composer.selectionEnd === composer.value.length);
   await typeMessage(contents, orchard.prompt);
   await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expectPage(contents, 'the latest message before scrolling up', atBottom);
@@ -2180,7 +2210,7 @@ async function runInElectron() {
       ? (...args) => { transcriptReads++; return listener(...args); }
       : listener);
   }
-  if (askFormOnly || liveToolsFlag || sidebarOnly) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
+  if (chatOnly || askFormOnly || liveToolsFlag || sidebarOnly) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -2189,9 +2219,17 @@ async function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
+      sandboxProvidersOnly || sessionSummaryOnly || composerOnly || chatOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (chatOnly) {
+        await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseChat(window, {...tileUI, traceScrollReversal});
+      }
       if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
       if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},
         process.env.OMGUI_SMOKE_NOTES_PHASE, appData(), join(root, 'orchard'), tileUI, () => { completed = true; });
