@@ -53,21 +53,16 @@ export function useSessionSnapshot<T>(
     let queued = false;
     let snapshot: T | undefined;
     let timer: number | undefined;
-    let feedTimer: number | undefined;
+    let feedScheduled = false;
     let lastReadAt = -Infinity;
-    function clearTimer() {
+
+    function request() {
+      if (!active || queued) return;
       window.clearTimeout(timer);
       timer = undefined;
-    }
-
-    function schedulePoll() {
-      if (!active || running || queued || timer !== undefined) return;
-      const interval = pollInterval?.(snapshot);
-      if (interval === undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        request();
-      }, interval);
+      feedScheduled = false;
+      queued = true;
+      if (!running) queueMicrotask(run);
     }
 
     async function run() {
@@ -75,7 +70,6 @@ export function useSessionSnapshot<T>(
       queued = false;
       running = true;
       lastReadAt = performance.now();
-      clearTimer();
       const version = updateVersion.current;
       try {
         const next = await load(id);
@@ -90,44 +84,34 @@ export function useSessionSnapshot<T>(
       } finally {
         running = false;
         if (active && queued) queueMicrotask(run);
-        else schedulePoll();
-      }
-    }
-
-    function request() {
-      if (!active || queued) return;
-      queued = true;
-      if (!running) queueMicrotask(run);
-    }
-
-    function requestFromFeed() {
-      if (feedTimer !== undefined) return;
-      const delay = Math.max(0, lastReadAt + FEED_REFRESH_MS - performance.now());
-      if (!delay) {
-        request();
-      } else {
-        feedTimer = window.setTimeout(() => {
-          feedTimer = undefined;
-          request();
-        }, delay);
+        else if (active && timer === undefined) {
+          const interval = pollInterval?.(snapshot);
+          if (interval !== undefined) timer = window.setTimeout(request, interval);
+        }
       }
     }
 
     requestRef.current = request;
     const unsubscribe = feed.subscribe(changes => {
-      const {changed, removed} = changes;
-      if (scope === 'all' || sessionStateChanged(changes, id) ||
-          (typeof scope === 'function' && (changed.includes(id) || scope(running ? undefined : snapshot, changed, removed)))) {
-        requestFromFeed();
+      if (typeof scope === 'function' && !sessionStateChanged(changes, id)
+        && !scope(running ? undefined : snapshot, changes.changed, changes.removed)) return;
+      if (queued || feedScheduled) return;
+      // A feed read supersedes the next presence/side-question poll, never
+      // postponing the deadline past the current snapshot's refresh interval.
+      const delay = lastReadAt + FEED_REFRESH_MS - performance.now();
+      if (delay <= 0) request();
+      else {
+        window.clearTimeout(timer);
+        feedScheduled = true;
+        timer = window.setTimeout(request, delay);
       }
-    });
+    }, scope === 'selected' ? id : undefined);
     request();
     return () => {
       active = false;
       requestRef.current = undefined;
       unsubscribe();
-      clearTimer();
-      window.clearTimeout(feedTimer);
+      window.clearTimeout(timer);
     };
   }, [feed, sessionId, shown, load, scope, pollInterval]);
 

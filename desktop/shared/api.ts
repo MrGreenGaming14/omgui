@@ -53,6 +53,16 @@ export interface SessionChanges {
   deltas?: readonly TranscriptDelta[];
 }
 
+const noStateChanges: readonly string[] = [];
+// Native replay suppresses every delta for a session if the batch also
+// contains a structural edit. Only those proven text-only IDs can be skipped.
+export function sessionStateIds({changed, deltas}: Pick<SessionChanges, 'changed' | 'deltas'>) {
+  if (!deltas?.length) return changed;
+  if (changed.length === 1) return noStateChanges;
+  const textOnly = new Set(deltas.map(delta => delta.session));
+  return changed.filter(id => !textOnly.has(id));
+}
+
 export interface PendingDecision {
   id: string;
   kind: string;

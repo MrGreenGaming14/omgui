@@ -319,17 +319,7 @@ export function Workspace() {
   const closePicker = useCallback(() => setPicker(false), []);
 
   useEffect(() => {
-    let initialized = false;
-    const unsubscribe = sessionChanges.subscribe(() => {
-      if (initialized) {
-        invalidateHistory();
-      } else {
-        // The subscription handshakes with a resync or an unavailable
-        // status. Read after that baseline instead of reading twice on boot.
-        initialized = true;
-        refreshHistory();
-      }
-    });
+    const unsubscribe = sessionChanges.subscribe(invalidateHistory);
     const disconnect = sessionChanges.connect(listener => window.omgui.watchSessionChanges(listener));
     void loadProjects();
     const refreshSidebar = () => { sessionChanges.resync(); void loadProjects(); };
@@ -341,7 +331,7 @@ export function Workspace() {
       projectListRequest.current++;
       cancel();
     };
-  }, [refreshHistory, invalidateHistory, cancel, loadProjects, sessionChanges]);
+  }, [invalidateHistory, cancel, loadProjects, sessionChanges]);
 
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;

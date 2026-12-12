@@ -131,6 +131,9 @@ export function createSessionHistoryLoader(
   }
 
   function invalidate() {
+    // The subscription handshakes with a resync or an unavailable status.
+    // Read immediately after that baseline instead of reading twice on boot.
+    if (!task && !rows && failure === undefined) return void refresh({background: true});
     if (timer !== undefined) return;
     timer = setTimeout(() => { void refresh({background: true}); }, historyCoalesceMs);
   }

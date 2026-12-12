@@ -89,7 +89,7 @@ function useTranscript(id: string | null, revision: number, sending: boolean, st
   const changes = useSessionFeed();
   const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
   useLayoutEffect(() => {
-    const unsubscribe = changes.subscribe(store.invalidate);
+    const unsubscribe = changes.subscribeTranscript(store.invalidate);
     return () => {
       unsubscribe();
       store.select(null, 0, false);
