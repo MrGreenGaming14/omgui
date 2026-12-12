@@ -264,6 +264,26 @@ test('Process Manager controls require user activation and reject arbitrary PIDs
   ]);
 });
 
+test('Rust trust and revoke require activation and cannot pass arbitrary paths or approvals', async () => {
+  let active = false;
+  const invoke = mock.fn(async (..._args: unknown[]) => ({}));
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => active);
+  await api.processManagerRustStatus();
+  await assert.rejects(api.processManagerRustTrust(), /user gesture/);
+  await assert.rejects(api.processManagerRustRevoke(0), /user gesture/);
+  active = true;
+  await assert.rejects(Reflect.apply(api.processManagerRustTrust, undefined, ['/project', '/program', true]), /expects 0/);
+  await assert.rejects(Reflect.apply(api.processManagerRustStatus, undefined, ['/project']), /expects 0/);
+  for (const bad of [-1, 0.5, '/project', null, [], 1e6]) {
+    await assert.rejects(Reflect.apply(api.processManagerRustRevoke, undefined, [bad]), /workspace index/);
+  }
+  await api.processManagerRustTrust();
+  await api.processManagerRustRevoke(2);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
+    ['omgui:processManagerRustStatus'], ['omgui:processManagerRustTrust'], ['omgui:processManagerRustRevoke', 2],
+  ]);
+});
+
 test('Surfaces open and close only on a user gesture and reject local paths, schemes and stray input before IPC', async () => {
   let active = false;
   const invoke = mock.fn(async (..._args: unknown[]) => null);

@@ -608,6 +608,13 @@ impl SpawnOptions {
         }
         command.args(&self.args).envs(self.env.iter().map(|(k, v)| (k, v)));
         command.env_remove("OMGUI_JAM_FD");
+        command.env_remove("OMGUI_LAUNCH_ADMISSION");
+        #[cfg(target_os = "linux")]
+        if (self.jam_extension.is_some() || self.args.iter().any(|arg| arg == "--omgui-shared-lsp"))
+            && let Some(marker) = omgui_util::workload::launch_marker()
+        {
+            command.env("OMGUI_LAUNCH_ADMISSION", marker);
+        }
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }

@@ -219,6 +219,9 @@ async function start(): Promise<void> {
   let trayHintShown = false;
   let saved = Promise.resolve();
   const requireNative = createRequire(__filename);
+  // Local Electron builds keep the companion with the addon, not with the Electron runtime.
+  const bridgePath = join(__dirname, '..', 'native', process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge');
+  if (!process.env.OMGUI_LSP_BRIDGE && existsSync(bridgePath)) process.env.OMGUI_LSP_BRIDGE = bridgePath;
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "watchSessionChanges", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
@@ -420,7 +423,7 @@ async function start(): Promise<void> {
     showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
     showMessageBox: (window, options) => dialog.showMessageBox(window, options),
   }, () => quitState !== "running");
-  registerProcessManager(handle, native, dataDir);
+  registerProcessManager(handle, native, dataDir, dialog, () => quitState !== 'running');
   registerTools(handle, native, dataDir, url => shell.openExternal(url));
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);

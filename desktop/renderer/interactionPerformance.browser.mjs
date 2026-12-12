@@ -101,6 +101,22 @@ if (process.versions.electron) {
     await run(`edit(() => type('[aria-label="Project notes"] textarea', 'unsaved notes'))`);
     await run(`edit(() => tab('Jam Graph').click())`);
     assert.equal(await run('zoom()'), '125%', 'a previously visible conditional tile keeps its camera');
+    const view = label => run(`edit(() => [...document.querySelectorAll('.jam-graph-views button')]
+      .find(button => button.textContent.trim() === '${label}').click())`);
+    const visibleNodes = () => run(`Array.from(document.querySelectorAll('.jam-graph-stage .jam-graph-node-name'), el => el.textContent)`);
+    const current = ['first', 'second', 'first@3', 'second@2'];
+    assert.deepEqual(await visibleNodes(), current, 'keep current nodes, live visits and failures on the canvas');
+    await view('Show 2 completed visits');
+    await run(`edit(() => $('[data-node-id="first@2"]').click())`);
+    assert.equal(await run(`$('.jam-graph-details h3').textContent`), 'first@2');
+    await view('Outline');
+    assert.deepEqual(await visibleNodes(), [...current, 'first@2', 'retired']);
+    await view('Hide completed visits');
+    assert.deepEqual(await visibleNodes(), current);
+    assert.equal(await run(`$('.jam-graph-details') === null`), true, 'close the inspector for a hidden visit');
+    await view('Canvas');
+    assert.deepEqual(await visibleNodes(), current);
+    assert.equal(await run('actions.length'), 1, 'view changes do not edit the saved graph layout');
     await run(`edit(() => tab('Notes').click())`);
     await run('settle()');
     assert.equal(await run(`$('[aria-label="Project notes"] textarea').value`), 'unsaved notes', 'tab changes cannot reload over an unsaved note');
@@ -355,7 +371,12 @@ if (process.versions.electron) {
           async listNoteProjects() { return ['project']; },
           async loadProjectNote() { return {text: 'saved notes', shared: false, revision: '1'}; },
         };
-        const nodes = ['first', 'second'].map(id => ({id, label: id, state: 'done', definition: null, runtime: null, detail: ''}));
+        const definition = {kind: 'agent', prompt: 'Review', agent: null, harness: null, description: null};
+        const nodes = ['first', 'second'].map(id => ({id, label: id, state: 'done', definition, runtime: null, detail: ''}));
+        nodes.push({...nodes[0], id: 'first@3', label: 'first@3', state: 'running'},
+          {...nodes[1], id: 'second@2', label: 'second@2', state: 'failed'},
+          {...nodes[0], id: 'first@2', label: 'first@2'},
+          {...nodes[1], id: 'retired', label: 'retired', definition: null});
         const graph = {id: 'graph', title: 'Graph', state: 'done', outcome: null, openIncidents: 0, detailed: true,
           nodes, edges: [{from: 'first', to: 'second', label: 'after'}], activity: [], positions: {}, incidents: []};
         const origin = layoutJamGraph(nodes, graph.edges).nodes[0];

@@ -52,58 +52,6 @@ pub fn round_trip<C: NativeCodec>(native: &Path) {
     assert_eq!(omgui_core::xml::to_string(&import(&out)), omgui_core::xml::to_string(&first), "{}", native.display());
 }
 
-const SCRIPT: &str = r#"#!/usr/bin/env bash
-dir='@DIR@'
-if [[ "$1" == "--version" ]]; then cat "$dir/version"; exit 0; fi
-printf '%s\n' "$@" > "$dir/args"
-env > "$dir/env"
-# MSYS bash on Windows rewrites the temp variables to /tmp; record the Windows folders the harness was given.
-if command -v cygpath > /dev/null; then
-  for key in TEMP TMP TMPDIR; do [[ -n "${!key-}" ]] && printf '%s=%s\n' "$key" "$(cygpath -w "${!key}")" >> "$dir/env"; done
-fi
-: > "$dir/stdin.log"
-: > "$dir/jam.log"
-declare -A ids
-exec 9< "$dir/script"
-while IFS= read -r step <&9 || [[ -n "$step" ]]; do
-  # Transcript fixtures may have CRLF when checked out on Windows.
-  step="${step%$'\r'}"
-  in=0 out_fd=1 log=stdin
-  if [[ "$step" == 'jam '* ]]; then
-    [[ "${OMGUI_JAM_FD-}" == 3 ]] || { echo 'fake harness: missing Jam fd' >&2; exit 3; }
-    step="${step:4}" in=3 out_fd=3 log=jam
-  fi
-  case "$step" in
-    '' | '#'*) ;;
-    '> '*)
-      out="${step:2}"
-      for k in "${!ids[@]}"; do out="${out//"{{$k}}"/${ids[$k]}}"; done
-      printf '%s\n' "$out" >&"$out_fd" ;;
-    '< '*)
-      spec="${step:2}"; want="${spec%% *}"; name=""
-      if [[ "$spec" == *' '* ]]; then name="${spec#* }"; fi
-      if ! IFS= read -r line <&"$in"; then exit 0; fi
-      printf '%s\n' "$line" >> "$dir/$log.log"
-      if [[ "$line" != *"\"type\":\"$want\""* && "$line" != *"\"method\":\"$want\""* && "$line" != *"\"id\":\"$want\""* ]]; then
-        echo "fake harness: expected $want, got $line" >&2; exit 3
-      fi
-      if [[ -n "$name" ]]; then
-        # OMP appends the request ID after the payload, which can contain its own "id".
-        if [[ "$line" =~ \"id\":\"?([^\",{}]+)\"?\}$ || "$line" =~ \"id\":\"?([^\",}]*) ]]; then ids[$name]="${BASH_REMATCH[1]}"; fi
-        if [[ "$log" == jam && "$line" =~ \"attemptId\":\"([^\"]*)\" ]]; then ids[${name}_attempt]="${BASH_REMATCH[1]}"; fi
-      fi ;;
-    'await-file '*)
-      gate="$dir/${step:11}"
-      for ((i=0; i<500; i++)); do [[ -f "$gate" ]] && break; sleep 0.01; done
-      [[ -f "$gate" ]] || { echo "fake harness: timed out waiting for $gate" >&2; exit 3; } ;;
-    'stderr '*) echo "${step:7}" >&2 ;;
-    'exit '*) exit "${step:5}" ;;
-  esac
-done
-while IFS= read -r line; do printf '%s\n' "$line" >> "$dir/stdin.log"; done
-exit 0
-"#;
-
 #[derive(Debug, Clone)]
 pub struct FakeProcess {
     dir: PathBuf,
@@ -112,12 +60,21 @@ pub struct FakeProcess {
 
 impl FakeProcess {
     pub fn install(dir: &Path, script: &str) -> io::Result<Self> {
-        let executable = dir.join("harness");
+        let dir = std::path::absolute(dir)?;
+        let executable = dir.join(format!("harness{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(dir.join("script"), script)?;
         std::fs::write(dir.join("version"), "19.0.0\n")?;
-        omgui_util::exec::write_executable(&executable, SCRIPT.replace("@DIR@", &dir.display().to_string().replace('\\', "/")))?;
-        let executable = omgui_util::exec::resolve(&executable);
-        Ok(Self { dir: dir.to_path_buf(), executable })
+        let fixture = env!("OMGUI_FAKE_HARNESS");
+        // Reinstalling replaces the transcript, not the executable (which can
+        // still be held open on Windows). Never copy over one of our hardlinks.
+        if !executable.is_file() {
+            match std::fs::hard_link(fixture, &executable) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(_) => { std::fs::copy(fixture, &executable)?; }
+            }
+        }
+        Ok(Self { dir, executable })
     }
 
     pub fn executable(&self) -> &Path {

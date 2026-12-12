@@ -536,15 +536,9 @@ fn project_history_lists_titles_newest_first_once_and_deletes_with_sidecars() {
 #[tokio::test]
 async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     let dir = tempfile::tempdir().unwrap();
-    let d = dir.path().display().to_string().replace('\\', "/");
-    let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/args'\ncat > '{d}/stdin'\n\
-         while [ $# -gt 0 ]; do if [ \"$1\" = --config ]; then cp \"$2\" '{d}/overlay'; fi; shift; done\n\
-         if grep -q fail '{d}/stdin'; then echo 'no smol model configured' >&2; exit 2; fi\n\
-         if grep -q echo '{d}/stdin'; then cat '{d}/stdin'; exit 0; fi\nprintf answer\n"
-    );
-    omgui_util::exec::write_executable(&dir.path().join("omp"), script).unwrap();
-    let omp = OneShot::new(omgui_util::exec::resolve(&dir.path().join("omp")), dir.path());
+    let fake = FakeProcess::install(dir.path(), "").unwrap();
+    std::fs::write(dir.path().join("answer"), "answer").unwrap();
+    let omp = OneShot::new(fake.executable().to_owned(), dir.path());
     assert_eq!((omp.summarize())("Summarize: ".into(), "the input".into()).await.unwrap(), "answer");
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
     let args = read("args");
@@ -564,9 +558,11 @@ async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
 async fn an_existing_summarizer_follows_omp_activation_and_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let install = |name: &str| {
-        let path = dir.path().join(name);
-        omgui_util::exec::write_executable(&path, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{name}'\n")).unwrap();
-        omgui_util::exec::resolve(&path)
+        let root = dir.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let fake = FakeProcess::install(&root, "").unwrap();
+        std::fs::write(root.join("answer"), name).unwrap();
+        fake.executable().to_owned()
     };
     let program = omgui_harness::omp::OmpProgram::from(install("configured"));
     let summarize = OneShot::with_program(program.clone(), dir.path()).summarize();
@@ -669,17 +665,8 @@ async fn goal_continuation_defaults_to_rpc_without_overriding_explicit_omp_confi
     let dir = tempfile::tempdir().unwrap();
     let state = json!({"sessionId":"native-1","sessionFile":"native.jsonl","isStreaming":false});
     let fake = FakeProcess::install(dir.path(), &session_script(&state.to_string(), false)).unwrap();
-    let program = dir.path().join("omp");
-    omgui_util::exec::write_executable(&program, format!(r#"#!/bin/sh
-case "$*" in
-    'config list --scope global --json') exec cat "$PI_CODING_AGENT_DIR/config.json" ;;
-    'config list --scope project --json') exec cat project.json ;;
-    --help) printf '%s\n' '{DELEGATION_HELP}'; exit 0 ;;
-esac
-printf '%s' "$PI_CONFIG_FILES" > overlay-paths
-exec bash "$OMP_GOAL_RPC_FIXTURE" "$@"
-"#)).unwrap();
-    let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
+    let program = fake.executable().to_owned();
+    std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
     let adapter = OmpAdapter::new(OmpAdapterConfig::new("owner", dir.path().join("state")));
     let scope = |modes| json!({"goal.continuationModes": {"value": modes}});
     let user_overlays = ["first.yml", "last.yml"];
@@ -711,8 +698,7 @@ exec bash "$OMP_GOAL_RPC_FIXTURE" "$@"
             delegated_access: delegated.then_some(AccessLevel::Full),
             delegation_source_cwd: delegated.then(|| cwd.path().to_owned()),
             env: [
-                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().replace('\\', "/")),
-                ("OMP_GOAL_RPC_FIXTURE".into(), child.to_string_lossy().replace('\\', "/")),
+                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().into_owned()),
                 ("PI_CONFIG_FILES".into(), files),
             ].into(),
             ..Default::default()
@@ -729,7 +715,7 @@ exec bash "$OMP_GOAL_RPC_FIXTURE" "$@"
             assert_eq!(args.windows(2).any(|pair| pair == ["--resume", "native.jsonl"]), resume);
 
             // Resolve the launched process's overlays in OMP's precedence order.
-            let files = std::fs::read_to_string(cwd.path().join("overlay-paths")).unwrap();
+            let files = fake.env().remove("PI_CONFIG_FILES").unwrap_or_default();
             let paths: Vec<_> = std::env::split_paths(&files).filter(|path| !path.as_os_str().is_empty()).collect();
             if overlays {
                 assert!(paths.ends_with(&user_overlays.map(std::path::PathBuf::from)));
@@ -755,25 +741,9 @@ fn delegated_fake(dir: &Path, script: &str) -> (OmpAdapter, FakeProcess) {
 fn delegated_fake_with_help(dir: &Path, script: &str, help: &str) -> (OmpAdapter, FakeProcess) {
     let fake = FakeProcess::install(dir, script).unwrap();
     native_policy(dir, "yolo", json!({}), json!([]));
-    let program = dir.join("omp");
-    let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
-    let body = format!(r#"#!/bin/sh
-if [ "$1" = --help ]; then
-    printf '%s\n' '{help}'
-    exit 0
-fi
-if [ "$1" = --version ]; then
-    printf '%s\n' '19.4.1'
-    exit 0
-fi
-if [ "$1" = config ] && [ "$2" = list ] && [ "$3" = --json ]; then
-    exec cat native-policy.json
-fi
-exec bash '{}' "$@"
-"#, child.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
-    omgui_util::exec::write_executable(&program, body).unwrap();
+    std::fs::write(dir.join("help"), help).unwrap();
+    std::fs::write(dir.join("version"), "19.4.1\n").unwrap();
     let mut adapter = adapter(dir, &fake);
-    adapter.config.executable = program;
     adapter.config.approval_mode = Some("yolo".into());
     (adapter, fake)
 }
@@ -931,33 +901,19 @@ async fn omp_mcp_plugin_dirs_follow_the_installed_help() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn omp_interop_probe_retries_failure_and_caches_negative_support() {
     let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("omp");
-    std::fs::write(dir.path().join("help-plain"), format!("{DELEGATION_HELP}\n")).unwrap();
-    std::fs::write(dir.path().join("help-plugin"), format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n")).unwrap();
-    let root = dir.path().display().to_string().replace('\\', "/").replace('\'', "'\\''");
-    omgui_util::exec::write_executable(&program, format!(r#"#!/bin/sh
-dir='{root}'
-case "$1" in
-    --version) printf '%s\n' '19.5.0' ;;
-    --help)
-        printf 'x' >> "$dir/help-count"
-        case "$(cat "$dir/help-mode")" in
-            fail) printf '%s\n' 'probe failed' >&2; exit 1 ;;
-            plugin) exec cat "$dir/help-plugin" ;;
-            *) exec cat "$dir/help-plain" ;;
-        esac
-        ;;
-    *) exit 88 ;;
-esac
-"#)).unwrap();
-    let mode = dir.path().join("help-mode");
-    let probes = || std::fs::read_to_string(dir.path().join("help-count")).map_or(0, |text| text.len());
-    std::fs::write(&mode, "fail").unwrap();
-    let adapter = OmpAdapter::new(OmpAdapterConfig { executable: program, ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
+    let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
+    let help = dir.path().join("help");
+    let failure = dir.path().join("help-stderr");
+    let count = dir.path().join("help-count");
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    std::fs::write(&help, DELEGATION_HELP).unwrap();
+    std::fs::write(&failure, "probe failed\n").unwrap();
+    std::fs::write(&count, "").unwrap();
+    let probes = || std::fs::metadata(&count).unwrap().len();
+    let adapter = adapter(dir.path(), &fake);
 
     // Concurrent launch preparations wait for one detection instead of spawning their own.
     futures::join!(adapter.ensure_capabilities(), adapter.ensure_capabilities());
@@ -965,7 +921,7 @@ esac
     assert!(!adapter.capabilities().has(Feature::McpPluginDirs));
 
     // A later launch retries a failed probe; successful support (including none) is cached.
-    std::fs::write(&mode, "plain").unwrap();
+    std::fs::remove_file(failure).unwrap();
     adapter.ensure_capabilities().await;
     assert_eq!(probes(), 2, "a failed probe is retried on the next launch");
     assert!(!adapter.delegation_access().is_empty(), "a successful probe records delegation support");
@@ -978,7 +934,7 @@ esac
     assert_eq!(probes(), 3);
     assert!(adapter.availability().await.is_ready());
     assert_eq!(probes(), 4, "an explicit probe always refreshes");
-    std::fs::write(&mode, "plugin").unwrap();
+    std::fs::write(help, format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n")).unwrap();
     assert!(adapter.availability().await.is_ready());
     assert!(adapter.capabilities().has(Feature::McpPluginDirs), "plugin support follows the installed help");
     adapter.ensure_capabilities().await;
@@ -2721,12 +2677,10 @@ async fn the_service_logs_in_lists_models_logs_out_and_dismisses_stray_dialogs()
 #[test]
 fn the_account_edits_the_default_role_without_losing_other_candidates() {
     let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("omp");
-    let body = "#!/bin/sh\nif [ \"$1 $2\" = 'config path' ]; then printf '%s\\n' \"$TEST_AGENT_DIR\"; exit 0; fi\nexit 64\n";
-    omgui_util::exec::write_executable(&program, body).unwrap();
+    let fake = FakeProcess::install(dir.path(), "exit 64\n").unwrap();
     let config = dir.path().join("config.yml");
     std::fs::write(&config, "# keep\nmodelRoles:\n  default: old/model:low,other/model\n").unwrap();
-    let launch = OmpLaunch { executable: omgui_util::exec::resolve(&program).into(), cwd: None, env: vec![("TEST_AGENT_DIR".into(), dir.path().as_os_str().into())] };
+    let launch = OmpLaunch { executable: fake.executable().to_owned().into(), cwd: None, env: vec![("PI_CODING_AGENT_DIR".into(), dir.path().as_os_str().into())] };
     let account = OmpAccount { rpc: Arc::new(OmpService::new(launch.clone())), opener: Arc::new(Opener::default()), launch };
     assert_eq!(account.read_model().unwrap(), ModelSettings { model: Some("old/model".into()), effort: Some("low".into()) });
     let after = ModelSettings { model: Some("new/model".into()), effort: Some("high".into()) };
@@ -2740,11 +2694,9 @@ fn the_account_edits_the_default_role_without_losing_other_candidates() {
 async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() {
     use omgui_settings::models::files::SettingsValidator;
     let dir = tempfile::tempdir().unwrap();
-    let body = "#!/bin/sh\n[ -d \"$PI_CODING_AGENT_DIR\" ] || exit 9\n\
-                if grep -q bad config.yml 2>/dev/null; then echo 'bad key' >&2; exit 1; fi\n\
-                printf '{\"modelRoles\":{\"value\":{\"smol\":\"openai/gpt\"}}}'\n";
-    omgui_util::exec::write_executable(&dir.path().join("omp"), body).unwrap();
-    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(omgui_util::exec::resolve(&dir.path().join("omp")).into());
+    let fake = FakeProcess::install(dir.path(), "").unwrap();
+    std::fs::write(dir.path().join("config-response"), r#"{"modelRoles":{"value":{"smol":"openai/gpt"}}}"#).unwrap();
+    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(fake.executable().to_owned().into());
     let roles = |smol: &str| [("modelRoles".to_owned(), json!({"smol": smol}))];
     validator.check_config("modelRoles:\n  smol: openai/gpt\n", &roles("openai/gpt")).await.unwrap();
     assert_eq!(validator.check_config("", &roles("x/y")).await.unwrap_err().code, Errc::Rejected);

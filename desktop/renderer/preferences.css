@@ -332,11 +332,6 @@
   color-scheme: light dark;
 }
 
-:root .chat-layout .astryx-chat-message-list {
-  inline-size: min(calc(100% - 2 * var(--omgui-gutter, var(--spacing-3))),
-    var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
-}
-
 :root[data-omgui-reduce-motion='true'] :is(#root, .preferences-panel) *,
 :root[data-omgui-reduce-motion='true'] :is(#root, .preferences-panel) *::before,
 :root[data-omgui-reduce-motion='true'] :is(#root, .preferences-panel) *::after {

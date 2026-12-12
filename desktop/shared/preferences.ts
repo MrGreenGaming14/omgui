@@ -2,7 +2,7 @@ import {requestsFor} from './request';
 
 export const MAX_RULE_BYTES = 256 * 1024;
 export const CHAT_LINE_LENGTH_MIN = 20;
-export const CHAT_LINE_LENGTH_MAX = 240;
+export const CHAT_LINE_LENGTH_MAX = 480;
 /** Chat transcript text size, as an integer percentage of the theme's size. */
 export const CHAT_TEXT_SIZE_MIN = 80;
 export const CHAT_TEXT_SIZE_MAX = 200;

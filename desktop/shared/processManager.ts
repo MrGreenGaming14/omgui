@@ -4,6 +4,8 @@ import {type Decoded, flag, hexToken, int, oneOf, plainRecord, project} from './
 export const PROCESS_MANAGER_REFRESH_MS = 2_000;
 const MAX_GROUP_ID = '18446744073709551615';
 const MAX_GROUPS = 256;
+const MAX_MEMORY_SAMPLES = 32;
+const MAX_TRUSTED_WORKSPACES = 256;
 const MAX_TEXT_LENGTH = 4_096;
 
 export type WorkloadOwner =
@@ -14,11 +16,20 @@ export type WorkloadOwner =
 export type WorkloadUsage = Decoded<typeof usageFields>;
 export type WorkloadPressure = Decoded<typeof pressureFields>;
 export type WorkloadGroup = Decoded<typeof groupFields>;
-export type WorkloadSnapshot = Decoded<typeof snapshotFields>;
+export type WorkloadMemorySample = Decoded<typeof memorySampleFields>;
+export type WorkloadSnapshot = Decoded<typeof snapshotFields> & {recentMemory?: WorkloadMemorySample[]};
 export type WorkloadStopTicket = Decoded<typeof ticketFields>;
+
+export type RustSharingStatus = Decoded<typeof rustSharingFields> & {
+  /** Determined by the Electron host, not the renderer or a translated status message. */
+  environmentOverride: boolean;
+};
 
 export interface ProcessManagerApi {
   processManagerSnapshot(): Promise<WorkloadSnapshot>;
+  processManagerRustStatus(): Promise<RustSharingStatus>;
+  processManagerRustTrust(): Promise<void>;
+  processManagerRustRevoke(workspaceIndex: number): Promise<void>;
   processManagerInterrupt(groupId: string): Promise<void>;
   processManagerPause(groupId: string): Promise<void>;
   processManagerResume(groupId: string): Promise<void>;
@@ -64,6 +75,11 @@ export function parseStopTicket(value: unknown): string {
 
 export const processManagerRequests = {
   processManagerSnapshot: request('processManagerSnapshot', 0, (): [] => []),
+  processManagerRustStatus: request('processManagerRustStatus', 0, (): [] => []),
+  processManagerRustTrust: request('processManagerRustTrust', 0, (): [] => []),
+  processManagerRustRevoke: request('processManagerRustRevoke', 1, ([index]): [number] => [
+    int(index, 0, MAX_TRUSTED_WORKSPACES - 1, 'trusted workspace index'),
+  ]),
   processManagerInterrupt: request('processManagerInterrupt', 1, ([groupId]): [string] => [
     parseWorkloadGroupId(groupId),
   ]),
@@ -81,6 +97,22 @@ export const processManagerRequests = {
     parseStopTicket(ticket),
   ]),
 };
+
+const rustSharingFields = {
+  state: oneOf('off', 'ready', 'active', 'unavailable'),
+  reason: (value: unknown) => parseBoundedText(value, 'Rust sharing reason'),
+  executable: (value: unknown) => value === null ? null : parseBoundedText(value, 'Rust analyzer path'),
+  workspaces(value: unknown) {
+    if (!Array.isArray(value) || value.length > MAX_TRUSTED_WORKSPACES) throw new TypeError('Invalid Rust sharing status');
+    return value.map(path => parseBoundedText(path, 'trusted workspace'));
+  },
+  servers: counter,
+  consumers: counter,
+};
+
+export function parseRustSharingStatus(json: string, environmentOverride: boolean): RustSharingStatus {
+  return Object.assign(project(rustSharingFields, JSON.parse(json), 'Rust sharing status'), {environmentOverride});
+}
 
 const usageFields = {
   tasks: counter,
@@ -219,8 +251,37 @@ const ticketFields = {
   label: (value: unknown) => parseBoundedText(value, 'workload stop label'),
 };
 
+const memorySampleFields = {
+  groupId: parseWorkloadGroupId,
+  sampledAtUnixMs: (value: unknown, label: string) => int(value, 0, 8_640_000_000_000_000, label),
+  /** Concurrent process RSS by class at the group's highest observed sample. */
+  peakBytes: (value: unknown, label: string) => int(value, 0, Number.MAX_SAFE_INTEGER, label),
+  analyzerBytes: counter,
+  compilerBytes: counter,
+  agentBytes: counter,
+  otherBytes: counter,
+  exited: flag,
+};
+
+function parseMemorySample(value: unknown): WorkloadMemorySample {
+  const sample = project(memorySampleFields, value, 'workload memory sample');
+  const {peakBytes, analyzerBytes, compilerBytes, agentBytes, otherBytes} = sample;
+  if (peakBytes !== analyzerBytes + compilerBytes + agentBytes + otherBytes) {
+    throw new TypeError('Invalid workload memory sample');
+  }
+  return sample;
+}
+
 export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
-  const snapshot = project(snapshotFields, JSON.parse(json), 'workload snapshot');
+  const parsed = JSON.parse(json);
+  const snapshot: WorkloadSnapshot = project(snapshotFields, parsed, 'workload snapshot');
+  const recentMemory: unknown = parsed.recentMemory;
+  if (recentMemory !== undefined) {
+    if (!Array.isArray(recentMemory) || recentMemory.length > MAX_MEMORY_SAMPLES) {
+      throw new TypeError('Invalid workload snapshot');
+    }
+    snapshot.recentMemory = recentMemory.map(parseMemorySample);
+  }
   const {largestGroupId, groups} = snapshot;
   if (largestGroupId !== null && !groups.some(group => group.id === largestGroupId && group.usage.tasks > 0)) {
     throw new TypeError('Invalid largest active workload');

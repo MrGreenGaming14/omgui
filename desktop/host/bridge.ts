@@ -39,6 +39,8 @@ const activationRequired: GestureReasons = {
 
 // Main must additionally authorize borrowing a detached tile's input for this exact action.
 const gestureRequired: GestureReasons = {
+  processManagerRustTrust: 'Changing Rust sharing trust requires a user gesture.',
+  processManagerRustRevoke: 'Changing Rust sharing trust requires a user gesture.',
   surfacesOpenUrl: surface, surfacesOpenFile: surface, surfacesConnect: surface, surfacesOpenAvailable: surface,
   surfacesClose: surface, surfacesSetCapture: surface, surfacesOpenLink: surface,
   toolsAddServer: tools, toolsImportSubmit: tools, toolsServerAction: tools, toolsSaveLimits: tools,
