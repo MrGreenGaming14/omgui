@@ -226,7 +226,8 @@ pub struct SessionConfig {
     /// `None` leaves the harness defaults in place; an empty list allows no commands.
     pub delegated_commands: Option<Vec<String>>,
     /// The original caller's working directory for delegated policy, not the worker's checkout.
-    /// Only filled from local OMP lineage; this path does not itself grant tool access.
+    /// Writable grants can also originate from opted-in Antigravity, Claude Code and Codex roots.
+    /// Read-only native tool provenance requires OMP lineage. This path grants no access itself.
     pub delegation_source_cwd: Option<PathBuf>,
     /// An app-owned folder for a delegated child's private harness state (settings, scratch files).
     /// The adapter may create anything inside it and keeps it between launches of the same child.

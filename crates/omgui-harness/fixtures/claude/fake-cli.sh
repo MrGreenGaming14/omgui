@@ -46,6 +46,7 @@ denied_mode() {
   [ -n "${FAKE_CLAUDE_POLICY_SOURCE:-}" ] && { [ "$1" = auto ] || [ "$1" = bypassPermissions ]; }
 }
 if denied_mode "$mode"; then mode=default; fi
+if [ -n "$FAKE_CLAUDE_INIT_MODE" ]; then mode=$FAKE_CLAUDE_INIT_MODE; fi
 
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
@@ -124,7 +125,10 @@ while IFS= read -r line; do
           ;;
         *'"subtype":"get_settings"'*)
           if [ "$FAKE_CLAUDE_LEGACY_SETTINGS" = yes ]; then ok "$(rid "$line")"; continue; fi
-          policies='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable"}}'
+          policies='{}'
+          if [ -n "$FAKE_CLAUDE_POLICY_SOURCE" ]; then
+            policies='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable"}}'
+          fi
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"applied":{"effort":%s},"effective":%s,"sources":[{"source":"%s","settings":%s}]}}}\n' "$(rid "$line")" "$applied_effort" "$policies" "$FAKE_CLAUDE_POLICY_SOURCE" "$policies"
           ;;
         *'"subtype":"set_permission_mode"'*)
@@ -378,6 +382,13 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"another-session","title":"Unrelated title"}'
           printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":" "}'
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
+        *'native permission change'*)
+          printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$FAKE_CLAUDE_UPDATE_MODE"
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
+        *'nested plan approval'*)
+          printf '%s\n' '{"type":"control_request","request_id":"exit-plan","parent_tool_use_id":"agent","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"agent plan"}}}'
           ;;
         *'permission notifications fixture'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","permissionMode":"default"}'

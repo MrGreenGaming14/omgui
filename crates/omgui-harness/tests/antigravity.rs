@@ -116,6 +116,39 @@ fn modes_script(version: &str, modes: &str) -> String {
 }
 
 #[tokio::test]
+async fn a_downgraded_child_cannot_redelegate_the_original_grant() {
+    use omgui_contracts_account::{McpServerSpec, McpTransport};
+
+    let modes = r#"{"currentModeId":"plan","availableModes":[{"id":"plan"},{"id":"default"}]}"#;
+    for (version, access, allowed) in [
+        ("1.5.29", AccessLevel::Full, true),
+        ("1.5.29", AccessLevel::ReadOnly, false),
+        ("1.6.0", AccessLevel::Ask, true),
+        ("1.6.0", AccessLevel::Edits, false),
+        ("1.6.0", AccessLevel::Full, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &modes_script(version, modes)).unwrap();
+        let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+        let mut config = delegated_config(dir.path(), &dir.path().join("private"));
+        config.delegated_access = Some(access);
+        config.mcp_servers.push(McpServerSpec {
+            name: "loa".into(),
+            transport: McpTransport::Http {
+                url: "http://127.0.0.1:32123/loa".into(),
+                headers: BTreeMap::from([("Authorization".into(), "Bearer fixture".into())]),
+            },
+        });
+        let session = adapter.start(config, Arc::new(WatchSink::default())).await.unwrap();
+        let sent = fake.received();
+        let params = &sent.iter().find(|frame| frame["method"] == "session/new").unwrap()["params"];
+        let injected = params["mcpServers"].as_array().unwrap().iter().any(|server| server["name"] == "loa");
+        assert_eq!(injected, allowed, "{version} {access:?}");
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn caller_mode_requires_a_trusted_launch_choice_and_never_increases_on_updates() {
     let modes = r#"{"currentModeId":"auto","availableModes":[{"id":"auto"},{"id":"default"}]}"#;
     let during_switch = r#"> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}"#;

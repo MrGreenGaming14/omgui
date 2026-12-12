@@ -1,6 +1,7 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {Button} from '@astryxdesign/core/Button';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Popover} from '@astryxdesign/core/Popover';
 import {Selector, SelectorOption} from '@astryxdesign/core/Selector';
@@ -72,6 +73,13 @@ const permissionCopy: Record<string, [string, string]> = {
   bypassPermissions: ['Bypass permissions', 'Run tools without interactive approval'],
   auto: ['Automatic', "Let Claude's classifier review tool calls"],
 };
+const codexPermissionCopy: Record<string, [string, string]> = {
+  'read-only': ['Read only', 'Codex needs approval to write files'],
+  ask: ['Ask', 'Ask before running commands outside the trusted set'],
+  auto: ['Auto', 'Allow workspace edits and ask when broader access is needed'],
+  full: ['Full access', 'Edit files and run commands without a sandbox or approval'],
+};
+const codexRestart = 'Close the session to change the Codex preset, then resume.';
 const ceilingLabels: Record<string, string> = {'read-only': 'Read-only', ask: 'Ask', edits: 'Edits', full: 'Full'};
 
 type PickerProps = Pick<ComponentProps<typeof Selector>,
@@ -131,16 +139,17 @@ function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
   );
 }
 
-function permissionLabel(id: string) { return permissionCopy[id]?.[0] ?? id; }
 function permissionOption(id: string, harness: string, isDraft: boolean) {
-  let description = permissionCopy[id]?.[1];
+  const copy = (harness === 'codex' ? codexPermissionCopy : permissionCopy)[id];
+  const label = copy?.[0] ?? (harness === 'codex' ? 'Unverified' : id);
+  let description = copy?.[1];
   if (harness === 'omp' && id === 'yolo') {
     const applies = isDraft ? 'For this new chat only.' : 'For this chat only, from your next message.';
     description = `${description}. ${applies} The default for other existing and future OMP chats is unchanged.`;
   } else if (harness === 'antigravity' && id === 'auto') {
     description = 'Antigravity’s most permissive mode; tools can run without asking';
   }
-  return {value: id, label: permissionLabel(id), description};
+  return {value: id, label, description};
 }
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
@@ -183,6 +192,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const [readError, setReadError] = useState('');
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
   const [changing, setChanging] = useState(false);
+  const [confirmFull, setConfirmFull] = useState(false);
   const [loading, setLoading] = useState(true);
   const mutating = useRef(false);
   const epoch = useRef(0);
@@ -269,6 +279,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   }, [session, harness, project, workspaceRevision]);
 
   const isDraft = session === null;
+  const lockedPreset = !isDraft && state?.harness === 'codex' && state.bound;
   const model = isDraft ? draft?.model : state?.model;
   const role = (isDraft ? draft?.role : state?.role) ?? null;
   const roleModel = isDraft && role && state && Object.hasOwn(state.roleModels, role) ? state.roleModels[role] : undefined;
@@ -302,8 +313,9 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     }
   }, []);
 
-  const change = useCallback(async (kind: ControlKind, value = emptyChoice, modelEffort?: string) => {
+  const commitChange = useCallback(async (kind: ControlKind, value = emptyChoice, modelEffort?: string) => {
     if (disabled) return false;
+    if (kind === 'permission' && (lockedPreset || state?.delegatedAccess)) return false;
     if (kind === 'effort' && value !== emptyChoice && !efforts.includes(value)) return false;
     if (kind === 'mode' && (value !== 'normal' && value !== 'plan' || value === 'plan' && planUnavailable)) return false;
     if (!session) {
@@ -334,7 +346,15 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     }
     if (kind === 'mode') return applySelection(session, {kind, value: value as SessionChatMode});
     return value !== emptyChoice && applySelection(session, {kind, value});
-  }, [session, harness, project, disabled, efforts, effectiveModel, planUnavailable, mode, state, applySelection]);
+  }, [session, harness, project, disabled, lockedPreset, efforts, effectiveModel, planUnavailable, mode, state, applySelection]);
+
+  const change = useCallback(async (kind: ControlKind, value = emptyChoice, modelEffort?: string) => {
+    if (kind === 'permission' && state?.harness === 'codex' && value === 'full') {
+      if (!disabled && !lockedPreset && !state.delegatedAccess) setConfirmFull(true);
+      return false;
+    }
+    return commitChange(kind, value, modelEffort);
+  }, [state, disabled, lockedPreset, commitChange]);
 
   const controlAccess = useMemo((): ComposerControlAccess | undefined => state && ({
     session, project, state, model: effectiveModel, role, effort, efforts, disabled, select: change,
@@ -356,10 +376,13 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const permissionList = useMemo(() => {
     if (!state) return;
     const permission = isDraft ? draft?.permission : state.permission;
-    const inheritedPermission = isDraft && state.permission ? permissionLabel(state.permission) : undefined;
-    const permissionDefault = inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
-    const permissions = state.permissions.map(id => permissionOption(id, state.harness, isDraft));
-    if (permission && !state.permissions.includes(permission)) permissions.unshift(permissionOption(permission, state.harness, isDraft));
+    const optionFor = (id: string) => permissionOption(id, state.harness, isDraft);
+    const permissions = state.permissions.map(optionFor);
+    const inheritedPermission = isDraft && state.permission
+      ? permissions.find(option => option.value === state.permission)?.label ?? optionFor(state.permission).label
+      : undefined;
+    const permissionDefault = lockedPreset ? 'Unverified' : inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
+    if (permission && !state.permissions.includes(permission)) permissions.unshift(optionFor(permission));
     if (isDraft || !permission) permissions.unshift({
       value: emptyChoice, label: permissionDefault,
       description: state.harness === 'omp'
@@ -367,11 +390,11 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         : '',
     });
     return {permission, inheritedPermission, permissions};
-  }, [state, draft?.permission, isDraft]);
+  }, [state, draft?.permission, isDraft, lockedPreset]);
 
   const resetModel = session && state?.modelPending ? () => void applySelection(session, {kind: 'resetModel'}) : undefined;
   const showModel = Boolean(state && modelControls && (modelControls.plan.hasModels || state.modelUnavailable || resetModel));
-  const showPermissions = Boolean(state && (state.delegatedAccess || state.permissions.length > 0));
+  const showPermissions = Boolean(state && (state.delegatedAccess || lockedPreset || state.permissions.length > 0));
 
   const modelControl = state && modelControls ? (
     modelControls.plan.manualModel ? (
@@ -423,7 +446,8 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       </HStack>
     ) : showPermissions && permissionList ? (
       <ControlPicker key="permissions" label="Permissions" icon={<ComposerIcon name="shield" />} options={permissionList.permissions}
-        inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice} isDisabled={disabled}
+        inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice}
+        isDisabled={disabled || lockedPreset} disabledMessage={lockedPreset ? codexRestart : undefined}
         renderOption={state.harness === 'omp' ? option => <SelectorOption label={option.label ?? option.value}
           description={option.description && <Text as="span" type="inherit" textWrap="wrap">{option.description}</Text>} /> : undefined}
         onKeyDownCapture={state.harness === 'omp' ? event => {
@@ -445,6 +469,21 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
           {modeControl}
           {permissionsControl}
         </HStack>, settingsHost)}
+      {confirmFull && <Dialog aria-label="Allow Full access for Codex?" isOpen purpose="info" width="min(90vw, 28rem)"
+        onOpenChange={setConfirmFull}>
+        <VStack gap={3}>
+          <DialogHeader title="Allow Full access for Codex?" />
+          <Text as="p">Codex can edit files outside the workspace and run commands without a sandbox or your approval.
+            Only allow this if you trust the project and its instructions.</Text>
+          <HStack gap={2} hAlign="end">
+            <Button label="Cancel" variant="ghost" onClick={() => setConfirmFull(false)} />
+            <Button label="Allow Full access" isDisabled={disabled || lockedPreset} onClick={() => {
+              setConfirmFull(false);
+              void commitChange('permission', 'full');
+            }} />
+          </HStack>
+        </VStack>
+      </Dialog>}
       <HStack key="fields" gap={3} vAlign="center" wrap="wrap" className="session-controls-fields">
         {modelControl}
         {effortControl}
