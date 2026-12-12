@@ -715,9 +715,18 @@ outcomes = ["released"]
     let mut updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(read_revision), None).unwrap().unwrap()).unwrap();
     assert_ne!(updated["revision"], read_revision);
     assert_eq!(updated["revision"].as_str().unwrap().rsplit_once(':').unwrap().1, read_revision.rsplit_once(':').unwrap().1);
+    assert_eq!(updated["runs"], expected["runs"]);
     let worker = updated["members"].as_array().unwrap().iter().find(|m| m["id"] == "member").unwrap();
     assert_eq!(worker["state"], AutoState::Waiting.as_str());
     assert!(app.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().is_none());
+
+    boards.status(&root, "member", "Rechecking the draft").unwrap();
+    updated = serde_json::to_value(app.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().unwrap()).unwrap();
+    let review = updated["runs"][1]["nodes"].as_array().unwrap().iter().find(|node| node["id"] == "review").unwrap();
+    assert_eq!(review["detail"], "Rechecking the draft");
+    runs.save_layout(&root, "release-run", r#"{"review":[4,5]}"#).unwrap();
+    updated = serde_json::to_value(app.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().unwrap()).unwrap();
+    assert_eq!(updated["runs"][1]["positions"], json!({"review": [4.0, 5.0]}));
     app.shutdown().await.unwrap();
     drop(boards);
     drop(app);

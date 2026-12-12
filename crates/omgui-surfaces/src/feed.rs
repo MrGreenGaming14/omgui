@@ -26,6 +26,11 @@ impl FrameFeed {
         self.tx.receiver_count()
     }
 
+    #[cfg(feature = "remote-video")]
+    pub(crate) async fn no_viewers(&self) {
+        self.tx.closed().await;
+    }
+
     pub fn publish(&self, frame: Frame) {
         let frame = Arc::new(Frame { seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1, ..frame });
         if frame.keyframe {

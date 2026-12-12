@@ -50,20 +50,69 @@ pub enum Operation {
 #[derive(Clone, Debug)]
 pub enum Answer {
     Output(ToolOutput),
-    Wait(Vec<Json>, watch::Receiver<()>),
+    Wait(Vec<Json>, Option<WaitEvents>),
+}
+
+type Waiters = HashMap<Arc<[String]>, watch::Sender<()>>;
+
+#[derive(Clone, Debug)]
+pub struct WaitEvents {
+    // Drop the receiver before checking whether this was the last listener.
+    pub(super) receiver: watch::Receiver<()>,
+    _registration: Registration,
+}
+
+#[derive(Clone, Debug)]
+struct Registration {
+    ids: Arc<[String]>,
+    waiters: std::sync::Weak<Mutex<Waiters>>,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let Some(waiters) = self.waiters.upgrade() else { return; };
+        let mut waiters = waiters.locked();
+        if waiters.get(&self.ids).is_some_and(watch::Sender::is_closed) {
+            waiters.remove(&self.ids);
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct State {
-    events: watch::Sender<()>,
+    waiters: Option<Arc<Mutex<Waiters>>>,
     queues: HashMap<String, VecDeque<QueuedPrompt>>,
 }
 
 pub struct QueuedPrompt { caller: String, text: String }
 
 impl State {
-    pub(super) fn notify(&self) {
-        let _ = self.events.send(());
+    fn subscribe(&mut self, ids: &[String]) -> WaitEvents {
+        let waiters = self.waiters.get_or_insert_with(Default::default);
+        let mut groups = waiters.locked();
+        let (ids, receiver) = match groups.get_key_value(ids) {
+            Some((key, events)) => (key.clone(), events.subscribe()),
+            None => {
+                let key: Arc<[String]> = ids.into();
+                let (events, receiver) = watch::channel(());
+                groups.insert(key.clone(), events);
+                (key, receiver)
+            }
+        };
+        WaitEvents { receiver, _registration: Registration { ids, waiters: Arc::downgrade(waiters) } }
+    }
+
+    pub(super) fn notify(&mut self) { self.wake(None); }
+
+    // Lifecycle and lineage changes can invalidate a whole subtree. Input on an
+    // already-live child only matters to requests that named that descendant.
+    pub(super) fn wake(&mut self, child: Option<&str>) {
+        let Some(waiters) = &self.waiters else { return; };
+        for (ids, events) in waiters.locked().iter() {
+            if child.is_none_or(|id| ids.iter().any(|target| target == id)) {
+                let _ = events.send(());
+            }
+        }
     }
 
     pub(super) fn queued_sessions(&self) -> impl Iterator<Item = &String> {
@@ -106,6 +155,7 @@ pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
 pub fn output(reply: Option<Reply>) -> ToolOutput {
     match reply {
         Some(Reply::Session(Ok(Answer::Output(output)))) => output,
+        Some(Reply::Session(Ok(Answer::Wait(states, None)))) => response(json!({"sessions":states,"timed_out":false})),
         Some(Reply::Session(Err(code))) => problem(code),
         _ => problem("interop_busy"),
     }
@@ -121,12 +171,9 @@ pub async fn wait(send: mpsc::Sender<Request>, caller: String, args: WaitArgs) -
     let read = || submit(send.clone(), caller.clone(), super::Operation::Session(Operation::Wait(ids.clone())));
     let mut reply = read().await;
     loop {
-        let Some(Reply::Session(Ok(Answer::Wait(states, mut events)))) = reply else { return output(reply) };
-        if states.iter().any(|state| state["status"] != "working") {
-            return response(json!({"sessions":states,"timed_out":false}));
-        }
+        let Some(Reply::Session(Ok(Answer::Wait(states, Some(mut events))))) = reply else { return output(reply) };
         reply = match tokio::time::timeout_at(deadline, async {
-            if events.changed().await.is_err() { return None; }
+            if events.receiver.changed().await.is_err() { return None; }
             read().await
         }).await {
             Ok(reply) => reply,
@@ -266,7 +313,10 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, operation: &Operation, acc
         Operation::Send(args) => send_prompt(app, caller, find(&args.id)?, args, access),
         Operation::Wait(ids) => {
             let states = ids.iter().map(|id| find(id).map(|child| child.info(app))).collect::<Result<Vec<_>, _>>()?;
-            Ok((Answer::Wait(states, app.state.interop.session_tools.events.subscribe()), Effects::none()))
+            // Snapshot and registration are atomic. Only a surviving caller formats the reply.
+            let events = states.iter().all(|state| state["status"] == "working")
+                .then(|| app.state.interop.session_tools.subscribe(ids));
+            Ok((Answer::Wait(states, events), Effects::none()))
         }
         Operation::Interrupt(id) => {
             let child = find(id)?;

@@ -2,7 +2,6 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use omgui_core::NodeId;
-use omgui_jam::run::{Exec, Start};
 use omgui_util::workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
 use serde::Serialize;
 
@@ -18,28 +17,23 @@ pub(crate) type JamKey = (String, String);
 pub(crate) enum Entry {
     Delegate { id: String, parent: String, call: NodeId, args: Box<Delegate> },
     Review(String),
-    Agent { key: JamKey, start: Start },
-    Program { key: JamKey, exec: Exec },
+    Agent { key: JamKey, path: String },
+    Program { key: JamKey, path: String },
 }
 
 impl Entry {
     fn jam_address(&self) -> Option<(&JamKey, &str)> {
         match self {
-            Self::Agent { key, start } => Some((key, &start.path)),
-            Self::Program { key, exec } => Some((key, &exec.path)),
+            Self::Agent { key, path } | Self::Program { key, path } => Some((key, path)),
             _ => None,
         }
     }
 }
 
 pub(crate) enum Attempt {
-    Done { effects: Effects, launched: bool },
-    Retry(Entry, Effects),
-}
-
-impl Attempt {
-    pub fn done(effects: Effects) -> Self { Self::Done { effects, launched: false } }
-    pub fn launched(effects: Effects) -> Self { Self::Done { effects, launched: true } }
+    Done(Effects),
+    Launched(Effects),
+    Retry(Effects),
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -177,26 +171,27 @@ pub(crate) fn drive(app: &mut Runtime) -> Effects {
         let reading = app.state.admission.read();
         let queue = &mut app.state.admission;
         if index >= queue.entries.len() || queue.blocked(reading) { break; }
-        let entry = queue.entries.remove(index).unwrap();
-        let attempt = match entry {
-            Entry::Delegate { id, parent, call, args } => super::resume_delegate(app, id, parent, call, args),
+        let mut entry = queue.entries.remove(index).unwrap();
+        let attempt = match &mut entry {
+            Entry::Delegate { id, parent, call, args } => super::resume_delegate(app, id, parent, *call, args),
             Entry::Review(id) => launch_review::resume(app, id),
-            Entry::Agent { key, start } => jam::runner::launch_queued(app, key, start),
-            Entry::Program { key, exec } => jam::exec::launch_queued(app, key, exec),
+            Entry::Agent { key, path } => jam::runner::launch_queued(app, key, path),
+            Entry::Program { key, path } => jam::exec::launch_queued(app, key, path),
         };
         match attempt {
-            Attempt::Done { effects: effect, launched } => {
-                if launched { app.state.admission.launched(reading); }
+            Attempt::Launched(effect) => {
+                app.state.admission.launched(reading);
                 effects.push(effect);
-                // An attempt can remove other queued entries (e.g. a failed Jam run).
-                index = index.min(app.state.admission.entries.len());
             }
-            Attempt::Retry(entry, effect) => {
+            Attempt::Done(effect) => effects.push(effect),
+            Attempt::Retry(effect) => {
                 app.state.admission.entries.insert(index, entry);
                 index += 1;
                 effects.push(effect);
             }
         }
+        // An attempt can remove other queued entries (e.g. a failed Jam run).
+        index = index.min(app.state.admission.entries.len());
     }
     app.state.admission.driving = false;
     effects.push(wake(app));

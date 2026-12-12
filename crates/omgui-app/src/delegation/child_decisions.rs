@@ -159,7 +159,7 @@ pub fn details(decision: &Decision) -> Json {
 pub(crate) fn status(app: &Runtime, id: &str, access: Option<AccessLevel>) -> Json {
     let Some(session) = app.sessions().get(id) else { return working(id) };
     session.with_journal(|dom| {
-        if waiting(dom).next().is_none()
+        if app.observed_working(id, &session, dom) || waiting(dom).next().is_none()
             && sessions::turns(dom).last().and_then(|turn| turn.str_attr(attr::STATUS)) != Some(TurnStatus::Waiting.as_str())
         {
             return working(id);
@@ -188,30 +188,39 @@ pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
     };
     let Some(child) = app.state.interop.live.get(id.as_str()) else { return Effects::none() };
     let parent = SessionId::from(child.parent.as_str());
-    let config = app.services.config.load().ok();
-    let access = caller_access(app, parent.as_str(), config.as_ref()).ok();
+    let access = if child.answer_by == AnswerBy::Parent {
+        let config = app.services.config.load().ok();
+        caller_access(app, parent.as_str(), config.as_ref()).ok()
+    } else { None };
     let status = status(app, id.as_str(), access);
-    set_notice(child, status["status"] == "waiting_for_input");
+    let waiting = status["status"] == "waiting_for_input";
+    set_notice(child, waiting);
     child.status.send_if_modified(|previous| {
         if *previous == status { return false; }
         *previous = status;
         true
     });
-    app.state.interop.session_tools.notify();
+    // A live working child cannot satisfy session_wait. A turn can start waiting
+    // even when a root question already made the task status look unchanged.
+    if waiting { app.state.interop.session_tools.wake(Some(id.as_str())); }
     release(app, &parent).unwrap_or_else(Effects::none)
 }
 
 pub(crate) fn release(app: &mut Runtime, parent: &SessionId) -> Option<Effects> {
+    let mut children = app.state.interop.live.iter()
+        .filter(|(_, child)| child.parent == parent.as_str() && child.answer_by == AnswerBy::Parent)
+        .peekable();
+    children.peek()?;
     let open = app.sessions().get(parent.as_str())?;
     if open.live_harness().is_none() || open.busy() || open.with_journal(sessions::dom_busy) { return None; }
     let config = app.services.config.load().ok();
     let access = caller_access(app, parent.as_str(), config.as_ref()).ok()?;
-    let (id, decision) = app.state.interop.live.iter()
-        .filter(|(_, child)| child.parent == parent.as_str() && child.answer_by == AnswerBy::Parent)
+    let (id, decision) = children
         .filter_map(|(id, child)| {
             let session = app.sessions().get(id)?;
             session.live_harness()?;
             session.with_journal(|dom| {
+                if app.observed_working(id, &session, dom) { return None; }
                 if !parent_may_answer(child, id, dom, access) { return None; }
                 waiting(dom).filter(|node| !child.announced.contains(&node.id))
                     .filter_map(|node| question(dom, node))

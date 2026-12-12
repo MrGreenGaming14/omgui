@@ -15,6 +15,7 @@ use omgui_util::error::{Context, Errc, Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
+use tokio::sync::watch;
 
 pub(crate) fn video_error(message: impl Into<String>) -> Error {
     Error::new(Errc::Io, message)
@@ -77,7 +78,6 @@ struct Shared {
     keyframe: AtomicBool,
     enabled: AtomicBool,
     accepted: Mutex<Vec<Encoding>>,
-    stop: AtomicBool,
 }
 
 impl Shared {
@@ -95,12 +95,20 @@ impl Shared {
 pub struct VideoSurface {
     inner: Arc<dyn Surface>,
     shared: Arc<Shared>,
+    feed: Mutex<Weak<FrameFeed>>,
+    sessions: watch::Sender<Mutex<Option<Session>>>,
+}
+
+struct Session {
     feed: Arc<FrameFeed>,
+    source: broadcast::Receiver<Arc<Frame>>,
 }
 
 impl VideoSurface {
     pub fn new(inner: Arc<dyn Surface>, live: Arc<LiveVideo>, enabled: bool) -> Result<Arc<Self>> {
-        let source = inner.frames()?;
+        // Preserve early rejection of surfaces that cannot stream, without keeping
+        // a source subscription alive for the lifetime of the hub's cache.
+        drop(inner.frames()?);
         let shared = Arc::new(Shared {
             live,
             source: Arc::downgrade(&inner),
@@ -110,18 +118,38 @@ impl VideoSurface {
             keyframe: AtomicBool::new(true),
             enabled: AtomicBool::new(enabled),
             accepted: Mutex::new(Vec::new()),
-            stop: AtomicBool::new(false),
         });
-        let feed = Arc::new(FrameFeed::new(8));
-        let worker = Worker {
-            shared: shared.clone(),
-            feed: feed.clone(),
-            decoder: FrameDecoder::new(),
-            canvas: RgbaImage::default(),
-            encoder: None,
-        };
-        std::thread::Builder::new().name("surface-video".into()).spawn(move || worker.run(source)).context("starting the video encoder thread")?;
-        Ok(Arc::new(Self { inner, shared, feed }))
+        let (sessions, mut incoming) = watch::channel(Mutex::new(None::<Session>));
+        let state = shared.clone();
+        std::thread::Builder::new().name("surface-video".into()).spawn(move || {
+            state.runtime.block_on(async {
+                loop {
+                    // Only the latest session matters if viewers churn during an encode.
+                    let next = incoming.borrow_and_update().locked().take();
+                    let Some(Session { feed, source }) = next else {
+                        if incoming.changed().await.is_err() {
+                            return;
+                        }
+                        continue;
+                    };
+                    let worker = Worker {
+                        shared: state.clone(),
+                        feed: feed.clone(),
+                        decoder: FrameDecoder::new(),
+                        canvas: RgbaImage::default(),
+                        encoder: None,
+                        synced: false,
+                    };
+                    tokio::select! {
+                        biased;
+                        changed = incoming.changed() => if changed.is_err() { return },
+                        _ = feed.no_viewers() => continue,
+                        _ = worker.run(source) => return,
+                    };
+                }
+            });
+        }).context("starting the video encoder thread")?;
+        Ok(Arc::new(Self { inner, shared, feed: Mutex::default(), sessions }))
     }
 
     pub async fn set_video(&self, enabled: bool) -> Result<Option<StreamInfo>> {
@@ -134,12 +162,6 @@ impl VideoSurface {
     }
 }
 
-impl Drop for VideoSurface {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-    }
-}
-
 #[async_trait]
 impl Surface for VideoSurface {
     fn info(&self) -> SurfaceInfo {
@@ -147,8 +169,29 @@ impl Surface for VideoSurface {
     }
 
     fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
-        let frames = self.feed.subscribe();
-        self.shared.keyframe.store(true, Ordering::Release);
+        let mut current = self.feed.locked();
+        // Subscribe before counting: the last other viewer can leave concurrently.
+        // A new viewing session gets a separate feed so an old encode cannot
+        // deliver stale pixels to the returning viewer.
+        let existing = current.upgrade().and_then(|feed| {
+            let receiver = feed.subscribe();
+            (feed.viewers() > 1).then_some(receiver)
+        });
+        let frames = match existing {
+            Some(receiver) => {
+                // A fresh encoder already starts with a pending keyframe.
+                self.shared.keyframe.store(true, Ordering::Release);
+                receiver
+            }
+            None => {
+                let feed = Arc::new(FrameFeed::new(8));
+                let receiver = feed.subscribe();
+                let source = self.inner.frames()?;
+                *current = Arc::downgrade(&feed);
+                self.sessions.send(Mutex::new(Some(Session { feed, source }))).map_err(|_| video_error("video worker stopped"))?;
+                receiver
+            }
+        };
         self.shared.source_keyframe();
         Ok(frames)
     }
@@ -197,32 +240,41 @@ struct Worker {
     decoder: FrameDecoder,
     canvas: RgbaImage,
     encoder: Option<(EncoderInfo, LiveEncoder)>,
+    synced: bool,
 }
 
 impl Worker {
-    fn run(mut self, mut source: broadcast::Receiver<Arc<Frame>>) {
+    async fn run(mut self, mut source: broadcast::Receiver<Arc<Frame>>) {
+        let mut batch = Vec::new();
         loop {
-            let first = match source.blocking_recv() {
+            let first = match source.recv().await {
                 Ok(frame) => frame,
                 Err(RecvError::Lagged(_)) => {
-                    self.shared.source_keyframe();
+                    self.resync();
                     continue;
                 }
                 Err(RecvError::Closed) => return,
             };
-            if self.shared.stop.load(Ordering::Acquire) {
-                return;
-            }
-            let mut batch = vec![first];
+            batch.push(first);
             loop {
                 match source.try_recv() {
                     Ok(frame) => batch.push(frame),
-                    Err(TryRecvError::Lagged(_)) => self.shared.source_keyframe(),
+                    Err(TryRecvError::Lagged(_)) => {
+                        batch.clear();
+                        self.resync();
+                    }
                     Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                 }
             }
             self.handle(&batch);
+            batch.clear();
         }
+    }
+
+    fn resync(&mut self) {
+        self.synced = false;
+        self.shared.keyframe.store(true, Ordering::Release);
+        self.shared.source_keyframe();
     }
 
     fn handle(&mut self, batch: &[Arc<Frame>]) {
@@ -232,7 +284,17 @@ impl Worker {
             return;
         }
         let even = last.width.is_multiple_of(2) && last.height.is_multiple_of(2) && last.width > 0;
-        let Some(wanted) = self.shared.wanted.locked().clone().filter(|_| even) else {
+        let wanted = self.shared.wanted.locked().clone().filter(|_| even);
+        // A VM may send dirty rectangles before the requested snapshot. Neither
+        // a new viewer nor a newly enabled encoder has a canvas to patch yet.
+        let batch = if !self.synced || self.encoder.is_some() != wanted.is_some() {
+            let Some(start) = batch.iter().position(|frame| frame.keyframe) else { return };
+            self.synced = true;
+            &batch[start..]
+        } else {
+            batch
+        };
+        let Some(wanted) = wanted else {
             self.encoder = None;
             for frame in batch {
                 self.pass_on(frame);
@@ -242,7 +304,8 @@ impl Worker {
         for frame in batch {
             if let Err(error) = self.decoder.apply(frame, &mut self.canvas) {
                 tracing::debug!(%error, "source frame");
-                self.shared.source_keyframe();
+                self.resync();
+                return;
             }
         }
         self.encode(wanted, last);

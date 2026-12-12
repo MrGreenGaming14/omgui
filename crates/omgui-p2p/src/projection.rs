@@ -1,9 +1,8 @@
-use crate::protocol;
+use crate::wire::Seed;
 use omgui_contracts_base::session::{is_opencode_record, shared_text};
-use omgui_bus::{Journal, Store};
 use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, Value, attr, schema::{TEXT, is_shared_field}};
 use omgui_trust::Action;
-use omgui_util::error::{Errc, Result};
+use omgui_util::error::Result;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) type Access<'a> = &'a dyn Fn(&Dom, Action, Option<NodeId>) -> bool;
@@ -50,10 +49,12 @@ impl Projection {
         })
     }
 
-    pub fn seeded(source: &Dom, access: Access<'_>, project_call_links: bool) -> Result<(Self, Vec<Patch>)> {
-        let mut projection = Self { project_call_links, source: source.clone(), visible: Dom::new(), ids: HashMap::new(), referrers: HashMap::new() };
+    pub fn seeded(source: Dom, access: Access<'_>, project_call_links: bool, actions: &[Action]) -> Result<(Self, Seed)> {
+        let mut projection = Self { project_call_links, source, visible: Dom::new(), ids: HashMap::new(), referrers: HashMap::new() };
+        let source = &projection.source;
         let whole = access(source, Action::View, None);
-        let mut patches = Vec::new();
+        let actions = actions.iter().map(|action| action.as_str().to_owned()).collect();
+        let mut seed = Seed { source_seq: source.seq(), patches: Vec::new(), actions };
         let mut forward_calls = Vec::new();
         let ts = source.root().and_then(|root| root.int_attr(attr::CREATED)).unwrap_or_default();
         for node in source.iter() {
@@ -72,14 +73,15 @@ impl Projection {
                 if !projection.ids.contains_key(&call) { forward_calls.push((patch.node, call)); }
             }
             projection.ids.insert(node.id, patch.node);
-            patches.push(patch);
+            seed.patches.push((&patch).into());
         }
         for (node, call) in forward_calls {
             if let Some(visible) = projection.visible_call(call, access) {
-                patches.push(projection.visible.commit(Draft::set(node, attr::CALL, visible), ts)?);
+                let patch = projection.visible.commit(Draft::set(node, attr::CALL, visible), ts)?;
+                seed.patches.push((&patch).into());
             }
         }
-        Ok((projection, patches))
+        Ok((projection, seed))
     }
 
     pub fn accept(&mut self, source_patch: &Patch, access: Access<'_>) -> Result<Vec<Patch>> {
@@ -239,33 +241,6 @@ fn has_call_reference(kind: ElementKind) -> bool { matches!(kind, ElementKind::J
 
 fn call_id(value: &Value) -> Option<NodeId> {
     Some(NodeId(u64::try_from(value.as_int()?).ok()?))
-}
-
-pub(crate) fn fork(store: &Store, patches: &[Patch], new_id: &str, local_node: &str) -> Result<Journal> {
-    let built: Result<Journal> = (|| {
-        let journal = store.create(new_id)?;
-        let mut dom = Dom::new();
-        for patch in patches {
-            dom.apply(patch)?;
-            journal.append(patch)?;
-        }
-        let root = dom.root().ok_or_else(|| protocol("the session has no root"))?;
-        let (root, source) = (root.id, root.str_attr(attr::ID).unwrap_or_default().to_owned());
-        let ts = omgui_util::time::now_ms();
-        for draft in omgui_bus::lineage(root, new_id, &source, dom.seq()).into_iter().chain([Draft::set(root, attr::NODE, local_node)]) {
-            let patch = dom.commit(draft, ts)?;
-            journal.append_applied(&patch, &dom)?;
-        }
-        journal.write_snapshot(&dom)?;
-        journal.sync()?;
-        Ok(journal)
-    })();
-    if let Err(error) = &built
-        && !matches!(error.code, Errc::AlreadyExists | Errc::InvalidArgument)
-    {
-        let _ = store.delete(new_id);
-    }
-    built
 }
 
 #[cfg(test)]

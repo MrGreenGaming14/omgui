@@ -126,25 +126,25 @@ pub(crate) fn settle(app: &mut Runtime, id: &str) -> Effects {
     admission::drive(app)
 }
 
-pub(super) fn resume(app: &mut Runtime, id: String) -> Attempt {
-    let Some(pending) = app.state.interop.launches.get(&id) else { return Attempt::done(Effects::none()) };
-    if app.state.interop.starting.is_some() || pending.graph && super::jam::runner::launch_paused(app, &id) {
-        return Attempt::Retry(Entry::Review(id), Effects::none());
+pub(super) fn resume(app: &mut Runtime, id: &str) -> Attempt {
+    let Some(pending) = app.state.interop.launches.get(id) else { return Attempt::Done(Effects::none()) };
+    if app.state.interop.starting.is_some() || pending.graph && super::jam::runner::launch_paused(app, id) {
+        return Attempt::Retry(Effects::none());
     }
     if !app.state.admission.has_task_room(SESSION_TASKS) {
-        show_queued(app, &id, HOST_CAPACITY);
-        return Attempt::Retry(Entry::Review(id), Effects::none());
+        show_queued(app, id, HOST_CAPACITY);
+        return Attempt::Retry(Effects::none());
     }
     match validate(app, pending) {
         Ok(()) => {}
-        Err("too_many_children") => return Attempt::Retry(Entry::Review(id), Effects::none()),
-        Err(code) => return Attempt::done(fail_launch(app, &id, code)),
+        Err("too_many_children") => return Attempt::Retry(Effects::none()),
+        Err(code) => return Attempt::Done(fail_launch(app, id, code)),
     }
-    let pending = app.state.interop.launches.remove(&id).unwrap();
-    app.state.interop.live[&id].status.send_replace(working(&id));
+    let pending = app.state.interop.launches.remove(id).unwrap();
+    app.state.interop.live[id].status.send_replace(working(id));
     let capabilities = pending.adapter.capabilities();
     let start = start_child(app, &pending.isolation, pending.checkout, &pending.parent, pending.call, &pending.title, pending.adapter, pending.files);
-    Attempt::launched(sessions::spawn(app, sessions::Spawn {
+    Attempt::Launched(sessions::spawn(app, sessions::Spawn {
         id: SessionId::from(pending.id.as_str()), harness: pending.harness, capabilities, start,
         prompt: pending.prompt, config: pending.config, parent: pending.parent,
     }))

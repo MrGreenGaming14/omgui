@@ -102,6 +102,7 @@ schema! {
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
         TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
         EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind", APP_CONTEXT = "x-omgui-app-context",
+        PLAN_REVIEWED = "x-omgui-host-plan-reviewed",
         CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
         RUN_DETAILS = "x-omgui-host-agent-run",
         READ = "read", MENTIONS = "mentions", MEMBERS = "members", EDITED = "edited", RECORD = "record", LAYOUT = "layout",
@@ -114,7 +115,7 @@ schema! {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
         opt TITLE: Str, opt CWD: Str, opt MODEL: Str, opt MODEL_ROLE: Str, opt EFFORT: Str,
         opt MODE: Str(SessionMode), opt PARENT_SESSION: Str, opt PARENT_CALL: Int, opt DELEGATED_ACCESS: Str, opt DELEGATION_DETACHED: Bool, opt FORKED_AT: Int, opt NATIVE_ID: Str,
-        opt EXCLUDED: Bool, opt STATUS: Str,
+        opt EXCLUDED: Bool, opt STATUS: Str, opt PLAN_REVIEWED: Str,
     }
     Turn = "turn" under [Session] {
         opt ID: Str, opt STATUS: Str(TurnStatus), opt STARTED: Int, opt ENDED: Int,

@@ -507,11 +507,12 @@ pub async fn run(preview: Preview) -> Outcome {
 
 #[cfg(feature = "omp")]
 async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>) -> Outcome {
-    let kind = preview.action().kind;
-    match kind {
-        ActionKind::AddMarketplace => run_marketplace(preview, paths).await,
-        _ => run_scoped(preview).await,
-    }
+    let mut outcome = outcome_of(&preview);
+    let result = match preview.action().kind {
+        ActionKind::AddMarketplace => verify_marketplace(&preview, paths, &mut outcome).await,
+        _ => verify_scoped(&preview, &mut outcome).await,
+    };
+    outcome.finish(result)
 }
 
 #[cfg(any(feature = "omp", feature = "claude", feature = "codex", feature = "acp"))]
@@ -527,91 +528,158 @@ fn outcome_of(preview: &Preview) -> Outcome {
     }
 }
 
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
+impl Preview {
+    fn manager(&self) -> &'static str {
+        match self.action().harness.as_str() {
+            "omp" => "omp",
+            "codex" => "Codex",
+            "claude" => "Claude Code",
+            _ => unreachable!("only plugin list managers use this command"),
+        }
+    }
+
+    /// Run `plugin list --json` with the action's program, cwd and environment.
+    /// A partial list must never be interpreted as proof of absence.
+    async fn list_output(&self) -> Result<String, String> {
+        let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
+        let executed = execute(self.program(), &args, self.cwd(), LIST_TIMEOUT).await;
+        let harness = &self.action().harness;
+        if let Some(error) = executed.error {
+            return Err(format!("could not run {}: {error}", self.manager()));
+        }
+        if executed.timed_out {
+            return Err(format!("`{harness} plugin list --json` did not finish within 30 s."));
+        }
+        if executed.stdout_truncated {
+            return Err(format!("`{harness} plugin list --json` printed more than 1 MiB of output."));
+        }
+        if executed.code != Some(0) {
+            let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+            return Err(format!("`{harness} plugin list --json` exited {code}.{}", first_line(&executed.stderr)));
+        }
+        Ok(executed.stdout)
+    }
+
+    fn unverified(&self, message: String) -> String {
+        format!("{} reported success but {message}", self.manager())
+    }
+}
+
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
+fn not_run(message: String) -> String { format!("Not run: {message}") }
+
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
+impl Outcome {
+    fn finish(mut self, result: Result<String, String>) -> Self {
+        self.ok = result.is_ok();
+        self.summary = match result { Ok(summary) | Err(summary) => summary };
+        self
+    }
+
+    /// Keep command evidence even on failure. A successful exit permits the
+    /// post-action check; only that check can report a verified change.
+    async fn execute_action(&mut self, preview: &Preview) -> Result<(String, Option<serde_json::Value>), String> {
+        let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
+        let truncated = executed.truncated();
+        self.code = executed.code;
+        self.stdout = executed.stdout;
+        self.stderr = executed.stderr;
+        let name = preview.manager();
+        if let Some(error) = executed.error {
+            return Err(format!("Could not run {name}: {error}"));
+        }
+        if executed.timed_out {
+            return Err(format!("{name} did not finish within 120 s; its process tree was stopped."));
+        }
+        // omp verifies against its registry or list, not the command's stdout.
+        if executed.stdout_truncated && self.action.harness != "omp" {
+            return Err(format!("{name}'s output exceeded 1 MiB and was truncated; its result cannot be trusted."));
+        }
+        let id = &self.action.target;
+        let kind = self.action.kind;
+        // Claude's structured refusal takes precedence over a nonzero exit.
+        #[cfg(feature = "claude")]
+        let result = if self.action.harness == "claude" {
+            let result = last_result(&self.stdout)?;
+            if let Some(row) = &result
+                && row.get("outcome").and_then(serde_json::Value::as_str) != Some("ok")
+            {
+                let message = row.get("message").and_then(serde_json::Value::as_str).unwrap_or("no message");
+                let code = row.get("failureCode").and_then(serde_json::Value::as_str).map_or_else(String::new, |code| format!(" ({code})"));
+                return Err(format!("Claude Code could not {} {id}: {message}{code}", claude_verb(kind)));
+            }
+            result
+        } else {
+            None
+        };
+        #[cfg(not(feature = "claude"))]
+        let result = None;
+        if self.code != Some(0) {
+            let code = self.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+            let operation = match kind {
+                ActionKind::AddMarketplace => "add the marketplace".to_owned(),
+                _ => format!("{} {id}", preview.args()[1]),
+            };
+            return Err(format!("{name} could not {operation} (exit {code}).{}", first_line(&self.stderr)));
+        }
+        let note = if truncated { format!(" {name}'s output exceeded 1 MiB and was truncated.") } else { String::new() };
+        Ok((note, result))
+    }
+}
+
+/// Scope and preconditions are manager-specific. Once checked, installation
+/// identity and the evidence for a version change have the same meaning.
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
+fn verified(
+    kind: ActionKind, before: Option<&serde_json::Value>, after: Option<&serde_json::Value>,
+    enabled: Option<bool>, up_to_date: bool,
+) -> bool {
+    match kind {
+        ActionKind::Install => before.is_none() && after.is_some(),
+        ActionKind::Remove => before.is_some() && after.is_none(),
+        ActionKind::Enable | ActionKind::Disable => {
+            before.is_some() && after.is_some() && enabled == Some(kind == ActionKind::Enable)
+        }
+        ActionKind::Update => before.zip(after).is_some_and(|(old, new)| {
+            up_to_date || old.get("version") != new.get("version") || old.get("lastUpdated") != new.get("lastUpdated")
+        }),
+        ActionKind::AddMarketplace => false,
+    }
+}
+
 /// Runs one Codex lifecycle command and accepts it only when `codex plugin list --json` shows the change.
 #[cfg(feature = "codex")]
 async fn run_codex(preview: Preview) -> Outcome {
     let mut outcome = outcome_of(&preview);
-    let action = preview.action().clone();
+    let result = verify_codex(&preview, &mut outcome).await;
+    outcome.finish(result)
+}
+
+#[cfg(feature = "codex")]
+async fn verify_codex(preview: &Preview, outcome: &mut Outcome) -> Result<String, String> {
+    let action = preview.action();
     if action.scope.as_deref() != Some("user") {
-        outcome.summary = CODEX_SCOPE.into();
-        return outcome;
+        return Err(CODEX_SCOPE.into());
     }
     let (id, kind) = (action.target.as_str(), action.kind);
-    let before = match codex_list(&preview).await {
-        Ok(list) => list,
-        Err(message) => {
-            outcome.summary = format!("Not run: {message}");
-            return outcome;
-        }
-    };
-    let before_target = match codex_row(&before, id) {
-        Ok(row) => row,
-        Err(message) => {
-            outcome.summary = format!("Not run: {message}");
-            return outcome;
-        }
-    };
-    let precondition = match kind {
-        ActionKind::Install if before_target.is_some() => Some(format!("{id} is already installed in Codex.")),
-        ActionKind::Remove if before_target.is_none() => Some(format!("{id} is not installed in Codex.")),
-        _ => None,
-    };
-    if let Some(message) = precondition {
-        outcome.summary = message;
-        return outcome;
+    let before = codex_list(preview).await.map_err(not_run)?;
+    let before_target = codex_row(&before, id).map_err(not_run)?;
+    match kind {
+        ActionKind::Install if before_target.is_some() => return Err(format!("{id} is already installed in Codex.")),
+        ActionKind::Remove if before_target.is_none() => return Err(format!("{id} is not installed in Codex.")),
+        _ => {}
     }
-    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
-    let truncated = executed.truncated();
-    outcome.code = executed.code;
-    outcome.stdout = executed.stdout;
-    outcome.stderr = executed.stderr;
-    if let Some(error) = executed.error {
-        outcome.summary = format!("Could not run Codex: {error}");
-        return outcome;
-    }
-    if executed.timed_out {
-        outcome.summary = "Codex did not finish within 120 s; its process tree was stopped.".into();
-        return outcome;
-    }
-    if executed.stdout_truncated {
-        outcome.summary = "Codex's output exceeded 1 MiB and was truncated; its result cannot be trusted.".into();
-        return outcome;
-    }
-    if executed.code != Some(0) {
-        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
-        let verb = if kind == ActionKind::Install { "add" } else { "remove" };
-        outcome.summary = format!("Codex could not {verb} {id} (exit {code}).{}", first_line(&outcome.stderr));
-        return outcome;
-    }
-    let after = match codex_list(&preview).await {
-        Ok(list) => list,
-        Err(message) => {
-            outcome.summary = format!("Codex reported success but {message}");
-            return outcome;
-        }
-    };
-    let target = match codex_row(&after, id) {
-        Ok(row) => row,
-        Err(message) => {
-            outcome.summary = format!("Codex reported success but {message}");
-            return outcome;
-        }
-    };
-    let verified = match kind {
-        ActionKind::Install => before_target.is_none() && target.is_some(),
-        ActionKind::Remove => before_target.is_some() && target.is_none(),
-        _ => false,
-    };
-    let note = codex_note(truncated);
-    if !verified {
-        outcome.summary = match kind {
+    let (note, _) = outcome.execute_action(preview).await?;
+    let after = codex_list(preview).await.map_err(|e| preview.unverified(e))?;
+    let target = codex_row(&after, id).map_err(|e| preview.unverified(e))?;
+    if !verified(kind, before_target, target, None, false) {
+        return Err(match kind {
             ActionKind::Remove => format!("Codex reported success but {id} was still installed.{note}"),
             _ => format!("Codex reported success but {id} was not installed.{note}"),
-        };
-        return outcome;
+        });
     }
-    outcome.ok = true;
-    outcome.summary = match kind {
+    Ok(match kind {
         ActionKind::Install => {
             let version = target.and_then(|row| row.get("version")).and_then(serde_json::Value::as_str);
             match version {
@@ -621,40 +689,18 @@ async fn run_codex(preview: Preview) -> Outcome {
         }
         ActionKind::Remove => format!("Removed {id} from Codex.{note}"),
         _ => unreachable!(),
-    };
-    outcome
-}
-
-#[cfg(feature = "codex")]
-fn codex_note(truncated: bool) -> &'static str {
-    if truncated { " Codex's output exceeded 1 MiB and was truncated." } else { "" }
+    })
 }
 
 /// Codex's plugin list run with the action's program, cwd and environment.
 #[cfg(feature = "codex")]
 async fn codex_list(preview: &Preview) -> Result<serde_json::Value, String> {
-    let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
-    let executed = execute(preview.program(), &args, preview.cwd(), LIST_TIMEOUT).await;
-    if let Some(error) = executed.error {
-        return Err(format!("could not run Codex: {error}"));
+    let stdout = preview.list_output().await?;
+    match super::codex_json(stdout.as_bytes()) {
+        Ok(list) => Ok(list),
+        Err(err) if err == "no JSON document" => Err("`codex plugin list --json` printed no JSON.".into()),
+        Err(err) => Err(format!("`codex plugin list --json` printed unreadable JSON: {err}")),
     }
-    if executed.timed_out {
-        return Err("`codex plugin list --json` did not finish within 30 s.".into());
-    }
-    if executed.stdout_truncated {
-        return Err("`codex plugin list --json` printed more than 1 MiB of output.".into());
-    }
-    if executed.code != Some(0) {
-        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
-        return Err(format!("`codex plugin list --json` exited {code}.{}", first_line(&executed.stderr)));
-    }
-    let list = match super::codex_json(executed.stdout.as_bytes()) {
-        Ok(list) => list,
-        Err(err) if err == "no JSON document" => return Err("`codex plugin list --json` printed no JSON.".into()),
-        Err(err) => return Err(format!("`codex plugin list --json` printed unreadable JSON: {err}")),
-    };
-    super::codex_installed_rows(&list)?;
-    Ok(list)
 }
 
 /// The installed row for `id` in Codex's list; a row Codex reports as not installed is absent.
@@ -676,148 +722,61 @@ fn codex_row_installed(row: &serde_json::Value) -> bool {
 }
 
 #[cfg(feature = "omp")]
-async fn run_marketplace(preview: Preview, paths: Option<super::omp::MarketplacePaths>) -> Outcome {
-    let mut outcome = outcome_of(&preview);
-    let paths = paths.or_else(|| omgui_util::fs::home().and_then(|home| super::omp::marketplace_paths(&home).ok()));
-    let Some(paths) = paths else {
-        outcome.summary = "Cannot locate omp's configuration directory.".into();
-        return outcome;
-    };
-    let before = match super::omp::marketplace_names(&paths) {
-        Ok(names) => names,
-        Err(message) => {
-            outcome.summary = format!("Not run: {message}");
-            return outcome;
-        }
-    };
-    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
-    let truncated = executed.truncated();
-    outcome.code = executed.code;
-    outcome.stdout = executed.stdout;
-    outcome.stderr = executed.stderr;
-    if let Some(error) = executed.error {
-        outcome.summary = format!("Could not run omp: {error}");
-        return outcome;
+async fn verify_marketplace(
+    preview: &Preview, paths: Option<super::omp::MarketplacePaths>, outcome: &mut Outcome,
+) -> Result<String, String> {
+    let paths = paths.or_else(|| omgui_util::fs::home().and_then(|home| super::omp::marketplace_paths(&home).ok()))
+        .ok_or("Cannot locate omp's configuration directory.")?;
+    let before = super::omp::marketplace_names(&paths).map_err(not_run)?;
+    let (note, _) = outcome.execute_action(preview).await?;
+    let after = super::omp::marketplace_names(&paths)
+        .map_err(|message| format!("omp reported success but its marketplace registry could not be read: {message}"))?;
+    match after.difference(&before).map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [name] => Ok(format!("Added marketplace {name}.{note}")),
+        [] => Err("omp reported success but no new marketplace was registered.".into()),
+        names => Err(format!("omp reported success but registered several marketplaces: {}.", names.join(", "))),
     }
-    if executed.timed_out {
-        outcome.summary = "omp did not finish within 120 s; its process tree was stopped.".into();
-        return outcome;
-    }
-    if executed.code != Some(0) {
-        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
-        outcome.summary = format!("omp could not add the marketplace (exit {code}).{}", first_line(&outcome.stderr));
-        return outcome;
-    }
-    match super::omp::marketplace_names(&paths) {
-        Ok(after) => match after.difference(&before).cloned().collect::<Vec<_>>().as_slice() {
-            [name] => {
-                outcome.ok = true;
-                outcome.summary = format!("Added marketplace {name}.{}", truncated_note(truncated));
-            }
-            [] => outcome.summary = "omp reported success but no new marketplace was registered.".into(),
-            names => outcome.summary = format!("omp reported success but registered several marketplaces: {}.", names.join(", ")),
-        },
-        Err(message) => outcome.summary = format!("omp reported success but its marketplace registry could not be read: {message}"),
-    }
-    outcome
 }
 
 /// Runs one lifecycle command and accepts it only when `omp plugin list --json` shows the change.
 #[cfg(feature = "omp")]
-async fn run_scoped(preview: Preview) -> Outcome {
-    let mut outcome = outcome_of(&preview);
-    let action = preview.action().clone();
-    let Some(scope) = action.scope.as_deref().filter(|scope| matches!(*scope, "user" | "project")) else {
-        outcome.summary = "Choose user or project scope.".into();
-        return outcome;
-    };
+async fn verify_scoped(preview: &Preview, outcome: &mut Outcome) -> Result<String, String> {
+    let action = preview.action();
+    let scope = action.scope.as_deref().filter(|scope| matches!(*scope, "user" | "project"))
+        .ok_or("Choose user or project scope.")?;
     let (id, kind) = (action.target.as_str(), action.kind);
-    let before = match plugin_list(&preview).await {
-        Ok(list) => list,
-        Err(message) => {
-            outcome.summary = format!("Not run: {message}");
-            return outcome;
-        }
-    };
-    let before_target = match entry(&before, id, scope) {
-        Ok(entry) => entry,
-        Err(message) => {
-            outcome.summary = format!("Not run: {message}");
-            return outcome;
-        }
-    };
-    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
-    let truncated = executed.truncated();
-    outcome.code = executed.code;
-    outcome.stdout = executed.stdout;
-    outcome.stderr = executed.stderr;
-    if let Some(error) = executed.error {
-        outcome.summary = format!("Could not run omp: {error}");
-        return outcome;
-    }
-    if executed.timed_out {
-        outcome.summary = "omp did not finish within 120 s; its process tree was stopped.".into();
-        return outcome;
-    }
-    if executed.code != Some(0) {
-        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
-        outcome.summary = format!("omp could not {} {id} (exit {code}).{}", verb(kind), first_line(&outcome.stderr));
-        return outcome;
-    }
-    let after = match plugin_list(&preview).await {
-        Ok(list) => list,
-        Err(message) => {
-            outcome.summary = format!("omp reported success but {message}");
-            return outcome;
-        }
-    };
-    let target = match entry(&after, id, scope) {
-        Ok(entry) => entry,
-        Err(message) => {
-            outcome.summary = format!("omp reported success but {message}");
-            return outcome;
-        }
-    };
+    let before = plugin_list(preview).await.map_err(not_run)?;
+    let before_target = entry(&before, id, scope).map_err(not_run)?;
+    let (note, _) = outcome.execute_action(preview).await?;
+    let after = plugin_list(preview).await.map_err(|e| preview.unverified(e))?;
+    let target = entry(&after, id, scope).map_err(|e| preview.unverified(e))?;
     if other_scopes(&before, id, scope) != other_scopes(&after, id, scope) {
-        outcome.summary = format!("omp reported success but {id} at the other scope changed unexpectedly.");
-        return outcome;
+        return Err(format!("omp reported success but {id} at the other scope changed unexpectedly."));
     }
-    let verified = match kind {
-        ActionKind::Install => before_target.is_none() && target.is_some(),
-        ActionKind::Remove => before_target.is_some() && target.is_none(),
-        ActionKind::Enable => {
-            before_target.is_some_and(|entry| enabled(entry) == Some(false))
-                && target.is_some_and(|entry| enabled(entry) != Some(false))
-        }
-        ActionKind::Disable => {
-            before_target.is_some_and(|entry| enabled(entry) != Some(false))
-                && target.is_some_and(|entry| enabled(entry) == Some(false))
-        }
-        ActionKind::Update => target.is_some_and(|after| {
-            before_target.is_some_and(|before| {
-                before.get("version") != after.get("version") || before.get("lastUpdated") != after.get("lastUpdated")
-            })
+    // A missing enabled flag means enabled in omp. An unchanged flag is
+    // not evidence that a requested toggle took effect.
+    let toggle = match kind {
+        ActionKind::Enable | ActionKind::Disable => before_target.zip(target).and_then(|(old, new)| {
+            let was = enabled(old) != Some(false);
+            let now = enabled(new) != Some(false);
+            (was != now).then_some(now)
         }),
-        ActionKind::AddMarketplace => false,
+        _ => None,
     };
-    if !verified {
+    if !verified(kind, before_target, target, toggle, false) {
         let state = match kind {
             ActionKind::Remove => "installed",
             ActionKind::Update if before_target.is_none() => "not installed",
             ActionKind::Update => "unchanged",
             _ => observed(target),
         };
-        outcome.summary = format!(
-            "omp reported success but {id} is still {state} at {scope} scope.{}{}",
+        return Err(format!(
+            "omp reported success but {id} is still {state} at {scope} scope.{}{note}",
             first_output(&outcome.stdout, &outcome.stderr),
-            truncated_note(truncated)
-        );
-        return outcome;
+        ));
     }
-    outcome.ok = true;
     let version = target.and_then(|entry| entry.get("version")).and_then(serde_json::Value::as_str);
-    let note = truncated_note(truncated);
-    outcome.summary = match kind {
+    Ok(match kind {
         ActionKind::Install | ActionKind::Update => {
             let done = if kind == ActionKind::Install { "Installed" } else { "Updated" };
             match version {
@@ -829,29 +788,14 @@ async fn run_scoped(preview: Preview) -> Outcome {
         ActionKind::Enable => format!("Enabled {id} at {scope} scope.{note}"),
         ActionKind::Disable => format!("Disabled {id} at {scope} scope.{note}"),
         ActionKind::AddMarketplace => unreachable!(),
-    };
-    outcome
+    })
 }
 
 /// omp's own view of its plugins, run with the action's program, cwd and environment.
 #[cfg(feature = "omp")]
 async fn plugin_list(preview: &Preview) -> Result<serde_json::Value, String> {
-    let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
-    let executed = execute(preview.program(), &args, preview.cwd(), LIST_TIMEOUT).await;
-    if let Some(error) = executed.error {
-        return Err(format!("could not run omp: {error}"));
-    }
-    if executed.timed_out {
-        return Err("`omp plugin list --json` did not finish within 30 s.".into());
-    }
-    if executed.stdout_truncated {
-        return Err("`omp plugin list --json` printed more than 1 MiB of output.".into());
-    }
-    if executed.code != Some(0) {
-        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
-        return Err(format!("`omp plugin list --json` exited {code}.{}", first_line(&executed.stderr)));
-    }
-    let list: serde_json::Value = serde_json::from_str(executed.stdout.trim())
+    let stdout = preview.list_output().await?;
+    let list: serde_json::Value = serde_json::from_str(stdout.trim())
         .map_err(|err| format!("`omp plugin list --json` printed unreadable JSON: {err}"))?;
     if !recognized_list(&list) {
         return Err("Unrecognized omp plugin list output.".into());
@@ -919,32 +863,24 @@ fn enabled(entry: &serde_json::Value) -> Option<bool> {
 #[cfg(feature = "claude")]
 async fn run_claude(preview: Preview, config: Option<&Path>) -> Outcome {
     let mut outcome = outcome_of(&preview);
-    let action = preview.action().clone();
-    let Some(scope) = action.scope.as_deref().filter(|scope| matches!(*scope, "user" | "project" | "local")) else {
-        outcome.summary = "Choose user, project or local scope.".into();
-        return outcome;
-    };
+    let result = verify_claude(&preview, config, &mut outcome).await;
+    outcome.finish(result)
+}
+
+#[cfg(feature = "claude")]
+async fn verify_claude(preview: &Preview, config: Option<&Path>, outcome: &mut Outcome) -> Result<String, String> {
+    let action = preview.action();
+    let scope = action.scope.as_deref().filter(|scope| matches!(*scope, "user" | "project" | "local"))
+        .ok_or("Choose user, project or local scope.")?;
     let (id, kind) = (action.target.as_str(), action.kind);
-    let before = match claude_list(&preview).await {
-        Ok(list) => list,
-        Err(message) => {
-            outcome.summary = format!("Not run: {message}");
-            return outcome;
-        }
-    };
-    let before_target = match claude_entry(&before, id, scope, preview.cwd()) {
-        Ok(entry) => entry,
-        Err(message) => {
-            outcome.summary = format!("Not run: {message}");
-            return outcome;
-        }
-    };
+    let before = claude_list(preview).await.map_err(not_run)?;
+    let before_target = claude_entry(&before, id, scope, preview.cwd()).map_err(not_run)?;
     let before_enabled = super::claude::scope_enabled(scope, preview.cwd(), config, id);
     let precondition = match kind {
         ActionKind::Install if before_target.is_some() => Some(format!("{id} is already installed at {scope} scope.")),
-        ActionKind::Update | ActionKind::Remove if before_target.is_none() => Some(format!("{id} is not installed at {scope} scope.")),
-        ActionKind::Enable if before_target.is_none() => Some(format!("{id} is not installed at {scope} scope.")),
-        ActionKind::Disable if before_target.is_none() => Some(format!("{id} is not installed at {scope} scope.")),
+        ActionKind::Update | ActionKind::Remove | ActionKind::Enable | ActionKind::Disable if before_target.is_none() => {
+            Some(format!("{id} is not installed at {scope} scope."))
+        }
         ActionKind::Enable => match before_enabled {
             Some(false) => None,
             Some(true) => Some(format!("{id} is already enabled at {scope} scope.")),
@@ -957,90 +893,24 @@ async fn run_claude(preview: Preview, config: Option<&Path>) -> Outcome {
         _ => None,
     };
     if let Some(message) = precondition {
-        outcome.summary = message;
-        return outcome;
+        return Err(message);
     }
     let before_other_settings = claude_other_settings(scope, preview.cwd(), config, id);
-    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
-    let truncated = executed.truncated();
-    outcome.code = executed.code;
-    outcome.stdout = executed.stdout;
-    outcome.stderr = executed.stderr;
-    if let Some(error) = executed.error {
-        outcome.summary = format!("Could not run Claude Code: {error}");
-        return outcome;
-    }
-    if executed.timed_out {
-        outcome.summary = "Claude Code did not finish within 120 s; its process tree was stopped.".into();
-        return outcome;
-    }
-    if executed.stdout_truncated {
-        outcome.summary = "Claude Code's output exceeded 1 MiB and was truncated; its result cannot be trusted.".into();
-        return outcome;
-    }
-    let result = match last_result(&outcome.stdout) {
-        Ok(result) => result,
-        Err(message) => {
-            outcome.summary = message;
-            return outcome;
-        }
-    };
-    if let Some(result) = &result {
-        if result.get("outcome").and_then(serde_json::Value::as_str) != Some("ok") {
-            let message = result.get("message").and_then(serde_json::Value::as_str).unwrap_or("no message");
-            let code = result.get("failureCode").and_then(serde_json::Value::as_str).map_or_else(String::new, |code| format!(" ({code})"));
-            outcome.summary = format!("Claude Code could not {} {id}: {message}{code}", claude_verb(kind));
-            return outcome;
-        }
-    }
-    if executed.code != Some(0) {
-        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
-        outcome.summary = format!("Claude Code could not {} {id} (exit {code}).{}", claude_verb(kind), first_line(&outcome.stderr));
-        return outcome;
-    }
-    let Some(result) = result else {
-        outcome.summary = "Claude Code reported no result.".into();
-        return outcome;
-    };
-    let after = match claude_list(&preview).await {
-        Ok(list) => list,
-        Err(message) => {
-            outcome.summary = format!("Claude Code reported success but {message}");
-            return outcome;
-        }
-    };
+    let (note, result) = outcome.execute_action(preview).await?;
+    let result = result.ok_or("Claude Code reported no result.")?;
+    let after = claude_list(preview).await.map_err(|e| preview.unverified(e))?;
     if claude_other_scopes(&before, id, scope, preview.cwd()) != claude_other_scopes(&after, id, scope, preview.cwd())
         || before_other_settings != claude_other_settings(scope, preview.cwd(), config, id)
     {
-        outcome.summary = format!("Claude Code reported success but {id} at another scope changed unexpectedly.");
-        return outcome;
+        return Err(format!("Claude Code reported success but {id} at another scope changed unexpectedly."));
     }
-    let target = match claude_entry(&after, id, scope, preview.cwd()) {
-        Ok(entry) => entry,
-        Err(message) => {
-            outcome.summary = format!("Claude Code reported success but {message}");
-            return outcome;
-        }
-    };
+    let target = claude_entry(&after, id, scope, preview.cwd()).map_err(|e| preview.unverified(e))?;
     let after_enabled = super::claude::scope_enabled(scope, preview.cwd(), config, id);
-    let changed = match (before_target, target) {
-        (Some(before), Some(after)) => before.get("version") != after.get("version") || before.get("lastUpdated") != after.get("lastUpdated"),
-        _ => false,
-    };
     let up_to_date = kind == ActionKind::Update
         && before_target.is_some()
         && target.is_some()
         && result.get("updateOutcome").and_then(serde_json::Value::as_str) == Some("up_to_date");
-    let verified = match kind {
-        ActionKind::Install => before_target.is_none() && target.is_some(),
-        ActionKind::Remove => before_target.is_some() && target.is_none(),
-        ActionKind::Enable => before_target.is_some() && target.is_some() && after_enabled == Some(true),
-        ActionKind::Disable => before_target.is_some() && target.is_some() && after_enabled == Some(false),
-        ActionKind::Update => target.is_some() && (changed || up_to_date),
-        ActionKind::AddMarketplace => false,
-    };
-    let note = claude_note(truncated);
-    if !verified {
+    if !verified(kind, before_target, target, after_enabled, up_to_date) {
         let state = match kind {
             ActionKind::Remove => "installed",
             ActionKind::Enable => "disabled",
@@ -1049,20 +919,17 @@ async fn run_claude(preview: Preview, config: Option<&Path>) -> Outcome {
             ActionKind::Update => "not installed",
             _ => "not installed",
         };
-        outcome.summary = format!("Claude Code reported success but {id} is still {state} at {scope} scope.{note}");
-        return outcome;
+        return Err(format!("Claude Code reported success but {id} is still {state} at {scope} scope.{note}"));
     }
-    outcome.ok = true;
     let version = target.and_then(|entry| entry.get("version")).and_then(serde_json::Value::as_str);
     if up_to_date {
         let version = version.or_else(|| result.get("newVersion").and_then(serde_json::Value::as_str));
-        outcome.summary = match version {
+        return Ok(match version {
             Some(version) => format!("Already at the latest version ({version}).{note}"),
             None => format!("Already at the latest version.{note}"),
-        };
-        return outcome;
+        });
     }
-    outcome.summary = match kind {
+    Ok(match kind {
         ActionKind::Install | ActionKind::Update => {
             let done = if kind == ActionKind::Install { "Installed" } else { "Updated" };
             match version {
@@ -1074,34 +941,14 @@ async fn run_claude(preview: Preview, config: Option<&Path>) -> Outcome {
         ActionKind::Enable => format!("Enabled {id} at {scope} scope.{note}"),
         ActionKind::Disable => format!("Disabled {id} at {scope} scope.{note}"),
         ActionKind::AddMarketplace => unreachable!(),
-    };
-    outcome
-}
-
-#[cfg(feature = "claude")]
-fn claude_note(truncated: bool) -> &'static str {
-    if truncated { " Claude Code's output exceeded 1 MiB and was truncated." } else { "" }
+    })
 }
 
 /// Claude Code's plugin list run with the action's program, cwd and environment.
 #[cfg(feature = "claude")]
 async fn claude_list(preview: &Preview) -> Result<serde_json::Value, String> {
-    let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
-    let executed = execute(preview.program(), &args, preview.cwd(), LIST_TIMEOUT).await;
-    if let Some(error) = executed.error {
-        return Err(format!("could not run Claude Code: {error}"));
-    }
-    if executed.timed_out {
-        return Err("`claude plugin list --json` did not finish within 30 s.".into());
-    }
-    if executed.stdout_truncated {
-        return Err("`claude plugin list --json` printed more than 1 MiB of output.".into());
-    }
-    if executed.code != Some(0) {
-        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
-        return Err(format!("`claude plugin list --json` exited {code}.{}", first_line(&executed.stderr)));
-    }
-    let list: serde_json::Value = serde_json::from_str(executed.stdout.trim())
+    let stdout = preview.list_output().await?;
+    let list: serde_json::Value = serde_json::from_str(stdout.trim())
         .map_err(|err| format!("`claude plugin list --json` printed unreadable JSON: {err}"))?;
     let Some(rows) = list.as_array() else {
         return Err("Unrecognized Claude Code plugin list output.".into());
@@ -1226,10 +1073,6 @@ impl Executed {
     fn truncated(&self) -> bool {
         self.stdout_truncated || self.stderr_truncated
     }
-}
-
-fn truncated_note(truncated: bool) -> &'static str {
-    if truncated { " omp's output exceeded 1 MiB and was truncated." } else { "" }
 }
 
 #[cfg(windows)]

@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omgui_core::{Role, Value};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Notify, oneshot};
 
 use super::*;
 use crate::delegation::sessions::dom_busy;
@@ -26,11 +27,6 @@ pub enum PromptDelivery {
     Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
 }
 
-pub(super) enum Admission {
-    Send(Prompt),
-    Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
-}
-
 struct QueuedPrompt {
     sequence: u64,
     prompt: Prompt,
@@ -41,6 +37,7 @@ struct QueuedPrompt {
 pub(super) struct PromptQueue {
     prompts: VecDeque<QueuedPrompt>,
     task: Option<AbortHandle>,
+    pub(super) changed: Arc<Notify>,
 }
 
 impl PromptQueue {
@@ -67,8 +64,9 @@ impl Drop for PromptQueue {
     }
 }
 
-pub(super) fn busy(running: &dyn HarnessSession, writer: &SessionWriter) -> bool {
-    running.state() != SessionState::Idle || running.has_pending_input() || writer.with_dom(dom_busy)
+fn wait_reason(running: &dyn HarnessSession, writer: &SessionWriter) -> Option<Drain> {
+    if running.state() != SessionState::Idle { return Some(Drain::WaitHarness); }
+    (running.has_pending_input() || writer.with_dom(dom_busy)).then_some(Drain::WaitJournal)
 }
 
 impl Application {
@@ -103,12 +101,13 @@ impl Application {
         true
     }
 
-    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, prompt: Prompt)
-        -> Result<Admission, DeliveryError>
+    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, writer: &SessionWriter, prompt: Prompt)
+        -> Result<ControlFlow<PromptDelivery, Prompt>, DeliveryError>
     {
+        let busy = wait_reason(running.as_ref(), writer).is_some();
         let mut state = slot.state.locked();
         let queue = current_queue(&mut state, running).ok_or_else(|| DeliveryError::Rejected(missing_binding(id)))?;
-        if !busy && queue.prompts.is_empty() { return Ok(Admission::Send(prompt)); }
+        if !busy && queue.prompts.is_empty() { return Ok(ControlFlow::Continue(prompt)); }
         if queue.prompts.len() == MAX_QUEUED_PROMPTS {
             return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "This session's message queue is full")));
         }
@@ -116,10 +115,10 @@ impl Application {
         let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         queue.prompts.push_back(QueuedPrompt { sequence, prompt, receipt });
         if queue.task.is_none() {
-            let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), self.subscribe()));
+            let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), queue.changed.clone()));
             queue.task = Some(task.abort_handle());
         }
-        Ok(Admission::Queued { sequence, receipt: received })
+        Ok(ControlFlow::Break(PromptDelivery::Queued { sequence, receipt: received }))
     }
 }
 
@@ -129,8 +128,8 @@ fn current_queue<'a>(state: &'a mut SlotState, running: &Arc<dyn HarnessSession>
 
 enum Drain { Done, Sent, WaitHarness, WaitJournal }
 
-async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSession>, mut events: broadcast::Receiver<AppEvent>) {
-    let result = 'draining: loop {
+async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSession>, changed: Arc<Notify>) {
+    let result = loop {
         let Some(app) = inner.upgrade().map(Application) else { return; };
         let next = dispatch_next(&app, &id, &running).await;
         drop(app);
@@ -140,17 +139,9 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
             Ok(Drain::WaitHarness) => {
                 if let Err(error) = running.wait_idle().await { break error; }
             }
-            Ok(Drain::WaitJournal) => loop {
-                let event = tokio::select! {
-                    () = running.wait_closed() => break 'draining Error::new(Errc::Closed, "The session closed before sending the queued message"),
-                    event = events.recv() => event,
-                };
-                match event {
-                    Ok(AppEvent::Journal { session, .. }) if session == id => break,
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => break,
-                    Err(broadcast::error::RecvError::Closed) => return,
-                }
+            Ok(Drain::WaitJournal) => tokio::select! {
+                () = running.wait_closed() => break Error::new(Errc::Closed, "The session closed before sending the queued message"),
+                () = changed.notified() => {}
             },
             Err(error) => break error,
         }
@@ -203,8 +194,7 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
     }
     let (running, live) = app.running_journal(id, &slot)?;
     check_binding(&running, Some(expected))?;
-    if running.state() != SessionState::Idle { return Ok(Drain::WaitHarness); }
-    if running.has_pending_input() || live.writer.with_dom(dom_busy) { return Ok(Drain::WaitJournal); }
+    if let Some(wait) = wait_reason(running.as_ref(), &live.writer) { return Ok(wait); }
     let queued = {
         let mut state = slot.state.locked();
         let Some(queue) = current_queue(&mut state, &running) else { return Ok(Drain::Done); };
@@ -215,19 +205,7 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
         queued
     };
     let QueuedPrompt { prompt, receipt, .. } = queued;
-    let delivery = match app.require_adapter(running.harness()).and_then(|reg| {
-        let plan = app.check_send_plan(&reg, &running, &live)?;
-        // The queued drain is a delivery path too: never hand a prompt to a process whose actual
-        // restriction disagrees with the journal's mode.
-        if running.plan_only() != plan {
-            return Err(Error::new(Errc::Conflict,
-                "Plan mode isn't enforced by the running process. Leave and re-enter Plan mode, then send again."));
-        }
-        Ok(plan)
-    }) {
-        Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, PromptTarget::Send(None)).await,
-        Err(error) => Err(DeliveryError::Rejected(error)),
-    };
+    let delivery = app.dispatch_prompt(id, &running, &live, prompt, PromptTarget::Send).await;
     if let Err(error) = &delivery {
         let message = match error {
             DeliveryError::Rejected(error) => format!("Could not send a queued message: {error}"),
@@ -236,6 +214,6 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
         app.publish(AppEvent::Problem { session: id.to_owned(), message: message.clone() });
         record_problem(&live.writer, message);
     }
-    let _ = receipt.send(delivery.map(|()| QueuedDelivery::Sent));
+    let _ = receipt.send(delivery.map(|_| QueuedDelivery::Sent));
     Ok(Drain::Sent)
 }
