@@ -17,6 +17,7 @@ export interface VoiceStatus {
   mutePending: boolean;
   input: number;
   output: number;
+  started: boolean;
   turns: VoiceTurn[];
   error: string | null;
 }
@@ -26,7 +27,7 @@ export interface VoiceApi {
   voiceStart(session: string, token: string): Promise<void>;
   voiceStatus(session: string, token: string): Promise<VoiceStatus | null>;
   voiceMute(session: string, token: string, muted: boolean): Promise<void>;
-  voiceStop(session: string, token: string): Promise<void>;
+  voiceStop(session: string, token: string): Promise<VoiceStatus | null>;
 }
 
 function request<Args extends unknown[]>(method: keyof VoiceApi, count: number,
@@ -61,10 +62,10 @@ export const voiceRequests = {
 
 function isStatus(value: unknown): value is VoiceStatus {
   if (!value || typeof value !== 'object') return false;
-  const {phase, voice, muted, mutePending, input, output, turns, error} = value as Record<string, unknown>;
+  const {phase, voice, muted, mutePending, input, output, started, turns, error} = value as Record<string, unknown>;
   return phases.some(item => item === phase) && (voice === null || typeof voice === 'string') &&
     typeof muted === 'boolean' && typeof mutePending === 'boolean' && isLevel(input) && isLevel(output) &&
-    (error === null || typeof error === 'string') && Array.isArray(turns) && turns.length <= 4 && turns.every(isTurn);
+    typeof started === 'boolean' && (error === null || typeof error === 'string') && Array.isArray(turns) && turns.every(isTurn);
 }
 
 function isLevel(level: unknown): level is number {
