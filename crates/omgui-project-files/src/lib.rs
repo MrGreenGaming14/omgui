@@ -34,7 +34,8 @@ pub mod sandbox;
 #[cfg(target_os = "macos")]
 pub use helper::{inspect, search};
 
-const MAX_FILE_BYTES: usize = 256 * 1024;
+/// Larger files are reported as too large rather than previewed.
+pub const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 1024;
 const MAX_SCANNED: usize = 4096;
 const MAX_PATH_BYTES: usize = 4096;
@@ -45,8 +46,9 @@ const MAX_SEARCH_SCANNED: usize = 8192;
 const MAX_SEARCH_DIRECTORIES: usize = 256;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const MAX_SEARCH_DEPTH: usize = 16;
+/// Searches return at most this many paths.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-const MAX_SEARCH_RESULTS: usize = 64;
+pub const MAX_SEARCH_RESULTS: usize = 64;
 
 /// The response for a project folder that can't be opened, for both listings and searches.
 pub const UNAVAILABLE: &str = r#"{"status":"unavailable"}"#;
@@ -317,64 +319,4 @@ pub fn search(root: &Path, query: &str) -> Option<String> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn search(_: &Path, query: &str) -> Option<String> {
     valid_search_query(query).then(|| UNAVAILABLE.to_owned())
-}
-
-#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
-mod tests {
-    use super::*;
-    use serde_json::{Value, json};
-    use std::fs;
-
-    fn parse(json: String) -> Value {
-        serde_json::from_str(&json).unwrap()
-    }
-
-    #[test]
-    fn browsing_sorts_folders_first_and_limits_file_previews() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().canonicalize().unwrap();
-        let src = path.join("src");
-        fs::create_dir(&src).unwrap();
-        fs::write(path.join("README"), "Intro").unwrap();
-        fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
-        let data = File::create(src.join("data")).unwrap();
-        data.set_len(MAX_FILE_BYTES as u64).unwrap();
-        let root = Root::open(&path).unwrap();
-        assert_eq!(parse(inspect_root(&root, &[], false)), json!({
-            "status": "directory", "truncated": false,
-            "entries": [{"kind":"directory","name":"src"}, {"kind":"file","name":"README"}]
-        }));
-        let preview = |name: &str| parse(inspect_root(&root, &["src".into(), name.into()], true));
-        assert_eq!(preview("main.rs"), json!({"status":"text","text":"fn main() {}\n"}));
-        assert_eq!(preview("data"), json!({"status":"binary"}));
-        data.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
-        assert_eq!(preview("data"), json!({"status":"tooLarge"}));
-        assert_eq!(preview("missing"), json!({"status":"inaccessible"}));
-    }
-
-    #[test]
-    fn search_ranks_exact_names_above_prefixes_and_skips_dependency_trees() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().canonicalize().unwrap();
-        for dir in ["src", "node_modules"] {
-            fs::create_dir(path.join(dir)).unwrap();
-        }
-        for file in ["src/Main", "main.rs", "domain.rs", "node_modules/main"] {
-            fs::write(path.join(file), "").unwrap();
-        }
-        // One Root per request, as callers use it: a Windows root handle keeps its listing position.
-        let search = |query: &str| parse(search_root(&Root::open(&path).unwrap(), query));
-        assert_eq!(search("MAIN"), json!({
-            "status":"complete", "paths":["src/Main", "main.rs", "domain.rs"]
-        }));
-        assert_eq!(search("src/ma")["paths"], json!(["src/Main"]));
-        for i in 0..MAX_SEARCH_RESULTS {
-            fs::write(path.join(format!("main-{i:02}")), "").unwrap();
-        }
-        let limited = search("main");
-        assert_eq!(limited["status"], "partial");
-        assert_eq!(limited["limit"], "results");
-        assert_eq!(limited["paths"].as_array().unwrap().len(), MAX_SEARCH_RESULTS);
-        assert_eq!(limited["paths"][0], "src/Main");
-    }
 }
