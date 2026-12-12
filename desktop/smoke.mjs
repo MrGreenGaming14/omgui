@@ -225,8 +225,10 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       } finally {
         await native.shutdown(data);
       }
-      await childRun('Desktop composer smoke', electron, ['--disable-background-networking', script, '--composer-only'],
-        electronEnv, 35_000, {processGroup: true});
+      const args = ['--disable-background-networking', '--force-device-scale-factor=1.25', script, '--composer-only'];
+      await childRun('Desktop composer smoke', electron, args, electronEnv, 35_000, {processGroup: true});
+      await childRun('Desktop reopened composer smoke', electron, [...args, '--composer-restart'],
+        electronEnv, 20_000, {processGroup: true});
       console.log('Desktop composer smoke passed: new, project and live effort; model role, Chat mode and Rules; Tab model arguments and live palette');
       return;
     }
@@ -497,7 +499,7 @@ function inPage(action, args) {
       .filter(node => node !== element).map(node => node.textContent).join(' ')).trim() === label);
   const composer = [...document.querySelectorAll('textarea[aria-label="Message"]')].find(visible);
   const harness = main?.querySelector('.composer-harness [role="combobox"]');
-  const sessionPicker = title => [...(main?.querySelectorAll('[aria-label="Session controls"] label') ?? [])]
+  const sessionPicker = title => [...(main?.querySelectorAll('.composer-area label') ?? [])]
     .find(label => label.textContent.trim() === title)?.control;
   const transcript = main?.querySelector('[role="log"][aria-label="Transcript"]');
   const hasMessage = text => visible(transcript) && transcript.innerText.includes(text);

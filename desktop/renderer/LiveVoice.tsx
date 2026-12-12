@@ -178,7 +178,7 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
   const phase = interaction === 'idle' ? 'ended' : status?.phase ?? (interaction === 'stopping' ? 'stopping' : 'connecting');
   const problem = error ?? status?.error;
   const idleTrigger = phase === 'ended' && available
-    ? <Button label="Live voice" variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />}
+    ? <Button label="Live voice" tooltip="Live voice" isIconOnly variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />}
         isDisabled={!transcriptReady} onClick={() => void start()} />
     : null;
   const showPanel = phase !== 'ended' || Boolean(problem);

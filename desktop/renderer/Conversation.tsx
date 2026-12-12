@@ -336,6 +336,7 @@ interface ConversationOptions extends QueuedControls {
   title: string;
   project?: string | null;
   openRules: () => void;
+  commandSearch: ReactNode;
   onControlAccess?: (access: ComposerControlAccess | undefined) => void;
   openChildSession: (id: string) => void;
   harness?: string | null;
@@ -435,7 +436,7 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
-    | 'openRules' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
+    | 'openRules' | 'commandSearch' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
   todos?: Transcript['todos'];
   commands?: Transcript['commands'];
   voice: ReactNode;
@@ -471,6 +472,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const active = completion?.session === id && !isNonlocal ? completion.token : null;
   const effectiveHarness = id ? harness : newSession.harness;
   const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
+  const chatSettings = usePaneSlot();
   const {onControlAccess} = options;
   const publishControls = useCallback((access: ComposerControlAccess | undefined) => {
     setControlAccess(access);
@@ -478,8 +480,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   }, [onControlAccess]);
   const applicableControls = controlAccess?.session === id && controlAccess.state.harness === effectiveHarness &&
     (id || controlAccess.project === (project ?? null)) ? controlAccess : undefined;
-  // The model role picker is an app control, including in releases of omp
-  // that do not register a text-mode /role command.
+  // Handle /role locally when the running omp version doesn't register it.
   const localRole = Boolean(applicableControls?.state.bound &&
     !commands?.some(command => command.name === 'role' || command.aliases?.includes('role')));
   const availableCommands = useMemo(() => effectiveHarness !== 'omp' ? undefined
@@ -704,6 +705,13 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
+      <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls">
+        <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
+        <HStack gap={1} vAlign="center" className="composer-tools">
+          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
+          {options.commandSearch}
+        </HStack>
+      </HStack>
       <ChatComposer
         onSubmit={() => sendDraft()}
         value={draft.text}
@@ -787,13 +795,12 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
               project={project ?? null} onControlAccess={publishControls}
               workspaceRevision={id ? undefined : newSession.workspaceRevision}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
-              voiceTrigger={voiceTrigger} />
+              settingsHost={chatSettings.host} voiceTrigger={voiceTrigger} />
             {options.composerControls}
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
-        sendButton={<HStack gap={1} vAlign="center" wrap="wrap" className="composer-send-actions">
-          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
+        sendButton={<HStack gap={1} paddingInlineEnd={1.5} vAlign="center" wrap="wrap" className="composer-send-actions">
           {working &&
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
             isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
