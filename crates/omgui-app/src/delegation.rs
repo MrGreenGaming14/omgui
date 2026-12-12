@@ -3,6 +3,7 @@ pub(crate) mod admission;
 pub mod child_decisions;
 mod checkout;
 mod launch_review;
+mod resources;
 #[doc(hidden)]
 pub mod session_tools;
 
@@ -158,6 +159,7 @@ pub struct PendingResult { id: String, delivery: Arc<Mutex<Delivery>> }
 
 pub(crate) struct Interop {
     pub host: Option<Arc<HttpHost>>,
+    resources: Option<resources::Resources>,
     callers: HashMap<String, CallCtx>,
     send: mpsc::Sender<Request>,
     pub(crate) starting: Option<String>,
@@ -171,7 +173,7 @@ pub(crate) struct Interop {
 
 impl Interop {
     fn new(send: mpsc::Sender<Request>) -> Self {
-        Self { host: None, callers: Default::default(), send, starting: None, cancelled_start: HashSet::new(), live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
+        Self { host: None, resources: resources::Resources::configured(), callers: Default::default(), send, starting: None, cancelled_start: HashSet::new(), live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), launches: HashMap::new(), session_tools: Default::default() }
     }
 }
 
@@ -413,6 +415,7 @@ impl Interop {
             parent,
             mcp,
         };
+        if let Some(resources) = &mut self.resources { resources.register(config, &ctx); }
         self.callers.insert(ctx.session_id.clone(), ctx.clone());
         if mcp && let Some(host) = &self.host {
             host.forget(&ctx.session_id);
@@ -425,6 +428,7 @@ impl Interop {
 
     fn forget(&mut self, session: &str) {
         self.callers.remove(session);
+        if let Some(resources) = &mut self.resources { resources.forget(session); }
         if let Some(host) = &self.host { host.forget(session); }
     }
 
@@ -569,7 +573,13 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Effects::none()))
             }
-            Operation::Workload => Ok((Reply::Workload(Ok(app.state.admission.status())), Effects::none())),
+            Operation::Workload => {
+                let mut status = app.state.admission.status();
+                if let Some(resources) = &app.state.interop.resources {
+                    status["resources"] = resources.status();
+                }
+                Ok((Reply::Workload(Ok(status)), Effects::none()))
+            }
             Operation::Delegate(args) => start(app, &request.session, args, "delegate", policy, access),
             Operation::Subagent(args) => {
                 let harness = subagent_harness(app, &request.session)?;

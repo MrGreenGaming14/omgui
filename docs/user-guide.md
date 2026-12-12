@@ -68,6 +68,10 @@ On Linux with cgroup v2 and systemd user delegation, protection starts with the 
 
 Background delegation and Jam launches observe Linux memory pressure. **Normal** and **Watch** admit work. A sustained shortage or a new workload OOM kill enters **Hold**. The default is shadow mode: the Process Manager shows the state, but launches continue. Start OMGUI with `OMGUI_PRESSURE_MODE=enforce` to queue launches during Hold. Use the `workload_status` agent tool for measurements and thresholds. This does not schedule native workers launched inside a harness.
 
+To try shared Rust file outlines, start OMGUI with `OMGUI_BROKER_RUST_ANALYZER` set to the absolute path of a trusted `rust-analyzer` executable. This is off by default. In a local, non-delegated Full access session with interop enabled, ask the agent to use `rust_symbols` with a relative `.rs` path inside the session folder. The tool reads the saved file, not unsaved editor changes. It does not replace the harness’s own `lsp` tool or control language servers launched outside the broker.
+
+Sessions in the same canonical folder share one analyzer. Another folder can replace it when idle; while it is in use, a request from a different folder returns busy. The analyzer expires after one minute idle. `workload_status` reports aggregate pool counts, not file or session names. Under enforced **Hold**, cold starts are refused; retry after recovery.
+
 Task counts are separate emergency limits, not a measure of memory pressure. `OMGUI_INSTANCE_PIDS_MAX` (default 8192) sets the app ceiling, subject to the ancestor budget; `OMGUI_WORKLOAD_PIDS_MAX` (default 1024, at most half the aggregate) limits one workload and its descendants. Set positive integer values before starting the app. Lower ancestor limits still apply.
 
 **Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. Admission holds do not interrupt running sessions.

@@ -303,7 +303,14 @@ impl Application {
         let mut tools = self.interop_tools();
         tools.push(child_decisions::question_spec(&self.0.orchestration.state.locked().interop.send));
         let app = Arc::downgrade(&self.0);
+        if self.0.orchestration.state.locked().interop.resources.is_some() {
+            tools.push(super::resources::spec(app.clone()));
+        }
         ToolServer::new(tools, "loa").with_tool_filter(move |name, ctx| match name {
+            super::resources::TOOL => ctx.is_some_and(|ctx| app.upgrade().is_some_and(|app| {
+                let state = app.orchestration.state.locked();
+                state.interop.resources.as_ref().is_some_and(|resources| resources.allows(&ctx.session_id))
+            })),
             "subagent" => ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent),
             "task_question" => ctx.is_some_and(|ctx| app.upgrade().is_some_and(|app| {
                 let state = app.orchestration.state.locked();
@@ -371,6 +378,9 @@ impl Application {
                 state.interop.delegated_tools(harness)
             } else { state.interop.session_tools(harness) };
             config.host_tools.extend(tools);
+            if state.interop.resources.as_ref().is_some_and(|resources| resources.allows(&config.session_id)) {
+                config.host_tools.push(super::resources::spec(Arc::downgrade(&self.0)));
+            }
         }
     }
 
@@ -560,6 +570,7 @@ impl Application {
     pub fn shutdown_orchestration(&self) {
         self.with_orchestration(|runtime| {
             runtime.state.admission.stopped = true;
+            if let Some(resources) = &mut runtime.state.interop.resources { resources.shutdown(); }
             jam::shutdown(runtime);
             // Parent closure settles delegated jobs and their waiters. Jam's saved runs resume next boot.
             runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));
