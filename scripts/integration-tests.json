@@ -21,7 +21,7 @@
   },
   {
     "id": "omgui-app:jam_board",
-    "covers": "Board membership, private discussions, notices, persistence and delegated approvals.",
+    "covers": "Board membership, private discussions, notices, persistence, delegated approvals and history visibility during failed launches.",
     "inputs": ["crates/omgui-app/tests/common/mod.rs"]
   },
   {

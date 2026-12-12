@@ -22,6 +22,7 @@ jobs:
       rust: ${{ steps.scope.outputs.rust }}
       go: ${{ steps.scope.outputs.go }}
       electron: ${{ steps.scope.outputs.electron }}
+      native: ${{ steps.scope.outputs.native }}
       theme: ${{ steps.scope.outputs.theme }}
       integrations: ${{ steps.scope.outputs.integrations }}
     steps:
@@ -96,8 +97,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        include:
+          - {os: ubuntu-24.04, platform: linux}
+          - {os: windows-latest, platform: windows}
     runs-on: ${{ matrix.os }}
+    env:
+      NATIVE_TESTS: ${{ fromJSON(needs.setup.outputs.native)[matrix.platform] }}
     defaults:
       run:
         working-directory: desktop
@@ -106,6 +111,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+        if: env.NATIVE_TESTS != 'none'
         with:
           cache-key: electron-addon-ci
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -118,11 +124,19 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - name: Check standalone native addon dependencies
+        if: env.NATIVE_TESTS != 'none'
         working-directory: .
         run: python scripts/ci-rust.py addon --check-only
       - run: npm ci
+      - name: Validate native test inputs
+        if: runner.os == 'Linux'
+        working-directory: .
+        shell: bash
+        run: python3 scripts/ci_electron.py | node desktop/check-native-inputs.mjs
       - run: npm run typecheck
+      - run: npm run test:unit
       - name: Fingerprint the CI native addon
+        if: env.NATIVE_TESTS != 'none'
         id: addon-key
         working-directory: .
         shell: bash
@@ -145,14 +159,24 @@ jobs:
           )
           echo "key=electron-addon-ci-${RUNNER_OS}-${RUNNER_ARCH}-${inputs%% *}" >> "$GITHUB_OUTPUT"
       - name: Restore native addon
+        if: env.NATIVE_TESTS != 'none'
         id: addon
         uses: actions/cache/restore@v4
         with:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native/omgui_app.node
-      - if: steps.addon.outputs.cache-hit != 'true'
+      - if: env.NATIVE_TESTS != 'none' && steps.addon.outputs.cache-hit != 'true'
         run: npm run build:native -- --profile ci
-      - run: npm test
+      - name: Run native integration tests
+        if: env.NATIVE_TESTS != 'none'
+        shell: bash
+        run: |
+          if [[ "$NATIVE_TESTS" == native/* ]]; then
+            read -ra tests <<< "$NATIVE_TESTS"
+            node --test "${tests[@]}"
+          else
+            npm run test:native
+          fi
       - run: npm run build
       - name: Save tested native addon
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'

@@ -2,6 +2,7 @@
 
 import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
@@ -411,8 +412,10 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
   if (role === 'assistant') return <AssistantMarkdown text={text} sessionId={sessionId} />;
   if (role === 'irc') return (
     <VStack as="section" aria-label="IRC message" className="transcript-irc" gap={1} padding={3}>
-      <Text type="code" weight="semibold" color="secondary">IRC message</Text>
-      <Text as="p" type="code" style={plainStyle} data-transcript-message="">{text}</Text>
+      <Collapsible key={autoExpandPreview ? 'latest' : 'history'} defaultIsOpen={autoExpandPreview} chevronPosition="start"
+        trigger={<Text type="code" weight="semibold" color="secondary">IRC message</Text>}>
+        <Text as="p" type="code" style={plainStyle} data-transcript-message="">{text}</Text>
+      </Collapsible>
     </VStack>
   );
   if (activity) return <ActivityRow activity={activity} text={text} sessionId={sessionId}

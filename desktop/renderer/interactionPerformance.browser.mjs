@@ -191,6 +191,17 @@ if (process.versions.electron) {
     assert.ok(await run(`call(0).scrollWidth === call(0).clientWidth && call(0).scrollHeight > call(0).clientHeight
       && call(0).textContent === 'x'.repeat(5000)`), 'long unbroken results wrap without a second disclosure');
 
+    await run(`showMessages('irc', 'irc'); settle()`);
+    assert.deepEqual(await run('visibleIrc()'), ['Message 2'], 'only the latest IRC body is visible in loaded history');
+    await run(`showMessages('irc', 'irc', 'irc'); settle()`);
+    assert.deepEqual(await run('visibleIrc()'), ['Message 3'], 'a new IRC message folds its predecessor');
+    await run(`showMessages('irc', 'irc', 'irc', 'assistant'); settle()`);
+    assert.deepEqual(await run('visibleIrc()'), [], 'an assistant response folds the last IRC message');
+    await run(`$('.transcript-irc button').click(); settle()`);
+    assert.deepEqual(await run('visibleIrc()'), ['Message 1'], 'older messages can be opened individually');
+    await run(`$('.transcript-irc button').click(); settle()`);
+    assert.deepEqual(await run('visibleIrc()'), []);
+
     await run(`showComposer('ultrathink ' + 'a line of text\\n'.repeat(24)); settle()`);
     const sizes = await run(`(() => {
       const input = $('.composer-input'), mirror = $('.composer-keyword-mirror');
@@ -231,6 +242,7 @@ if (process.versions.electron) {
         import {NotesPanel} from './renderer/NotesPanel';
         import {ToolPreview} from './renderer/ToolPreview';
         import {MessageContent} from './renderer/ConversationContent';
+        import {isLatestIrc} from './renderer/transcriptModel';
         import {ComposerTextarea} from './renderer/ComposerTextarea';
         import './renderer/workspace.css';
 
@@ -304,6 +316,13 @@ if (process.versions.electron) {
         window.showText = output => edit(() => preview.render(
           <ToolPreview kind="text" output={output} live={false} animateInitially={false} />));
         window.call = index => document.querySelectorAll('#preview .transcript-activity-preview')[index];
+        window.showMessages = (...roles) => {
+          const messages = roles.map((role, index) => ({role, text: 'Message ' + (index + 1)}));
+          edit(() => preview.render(messages.map((message, index) =>
+            <MessageContent key={message.text} {...message} autoExpandPreview={isLatestIrc(messages, index)} />)));
+        };
+        window.visibleIrc = () => Array.from(document.querySelectorAll('.transcript-irc [data-transcript-message]'))
+          .filter(body => body.checkVisibility()).map(body => body.textContent);
         window.showCalls = (count, status = 'streaming') => {
           const text = Array.from({length: count}, (_, i) => 'line ' + i + '\\n').join('');
           edit(() => preview.render(['search', 'file'].map(kind => <MessageContent key={kind} role="tool"
