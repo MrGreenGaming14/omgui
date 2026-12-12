@@ -96,6 +96,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
+      - uses: ./.github/actions/rust/cache
         with:
           cache-key: release
           save-cache: 'true'

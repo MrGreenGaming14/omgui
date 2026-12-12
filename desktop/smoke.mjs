@@ -118,6 +118,7 @@ async function launch() {
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
       ...(usageOnly ? {OMGUI_SMOKE_USAGE: '1'} : {}),
+      ...(process.argv.includes('--themes-only') ? {OMGUI_SMOKE_THEMES: '1'} : {}),
       XDG_RUNTIME_DIR: join(root, 'runtime'),
       // Exercise offline usage and update states without contacting release feeds.
       HTTPS_PROXY: 'http://127.0.0.1:1',
