@@ -195,6 +195,42 @@ async fn plan_mode_denies_tool_approvals_until_the_plan_is_approved() {
     assert_eq!(adapter.seen.modes.lock().unwrap().as_slice(), [SessionMode::Normal]);
 }
 
+#[test]
+fn plan_step_ignores_harness_todos_and_editor_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let writer = lib.create("p1").unwrap().writer;
+    let dom = || writer.with_dom(Dom::clone);
+    let root = writer.commit(Draft::insert(NodeId::DOCUMENT, K::Session,
+        [(attr::ID, "p1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))], "")).unwrap().node;
+    // An omp todo snapshot is a harness todo, not a plan step.
+    writer.commit(Draft::insert(root, K::Todo, [(attr::STATE, Value::from("in_progress"))], "Investigate the parser")).unwrap();
+    assert_eq!(plan::open_step(&dom()), None, "harness todos must not raise a plan review");
+    let step = plan::ensure_step(&dom(), writer.as_ref()).unwrap();
+    assert_eq!(plan::open_step(&dom()), Some(step));
+    assert_eq!(dom().get(step).unwrap().str_attr(attr::ORIGIN), Some("plan"));
+    // A harness todo added later must not hide the app's step.
+    writer.commit(Draft::insert(root, K::Todo, [(attr::STATE, Value::from("in_progress"))], "Write tests")).unwrap();
+    assert_eq!(plan::open_step(&dom()), Some(step));
+    assert_eq!(plan::ensure_step(&dom(), writer.as_ref()).unwrap(), step, "ensure_step keeps one open step");
+    // Journals written before the origin marker are recognized by their fixed texts.
+    let legacy = writer.commit(Draft::insert(root, K::Todo, [(attr::STATE, Value::from("in_progress"))], "Revise the plan")).unwrap().node;
+    assert_eq!(plan::open_step(&dom()), Some(legacy));
+    writer.commit(Draft::set(legacy, attr::STATE, "done")).unwrap();
+    // omp journals its free-text editor as a plan decision with an explicit option list.
+    let turn = writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "running")], "")).unwrap().node;
+    let editor = writer.commit(Draft::insert(turn, K::Decision,
+        [(attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")), (attr::OPTIONS, Value::List(Vec::new()))], "Edit")).unwrap().node;
+    assert!(!plan::is_app_plan(&dom(), editor), "an editor request is not an app plan review");
+    let review = plan::submit(writer.as_ref(), root, step, "1. Do it").unwrap();
+    assert!(plan::is_app_plan(&dom(), review));
+    plan::end(&dom(), writer.as_ref()).unwrap();
+    let dom = dom();
+    assert_eq!(dom.root().unwrap().str_attr(attr::MODE), Some("normal"));
+    assert_eq!(dom.get(review).unwrap().str_attr(attr::STATUS), Some("cancelled"));
+    assert_eq!(dom.get(editor).unwrap().str_attr(attr::STATUS), Some("waiting"), "only app reviews are cancelled");
+}
+
 #[tokio::test]
 async fn compaction_and_the_advisor_use_the_small_model() {
     let dir = tempfile::tempdir().unwrap();

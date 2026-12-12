@@ -931,6 +931,60 @@ async fn omp_mcp_plugin_dirs_follow_the_installed_help() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn omp_interop_probe_retries_failure_and_caches_negative_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("omp");
+    std::fs::write(dir.path().join("help-plain"), format!("{DELEGATION_HELP}\n")).unwrap();
+    std::fs::write(dir.path().join("help-plugin"), format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n")).unwrap();
+    let root = dir.path().display().to_string().replace('\\', "/").replace('\'', "'\\''");
+    omgui_util::exec::write_executable(&program, format!(r#"#!/bin/sh
+dir='{root}'
+case "$1" in
+    --version) printf '%s\n' '19.5.0' ;;
+    --help)
+        printf 'x' >> "$dir/help-count"
+        case "$(cat "$dir/help-mode")" in
+            fail) printf '%s\n' 'probe failed' >&2; exit 1 ;;
+            plugin) exec cat "$dir/help-plugin" ;;
+            *) exec cat "$dir/help-plain" ;;
+        esac
+        ;;
+    *) exit 88 ;;
+esac
+"#)).unwrap();
+    let mode = dir.path().join("help-mode");
+    let probes = || std::fs::read_to_string(dir.path().join("help-count")).map_or(0, |text| text.len());
+    std::fs::write(&mode, "fail").unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig { executable: program, ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
+
+    // Concurrent launch preparations wait for one detection instead of spawning their own.
+    futures::join!(adapter.ensure_capabilities(), adapter.ensure_capabilities());
+    assert_eq!(probes(), 1, "concurrent launches share one probe");
+    assert!(!adapter.capabilities().has(Feature::McpPluginDirs));
+
+    // A later launch retries a failed probe; successful support (including none) is cached.
+    std::fs::write(&mode, "plain").unwrap();
+    adapter.ensure_capabilities().await;
+    assert_eq!(probes(), 2, "a failed probe is retried on the next launch");
+    assert!(!adapter.delegation_access().is_empty(), "a successful probe records delegation support");
+    assert!(!adapter.capabilities().has(Feature::McpPluginDirs), "no plugin support is a successful result");
+    adapter.ensure_capabilities().await;
+    assert_eq!(probes(), 2, "a warm launch spawns no probe");
+
+    // Explicit availability refreshes detection; the lazy hook reuses its result.
+    assert!(adapter.availability().await.is_ready());
+    assert_eq!(probes(), 3);
+    assert!(adapter.availability().await.is_ready());
+    assert_eq!(probes(), 4, "an explicit probe always refreshes");
+    std::fs::write(&mode, "plugin").unwrap();
+    assert!(adapter.availability().await.is_ready());
+    assert!(adapter.capabilities().has(Feature::McpPluginDirs), "plugin support follows the installed help");
+    adapter.ensure_capabilities().await;
+    assert_eq!(probes(), 5, "a warm launch reuses the refreshed result");
+}
+
 #[tokio::test]
 async fn delegated_omp_refuses_app_mcp() {
     let dir = tempfile::tempdir().unwrap();
