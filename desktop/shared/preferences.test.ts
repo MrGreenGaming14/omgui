@@ -27,7 +27,11 @@ test('rule edits reject oversized UTF-8 text and invalid delete revisions', () =
 });
 
 test('settings IPC accepts discrete field edits only and validates numeric ranges', () => {
-  for (const value of [19, 241, 64.5, NaN, '64']) {
+  for (const value of [20, 240, 241, 480]) {
+    const edit = {kind: 'chatLineLength', value};
+    assert.deepEqual(requests.preferencesEditSetting.parse([edit]), [edit]);
+  }
+  for (const value of [19, 481, 64.5, NaN, '64']) {
     assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value}]), /preference change/);
   }
   assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'colorScheme', value: 'sepia'}]), /preference change/);

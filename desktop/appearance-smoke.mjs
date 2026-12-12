@@ -38,15 +38,15 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
       const field = settingsField(label);
       return ready(field) && field.value === value;
     }, label, value);
-  const focusSelect = async label => {
-    const tabStops = await expectPage(contents, `the ${label} select`, ({ready, settings, settingsField}, label) =>
+  const focusField = async label => {
+    const tabStops = await expectPage(contents, `the ${label} field`, ({ready, settings, settingsField}, label) =>
       ready(settingsField(label)) && settings.querySelectorAll('input, select, button, a[href], [tabindex]').length, label);
     for (let index = 0; index <= tabStops; index++) {
       if (await evaluate(contents, ({settingsField}, label) => document.activeElement === settingsField(label), label)) return;
       pressKey(contents, 'Tab');
       await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(resolve))');
     }
-    assert.fail(`Could not reach the ${label} select with Tab`);
+    assert.fail(`Could not reach the ${label} field with Tab`);
   };
   const selectTheme = async theme => {
     mouseClick(contents, await expectPage(contents, 'theme selector', ({point, settingsField}) => point(settingsField('Theme'))));
@@ -63,8 +63,12 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
     : `the reading column to narrow below ${narrowerThan}px`, chatPaint, chat.reply, scale, narrowerThan);
   const expectDraft = async () => assert.equal((await paint()).draft, draft, 'The unsent draft must stay in the same conversation');
   const editLength = async value => {
-    mouseClick(contents, await expectPage(contents, 'the line length editor', ({point, settingsField}) => point(settingsField('Chat line length'))));
+    await focusField('Chat line length');
     pressKey(contents, 'A', ['control']);
+    await expectPage(contents, 'the entire line length selected', ({settingsField}) => {
+      const field = settingsField('Chat line length');
+      return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+    });
     await contents.insertText(value);
     await expectField('Chat line length', value);
   };
@@ -107,6 +111,20 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
     assert.equal(reset.column, enlarged.column, 'Reset must leave the persisted reading width alone');
     assert.equal(reset.inputWidth, enlarged.inputWidth, 'Reset must leave the composer width alone');
     await screenshot(contents, 'appearance-reset');
+
+    await openAppearance('100');
+    await editLength('480');
+    await clickButton(contents, 'Apply line length', 'settings');
+    await expectPage(contents, '480 characters applied', ({settings}) => settings.innerText.includes('Chat line length applied: 480'));
+    await close();
+    await closed();
+    await expectPage(contents, 'the wider transcript and composer share both edges without overflow',
+      ({composer, transcript}, previousWidth) => {
+        const chat = transcript.getBoundingClientRect();
+        const input = composer.closest('.composer-area').getBoundingClientRect();
+        return chat.width > previousWidth && Math.abs(chat.left - input.left) < 1 && Math.abs(chat.right - input.right) < 1 &&
+          document.documentElement.scrollWidth <= innerWidth;
+      }, reset.column);
     return;
   }
 
@@ -119,7 +137,7 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   const baseline = await paint();
   await screenshot(contents, 'appearance-100');
   await openAppearance('100');
-  await focusSelect('Text size');
+  await focusField('Text size');
   pressKey(contents, 'End');
   await expectField('Text size', '200');
   const enlarged = await paint();
@@ -139,7 +157,7 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   const beforeWidth = await paint();
   await editLength('32');
   await unapplied();
-  await focusSelect('Reduce motion');
+  await focusField('Reduce motion');
   pressKey(contents, 'Down');
   await expectField('Reduce motion', 'true');
   await expectPage(contents, 'setting-specific motion feedback', ({settings}) =>

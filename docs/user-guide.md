@@ -234,7 +234,9 @@ Choose **Aurora Glass** for dark graphite panes with frosted controls and subtle
 
 In Electron, change **Text size** to make the open transcript and message draft easier to read. Choose a percentage with the keyboard or pointer; it takes effect immediately and is remembered across launches and profiles. **Reset text size** returns to 100% without changing the theme, motion, or chat line length.
 
-In Electron, **Chat line length** changes the reading width independently of text size. Select **Apply line length** to save your edit. If you leave **Appearance** in Settings with an unapplied edit, choose **Apply**, **Discard**, or **Continue editing**. Your draft message and any settings you already saved stay as they are.
+In Electron, **Chat line length** sets the reading width independently of text size. Enter 20–480 characters and select **Apply line length**. The transcript and composer fit the available pane even when the window is narrower. **Reset line length** restores the theme default.
+
+If you leave **Appearance** with an unapplied edit, choose **Apply**, **Discard**, or **Continue editing**. Your draft message and any settings you already saved stay as they are.
 
 In the Rust app, **Appearance → Chat transcript** also offers **Chat line length**. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
