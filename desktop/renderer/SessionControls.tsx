@@ -74,7 +74,8 @@ const permissionCopy: Record<string, [string, string]> = {
 };
 const ceilingLabels: Record<string, string> = {'read-only': 'Read-only', ask: 'Ask', edits: 'Edits', full: 'Full'};
 
-type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue'> & {
+type PickerProps = Pick<ComponentProps<typeof Selector>,
+  'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue' | 'onKeyDownCapture'> & {
   value: string;
   onChange: (value: string) => void;
 };
@@ -131,10 +132,14 @@ function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
 }
 
 function permissionLabel(id: string) { return permissionCopy[id]?.[0] ?? id; }
-function permissionOption(id: string, harness: string) {
-  const description = harness === 'antigravity' && id === 'auto'
-    ? 'Antigravity’s most permissive mode; tools can run without asking'
-    : permissionCopy[id]?.[1];
+function permissionOption(id: string, harness: string, isDraft: boolean) {
+  let description = permissionCopy[id]?.[1];
+  if (harness === 'omp' && id === 'yolo') {
+    const applies = isDraft ? 'For this new chat only.' : 'For this chat only, from your next message.';
+    description = `${description}. ${applies} The default for other existing and future OMP chats is unchanged.`;
+  } else if (harness === 'antigravity' && id === 'auto') {
+    description = 'Antigravity’s most permissive mode; tools can run without asking';
+  }
   return {value: id, label: permissionLabel(id), description};
 }
 
@@ -353,9 +358,14 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     const permission = isDraft ? draft?.permission : state.permission;
     const inheritedPermission = isDraft && state.permission ? permissionLabel(state.permission) : undefined;
     const permissionDefault = inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
-    const permissions = state.permissions.map(id => permissionOption(id, state.harness));
-    if (permission && !state.permissions.includes(permission)) permissions.unshift(permissionOption(permission, state.harness));
-    if (isDraft || !permission) permissions.unshift({value: emptyChoice, label: permissionDefault, description: ''});
+    const permissions = state.permissions.map(id => permissionOption(id, state.harness, isDraft));
+    if (permission && !state.permissions.includes(permission)) permissions.unshift(permissionOption(permission, state.harness, isDraft));
+    if (isDraft || !permission) permissions.unshift({
+      value: emptyChoice, label: permissionDefault,
+      description: state.harness === 'omp'
+        ? 'The saved OMP default applies to existing and future OMP chats without a chat-specific choice.'
+        : '',
+    });
     return {permission, inheritedPermission, permissions};
   }, [state, draft?.permission, isDraft]);
 
@@ -414,6 +424,16 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     ) : showPermissions && permissionList ? (
       <ControlPicker key="permissions" label="Permissions" icon={<ComposerIcon name="shield" />} options={permissionList.permissions}
         inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice} isDisabled={disabled}
+        renderOption={state.harness === 'omp' ? option => <SelectorOption label={option.label ?? option.value}
+          description={option.description && <Text as="span" type="inherit" textWrap="wrap">{option.description}</Text>} /> : undefined}
+        onKeyDownCapture={state.harness === 'omp' ? event => {
+          // Closed typeahead commits immediately, bypassing the scope disclosure.
+          if (event.currentTarget.getAttribute('aria-expanded') === 'false' && event.key.length === 1 &&
+              event.key !== ' ' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        } : undefined}
         onChange={value => void change('permission', value ?? undefined)} />
     ) : null
   ) : null;
