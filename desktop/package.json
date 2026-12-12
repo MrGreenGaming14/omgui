@@ -15,24 +15,30 @@
     "test:unit": "node --import tsx --test \"{host,shared,renderer}/**/*.test.{ts,tsx}\"",
     "test:native": "node --test native/test.mjs \"native/*.test.mjs\"",
     "build": "node build.mjs && npx --no -- astryx doctor --built dist/renderer",
+    "dev": "node build.mjs && electron . --omgui-fast-refresh",
     "start": "electron .",
     "smoke": "node smoke.mjs"
   },
   "dependencies": {
     "@astryxdesign/core": "0.7.19",
     "@astryxdesign/theme-neutral": "0.7.19",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "@fontsource/noto-color-emoji": "5.3.4",
     "@stylexjs/stylex": "0.19.2",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "temml": "0.14.1"
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.7.19",
     "@types/node": "22.15.30",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
     "electron": "45.7.0",
     "esbuild": "0.28.2",
     "tsx": "4.23.15",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vite": "8.4.2"
   }
 }

@@ -1,152 +1,160 @@
-import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject} from 'react';
+import {createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
-import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
+import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatSystemMessage} from '@astryxdesign/core/Chat';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {useClipboard} from '@astryxdesign/core/hooks';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
+import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
+import type {ProjectWorkspace} from '../shared/projects';
+import type {AgentItem} from '../shared/sessionActivity';
+import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
+import type {VoiceTurn} from '../shared/voice';
 import {MessageContent} from './ConversationContent';
-import {DecisionCard} from './DecisionCard';
+import {DecisionCards} from './DecisionCard';
+import {JamProgramReviews} from './JamProgramReviews';
 import type {Tile} from './tiling/model';
-import {SessionControls} from './SessionControls';
+import {SessionControls, type ComposerControlAccess} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
+import {ComposerGlow} from './ComposerGlow';
+import type {VoiceSignal} from './voicePeer';
+import {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from './liveVoiceTranscript';
 import {PastedImage} from './PastedImage';
-import {ImageInspector} from './ImageInspector';
-import {activeImages, changeDraftText, imageColor, imageTokens, pasteImages, removeImage, type Draft} from './promptDraft';
+import {ChatImage} from './ImageInspector';
+import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
+import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
-import {AttachImages} from './AttachImages';
+import {commandSuggestions, completionInsertion, draftModelCommand, draftModelCommands, draftModelSelection,
+  modelArgumentSuggestions, modelRoleCommand, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
+import {mentionCompletion, mentionTrigger, projectMention, useProjectSuggestions} from './composerMentions';
+import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggestions';
+import './composerSuggestions.css';
+import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
-import {ComposerStatus} from './ComposerStatus';
+import type {SessionChangeFeed} from './sessionChanges';
+import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {reconcileOutgoing, type Outgoing} from './outgoing';
+import {ComposerStatus, Elapsed} from './ComposerStatus';
+import {ComposerIcon} from './ComposerIcons';
+import {useConversationFind} from './ConversationFind';
+import {copyTranscriptMath} from './transcriptMathCopy';
+import {errorMessage, useSessionActivity} from './sessionActivityModel';
 
-interface TranscriptRead {
-  id: string | null;
-  data?: Transcript;
-  error?: string;
-  revision?: number;
-  startedAt?: number;
-}
+type Todo = NonNullable<Transcript['todos']>[number];
 
-function sameTranscript(previous: Transcript, next: Transcript) {
-  return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
-    && previous.disconnect === next.disconnect
-    && previous.composerActivity?.kind === next.composerActivity?.kind
-    && previous.composerActivity?.detail === next.composerActivity?.detail
-    && previous.messages.length === next.messages.length
-    && previous.messages.every((message, index) => {
-      const other = next.messages[index];
-      const a = message.activity;
-      const b = other.activity;
-      return message.id === other.id && message.role === other.role && message.text === other.text
-        && a?.kind === b?.kind && a?.label === b?.label && a?.status === b?.status && a?.durationMs === b?.durationMs
-        && message.images?.length === other.images?.length
-        && (!message.images || message.images.every((image, i) =>
-          image.key === other.images![i].key && image.label === other.images![i].label));
-    })
-    && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
-}
+const todoStatus: Record<Todo['state'], string> = {
+  pending: 'Pending',
+  in_progress: 'In progress',
+  done: 'Done',
+  blocked: 'Blocked',
+  cancelled: 'Cancelled',
+};
 
-function useTranscript(id: string | null, revision: number, sending: boolean) {
-  const [read, setRead] = useState<TranscriptRead>(() => ({id}));
-  // The projection does not expose turn timestamps. Remember when we first
-  // observed this prompt running so reselecting its session does not reset it.
-  const [starts] = useState(() => new Map<string, {prompt: string | undefined; at: number}>());
-  const current: TranscriptRead = read.id === id ? read : {id};
-  if (current !== read) setRead(current);
-  useEffect(() => {
-    if (!id) return;
-    const session = id;
-    let cancelled = false;
-    let inFlight = false;
-    let timer: number | undefined;
-    async function refresh() {
-      if (cancelled || inFlight) return;
-      clearTimeout(timer);
-      inFlight = true;
-      let working = sending;
-      try {
-        const data = await window.omgui.transcript(session);
-        working ||= data.working;
-        if (!cancelled) {
-          let lastPrompt: string | undefined;
-          for (let index = data.messages.length - 1; index >= 0; index--) {
-            const message = data.messages[index];
-            if (message.role !== 'user') continue;
-            lastPrompt = message.id;
-            break;
-          }
-          let startedAt: number | undefined;
-          if (data.working) {
-            const start = starts.get(session);
-            if (start && start.prompt === lastPrompt) {
-              startedAt = start.at;
-            } else {
-              startedAt = performance.now();
-              starts.set(session, {prompt: lastPrompt, at: startedAt});
-            }
-          } else {
-            starts.delete(session);
-          }
-          setRead(previous => {
-            if (previous.id !== session) return previous;
-            const changed = !previous.data || !sameTranscript(previous.data, data);
-            return !changed && !previous.error && previous.revision === revision
-              ? previous : {id: session, data: changed ? data : previous.data, revision, startedAt};
-          });
-        }
-      } catch (error) {
-        const message = error instanceof Error && error.message ? error.message : 'The desktop service did not respond.';
-        if (!cancelled) setRead(previous => previous.id !== session || previous.error === message && previous.revision === revision
-          ? previous : {...previous, error: message, revision});
-      } finally {
-        inFlight = false;
-        if (!cancelled) timer = window.setTimeout(refresh, document.hidden ? 5000 : working ? 400 : 2500);
-      }
-    }
-    void refresh();
-    window.addEventListener('focus', refresh);
+const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['todos']}) {
+  if (!todos?.length) return null;
+
+  const done = todos.reduce((count, todo) => count + Number(todo.state === 'done'), 0);
+  return (
+    <details className="session-todos" open>
+      <summary>
+        <Text type="supporting" weight="semibold">Session todos</Text>
+        <Text type="supporting" color="secondary"> · {done} of {todos.length} done</Text>
+      </summary>
+      <ul className="todo-list" aria-label="Session todos" role="list">
+        {todos.map(({id, text, state, phase}) => (
+          <li key={id}>
+            <Text as="p" type="supporting">{text}</Text>
+            <Text as="p" type="supporting" color="secondary">
+              <Text type="inherit" className="todo-status" data-state={state}>{todoStatus[state]}</Text>
+              {phase && <> · Phase: {phase}</>}
+            </Text>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+});
+
+function useTranscript(id: string | null, revision: number, sending: boolean, changes: SessionChangeFeed, store: TranscriptStore) {
+  const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useLayoutEffect(() => {
+    const unsubscribe = changes.subscribe(store.invalidate);
     return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      window.removeEventListener('focus', refresh);
+      unsubscribe();
+      store.select(null, 0, false);
     };
-  }, [id, revision, sending, starts]);
-  return current;
+  }, [changes, store]);
+  useLayoutEffect(() => { store.select(id, revision, sending); }, [id, revision, sending, store]);
+  const cached = selected.id === id ? undefined : store.getCached(id, revision);
+  const read: TranscriptRead = selected.id === id ? selected : cached ? {...cached, revalidating: true} : {id};
+  return {read, retry: store.refresh};
 }
 
 export type QueuedAction = 'edit' | 'cancel';
 
 type QueuedControls = {
-  queued?: ReadonlyMap<string, {withdrawal?: {action: QueuedAction}}>;
+  queued?: ReadonlyMap<string, {draft: Draft; withdrawal?: {action: QueuedAction}}>;
   withdrawQueued: (sessionId: string, rowId: string, action: QueuedAction) => void;
 };
 
-const Message = memo(function Message({id, sessionId, role, text, images, activity, withdrawQueued, withdrawing}:
-  Transcript['messages'][number] & {
-    sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
-  }) {
-  if (role === 'queued') return (
+function FileChipIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" {...props}>
+    <path d="M6 3h8l4 4v14H6z M14 3v5h4" />
+  </svg>;
+}
+
+function CopyMessageButton({text}: {text: string}) {
+  const {copy, isCopied} = useClipboard({announce: 'Message copied'});
+  return <Button label="Copy message" size="sm" variant="ghost"
+    icon={<Icon icon={isCopied ? 'check' : 'copy'} size="sm" />}
+    onClick={() => void copy(text)} />;
+}
+
+function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Transcript['messages'][number] & {
+  draft?: Draft; onWithdraw?: (action: QueuedAction) => void; withdrawing?: boolean;
+}) {
+  const images = draft && activeImages(draft);
+  return (
     <ChatMessage sender="user">
       <ChatMessageBubble className="user-bubble queued-bubble">
         <VStack gap={1}>
-          <Text type="supporting" weight="semibold" color="secondary">Queued · Not sent yet</Text>
-          <MessageContent role={role} text={text} />
-          {withdrawQueued && <HStack gap={1} wrap="wrap">
+          <Text type="supporting" weight="semibold" color="secondary">{role === 'sending' ? 'Sending…' : 'Queued · Not sent yet'}</Text>
+          {text && <MessageContent role={role} text={text} />}
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" className="sent-images">
+            {images.map(({file, number}) => <ChatImage key={number} name={`Image #${number}`} file={file} />)}
+          </HStack>}
+          {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
+            {files.map((file, index) => (
+              <Token key={`${file.name}:${index}`} size="sm" label={file.name}
+                icon={<Icon icon={FileChipIcon} size="sm" />}
+                endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
+            ))}
+          </HStack>}
+          {onWithdraw && <HStack gap={1} wrap="wrap">
             <Button label="Edit" aria-label="Edit queued message" size="sm" variant="ghost"
-              isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'edit')} />
+              isDisabled={withdrawing} onClick={() => onWithdraw('edit')} />
             <Button label="Cancel" aria-label="Cancel queued message" size="sm" variant="ghost"
-              isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'cancel')} />
+              isDisabled={withdrawing} onClick={() => onWithdraw('cancel')} />
           </HStack>}
         </VStack>
       </ChatMessageBubble>
     </ChatMessage>
   );
+}
+
+const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working}:
+  Transcript['messages'][number] & {
+    sessionId: string; autoExpandPreview: boolean; working: boolean;
+  }) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -167,15 +175,21 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
     return (
       <ChatMessage sender="user">
         <ChatMessageBubble className="user-bubble">
-          {parts ? <Text as="p" display="block" className="sent-image-text">{parts}{text.slice(end)}</Text>
+          {parts ? <Text as="p" display="block" className="sent-image-text" data-transcript-message="">{parts}{text.slice(end)}</Text>
             : text && <MessageContent role={role} text={text} />}
-          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
+          {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
+            {files.map((file, index) => (
+              <Token key={`${file.name}:${index}`} size="sm" label={file.name}
+                icon={<Icon icon={FileChipIcon} size="sm" />}
+                endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
+            ))}
+          </HStack>}
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center" className="sent-images">
             {images.map(({key, label}, index) => {
               if (!key) return <Text key={index}>{label} unavailable</Text>;
               const number = numberByIndex?.[index];
               const name = number === undefined ? label : `Image #${number}`;
-              const inspector = <ImageInspector key={key} label={`Open ${name.toLowerCase()}`} alt={name}
-                load={() => window.omgui.sentImage(sessionId, key)} />;
+              const inspector = <ChatImage key={key} name={name} session={sessionId} imageKey={key} />;
               return number === undefined ? inspector : <VStack key={key} gap={0} className="sent-image-border"
                 data-image-color={imageColor(number)} data-image-number={number}>{inspector}</VStack>;
             })}
@@ -185,10 +199,55 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
     );
   }
   if (role === 'assistant') {
-    return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
+    return <ChatMessage sender="assistant" metadata={text ? <CopyMessageButton text={text} /> : undefined}>
+      <MessageContent sessionId={sessionId} role={role} text={text} />
+    </ChatMessage>;
   }
-  return <MessageContent role={role} text={text} activity={activity} />;
+  return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
+    autoExpandPreview={autoExpandPreview} working={working} />;
 });
+
+const VoiceMessage = memo(function VoiceMessage({turn}: {turn: VoiceTurn}) {
+  const label = <HStack gap={1} vAlign="center">
+    <Icon icon="microphone" size="xsm" />
+    <Text type="supporting" color="secondary">{turn.role === 'user' ? 'You · Voice' : 'Assistant · Voice'}</Text>
+  </HStack>;
+  const text = <Text as="p" display="block" className="voice-message-text" color={turn.isFinal ? 'primary' : 'secondary'}
+    data-transcript-message="">{turn.text}</Text>;
+
+  return turn.role === 'user'
+    ? <ChatMessage sender="user"><ChatMessageBubble className="user-bubble">
+        <VStack gap={0}>{label}{text}</VStack>
+      </ChatMessageBubble></ChatMessage>
+    : <ChatMessage sender="assistant" name={label}
+        metadata={turn.isFinal ? <CopyMessageButton text={turn.text} /> : undefined}>{text}</ChatMessage>;
+});
+
+const VoiceHistoryBlock = memo(function VoiceHistoryBlock({block}: {block: VoiceBlock}) {
+  return <>
+    <ChatSystemMessage variant="divider">Live voice started</ChatSystemMessage>
+    {block.turns.map(turn => <VoiceMessage key={`${turn.turn}:${turn.role}`} turn={turn} />)}
+    {block.ended && <ChatSystemMessage variant="divider">Live voice ended</ChatSystemMessage>}
+  </>;
+});
+
+function ActivityHistory({messages, start, end, label, sessionId, working}: {
+  messages: Transcript['messages']; start: number; end: number; label: string; sessionId: string; working: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const rows = [];
+  if (open) for (let i = start; i < end; i++) {
+    const message = messages[i];
+    rows.push(<Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
+      working={working && message.role === 'tool'} />);
+  }
+  return <VStack gap={1} className="transcript-activity">
+    <Button label={label} variant="ghost" size="sm" className="transcript-activity-trigger"
+      icon={<Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />}
+      aria-expanded={open} onClick={() => setOpen(!open)} />
+    {open && <VStack gap={4} paddingInlineStart={2}>{rows}</VStack>}
+  </VStack>;
+}
 
 interface NewSession {
   harnesses: HarnessChoice[] | null;
@@ -198,6 +257,9 @@ interface NewSession {
   chooseHarness: (harness: string) => void;
   retryHarnesses: () => void;
   start: (sendDraft: boolean) => void;
+  openProjects: () => void;
+  workspace?: ProjectWorkspace | null;
+  workspaceRevision?: number;
 }
 
 const harnessNames: Record<string, string> = {
@@ -220,7 +282,7 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
   return (
     <>
       {options?.length ? (
-        <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="above"
+        <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="below"
           containerClassName="composer-harness" options={options} value={harness} isDisabled={starting || !harness}
           placeholder="No available harness" onChange={chooseHarness} />
       ) : (
@@ -277,41 +339,123 @@ interface ConversationOptions extends QueuedControls {
   title: string;
   project?: string | null;
   openRules: () => void;
+  commandSearch: ReactNode;
+  onControlAccess?: (access: ComposerControlAccess | undefined) => void;
+  openChildSession: (id: string) => void;
   harness?: string | null;
   waiting: boolean;
-  draft: Draft;
-  updateDraft: (draft: Draft) => void;
-  pasteError: (message: string | undefined) => void;
+  drafts: DraftStore;
+  updateDraft: (session: string | null, draft: Draft) => void;
   focusRequest: number;
+  editor: RefObject<HTMLTextAreaElement | null>;
   revision: number;
   sending: boolean;
+  transcripts: TranscriptStore;
+  outgoing?: Outgoing[];
+  clearOutgoing: (session: string, delivered: Outgoing[]) => void;
   interrupting: boolean;
   reconnecting: boolean;
-  error?: string;
   sendFeedback?: {message: string; failed?: boolean};
   newSession: NewSession;
   compactNav?: ReactNode;
   compactNew?: ReactNode;
+  /** The active profile's topbar button bars, shown in the chat header. */
+  topbarControls?: ReactNode;
+  /** The active profile's composer button bars, shown with the composer controls. */
+  composerControls?: ReactNode;
   busyMessageMode: BusySendMode;
-  send: (mode: BusySendMode) => void;
-  sendBlocked: (reason: string) => void;
+  send: (mode?: BusySendMode, turn?: string) => void;
+  sendBlocked: (reason?: string) => void;
   interrupt: () => void;
   reconnect: () => void;
   answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
-  retry: () => void;
-  onSettled: () => void;
+}
+
+type SessionContextProps = {
+  id: string | null;
+  title?: ReactNode;
+  project?: string | null;
+  harness?: string | null;
+  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+  newSession: NewSession;
+  canStart: boolean;
+  isSummary?: boolean;
+};
+
+function SessionContext({id, title, project, harness, context, newSession, canStart, isSummary = false}: SessionContextProps) {
+  const projectName = project?.trim() || (id?.startsWith('peer:') ? 'Remote workspace' : id ? 'Local workspace' : 'No project selected');
+  const harnessLabel = harness ? (harnessNames[harness] ?? harness) : undefined;
+  const modeLabel = context?.mode && context.mode !== 'normal'
+    ? (context.mode === 'plan' ? 'Plan mode' : context.mode)
+    : undefined;
+  const showNewControls = !id && !isSummary;
+  const cwd = id ? context?.cwd : showNewControls ? newSession.workspace?.folder : undefined;
+
+  return (
+    <VStack gap={1} className="session-context" aria-label="Session context">
+      <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="session-context-primary">
+        <HStack gap={2} vAlign="center" wrap="wrap" className="session-context-leading">
+          <Text type="supporting" color="secondary" maxLines={1} className="session-context-project">{projectName}</Text>
+          {title && <Text type="supporting" color="secondary" aria-hidden="true" className="session-context-separator">/</Text>}
+          {title}
+        </HStack>
+        {(showNewControls || harnessLabel || modeLabel) && (
+          <HStack gap={2} vAlign="center" wrap="wrap" className="session-context-trailing">
+            {showNewControls ? (
+              <>
+                <HarnessPicker {...newSession} />
+                <Button label="Projects" size="sm" variant="ghost" icon={<Icon icon={FolderIcon} size="sm" />}
+                  isDisabled={newSession.starting} onClick={newSession.openProjects} />
+                <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
+                  isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />
+              </>
+            ) : (
+              harnessLabel && <Token size="sm" label={harnessLabel} className="session-context-harness" />
+            )}
+            {modeLabel && <Token size="sm" color={context?.mode === 'plan' ? 'yellow' : 'default'} label={modeLabel} className="session-context-mode" />}
+          </HStack>
+        )}
+      </HStack>
+      {cwd && (
+        <HStack gap={2} vAlign="center" className="session-context-directory">
+          <Icon icon={FolderIcon} size="sm" color="secondary" />
+          <Text type="supporting" color="secondary" maxLines={id ? 1 : undefined} wordBreak="break-word"
+            className="session-context-folder">{cwd}</Text>
+          {context?.branch && <Token size="sm" label={context.branch} className="session-context-branch" />}
+        </HStack>
+      )}
+      {showNewControls && (
+        <Text type="supporting" color="secondary">
+          {!project ? 'Choose a working folder when you start or send your first message. A project saves its folder for future chats.'
+            : newSession.workspace === undefined ? 'Checking the project’s working folder…'
+            : newSession.workspace === null ? 'Could not read the project’s working folder.'
+            : !newSession.workspace.available ? 'The project’s folder is unavailable. Start or send to review repair options.'
+            : 'New chats in this project start in this folder.'}
+        </Text>
+      )}
+    </VStack>
+  );
 }
 
 type ComposerProps = {
-  options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
-    | 'project' | 'openRules' | 'pasteError' | 'error' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
-  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+  options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
+    | 'openRules' | 'commandSearch' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
+  todos?: Transcript['todos'];
+  commands?: Transcript['commands'];
   voice: ReactNode;
+  voiceTrigger: ReactNode;
+  voiceLabel?: string;
+  startedAt?: number;
+  simpleWorking: boolean;
+  glow: ReactNode;
+  cliReady: boolean;
   canStart: boolean;
+  onModelReady: (ready: boolean) => void;
   sendBlock?: string;
   feedback?: ConversationOptions['sendFeedback'];
   sending: boolean;
   working: boolean;
+  activeTurn?: string;
   canInterrupt: boolean;
   canEscapeInterrupt: boolean;
   status: ReactNode;
@@ -319,35 +463,192 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, context, voice, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
-  const {id, harness, draft, updateDraft, error, newSession, send, interrupt, pasteError} = options;
+function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, startedAt, simpleWorking, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+  const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
+  const isNonlocal = Boolean(id?.startsWith('peer:'));
+  const draftSession = useRef(id);
+  draftSession.current = id;
+  // Only the composer subscribes. Workspace reads the current draft at action time.
+  const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
+  const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
+  const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
+  type ActiveCompletion = CompletionToken & {kind: 'commands' | 'files'};
+  const [completion, setCompletion] = useState<{session: string | null; token: ActiveCompletion} | null>(null);
+  const composingCompletion = useRef(false);
+  const canMention = !!id && !!project && !isNonlocal;
+  const active = completion?.session === id && !isNonlocal ? completion.token : null;
+  const effectiveHarness = id ? harness : newSession.harness;
+  const ompSession = effectiveHarness === 'omp';
+  const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
+  const chatSettings = usePaneSlot();
+  const {onControlAccess} = options;
+  const publishControls = useCallback((access: ComposerControlAccess | undefined) => {
+    setControlAccess(access);
+    onControlAccess?.(access);
+  }, [onControlAccess]);
+  const applicableControls = controlAccess?.session === id && controlAccess.state.harness === effectiveHarness &&
+    (id || controlAccess.project === (project ?? null)) ? controlAccess : undefined;
+  // Handle /role locally when the running omp version doesn't register it.
+  const localRole = Boolean(applicableControls?.state.bound &&
+    !commands?.some(command => command.name === 'role' || command.aliases?.includes('role')));
+  // Other harnesses offer the commands their session advertises (ACP
+  // available_commands_update); omp also gets the app's model controls.
+  const availableCommands = useMemo(() => !ompSession ? (id ? commands : undefined)
+    : !id ? draftModelCommands
+    : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [ompSession, id, localRole, commands]);
+  const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
+  const commandRows = useMemo(() => {
+    if (active?.kind !== 'commands' || !availableCommands) return [];
+    if (!active.argument) return commandSuggestions(availableCommands, active.query, ompSession);
+    if (!ompSession) return [];
+    if (!applicableControls) return [];
+    return modelArgumentSuggestions(active, {
+      models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
+    });
+  }, [active, availableCommands, applicableControls, ompSession]);
+  const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
+  function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
+    if (isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
+    const {value, selectionStart: start, selectionEnd: end} = input;
+    const slash = availableCommands && slashCompletion(value, start, end, availableCommands);
+    if (slash) return {...slash, kind: 'commands'};
+    const mention = canMention ? mentionCompletion(value, start, end) : null;
+    return mention && {...mention, kind: 'files'};
+  }
+  function readCompletion(input: HTMLTextAreaElement) {
+    const token = completionAt(input);
+    setCompletion(current => token
+      ? current?.session === id && current.token.kind === token.kind && sameCompletion(current.token, token) ? current : {session: id, token}
+      : null);
+  }
+  // setRangeText bypasses React's value tracker. A subsequent native deletion
+  // back to the old value can then leave the removed image in the draft.
+  function setEditorValue(input: HTMLTextAreaElement, text: string, caret: number) {
+    input.value = text;
+    input.setSelectionRange(caret, caret);
+  }
+  function replaceDraftText(input: HTMLTextAreaElement, start: number, end: number, value: string) {
+    input.setSelectionRange(start, end);
+    // Use Chromium's editor operation so the replacement participates in Undo.
+    if (!input.ownerDocument.execCommand('insertText', false, value)) {
+      setEditorValue(input, input.value.slice(0, start) + value + input.value.slice(end), start + value.length);
+      updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
+    }
+  }
+  function acceptCompletion(row: ComposerSuggestion) {
+    const input = editor.current;
+    if (!input || !active) return;
+    const token = completionAt(input);
+    if (!token || token.kind !== active.kind || !sameCompletion(active, token)) return;
+    const value = token.kind === 'files' ? projectMention(row.key) : row.label;
+    if (!value) return;
+    const insert = completionInsertion(input.value, token, value);
+    const following = input.value[token.end];
+    const end = following === ' ' || following === '\t' ? token.end + 1 : token.end;
+    replaceDraftText(input, token.start, end, end === token.end ? insert : insert + following);
+    if (token.kind === 'commands' && !token.argument) readCompletion(input);
+    else setCompletion(null);
+  }
+  function startMention() {
+    const input = editor.current;
+    if (!input) return;
+    input.ownerDocument.defaultView?.requestAnimationFrame(() => {
+      if (draftSession.current !== id || editor.current !== input) return;
+      input.focus({preventScroll: true});
+      const {value, selectionStart: start, selectionEnd: end} = input;
+      if (!mentionCompletion(value, start, end)) {
+        const edit = mentionTrigger(value, start, end);
+        replaceDraftText(input, start, end, edit.value);
+        input.setSelectionRange(edit.caret, edit.caret);
+      }
+      readCompletion(input);
+    });
+  }
+  const mentioning = mentionQuery !== undefined;
+  const emptyModelArgument = active?.kind === 'commands' && (active.argument === 'model' || active.argument === 'switch') && !active.query;
+  const argumentStatus = emptyModelArgument && !commandRows.length
+    ? applicableControls?.state.modelUnavailable ?? 'No model choices are available yet. Use the Model picker or try again.'
+    : undefined;
+  const suggestions = useComposerSuggestions({rows: mentioning ? fileSuggestions.rows : commandRows,
+    popup: mentioning ? 'files' : commandRows.length || argumentStatus ? 'commands' : null,
+    status: mentioning ? fileSuggestions.status : argumentStatus, accept: acceptCompletion, dismiss: () => setCompletion(null)});
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
-  const [modelReady, setModelReady] = useState(false);
-  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
-  const canSubmit = Boolean(draft.text.trim()) && !sending && (id !== null || !newSession.starting);
+  const canSubmit = hasDraftContent(draft) && !sending && (id !== null || !newSession.starting);
   const images = useMemo(() => activeImages(draft), [draft]);
+  const attachedFiles = draft.files;
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
-  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer goes next after the current turn, ahead of Queue.`;
+  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer adds to this turn when supported; Queue sends after it ends.`;
   const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
+  const placeholder = voiceLabel ?? (working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…');
+  const stop = working && (
+    <Button label="Interrupt" tooltip={canEscapeInterrupt ? 'Interrupt (Esc)' : 'Interrupt'} variant="secondary" size="sm"
+      className="composer-stop" isIconOnly isDisabled={!canInterrupt} icon={<ComposerIcon name="stop" />} onClick={() => {
+        editor.current?.focus({preventScroll: true});
+        interrupt();
+      }} />
+  );
   function sendDraft(override = false) {
     if (!canSubmit) return;
     editor.current?.focus({preventScroll: true});
+    const command = harness === 'omp' && !isNonlocal && unavailableOmpSessionCommand(getSnapshot().draft.text);
+    if (command) {
+      options.sendBlocked(`${command} is not available in the desktop composer.`);
+      return;
+    }
+    const snapshot = getSnapshot().draft;
+    const modelCommand = effectiveHarness === 'omp' && draftModelCommand(snapshot.text);
+    if (modelCommand && (!id || (modelCommand === 'role' && localRole))) {
+      const pick = applicableControls && draftModelSelection(snapshot.text, {
+        models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
+      });
+      if (!applicableControls || !pick || images.length || attachedFiles.length) {
+        options.sendBlocked('Choose a listed model, model role or effort, and run this command without attachments.');
+      } else {
+        void applicableControls.select(pick.kind, pick.value, pick.modelEffort).then(applied => {
+          if (!applied) {
+            options.sendBlocked('The model selection is not available yet.');
+          } else if (draftSession.current === id && getSnapshot().draft === snapshot) {
+            options.sendBlocked();
+            updateDraft(id, changeDraftText(snapshot, ''));
+            setCompletion(null);
+          }
+        });
+      }
+      return;
+    }
     const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
     if (blocked) {
       options.sendBlocked(blocked);
       return;
     }
-    if (id) send(override ? alternate : mode);
-    else newSession.start(true);
+    if (!id) {
+      newSession.start(true);
+      return;
+    }
+    const delivery = working ? (override ? alternate : mode) : undefined;
+    if (delivery === 'steer' && !activeTurn) {
+      options.sendBlocked('Steer is unavailable for this turn. Use Queue to send after it ends.');
+      return;
+    }
+    send(delivery, delivery === 'steer' ? activeTurn : undefined);
   }
 
   function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (suggestions.onKeyDown(event)) return;
     if (event.defaultPrevented || event.metaKey || event.altKey || event.shiftKey
       || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Tab' && !event.ctrlKey) {
+      const token = completionAt(event.currentTarget);
+      if (token?.kind === 'commands' && !token.query && (token.argument === 'model' || token.argument === 'switch')) {
+        event.preventDefault();
+        readCompletion(event.currentTarget);
+        return;
+      }
+    }
     if (event.key === 'Escape' && !event.ctrlKey && canEscapeInterrupt) {
       event.preventDefault();
       event.stopPropagation();
@@ -370,95 +671,170 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
     // A Chromium editing command keeps deletion/replacement in native undo.
     input.ownerDocument.execCommand(edit.inserted ? 'insertText' : 'delete', false, edit.inserted);
     input.setSelectionRange(edit.selectionStart, edit.selectionEnd, selectionDirection);
-    pasteError(undefined);
+    drafts.setError(id, undefined);
   }
 
-  function insertImages(files: File[]) {
-    const input = editor.current;
-    if (!input) return;
-    if (files.some(file => file.type !== 'image/png')) { pasteError('Choose PNG images.'); return; }
-    const paste = pasteImages(draft, files, input.selectionStart, input.selectionEnd);
-    pasteError(paste.warning);
-    if (!paste.draft) return;
-    input.focus({preventScroll: true});
-    if (!input.ownerDocument.execCommand('insertText', false, paste.inserted)) {
-      input.setRangeText(paste.inserted, input.selectionStart, input.selectionEnd, 'end');
+  function removeAttachedFile(fileId: number) {
+    updateDraft(id, removeFile(getSnapshot().draft, fileId));
+    drafts.setError(id, undefined);
+  }
+
+  async function attachFiles(selected: File[]): Promise<string | undefined> {
+    if (!selected.length) return undefined;
+    if (isNonlocal) {
+      const message = 'File attachments are only supported in local sessions.';
+      drafts.setError(id, message);
+      return message;
     }
-    updateDraft(paste.draft);
+    const input = editor.current;
+    if (!input) return undefined;
+    const {value, selectionStart: start, selectionEnd: end} = input;
+    const classified = await Promise.all(selected.map(async file => ({file, isPng: await isPngFile(file)})));
+    if (draftSession.current !== id || editor.current !== input) return 'The conversation changed. Attach the files again.';
+    const pngs = classified.filter(entry => entry.isPng).map(entry => entry.file);
+    const others = classified.filter(entry => !entry.isPng).map(entry => entry.file);
+    const currentDraft = getSnapshot().draft;
+    if (pngs.length && (value !== input.value || start !== input.selectionStart || end !== input.selectionEnd)) {
+      const message = 'The draft or selection changed. Attach the images again.';
+      drafts.setError(id, message);
+      return message;
+    }
+    const imageResult = pngs.length ? pasteImages(currentDraft, pngs, start, end) : {draft: currentDraft, inserted: ''};
+    if (imageResult.warning || !imageResult.draft) {
+      drafts.setError(id, imageResult.warning);
+      return imageResult.warning;
+    }
+    const fileResult = others.length ? addFiles(imageResult.draft, others) : {draft: imageResult.draft};
+    if (fileResult.warning || !fileResult.draft) {
+      drafts.setError(id, fileResult.warning);
+      return fileResult.warning;
+    }
+    drafts.setError(id, undefined);
+    input.focus({preventScroll: true});
+    if (imageResult.inserted && !input.ownerDocument.execCommand('insertText', false, imageResult.inserted)) {
+      setEditorValue(input, fileResult.draft.text, start + imageResult.inserted.length);
+    }
+    updateDraft(id, fileResult.draft);
+    return undefined;
   }
 
   return (
     <VStack gap={2} className="composer-area">
-      <HStack className="composer-context" gap={3} vAlign="center" wrap="wrap" aria-label="Session context">
-        {id ? <Text color="secondary">{harnessNames[harness ?? ''] ?? harness}</Text> : <HarnessPicker {...newSession} />}
-        {context?.mode && <Text color="secondary">{context.mode === 'normal' ? 'Normal' : context.mode}</Text>}
-        {options.project && <Text color="secondary" maxLines={1}>{options.project}</Text>}
-        {!id && <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
-          isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
-      </HStack>
-      {context?.cwd && <HStack gap={2} vAlign="center" className="composer-directory">
-        <Icon icon={FolderIcon} size="sm" color="secondary" />
-        <Text color="secondary" maxLines={1}>{context.cwd}</Text>
-        {context.branch && <Text color="secondary" maxLines={1}>{context.branch}</Text>}
-      </HStack>}
+      {id && <SessionTodos key={id} todos={todos} />}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
+      {voice}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
+      <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls" className="composer-toolbar">
+        {startedAt !== undefined && <HStack gap={0} className="composer-activity">
+          <Spinner size="md" aria-label="Working" />
+        </HStack>}
+        <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
+        <HStack gap={1} vAlign="center" className="composer-tools">
+          {voiceLabel && stop}
+          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
+          {options.commandSearch}
+        </HStack>
+      </HStack>
       <ChatComposer
         onSubmit={() => sendDraft()}
         value={draft.text}
-        density="balanced"
+        density="compact"
         elevation="none"
         className="conversation-composer"
         input={
           <VStack gap={2}>
-            {status}
+            {glow}
+            {!simpleWorking && status}
             <VisuallyHidden role="status">{acknowledgement}</VisuallyHidden>
             {acknowledgement && <Text type="supporting" aria-hidden="true">{acknowledgement}</Text>}
             {images.length > 0 && <HStack gap={2} wrap="wrap" className="composer-images" role="group" aria-label="Pasted images">
               {images.map(({file, number}) => <PastedImage key={number} file={file} number={number} remove={() => remove(number)} />)}
             </HStack>}
-            <ComposerTextarea
-              ref={editor}
-              aria-label="Message"
-              aria-describedby={shortcuts}
-              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
-              className="composer-input"
-              placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
-              enterKeyHint="send"
-              rows={2}
-              value={draft.text}
-              onChange={event => updateDraft(changeDraftText(draft, event.target.value))}
-              onPaste={event => {
-                const files = Array.from(event.clipboardData.files).filter(file => file.type === 'image/png');
-                if (!files.length) return; // Ordinary clipboard text stays native.
-                event.preventDefault();
-                insertImages(files);
-              }}
-              onKeyDown={onEditorKey}
-            />
-            {voice}
+            {attachedFiles.length > 0 && <VStack gap={1} className="composer-files">
+              <HStack gap={2} wrap="wrap" role="group" aria-label="Attached files">
+                {attachedFiles.map(({id: fileId, file}) => (
+                  <Token
+                    key={fileId}
+                    size="sm"
+                    label={file.name}
+                    icon={<Icon icon={FileChipIcon} size="sm" />}
+                    endContent={<Text type="supporting" color="secondary">{describePromptFileType(file.name)} · {formatFileSize(file.size)}</Text>}
+                    onRemove={() => removeAttachedFile(fileId)}
+                  />
+                ))}
+              </HStack>
+              <Text type="supporting" color="secondary">
+                Documents and binary files are shared as local file references; the harness reads them using its tools and permissions.
+              </Text>
+            </VStack>}
+            <div className="composer-suggestion-anchor">
+              {suggestions.listbox}
+              <ComposerTextarea
+                ref={editor}
+                aria-label="Message"
+                aria-autocomplete={suggestions.controls ? 'list' : undefined}
+                aria-controls={suggestions.controls}
+                aria-activedescendant={suggestions.activeDescendant}
+                aria-describedby={shortcuts}
+                aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
+                className="composer-input"
+                placeholder={placeholder}
+                enterKeyHint="send"
+                rows={1}
+                value={draft.text}
+                onChange={event => {
+                  updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value));
+                  readCompletion(event.currentTarget);
+                }}
+                onFocus={event => readCompletion(event.currentTarget)}
+                onSelect={event => readCompletion(event.currentTarget)}
+                onBlur={() => {
+                  composingCompletion.current = false;
+                  setCompletion(null);
+                }}
+                onCompositionStart={() => {
+                  composingCompletion.current = true;
+                  setCompletion(null);
+                }}
+                onCompositionEnd={event => {
+                  composingCompletion.current = false;
+                  readCompletion(event.currentTarget);
+                }}
+                onPaste={event => {
+                  const files = Array.from(event.clipboardData.files);
+                  if (!files.length) return; // Ordinary clipboard text stays native.
+                  event.preventDefault();
+                  void attachFiles(files);
+                }}
+                onKeyDown={onEditorKey}
+              />
+            </div>
           </VStack>
         }
         footerActions={(
           <>
-            <AttachImages insert={insertImages} />
+            <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} mention={canMention ? startMention : undefined} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
-              onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
-            <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
+              project={project ?? null} onControlAccess={publishControls}
+              workspaceRevision={id ? undefined : newSession.workspaceRevision}
+              onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
+              settingsHost={chatSettings.host} />
+            {options.composerControls}
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
-        sendButton={<HStack gap={1} vAlign="center">
-          {working &&
-          <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
-            isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
-              editor.current?.focus({preventScroll: true});
-              interrupt();
-            }} />}
-          <Button label={sendLabel} tooltip={working ? busyHelp : 'Send'} variant="primary" type="button"
-            data-omgui-recipe="button.accent" size="sm" isIconOnly={!working}
-            isDisabled={!canSubmit} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />
+        sendButton={<HStack gap={3} vAlign="center" wrap="wrap" className="composer-send-actions">
+          {voiceTrigger}
+          {!voiceLabel && <>
+            {simpleWorking && status}
+            {!simpleWorking && startedAt !== undefined && <Elapsed key={startedAt} startedAt={startedAt} />}
+            {stop}
+          </>}
+          {((!working && !voiceLabel) || hasDraftContent(draft)) &&
+            <Button label={sendLabel} tooltip={working ? busyHelp : 'Send'} variant="primary" type="button"
+              data-omgui-recipe="button.accent" size="sm" isIconOnly={!working}
+              isDisabled={!canSubmit} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />}
         </HStack>}
       />
     </VStack>
@@ -477,41 +853,121 @@ function ReadError({message, retry}: {message: string; retry: () => void}) {
 // Match ChatLayout's default threshold for resuming follow at the bottom.
 const followThreshold = 10;
 
-function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<string, number>) {
+function isNearBottom(scroller: HTMLElement) {
+  return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= followThreshold;
+}
+
+const messagePageSize = 32;
+type ReadingPosition = {first: number; top: number};
+
+function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean,
+  positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined) {
   const ref = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const followingRef = useRef(true);
+  const restoringRef = useRef(false);
+  const lastTopRef = useRef(0);
+  const composerAttachedRef = useRef<{id: string | null; ready: boolean; hasComposer: boolean} | null>(null);
+  // Conversation is keyed by session. Start at the latest page on first
+  // delivery, then keep that boundary stable as the live turn grows.
+  const [start, setStart] = useState(() => id ? positions.get(id)?.first : undefined);
+  const count = messages?.length ?? 0;
+  const first = messages ? activityPageStart(messages, Math.min(start ?? Infinity, Math.max(0, count - messagePageSize))) : 0;
+  if (count && start !== first) setStart(first);
+  const firstRef = useRef(first);
+  const earlier = useRef<HTMLButtonElement>(null);
+  const bottomOffset = useRef<number | 'top' | undefined>(undefined);
+
+  const prepend = useCallback((mode: 'page' | 'all' | 'home') => {
+    const scroller = ref.current;
+    if (!scroller || !firstRef.current) return;
+    bottomOffset.current = mode === 'home' ? 'top' : scroller.scrollHeight - scroller.scrollTop;
+    setStart(mode === 'page' ? Math.max(0, firstRef.current - messagePageSize) : 0);
+  }, []);
+  const revealHistory = useCallback(() => prepend('all'), [prepend]);
+  const showEarlier = useCallback(() => {
+    transcript.current?.focus({preventScroll: true});
+    prepend('page');
+  }, [prepend]);
+  const onTranscriptClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    const doc = event.currentTarget.ownerDocument;
+    if (doc.activeElement === doc.body && doc.getSelection()?.isCollapsed &&
+        !(event.target as Element).closest('.composer-area, button, a, input, textarea, dialog')) {
+      transcript.current?.focus({preventScroll: true});
+    }
+  }, []);
+  const onTranscriptKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!firstRef.current || event.key !== 'Home' || event.shiftKey || event.altKey || event.metaKey ||
+        (event.target !== event.currentTarget && event.target !== earlier.current)) return;
+    event.preventDefault();
+    event.currentTarget.focus({preventScroll: true});
+    prepend('home');
+  }, [prepend]);
+
+  useLayoutEffect(() => {
+    firstRef.current = first;
+    const scroller = ref.current;
+    const offset = bottomOffset.current;
+    if (!scroller || offset === undefined) return;
+    bottomOffset.current = undefined;
+    // Keep the same line in view even when browser scroll anchoring is off.
+    scroller.scrollTop = offset === 'top' ? 0 : scroller.scrollHeight - offset;
+    if (offset === 'top') followingRef.current = false;
+    lastTopRef.current = scroller.scrollTop;
+    if (id && !followingRef.current) positions.set(id, {first, top: scroller.scrollTop});
+  }, [first, id, positions]);
+
   useEffect(() => {
     const scroller = ref.current;
     if (!id || !ready || !scroller) return;
     const saved = positions.get(id);
-    let lastTop = scroller.scrollTop;
+    lastTopRef.current = scroller.scrollTop;
+    followingRef.current = saved === undefined;
+    restoringRef.current = saved !== undefined;
     let restore: ResizeObserver | undefined;
+    let restoreFrame: number | undefined;
+    const view = scroller.ownerDocument.defaultView!;
     const remember = () => {
-      if (restore || !scroller.clientHeight) return;
-      const {clientHeight, scrollHeight, scrollTop} = scroller;
-      if (scrollHeight - clientHeight - scrollTop <= followThreshold) positions.delete(id);
-      // Don't save intermediate positions while Astryx is following new content.
-      else if (scrollTop < lastTop || positions.has(id)) positions.set(id, scrollTop);
-      lastTop = scrollTop;
+      if (restoringRef.current || !scroller.clientHeight) return;
+      const {scrollTop} = scroller;
+      if (isNearBottom(scroller)) {
+        positions.delete(id);
+        followingRef.current = true;
+      } else if (scrollTop < lastTopRef.current || positions.has(id)) {
+        // Don't save intermediate positions while Astryx is following new content.
+        positions.set(id, {first: firstRef.current, top: scrollTop});
+        followingRef.current = false;
+        // Tabbing onto the paging control also scrolls it into view. Don't
+        // remove it from under the keyboard user before they activate it.
+        if (scrollTop < lastTopRef.current && scrollTop < scroller.clientHeight / 2 &&
+            scroller.ownerDocument.activeElement !== earlier.current) prepend('page');
+      }
+      lastTopRef.current = scrollTop;
     };
     const jumpToLatest = (event: MouseEvent) => {
       if (!(event.target as Element).closest('.astryx-chat-layout-scroll-button button')) return;
       // A switch during Astryx's jump animation should still return to latest.
       restore?.disconnect();
       restore = undefined;
+      if (restoreFrame !== undefined) view.cancelAnimationFrame(restoreFrame);
+      restoringRef.current = false;
       positions.delete(id);
-      lastTop = scroller.scrollTop;
+      followingRef.current = true;
+      lastTopRef.current = scroller.scrollTop;
     };
     if (saved !== undefined) {
-      // ChatLayout positions at latest on mount (rAF) and on the list's first
-      // resize. Observe after the list so the restore follows both writes,
-      // and Astryx sees the upward scroll and stops following on its own.
+      // A cached chat can mount during a frame. ChatLayout's initial jump
+      // then runs *after* the first resize; restore after both writes.
       restore = new ResizeObserver(() => {
         if (!scroller.clientHeight) return;
         restore?.disconnect();
         restore = undefined;
-        lastTop = scroller.scrollTop;
-        scroller.scrollTo({top: saved, behavior: 'instant'});
-        remember();
+        restoreFrame = view.requestAnimationFrame(() => {
+          scroller.scrollTo({top: saved.top, behavior: 'instant'});
+          lastTopRef.current = scroller.scrollTop;
+          restoringRef.current = false;
+          remember();
+        });
       });
       restore.observe(scroller);
     }
@@ -519,31 +975,144 @@ function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<s
     scroller.addEventListener('click', jumpToLatest, true);
     return () => {
       restore?.disconnect();
+      if (restoreFrame !== undefined) view.cancelAnimationFrame(restoreFrame);
+      restoringRef.current = false;
       scroller.removeEventListener('scroll', remember);
       scroller.removeEventListener('click', jumpToLatest, true);
     };
-  }, [id, ready, positions]);
-  return ref;
+  }, [id, ready, positions, prepend]);
+
+  useEffect(() => {
+    const previousAttachment = composerAttachedRef.current;
+    composerAttachedRef.current = {id, ready, hasComposer};
+    const scroller = ref.current;
+    if (!id || !ready || !hasComposer || !scroller) return;
+    const composer = scroller.querySelector('.composer-area');
+    if (!composer) return;
+    const reattached = previousAttachment?.id === id && previousAttachment.ready === true && !previousAttachment.hasComposer;
+    if (reattached && !restoringRef.current && followingRef.current && scroller.clientHeight) {
+      scroller.scrollTo({top: scroller.scrollHeight, behavior: 'instant'});
+      lastTopRef.current = scroller.scrollTop;
+      positions.delete(id);
+    }
+    let previousHeight: number | undefined;
+    const observer = new ResizeObserver(entries => {
+      if (!scroller.clientHeight || !composer.isConnected) return;
+      const entry = entries[entries.length - 1];
+      const height = entry?.borderBoxSize?.[0]?.blockSize ?? composer.getBoundingClientRect().height;
+      const priorHeight = previousHeight;
+      previousHeight = height;
+      if (priorHeight === undefined || height <= priorHeight) return;
+      if (restoringRef.current || !followingRef.current) return;
+      scroller.scrollTo({top: scroller.scrollHeight, behavior: 'instant'});
+      lastTopRef.current = scroller.scrollTop;
+      positions.delete(id);
+    });
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [id, ready, hasComposer, positions]);
+
+  return {scroll: ref, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown};
+}
+
+type DelegatedChild = AgentItem & {childSessionId: string};
+
+function isDelegatedChild(agent: AgentItem): agent is DelegatedChild {
+  return Boolean(agent.childSessionId && agent.delegatedAccess);
+}
+
+function DelegatedTranscript({parentId, agent, changes, positions, refresh, openChildSession}: {
+  parentId: string; agent: DelegatedChild; changes: SessionChangeFeed; positions: Map<string, ReadingPosition>;
+  refresh: () => void; openChildSession: (id: string) => void;
+}) {
+  const id = agent.childSessionId;
+  const [store] = useState(() => createTranscriptStore(id => window.omgui.transcript(id)));
+  const {read: {data, error}, retry} = useTranscript(id, 0, false, changes, store);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string>();
+  const messages = data?.messages;
+  const {scroll, transcript, first, earlier, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
+    useTranscriptScroll(id, Boolean(messages?.length), false, positions, messages);
+  const model = data?.model ?? agent.summary?.model;
+  const harness = agent.harness && (harnessNames[agent.harness] ?? agent.harness);
+
+  async function stop() {
+    if (stopping) return;
+    setStopping(true);
+    setStopError(undefined);
+    try {
+      await window.omgui.sessionJobStop(parentId, agent.nodeId);
+      refresh();
+    } catch (cause) {
+      setStopError(errorMessage(cause));
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  return <VStack as="section" role="tabpanel" aria-label={agent.title} gap={0} className="delegated-transcript">
+    <HStack gap={2} wrap="wrap" vAlign="center" paddingInline={2} paddingBlock={1}>
+      {harness && <Token size="sm" label={harness} />}
+      <Token size="sm" label={model ?? 'Model not reported'} />
+      {agent.delegatedAccess && <Token size="sm" label={agent.delegatedAccess} />}
+      <Text type="supporting" role="status" color="secondary">
+        {agent.waitingForInput ? 'Needs input' : agent.statusLabel}
+      </Text>
+      {data && <Button label="Open child session" variant="ghost" size="sm" onClick={() => openChildSession(id)} />}
+      {agent.canStop && <Button label={stopping ? 'Stopping…' : 'Stop child'} variant="destructive" size="sm"
+        isDisabled={stopping} onClick={() => void stop()} />}
+    </HStack>
+    {stopError && <Text type="supporting" role="alert">{stopError}</Text>}
+    <ChatLayout ref={scroll} className="chat-layout" density="balanced" composer={null} onClick={onTranscriptClick}>
+      <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Delegated transcript"
+        isStreaming={data?.working === true && !agent.waitingForInput} onKeyDown={onTranscriptKeyDown}>
+        {!data && agent.running ? <Spinner label="Waiting for child transcript…" /> : error && !agent.output ? <ReadError message={error} retry={retry} /> : null}
+        {!messages?.length && agent.output && <Text as="p">{agent.output}</Text>}
+        {data && !messages?.length && <Text role="status" color="secondary">No transcript messages yet.</Text>}
+        {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
+        {messages?.slice(first).map((message, index) =>
+          <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
+            working={data?.working === true && message.role === 'tool'} />)}
+        {!!data?.decisions.length && <Text type="supporting" color="secondary">Open the child session to answer its pending input.</Text>}
+      </ChatMessageList>
+    </ChatLayout>
+  </VStack>;
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' |
+    'topbarControls' | 'openChildSession'> & QueuedControls;
   read: TranscriptRead;
+  messages?: Transcript['messages'];
   shown: boolean;
-  positions: Map<string, number>;
+  detached: boolean;
+  changes: SessionChangeFeed;
+  positions: Map<string, ReadingPosition>;
   needsInput: boolean;
   status?: string;
+  canStart: boolean;
+  isSummary: boolean;
   composer?: ReactNode;
+  voiceTranscript: VoiceTranscriptStore;
   decisions?: ReactNode;
+  retry: () => void;
 };
 
-function Conversation({options, read, shown, positions, needsInput, status, composer, decisions}: ChatProps) {
-  const {title, project, compactNav, compactNew, retry, queued, withdrawQueued} = options;
+function Conversation({options, read, messages, shown, detached, changes, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
+  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued, openChildSession} = options;
   const {id, data, error: readFailed} = read;
+  const {current: activity, refresh: refreshActivity} = useSessionActivity(id, shown, false);
+  const children = useMemo(() => activity.snapshot?.agents.filter(isDelegatedChild).sort((a, b) => a.nodeId - b.nodeId),
+    [activity.snapshot]);
+  const [childTab, setChildTab] = useState('parent');
+  const selectedChild = children?.find(child => child.childSessionId === childTab);
+  const parentVisible = shown && !selectedChild;
+  const getVoiceHistory = useCallback(() => voiceTranscript.getSnapshot(id), [id, voiceTranscript]);
+  const voiceHistory = useSyncExternalStore(voiceTranscript.subscribe, getVoiceHistory);
   const working = data?.working ?? false;
-  const context = project?.trim() || 'Local workspace';
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
+      {shown && <JamProgramReviews sessionId={id} />}
       {data
         ? <Text color="secondary" role="status">{working ? 'Waiting for the first message…' : 'No messages yet'}</Text>
         : <Spinner label="Loading conversation…" />}
@@ -553,13 +1122,55 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
       <Heading level={2}>What should we work on?</Heading>
     </VStack>
   );
-  const messages = data?.messages;
-  const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length), positions);
-  const messageRows = useMemo(() => id && messages?.map(message => {
-    const item = message.role === 'queued' ? queued?.get(message.id) : undefined;
-    return <Message key={`${id}:${message.id}`} sessionId={id} {...message}
-      withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />;
-  }), [id, messages, queued, withdrawQueued]);
+  const transcriptReady = data !== undefined;
+  const hasMessages = Boolean(messages?.length || (transcriptReady && voiceHistory.length));
+  const streamingVoice = transcriptReady && voiceHistory.some(block => !block.ended && block.turns.some(turn => !turn.isFinal));
+  const {scroll, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
+    useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)), Boolean(composer), positions, messages);
+  const find = useConversationFind(parentVisible && Boolean(id && hasMessages), detached, transcript, scroll, revealHistory);
+  useEffect(() => {
+    const document = scroll.current?.ownerDocument;
+    if (!parentVisible || !document) return;
+    const copy = (event: ClipboardEvent) => copyTranscriptMath(event, document);
+    document.addEventListener('copy', copy);
+    return () => document.removeEventListener('copy', copy);
+  }, [detached, scroll, parentVisible]);
+  const messageRows = useMemo(() => {
+    if (!messages) return;
+    const latest = latestToolIndex(messages);
+    const anchors = transcriptReady && voiceHistory.length ? voiceAnchors(messages, voiceHistory) : undefined;
+    const rows: ReactNode[] = [];
+    const appendVoice = (start: number, end = start) => {
+      if (!anchors) return;
+      for (let index = start; index <= end; index++) {
+        const blocks = anchors.get(index);
+        if (blocks) for (const block of blocks) rows.push(<VoiceHistoryBlock key={block.token} block={block} />);
+      }
+    };
+    appendVoice(first - 1);
+    for (let index = first; index < messages.length; index++) {
+      const message = messages[index];
+      if (message.role === 'sending' || message.role === 'queued') {
+        const item = queued?.get(message.id);
+        rows.push(<PendingMessage key={message.id} {...message} draft={item?.draft} withdrawing={item?.withdrawal !== undefined}
+          onWithdraw={id && item ? action => withdrawQueued(id, message.id, action) : undefined} />);
+        continue;
+      }
+      if (!id) continue;
+      const history = activityHistory(messages, index, latest);
+      if (history) {
+        rows.push(<ActivityHistory key={`history:${message.id}`} messages={messages} sessionId={id}
+          start={index} {...history} working={working} />);
+        appendVoice(index, history.end - 1);
+        index = history.end - 1;
+        continue;
+      }
+      rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
+        autoExpandPreview={index === latest} working={working && message.role === 'tool'} />);
+      appendVoice(index);
+    }
+    return rows;
+  }, [id, first, messages, working, queued, withdrawQueued, transcriptReady, voiceHistory]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -567,35 +1178,52 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
         <HStack gap={3} vAlign="center" className="chat-header-row">
           {compactNav}
           <StackItem size="fill" className="chat-details">
-            <VStack gap={0}>
-              <Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>
-              <Text type="supporting" color="secondary" maxLines={1}>{context}</Text>
-            </VStack>
+            <SessionContext id={id} title={<Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>}
+              project={project} harness={id ? harness : newSession.harness || null}
+              context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />
           </StackItem>
-          {status && (
+          {!selectedChild && topbarControls}
+          {!selectedChild && status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
               data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
           )}
+          {find.trigger}
           {compactNew}
         </HStack>
+        {find.panel}
+        {Boolean(children?.length) && <HStack paddingInline={2}>
+          <TabList aria-label="Delegated sessions" size="sm" overflow="scroll" value={selectedChild?.childSessionId ?? 'parent'}
+            onChange={setChildTab}>
+            <Tab value="parent" label="Parent session" />
+            {children?.map(child => <Tab key={child.childSessionId} value={child.childSessionId} label={child.title} />)}
+          </TabList>
+        </HStack>}
       </LayoutHeader>
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
+        {id && shown && selectedChild ? <DelegatedTranscript key={selectedChild.childSessionId} parentId={id} agent={selectedChild}
+          changes={changes} positions={positions} refresh={refreshActivity} openChildSession={openChildSession} /> : (
         <ChatLayout
           ref={scroll}
           className="chat-layout"
+          onClick={onTranscriptClick}
           density="balanced"
           emptyState={emptyState}
           composer={composer}
         >
-          {messages?.length || decisions || readFailed ? (
-            <ChatMessageList align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
+          {hasMessages || decisions || readFailed ? (
+            <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript"
+              isStreaming={streamingVoice || (working && !needsInput)}
+              onKeyDown={onTranscriptKeyDown}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
+              {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
               {messageRows}
               {decisions}
+              {id && shown && <JamProgramReviews sessionId={id} />}
             </ChatMessageList>
           ) : null}
         </ChatLayout>
+        )}
       </LayoutContent>
     } />
   );
@@ -616,41 +1244,59 @@ function usePaneSlot(onAttach?: () => void) {
   return {host, attach};
 }
 
-export function useConversationTiles(options: ConversationOptions) {
-  const {id, revision, sending, waiting, newSession, draft, focusRequest, answer, onSettled} = options;
-  const read = useTranscript(id, revision, sending);
-  // Per-workspace and in memory only; no transcript data is retained here.
-  const [positions] = useState(() => new Map<string, number>());
-  const {data, error: readFailed, revision: readRevision, startedAt} = read;
-  const working = data?.working ?? false;
-  const lastTurn = useRef<{id: string | null; working: boolean}>(null);
-  useEffect(() => {
-    if (!data) return;
-    if (lastTurn.current?.id === id && lastTurn.current.working && !working) onSettled();
-    lastTurn.current = {id, working};
-  }, [id, data, working, onSettled]);
+type RenderConversationTile = (tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
+const ConversationTileContext = createContext<RenderConversationTile | null>(null);
 
+export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile, 'sidebar'>; visible: ReadonlySet<Tile>; detached: boolean}) {
+  return useContext(ConversationTileContext)!(tile, visible, detached);
+}
+
+export function ConversationTilesProvider({options, changes, children}: {options: ConversationOptions; changes: SessionChangeFeed; children: ReactNode}) {
+  const {id, revision, sending, waiting, newSession, focusRequest, editor, answer} = options;
+  const {outgoing, clearOutgoing, transcripts} = options;
+  const {read, retry} = useTranscript(id, revision, sending, changes, transcripts);
+  const [positions] = useState(() => new Map<string, ReadingPosition>());
+  const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
+  const [voiceTranscript] = useState(createVoiceTranscriptStore);
+  const [signal, setSignal] = useState<VoiceSignal | null>(null);
+  const [voiceLabel, setVoiceLabel] = useState<string>();
+  const voiceAfter = useMemo(() => {
+    const messages = data?.messages;
+    if (!messages) return;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message.role !== 'queued' && message.role !== 'sending') return message.id;
+    }
+  }, [data?.messages]);
+  const working = data?.working ?? false;
+  const projection = useMemo(() => outgoing?.length ? reconcileOutgoing(data?.messages ?? [], outgoing) : undefined,
+    [data?.messages, outgoing]);
+  useEffect(() => {
+    if (id && outgoing && projection?.complete) clearOutgoing(id, outgoing);
+  }, [id, outgoing, projection, clearOutgoing]);
+
+  const [modelReady, setModelReady] = useState(false);
   const decisions = data?.decisions;
   const needsInput = Boolean(decisions?.length || (working && data?.status === 'Waiting') || (!data && waiting));
   const starting = !id && newSession.starting;
-  const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
+  const cliReady = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
+  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
   const sendBlock = id
     ? options.reconnecting ? 'Wait for the session to reconnect before sending.'
       : data?.disconnect ? 'Reconnect this session before sending.'
       : readFailed ? 'The conversation is unavailable. Wait for it to reload and try again.'
-      : !data || readRevision !== revision ? 'The conversation is still loading. Try again when it is ready.'
+      : !data || revalidating || readRevision !== revision ? 'The conversation is still loading. Try again when it is ready.'
       : needsInput ? decisions?.length ? 'Answer the pending decision before sending.' : 'The session is waiting for your input.'
       : options.interrupting ? 'The session is interrupting. Try again once it stops.' : undefined
     : newSession.loadFailed ? 'Could not load harnesses. Retry loading them before sending.'
       : !newSession.harness ? newSession.harnesses ? 'No harness is available to start a session.' : 'Harnesses are still loading. Try again when they are ready.'
       : undefined;
-  const canInterrupt = working && readRevision === revision && !readFailed && !options.interrupting;
+  const canInterrupt = working && readRevision === revision && !revalidating && !readFailed && !options.interrupting;
   const canEscapeInterrupt = canInterrupt && !needsInput && !sending;
   const phase = options.interrupting ? 'interrupting' : starting ? 'starting'
     : readFailed || data?.disconnect ? undefined : needsInput ? 'waiting' : working ? 'working' : undefined;
   const status = readFailed ? 'Unavailable' : data?.disconnect ? 'Disconnected' : needsInput ? 'Needs you'
     : phase || sending ? undefined : data?.status.trim();
-  const editor = useRef<HTMLTextAreaElement>(null);
   const requestedFocus = useRef(0);
   const focusedRequest = useRef(0);
   const requestEditorFocus = useCallback(() => {
@@ -662,7 +1308,7 @@ export function useConversationTiles(options: ConversationOptions) {
       focusedRequest.current = request;
       input.focus({preventScroll: true});
     });
-  }, []);
+  }, [editor]);
   useLayoutEffect(() => {
     requestedFocus.current = focusRequest;
     requestEditorFocus();
@@ -670,15 +1316,26 @@ export function useConversationTiles(options: ConversationOptions) {
 
   const composer = usePaneSlot(requestEditorFocus);
   const voice = usePaneSlot();
+  const voiceTrigger = usePaneSlot();
+  const simpleWorking = phase === 'working' && !data?.composerActivity && startedAt !== undefined;
   const decision = usePaneSlot();
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} context={data} voice={<VStack ref={voice.attach} gap={0} />}
-        working={working} canStart={canStart} sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
+      {createPortal(<Composer options={options} todos={data?.todos} commands={readFailed ? undefined : data?.commands}
+        voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
+        glow={<ComposerGlow state={phase === 'working' || phase === 'waiting' ? phase : undefined} voice={signal} />}
+        voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
+        voiceLabel={voiceLabel} simpleWorking={simpleWorking} startedAt={phase === 'working' ? startedAt : undefined}
+        working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
+        sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
-        status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
-          canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
+        status={simpleWorking
+          ? <HStack gap={0} className="composer-status" data-phase="working">
+              <VisuallyHidden role="status">Working…</VisuallyHidden>
+              <Elapsed key={startedAt} startedAt={startedAt} />
+            </HStack>
+          : <ComposerStatus phase={phase} canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
         recovery={data?.disconnect && <HStack gap={2} vAlign="center">
             <Text role="alert" type="supporting" className="action-error">
               Session disconnected: {data.disconnect} Check the transcript before resending.
@@ -686,24 +1343,26 @@ export function useConversationTiles(options: ConversationOptions) {
             <Button label={options.reconnecting ? 'Reconnecting…' : 'Reconnect'} variant="secondary" size="sm"
               isDisabled={options.reconnecting || sending} onClick={options.reconnect} />
           </HStack>} />, composer.host)}
-      {decisions?.length ? createPortal(decisions.map(item => (
-        <DecisionCard key={item.id} decision={item} onAnswer={(values, reason) => answer(item.id, values, reason)} />
-      )), decision.host, id) : null}
+      {decisions?.length ? createPortal(<DecisionCards decisions={decisions} onAnswer={answer} />, decision.host, id) : null}
     </>
   );
 
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
       <section ref={composer.attach} />
-      {!detached && createPortal(<LiveVoice session={id} />, voice.host)}
+      {!detached && createPortal(<LiveVoice session={id} controlsHost={voiceTrigger.host} after={voiceAfter}
+        transcriptReady={data !== undefined && !revalidating} onTranscript={voiceTranscript.update} onSignal={setSignal}
+        onLabel={setVoiceLabel} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} shown={shown} positions={positions}
-          needsInput={needsInput} status={status}
+        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} changes={changes} positions={positions}
+          messages={projection?.messages ?? data?.messages}
+          needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
+          voiceTranscript={voiceTranscript}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':
@@ -712,7 +1371,11 @@ export function useConversationTiles(options: ConversationOptions) {
             <Text type="supporting" color="secondary" maxLines={1} className="pane-session-title">{options.title}</Text>
             {shown && (
               <>
-                {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError message={readFailed} retry={options.retry} />}
+                {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError message={readFailed} retry={retry} />}
+                <VStack gap={0} className="standalone-composer-context">
+                  <SessionContext id={id} project={options.project} harness={id ? options.harness : newSession.harness || null}
+                    context={data} newSession={newSession} canStart={canStart} />
+                </VStack>
                 {composerSlot}
               </>
             )}
@@ -726,10 +1389,12 @@ export function useConversationTiles(options: ConversationOptions) {
               <Text type="supporting" color="secondary" maxLines={1}>{options.title}</Text>
               {shown && (
                 <>
-                  {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={options.retry} />}
-                  {decisionSlot ?? (!readFailed && (id && !data
-                    ? <Spinner label="Loading decisions…" />
-                    : <Text color="secondary" role="status">No pending decisions.</Text>))}
+                  {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={retry} />}
+                  {decisionSlot}
+                  {id ? <JamProgramReviews sessionId={id} empty={!decisionSlot && !readFailed && (data
+                    ? <Text color="secondary" role="status">No pending decisions.</Text>
+                    : <Spinner label="Loading decisions…" />)} />
+                    : <Text color="secondary" role="status">No pending decisions.</Text>}
                 </>
               )}
             </VStack>
@@ -738,5 +1403,5 @@ export function useConversationTiles(options: ConversationOptions) {
     }
   }
 
-  return {renderTile, portals};
+  return <ConversationTileContext.Provider value={renderTile}>{children}{portals}</ConversationTileContext.Provider>;
 }

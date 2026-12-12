@@ -1,7 +1,7 @@
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::exec::shell_quote;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -144,7 +144,9 @@ pub struct RemoteService {
     connector: Connector,
     audit: Arc<Audit>,
     prompts: Arc<PromptQueue>,
-    grants: Mutex<HashSet<(String, String, bool)>>,
+    /// Session approvals are bound to the exact host entry generation, so a replaced host or a
+    /// changed limit asks again instead of reusing the old grant.
+    grants: Mutex<HashMap<(String, String, bool), (Host, u64)>>,
 }
 
 impl RemoteService {
@@ -170,7 +172,7 @@ impl RemoteService {
     }
 
     pub fn end_session(&self, session_id: &str) {
-        self.grants.locked().retain(|(s, _, _)| s != session_id);
+        self.grants.locked().retain(|(session, _, _), _| session.as_str() != session_id);
     }
 
     fn audited<T>(&self, session: &str, host: &str, action: Action, target: &str, result: Result<T>, summary: impl FnOnce(&T) -> (Outcome, String)) -> Result<T> {
@@ -187,23 +189,55 @@ impl RemoteService {
         self.hosts.get(name).ok_or_else(|| Error::new(Errc::NotFound, format!("host `{name}` is not configured")))
     }
 
-    async fn approve(&self, session_id: &str, host: &Host, action: Action, target: &str, detail: String) -> Result<()> {
+    fn snapshot(&self, name: &str) -> Result<(Host, u64)> {
+        self.hosts.snapshot(name).ok_or_else(|| Error::new(Errc::NotFound, format!("host `{name}` is not configured")))
+    }
+
+    async fn approve(&self, session_id: &str, host: &Host, generation: u64, action: Action, target: &str, detail: String) -> Result<()> {
+        // Never decide from a snapshot the registry no longer holds. The generation also changes
+        // when a removed host is re-added identically, so continuity is required, not equality.
+        let (current, current_generation) = self.snapshot(&host.name)?;
+        if current_generation != generation || current != *host {
+            return fail(Errc::Rejected, format!("host `{}` changed before approval; ask again", host.name));
+        }
         if host.entry.auto_approve {
             return Ok(());
         }
         let key = (session_id.to_owned(), host.name.clone(), action == Action::Command);
-        if self.grants.locked().contains(&key) {
-            return Ok(());
+        {
+            let mut grants = self.grants.locked();
+            if let Some((granted, granted_generation)) = grants.get(&key) {
+                if *granted_generation == generation && granted == host {
+                    return Ok(());
+                }
+                // The host was replaced or its limits changed after this session approval.
+                grants.remove(&key);
+            }
         }
         let request = ApprovalRequest { session_id: session_id.to_owned(), host: host.name.clone(), action, target: target.to_owned(), detail };
         match self.prompts.approve(request).await {
             Approval::AllowOnce => Ok(()),
             Approval::AllowSession => {
-                self.grants.locked().insert(key);
+                self.grants.locked().insert(key, (host.clone(), generation));
                 Ok(())
             }
             Approval::Deny { reason } => fail(Errc::Rejected, format!("denied by the user{}", reason.map(|r| format!(": {r}")).unwrap_or_default())),
         }
+    }
+
+    /// Re-read the authoritative host after an awaited approval and before the connector or
+    /// write. A host removed, replaced, or tightened while the prompt was open invalidates the
+    /// pending answer, so the call is refused rather than acting on the old policy snapshot.
+    fn approved_host(&self, approved: &Host, generation: u64, action: Action, path: Option<&str>) -> Result<Host> {
+        let (current, current_generation) = self.snapshot(&approved.name)?;
+        if current_generation != generation || current != *approved {
+            return fail(Errc::Rejected, format!("host `{}` changed while approval was pending; ask again", approved.name));
+        }
+        current.entry.check_action(action)?;
+        if let Some(path) = path {
+            current.entry.check_path(&normalize(path)?)?;
+        }
+        Ok(current)
     }
 
     async fn bash(&self, session_id: &str, args: &BashArgs, cancel: &CancellationToken) -> Result<ExecOutput> {
@@ -229,7 +263,7 @@ impl RemoteService {
     }
 
     async fn bash_inner(&self, session_id: &str, args: &BashArgs, command: &str, cancel: &CancellationToken) -> Result<ExecOutput> {
-        let host = self.host(&args.host)?;
+        let (host, generation) = self.snapshot(&args.host)?;
         host.entry.check_action(Action::Command)?;
         if args.command.trim().is_empty() {
             return fail(Errc::InvalidArgument, "command is empty");
@@ -244,7 +278,8 @@ impl RemoteService {
         };
         let session = tokio::select! {
             r = async {
-                self.approve(session_id, &host, Action::Command, &args.command, detail).await?;
+                self.approve(session_id, &host, generation, Action::Command, &args.command, detail).await?;
+                let host = self.approved_host(&host, generation, Action::Command, args.cwd.as_deref())?;
                 self.connector.session(&host).await
             } => r?,
             () = cancel.cancelled() => return Err(cancelled()),
@@ -285,9 +320,10 @@ impl RemoteService {
     }
 
     async fn file_inner(&self, session_id: &str, host: &str, path: &str, op: &FileOp, action: Action, target: &mut String) -> Result<FileOutput> {
-        let host = self.host(host)?;
+        let (host, generation) = self.snapshot(host)?;
         host.entry.check_action(action)?;
         let path = normalize(path)?;
+        let requested = path.clone();
         target.clone_from(&path);
         let prefixes = host.entry.check_path(&path)?;
         match op {
@@ -309,7 +345,8 @@ impl RemoteService {
             }
             FileOp::List => Ok(FileOutput::List { entries: sftp.list(&path).await?, path }),
             FileOp::Write(content) => {
-                self.approve(session_id, &host, Action::Write, &path, format!("{} bytes", content.len())).await?;
+                self.approve(session_id, &host, generation, Action::Write, &path, format!("{} bytes", content.len())).await?;
+                self.approved_host(&host, generation, Action::Write, Some(&requested))?;
                 let mode = sftp.write(&path, content).await?;
                 Ok(FileOutput::Write { bytes: content.len() as u64, path, mode })
             }
@@ -324,7 +361,8 @@ impl RemoteService {
                 if edited.len() as u64 > MAX_FILE {
                     return Err(too_large(&path, edited.len() as u64));
                 }
-                self.approve(session_id, &host, Action::Edit, &path, format!("replace {:?} with {:?}", preview(old), preview(new))).await?;
+                self.approve(session_id, &host, generation, Action::Edit, &path, format!("replace {:?} with {:?}", preview(old), preview(new))).await?;
+                self.approved_host(&host, generation, Action::Edit, Some(&requested))?;
                 let mode = sftp.write(&path, edited.as_bytes()).await?;
                 Ok(FileOutput::Edit { bytes: edited.len() as u64, path, mode })
             }
@@ -396,4 +434,181 @@ pub fn tools(service: Arc<RemoteService>) -> Vec<ToolSpec> {
     let bash_text = "Run a shell command on a configured SSH host. Returns stdout, stderr and the exit status. Subject to the host's limits and the user's approval.";
     let file_text = "Read, list, write or edit a file on a configured SSH host. `edit` replaces one exact, unique occurrence of `old` with `new`. Writes are atomic where the server allows.";
     vec![ToolSpec::typed(REMOTE_BASH, bash_text, bash).destructive(), ToolSpec::typed(REMOTE_FILE, file_text, file).destructive()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use omgui_settings::app::RemoteHost;
+
+    use crate::{AgentSocket, Endpoint, Prompt};
+
+    fn entry() -> RemoteHost {
+        RemoteHost {
+            host: "127.0.0.1".into(), user: Some("tester".into()), port: Some(1), proxy_jump: None,
+            allowed_paths: Vec::new(), read_only: false, commands: true, auto_approve: false,
+        }
+    }
+
+    fn host(entry: RemoteHost) -> Host {
+        Host {
+            name: "build".into(),
+            target: Endpoint { alias: "build".into(), hostname: "127.0.0.1".into(), port: 1, user: "tester".into(), agent: AgentSocket::Default },
+            jumps: Vec::new(),
+            entry,
+        }
+    }
+
+    fn service(prompts: Arc<PromptQueue>) -> Arc<RemoteService> {
+        Arc::new(RemoteService::new(
+            Audit::memory(),
+            prompts,
+            RemoteServiceConfig { known_hosts: Vec::new(), known_hosts_write: std::path::PathBuf::from("known_hosts"), agent: None },
+        ))
+    }
+
+    async fn approval_id(prompts: &PromptQueue) -> u64 {
+        for _ in 0..200 {
+            if let Some(view) = prompts.pending().into_iter().find(|view| matches!(&view.prompt, Prompt::Approval(_))) {
+                return view.id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("no approval prompt appeared");
+    }
+
+    fn bash(host: &str) -> BashArgs {
+        BashArgs { host: host.to_owned(), command: "true".into(), cwd: None, timeout_secs: Some(5) }
+    }
+
+    #[tokio::test]
+    async fn session_approval_is_bound_to_the_host_identity_and_policy() {
+        let prompts = Arc::new(PromptQueue::new());
+        let service = service(prompts.clone());
+        let host = host(entry());
+        service.hosts().replace_all([host.clone()]);
+        let (host, generation) = service.hosts().snapshot("build").unwrap();
+
+        let first = tokio::spawn({
+            let service = Arc::clone(&service);
+            let host = host.clone();
+            async move { service.approve("s", &host, generation, Action::Command, "true", String::new()).await }
+        });
+        let id = approval_id(&prompts).await;
+        assert!(prompts.answer(id, Approval::AllowSession));
+        first.await.unwrap().unwrap();
+
+        // An unchanged host still reuses the session approval.
+        service.approve("s", &host, generation, Action::Command, "true", String::new()).await.unwrap();
+        assert!(prompts.pending().is_empty());
+
+        // Tightening a limit replaces the snapshot the grant was bound to.
+        let mut tightened = host;
+        tightened.entry.commands = false;
+        service.hosts().replace_all([tightened]);
+        let (tightened, tightened_generation) = service.hosts().snapshot("build").unwrap();
+        let second = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.approve("s", &tightened, tightened_generation, Action::Command, "true", String::new()).await }
+        });
+        let id = tokio::time::timeout(Duration::from_secs(5), approval_id(&prompts))
+            .await.expect("a changed host must ask again");
+        assert!(prompts.answer(id, Approval::Deny { reason: Some("changed".into()) }));
+        assert!(second.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn removing_a_host_while_approval_is_pending_refuses_before_connecting() {
+        let prompts = Arc::new(PromptQueue::new());
+        let service = service(prompts.clone());
+        service.hosts().replace_all([host(entry())]);
+        let task = tokio::spawn({
+            let service = Arc::clone(&service);
+            let args = bash("build");
+            let cancel = omgui_mcp::CancellationToken::new();
+            async move { service.bash("s", &args, &cancel).await }
+        });
+        let id = approval_id(&prompts).await;
+        service.hosts().replace_all(Vec::<Host>::new());
+        assert!(prompts.answer(id, Approval::AllowOnce));
+        let error = task.await.unwrap().expect_err("a removed host must be refused");
+        assert!(error.msg.contains("not configured") || error.msg.contains("changed"), "unexpected error: {}", error.msg);
+    }
+
+    #[tokio::test]
+    async fn removing_and_readding_an_identical_host_requires_a_new_approval() {
+        let prompts = Arc::new(PromptQueue::new());
+        let service = service(prompts.clone());
+        let host = host(entry());
+        service.hosts().replace_all([host.clone()]);
+        let (host, generation) = service.hosts().snapshot("build").unwrap();
+
+        let first = tokio::spawn({
+            let service = Arc::clone(&service);
+            let host = host.clone();
+            async move { service.approve("s", &host, generation, Action::Command, "true", String::new()).await }
+        });
+        let id = approval_id(&prompts).await;
+        assert!(prompts.answer(id, Approval::AllowSession));
+        first.await.unwrap().unwrap();
+
+        // The entry leaves the registry and returns identical; continuity is broken.
+        service.hosts().replace_all(Vec::<Host>::new());
+        service.hosts().replace_all([host.clone()]);
+        let (readded, readded_generation) = service.hosts().snapshot("build").unwrap();
+        assert_eq!(readded, host, "the regression must re-add an identical host");
+        assert_ne!(readded_generation, generation, "a re-added entry must take a new generation");
+
+        let second = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.approve("s", &readded, readded_generation, Action::Command, "true", String::new()).await }
+        });
+        let id = tokio::time::timeout(Duration::from_secs(5), approval_id(&prompts))
+            .await.expect("a re-added host must ask again");
+        assert!(prompts.answer(id, Approval::Deny { reason: Some("re-added".into()) }));
+        assert!(second.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn removing_and_readding_an_identical_host_while_pending_refuses() {
+        let prompts = Arc::new(PromptQueue::new());
+        let service = service(prompts.clone());
+        let host = host(entry());
+        service.hosts().replace_all([host.clone()]);
+        let task = tokio::spawn({
+            let service = Arc::clone(&service);
+            let args = bash("build");
+            let cancel = omgui_mcp::CancellationToken::new();
+            async move { service.bash("s", &args, &cancel).await }
+        });
+        let id = approval_id(&prompts).await;
+        service.hosts().replace_all(Vec::<Host>::new());
+        service.hosts().replace_all([host]);
+        assert!(prompts.answer(id, Approval::AllowOnce));
+        let error = task.await.unwrap().expect_err("a re-added host must not honor the old approval");
+        assert!(error.msg.contains("changed while approval was pending"), "unexpected error: {}", error.msg);
+    }
+
+    #[tokio::test]
+    async fn tightening_a_host_while_approval_is_pending_refuses_before_connecting() {
+        let prompts = Arc::new(PromptQueue::new());
+        let service = service(prompts.clone());
+        let host = host(entry());
+        service.hosts().replace_all([host.clone()]);
+        let task = tokio::spawn({
+            let service = Arc::clone(&service);
+            let args = bash("build");
+            let cancel = omgui_mcp::CancellationToken::new();
+            async move { service.bash("s", &args, &cancel).await }
+        });
+        let id = approval_id(&prompts).await;
+        let mut tightened = host;
+        tightened.entry.commands = false;
+        service.hosts().replace_all([tightened]);
+        assert!(prompts.answer(id, Approval::AllowSession));
+        let error = task.await.unwrap().expect_err("a tightened host must be refused");
+        assert!(error.msg.contains("changed while approval was pending"), "unexpected error: {}", error.msg);
+    }
 }

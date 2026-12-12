@@ -1,8 +1,8 @@
 use super::audio;
-use super::mapper::{Input, Mapper, RENAME, Reply};
+use super::mapper::{COMMANDS_SINCE, Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{GOAL_CONTINUATION, HARNESS, MEMORY_OFF};
 use super::todo::{self, CurrentTodos};
 use crate::kit::rpc::RpcError;
@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
-use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerStatus};
+use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -21,11 +21,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -64,6 +64,12 @@ impl OmpAdapterConfig {
         opts.env = session.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
         opts.host_tools = session.host_tools.clone();
         opts.ctx = CallCtx { session_id: session.session_id.clone(), ..Default::default() };
+        if session.app_plan {
+            // Plan mode is enforced by the process, not by prompt text: the launch flags are the
+            // policy and the startup roster check proves the installed OMP applied it.
+            opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
+            opts.host_tools.clear();
+        }
         let mut arg = |flag: &str, value: OsString| opts.args.extend([flag.into(), value]);
         let digests = self.memory == MemoryMode::AppDigests;
         if digests {
@@ -92,7 +98,11 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if session.delegated_access == Some(AccessLevel::Full) {
+        if session.app_plan || session.sandbox_only {
+            // The sandbox runner pre-approves a worker's own tool calls and refuses everything
+            // else; a plan launch asks for everything and never inherits yolo.
+            arg("--approval-mode", "always-ask".into());
+        } else if session.delegated_access == Some(AccessLevel::Full) {
             // The board and lead granted Full. OMP still honors per-tool policies in yolo.
             arg("--approval-mode", "yolo".into());
         } else if let Some(mode) = self.ordinary_approval(session) {
@@ -104,9 +114,16 @@ impl OmpAdapterConfig {
         if let Some(file) = resume {
             arg("--resume", file.into());
         }
-        if session.delegated_access == Some(AccessLevel::ReadOnly) {
+        if session.sandbox_only {
+            // The worker harness runs on this host, so it must not reach any host tool source:
+            // no native tools, extensions, LSP, skills, rules, project context or memory. Its
+            // only tools are the host tools the app registers explicitly below.
+            opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
+        } else if session.delegated_access == Some(AccessLevel::ReadOnly) {
             opts.args.extend(["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
-        } else if !session.disabled_tools.is_empty() {
+        } else if !session.app_plan && !session.disabled_tools.is_empty() {
+            // A plan launch selects its own read roster after the help probe; never widen it with
+            // the ordinary default tool set.
             opts.args.push(tools_arg(&enabled_builtins(&session.disabled_tools)));
         }
         if let Some(effort) = &session.effort {
@@ -139,7 +156,7 @@ impl OmpAdapterConfig {
     async fn add_goal_default(&self, session: &SessionConfig, options: &mut SpawnOptions) -> Result<()> {
         for scope in ["global", "project"] {
             let command = crate::kit::proc::session_command(session, &self.executable);
-            let Some(output) = access_probe(command, &["config", "list", "--scope", scope, "--json"]).await else {
+            let Ok(output) = access_probe(command, "config", &["list", "--scope", scope, "--json"]).await else {
                 return Ok(());
             };
             let Ok(settings) = serde_json::from_slice::<serde_json::Map<String, Json>>(&output) else {
@@ -175,6 +192,12 @@ impl OmpAdapterConfig {
 
 const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob", "find", "eval", "task", "wait", "todo", "ask", "web_search", "lsp", "ast_edit", "debug"];
 const READ_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
+/// The built-ins an app-enforced plan session may keep. `find` is excluded: installed OMP needs
+/// its native judge model for it and refuses a session whose only tools include it, so asking for
+/// it would make every Plan launch fail closed.
+const PLAN_READ_TOOLS: &[&str] = &["read", "grep", "glob"];
+/// Every source of host-side tools and startup configuration a sandbox-only worker must not load.
+const SANDBOX_FLAGS: [&str; 8] = ["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"];
 const ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // OMP does not alias built-ins; its native task tool is the only wire spelling.
@@ -235,6 +258,50 @@ fn flag_help<'a>(help: &'a str, flag: &str) -> Option<&'a str> {
 
 fn no_tools_help(help: &str) -> Option<String> {
     Some(flag_help(help, "--no-tools")?.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Whether this installed OMP can launch a sandbox-only session. `--no-tools` must promise that it
+/// loads no MCP, extensions or custom tools, every disabling flag must exist, and the session must
+/// be able to force ask-before-run so no unknown tool executes unattended.
+fn sandbox_support(help: &str) -> bool {
+    let strict_no_tools = no_tools_help(help).is_some_and(|description| {
+        ["load no MCP", "extensions", "custom tools"].iter().all(|word| description.contains(word))
+    });
+    let flags = SANDBOX_FLAGS[1..].iter().all(|flag| flag_help(help, flag).is_some());
+    let approval = flag_help(help, "--approval-mode").is_some_and(|approval| approval.contains("always-ask"));
+    strict_no_tools && flags && approval
+}
+
+/// The sandbox-only launch overlay: no extension roots, no project MCP startup, and no tool that
+/// isn't an explicitly registered host tool.
+fn sandbox_policy(host_tools: &[ToolSpec]) -> Json {
+    let approvals: serde_json::Map<String, Json> =
+        host_tools.iter().map(|tool| (tool.name.clone(), json!("allow"))).collect();
+    json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}})
+}
+
+/// The first active tool in OMP's reported roster that isn't an explicitly registered host tool.
+fn unexpected_tool<'a>(dumped: &'a [Json], host_tools: &[ToolSpec]) -> Option<&'a str> {
+    let registered: BTreeSet<&str> = host_tools.iter().map(|tool| tool.name.as_str()).collect();
+    dumped.iter().filter_map(|tool| tool.get("name").and_then(Json::as_str))
+        .find(|name| !registered.contains(name))
+}
+
+/// The built-in tools an app-enforced plan launch may keep: read-only investigation only.
+fn plan_read_tools(disabled: &[String]) -> Vec<&'static str> {
+    PLAN_READ_TOOLS.iter().copied().filter(|name| !disabled.iter().any(|off| off.as_str() == *name)).collect()
+}
+
+/// The first reported tool outside the verified plan roster, or an unnamed entry.
+fn unexpected_roster_tool(dumped: &[Json], permitted: &[&str]) -> Option<String> {
+    for tool in dumped {
+        match tool.get("name").and_then(Json::as_str) {
+            Some(name) if permitted.contains(&name) => {}
+            Some(name) => return Some(name.to_owned()),
+            None => return Some("an unnamed tool".to_owned()),
+        }
+    }
+    None
 }
 
 const READ_ONLY: u8 = 1;
@@ -343,11 +410,45 @@ fn is_allow(value: &Json) -> bool {
     value.as_str().is_some_and(|value| value.trim().eq_ignore_ascii_case("allow"))
 }
 
-async fn access_probe(mut command: tokio::process::Command, args: &[&str]) -> Option<Vec<u8>> {
-    command.args(args);
-    track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).ok()?;
-    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command)).await.ok()?.ok()?;
-    result.status.success().then_some(result.stdout)
+#[derive(Debug)]
+struct ProbeFailure {
+    stage: &'static str,
+    status: Option<i32>,
+    // Retain the diagnostic without putting subprocess output in user-facing errors.
+    #[allow(dead_code)]
+    stderr: String,
+}
+
+impl ProbeFailure {
+    fn detail(&self) -> String {
+        let stage = self.stage;
+        match self.status {
+            Some(status) => format!("probe_failed: {stage} exit {status}"),
+            None => format!("probe_failed: {stage} exit unknown"),
+        }
+    }
+}
+
+impl From<ProbeFailure> for Error {
+    fn from(failure: ProbeFailure) -> Self {
+        Error::new(Errc::Io, failure.detail())
+    }
+}
+
+async fn access_probe(mut command: tokio::process::Command, stage: &'static str, args: &[&str]) -> Result<Vec<u8>, ProbeFailure> {
+    command.arg(stage).args(args);
+    let failed_to_run = || ProbeFailure { stage, status: None, stderr: String::new() };
+    track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
+    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command))
+        .await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
+    if result.status.success() {
+        return Ok(result.stdout);
+    }
+    const LIMIT: usize = 2048;
+    let stderr = String::from_utf8_lossy(&result.stderr[result.stderr.len().saturating_sub(LIMIT)..]);
+    let mut start = stderr.len().saturating_sub(LIMIT);
+    while !stderr.is_char_boundary(start) { start += 1; }
+    Err(ProbeFailure { stage, status: result.status.code(), stderr: stderr[start..].to_owned() })
 }
 
 fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<tempfile::NamedTempFile> {
@@ -360,8 +461,9 @@ fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<t
     Ok(file)
 }
 
-async fn effective_config(command: tokio::process::Command) -> Option<Json> {
-    serde_json::from_slice(&access_probe(command, &["config", "list", "--json"]).await?).ok()
+async fn effective_config(command: tokio::process::Command) -> Result<Json, ProbeFailure> {
+    let output = access_probe(command, "config", &["list", "--json"]).await?;
+    serde_json::from_slice(&output).map_err(|_| ProbeFailure { stage: "config JSON", status: Some(0), stderr: String::new() })
 }
 
 fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
@@ -427,11 +529,25 @@ impl Drop for PluginDir {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
+/// Instance-local capability detection. `state` starts unknown and becomes ready only after a
+/// probe that reported the installed help page, so a failed probe leaves the next launch free
+/// to retry.
+#[derive(Debug, Default)]
+struct CapabilityProbe {
+    lock: tokio::sync::Mutex<()>,
+    state: AtomicU8,
+    attempts: AtomicU64,
+}
+
+const PROBE_READY: u8 = 1;
+const PROBE_FAILED: u8 = 2;
+
 #[derive(Clone, Debug)]
 pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
     delegation_support: Arc<AtomicU8>,
     plugin_dirs: Arc<AtomicBool>,
+    probe: Arc<CapabilityProbe>,
 }
 
 enum LaunchSource<'a> {
@@ -442,17 +558,92 @@ enum LaunchSource<'a> {
 
 impl OmpAdapter {
     pub fn new(config: OmpAdapterConfig) -> Self {
-        Self { config, delegation_support: Arc::default(), plugin_dirs: Arc::default() }
+        Self { config, delegation_support: Arc::default(), plugin_dirs: Arc::default(), probe: Arc::default() }
     }
 
-    async fn launch(&self, config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
+    /// Probe the installed executable and record the capability facts that depend on its help
+    /// page. Explicit `availability()` and the lazy launch hook share this result.
+    async fn detect(&self) -> Availability {
+        let availability = Availability::probe(&self.config.executable, &["--version"]).await;
+        let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
+            let help = match access_probe(tokio::process::Command::new(executable), "--help", &[]).await {
+                Ok(help) => help,
+                Err(failure) => {
+                    // Preserve verified support; the next launch retries detection.
+                    self.probe.state.store(PROBE_FAILED, Ordering::Release);
+                    return Availability {
+                        status: AvailabilityStatus::Unknown,
+                        detail: Some(failure.detail()),
+                        ..availability
+                    };
+                }
+            };
+            let help = String::from_utf8_lossy(&help);
+            self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
+            let supported = delegation_support(&help, no_tools_help(&help).as_deref());
+            self.delegation_support.store(supported, Ordering::Relaxed);
+            self.probe.state.store(PROBE_READY, Ordering::Release);
+            supported
+        } else {
+            self.probe.state.store(PROBE_FAILED, Ordering::Release);
+            0
+        };
+        self.delegation_support.store(supported, Ordering::Relaxed);
+        availability
+    }
+
+    async fn launch(&self, mut config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
         let (resume, expected_id) = match source {
             LaunchSource::New => (None, None),
             LaunchSource::Reopen { file, .. } => (Some(file), None),
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
+        if config.app_plan {
+            // Callers may contribute host tools or MCP servers before the app learns this journal
+            // is restricted; a plan process loads neither, so its only surface is the verified
+            // read roster.
+            config.host_tools.clear();
+            config.mcp_servers.clear();
+        }
+        if config.sandbox_only {
+            if config.delegated_access.is_some() {
+                return fail(Errc::PermissionDenied, "a sandbox worker can't also be a delegated session");
+            }
+            if !config.mcp_servers.is_empty() {
+                return fail(Errc::PermissionDenied, "a sandbox worker can't load MCP servers");
+            }
+            let probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            let help = access_probe(probe, "--help", &[]).await?;
+            if !sandbox_support(&String::from_utf8_lossy(&help)) {
+                return fail(Errc::Unsupported, "OMP lacks the flags to run a sandbox-only session without native tools, extensions or MCP; update OMP");
+            }
+        }
+        let plan_tools = if config.app_plan {
+            if config.sandbox_only || config.delegated_access.is_some() {
+                return fail(Errc::PermissionDenied, "a plan launch can't also be a sandbox worker or a delegated session");
+            }
+            let probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            let help = access_probe(probe, "--help", &[]).await?;
+            let help = String::from_utf8_lossy(&help);
+            if !sandbox_support(&help) {
+                return fail(Errc::Unsupported, "OMP can't launch a verified read-only plan session; update OMP");
+            }
+            let exact = no_tools_help(&help).is_some_and(|description| description.contains("only the built-in tools named in --tools"));
+            // Without exact built-in selection the verified fallback is zero native tools.
+            Some(if exact { plan_read_tools(&config.disabled_tools) } else { Vec::new() })
+        } else { None };
         let (mut options, mcp_plugin) = self.config.spawn_options_with_mcp(&config, resume)?;
-        let policy_file = if let Some(access) = config.delegated_access {
+        if let Some(tools) = &plan_tools && !tools.is_empty() {
+            // --no-tools is already present; --tools narrows it to the verified read roster.
+            options.args.push(tools_arg(tools));
+        }
+        let policy_file = if config.app_plan {
+            Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&[]))?)
+        } else if config.sandbox_only {
+            // Explicit host-tool registration is the worker's whole tool surface. Everything else
+            // asks, and the sandbox runner answers that request with a denial.
+            Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&config.host_tools))?)
+        } else if let Some(access) = config.delegated_access {
             if !config.mcp_servers.is_empty() {
                 return fail(Errc::Unsupported, "target_access_unsupported");
             }
@@ -464,11 +655,10 @@ impl OmpAdapter {
             let relocated = source.filter(|source| *source != config.cwd.as_path());
             let read_only = access == AccessLevel::ReadOnly;
             let strict = matches!(access, AccessLevel::Ask | AccessLevel::Edits);
-            let help = access_probe(probe(), &["--help"]).await;
-            let help = help.as_deref().map(String::from_utf8_lossy);
-            let help = help.as_deref().unwrap_or_default();
-            let no_tools = no_tools_help(help);
-            let supported = delegation_support(help, no_tools.as_deref());
+            let help = access_probe(probe(), "--help", &[]).await?;
+            let help = String::from_utf8_lossy(&help);
+            let no_tools = no_tools_help(&help);
+            let supported = delegation_support(&help, no_tools.as_deref());
             if read_only && supported & READ_ONLY == 0 {
                 return fail(Errc::Unsupported, "OMP can't disable native MCP, extensions and custom tools; update OMP to delegate Read Only access");
             }
@@ -480,15 +670,13 @@ impl OmpAdapter {
             }
             let exact_reads = read_only && no_tools.is_some_and(|description| description.contains("only the built-in tools named in --tools"));
             let settings = if strict || relocated.is_some() || exact_reads || read_only && !config.host_tools.is_empty() {
-                effective_config(probe()).await
+                Some(effective_config(probe()).await?)
             } else { None };
             let same_policy = if let Some(source) = relocated {
                 let mut command = probe();
                 command.current_dir(source);
                 // Scoped config may resolve differently in a worktree.
-                if let Some(settings) = &settings {
-                    effective_config(command).await.is_some_and(|source| same_effective_policy(&source, settings))
-                } else { false }
+                same_effective_policy(&effective_config(command).await?, settings.as_ref().expect("relocated settings were probed"))
             } else {
                 source.is_some()
             };
@@ -521,7 +709,7 @@ impl OmpAdapter {
                     if home.and_then(|home| home.canonicalize().ok()).is_some_and(|home| config.cwd.canonicalize().is_ok_and(|cwd| cwd == home)) {
                         return fail(Errc::Unsupported, "OMP changes its working directory at home startup; choose a project folder to delegate writable access");
                     }
-                    let settings = settings.ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't read the project's effective approval settings"))?;
+                    let settings = settings.expect("writable settings were probed");
                     let (mode, policy) = writable_policy(&settings, access, &config)?;
                     // OMP can run project-supplied language-server launchers
                     // before a tool call or from automatic write diagnostics.
@@ -534,11 +722,11 @@ impl OmpAdapter {
         self.config.add_goal_default(&config, &mut options).await?;
         #[cfg(unix)]
         if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
-            config.delegated_access.is_none() && config.disabled_tools.is_empty() {
+            config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty() {
             let probe = crate::kit::proc::session_command(&config, &self.config.executable);
             // The launcher uses the native worker executor of this stock release.
             // An unknown release must not be trusted to enforce its tool policy.
-            if access_probe(probe, &["--version"]).await.as_deref().is_some_and(super::jam::compatible) {
+            if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(super::jam::compatible) {
                 options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", include_str!("jam-launcher.ts"))
                     .ok().and_then(|path| std::path::absolute(path).ok());
             }
@@ -588,6 +776,34 @@ impl OmpAdapter {
                 return Err(error);
             }
         };
+        if config.sandbox_only || config.app_plan {
+            // The launch flags are the policy; the reported roster proves the installed OMP applied
+            // it. An unverifiable or wider roster fails the run before a prompt is sent.
+            let Some(dumped) = state.extra.get("dumpTools").and_then(Json::as_array) else {
+                drop(events);
+                client.kill();
+                client.shutdown(self.config.shutdown_grace).await;
+                return fail(Errc::Unsupported, if config.app_plan {
+                    "OMP didn't report its active tools, so Plan mode's read-only roster can't be verified"
+                } else {
+                    "OMP didn't report its active tools, so a sandbox worker's tool isolation can't be verified"
+                });
+            };
+            if let Some(name) = if config.app_plan {
+                plan_tools.as_deref().and_then(|tools| unexpected_roster_tool(dumped, tools))
+            } else {
+                unexpected_tool(dumped, &config.host_tools).map(str::to_owned)
+            } {
+                drop(events);
+                client.kill();
+                client.shutdown(self.config.shutdown_grace).await;
+                return fail(Errc::PermissionDenied, if config.app_plan {
+                    format!("OMP offered `{name}` in Plan mode, which allows only read tools")
+                } else {
+                    format!("OMP offered `{name}` to a sandbox-only worker")
+                });
+            }
+        }
         let live_voice = audio::probe(&client).await;
         let reopened = match source {
             LaunchSource::Reopen { file, dom } => {
@@ -624,17 +840,29 @@ impl OmpAdapter {
         if let Some(model) = &state.model {
             w.set(root, attr::MODEL, model.selector())?;
         }
+        if let Some(effort) = state.configured_effort() {
+            w.set(root, attr::EFFORT, effort)?;
+        }
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
         let queue = state.queued_messages;
         let mut mapper = Mapper::new(root).titled(titled || config.named);
+        mapper.native_output_scope = state.session_id;
         if let Some((dom, rows)) = reopened {
+            // The new reader has not advertised anything yet; older RPC capabilities are history.
+            w.set(root, COMMANDS_SINCE, dom.next_id())?;
             mapper.todos = CurrentTodos::adopt(dom);
             if let Some(rows) = rows {
                 mapper.todos.replace(&w, root, rows)?;
             }
         }
         let mapper = Mutex::new(mapper);
-        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(), events: Mutex::new(session_events), shell: tokio::sync::RwLock::new(()) });
+        let shared = Arc::new(Shared {
+            sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(),
+            events: Mutex::new(session_events),
+            prompt_delivery: Mutex::default(),
+            shell: Arc::default(),
+            active_shell: Mutex::default(),
+        });
         if let Some(queue) = queue {
             shared.emit(SessionEvent::QueueUpdate { steering: queue.steering, follow_up: queue.follow_up });
         }
@@ -655,7 +883,7 @@ impl OmpAdapter {
             reader.finish(reason).await
         });
         let approval_mode = self.config.ordinary_approval(&config).map(str::to_owned);
-        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, approval_mode, _policy_file: policy_file, _mcp_plugin: mcp_plugin })
+        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, approval_mode, plan_only: config.app_plan, _policy_file: policy_file, _mcp_plugin: mcp_plugin })
     }
 }
 
@@ -666,24 +894,33 @@ impl Adapter for OmpAdapter {
     }
 
     async fn availability(&self) -> Availability {
-        let availability = Availability::probe(&self.config.executable, &["--version"]).await;
-        let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
-            access_probe(tokio::process::Command::new(executable), &["--help"]).await.map_or(0, |help| {
-                let help = String::from_utf8_lossy(&help);
-                self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
-                delegation_support(&help, no_tools_help(&help).as_deref())
-            })
-        } else { 0 };
-        self.delegation_support.store(supported, Ordering::Relaxed);
-        availability
+        // An explicit probe always refreshes detection, but shares the single-flight lock so a
+        // concurrent launch waits for the same process pair instead of spawning its own.
+        let _guard = self.probe.lock.lock().await;
+        self.detect().await
+    }
+
+    async fn ensure_capabilities(&self) {
+        if self.probe.state.load(Ordering::Acquire) == PROBE_READY { return; }
+        let seen = self.probe.attempts.load(Ordering::Acquire);
+        let _guard = self.probe.lock.lock().await;
+        if self.probe.state.load(Ordering::Acquire) == PROBE_READY { return; }
+        // A waiter wakes behind a probe that already ran; only the first caller of a launch burst
+        // probes, and the next launch retries a failed detection.
+        if self.probe.attempts.load(Ordering::Acquire) != seen { return; }
+        let availability = self.detect().await;
+        self.probe.attempts.fetch_add(1, Ordering::Release);
+        if !availability.is_ready() {
+            tracing::warn!(detail = availability.detail.as_deref().unwrap_or_default(), "could not detect OMP capabilities; launching with root-only tools");
+        }
     }
 
     fn capabilities(&self) -> Capabilities {
         let mut features = vec![Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
-        if self.plugin_dirs.load(Ordering::Relaxed) { features.push(Feature::McpPluginDirs); }
+        if self.plugin_dirs.load(Ordering::Acquire) { features.push(Feature::McpPluginDirs); }
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
-        builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
+        builder.context(&[ContextDelivery::SystemPrompt]).host_tools().sandbox_only().queue_mid_turn().effort().import().export().build()
     }
 
     fn delegation_access(&self) -> &'static [AccessLevel] {
@@ -697,6 +934,8 @@ impl Adapter for OmpAdapter {
             (false, false, false) => &[],
         }
     }
+
+    fn can_be_delegation_target(&self) -> bool { true }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;
@@ -723,8 +962,14 @@ impl Adapter for OmpAdapter {
         if session.request::<CancellationResult>(Command::Fork { entry_id: None }).await?.cancelled {
             return fail(Errc::Protocol, "omp cancelled fork");
         }
-        if let Some(path) = session.request::<rpc::SessionState>(Command::GetState).await?.session_file {
-            DomWriter::new(&*session.shared.sink).set(root, X_SESSION_FILE, path)?;
+        let state = session.request::<rpc::SessionState>(Command::GetState).await?;
+        let w = DomWriter::new(&*session.shared.sink);
+        if let Some(path) = state.session_file {
+            w.set(root, X_SESSION_FILE, path)?;
+        }
+        if !state.session_id.is_empty() {
+            w.set(root, attr::NATIVE_ID, state.session_id.as_str())?;
+            session.shared.mapper.locked().native_output_scope = state.session_id;
         }
         Ok(Box::new(session))
     }
@@ -826,6 +1071,11 @@ const DICTATION_DEADLINE: Duration = Duration::from_secs(600);
 const SETTLE_GRACE: Duration = Duration::from_millis(500);
 pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
+struct PromptDelivery {
+    id: String,
+    reply: tokio::sync::oneshot::Sender<Result<(), DeliveryError>>,
+}
+
 struct Shared {
     sink: Arc<dyn PatchSink>,
     mapper: Mutex<Mapper>,
@@ -833,7 +1083,9 @@ struct Shared {
     failure: Mutex<Option<String>>,
     client: WeakRpcClient,
     events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>>,
-    shell: tokio::sync::RwLock<()>,
+    prompt_delivery: Mutex<Option<PromptDelivery>>,
+    shell: Arc<tokio::sync::RwLock<()>>,
+    active_shell: Mutex<ShellState>,
 }
 
 impl Shared {
@@ -867,13 +1119,37 @@ impl Shared {
                 self.emit(SessionEvent::Notice(message));
                 return Ok(());
             }
+            Input::Frame(Incoming::Event(Event::Unknown(raw))) if raw["type"] == "response" => {
+                if let Some((id, response)) = rpc::prompt_response(&raw) {
+                    self.acknowledge_prompt(id, response);
+                }
+                return Ok(());
+            }
             input => self.feed_input(input)?,
         }
         Ok(())
     }
 
     fn feed_input(self: &Arc<Self>, input: Input) -> Result<()> {
-        let replies = self.update(|mapper, w| mapper.apply(input, w))?;
+        let replies = match &input {
+            Input::Frame(Incoming::Event(Event::PromptResult { id: Some(id), .. })) => {
+                // A terminal result for this exact request proves delivery even
+                // if the ACK has not arrived. Anonymous events do not free the slot.
+                let mut pending = self.prompt_delivery.locked();
+                let delivery = pending.take_if(|delivery| delivery.id == *id);
+                let result = self.update(|mapper, w| {
+                    if delivery.is_some() {
+                        let _ = w.set(mapper.session(), X_REWIND_ENTRY, "");
+                    }
+                    mapper.apply(input, w)
+                });
+                if let Some(delivery) = delivery {
+                    let _ = delivery.reply.send(result.as_ref().map(|_| ()).map_err(|error| DeliveryError::Uncertain(error.clone())));
+                }
+                result?
+            }
+            _ => self.update(|mapper, w| mapper.apply(input, w))?,
+        };
         if let Some(client) = self.client.upgrade() {
             for Reply { response, .. } in replies {
                 if let Err(error) = client.respond_ui(&response) && error.errc() != Errc::Closed {
@@ -883,6 +1159,38 @@ impl Shared {
         }
         self.rename_if_due();
         Ok(())
+    }
+
+    fn acknowledge_prompt(self: &Arc<Self>, id: &str, response: Result<PromptAck, RpcError>) {
+        let mut pending = self.prompt_delivery.locked();
+        let Some(delivery) = pending.take_if(|delivery| delivery.id == id) else { return };
+        let rejected = matches!(&response, Err(RpcError::Command { .. }));
+        let result = self.update(|mapper, w| match response {
+            Ok(ack) => {
+                let _ = w.set(mapper.session(), X_REWIND_ENTRY, "");
+                mapper.acknowledge_prompt(w, id, ack.agent_invoked)
+            }
+            Err(error) => {
+                mapper.withdraw(w, id)?;
+                Err(error.into())
+            }
+        });
+        let _ = delivery.reply.send(result.map_err(|error| {
+            if rejected { DeliveryError::Rejected(error) } else { DeliveryError::Uncertain(error) }
+        }));
+        drop(pending);
+        self.rename_if_due();
+    }
+
+    fn available_prompt_slot(&self) -> Result<std::sync::MutexGuard<'_, Option<PromptDelivery>>, DeliveryError> {
+        let pending = self.prompt_delivery.locked();
+        if *self.state.borrow() == SessionState::Closed {
+            return Err(DeliveryError::Rejected(self.closed()));
+        }
+        if pending.is_some() {
+            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "omp has not acknowledged the previous prompt; retry once it responds")));
+        }
+        Ok(pending)
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut Mapper, &DomWriter) -> Result<T>) -> Result<T> {
@@ -895,7 +1203,7 @@ impl Shared {
     }
 
     fn rename_if_due(self: &Arc<Self>) {
-        if !self.mapper.locked().take_rename() {
+        if self.prompt_delivery.locked().is_some() || !self.mapper.locked().take_rename() {
             return;
         }
         let Some(client) = self.client.upgrade() else { return };
@@ -922,14 +1230,19 @@ impl Shared {
         // Pending Bash replies have already been resolved by the RPC reader; let them
         // publish their result before announcing that the session is closed.
         let _shell = self.shell.write().await;
+        let mut pending = self.prompt_delivery.locked();
         let mut mapper = self.mapper.locked();
         let settled = mapper.settle(&DomWriter::new(&*self.sink));
         if let Err(error) = &settled {
             tracing::warn!(%error, "could not settle the omp journal");
         }
+        let delivery = pending.take().map(|delivery| (delivery, Error::new(Errc::Closed, message.clone())));
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
         self.events.locked().take();
+        if let Some((delivery, error)) = delivery {
+            let _ = delivery.reply.send(Err(DeliveryError::Uncertain(error)));
+        }
         settled
     }
 
@@ -953,21 +1266,48 @@ pub struct OmpSession {
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     live_voice: bool,
     approval_mode: Option<String>,
+    /// The app-enforced plan launch has no writer, delegate or native worker surface.
+    plan_only: bool,
     _policy_file: Option<tempfile::NamedTempFile>,
     _mcp_plugin: Option<PluginDir>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum ShellState {
+    #[default]
+    Idle,
+    Running(NodeId),
+    AbortRequested(NodeId),
 }
 
 struct ShellJob<'a> {
     writer: DomWriter<'a>,
     node: NodeId,
-    pending: bool,
 }
 
-impl Drop for ShellJob<'_> {
-    fn drop(&mut self) {
-        if self.pending && let Err(error) = self.writer.close(self.node, JobStatus::Cancelled) {
-            tracing::warn!(%error, "could not cancel the omp shell job");
-        }
+impl ShellJob<'_> {
+    fn finish(self, outcome: Result<BashResult>) -> Result<()> {
+        let (status, result) = match outcome {
+            Ok(result) => {
+                let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|code| code != 0) { JobStatus::Error } else { JobStatus::Done };
+                let details = (|| {
+                    if !result.output.is_empty() {
+                        self.writer.append(self.node, result.output)?;
+                    }
+                    if let Some(code) = result.exit_code {
+                        self.writer.set(self.node, "exit_code", i64::from(code))?;
+                    }
+                    Ok(())
+                })();
+                (status, details)
+            }
+            Err(error) => {
+                let status = if matches!(error.code, Errc::Closed | Errc::Cancelled) { JobStatus::Cancelled } else { JobStatus::Error };
+                (status, Err(error))
+            }
+        };
+        self.writer.close(self.node, status)?;
+        result
     }
 }
 
@@ -1068,9 +1408,8 @@ impl OmpSession {
         RewindOutcome::Unknown(error)
     }
 
-    async fn send_prompt(&self, prompt: Prompt) -> Result<(), DeliveryError> {
-        let _change = self.changes.lock().await;
-        self.open().map_err(DeliveryError::Rejected)?;
+    async fn send_prompt(&self, prompt: Prompt, expected_turn: Option<NodeId>) -> Result<(), DeliveryError> {
+        drop(self.shared.available_prompt_slot()?);
         let mut images = Vec::new();
         // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
         let mut remaining_image_bytes = 20 * 1024 * 1024;
@@ -1079,31 +1418,36 @@ impl OmpSession {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }
-        let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
-        let id = self.client.reserve_id();
-        self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
-        let message = prompt_message(prompt.text, &prompt.editor_files.files).into_owned();
-        let command = Command::Prompt { message, images, streaming_behavior };
-        let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
-            Ok(ack) => ack,
-            Err(error) => {
-                self.shared.update(|mapper, _| {
-                    mapper.withdraw(&id);
-                    Ok(())
-                }).map_err(DeliveryError::Uncertain)?;
-                self.shared.rename_if_due();
-                return Err(match error {
-                    RpcError::Command { .. } => DeliveryError::Rejected(error.into()),
-                    _ => DeliveryError::Uncertain(error.into()),
-                });
+        let response = {
+            let _change = self.changes.lock().await;
+            // The slot is locked through enqueueing; the reader cannot resolve
+            // the delivery until both its mapper entry and waiter are registered.
+            let mut pending = self.shared.available_prompt_slot()?;
+            let id = self.client.reserve_prompt_id();
+            let message = prompt_message(prompt.model_text(), &prompt.editor_files.files).into_owned();
+            let (reply, response) = tokio::sync::oneshot::channel();
+            let sent = self.shared.update(|mapper, w| {
+                // Check again after reading attachments, under the same mapper lock
+                // as the write. OMP has no expected-turn field on the wire.
+                let state = mapper.state();
+                if expected_turn.is_some_and(|turn| mapper.turn() != Some(turn) || state != SessionState::Running) {
+                    return Ok(false);
+                }
+                let streaming_behavior = (state != SessionState::Idle).then_some("steer");
+                mapper.apply(Input::Sent { id: id.clone(), prompt }, w)?;
+                if let Err(error) = self.client.send_prompt_as(&id, message, images, streaming_behavior) {
+                    mapper.withdraw(w, &id)?;
+                    return Err(error.into());
+                }
+                Ok(true)
+            }).map_err(DeliveryError::Uncertain)?;
+            if !sent {
+                return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "The selected OMP turn is no longer running")));
             }
+            *pending = Some(PromptDelivery { id, reply });
+            response
         };
-        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
-        if ack.agent_invoked == Some(false) {
-            let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
-            self.shared.feed(Input::Frame(Incoming::Event(settled))).map_err(DeliveryError::Uncertain)?;
-        }
-        Ok(())
+        response.await.map_err(|_| DeliveryError::Uncertain(self.shared.closed()))?
     }
 
     fn open(&self) -> Result<()> {
@@ -1121,12 +1465,16 @@ impl HarnessSession for OmpSession {
     }
 
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
-        self.send_prompt(prompt).await
+        self.send_prompt(prompt, None).await
+    }
+
+    async fn steer_with_delivery(&self, turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
+        self.send_prompt(prompt, Some(turn)).await
     }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
         match input {
-            RecoveredInput::Prompt(prompt) => self.send_prompt(prompt).await,
+            RecoveredInput::Prompt(prompt) => self.send_prompt(prompt, None).await,
             RecoveredInput::Shell { command, exclude } => self.shell(command, exclude).await.map_err(|error| match error.code {
                 Errc::Rejected | Errc::Busy | Errc::Unsupported => DeliveryError::Rejected(error),
                 _ => DeliveryError::Uncertain(error),
@@ -1136,8 +1484,31 @@ impl HarnessSession for OmpSession {
 
     async fn interrupt(&self) -> Result<()> {
         self.open()?;
-        if self.shared.shell.try_write().is_err() {
-            self.request::<Json>(Command::AbortBash).await?;
+        let abort = {
+            let mut active = self.shared.active_shell.locked();
+            if let ShellState::Running(node) = *active {
+                // Enqueue while this job is still active: abort_bash has no target ID.
+                let reply = self.client.begin_request_as(self.client.reserve_id(), Command::AbortBash)?;
+                *active = ShellState::AbortRequested(node);
+                Some((node, reply))
+            } else {
+                None
+            }
+        };
+        if let Some((node, reply)) = abort {
+            // Dropping the interrupt waiter must not drop the ACK or leave this
+            // shell permanently marked as aborting after a rejection.
+            let shared = self.shared.clone();
+            tokio::spawn(async move {
+                let result = reply.await;
+                if matches!(&result, Err(RpcError::Command { .. })) {
+                    let mut active = shared.active_shell.locked();
+                    if *active == ShellState::AbortRequested(node) {
+                        *active = ShellState::Running(node);
+                    }
+                }
+                result
+            }).await.map_err(|error| Error::new(Errc::Internal, format!("omp shell abort task failed: {error}")))??;
         }
         if self.state() == SessionState::Idle {
             return Ok(());
@@ -1217,11 +1588,14 @@ impl HarnessSession for OmpSession {
         Ok(self.request::<CancellationResult>(Command::CancelSubagent { subagent_id: id.into() }).await?.cancelled)
     }
 
+    fn plan_only(&self) -> bool { self.plan_only }
+
     fn native_worker_access(&self) -> &'static [AccessLevel] {
-        if self.open().is_err() { &[] } else { self.client.native_worker_access() }
+        if self.plan_only || self.open().is_err() { &[] } else { self.client.native_worker_access() }
     }
 
     async fn start_native_worker(&self, config: NativeWorkerConfig, tools: Vec<ToolSpec>) -> Result<NativeWorkerStatus> {
+        if self.plan_only { return fail(Errc::PermissionDenied, "Plan mode can't start native workers"); }
         self.open()?;
         self.client.start_native_worker(config, tools).await
     }
@@ -1281,34 +1655,41 @@ impl HarnessSession for OmpSession {
     }
 
     async fn shell(&self, command: String, exclude_from_context: bool) -> Result<()> {
-        let _shell = self.shared.shell.read().await;
+        if self.plan_only {
+            return fail(Errc::PermissionDenied, "Plan mode blocks shell commands until a plan is approved");
+        }
+        let lease = self.shared.shell.clone().read_owned().await;
         self.open()?;
         if exclude_from_context && self.client.ready().supports_bash_exclude_from_context != Some(true) {
             return Err(unsupported(HARNESS, "excluding bash output from context"));
         }
-        let w = DomWriter::new(&*self.shared.sink);
-        let session = self.shared.mapper.locked().session();
-        let job = w.insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?;
-        let mut guard = ShellJob { writer: w, node: job, pending: true };
-        let outcome = self.request::<BashResult>(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await;
-        guard.pending = false;
-        match outcome {
-            Ok(result) => {
-                let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|c| c != 0) { JobStatus::Error } else { JobStatus::Done };
-                if !result.output.is_empty() {
-                    w.append(job, result.output)?;
-                }
-                if let Some(code) = result.exit_code {
-                    w.set(job, "exit_code", i64::from(code))?;
-                }
-                w.close(job, status)
+        let (node, reply) = {
+            let mut active = self.shared.active_shell.locked();
+            if *active != ShellState::Idle {
+                return fail(Errc::Busy, "an omp shell command is already running");
             }
-            Err(error) => {
-                let status = if matches!(error.code, Errc::Closed | Errc::Cancelled) { JobStatus::Cancelled } else { JobStatus::Error };
-                w.close(job, status)?;
-                Err(error)
-            }
-        }
+            let writer = DomWriter::new(&*self.shared.sink);
+            let session = self.shared.mapper.locked().session();
+            let node = writer.insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?;
+            let command = Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) };
+            let reply = match self.client.begin_request_as(self.client.reserve_id(), command) {
+                Ok(reply) => reply,
+                Err(error) => return ShellJob { writer, node }.finish(Err(error.into())),
+            };
+            *active = ShellState::Running(node);
+            (node, reply)
+        };
+        // Dropping the caller only detaches this task. The pending reply and the
+        // lease that makes session finish wait for the journal stay with it.
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            let _lease = lease;
+            let outcome = reply.await.and_then(crate::kit::rpc::decode).map_err(Error::from);
+            let mut active = shared.active_shell.locked();
+            let result = ShellJob { writer: DomWriter::new(&*shared.sink), node }.finish(outcome);
+            *active = ShellState::Idle;
+            result
+        }).await.map_err(|error| Error::new(Errc::Internal, format!("omp shell task failed: {error}")))?
     }
 
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
@@ -1370,6 +1751,9 @@ impl HarnessSession for OmpSession {
             SessionState::Closed => return RewindOutcome::Unchanged(self.shared.closed()),
             _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the omp turn to finish before rewinding")),
         }
+        if self.shared.prompt_delivery.locked().is_some() {
+            return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for omp to acknowledge the previous prompt before rewinding"));
+        }
         let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
             return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));
         };
@@ -1384,7 +1768,7 @@ impl HarnessSession for OmpSession {
             Ok(files) => files.files,
             Err(error) => return RewindOutcome::Unchanged(error),
         };
-        let message = prompt_message(text, &files);
+        let message = prompt_message(Prompt::model_text_from_message(selected), &files);
         let (entry_id, before) = match self.rewind_entry(entry.as_deref(), user_index, &message).await {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),

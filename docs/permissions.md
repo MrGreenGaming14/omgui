@@ -66,6 +66,8 @@ Remote hosts (Terminal tab, `remote_bash`, `remote_file`) are configured in Sett
 - `commands` — default false; `remote_bash` shell commands are refused unless enabled.
 - `auto_approve` — default false; without it, commands and writes wait for an explicit approval prompt.
 
+The desktop **Remote shell** tile uses the same SSH transport and host configuration: it opens a login shell only on a configured host, asks you to trust or reject a host key, and never starts a local shell. Its scrollback is bounded on both sides, and closing the app closes its shells.
+
 These limits apply to the file operations of `remote_bash` and `remote_file`. They are not isolation: commands and the interactive Terminal run on the remote machine with the remote user account's powers, and the Terminal is not confined to `allowed_paths`. Every remote action is written to the local audit log with its outcome (ok / refused / denied / cancelled / timed out). On first connection the app asks you to trust the host key; the fingerprint is shown, and acceptance records the key in your `~/.ssh/known_hosts` only. Authentication uses your ssh-agent; private keys are never read by the app.
 
 ## Imported scripts, profiles, and tiles
@@ -98,16 +100,16 @@ The Jam tile's permissions picker controls program nodes and app tools that make
 
 The **sandbox_task** tool (see the [user guide](user-guide.md)) runs a worker agent whose commands and file operations happen in a sandbox. There are two very different kinds of isolation, and the docs are careful to distinguish them:
 
-**Change isolation (git worktree).** When a task runs with isolation *and* the workspace is a git repository, the app creates a **git worktree checkout at HEAD**, overlays untracked files into it, runs the worker there, and returns a unified diff (`patch`) of its changes. The original workspace is untouched during the run; you review the patch and apply it (e.g. with the diff viewer). This is *not* an OS sandbox — the gap is on the same machine with the same user permissions.
+**Change isolation (separate checkout).** A task with isolation requested must run in a Git repository. OMGUI uses a copy-on-write ovnfs checkout on supported systems when the executable is installed and otherwise a Git worktree or clone. The patch reflects edits made by the task, not the user's pre-existing staged, unstaged or untracked work. You review it before applying it to the original checkout. A separate checkout is not an OS sandbox.
 
-**Workspace copying (remote providers).** Docker, SSH, and peer sandbox providers copy the workspace (tar) into the target environment, run there, and write back only what changed, based on a manifest. The copy is guarded:
+**Workspace copying (Docker and VM providers).** Docker and VMs receive a project copy, and successful runs write back only what changed, based on a manifest. With change isolation enabled, that write-back is to the separate checkout, not to your original. The copy is guarded:
 
 - The workspace may not be your home folder, the temp folder, a parent of either, or a drive root — `sandbox_task` must run from a project folder (`omgui-sandbox/src/sync.rs`, `refuse_broad`).
 - The copy is capped (20,000 files / 1 GiB).
-- Write-back applies only to files that changed; symlinks that escape the workspace are refused.
+- Write-back checks for edits made on the host during the run and refuses to write through a replaced directory link.
 - The **Local** provider without isolation runs in the workspace directly — no worktree, no copy.
 
-**What is not guaranteed.** The Local provider is explicitly *not* OS-isolated (the status text says so): a task can still touch anything your user account can. Docker/VM providers run the worker in a container or virtual machine, but the bridge process that drives them runs on your machine with your user permissions — treat these as isolation of the task's workspace, not a security boundary against your OS. Sandboxed model calls stay on your host, and approvals inside a task are auto-answered with a one-time allow.
+**What is not guaranteed.** Local tasks can still reach anything your user account can. Use trusted Docker images and VM disks and kernels: the container or guest controls the worker's command results and receives a copy of the files in scope. Model calls and credentials stay with the host harness; do not put secrets in the workspace you send. Electron refuses sandbox worker approval requests and does not allow calls to override saved provider settings.
 
 ## Rollback and data caveats
 

@@ -6,14 +6,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
 use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
+use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
 use omgui_util::{LockExt, error::{Errc, Error}};
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::{AppEvent, Application, jam};
 use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
@@ -61,6 +62,7 @@ impl Default for Orchestration {
 pub(crate) struct Services {
     pub config: ConfigStore,
     pub boards: Boards,
+    pub run_store: RunStore,
     pub home: PathBuf,
 }
 
@@ -101,8 +103,12 @@ impl Runtime<'_> {
         let adapter = self.handle.adapter(id)?;
         target.is_current(&adapter).then_some((target, adapter))
     }
-    pub(super) fn target_adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> {
-        self.target(id).and_then(|(target, adapter)| target.available.then_some(adapter))
+    pub(super) fn target_adapter(&self, id: &str) -> Result<Arc<dyn Adapter>, &'static str> {
+        let adapter = self.handle.adapter(id).ok_or("target_unavailable")?;
+        if adapter.interop_restriction().is_some() { return Err("target_interop_restricted"); }
+        if !adapter.can_be_delegation_target() { return Err("target_access_unsupported"); }
+        self.state.targets.get(id).filter(|target| target.available && target.is_current(&adapter))
+            .map(|_| adapter).ok_or("target_unavailable")
     }
     pub(super) fn target_label(&self, id: &str) -> Option<&str> {
         self.target(id).map(|(target, _)| target.label.as_str())
@@ -114,18 +120,20 @@ impl Runtime<'_> {
     pub(super) fn available_targets(&self) -> impl Iterator<Item = (&str, &[String], Arc<dyn Adapter>)> + '_ {
         self.state.targets.iter().filter(|(_, target)| target.available).filter_map(|(id, target)| {
             let adapter = self.handle.adapter(id)?;
-            target.is_current(&adapter).then_some((id.as_str(), target.models.as_slice(), adapter))
+            (target.is_current(&adapter) && adapter.can_be_delegation_target())
+                .then_some((id.as_str(), target.models.as_slice(), adapter))
         })
     }
 
     pub fn needs_target_probe(&self, id: &str) -> bool {
-        self.handle.adapter(id).is_some_and(|adapter|
-            self.state.targets.get(id).is_none_or(|target| !target.is_current(&adapter)))
+        self.handle.adapter(id).is_some_and(|adapter| adapter.can_be_delegation_target()
+            && self.state.targets.get(id).is_none_or(|target| !target.is_current(&adapter)))
     }
 
-    pub(super) fn has_unprobed_targets(&self) -> bool {
+    pub(super) fn has_unprobed_targets(&self, policy: &omgui_settings::app::InteropSettings) -> bool {
         self.handle.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter()
-            .any(|(&id, row)| self.state.targets.get(id).is_none_or(|target| !target.is_current(&row.adapter)))
+            .any(|(&id, row)| policy.target(id) && row.adapter.can_be_delegation_target()
+                && self.state.targets.get(id).is_none_or(|target| !target.is_current(&row.adapter)))
     }
     pub(super) fn configured_access(&self, id: &str) -> Option<String> {
         self.services.config.load().ok()?.harness.approval_modes.get(id).map(|preference| preference.mode.clone())
@@ -167,19 +175,29 @@ impl Effects {
 
 impl Application {
     pub fn use_orchestration_boards(&self, boards: Boards, home: PathBuf) {
-        let _ = self.0.orchestration.services.set(Services { config: self.config().clone(), boards, home });
+        let run_store = match RunStore::open(self.data_dir().join("jam-runs")) {
+            Ok(store) => store,
+            Err(error) => { self.orchestration_notice(error.to_string()); return; }
+        };
+        let _ = self.0.orchestration.services.set(Services { config: self.config().clone(), boards, run_store, home });
     }
 
     pub fn orchestration_boards(&self) -> Result<Boards, String> {
         self.orchestration_services().map(|services| services.boards.clone())
     }
 
-    fn orchestration_services(&self) -> Result<&Services, String> {
+    pub fn jam_changes(&self) -> Result<(watch::Receiver<u64>, watch::Receiver<u64>), String> {
+        let services = self.orchestration_services()?;
+        Ok((services.boards.changes(), services.run_store.changes()))
+    }
+
+    pub(crate) fn orchestration_services(&self) -> Result<&Services, String> {
         let services = &self.0.orchestration.services;
         if let Some(services) = services.get() { return Ok(services); }
         let boards = Boards::open(&self.data_dir().join("boards")).map_err(|error| error.to_string())?;
+        let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
         Ok(services.get_or_init(|| Services {
-            config: self.config().clone(), boards,
+            config: self.config().clone(), boards, run_store,
             home: omgui_util::fs::home().unwrap_or_else(|| PathBuf::from(".")),
         }))
     }
@@ -282,8 +300,16 @@ impl Application {
     pub fn interop_tools(&self) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.tools() }
     pub fn session_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.session_tools(harness) }
     pub fn interop_server(&self) -> ToolServer {
-        ToolServer::new(self.interop_tools(), "loa").with_tool_filter(|name, ctx| {
-            name != "subagent" || ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent)
+        let mut tools = self.interop_tools();
+        tools.push(child_decisions::question_spec(&self.0.orchestration.state.locked().interop.send));
+        let app = Arc::downgrade(&self.0);
+        ToolServer::new(tools, "loa").with_tool_filter(move |name, ctx| match name {
+            "subagent" => ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent),
+            "task_question" => ctx.is_some_and(|ctx| app.upgrade().is_some_and(|app| {
+                let state = app.orchestration.state.locked();
+                state.interop.live.contains_key(&ctx.session_id) || state.interop.idle.contains_key(&ctx.session_id)
+            })),
+            _ => true,
         })
     }
     pub fn set_interop_host(&self, host: Arc<HttpHost>) { self.0.orchestration.state.locked().interop.host = Some(host); }
@@ -302,8 +328,15 @@ impl Application {
 
     pub fn delegated_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.delegated_tools(harness) }
 
+    pub fn interop_injects(&self, harness: &str) -> bool {
+        self.adapter(harness).is_some_and(|adapter| adapter.interop_restriction().is_none())
+            && self.config().load().is_ok_and(|config| config.interop.inject(harness))
+    }
+
     pub fn register_interop_caller(&self, config: &mut SessionConfig, harness: &str, capabilities: &Capabilities, parent: Option<String>) {
-        self.0.orchestration.state.locked().interop.register(config, harness, capabilities, parent);
+        if self.interop_injects(harness) {
+            self.0.orchestration.state.locked().interop.register(config, harness, capabilities, parent);
+        }
     }
 
     pub fn prepare_interop(&self, harness: &str, config: &mut SessionConfig) {
@@ -324,7 +357,11 @@ impl Application {
             config.delegated_commands = settings.interop.commands(harness);
             config.delegation_source_cwd = parent.as_deref().and_then(|parent| self.delegation_source_cwd(parent));
         }
-        if !settings.interop.inject(harness) || !(caps.host_tools || caps.mcp_servers) { return; }
+        if !settings.interop.inject(harness) || !(caps.host_tools || caps.mcp_servers)
+            || self.adapter(harness).is_none_or(|adapter| adapter.interop_restriction().is_some())
+        {
+            return;
+        }
         let mut state = self.0.orchestration.state.locked();
         state.interop.register(config, harness, caps, parent);
         let use_mcp = state.interop.host.is_some() && (caps.mcp_servers
@@ -360,7 +397,7 @@ impl Application {
     pub fn handle_interop(&self, request: Request) {
         self.start_orchestration();
         self.with_orchestration(|runtime| {
-            let effects = super::handle(runtime, request);
+            let effects = super::handle(runtime, request, true);
             runtime.launch(effects);
         });
     }
@@ -385,12 +422,14 @@ impl Application {
             let id = SessionId::from(id);
             launch_review::answer_card(runtime, &id, decision, answer)
                 .or_else(|| child_decisions::answer_card(runtime, &id, decision, answer))
+                .or_else(|| jam::incidents::answer_card(runtime, &id, decision, answer))
         }) {
             Ok(result) => result,
             Err(error) => {
                 let dom = self.snapshot(id).ok()?;
                 let owned = dom.get(decision).and_then(|node| node.str_attr(attr::REQUEST_ID))
-                    .is_some_and(|request| matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST));
+                    .is_some_and(|request| matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST)
+                        || request.starts_with(jam::incidents::REQUEST_PREFIX));
                 owned.then_some(Err(error))
             }
         }
@@ -482,7 +521,7 @@ impl Application {
 
     pub fn prepare_orchestrated_prompt(&self, id: &str, prompt: &mut Prompt) {
         self.start_orchestration();
-        self.with_orchestration(|runtime| jam::before_send(runtime, &SessionId::from(id), prompt));
+        self.with_orchestration(|runtime| jam::prepare_send(runtime, &SessionId::from(id), prompt));
     }
 
     pub fn delegation_status(&self, parent: &str, child: &str) -> Result<serde_json::Value, &'static str> {
@@ -501,10 +540,11 @@ fn changed(runtime: &mut Runtime<'_>, change: Change) {
 }
 
 fn release(runtime: &mut Runtime<'_>, id: &SessionId) {
+    let incident = jam::incidents::release(runtime, id);
     let result = super::release_ready(runtime, id);
     let notice = jam::runner::release(runtime, id).unwrap_or_else(|| jam::release(runtime, id));
     let pings = jam::pings::release_blocked(runtime, id);
-    runtime.launch(Effects::batch([result, notice, pings]));
+    runtime.launch(Effects::batch([incident, result, notice, pings]));
 }
 
 impl Application {
@@ -534,12 +574,15 @@ impl Application {
 impl Application {
     pub(crate) fn forget_delegation_target(&self, id: &str) { self.0.orchestration.state.locked().targets.remove(id); }
 
-    pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) {
+    /// Returns false if a current adapter's availability could not be determined.
+    pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) -> bool {
         let _probe = self.0.orchestration.target_probe.lock().await;
+        let Ok(config) = self.config().load() else { return false };
         let candidates = {
             let state = self.0.orchestration.state.locked();
             let adapters = self.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             adapters.iter().filter(|(id, row)| target.is_none_or(|target| target == **id)
+                && config.interop.target(id) && row.adapter.can_be_delegation_target()
                 && state.targets.get(**id).is_none_or(|target| !target.is_current(&row.adapter)))
                 .map(|(&id, row)| (id, row.adapter.clone())).collect::<Vec<_>>()
         };
@@ -548,14 +591,20 @@ impl Application {
             (id, adapter, availability)
         })).await;
         let mut state = self.0.orchestration.state.locked();
+        let mut complete = true;
         for (id, adapter, availability) in availability {
             if self.adapter(id).is_none_or(|current| !Arc::ptr_eq(&current, &adapter)) { continue; }
             if state.targets.get(id).is_some_and(|target| target.is_current(&adapter)) { continue; }
+            if availability.status == AvailabilityStatus::Unknown {
+                complete = false;
+                continue;
+            }
             state.targets.insert(id.to_owned(), TargetInfo {
                 label: id.to_owned(),
                 available: availability.is_ready(), executable: availability.executable,
                 models: Vec::new(), adapter: Arc::downgrade(&adapter),
             });
         }
+        complete
     }
 }

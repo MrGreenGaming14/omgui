@@ -16,7 +16,7 @@ type Delivery = Result<QueuedDelivery, DeliveryError>;
 pub enum QueuedDelivery { Sent, Withdrawn }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptMode { Steer, Queue }
+pub enum PromptMode { Steer { turn: Option<NodeId> }, Queue }
 
 #[derive(Debug)]
 pub enum PromptDelivery {
@@ -33,7 +33,6 @@ pub(super) enum Admission {
 
 struct QueuedPrompt {
     sequence: u64,
-    mode: PromptMode,
     prompt: Prompt,
     receipt: oneshot::Sender<Delivery>,
 }
@@ -57,6 +56,8 @@ impl PromptQueue {
         let count = self.reject(Error::new(Errc::Closed, "The session closed before sending the queued message"));
         report_undelivered(writer, count);
     }
+
+    pub(super) fn pending(&self) -> bool { !self.prompts.is_empty() }
 }
 
 impl Drop for PromptQueue {
@@ -73,12 +74,17 @@ pub(super) fn busy(running: &dyn HarnessSession, writer: &SessionWriter) -> bool
 impl Application {
     /// Pending prompts in delivery order. Never expose attachment bytes or paths.
     pub fn visit_queued_prompts(&self, id: &str, mut visit: impl FnMut(u64, &str, usize)) {
+        self.visit_queued_prompts_summary(id, |sequence, text, images, _| visit(sequence, text, images));
+    }
+
+    /// Visit pending prompts with their app context, which must not be exposed to the renderer.
+    pub fn visit_queued_prompts_summary(&self, id: &str, mut visit: impl FnMut(u64, &str, usize, Option<&str>)) {
         let Some(slot) = self.existing_slot(id) else { return };
         let state = slot.state.locked();
         let Some(bound) = &state.bound else { return };
         if state.closing || bound.running.state() == SessionState::Closed { return }
         for queued in &bound.prompts.prompts {
-            visit(queued.sequence, &queued.prompt.text, queued.prompt.sent_images.len());
+            visit(queued.sequence, &queued.prompt.text, queued.prompt.sent_images.len(), queued.prompt.context.as_deref());
         }
     }
 
@@ -97,7 +103,7 @@ impl Application {
         true
     }
 
-    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, mode: PromptMode, prompt: Prompt)
+    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, prompt: Prompt)
         -> Result<Admission, DeliveryError>
     {
         let mut state = slot.state.locked();
@@ -108,14 +114,7 @@ impl Application {
         }
         let (receipt, received) = oneshot::channel();
         let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let queued = QueuedPrompt { sequence, mode, prompt, receipt };
-        if mode == PromptMode::Steer
-            && let Some(first_followup) = queue.prompts.iter().position(|pending| pending.mode == PromptMode::Queue)
-        {
-            queue.prompts.insert(first_followup, queued);
-        } else {
-            queue.prompts.push_back(queued);
-        }
+        queue.prompts.push_back(QueuedPrompt { sequence, prompt, receipt });
         if queue.task.is_none() {
             let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), self.subscribe()));
             queue.task = Some(task.abort_handle());
@@ -161,6 +160,10 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
     let mut state = slot.state.locked();
     let Some(bound) = state.bound.as_mut().filter(|bound| Arc::ptr_eq(&bound.running, &running)) else { return; };
     bound.prompts.task = None;
+    if running.state() == SessionState::Closed {
+        bound.prompts.reject_undelivered(&bound.writer);
+        return;
+    }
     let count = bound.prompts.reject(result);
     let writer = bound.writer.clone();
     drop(state);
@@ -212,8 +215,17 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
         queued
     };
     let QueuedPrompt { prompt, receipt, .. } = queued;
-    let delivery = match app.require_adapter(running.harness()).and_then(|reg| app.check_send_plan(&reg, &running, &live)) {
-        Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, None).await,
+    let delivery = match app.require_adapter(running.harness()).and_then(|reg| {
+        let plan = app.check_send_plan(&reg, &running, &live)?;
+        // The queued drain is a delivery path too: never hand a prompt to a process whose actual
+        // restriction disagrees with the journal's mode.
+        if running.plan_only() != plan {
+            return Err(Error::new(Errc::Conflict,
+                "Plan mode isn't enforced by the running process. Leave and re-enter Plan mode, then send again."));
+        }
+        Ok(plan)
+    }) {
+        Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, PromptTarget::Send(None)).await,
         Err(error) => Err(DeliveryError::Rejected(error)),
     };
     if let Err(error) = &delivery {

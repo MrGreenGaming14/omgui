@@ -12,7 +12,7 @@ import {feedbackTurn, interruptTurn, orchard, protocolLog} from '../smoke-codex.
 const addon = new URL('./omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
 const {
-  answer, grantUserTile, interrupt, listSessions, reviewUserTile, runUserTile,
+  answer, grantUserTile, interrupt, jamSnapshot, listSessions, reviewUserTile, runUserTile,
   saveUserTile, send, sentImage, shutdown, startSession, transcript, userTilePreview, userTiles,
 } = binding;
 const journals = new URL('../../crates/omgui-bus/tests/fixtures/journal/', import.meta.url);
@@ -33,6 +33,18 @@ test('listSessions returns no sessions without initializing a fresh data directo
   assert.deepEqual(await readdir(dataDir), []);
 });
 
+test('Jam history returns an empty snapshot once and waits on its empty revision', async t => {
+  const dataDir = await temporaryDataDir(t);
+  const snapshot = JSON.parse(await jamSnapshot(dataDir, 's', null, null, 0));
+  assert.deepEqual(snapshot, {root: null, revision: '', channels: [], members: [], posts: [], runs: []});
+  assert.equal(JSON.parse(await jamSnapshot(dataDir, 's', snapshot.revision, null, 0)), null);
+  const started = performance.now();
+  assert.equal(JSON.parse(await jamSnapshot(dataDir, 's', snapshot.revision, null, 50)), null);
+  assert.ok(performance.now() - started >= 40, 'history poll returned before its wait elapsed');
+  await assert.rejects(jamSnapshot(dataDir, 's', null, '../other-run', 0), /Invalid local session id/);
+  assert.deepEqual(await readdir(dataDir), []);
+});
+
 test('history and transcript read journals added after an empty result', async t => {
   const dataDir = await temporaryDataDir(t);
   assert.deepEqual(JSON.parse(await listSessions(dataDir)), []);
@@ -45,6 +57,7 @@ test('history and transcript read journals added after an empty result', async t
     id: 's',
     title: 'New session',
     project: null,
+    delegated: false,
     harness: 'omp',
     node: 'node-key',
     waiting: false,
@@ -170,10 +183,23 @@ test('invalid send and start arguments are rejected before opening the workspace
   await assert.rejects(sentImage(dataDir, 's', '../image.png'), /Invalid sent image key/);
   await assert.rejects(sentImage(dataDir, 's', join(dataDir, 'image.png')), /Invalid sent image key/);
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: 'renamed.txt', bytes: png}]), /Send PNG attachments as images/);
   await assert.rejects(send(dataDir, 's', 'hello', Array(9).fill(png)), /at most 8 images/);
   const large = Buffer.alloc(8 * 1024 * 1024 + 1);
   png.copy(large);
   await assert.rejects(send(dataDir, 's', 'hello', [large, large]), /at most 16 MiB/);
+  await assert.rejects(send(dataDir, 's', ' \n ', undefined, undefined, []), /Enter a message/);
+  for (const badName of ['../secret.txt', 'sub\\file.txt', 'CON.txt', 'notes.txt:ads', 'bad\nname.txt']) {
+    await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: badName, bytes: Buffer.from('hi')}]), /Attached file name/);
+  }
+  await assert.rejects(
+    send(dataDir, 's', 'hello', undefined, undefined, Array.from({length: 17}, (_, i) => ({name: `f${i}.txt`, bytes: Buffer.from('a')}))),
+    /at most 16 files/,
+  );
+  await assert.rejects(
+    send(dataDir, 's', 'hello', undefined, undefined, [{name: 'big.bin', bytes: Buffer.alloc(32 * 1024 * 1024 + 1)}]),
+    /at most 32 MiB/,
+  );
   await assert.rejects(startSession(dataDir, 'unknown', dataDir), /Unknown harness/);
   await assert.rejects(startSession(dataDir, 'omp', '.'), /absolute workspace folder/);
   assert.deepEqual(await readdir(dataDir), []);
@@ -293,9 +319,10 @@ test('sent PNGs are inspectable in order without a reply, including after restar
       }
       const busy = await native.startSession(data, 'codex', stationDir);
       await native.send(data, busy, busyText);
-      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')]);
+      const {activeTurn} = JSON.parse(await native.transcript(data, busy));
+      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer', undefined, String(BigInt(activeTurn) + 1n));
       assert.equal(rejected.state, 'rejected');
-      assert.match(rejected.message, /turn is already running/);
+      assert.match(rejected.message, /selected turn has already ended/);
       assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
         'A definitively rejected prompt must not retain an unreferenced image');
       await native.interrupt(data, busy);
@@ -406,15 +433,15 @@ test('a harness exit rejects pending messages and requires reconnect before send
       assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
       assert.equal((await chat()).working, true);
       const queued = 'Check the late train next';
-      const steered = 'Check the map [Image #1]';
+      const imageFollowUp = 'Check the map [Image #1]';
       const images = [Buffer.from(png, 'base64')];
       const queue = await native.send(data, id, queued, undefined, 'queue');
-      const steer = await native.send(data, id, steered, images, 'steer');
+      const withImage = await native.send(data, id, imageFollowUp, images, 'queue');
       assert.equal(queue.state, 'queued');
-      assert.equal(steer.state, 'queued');
-      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [steered, queued]);
+      assert.equal(withImage.state, 'queued');
+      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [queued, imageFollowUp]);
       await writeFile(join(root, 'exit-harness'), '');
-      for (const {delivery} of [queue, steer]) {
+      for (const {delivery} of [queue, withImage]) {
         const result = await delivery;
         assert.equal(result.state, 'rejected');
         assert.match(result.message, /closed|exit/i);
@@ -438,7 +465,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
 
       const requests = async () => (await readFile(join(root, 'codex.jsonl'), 'utf8')).trim().split('\\n').map(line => JSON.parse(line));
       for (const mode of ['steer', 'queue']) {
-        const rejected = await native.send(data, id, steered, images, mode);
+        const rejected = await native.send(data, id, imageFollowUp, images, mode);
         assert.equal(rejected.state, 'rejected');
         assert.match(rejected.message, /reconnect.*exit status: 23/i);
       }
@@ -453,9 +480,9 @@ test('a harness exit rejects pending messages and requires reconnect before send
       assert.equal(reconnected.filter(frame => frame.method === 'thread/resume').length, 1);
       assert.deepEqual(reconnected.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text), [opening]);
       assert.deepEqual(userTexts(await chat()), [opening]);
-      assert.equal((await native.send(data, id, steered, images)).state, 'accepted');
+      assert.equal((await native.send(data, id, imageFollowUp, images)).state, 'accepted');
       const sent = (await chat()).messages.filter(message => message.role === 'user');
-      assert.deepEqual(sent.map(message => message.text), [opening, steered]);
+      assert.deepEqual(sent.map(message => message.text), [opening, imageFollowUp]);
       assert.equal((await native.sentImage(data, id, sent[1].images[0].key)).toString('base64'), png);
       process.stdout.write(id);
     } finally {
@@ -483,7 +510,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
     [feedbackTurn, 'Check the map [Image #1]', orchard.prompt]);
 });
 
-test('busy message delivery drains FIFO steers before followups on idle OMP with images', {
+test('busy OMP steers with images before completion and drains queued follow-ups in FIFO order', {
   skip: process.platform === 'win32', // The offline OMP executable uses a POSIX shebang.
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
@@ -518,21 +545,38 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       return answer(frame, {});
     case 'get_state':
       return answer(frame, {sessionId:'busy-native', isStreaming:!!running});
+    case 'get_btw_history':
+      return answer(frame, {records:[]});
     case 'live_stop':
       return answer(frame, null);
     case 'prompt': {
       const {id, message, images, streamingBehavior} = frame;
       if (message === '/rename') return answer(frame, {agentInvoked:false});
+      if (running) {
+        assert.equal(streamingBehavior, 'steer', 'No independent prompt may start before the active turn finishes');
+        appendFileSync('omp-prompts.jsonl', JSON.stringify({message, images, streamingBehavior}) + '\\n');
+        running.steers.push({id, message});
+        return answer(frame, {agentInvoked:true});
+      }
       appendFileSync('omp-prompts.jsonl', JSON.stringify({message, images, streamingBehavior}) + '\\n');
-      assert.equal(running, undefined, 'No prompt may be sent before the active turn finishes');
       assert.equal(streamingBehavior, undefined, 'Idle prompts must use ordinary delivery');
       answer(frame, {agentInvoked:true});
       emit({type:'agent_start'});
       echo(message);
       if (message === 'Open the active turn') {
-        running = id;
+        running = {id, steers: []};
+        emit({type:'tool_execution_start', toolName:'read', toolCallId:'read', args:{path:'timetable.md'}});
+        let applied = false;
         const check = setInterval(() => {
-          if (!existsSync('finish-opening')) return;
+          if (!applied && existsSync('finish-tool')) {
+            applied = true;
+            emit({type:'tool_execution_end', toolName:'read', toolCallId:'read', result:{content:[{type:'text', text:'Timetable'}]}});
+            for (const steer of running.steers) {
+              echo(steer.message);
+              finish(steer.id);
+            }
+          }
+          if (!applied || !existsSync('finish-opening')) return;
           clearInterval(check);
           running = undefined;
           finish(id);
@@ -556,7 +600,7 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
     const [addon, data, root, png] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
     const opening = 'Open the active turn';
-    const steering = 'Steer after the active turn';
+    const steering = 'Focus on the weekday timetable';
     const nextSteering = 'Second steer';
     const first = 'First queued followup';
     const second = 'Second queued followup';
@@ -578,19 +622,26 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       const admitted = [
         await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue'),
         await native.send(data, id, second, undefined, 'queue'),
-        await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer'),
-        await native.send(data, id, nextSteering, undefined, 'steer'),
       ];
-      assert.deepEqual(admitted.map(outcome => outcome.state), ['queued', 'queued', 'queued', 'queued']);
+      const turn = (await chat()).activeTurn;
+      assert.match(turn, /^[1-9][0-9]*$/);
+      const stale = await native.send(data, id, steering, undefined, 'steer', undefined, String(BigInt(turn) + 1n));
+      assert.equal(stale.state, 'rejected', 'Steer must not target whichever turn happens to be running');
+      const steered = [
+        await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer', undefined, turn),
+        await native.send(data, id, nextSteering, undefined, 'steer', undefined, turn),
+      ];
+      assert.deepEqual(admitted.map(outcome => outcome.state), ['queued', 'queued']);
+      assert.deepEqual(steered.map(outcome => outcome.state), ['accepted', 'accepted']);
       const expected = [steering, nextSteering, first, second];
       const stagedBatches = async () => (await readdir(join(data, 'sessions', id))).filter(name => name.startsWith('sent-')).sort();
       const keptBatches = await stagedBatches();
-      const cancelled = await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer');
+      const cancelled = await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue');
       assert.equal(cancelled.state, 'queued');
       assert.equal((await stagedBatches()).length, keptBatches.length + 1);
       const withDuplicate = (await chat()).messages.filter(message => message.role === 'queued');
-      assert.deepEqual(withDuplicate.filter(message => message.text === steering).map(message => message.id),
-        [admitted[2].rowId, cancelled.rowId]);
+      assert.deepEqual(withDuplicate.filter(message => message.text === first).map(message => message.id),
+        [admitted[0].rowId, cancelled.rowId]);
       await assert.rejects(native.withdrawQueuedMessage(data, 'another-session', cancelled.rowId), /can no longer be withdrawn/);
       const withdrawals = await Promise.allSettled([
         native.withdrawQueuedMessage(data, id, cancelled.rowId),
@@ -601,15 +652,27 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       assert.equal((await cancelled.delivery).state, 'withdrawn');
       assert.deepEqual(await stagedBatches(), keptBatches);
       const pending = (await chat()).messages;
-      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.text), expected);
+      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.text), [first, second]);
       assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.id),
-        [admitted[2], admitted[3], admitted[0], admitted[1]].map(outcome => outcome.rowId));
+        admitted.map(outcome => outcome.rowId));
       assert.deepEqual(pending.filter(message => message.role === 'user').map(message => message.text), [opening]);
-      assert.deepEqual((await frames()).map(frame => frame.message), [opening]);
+      assert.deepEqual((await frames()).map(frame => [frame.message, frame.streamingBehavior]), [
+        [opening, undefined], [steering, 'steer'], [nextSteering, 'steer'],
+      ]);
+      await writeFile(join(root, 'finish-tool'), '');
+      const midTurn = await waitFor(async () => {
+        const view = await chat();
+        return view.working && view.messages.some(message => message.role === 'user' && message.text === nextSteering) && view;
+      });
+      assert.deepEqual(midTurn.messages.filter(message => message.role === 'user').map(message => message.text),
+        [opening, steering, nextSteering]);
+      assert.deepEqual(midTurn.messages.filter(message => message.role === 'queued').map(message => message.text),
+        [first, second]);
+      assert.deepEqual((await frames()).map(frame => frame.message), [opening, steering, nextSteering]);
       await writeFile(join(root, 'finish-opening'), '');
       const deliveries = await Promise.all(admitted.map(outcome => outcome.delivery));
-      assert.deepEqual(deliveries.map(outcome => outcome.state), ['accepted', 'accepted', 'accepted', 'accepted']);
-      await assert.rejects(native.withdrawQueuedMessage(data, id, admitted[2].rowId), /can no longer be withdrawn/);
+      assert.deepEqual(deliveries.map(outcome => outcome.state), ['accepted', 'accepted']);
+      await assert.rejects(native.withdrawQueuedMessage(data, id, admitted[0].rowId), /can no longer be withdrawn/);
       const messages = await waitFor(async () => {
         const {messages, working} = await chat();
         return !working && messages.some(message => message.role === 'user' && message.text === second) && messages;
@@ -802,6 +865,65 @@ test('catalog and existing tile instance recover from external profile and scrip
   assert.equal(await text(recovered.definitions[0].revision, press), 'Tally 2');
 });
 
+test('a missing script retains its declaration and restores the same ungranted instance', async t => {
+  const dataDir = await temporaryDataDir(t);
+  const profileDir = join(dataDir, 'profiles', 'default');
+  const scripts = join(profileDir, 'scripts', 'nested');
+  const profile = join(profileDir, 'profile.toml');
+  const script = join(scripts, 'counter.rhai');
+  const siblingOnly = `
+name = "Test profile"
+[[tiles]]
+id = "sibling"
+api = 1
+title = "Sibling"
+file = "sibling.rhai"
+`;
+  await mkdir(scripts, {recursive: true});
+  await writeFile(join(profileDir, 'scripts', 'sibling.rhai'), counter);
+  await writeFile(script, counter);
+  await writeFile(profile, `${siblingOnly}
+[[tiles]]
+id = "counter"
+api = 1
+title = "Local tally"
+file = "nested/counter.rhai"
+capabilities = ["session.read"]
+`);
+
+  const read = async known => JSON.parse(await userTiles(dataDir, known));
+  const key = instance('counter');
+  const press = JSON.stringify({kind: 'press', id: 'add', value: null});
+  const text = async (revision, event = null) =>
+    JSON.parse(await runUserTile(dataDir, key, null, event, revision)).children[0].props.text;
+  const original = await read();
+  const sibling = original.definitions.find(definition => definition.id === 'sibling');
+  const definition = original.definitions.find(definition => definition.id === 'counter');
+  assert.deepEqual(original.unavailable, []);
+  assert.equal(await text(definition.revision, press), '1');
+  const reviewed = await reviewUserTile(dataDir, 'counter');
+
+  await rm(script);
+  const missing = await read(original.revision);
+  assert.deepEqual(missing.definitions, [sibling]);
+  assert.deepEqual(missing.unavailable, [{id: 'counter', title: 'Local tally', scriptPath: 'scripts/nested/counter.rhai'}]);
+  await assert.rejects(text(definition.revision), /missing script for tile `counter`/i);
+  await assert.rejects(grantUserTile(dataDir, 'counter', true, reviewed), /missing script for tile `counter`/i);
+
+  await writeFile(script, counter);
+  const restored = await read(missing.revision);
+  assert.deepEqual(restored.unavailable, []);
+  assert.deepEqual(restored.definitions.find(entry => entry.id === 'counter'), definition);
+  assert.equal(definition.granted, false);
+  assert.equal(await text(definition.revision), '1');
+
+  await writeFile(profile, siblingOnly); // The script is still present; only the declaration was removed.
+  const undeclared = await read(restored.revision);
+  assert.deepEqual(undeclared.definitions, [sibling]);
+  assert.deepEqual(undeclared.unavailable, []);
+  await assert.rejects(text(definition.revision), /no user tile `counter` in the active profile/i);
+});
+
 test('preview has no session access and a replaced script cannot inherit a grant', async t => {
   const dataDir = await temporaryDataDir(t);
   await cp(journals, join(dataDir, 'sessions'), {recursive: true});
@@ -840,4 +962,118 @@ test('runtime-built state cannot exceed tile value nesting limits', async t => {
   `);
   const event = JSON.stringify({kind: 'press', id: 'start', value: null});
   await assert.rejects(runUserTile(dataDir, instance('nested'), null, event), /nesting exceeds/);
+});
+
+test('general file attachments stage privately, keep PNG attachments separate, project safely, and clean up on rejection or withdrawal', {
+  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const bin = join(root, 'bin');
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const workspace = join(root, 'orchard');
+  await Promise.all([mkdir(bin), mkdir(data), mkdir(home), mkdir(workspace)]);
+  await cp(journals, join(data, 'sessions'), {recursive: true});
+  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
+  await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
+  await writeFile(join(workspace, 'notes.txt'), 'project file must not be overwritten');
+
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const attachedFiles = [
+    {name: 'notes.txt', bytes: Buffer.from('staged txt content')},
+    {name: 'Makefile', bytes: Buffer.from('build:\n\techo ok\n')},
+    {name: 'deck.ppt', bytes: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00])},
+    {name: 'slides.pptx', bytes: Buffer.from('PK\x03\x04pptx')},
+    {name: 'spec.docx', bytes: Buffer.from('PK\x03\x04docx')},
+    {name: 'budget.xlsx', bytes: Buffer.from('PK\x03\x04xlsx')},
+    {name: 'legacy.xslx', bytes: Buffer.from('PK\x03\x04xslx')},
+    {name: 'paper.pdf', bytes: Buffer.from('%PDF-1.7\n')},
+  ];
+
+  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {createRequire} from 'node:module';
+    import {readFile, readdir, writeFile} from 'node:fs/promises';
+    import {join} from 'node:path';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [addon, data, root, workspace, png, filesJson] = process.argv.slice(1);
+    const files = JSON.parse(filesJson).map(entry => ({name: entry.name, bytes: Buffer.from(entry.bytes)}));
+    const native = createRequire(import.meta.url)(addon);
+    try {
+      // Fixture session 's' belongs to 'node-key', not this local node.
+      const nonlocal = await native.send(data, 's', 'Check remote', undefined, undefined, [files[0]]);
+      assert.deepEqual(nonlocal, {state: 'rejected', message: 'File attachments are only supported in local sessions.'});
+      assert.deepEqual((await readdir(join(data, 'sessions', 's'))).filter(name => name.startsWith('files-')), []);
+
+      const id = await native.startSession(data, 'codex', workspace);
+      const accepted = await native.send(data, id, '', [Buffer.from(png, 'base64')], undefined, files);
+      assert.equal(accepted.state, 'accepted');
+      assert.equal(await readFile(join(workspace, 'notes.txt'), 'utf8'), 'project file must not be overwritten');
+
+      const sessionDir = join(data, 'sessions', id);
+      const fileBatches = (await readdir(sessionDir)).filter(name => name.startsWith('files-'));
+      assert.equal(fileBatches.length, 1);
+      const batchDir = join(sessionDir, fileBatches[0]);
+      assert.equal(await readFile(join(batchDir, '1', 'notes.txt'), 'utf8'), 'staged txt content');
+      assert.equal(await readFile(join(batchDir, '2', 'Makefile'), 'utf8'), 'build:\\n\\techo ok\\n');
+      assert.deepEqual(await readFile(join(batchDir, '3', 'deck.ppt')), files[2].bytes);
+
+      const view = JSON.parse(await native.transcript(data, id));
+      assert.equal(view.messages[0].images.length, 1);
+      assert.equal(view.messages[0].files.length, 8);
+      assert.equal(view.messages[0].files[2].kind, 'Legacy PowerPoint (.ppt)');
+      assert.equal(view.messages[0].files[6].kind, 'Excel spreadsheet (.xlsx)');
+      assert.equal(view.messages[0].files.some(entry => 'path' in entry), false);
+
+      // A steer targeting a different turn must reject and release only its own files.
+      assert.equal((await native.send(data, id, ${JSON.stringify(interruptTurn.prompt)})).state, 'accepted');
+      const {activeTurn} = JSON.parse(await native.transcript(data, id));
+      const rejected = await native.send(data, id, 'Should reject', undefined, 'steer', [files[0]], String(BigInt(activeTurn) + 1n));
+      assert.equal(rejected.state, 'rejected');
+      assert.match(rejected.message, /selected turn has already ended/);
+      assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
+
+      // Normal Send during a busy turn retains the file until the follow-up is withdrawn.
+      const queued = await native.send(data, id, '', undefined, undefined, [files[2]]);
+      assert.equal(queued.state, 'queued');
+      const [queuedBatch] = (await readdir(sessionDir)).filter(name => name.startsWith('files-') && !fileBatches.includes(name));
+      assert.deepEqual(await readFile(join(sessionDir, queuedBatch, '1', files[2].name)), files[2].bytes);
+      const queuedView = JSON.parse(await native.transcript(data, id));
+      assert.equal(queuedView.messages.find(m => m.role === 'queued').text, '1 file attachment');
+      await native.withdrawQueuedMessage(data, id, queued.rowId);
+      assert.equal((await queued.delivery).state, 'withdrawn');
+      assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
+
+      await native.interrupt(data, id);
+      process.stdout.write(JSON.stringify({id, batchDir}));
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, root, workspace, png, JSON.stringify(attachedFiles.map(f => ({name: f.name, bytes: Array.from(f.bytes)})))], {
+    env: {
+      OMGUI_SMOKE_ROOT: root,
+      PATH: bin,
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
+
+  const {batchDir} = JSON.parse(stdout);
+  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const turn = frames.find(frame => frame.method === 'turn/start');
+  // Only the PNG image goes in Prompt.attachments (localImage); general files go in <app-context>.
+  assert.equal(turn.params.input.length, 2);
+  assert.equal(turn.params.input[1].type, 'localImage');
+  const modelText = turn.params.input[0].text;
+  assert.match(modelText, /<app-context source="omgui">/);
+  assert.match(modelText, /staged txt content/);
+  assert.match(modelText, /Legacy PowerPoint \(\.ppt\)/);
+  assert.match(modelText, /Excel spreadsheet \(\.xlsx\)/);
+  assert.ok(modelText.includes(join(batchDir, '3', 'deck.ppt')));
 });

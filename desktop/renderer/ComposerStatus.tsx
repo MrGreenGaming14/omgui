@@ -12,7 +12,7 @@ const labels = {
   interrupting: 'Interrupting…',
 };
 
-function Elapsed({startedAt}: {startedAt: number}) {
+export function Elapsed({startedAt}: {startedAt: number}) {
   const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - startedAt) / 1000));
   useEffect(() => {
     let timer: number;
@@ -32,10 +32,9 @@ function Elapsed({startedAt}: {startedAt: number}) {
   return <Text type="supporting" color="secondary" className="composer-elapsed" hasTabularNumbers>{elapsed}</Text>;
 }
 
-export function ComposerStatus({phase, transcript, startedAt, canInterrupt}: {
+export function ComposerStatus({phase, transcript, canInterrupt}: {
   phase?: keyof typeof labels;
   transcript?: Transcript;
-  startedAt?: number;
   canInterrupt: boolean;
 }) {
   const activity = phase === 'working' ? transcript?.composerActivity : undefined;
@@ -47,16 +46,15 @@ export function ComposerStatus({phase, transcript, startedAt, canInterrupt}: {
     <>
       <VisuallyHidden role="status">{label}</VisuallyHidden>
       {phase && (
-        <HStack gap={2} vAlign="center" wrap="wrap" className="composer-status" data-phase={phase} data-activity={activity?.kind}>
-          {phase !== 'waiting' && <Spinner size="sm" aria-hidden="true" />}
-          <Text type="supporting" weight="semibold" className={phase === 'working' ? 'composer-working-label' : undefined}
-            color={phase === 'waiting' ? 'secondary' : 'primary'} wordBreak="break-word" aria-hidden="true">
-            {label}
-          </Text>
-          {startedAt !== undefined && <Elapsed key={startedAt} startedAt={startedAt} />}
-          {canInterrupt && <Text type="supporting" color="secondary" className="composer-interrupt-hint">
-            <Text type="supporting" aria-hidden="true">· </Text>esc to interrupt
-          </Text>}
+        <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="composer-status" data-phase={phase} data-activity={activity?.kind}>
+          <HStack gap={2} vAlign="center" wrap="wrap" className="composer-status-primary">
+            {phase !== 'waiting' && phase !== 'working' && <Spinner size="sm" aria-hidden="true" />}
+            <Text type="supporting" weight="semibold" className={phase === 'working' ? 'composer-working-label' : undefined}
+              color={phase === 'waiting' ? 'secondary' : 'primary'} wordBreak="break-word" aria-hidden="true">
+              {label}
+            </Text>
+          </HStack>
+          {canInterrupt && <Text type="supporting" color="secondary" className="composer-interrupt-hint">esc to interrupt</Text>}
         </HStack>
       )}
     </>

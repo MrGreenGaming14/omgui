@@ -2,22 +2,31 @@
   min-inline-size: 0;
 }
 
-.live-voice meter {
-  inline-size: 3rem;
-  accent-color: var(--color-text-primary);
+.live-voice-slot:empty,
+.live-voice-slot:has(> :empty) {
+  display: none;
 }
 
-.live-voice-turns {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-block-size: 8rem;
-  overflow: auto;
-  overscroll-behavior: contain;
+.voice-active svg {
+  color: var(--color-text-primary);
+  filter: drop-shadow(0 0 var(--spacing-1) var(--color-text-info));
+}
+
+.voice-muted {
+  position: relative;
+}
+
+.voice-muted::after {
+  content: '';
+  position: absolute;
+  inline-size: var(--spacing-5);
+  block-size: calc(var(--border-width) * 2);
+  border-radius: var(--radius-full);
+  background: currentColor;
+  transform: rotate(45deg);
+}
+
+.voice-message-text {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-.live-voice-turns li + li {
-  margin-block-start: var(--spacing-1);
 }

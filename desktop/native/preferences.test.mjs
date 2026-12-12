@@ -107,6 +107,37 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   assert.equal(await readFile(file, 'utf8'), onDisk);
 });
 
+test('interop settings retain independent overrides and apply all limits or none', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  await writeFile(file, [
+    'version = 1', '[interop]', 'future = "keep"', '[interop.harness.omp]', 'future = "keep"', '',
+  ].join('\n'));
+  const read = async () => JSON.parse(await native.preferencesSettings(dir));
+  const edit = async change => JSON.parse(await native.preferencesEditSetting(dir, JSON.stringify(change)));
+  await edit({kind: 'interopHarness', harness: 'omp', injection: false, value: false});
+  const omp = (await read()).harnesses.find(h => h.id === 'omp');
+  assert.equal(omp.interopTarget, false);
+  assert.equal(omp.interopInject, true);
+  const limits = {depth: '0', children: '2', live: '9007199254740993'};
+  await edit({kind: 'interopLimits', value: limits});
+  assert.deepEqual((await read()).interopLimits, limits);
+  const before = await readFile(file, 'utf8');
+  for (const harness of ['opencode', 'antigravity']) {
+    const row = (await read()).harnesses.find(h => h.id === harness);
+    assert.equal(row.interopInject, null);
+    assert.equal(row.interopTarget, null);
+    await assert.rejects(edit({kind: 'interopHarness', harness, injection: true, value: true}), /unavailable|shares MCP/);
+  }
+  const claude = (await read()).harnesses.find(h => h.id === 'claude-code');
+  assert.equal(claude.interopInject, true);
+  assert.equal(claude.interopTarget, null);
+  await assert.rejects(edit({kind: 'interopHarness', harness: claude.id, injection: false, value: true}), /does not support delegated access/);
+  await assert.rejects(edit({kind: 'interopLimits', value: {depth: '5', children: '-1', live: '6'}}), /non-negative whole number/);
+  assert.equal(await readFile(file, 'utf8'), before);
+  assert.match(before, /future = "keep"[\s\S]*future = "keep"/);
+});
+
 test('workspace color scheme survives a fresh read and Follow system removes only the override', async t => {
   const dir = await fixture(t);
   const file = join(dir, 'config.toml');
@@ -138,6 +169,67 @@ test('busy messages default to Queue and Settings persist the chosen mode', asyn
   const saved = await readFile(file, 'utf8');
   assert.match(saved, /busy_message_mode = "steer"/);
   assert.match(saved, /reduce_motion = true/);
+});
+
+test('chat text size defaults to 100%, persists independently, and resets by saving 100%', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir));
+  const save = async value => JSON.parse(await native.preferencesEditSetting(dir,
+    JSON.stringify({kind: 'chatTextSize', value})));
+  assert.equal((await read()).chatTextSize, 100);
+  const others = ['version = 1', 'profile = "second"', '# Keep this note.', 'color_scheme = "dark"', 'reduce_motion = true',
+    'chat_line_length = 90', 'future_top = "keep"', ''].join('\n');
+  await writeFile(file, others);
+  for (const value of [80, 150, 200]) {
+    assert.equal((await save(value)).chatTextSize, value);
+    const after = await read();
+    assert.deepEqual([after.chatTextSize, after.colorScheme, after.reduceMotion, after.chatLineLength], [value, 'dark', true, 90]);
+  }
+  const saved = await readFile(file, 'utf8');
+  assert.match(saved, /^chat_text_size = 200$/m);
+  for (const line of ['profile = "second"', '# Keep this note.', 'future_top = "keep"']) assert.ok(saved.includes(line), line);
+  for (const value of [70, 85, 210, 100.5, -10, '120', null]) {
+    await assert.rejects(save(value), Error, String(value));
+    assert.equal(await readFile(file, 'utf8'), saved);
+  }
+  assert.equal((await save(100)).chatTextSize, 100);
+  assert.equal((await read()).chatTextSize, 100);
+  assert.equal(await readFile(file, 'utf8'), others);
+});
+
+test('composer glow saves all choices atomically without replacing user TOML', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir)).composerGlow;
+  const save = async value => JSON.parse(await native.preferencesEditSetting(dir,
+    JSON.stringify({kind: 'composerGlow', value}))).composerGlow;
+  const defaults = {enabled: true, working: true, voice: true, waiting: false, palette: 'sunset',
+    colors: ['#c39aff', '#46e2d0', '#ffa15e'], source: 'both'};
+  assert.deepEqual(await read(), defaults);
+  const other = 'version = 1\nreduce_motion = true\n[composer_glow]\n# Keep this\nfuture = 42\n';
+  await writeFile(file, other + 'palette = "lime" # palette note\n');
+  const custom = {enabled: false, working: false, voice: false, waiting: true, palette: 'custom',
+    colors: ['#123456', '#FFFFFF', '#abEF90'], source: 'microphone'};
+  assert.deepEqual(await save(custom), custom);
+  assert.deepEqual(await read(), custom);
+  const saved = await readFile(file, 'utf8');
+  assert.ok(saved.includes(other));
+  assert.match(saved, /palette = "custom" # palette note/);
+  for (const invalid of [{palette: 'other'}, {source: 'output'}, {voice: undefined}, {working: 1},
+    {colors: ['#123456']}, {colors: ['#fff000', '#12345g', '#123456']}]) {
+    await assert.rejects(save({...custom, ...invalid}));
+    assert.equal(await readFile(file, 'utf8'), saved);
+  }
+  await save({...custom, palette: 'white', source: 'speech'});
+  assert.deepEqual(await read(), {...custom, palette: 'white', source: 'speech'});
+  await save(defaults);
+  assert.deepEqual(await read(), defaults);
+  assert.ok((await readFile(file, 'utf8')).includes(other));
+  await writeFile(file, 'version = 1\ncomposer_glow = { future = 42 }\n');
+  await save(custom);
+  assert.deepEqual(await read(), custom);
+  assert.match(await readFile(file, 'utf8'), /future = 42/);
 });
 
 test('the first setting writes a valid app config and accepts existing inline settings tables', async t => {

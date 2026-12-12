@@ -11,12 +11,23 @@ pub const CURRENT_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 31415;
 pub const CHAT_LINE_LENGTH_MIN: u16 = 20;
 pub const CHAT_LINE_LENGTH_MAX: u16 = 240;
+/// Chat transcript text size, as a percentage of the theme's size.
+pub const CHAT_TEXT_SIZE_MIN: u16 = 80;
+pub const CHAT_TEXT_SIZE_MAX: u16 = 200;
+pub const CHAT_TEXT_SIZE_STEP: u16 = 10;
+pub const CHAT_TEXT_SIZE_DEFAULT: u16 = 100;
+
+/// Whether `size` is an allowed chat text size percentage.
+pub fn valid_chat_text_size(size: u16) -> bool {
+    (CHAT_TEXT_SIZE_MIN..=CHAT_TEXT_SIZE_MAX).contains(&size) && size % CHAT_TEXT_SIZE_STEP == 0
+}
 
 pub const JAM_MAX_DEPTH: usize = 8;
 
 const JAM_PROJECT_DIR: &str = ".omp/jams";
 const JAM_PERMISSIONS: &str = "ask";
 const JAM_DIGEST_ITEMS: usize = 10;
+const JAM_DIGEST_INTERVAL_SECS: u64 = 600;
 const JAM_FIRST_PROMPT_TITLES: usize = 20;
 
 macro_rules! serde_default {
@@ -34,10 +45,52 @@ fn port() -> u16 { DEFAULT_PORT }
 fn default_profile() -> String { "default".to_owned() }
 fn six_hours() -> u64 { 6 * 60 * 60 }
 fn docker_image() -> String { "debian:stable-slim".to_owned() }
+fn chat_text_size() -> u16 { CHAT_TEXT_SIZE_DEFAULT }
+fn is_default_chat_text_size(size: &u16) -> bool { *size == CHAT_TEXT_SIZE_DEFAULT }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorScheme { Light, Dark }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerGlowPalette { Lime, Sunset, White, Custom }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerGlowSource { Microphone, Speech, Both }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComposerGlowSettings {
+    pub enabled: bool,
+    pub working: bool,
+    pub voice: bool,
+    pub waiting: bool,
+    pub palette: ComposerGlowPalette,
+    pub colors: [String; 3],
+    pub source: ComposerGlowSource,
+}
+
+impl Default for ComposerGlowSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true, working: true, voice: true, waiting: false,
+            palette: ComposerGlowPalette::Sunset,
+            colors: ["#c39aff", "#46e2d0", "#ffa15e"].map(String::from),
+            source: ComposerGlowSource::Both,
+        }
+    }
+}
+
+impl ComposerGlowSettings {
+    fn is_default(&self) -> bool { *self == Self::default() }
+
+    pub fn valid_colors(&self) -> bool {
+        self.colors.iter().all(|color| color.len() == 7 && color.starts_with('#')
+            && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,6 +138,11 @@ pub struct Config {
     /// Maximum chat transcript line length in characters; `None` uses the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_line_length: Option<u16>,
+    /// Chat transcript text size as a percentage of the theme's size; the default is not saved.
+    #[serde(default = "chat_text_size", skip_serializing_if = "is_default_chat_text_size")]
+    pub chat_text_size: u16,
+    #[serde(default, skip_serializing_if = "ComposerGlowSettings::is_default")]
+    pub composer_glow: ComposerGlowSettings,
     /// Electron's default when sending a message to a busy session.
     #[serde(default, skip_serializing_if = "BusySendMode::is_queue")]
     pub busy_message_mode: BusySendMode,
@@ -146,6 +204,7 @@ pub struct JamSettings {
     pub max_live: Option<usize>,
     pub max_depth: usize,
     pub digest_items: usize,
+    pub digest_interval_secs: u64,
     pub first_prompt_titles: usize,
 }
 
@@ -162,6 +221,7 @@ impl Default for JamSettings {
             max_live: None,
             max_depth: Self::DEFAULT_MAX_DEPTH,
             digest_items: JAM_DIGEST_ITEMS,
+            digest_interval_secs: JAM_DIGEST_INTERVAL_SECS,
             first_prompt_titles: JAM_FIRST_PROMPT_TITLES,
         }
     }
@@ -176,6 +236,7 @@ impl JamSettings {
             && self.graph_dirs.is_empty() && self.model.is_none() && self.effort.is_none()
             && self.program_timeout_secs == Self::DEFAULT_PROGRAM_TIMEOUT_SECS && self.concurrency.is_none() && self.max_live.is_none()
             && self.max_depth == Self::DEFAULT_MAX_DEPTH && self.digest_items == JAM_DIGEST_ITEMS && self.first_prompt_titles == JAM_FIRST_PROMPT_TITLES
+            && self.digest_interval_secs == JAM_DIGEST_INTERVAL_SECS
     }
 
     pub fn with(&self, overrides: &JamOverrides) -> Self {
@@ -190,6 +251,7 @@ impl JamSettings {
             max_live: overrides.max_live.or(self.max_live),
             max_depth: overrides.max_depth.unwrap_or(self.max_depth),
             digest_items: overrides.digest_items.unwrap_or(self.digest_items),
+            digest_interval_secs: overrides.digest_interval_secs.unwrap_or(self.digest_interval_secs),
             first_prompt_titles: overrides.first_prompt_titles.unwrap_or(self.first_prompt_titles),
         }
     }
@@ -216,6 +278,8 @@ pub struct JamOverrides {
     pub max_depth: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest_interval_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_prompt_titles: Option<usize>,
 }

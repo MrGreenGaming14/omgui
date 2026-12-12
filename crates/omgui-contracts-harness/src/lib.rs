@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use omgui_core::{Dom, Draft, Node, NodeId, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
 use omgui_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,15 @@ use std::sync::Arc;
 
 pub fn unsupported(harness: &str, what: &str) -> Error {
     Error::new(Errc::Unsupported, format!("{harness} doesn't support {what}"))
+}
+
+/// Refuse a launch marked sandbox-only unless the adapter enforces that policy.
+///
+/// Adapters that don't implement it call this before starting, so a worker's harness can never
+/// fall back to the caller's unrestricted launch.
+pub fn refuse_sandbox_launch(harness: &str, config: &SessionConfig) -> Result<()> {
+    if config.sandbox_only { return Err(unsupported(harness, "sandbox-only launches")) }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +153,7 @@ pub enum QueueKind {
     FollowUp,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BtwTurn {
     pub question: String,
@@ -152,7 +162,7 @@ pub struct BtwTurn {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BtwRecord {
     pub id: String,
@@ -223,6 +233,17 @@ pub struct SessionConfig {
     pub disabled_tools: Vec<String>,
     /// Tools the harness may run without asking, in its native naming.
     pub allowed_tools: Vec<String>,
+    /// Launch a sandbox worker's outer harness with only the explicitly registered host tools:
+    /// no native tools, extensions, MCP servers, skills, rules or tool configuration. Only an
+    /// adapter that reports [`Capabilities::sandbox_only`] may receive this; every other adapter
+    /// refuses the launch instead of starting with the caller's full-access session.
+    pub sandbox_only: bool,
+    /// Launch with the app's Plan-mode restriction: no host tools, MCP servers, extensions,
+    /// LSP, skills, rules, project context or titles, and only a verified built-in read roster.
+    /// The app sets this for harnesses that cannot enforce Plan mode natively; the adapter must
+    /// verify the resulting tool roster before accepting a prompt. It is never persisted as an
+    /// ordinary launch preference.
+    pub app_plan: bool,
     pub env: BTreeMap<String, String>,
     pub executable: Option<PathBuf>,
     pub named: bool,
@@ -235,7 +256,7 @@ impl std::fmt::Debug for SessionConfig {
         d.field("session_id", &self.session_id).field("node", &self.node).field("cwd", &self.cwd);
         d.field("project", &self.project).field("model", &self.model).field("mode", &self.mode);
         d.field("approval_mode", &self.approval_mode).field("host_tools", &self.host_tools.len());
-        d.field("mcp_servers", &self.mcp_servers.len()).finish_non_exhaustive()
+        d.field("mcp_servers", &self.mcp_servers.len()).field("sandbox_only", &self.sandbox_only).finish_non_exhaustive()
     }
 }
 
@@ -283,12 +304,27 @@ pub fn mention(path: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
     pub text: String,
+    /// App-supplied information for the model, separate from authored text.
+    pub context: Option<String>,
     pub attachments: Vec<Attachment>,
     /// Ordered keys for app-managed images. Only written to the local journal.
     pub sent_images: Vec<String>,
     /// Local editor references used to compose this prompt, preserved on its journal message.
     pub editor_files: DraftAttachments,
     pub by: String,
+}
+
+impl Prompt {
+    pub fn model_text(&self) -> Cow<'_, str> {
+        model_text_with_context(&self.text, self.context.as_deref())
+    }
+}
+
+fn model_text_with_context<'a>(text: &'a str, context: Option<&str>) -> Cow<'a, str> {
+    match context {
+        None => Cow::Borrowed(text),
+        Some(context) => Cow::Owned(format!("{text}\n\n<app-context source=\"omgui\">\n{context}\n</app-context>")),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -363,9 +399,25 @@ pub trait Adapter: Send + Sync {
         Availability::unavailable(AvailabilityStatus::Unknown, format!("{} doesn't report availability", self.harness()))
     }
 
+    /// Detect capability facts that only a process probe can provide (for example whether the
+    /// installed harness supports per-launch plugin directories). Launch preparation awaits this
+    /// before reading [`Self::capabilities`]. The default is a no-op, and a failed probe leaves
+    /// the adapter usable so the launch can fall back to root-only tools.
+    async fn ensure_capabilities(&self) {}
+
     fn capabilities(&self) -> Capabilities;
 
     fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
+
+    /// An adapter-level restriction on both using app interop tools and being a
+    /// delegation target. User preferences cannot override this restriction.
+    fn interop_restriction(&self) -> Option<&'static str> { None }
+
+    /// Whether this adapter can ever enforce a delegation ceiling; a later
+    /// executable probe may still show that no access level is available.
+    fn can_be_delegation_target(&self) -> bool {
+        self.interop_restriction().is_none() && !self.delegation_access().is_empty()
+    }
 
     /// Files in or above `cwd` that this harness would load and run at startup without asking
     /// (hooks, MCP servers). A delegated launch shows them to the user and waits for approval.
@@ -500,10 +552,21 @@ pub enum NoticeAdmission {
 
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
+    /// Whether this process actually runs an app-enforced restricted tool surface. Launch
+    /// admission and every prompt delivery compare it with the journal's mode.
+    fn plan_only(&self) -> bool { false }
+
     async fn send(&self, prompt: Prompt) -> Result<()>;
     /// Send normally, preserving definite rejection for callers that own staged files.
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         self.send(prompt).await.map_err(DeliveryError::Uncertain)
+    }
+
+    /// Submit input to the specified active journal turn at the next native steering
+    /// boundary. Never intentionally dispatch it as a new turn or interrupt the turn.
+    async fn steer_with_delivery(&self, _turn: NodeId, _prompt: Prompt) -> Result<(), DeliveryError> {
+        Err(DeliveryError::Rejected(Error::new(Errc::Unsupported,
+            "This harness does not support steering a running turn. Use Queue to send after the turn ends.")))
     }
 
     fn reserve_notice(self: Arc<Self>) -> NoticeAdmission where Self: 'static {

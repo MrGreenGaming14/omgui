@@ -1,8 +1,8 @@
 import {Button} from '@astryxdesign/core/Button';
-import {useCallback, useLayoutEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import type {Tile} from './model';
 import {attachTheme} from '../liveTheme';
+import type {Tile} from './model';
 
 export interface DetachedWindow {
   readonly popup: Window;
@@ -32,23 +32,41 @@ function prepareDocument(child: Document, title: string) {
     link.disabled = source.disabled;
     child.head.append(link);
   }
+  // Vite injects nonce-bearing style elements instead of bundled links.
+  const devStyles = process.env.NODE_ENV === 'development' ? new MutationObserver(syncStyles) : null;
+  function syncStyles() {
+    for (const style of child.head.querySelectorAll('style[data-vite-dev-id]')) style.remove();
+    for (const style of document.head.querySelectorAll('style[data-vite-dev-id]')) {
+      child.head.append(style.cloneNode(true));
+    }
+  }
+  if (devStyles) {
+    syncStyles();
+    devStyles.observe(document.head, {childList: true, subtree: true});
+  }
   const source = document.documentElement;
   const target = child.documentElement;
+  const chatProperties = ['--omgui-chat-width', '--omgui-chat-text-scale'];
   function syncTheme() {
     for (const name of themeAttributes) {
       const value = source.getAttribute(name);
       if (value === null) target.removeAttribute(name);
       else target.setAttribute(name, value);
     }
+    for (const name of chatProperties) {
+      const value = source.style.getPropertyValue(name);
+      if (value) target.style.setProperty(name, value);
+      else target.style.removeProperty(name);
+    }
   }
   syncTheme();
   const observer = new MutationObserver(syncTheme);
-  observer.observe(source, {attributes: true, attributeFilter: themeAttributes});
+  observer.observe(source, {attributes: true, attributeFilter: [...themeAttributes, 'style']});
   const root = child.createElement('section');
   root.id = 'root';
   child.body.append(root);
   const detachTheme = attachTheme(target);
-  return {root, dispose() { observer.disconnect(); detachTheme(); }};
+  return {root, dispose() { observer.disconnect(); devStyles?.disconnect(); detachTheme(); }};
 }
 
 export function useDetachedTiles(onRestore: (tile: Tile) => void) {

@@ -5,8 +5,8 @@ import {hex, length, number, paintRecipes, type Declarations} from './themeRecip
 
 type Values = ThemeSnapshot['values'];
 type Asset = ThemeSnapshot['assets'][number];
-const sans = 'system-ui, sans-serif';
-const mono = 'ui-monospace, monospace';
+const sans = 'system-ui, "OMGUI Emoji", sans-serif';
+const mono = 'ui-monospace, "OMGUI Emoji", monospace';
 const colorTokens: Record<string, string[]> = {
   ground: ['background-surface'], side: ['background-body'], card: ['background-card', 'background-popover'],
   raised: ['background-muted'], hover: ['overlay-hover', 'neutral'], pressed: ['overlay-pressed'],
@@ -107,6 +107,8 @@ function tokens(values: Values) {
     const paint = hex(values[`color.${role}`]);
     for (const name of names) put(`--color-${name}`, paint);
   }
+  // Invert the warning text and ground colors, but don't make the numeral translucent.
+  put('--color-on-warning', hex(values['color.ground'])?.slice(0, 7));
   for (const role of colorRoles) put(`--omgui-color-${cssKey(role)}`, hex(values[`color.${role}`]));
   put('--focus-outline-color', hex(values['color.focus']));
   put('--color-syntax-added-marker', hex(values['color.ok']));

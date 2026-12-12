@@ -3581,6 +3581,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "json5"
+version = "1.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c1d229cedc4e210dd2e2a6cdc59e36ce28e7338fb69367d0d2566e26de7d599"
+dependencies = [
+ "serde",
+ "ucd-trie",
+]
+
+[[package]]
 name = "kamadak-exif"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3925,6 +3935,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mermaid-rs-renderer"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cb5b469222ce6b9896edf0a969cf68464f5a028ef394fd6643f00bd943df117"
+dependencies = [
+ "anyhow",
+ "fontdb",
+ "json5",
+ "once_cell",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -4730,7 +4757,6 @@ dependencies = [
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
- "omgui-jam",
  "omgui-mcp",
  "omgui-models",
  "omgui-p2p",
@@ -4743,7 +4769,6 @@ dependencies = [
  "omgui-ui-chat",
  "omgui-ui-core",
  "omgui-ui-decisions",
- "omgui-ui-jam",
  "omgui-ui-kit",
  "omgui-ui-lifecycle",
  "omgui-ui-panels",
@@ -4775,6 +4800,7 @@ dependencies = [
 name = "omgui-app"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "futures",
  "omgui-bus",
  "omgui-contracts-account",
@@ -4799,28 +4825,40 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "zip 9.7.2",
 ]
 
 [[package]]
 name = "omgui-app-node"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
+ "bytes",
  "fontdb",
  "futures",
  "image",
+ "mermaid-rs-renderer",
  "napi",
  "napi-build",
  "napi-derive",
  "omgui-app",
  "omgui-bus",
+ "omgui-button-script",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
+ "omgui-mcp",
  "omgui-models",
+ "omgui-p2p",
  "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
  "omgui-session",
  "omgui-settings",
+ "omgui-surfaces",
  "omgui-theme",
  "omgui-tile-api",
  "omgui-trust",
@@ -4851,6 +4889,23 @@ dependencies = [
  "prost 0.14.6",
  "tempfile",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "omgui-button-script"
+version = "0.1.0"
+dependencies = [
+ "omgui-settings",
+ "omgui-util",
+ "process-wrap",
+ "rhai",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -5104,6 +5159,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5320,22 +5376,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "omgui-ui-jam"
-version = "0.1.0"
-dependencies = [
- "iced",
- "omgui-contracts-base",
- "omgui-core",
- "omgui-jam",
- "omgui-settings",
- "omgui-ui-core",
- "omgui-ui-kit",
- "omgui-ui-session",
- "omgui-workspace-hack",
- "serde_json",
-]
-
-[[package]]
 name = "omgui-ui-kit"
 version = "0.1.0"
 dependencies = [
@@ -5416,6 +5456,7 @@ dependencies = [
  "iced",
  "iced_test",
  "omgui-bus",
+ "omgui-button-script",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-settings",
@@ -5425,10 +5466,7 @@ dependencies = [
  "omgui-ui-session",
  "omgui-util",
  "omgui-workspace-hack",
- "process-wrap",
- "rhai",
  "serde_json",
- "sha2 0.11.1",
  "tempfile",
  "tokio",
  "toml",
@@ -5466,7 +5504,6 @@ dependencies = [
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
- "omgui-jam",
  "omgui-p2p",
  "omgui-remote",
  "omgui-sandbox",
@@ -5530,7 +5567,6 @@ dependencies = [
  "omgui-ui-chat",
  "omgui-ui-core",
  "omgui-ui-decisions",
- "omgui-ui-jam",
  "omgui-ui-kit",
  "omgui-ui-lifecycle",
  "omgui-ui-panels",
@@ -5606,7 +5642,6 @@ dependencies = [
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
- "omgui-jam",
  "omgui-mcp",
  "omgui-p2p",
  "omgui-projects",
@@ -5620,11 +5655,9 @@ dependencies = [
  "omgui-ui-session",
  "omgui-util",
  "omgui-workspace-hack",
- "process-wrap",
  "schemars",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 
@@ -5782,7 +5815,6 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "reqwest",
- "resvg",
  "rustix 1.1.6",
  "schemars",
  "semver",
@@ -5815,7 +5847,6 @@ dependencies = [
  "ttf-parser",
  "typenum",
  "unicode-normalization",
- "usvg",
  "uuid",
  "wayland-backend",
  "windows 0.62.2",
@@ -8749,6 +8780,12 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ucd-trie"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
 
 [[package]]
 name = "uds_windows"

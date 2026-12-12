@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import {localImageReply, localImageTurn} from './image-smoke.mjs';
 
 export const orchard = {
   prompt: 'Plan the orchard pilot',
@@ -13,11 +14,23 @@ export const station = {
   prompt: 'Map the station routes',
   reply: 'Use the north entrance as the reference point, then compare the two paths to the platforms.',
 };
+export const standaloneProjectSmoke = {
+  prompt: 'Describe the standalone worksheet',
+  reply: 'The worksheet belongs to this chat, not to a saved project.',
+};
+export const repairedProjectSmoke = {
+  prompt: 'Check the relocated orchard',
+  reply: 'The relocated orchard is ready for the next planting.',
+};
 export const activityTurn = {
   prompt: 'Review the orchard checklist',
   reply: 'The checklist covers irrigation, shade, and soil. The first check is to record the water use in the east beds.',
 };
 export const feedbackTurn = 'Inspect the station timetable';
+export const streamingTurn = {
+  prompt: 'Report on the orchard watering check',
+  chunks: ['The east beds are ready', ' for planting.', ' The drip lines are clear', ' and the soil is moist.'],
+};
 export const interruptTurn = {
   prompt: 'Pause this route survey',
   reply: 'I have started the route survey.',
@@ -32,6 +45,14 @@ export const backgroundTurn = {
   finished: 'The survey is complete.',
   release: 'finish-background-survey',
 };
+export const steeringTurn = {
+  prompt: 'Inspect the orchard watering plan',
+  focus: 'west beds',
+  tool: 'read',
+  releaseTool: 'finish-watering-plan-read',
+  releaseTurn: 'finish-watering-plan-turn',
+  nextReply: focus => `I’ll check only the ${focus} in the watering plan.`,
+};
 export const approvalTurn = {
   prompt: 'What should we check before planting?',
   partial: 'I’ll check the planting notes first.',
@@ -39,6 +60,13 @@ export const approvalTurn = {
   command: 'cat planting-notes.txt',
 };
 export const approvalId = 'smoke-approval';
+export const keyboardApprovals = [
+  {id: 'keyboard-approval-allow', prompt: 'Check the sample project folder', command: 'pwd', decision: 'accept'},
+  {id: 'keyboard-approval-deny', prompt: 'Print the approval test marker', command: 'printf QA_APPROVAL', decision: 'decline'},
+  {id: 'keyboard-approval-with-form', prompt: 'Check the folder and ask which bed to sample', command: 'pwd', decision: 'accept'},
+];
+export const approvalQuestion = {id: 'approval-question', title: 'Orchard sample', text: 'Which bed should we sample?'};
+export const approvalForm = {id: 'approval-form', title: 'Bed preference'};
 export const alternateModel = {model: 'offline-alternate', displayName: 'Alternate smoke model'};
 export const protocolLog = root => join(root, 'codex.jsonl');
 
@@ -51,12 +79,13 @@ async function serve() {
   }
   assert.deepEqual(process.argv.slice(-3), ['app-server', '--listen', 'stdio://']);
   const root = process.env.OMGUI_SMOKE_ROOT;
-  assert.ok(root && [join(root, 'orchard'), join(root, 'station')].includes(process.cwd()));
+  assert.ok(root && ['orchard', 'station', 'standalone', 'orchard-replacement'].some(name => process.cwd() === join(root, name)));
   const log = protocolLog(root);
   const threadFile = join(process.cwd(), '.smoke-codex-thread');
   const emit = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
   const result = (id, payload = {}) => emit({id, result: payload});
   const notify = (method, params) => emit({method, params: {threadId, ...params}});
+  const logFrame = frame => appendFileSync(log, `${JSON.stringify(frame)}\n`);
   let initialized = false;
   let threadId;
   let turnNumber = 0;
@@ -70,13 +99,45 @@ async function serve() {
     if (text !== undefined) {
       notify('item/completed', {turnId: active.id, item: {id: active.itemId, type: 'agentMessage', text}});
     }
+    if (process.env.OMGUI_SMOKE_USAGE === '1' && process.cwd() === join(root, 'orchard') && active.prompt === orchard.prompt) {
+      notify('thread/tokenUsage/updated', {tokenUsage: {last: {inputTokens: 12, outputTokens: 5, cachedInputTokens: 0, cacheWriteInputTokens: 0}}});
+    }
     notify('turn/completed', {turn: {id: active.id, status}});
     active = undefined;
   }
 
+  async function checkpoint(name) {
+    for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
+      assert.ok(attempt < 600, `Harness checkpoint never reached: ${name}`);
+      await delay(25);
+    }
+  }
+
+  async function inspectWateringPlan() {
+    const turnId = active.id;
+    const item = {id: 'watering-plan-read', type: 'dynamicToolCall', tool: steeringTurn.tool, arguments: {path: 'watering-plan.md'}};
+    notify('item/started', {turnId, item});
+    await checkpoint(steeringTurn.releaseTool);
+    logFrame({event: 'watering-tool-completed', turnId});
+    notify('item/completed', {turnId, item: {...item, success: true, contentItems: [
+      {type: 'inputText', text: 'Watering plan: east beds, west beds.'},
+    ]}});
+    const input = active.steering;
+    assert.ok(input, 'The next model step needs the steer submitted during the tool');
+    notify('item/completed', {turnId, item: {id: 'watering-steer', type: 'userMessage', content: input}});
+    const focus = /^Focus on: (.+)$/.exec(input[0].text)?.[1];
+    assert.ok(focus);
+    const reply = steeringTurn.nextReply(focus);
+    logFrame({event: 'watering-model-step', turnId, focus});
+    delta(reply);
+    await checkpoint(steeringTurn.releaseTurn);
+    logFrame({event: 'watering-turn-completed', turnId});
+    finish('completed', reply);
+  }
+
   for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
     const frame = JSON.parse(line);
-    appendFileSync(log, `${JSON.stringify(frame)}\n`);
+    logFrame(frame);
     const {id, method, params} = frame;
     switch (method) {
       case 'initialize':
@@ -117,13 +178,16 @@ async function serve() {
         if (images.length) {
           // Receipt is enough: do not emit any assistant content for attachment tests.
           finish('completed');
-        } else if (text === feedbackTurn) {
-          async function checkpoint(name) {
-            for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
-              assert.ok(attempt < 600, `Feedback check never reached ${name}`);
-              await delay(25);
-            }
+        } else if (text === localImageTurn.prompt) {
+          finish('completed', localImageReply(process.cwd()));
+        } else if (text === streamingTurn.prompt) {
+          for (const [index, chunk] of streamingTurn.chunks.entries()) {
+            await checkpoint(`stream-${index}`);
+            delta(chunk);
           }
+          await checkpoint('stream-finish');
+          finish('completed', streamingTurn.chunks.join(''));
+        } else if (text === feedbackTurn) {
           notify('item/reasoning/summaryTextDelta', {turnId: active.id, itemId: 'plan', delta: 'Compare arrival times.'});
           await checkpoint('read-timetable');
           notify('item/completed', {turnId: active.id, item: {id: 'plan', type: 'reasoning', summary: ['Compare arrival times.']}});
@@ -162,6 +226,34 @@ async function serve() {
           emit({id: approvalId, method: 'item/commandExecution/requestApproval', params: {
             threadId, turnId: active.id, itemId: 'planting-notes', command: approvalTurn.command,
           }});
+        } else if (keyboardApprovals.some(approval => approval.prompt === text)) {
+          const approval = keyboardApprovals.find(entry => entry.prompt === text);
+          const turnId = active.id;
+          // This fixture never executes the displayed commands. Wait for the
+          // replay to start composing before delivering each approval.
+          void checkpoint(approval.id).then(() => {
+            emit({id: approval.id, method: 'item/commandExecution/requestApproval', params: {
+              threadId, turnId, itemId: approval.id, command: approval.command,
+            }});
+            if (approval.decision === 'decline') {
+              emit({id: approvalQuestion.id, method: 'item/tool/requestUserInput', params: {
+                threadId, turnId, itemId: approvalQuestion.id, questions: [{
+                  id: 'bed', header: approvalQuestion.title, question: approvalQuestion.text,
+                  options: [{label: 'East', description: 'East bed'}, {label: 'West', description: 'West bed'}],
+                }],
+              }});
+            }
+            if (approval.id === keyboardApprovals[2].id) {
+              emit({id: approvalForm.id, method: 'mcpServer/elicitation/request', params: {
+                threadId, turnId, itemId: approvalForm.id, mode: 'form', serverName: approvalForm.title,
+                message: 'Choose a bed to sample.',
+                requestedSchema: {properties: {bed: {title: 'Bed', enum: ['East', 'West']}}, required: ['bed']},
+              }});
+            }
+          });
+        } else if (text === steeringTurn.prompt) {
+          // Stay on the RPC read loop so a steer can arrive during the tool.
+          void inspectWateringPlan();
         } else if (text === backgroundTurn.prompt) {
           delta(backgroundTurn.reply);
           const release = join(root, backgroundTurn.release);
@@ -172,13 +264,23 @@ async function serve() {
           delta(`\n\n${backgroundTurn.finished}`);
           finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
         } else {
-          const entry = [orchard, station, interruptTurn, seedInterruptTurn].find(candidate => candidate.prompt === text);
+          const entry = [orchard, station, standaloneProjectSmoke, repairedProjectSmoke, interruptTurn, seedInterruptTurn]
+            .find(candidate => candidate.prompt === text);
           assert.ok(entry, `Unexpected prompt: ${text}`);
           delta(entry.reply);
-          if (entry === orchard || entry === station) finish('completed', entry.reply);
+          if (entry !== interruptTurn && entry !== seedInterruptTurn) finish('completed', entry.reply);
         }
         break;
       }
+      case 'turn/steer':
+        assert.equal(active?.prompt, steeringTurn.prompt, 'Steer must target the active watering turn');
+        assert.equal(params.threadId, threadId);
+        assert.equal(params.expectedTurnId, active.id);
+        assert.ok(!active.steering && !existsSync(join(root, steeringTurn.releaseTool)), 'Submit once, before the tool finishes');
+        assert.equal(params.input[0]?.type, 'text');
+        active.steering = params.input;
+        result(id, {turnId: active.id});
+        break;
       case 'turn/interrupt': {
         assert.ok([interruptTurn, seedInterruptTurn].some(entry => entry.prompt === active?.prompt),
           `Unexpected interrupt for ${active?.prompt}`);
@@ -188,6 +290,30 @@ async function serve() {
         break;
       }
       case undefined:
+        if (id === approvalQuestion.id) {
+          assert.equal(active?.prompt, keyboardApprovals[1].prompt);
+          assert.ok(active.approvalAnswered);
+          assert.deepEqual(frame.result, {answers: {bed: {answers: ['2']}}});
+          finish('completed', 'The sample question was answered.');
+          break;
+        }
+        if (id === approvalForm.id) {
+          assert.equal(active?.prompt, keyboardApprovals[2].prompt);
+          if (frame.result.action === 'accept') {
+            assert.ok(active.approvalAnswered);
+            assert.deepEqual(frame.result, {action: 'accept', content: {bed: 'East'}});
+          }
+          finish('completed', 'The bed choice was answered.');
+          break;
+        }
+        const keyed = keyboardApprovals.find(approval => approval.id === id);
+        if (keyed) {
+          assert.equal(active?.prompt, keyed.prompt);
+          assert.deepEqual(frame.result, {decision: keyed.decision});
+          if (keyed.id === keyboardApprovals[0].id) finish('completed', 'The sample folder was approved.');
+          else active.approvalAnswered = true;
+          break;
+        }
         assert.equal(active?.prompt, approvalTurn.prompt);
         assert.equal(id, approvalId);
         assert.deepEqual(frame.result, {decision: 'decline'});

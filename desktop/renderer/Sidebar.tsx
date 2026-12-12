@@ -1,5 +1,6 @@
-import {memo, useId, useState, type ReactNode, type SVGProps} from 'react';
+import {memo, useCallback, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -30,7 +31,7 @@ function SettingsIcon(props: SVGProps<SVGSVGElement>) {
   </svg>;
 }
 
-export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings';
+export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings' | 'Accounts';
 
 interface SidebarProps {
   history: HistoryState;
@@ -39,6 +40,9 @@ interface SidebarProps {
   searching: boolean;
   onSearch: (query: string) => void;
   onSetProjectExpanded: (project: string, open: boolean) => void;
+  hasDelegated: boolean;
+  showDelegated: boolean;
+  onShowDelegated: (show: boolean) => void;
   pins: ReadonlySet<string> | null;
   pinError: string | null;
   onPin: (id: string, pinned: boolean) => Promise<void>;
@@ -56,6 +60,7 @@ interface SidebarProps {
   onRetry: () => void;
   onOpenPage: (page: SidebarPage, selection?: UsageSelection) => void;
   onClose?: () => void;
+  searchFocusRequest?: number;
 }
 
 import {FolderIcon} from './SidebarIcons';
@@ -102,7 +107,27 @@ function RowAction({label, target, icon, onClick, isDisabled}: {
     className="sidebar-row-action" icon={icon} isDisabled={isDisabled} clickAction={onClick} />;
 }
 
-function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick, children, actions}: {
+type ObserveRow = (row: HTMLElement, update: (visible: boolean) => void) => () => void;
+
+// Dialog focus restoration walks the opener's neighboring controls. Keep every
+// session in the tab order, but only mount action toolbars near the viewport.
+function createRowObserver(): ObserveRow {
+  const rows = new Map<Element, (visible: boolean) => void>();
+  let observer: IntersectionObserver | undefined;
+  return (row, update) => {
+    observer ??= new IntersectionObserver(entries => {
+      for (const entry of entries) rows.get(entry.target)?.(entry.isIntersecting);
+    }, {root: row.closest('.sidebar-list'), rootMargin: '50% 0%'});
+    rows.set(row, update);
+    observer.observe(row);
+    return () => {
+      observer?.unobserve(row);
+      rows.delete(row);
+    };
+  };
+}
+
+function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick, children, actions, observe}: {
   label: string;
   kind: 'Session' | 'Project';
   status?: RowStatus;
@@ -112,37 +137,116 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
   onClick: () => void;
   children: ReactNode;
   actions: ReactNode;
+  observe: ObserveRow;
 }) {
   const [showActions, setShowActions] = useState(false);
+  const [nearby, setNearby] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const attach = useCallback((row: HTMLElement | null) => {
+    if (row) return observe(row, setNearby);
+  }, [observe]);
   const actionsId = useId();
   return (
-    <HStack className="session-entry" data-active={active ? 'true' : undefined}
+    <HStack ref={attach} className="session-entry" data-active={active ? 'true' : undefined}
+      onFocus={() => setFocused(true)}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
       data-actions-open={showActions ? '' : undefined} gap={0} vAlign="center">
+      {/* A status row's tooltip names the row in full. Otherwise the label's Text shows a cut name on
+          hover, and Button shows it on keyboard focus, so no row needs its own tab stop or title. */}
       <Button label={label} tooltip={status ? `${label} · ${status}` : undefined} aria-description={status}
         aria-current={kind === 'Session' && active ? 'true' : undefined} aria-expanded={expanded}
         className="session-row" variant="ghost" size="sm" isDisabled={isDisabled} onClick={onClick}>
         {children}
       </Button>
-      <Button label={`${kind} actions: ${label}`} aria-expanded={showActions} aria-controls={actionsId}
-        variant="ghost" size="sm" isIconOnly icon={<Icon icon="moreHorizontal" size="sm" />}
-        className="sidebar-row-action sidebar-action-toggle" onClick={() => setShowActions(open => !open)} />
-      <HStack id={actionsId} gap={0} vAlign="center" className="sidebar-row-actions">
-        {actions}
-      </HStack>
+      {(nearby || focused || showActions) && <>
+        <Button label={`${kind} actions: ${label}`} aria-expanded={showActions} aria-controls={actionsId}
+          variant="ghost" size="sm" isIconOnly icon={<Icon icon="moreHorizontal" size="sm" />}
+          className="sidebar-row-action sidebar-action-toggle" onClick={() => setShowActions(open => !open)} />
+        <HStack id={actionsId} gap={0} vAlign="center" className="sidebar-row-actions">
+          {actions}
+        </HStack>
+      </>}
       {status && <StatusIndicator status={status} />}
     </HStack>
   );
 }
 
+// History retains unchanged rows. Keep the per-row actions and their callbacks
+// inside the memo boundary so selection only updates the old and new rows.
+const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, onPin, onAction, observe}: {
+  row: SessionRow;
+  active: boolean;
+  pinned: boolean | undefined;
+  onSelect: SidebarProps['onSelect'];
+  onPin: SidebarProps['onPin'];
+  onAction: (action: SessionAction) => void;
+  observe: ObserveRow;
+}) {
+  const title = sessionTitle(row);
+  const project = pinned ? row.project?.trim() : null;
+  const label = project ? `${title} · ${project}` : title;
+  const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : pinned ? 'Pinned' : undefined;
+  return (
+    <SidebarRow label={label} kind="Session" status={status} active={active} observe={observe}
+      onClick={() => onSelect(row.id)} actions={<>
+        <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
+          onClick={() => onAction({kind: 'move', row})} />
+        <RowAction label="Rename session" target={title} icon={<Icon icon={RenameIcon} size="xsm" />}
+          onClick={() => onAction({kind: 'rename', row})} />
+        <RowAction label={pinned ? 'Unpin session' : 'Pin session'} target={title}
+          icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={pinned === undefined} onClick={() => onPin(row.id, !pinned)} />
+        <RowAction label="Delete session" target={title} icon={<Icon icon="close" size="xsm" />}
+          onClick={() => onAction({kind: 'delete', row})} />
+      </>}>
+      <VStack gap={0} className="row-label">
+        <Text maxLines={1} hasTruncateTooltip={!status} weight={active ? 'semibold' : undefined}>{title}</Text>
+        {row.delegated && <Text type="supporting" color="secondary">Delegated</Text>}
+        {project && <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip={!status}>{project}</Text>}
+      </VStack>
+    </SidebarRow>
+  );
+});
+
 export const Sidebar = memo(function Sidebar({
   history, sections: {pinned, projects, recent}, search, searching, onSearch, onSetProjectExpanded,
+  hasDelegated, showDelegated, onShowDelegated,
   pins, pinError, onPin, onRetryPins, projectPins, onPinProject, projectListError, onRetryProjects,
   onNewInProject, onSessionChanged, onProjectChanged,
-  selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose,
+  selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose, searchFocusRequest,
 }: SidebarProps) {
   const [action, setAction] = useState<SessionAction>();
   const [projectAction, setProjectAction] = useState<ProjectAction>();
   const [projectNotes, setProjectNotes] = useState<string>();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [observe] = useState(createRowObserver);
+
+  useEffect(() => {
+    if (!searchFocusRequest) return;
+    let cancelled = false;
+    let frame2 = 0;
+    const focusSearch = () => {
+      if (cancelled) return;
+      const input = searchInput.current;
+      if (!input) return;
+      if (!input.isConnected) {
+        frame2 = requestAnimationFrame(() => {
+          if (!cancelled && searchInput.current?.isConnected) {
+            searchInput.current.focus();
+            searchInput.current.select();
+          }
+        });
+        return;
+      }
+      input.focus();
+      input.select();
+    };
+    const frame1 = requestAnimationFrame(focusSearch);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame1);
+      cancelAnimationFrame(frame2);
+    };
+  }, [searchFocusRequest]);
   const pinnedProjectStatuses = new Map<string, 'Running' | 'Done'>();
   if (projects.length) for (const row of pinned) {
     const project = row.project?.trim();
@@ -153,29 +257,8 @@ export const Sidebar = memo(function Sidebar({
   }
 
   function sessionRow(row: SessionRow) {
-    const title = sessionTitle(row);
-    const isPinned = pins?.has(row.id);
-    const project = isPinned ? row.project?.trim() : null;
-    const label = project ? `${title} · ${project}` : title;
-    const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : isPinned ? 'Pinned' : undefined;
-    return (
-      <SidebarRow key={row.id} label={label} kind="Session" status={status} active={row.id === selection}
-        onClick={() => onSelect(row.id)} actions={<>
-          <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
-            onClick={() => setAction({kind: 'move', row})} />
-          <RowAction label="Rename session" target={title} icon={<Icon icon={RenameIcon} size="xsm" />}
-            onClick={() => setAction({kind: 'rename', row})} />
-          <RowAction label={isPinned ? 'Unpin session' : 'Pin session'} target={title}
-            icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={!pins} onClick={() => onPin(row.id, !isPinned)} />
-          <RowAction label="Delete session" target={title} icon={<Icon icon="close" size="xsm" />}
-            onClick={() => setAction({kind: 'delete', row})} />
-        </>}>
-        <VStack gap={0} className="row-label">
-          <Text maxLines={1} hasTruncateTooltip={false} weight={row.id === selection ? 'semibold' : undefined}>{title}</Text>
-          {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
-        </VStack>
-      </SidebarRow>
-    );
+    return <SessionEntry key={row.id} row={row} active={row.id === selection} pinned={pins?.has(row.id)}
+      onSelect={onSelect} onPin={onPin} onAction={setAction} observe={observe} />;
   }
 
   return (
@@ -201,7 +284,7 @@ export const Sidebar = memo(function Sidebar({
         />
         <label className="session-search">
           <Icon icon="search" size="sm" color="secondary" aria-hidden />
-          <input type="search" aria-label="Search sessions" placeholder="Search" value={search} onChange={event => onSearch(event.target.value)} />
+          <input ref={searchInput} type="search" aria-label="Search sessions" placeholder="Search" value={search} onChange={event => onSearch(event.target.value)} />
         </label>
       </VStack>
       <section className="sidebar-list" aria-label="Session history">
@@ -220,6 +303,9 @@ export const Sidebar = memo(function Sidebar({
           <Text type="supporting" role="alert">Could not list projects.</Text>
           <Button label="Retry listing projects" size="sm" onClick={onRetryProjects} />
         </VStack>}
+        {hasDelegated && <VStack className="rail-caption">
+          <CheckboxInput size="sm" label="Show delegated sessions" value={showDelegated} onChange={onShowDelegated} />
+        </VStack>}
         {pinned.length > 0 && (
           <section aria-label="Pinned" className="rail-group">
             <Text as="h2" type="supporting" color="secondary" className="rail-caption">Pinned</Text>
@@ -237,7 +323,7 @@ export const Sidebar = memo(function Sidebar({
                 : isPinned ? 'Pinned' : undefined;
               return (
                 <section key={project} className="project-group" aria-label={project}>
-                  <SidebarRow label={project} kind="Project" status={status} active={active && !open}
+                  <SidebarRow label={project} kind="Project" status={status} active={active && !open} observe={observe}
                     expanded={open} isDisabled={searching} onClick={() => onSetProjectExpanded(project, !open)}
                     actions={<>
                       <RowAction label="New session in project" target={project} icon={newSessionIcon}
@@ -254,7 +340,7 @@ export const Sidebar = memo(function Sidebar({
                     <HStack gap={1} vAlign="center" className="row-label">
                       <Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" aria-hidden />
                       <Icon icon={FolderIcon} size="sm" color="secondary" aria-hidden />
-                      <StackItem size="fill"><Text weight={active ? 'semibold' : undefined} maxLines={1} hasTruncateTooltip={false}>{project}</Text></StackItem>
+                      <StackItem size="fill"><Text weight={active ? 'semibold' : undefined} maxLines={1} hasTruncateTooltip={!status}>{project}</Text></StackItem>
                     </HStack>
                   </SidebarRow>
                   {open && <VStack gap={0.5} className="project-sessions">{rows.map(sessionRow)}</VStack>}
@@ -281,7 +367,7 @@ export const Sidebar = memo(function Sidebar({
         <NotesPanel project={projectNotes} onClose={() => setProjectNotes(undefined)} />
       </Dialog>}
       <VStack as="section" gap={0.5} className="sidebar-tools" aria-label="Workspace tools">
-        <UsageSummary onOpen={selection => onOpenPage('Usage', selection)} />
+        <UsageSummary onOpen={selection => onOpenPage('Usage', selection)} onAccounts={() => onOpenPage('Accounts')} />
         <Divider />
         <UpdatesButton onOpen={() => onOpenPage('Updates')} />
         <Button label="Configs" size="sm" variant="ghost" icon={<Icon icon={ConfigsIcon} color="secondary" />} onClick={() => onOpenPage('Configs')} />

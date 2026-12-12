@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, type HistoryState } from './history';
+import { createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, showSession, type HistoryState } from './history';
 import type { SessionRow } from '../shared/api';
 
 const row: SessionRow = {
@@ -25,6 +25,25 @@ test('saved pins appear exactly once and keep history order within each section'
   assert.deepEqual(groupSessions(rows, ['orchard'], pins), {pinned: [orchard], projects: new Map(), recent: []});
   pins.clear();
   assert.deepEqual(groupSessions(rows, [], pins), {pinned: [], projects: new Map([['Garden', [project]]]), recent: [station, orchard]});
+});
+
+test('history, Sessions and navigation hide both project and unfiled delegated children, without hiding pins', () => {
+  const parent = {...row, id: 'parent', project: 'Garden'};
+  const child = {...parent, id: 'child', title: 'Inspect soil', delegated: true};
+  const unfiled = {...child, id: 'unfiled', project: null};
+  const rows = [child, unfiled, parent];
+  const hidden = groupSessions(rows, [], null);
+  assert.deepEqual(hidden.projects.get('Garden'), [parent]);
+  assert.deepEqual(hidden.recent, []);
+  assert.deepEqual(rows.filter(row => showSession(row, new Set([unfiled.id]), false)).map(sessionTitle),
+    ['Inspect soil', parent.title]);
+  assert.equal(previousVisibleSession(sessionSections(hidden, false, new Map(), parent.id), parent.id), undefined);
+  const shown = groupSessions(rows, [], null, true);
+  assert.deepEqual(shown.projects.get('Garden'), [child, parent]);
+  assert.deepEqual(shown.recent, [unfiled]);
+  assert.deepEqual(rows.filter(row => showSession(row, null, true)), rows);
+  assert.deepEqual(groupSessions(rows, ['soil'], null, true).projects.get('Garden'), [child]);
+  assert.deepEqual(groupSessions(rows, [], new Set([child.id])).pinned, [child]);
 });
 
 test('previous session wraps from the first pin to recents in displayed order', () => {
@@ -58,17 +77,28 @@ test('previous session skips collapsed projects but includes their matches durin
   assert.equal(previousVisibleSession(noMatches, recent.id), undefined);
 });
 
-test('an older response cannot replace the newest session history', async () => {
-  let nextResponse = setImmediate<SessionRow[]>([]);
+test('changes during a history read coalesce into one trailing read', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let resolveFirst!: (rows: SessionRow[]) => void;
+  const first = new Promise<SessionRow[]>(resolve => { resolveFirst = resolve; });
+  let calls = 0;
   const states: HistoryState[] = [];
-  const loader = createSessionHistoryLoader(() => nextResponse, state => states.push(state));
+  const loader = createSessionHistoryLoader(() => ++calls === 1 ? first : Promise.resolve([row]),
+    state => states.push(state));
 
-  const older = loader.refresh();
-  nextResponse = Promise.resolve([row]);
-  await loader.refresh();
-  await older;
+  const initial = loader.refresh();
+  await Promise.resolve();
+  loader.invalidate();
+  loader.invalidate();
+  t.mock.timers.tick(500);
+  loader.invalidate();
+  t.mock.timers.tick(500);
+  assert.equal(calls, 1);
 
-  assert.deepEqual(states.at(-1), { status: 'ready', rows: [row] });
+  resolveFirst([]);
+  await initial;
+  assert.equal(calls, 2);
+  assert.deepEqual(states.at(-1), {status: 'ready', rows: [row]});
 });
 
 test('a failed history read can be retried to recover the session list', async () => {
@@ -112,6 +142,7 @@ test('a deleted session does not return when a history request settles later or 
   await loader.refresh();
   response = setImmediate([row]);
   const stale = loader.refresh({background: true});
+  await Promise.resolve();
   loader.remove(row.id);
   await stale;
   assert.deepEqual(states.at(-1), {status: 'ready', rows: []});

@@ -1,7 +1,12 @@
+export type {
+  AccountAuth, AccountCredential, AccountLoginPhase, AccountLoginPrompt, AccountLoginState,
+  AccountProviderEntry, AccountProviderKey, AccountRemovalKind, AccountSignOutResult,
+} from './accounts';
 import type {BusySendMode} from './preferences';
+import type {MermaidPreview} from './mermaid';
 import type {FeatureApi} from './features';
-import type {LocalPngStatus} from './localPng';
-import type {ProjectNote} from './notes';
+import type {InspectedImage, LocalImageStatus} from './localImage';
+import type {NotesCloseAnswer, ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
 
@@ -10,10 +15,16 @@ export interface HarnessChoice {
   unavailableReason: string | null;
 }
 
+export type SessionStartResult =
+  | {status: 'started'; session: string}
+  | {status: 'canceled'}
+  | {status: 'project-repaired'; folder: string};
+
 export interface SessionRow {
   id: string;
   title: string;
   project: string | null;
+  delegated?: boolean;
   harness: string | null;
   node: string;
   waiting: boolean;
@@ -21,6 +32,25 @@ export interface SessionRow {
   done?: boolean;
   bound: boolean;
   updated: number;
+}
+
+/** A contiguous range of visible appends relative to one live snapshot. */
+export interface TranscriptDelta {
+  session: string;
+  stream: string;
+  from: number;
+  to: number;
+  id: string;
+  role: 'assistant' | 'reasoning';
+  text: string;
+}
+
+export interface SessionChanges {
+  cursor: string;
+  resync: boolean;
+  changed: readonly string[];
+  removed: readonly string[];
+  deltas?: readonly TranscriptDelta[];
 }
 
 export interface PendingDecision {
@@ -38,11 +68,34 @@ export interface SentImage {
   label: string;
 }
 
+export interface PromptFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
+export interface SentFile {
+  name: string;
+  kind: string;
+  bytes: number;
+}
+
+export interface TranscriptActivityPreview {
+  kind: 'command' | 'edit' | 'write';
+  input: string;
+  output: string;
+  path?: string;
+  startedAt?: number;
+}
+
+export type FullOutputRef = {callId: string} | {status: 'unavailable'};
+
 export interface TranscriptActivity {
   kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
   label: string;
-  status: 'pending' | 'running' | 'streaming' | 'done' | 'error' | 'cancelled' | null;
+  status: 'pending' | 'awaiting-approval' | 'running' | 'streaming' | 'done' | 'error' | 'denied' | 'cancelled' | null;
   durationMs: number | null;
+  preview?: TranscriptActivityPreview;
+  fullOutput?: FullOutputRef;
 }
 
 export interface ComposerActivity {
@@ -50,15 +103,33 @@ export interface ComposerActivity {
   detail?: string;
 }
 
+export interface TranscriptTodo {
+  id: string;
+  text: string;
+  state: 'pending' | 'in_progress' | 'done' | 'blocked' | 'cancelled';
+  phase?: string;
+}
+
+export interface ComposerCommand {
+  name: string;
+  description?: string;
+  aliases?: readonly string[];
+}
+
 export interface Transcript {
+  stream?: string;
   cwd?: string;
   branch?: string;
   mode?: string;
-  messages: { id: string; role: string; text: string; images?: SentImage[]; activity?: TranscriptActivity }[];
+  model?: string;
+  messages: { id: string; role: string; text: string; images?: SentImage[]; files?: SentFile[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;
+  activeTurn?: string;
   disconnect?: string;
   composerActivity?: ComposerActivity;
+  commands?: readonly ComposerCommand[];
+  todos?: TranscriptTodo[];
   decisions: PendingDecision[];
 }
 
@@ -97,9 +168,16 @@ export interface UserTileDef extends UserTileInput {
   revision: string;
 }
 
+export interface UnavailableUserTile {
+  id: string;
+  title: string;
+  scriptPath: string;
+}
+
 export interface UserTileCatalog {
   revision: string;
   definitions: UserTileDef[];
+  unavailable: UnavailableUserTile[];
   notices: string[];
 }
 
@@ -124,7 +202,11 @@ export type DeliveryOutcome =
 export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
 
 export interface OmguiApi extends FeatureApi {
+  /** Only exposed when running from a source checkout. */
+  readonly fastRefresh?: {enabled: boolean; toggle(): Promise<void>};
   listSessions(): Promise<SessionRow[]>;
+  /** A null update means the feed is temporarily unavailable. */
+  watchSessionChanges(listener: (changes: SessionChanges | null) => void): () => void;
   listSessionPins(): Promise<string[]>;
   setSessionPinned(id: string, pinned: boolean): Promise<void>;
   listProjectPins(): Promise<string[]>;
@@ -135,11 +217,13 @@ export interface OmguiApi extends FeatureApi {
   moveSession(id: string, project: string | null): Promise<void>;
   deleteSession(id: string): Promise<void>;
   transcript(id: string): Promise<Transcript>;
+  renderMermaidPreview(source: string): Promise<MermaidPreview>;
+  copyFullOutput(id: string, callId: string): Promise<{status: 'copied' | 'unavailable'}>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
-  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
+  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<SessionStartResult>;
   reconnectSession(id: string): Promise<void>;
-  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode): Promise<SendOutcome>;
+  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode, files?: PromptFile[], turn?: string): Promise<SendOutcome>;
   awaitDelivery(id: string, receipt: string): Promise<DeliveryOutcome>;
   withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
@@ -152,12 +236,14 @@ export interface OmguiApi extends FeatureApi {
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
   runUserTile(instance: string, session: string | null, event: TileEvent | null, revision: string): Promise<TileNode>;
-  probeSessionPng(id: string, destination: string): Promise<LocalPngStatus>;
-  readSessionPng(id: string, destination: string): Promise<Uint8Array | null>;
+  probeSessionImage(id: string, destination: string): Promise<LocalImageStatus>;
+  readSessionImage(id: string, destination: string): Promise<InspectedImage | null>;
   listNoteProjects(): Promise<string[]>;
   chooseNoteProject(): Promise<string | null>;
   loadProjectNote(project: string): Promise<ProjectNote>;
   saveProjectNote(project: string, revision: string, text: string, shared: boolean): Promise<ProjectNote>;
+  onNotesCloseRequested(listener: (id: number) => void): () => void;
+  answerNotesClose(id: number, answer: NotesCloseAnswer): Promise<void>;
 }
 
 declare global {

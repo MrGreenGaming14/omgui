@@ -4,7 +4,7 @@ import {createThemeStore} from './themeStore';
 import type {ThemeSnapshot} from '../shared/theme';
 
 function snapshot(revision: string): ThemeSnapshot {
-  return {revision, active: 'harbor', variant: 'light', values: {'color.accent': '#556677'},
+  return {revision, active: 'harbor', profileName: 'Default', variant: 'light', values: {'color.accent': '#556677'},
     overrides: {}, sources: {}, choices: [], assets: [], notices: []};
 }
 

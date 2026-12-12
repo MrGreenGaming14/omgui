@@ -17,24 +17,64 @@ fn setup() -> (tempfile::TempDir, Boards) {
 }
 
 #[test]
-fn live_run_finds_older_active_run_and_ignores_terminal_or_invalid_records() {
+fn live_run_finds_older_active_run_and_ignores_terminal_indexes() {
     let (_dir, boards) = setup();
-    use crate::{graph::load_source, run::{Control, Run}};
-    let loaded = load_source("[[node]]\nid = 'work'\nprompt = ''", &Default::default(), Default::default()).unwrap();
-    let mut active = Run::new("active", loaded.clone(), 1);
-    active.start();
-    boards.save_run(ROOT, "active", "top", &active.to_record()).unwrap();
-    let mut ended = Run::new("ended", loaded, 1);
-    ended.control(Control::Cancel, USER);
-    boards.save_run(ROOT, "ended", "top", &ended.to_record()).unwrap();
-    boards.save_run(ROOT, "broken", "top", "not JSON").unwrap();
+    boards.index_run(ROOT, "active", "top", "running").unwrap();
+    boards.index_run(ROOT, "ended", "top", "cancelled").unwrap();
     assert_eq!(boards.load(ROOT).unwrap().live_run().unwrap().id, "active");
-    active.control(Control::Pause, USER);
-    boards.save_run(ROOT, "active", "top", &active.to_record()).unwrap();
+    boards.index_run(ROOT, "active", "top", "paused").unwrap();
     assert_eq!(boards.load(ROOT).unwrap().live_run().unwrap().id, "active");
-    active.control(Control::Cancel, USER);
-    boards.save_run(ROOT, "active", "top", &active.to_record()).unwrap();
+    boards.index_run(ROOT, "active", "top", "cancelled").unwrap();
     assert!(boards.load(ROOT).unwrap().live_run().is_none());
+}
+
+#[test]
+fn unchanged_run_indexes_do_not_publish_or_advance_the_board() {
+    let (_dir, boards) = setup();
+    boards.index_run(ROOT, "run", "top", "running").unwrap();
+    let BoardSnapshot::Changed { revision, .. } = boards.snapshot_since(ROOT, None).unwrap() else { panic!("missing board") };
+    let mut events = boards.subscribe();
+    let changes = boards.changes();
+    boards.index_run(ROOT, "run", "top", "running").unwrap();
+    assert!(matches!(boards.snapshot_since(ROOT, Some(revision)).unwrap(), BoardSnapshot::Unchanged));
+    assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+    assert!(!changes.has_changed().unwrap());
+
+    boards.index_run(ROOT, "run", "top", "paused").unwrap();
+    assert_eq!(events.try_recv().unwrap(), Event::Run { root: ROOT.into(), run: "run".into() });
+    assert!(changes.has_changed().unwrap());
+    let BoardSnapshot::Changed { board, .. } = boards.snapshot_since(ROOT, Some(revision)).unwrap() else { panic!("missing index update") };
+    assert_eq!(board.live_run().unwrap().status, "paused");
+}
+
+#[test]
+fn presence_notifies_without_changing_board_revision_and_status_can_be_cleared() {
+    let (dir, boards) = setup();
+    let other = Boards::open(dir.path()).unwrap();
+    let BoardSnapshot::Changed { revision, .. } = boards.snapshot_since(ROOT, None).unwrap() else { panic!("missing board") };
+    let mut changes = other.changes();
+    let mut events = other.subscribe();
+    assert!(boards.set_presence(ROOT, WORKER, AutoState::Working));
+    assert_eq!(other.presence(ROOT).get(WORKER), Some(&AutoState::Working));
+    assert_eq!(events.try_recv().unwrap(), Event::Status { root: ROOT.into(), member: WORKER.into() });
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert!(!boards.set_presence(ROOT, WORKER, AutoState::Working));
+    assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+    assert!(!changes.has_changed().unwrap());
+    assert!(matches!(boards.snapshot_since(ROOT, Some(revision)).unwrap(), BoardSnapshot::Unchanged));
+
+    boards.status(ROOT, WORKER, "Checking").unwrap();
+    assert_eq!(boards.load(ROOT).unwrap().member(WORKER).unwrap().status.as_deref(), Some("Checking"));
+    changes.borrow_and_update();
+    boards.status(ROOT, WORKER, "Checking").unwrap();
+    assert!(!changes.has_changed().unwrap());
+    boards.status(ROOT, WORKER, "").unwrap();
+    assert!(boards.load(ROOT).unwrap().member(WORKER).unwrap().status.is_none());
+    changes.borrow_and_update();
+    boards.status(ROOT, WORKER, "").unwrap();
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(boards.presence(ROOT).get(WORKER), Some(&AutoState::Working));
 }
 
 #[test]
@@ -216,16 +256,14 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
         assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(boards.join(ROOT, WORKER, USER).unwrap(), "user-3");
         assert_eq!(boards.join(ROOT, WORKER, "another").unwrap(), "user-3");
-        boards.status(ROOT, WORKER, Some("Checking"), None).unwrap();
-        boards.status(ROOT, WORKER, None, Some(AutoState::Waiting)).unwrap();
+        boards.status(ROOT, WORKER, "Checking").unwrap();
+        boards.set_presence(ROOT, WORKER, AutoState::Waiting);
         boards.channel(ROOT, ROOT, "#rtl", &[WORKER.into()]).unwrap();
         let post = boards.post(ROOT, WORKER, Some("#rtl"), "Result", "@user, see this").unwrap();
         let reply = boards.reply(ROOT, USER, &post, "Looking now").unwrap();
         boards.mark_read(ROOT, USER, &[post.clone()]).unwrap();
-        boards.save_run(ROOT, "run-1", "rtl", r#"{"status":"running"}"#).unwrap();
-        assert!(boards.load(ROOT).unwrap().runs[0].layout.is_none());
-        boards.save_layout(ROOT, "run-1", r#"{"review":[2.5,1]}"#).unwrap();
-        boards.save_run(ROOT, "run-1", "rtl", r#"{"status":"done"}"#).unwrap();
+        boards.index_run(ROOT, "run-1", "rtl", "running").unwrap();
+        boards.index_run(ROOT, "run-1", "rtl", "finished").unwrap();
         (post, reply)
     };
     let boards = Boards::open(dir.path()).unwrap();
@@ -237,14 +275,13 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
     assert_eq!(board.label(ROOT), "user-2");
     let worker = board.member(WORKER).unwrap();
     assert_eq!(worker.status.as_deref(), Some("Checking"));
-    assert_eq!(worker.state, Some(AutoState::Waiting));
+    assert!(boards.presence(ROOT).is_empty());
     let thread = board.post(&reply).unwrap();
     assert_eq!((thread.id.as_str(), thread.channel.as_str(), thread.content.as_str()), (post.as_str(), "#rtl", "@user, see this"));
     assert_eq!(thread.replies[0].content, "Looking now");
     assert!(board.unread(USER).is_empty());
     let run = &board.runs[0];
-    assert_eq!((run.id.as_str(), run.graph.as_str(), run.record.as_str(), run.layout.as_deref()),
-        ("run-1", "rtl", r#"{"status":"done"}"#, Some(r#"{"review":[2.5,1]}"#)));
+    assert_eq!((run.id.as_str(), run.graph.as_str(), run.status.as_str()), ("run-1", "rtl", "finished"));
     assert_eq!(boards.load("absent").unwrap_err().code, Errc::NotFound);
 }
 

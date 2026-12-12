@@ -13,6 +13,7 @@ use omgui_contracts_harness::{Capabilities, ContextDelivery, DeliveryError, Feat
 use omgui_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 pub(crate) use mapper::AcpMapper;
+pub use mapper::latest_commands;
 use mapper::{X_AGENT, select_option, select_values};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -48,6 +49,7 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     export: None,
     probe: Probe::Handshake,
     delegation_access: &[],
+    interop_restriction: None,
     launch_review: |_| Ok(Vec::new()),
 };
 
@@ -476,7 +478,7 @@ fn file_uri(path: &Path) -> String {
 }
 
 fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
-    let mut blocks = vec![json!({ "type": "text", "text": prompt.text })];
+    let mut blocks = vec![json!({ "type": "text", "text": prompt.model_text() })];
     for attachment in &prompt.attachments {
         let name = attachment.path.file_name().unwrap_or(attachment.path.as_os_str()).to_string_lossy();
         let mut block = json!({ "type": "resource_link", "name": name, "uri": file_uri(&attachment.path) });

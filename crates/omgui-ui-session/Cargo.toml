@@ -9,7 +9,6 @@ publish.workspace = true
 omgui-app = { path = "../omgui-app" }
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-core = { path = "../omgui-ui-core" }
-omgui-jam = { path = "../omgui-jam" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::future::pending;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,8 +17,8 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::runtime::{Lease, blocking};
 use crate::{operation_error, validate_session_id};
 
-// OMP owns the actual microphone and speakers. A single in-flight capture is
-// admitted across the desktop runtime, including while a previous one stops.
+// One capture across the desktop, including while a previous one stops.
+// Either OMP owns the devices, or it signals a single desktop WebRTC peer.
 static CAPTURE: Mutex<Option<Arc<Capture>>> = Mutex::new(None);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -38,12 +39,17 @@ struct Capture {
 struct VoiceStatus {
     phase: Phase,
     voice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sdp_answer: Option<String>,
     muted: bool,
     mute_pending: bool,
     input: f32,
     output: f32,
+    started: bool,
     turns: Vec<Turn>,
     error: Option<String>,
+    #[serde(skip)]
+    finalized: BTreeSet<(u64, Role)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -90,32 +96,39 @@ impl VoiceStatus {
                 self.input = input.clamp(0.0, 1.0);
                 self.output = output.clamp(0.0, 1.0);
             }
-            AudioEvent::LiveTranscript { role, turn, mut text, is_final } => {
-                let role = match role { LiveRole::User => Role::User, LiveRole::Assistant => Role::Assistant };
-                text.truncate(text.floor_char_boundary(8_192));
-                match self.turns.binary_search_by_key(&(turn, role), |line| (line.turn, line.role)) {
-                    Ok(index) if !self.turns[index].is_final => {
-                        (self.turns[index].text, self.turns[index].is_final) = (text, is_final);
-                    }
-                    Err(index) => {
-                        const MAX_TURNS: usize = 4;
-                        if self.turns.len() < MAX_TURNS {
-                            self.turns.insert(index, Turn { role, turn, text, is_final });
-                        } else if index > 0 {
-                            self.turns.remove(0);
-                            self.turns.insert(index - 1, Turn { role, turn, text, is_final });
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            AudioEvent::LiveTranscript { role, turn, text, is_final } => self.transcript(role, turn, text, is_final),
             AudioEvent::LiveEnd { .. } | AudioEvent::Closed => {}
         }
     }
 
-    fn end(&mut self, error: Option<String>) {
-        // Never preserve audio transcripts or levels past the live interaction.
-        *self = Self { phase: Phase::Ended, error, ..Self::default() };
+    fn transcript(&mut self, role: LiveRole, turn: u64, mut text: String, is_final: bool) {
+        let role = match role { LiveRole::User => Role::User, LiveRole::Assistant => Role::Assistant };
+        self.started = true;
+        if self.finalized.contains(&(turn, role)) { return }
+        text.truncate(text.floor_char_boundary(8_192));
+        if is_final { self.finalized.insert((turn, role)); }
+        match self.turns.binary_search_by_key(&(turn, role), |line| (line.turn, line.role)) {
+            Ok(index) => (self.turns[index].text, self.turns[index].is_final) = (text, is_final),
+            Err(index) => self.turns.insert(index, Turn { role, turn, text, is_final }),
+        }
+    }
+
+    fn reset(&mut self, phase: Phase, error: Option<String>) {
+        let mut turns = std::mem::take(&mut self.turns);
+        let finalized = if phase == Phase::Ended {
+            turns.retain(|turn| turn.is_final);
+            Default::default()
+        } else {
+            std::mem::take(&mut self.finalized)
+        };
+        *self = Self { phase, started: self.started, turns, error, finalized, ..Self::default() };
+    }
+
+    fn drain(&mut self) -> Result<String> {
+        let json = serde_json::to_string(&*self).map_err(|error| operation_error("Serialize live voice status", error))?;
+        self.turns.clear();
+        self.sdp_answer = None;
+        Ok(json)
     }
 }
 
@@ -158,7 +171,7 @@ pub(crate) async fn voice_available(data_dir: String, session: String) -> Result
 }
 
 #[napi]
-pub(crate) async fn voice_start(data_dir: String, session: String, token: String) -> Result<()> {
+pub(crate) async fn voice_start(data_dir: String, session: String, token: String, sdp_offer: Option<String>) -> Result<()> {
     validate_session_id(&session)?;
     validate_token(&token)?;
     let lease = Lease::acquire(data_dir).await?;
@@ -175,9 +188,10 @@ pub(crate) async fn voice_start(data_dir: String, session: String, token: String
         *current = Some(capture.clone());
     }
     tokio::spawn(async move {
-        let error = run(&capture, lease, stop, mutes).await;
+        let start = sdp_offer.map_or(AudioCommand::StartLive, |sdp_offer| AudioCommand::ConnectLive { sdp_offer });
+        let error = run(&capture, lease, stop, mutes, start).await;
         let mut status = capture.status.locked();
-        status.end(error);
+        status.reset(Phase::Ended, error);
         capture.control.send_replace(Control::Finished);
     });
     Ok(())
@@ -188,9 +202,7 @@ pub(crate) async fn voice_status(data_dir: String, session: String, token: Strin
     validate_session_id(&session)?;
     validate_token(&token)?;
     let lease = Lease::acquire(data_dir).await?;
-    capture_for(lease.data_dir(), &session, &token).map(|capture| {
-        serde_json::to_string(&*capture.status.locked()).map_err(|error| operation_error("Serialize live voice status", error))
-    }).transpose()
+    capture_for(lease.data_dir(), &session, &token).map(|capture| capture.status.locked().drain()).transpose()
 }
 
 #[napi]
@@ -211,11 +223,11 @@ pub(crate) async fn voice_mute(data_dir: String, session: String, token: String,
 }
 
 #[napi]
-pub(crate) async fn voice_stop(data_dir: String, session: String, token: String) -> Result<()> {
+pub(crate) async fn voice_stop(data_dir: String, session: String, token: String) -> Result<Option<String>> {
     validate_session_id(&session)?;
     validate_token(&token)?;
     let lease = Lease::acquire(data_dir).await?;
-    let Some(capture) = capture_for(lease.data_dir(), &session, &token) else { return Ok(()) };
+    let Some(capture) = capture_for(lease.data_dir(), &session, &token) else { return Ok(None) };
     drop(lease); // Workspace shutdown may need to reap the harness while we wait.
     let mut control = capture.control.subscribe();
     capture.control.send_if_modified(|state| {
@@ -224,8 +236,7 @@ pub(crate) async fn voice_stop(data_dir: String, session: String, token: String)
         true
     });
     let _ = control.wait_for(|state| *state == Control::Finished).await;
-    let error = capture.status.locked().error.clone();
-    error.map_or(Ok(()), |error| Err(Error::from_reason(error)))
+    capture.status.locked().drain().map(Some)
 }
 
 async fn bind(lease: &Lease, capture: &Capture) -> Result<Option<(Application, Arc<dyn HarnessSession>)>> {
@@ -246,7 +257,7 @@ async fn bind(lease: &Lease, capture: &Capture) -> Result<Option<(Application, A
     Ok(Some((app.clone(), binding)))
 }
 
-async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Control>, mut mutes: mpsc::Receiver<bool>) -> Option<String> {
+async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Control>, mut mutes: mpsc::Receiver<bool>, start: AudioCommand) -> Option<String> {
     if *control.borrow() != Control::Running { return None }
     // Do not cancel a domain launch mid-resume. Check cancellation again before
     // giving the process microphone access.
@@ -265,7 +276,7 @@ async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Contr
     if !app.binding(&capture.session).is_some_and(|current| Arc::ptr_eq(&current, &running)) {
         return Some("The session has closed".to_owned());
     }
-    let mut reply = match running.audio_request(AudioCommand::StartLive) {
+    let mut reply = match running.audio_request(start) {
         Ok(request) => Some(request),
         Err(error) => return Some(operation_error("Start live voice", error).reason),
     };
@@ -280,7 +291,14 @@ async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Contr
                 match response {
                     Ok(AudioResponse::LiveStarted { voice }) if starting => {
                         starting = false;
+                        status.started = true;
                         status.voice = Some(voice);
+                    }
+                    Ok(AudioResponse::LiveConnected { voice, sdp_answer }) if starting => {
+                        starting = false;
+                        status.started = true;
+                        status.voice = Some(voice);
+                        status.sdp_answer = Some(sdp_answer);
                     }
                     Ok(AudioResponse::LiveMuted { muted }) if !starting => {
                         status.muted = muted;
@@ -318,8 +336,8 @@ async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Contr
     // The start request may have reached OMP even if its response failed. Do
     // not admit another microphone owner until stop or process shutdown.
     drop(reply);
-    *capture.status.locked() = VoiceStatus { phase: Phase::Stopping, ..VoiceStatus::default() };
-    let stop_error = stop(&app, &capture.session, &running, &mut events).await;
+    capture.status.locked().reset(Phase::Stopping, None);
+    let stop_error = stop(&app, &capture.session, &running, &mut events, &capture.status).await;
     error.or(stop_error)
 }
 
@@ -330,16 +348,21 @@ async fn audio_reply(request: &mut Option<AudioRequest>) -> omgui_util::error::R
     }
 }
 
-async fn stop(app: &Application, id: &str, running: &Arc<dyn HarnessSession>, events: &mut broadcast::Receiver<AudioEvent>) -> Option<String> {
+async fn stop(
+    app: &Application, id: &str, running: &Arc<dyn HarnessSession>, events: &mut broadcast::Receiver<AudioEvent>, status: &Mutex<VoiceStatus>,
+) -> Option<String> {
     let error = match running.audio_request(AudioCommand::StopLive) {
         Ok(request) => match tokio::time::timeout(STOP_TIMEOUT, async {
             tokio::select! {
-                result = request => match result {
-                    Ok(AudioResponse::LiveStopped) => Ok(None),
-                    Ok(_) => Err("Unexpected live voice stop response from the harness".to_owned()),
-                    Err(error) => Err(operation_error("Stop live voice", error).reason),
+                result = request => {
+                    let trailing_error = collect(events, status);
+                    match result {
+                        Ok(AudioResponse::LiveStopped) => Ok(trailing_error),
+                        Ok(_) => Err("Unexpected live voice stop response from the harness".to_owned()),
+                        Err(error) => Err(operation_error("Stop live voice", error).reason),
+                    }
                 },
-                error = live_ended(events) => Ok(error),
+                error = live_ended(events, status) => Ok(error),
             }
         }).await {
             Ok(Ok(error)) => return error,
@@ -357,14 +380,27 @@ async fn stop(app: &Application, id: &str, running: &Arc<dyn HarnessSession>, ev
     Some(error)
 }
 
-async fn live_ended(events: &mut broadcast::Receiver<AudioEvent>) -> Option<String> {
+async fn live_ended(events: &mut broadcast::Receiver<AudioEvent>, status: &Mutex<VoiceStatus>) -> Option<String> {
     loop {
         match events.recv().await {
             Ok(AudioEvent::LiveEnd { error }) => return error,
             Ok(AudioEvent::Closed) | Err(broadcast::error::RecvError::Closed) => return None,
+            Ok(AudioEvent::LiveTranscript { role, turn, text, is_final }) => status.locked().transcript(role, turn, text, is_final),
             _ => {}
         }
     }
+}
+
+fn collect(events: &mut broadcast::Receiver<AudioEvent>, status: &Mutex<VoiceStatus>) -> Option<String> {
+    for _ in 0..events.len() {
+        match events.try_recv() {
+            Ok(AudioEvent::LiveEnd { error }) => return error,
+            Ok(AudioEvent::LiveTranscript { role, turn, text, is_final }) => status.locked().transcript(role, turn, text, is_final),
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -372,33 +408,104 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    fn feed(status: &mut VoiceStatus, frames: &[&str]) {
+        for raw in frames {
+            status.update(serde_json::from_str(raw).unwrap());
+        }
+    }
+
+    fn drained(status: &mut VoiceStatus) -> Value {
+        serde_json::from_str(&status.drain().unwrap()).unwrap()
+    }
+
     #[test]
-    fn live_updates_preserve_final_lines_and_discard_ephemeral_text_on_end() {
+    fn live_updates_coalesce_per_turn_and_never_regress_a_final() {
         let mut status = VoiceStatus::default();
-        for raw in [
+        feed(&mut status, &[
             r#"{"type":"live_phase","phase":"muted"}"#,
             r#"{"type":"live_levels","input":1.1,"output":0.25}"#,
             r#"{"type":"live_transcript","role":"assistant","turn":18446744073709551615,"text":"partial","final":false}"#,
             r#"{"type":"live_transcript","role":"user","turn":10,"text":"question","final":true}"#,
+            r#"{"type":"live_transcript","role":"assistant","turn":18446744073709551615,"text":"spoken","final":false}"#,
             r#"{"type":"live_transcript","role":"assistant","turn":18446744073709551615,"text":"spoken answer","final":true}"#,
             r#"{"type":"live_transcript","role":"assistant","turn":18446744073709551615,"text":"late partial","final":false}"#,
-        ] {
-            status.update(serde_json::from_str(raw).unwrap());
-        }
-        let projection = serde_json::to_value(&status).unwrap();
+            r#"{"type":"live_transcript","role":"user","turn":10,"text":"rewritten","final":true}"#,
+        ]);
+        let projection = drained(&mut status);
         assert_eq!(projection["muted"], true);
         assert_eq!(projection["input"], 1.0);
         assert_eq!(projection["output"], 0.25);
+        assert_eq!(projection["started"], true);
         assert_eq!(projection["turns"], json!([
             {"role":"user", "turn":"10", "text":"question", "isFinal":true},
             {"role":"assistant", "turn":"18446744073709551615", "text":"spoken answer", "isFinal":true},
         ]));
-        let event: AudioEvent = serde_json::from_str(r#"{"type":"live_end","error":"device disconnected"}"#).unwrap();
-        let AudioEvent::LiveEnd { error } = event else { unreachable!() };
-        status.end(error);
-        let ended = serde_json::to_value(&status).unwrap();
+    }
+
+    #[test]
+    fn drained_turns_are_not_resent_and_finals_stay_final_across_polls() {
+        let mut status = VoiceStatus::default();
+        let frame = |turn: u64, text: &str, is_final: bool| {
+            format!(r#"{{"type":"live_transcript","role":"user","turn":{turn},"text":"{text}","final":{is_final}}}"#)
+        };
+        for turn in 1..=9 {
+            feed(&mut status, &[&frame(turn, "line", turn % 2 == 0)]);
+        }
+        let first = drained(&mut status);
+        assert_eq!(first["turns"].as_array().unwrap().len(), 9);
+        assert_eq!(drained(&mut status)["turns"], json!([]));
+        feed(&mut status, &[&frame(2, "late partial", false), &frame(2, "late final", true), &frame(1, "finished", true)]);
+        assert_eq!(drained(&mut status)["turns"], json!([{"role":"user", "turn":"1", "text":"finished", "isFinal":true}]));
+    }
+
+    #[test]
+    fn ending_keeps_started_error_and_undrained_finals_but_clears_live_state() {
+        let mut status = VoiceStatus::default();
+        status.voice = Some("sol".to_owned());
+        feed(&mut status, &[
+            r#"{"type":"live_phase","phase":"listening"}"#,
+            r#"{"type":"live_levels","input":0.5,"output":0.25}"#,
+            r#"{"type":"live_transcript","role":"user","turn":1,"text":"done","final":true}"#,
+            r#"{"type":"live_transcript","role":"assistant","turn":1,"text":"unfinished","final":false}"#,
+        ]);
+        status.reset(Phase::Stopping, None);
+        let stopping = drained(&mut status);
+        assert_eq!(stopping["phase"], "stopping");
+        assert_eq!(stopping["voice"], Value::Null);
+        assert_eq!(stopping["turns"].as_array().unwrap().len(), 2);
+        feed(&mut status, &[r#"{"type":"live_transcript","role":"user","turn":2,"text":"on stop","final":true}"#,
+            r#"{"type":"live_transcript","role":"assistant","turn":2,"text":"discarded","final":false}"#]);
+        status.reset(Phase::Ended, Some("device disconnected".to_owned()));
+        let ended = drained(&mut status);
+        assert_eq!(ended["phase"], "ended");
         assert_eq!(ended["error"], "device disconnected");
-        assert_eq!(ended["turns"], json!([]));
+        assert_eq!(ended["started"], true);
+        assert_eq!([&ended["input"], &ended["output"]], [&json!(0.0), &json!(0.0)]);
         assert_eq!(ended["voice"], Value::Null);
+        assert_eq!(ended["turns"], json!([{"role":"user", "turn":"2", "text":"on stop", "isFinal":true}]));
+    }
+
+    #[test]
+    fn stop_acknowledgment_collects_speech_and_the_terminal_error_already_queued() {
+        let (send, mut events) = broadcast::channel(8);
+        for raw in [
+            r#"{"type":"live_transcript","role":"user","turn":1,"text":"closing words","final":true}"#,
+            r#"{"type":"live_end","error":"device disconnected"}"#,
+        ] {
+            send.send(serde_json::from_str(raw).unwrap()).unwrap();
+        }
+        let status = Mutex::new(VoiceStatus::default());
+        assert_eq!(collect(&mut events, &status).as_deref(), Some("device disconnected"));
+        assert_eq!(drained(&mut status.locked())["turns"], json!([{"role":"user", "turn":"1", "text":"closing words", "isFinal":true}]));
+    }
+
+    #[test]
+    fn a_status_that_never_spoke_is_not_started() {
+        let mut status = VoiceStatus::default();
+        feed(&mut status, &[r#"{"type":"live_levels","input":0.5,"output":0.5}"#]);
+        status.reset(Phase::Ended, Some("This harness version does not support live voice".to_owned()));
+        let ended = drained(&mut status);
+        assert_eq!(ended["started"], false);
+        assert_eq!(ended["turns"], json!([]));
     }
 }

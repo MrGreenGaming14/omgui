@@ -5,6 +5,83 @@ fn overlays(args: &[OsString]) -> Vec<String> {
     args.windows(2).filter(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).collect()
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_access_probe_is_unknown_and_preserves_verified_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("omp");
+    let failed = dir.path().join("fail");
+    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' '19.4.1' ;;
+    --help)
+        if [ -f "${0%/*}/fail" ]; then
+            printf '%2048s%s' '' 'help probe stderr' >&2
+            exit 1
+        fi
+        printf '%s\n' '  --no-tools    load no MCP, extensions or custom tools'
+        ;;
+    *) exit 88 ;;
+esac
+"#).unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig { executable: executable.clone(), ..OmpAdapterConfig::new("test", dir.path().join("state")) });
+    let ready = adapter.availability().await;
+    assert!(ready.is_ready());
+    assert_eq!(adapter.delegation_access(), &[AccessLevel::ReadOnly]);
+
+    std::fs::write(failed, "").unwrap();
+    let unknown = adapter.availability().await;
+    assert_eq!(unknown.status, AvailabilityStatus::Unknown);
+    assert_eq!(unknown.detail.as_deref(), Some("probe_failed: --help exit 1"));
+    assert_eq!(unknown.executable, ready.executable);
+    assert_eq!(unknown.version, ready.version);
+    assert_eq!(adapter.delegation_access(), &[AccessLevel::ReadOnly]);
+
+    let failure = access_probe(tokio::process::Command::new(&executable), "--help", &[]).await.unwrap_err();
+    assert_eq!(failure.stderr.len(), 2048);
+    assert!(failure.stderr.ends_with("help probe stderr"));
+
+    let config = SessionConfig {
+        cwd: dir.path().to_owned(), session_id: "child".into(), delegated_access: Some(AccessLevel::ReadOnly),
+        ..Default::default()
+    };
+    let error = adapter.start(config, Arc::new(MemorySink::new())).await.err().unwrap();
+    assert_eq!(error.msg, "probe_failed: --help exit 1");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delegated_launch_reports_target_and_source_config_probe_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&checkout).unwrap();
+    let executable = dir.path().join("omp");
+    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+case "$*" in
+    --help) printf '%s\n' '  --approval-mode <value>    always-ask|always-ask-cached|write|yolo' '  --no-extensions' ;;
+    'config list --json') exec cat policy.json ;;
+    *) exit 88 ;;
+esac
+"#).unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig { executable, ..OmpAdapterConfig::new("test", dir.path().join("state")) });
+    let config = SessionConfig {
+        cwd: checkout.clone(), session_id: "child".into(), delegated_access: Some(AccessLevel::Edits),
+        delegation_source_cwd: Some(source.clone()), ..Default::default()
+    };
+    let launch_error = || async {
+        adapter.start(config.clone(), Arc::new(MemorySink::new())).await.err().unwrap().msg
+    };
+
+    // First the checkout probe fails, then the lead's probe fails.
+    assert_eq!(launch_error().await, "probe_failed: config exit 1");
+    std::fs::write(checkout.join("policy.json"), "{}").unwrap();
+    assert_eq!(launch_error().await, "probe_failed: config exit 1");
+    std::fs::write(source.join("policy.json"), "invalid JSON").unwrap();
+    assert_eq!(launch_error().await, "probe_failed: config JSON exit 0");
+}
+
 #[test]
 fn omp_memory_skips_context_and_refused_built_ins_are_dropped() {
     let dir = tempfile::tempdir().unwrap();
@@ -69,6 +146,63 @@ fn omp_launch_discards_approval_modes_from_other_adapters() {
     assert!(args.windows(2).any(|w| w[0] == "--approval-mode" && w[1] == "always-ask"));
     config.approval_mode = Some("bypassPermissions".into());
     assert!(!config.spawn_options(&session, None).unwrap().args.iter().any(|arg| arg == "--approval-mode"));
+}
+
+#[test]
+fn sandbox_only_launch_keeps_the_workers_harness_off_host_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path().join("state")) };
+    config.approval_mode = Some("yolo".into());
+    let session = SessionConfig {
+        approval_mode: Some("yolo".into()), sandbox_only: true, disabled_tools: vec!["bash".into()], ..Default::default()
+    };
+    let opts = config.spawn_options(&session, None).unwrap();
+    for flag in SANDBOX_FLAGS {
+        assert!(opts.args.iter().any(|arg| arg == flag), "missing {flag}: {:?}", opts.args);
+    }
+    assert!(!opts.args.iter().any(|arg| arg.to_string_lossy().starts_with("--tools=")), "a worker gets no built-in tools: {:?}", opts.args);
+    assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "the caller's yolo must not carry over: {:?}", opts.args);
+    // A delegated level can never widen a worker's launch.
+    let delegated = SessionConfig { delegated_access: Some(AccessLevel::Full), ..session };
+    let opts = config.spawn_options(&delegated, None).unwrap();
+    assert!(opts.args.iter().any(|arg| arg == "--no-tools"));
+    assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "{:?}", opts.args);
+}
+
+#[test]
+fn sandbox_launch_needs_every_isolation_flag_and_strict_no_tools() {
+    const HELP: &str = r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --no-extensions    Disable extension discovery
+  --no-lsp    Disable language servers
+  --no-skills    Disable skills
+  --no-prewalk    Disable prewalk
+  --no-rules    Disable rules
+  --no-context-files    Disable context files
+  --no-title    Disable session titles
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+"#;
+    assert!(sandbox_support(HELP));
+    assert!(!sandbox_support(&HELP.replace("load no MCP,", "run tools,")), "no-tools must promise no MCP");
+    assert!(!sandbox_support(&HELP.replace("(always-ask|always-ask-cached|write|yolo)", "(write|yolo)")), "always-ask must be available");
+    for flag in &SANDBOX_FLAGS[1..] {
+        assert!(!sandbox_support(&HELP.replace(flag, "--unrelated")), "{flag} must be required");
+    }
+}
+
+#[test]
+fn sandbox_policy_allows_only_registered_host_tools() {
+    let tool = |name: &str| ToolSpec {
+        name: name.into(), description: String::new(), input_schema: json!({}), read_only: false, destructive: false,
+        run: Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts_base::tools::ToolOutput::text("")) })),
+    };
+    let tools = vec![tool("sandbox_bash"), tool("sandbox_read")];
+    let policy = sandbox_policy(&tools);
+    assert_eq!((policy["extensions"].clone(), policy["mcp"]["enableProjectConfig"].clone()), (json!([]), json!(false)));
+    assert_eq!(policy["tools"]["approval"], json!({"sandbox_bash": "allow", "sandbox_read": "allow"}));
+    assert_eq!(unexpected_tool(&[json!({"name": "sandbox_read"}), json!({"name": "bash"})], &tools), Some("bash"));
+    assert_eq!(unexpected_tool(&[json!({"name": "sandbox_bash"}), json!({"name": "sandbox_read"})], &tools), None);
 }
 
 #[test]
@@ -187,6 +321,18 @@ fn rpc_commands_and_picker_mapping() {
         ]
     })];
     assert_eq!(branch_user_messages(&tree, "u2-live"), vec![("u1".into(), "first".into()), ("u2-live".into(), "active".into())]);
+}
+
+#[test]
+fn rpc_session_effort_preserves_auto_over_the_effective_level() {
+    let state: rpc::SessionState = serde_json::from_value(json!({
+        "sessionId": "s", "configuredThinkingLevel": "auto", "thinkingLevel": "high"
+    })).unwrap();
+    assert_eq!(state.configured_effort(), Some("auto"));
+    let legacy: rpc::SessionState = serde_json::from_value(json!({
+        "sessionId": "s", "thinkingLevel": "medium"
+    })).unwrap();
+    assert_eq!(legacy.configured_effort(), Some("medium"));
 }
 
 #[test]
@@ -405,4 +551,103 @@ async fn native_worker_requires_a_valid_private_handshake_without_disabling_stdi
         assert_eq!(omp.env().get("OMGUI_JAM_FD").map(String::as_str), install_extension.then_some("3"));
         assert!(omp.received_on_jam_lane().is_empty());
     }
+}
+
+#[cfg(all(feature = "testing", unix))]
+#[tokio::test]
+async fn app_plan_rejects_unsafe_or_unverified_roster() {
+    use crate::testing::FakeProcess;
+
+    const HELP: &str = r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --no-extensions    Disable extension discovery
+  --no-lsp    Disable language servers
+  --no-skills    Disable skills
+  --no-prewalk    Disable prewalk
+  --no-rules    Disable rules
+  --no-context-files    Disable context files
+  --no-title    Disable session titles
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+"#;
+    let script = |state: &str| {
+        let mut script = crate::testing::handshake_v2();
+        for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
+            script.push_str(&format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{{}}}}\n"));
+        }
+        script.push_str(&format!("< get_state get_state\n> {{\"type\":\"response\",\"id\":\"{{{{get_state}}}}\",\"command\":\"get_state\",\"success\":true,\"data\":{state}}}\n"));
+        script.push_str("< live_stop live_stop\n> {\"type\":\"response\",\"id\":\"{{live_stop}}\",\"command\":\"live_stop\",\"success\":false,\"error\":\"Unknown command: live_stop\"}\n");
+        script
+    };
+    let launch = |dir: &std::path::Path, help: &str, state: &str| {
+        let fake = FakeProcess::install(dir, &script(state)).unwrap();
+        let program = dir.join("omp");
+        let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
+        let body = format!(r#"#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' '19.5.0' ;;
+    --help) printf '%s\n' '{}' ;;
+    *) exec bash '{}' "$@" ;;
+esac
+"#, help, child.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
+        omgui_util::exec::write_executable(&program, body).unwrap();
+        let adapter = OmpAdapter::new(OmpAdapterConfig { executable: program, ..OmpAdapterConfig::new("owner", dir.join("state")) });
+        (adapter, fake)
+    };
+    let plan = |dir: &std::path::Path| SessionConfig {
+        session_id: "plan".into(), cwd: dir.to_owned(), app_plan: true,
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    };
+
+    // Without verified --no-tools isolation a read-only launch can't be proven.
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, _) = launch(dir.path(), "  --no-tools    Run the named tools.", r#"{"sessionId":"native-1","isStreaming":false}"#);
+    let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
+    assert_eq!(error.code, Errc::Unsupported);
+    assert!(error.msg.contains("verified read-only plan session"), "{}", error.msg);
+
+    // A missing or wider startup roster fails closed before any prompt is sent.
+    for (state, code, needle) in [
+        (r#"{"sessionId":"native-1","isStreaming":false}"#, Errc::Unsupported, "read-only roster"),
+        (r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"bash"}]}"#, Errc::PermissionDenied, "bash"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (adapter, fake) = launch(dir.path(), HELP, state);
+        let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
+        assert_eq!(error.code, code, "{}", error.msg);
+        assert!(error.msg.contains(needle), "{}", error.msg);
+        assert!(!fake.args().is_empty(), "the roster is checked on the running process");
+    }
+
+    // A malformed entry is an unverifiable roster, not a passing one.
+    let dir = tempfile::tempdir().unwrap();
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"description":"missing name"}]}"#;
+    let (adapter, _) = launch(dir.path(), HELP, state);
+    let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
+    assert_eq!(error.code, Errc::PermissionDenied, "{}", error.msg);
+    assert!(error.msg.contains("unnamed tool"), "{}", error.msg);
+
+    // Only the verified read built-ins survive, and approvals always ask.
+    let dir = tempfile::tempdir().unwrap();
+    let state = json!({"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"glob"}]}).to_string();
+    let (adapter, fake) = launch(dir.path(), HELP, &state);
+    let mut config = plan(dir.path());
+    config.disabled_tools = vec!["grep".into()];
+    let session = adapter.start(config, Arc::new(MemorySink::new())).await.unwrap();
+    let args = fake.args();
+    for flag in SANDBOX_FLAGS { assert!(args.iter().any(|arg| arg == flag), "missing {flag}: {args:?}"); }
+    assert!(args.iter().any(|arg| arg == "--tools=read,glob"), "{args:?}");
+    assert!(args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "a plan launch never loads MCP plugins: {args:?}");
+    session.shutdown().await.unwrap();
+
+    // Without exact built-in selection the verified fallback is zero native tools.
+    let dir = tempfile::tempdir().unwrap();
+    let zero_help = HELP.replace("Allow only the built-in tools named in --tools; load no MCP,", "load no MCP,");
+    let (adapter, fake) = launch(dir.path(), &zero_help, r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[]}"#);
+    let session = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.unwrap();
+    let args = fake.args();
+    assert!(args.iter().any(|arg| arg == "--no-tools"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg.starts_with("--tools=")), "zero tools are the fallback: {args:?}");
+    session.shutdown().await.unwrap();
 }

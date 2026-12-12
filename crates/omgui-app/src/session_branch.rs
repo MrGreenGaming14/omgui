@@ -29,6 +29,7 @@ impl Application {
         let id = config.session_id.clone();
         self.launch_with(&id, async {
             self.stage_turn_hooks(harness, &mut config);
+            self.stage_btw_events(harness, &mut config);
             omgui_session::fork(adapter.as_ref(), self.library(), source, config).await.map(Arc::from)
         }).await
     }
@@ -66,7 +67,7 @@ impl Application {
             omgui_session::compact(adapter.as_ref(), self.library(), &summarize, request).await?
                 .map(Arc::from).ok_or_else(|| Error::new(Errc::Conflict, "Compaction didn't create a successor"))
         }).await?;
-        self.unbind_closed(id);
+        self.unbind_closed(id).await;
         Ok(Some(running))
     }
 

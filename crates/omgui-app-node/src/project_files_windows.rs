@@ -84,8 +84,8 @@ impl Root {
         self.target(segments, false)
     }
 
-    pub(super) fn list(&self, segments: &[String]) -> io::Result<Listing> {
-        list(self.target(segments, true)?)
+    pub(super) fn list(&self, segments: &[String], remaining: &mut usize) -> io::Result<Listing> {
+        list(self.target(segments, true)?, remaining)
     }
 }
 
@@ -139,7 +139,7 @@ fn open_child(parent: &File, name: &OsStr, directory: bool, list: bool) -> io::R
     Ok(file)
 }
 
-fn list(file: File) -> io::Result<Listing> {
+fn list(file: File, remaining: &mut usize) -> io::Result<Listing> {
     const NAME: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
     const NAME_LEN: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength);
     const ATTRS: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes);
@@ -160,7 +160,7 @@ fn list(file: File) -> io::Result<Listing> {
             if entry.len() < NAME {
                 return invalid();
             }
-            if !listing.visit() {
+            if !listing.visit(remaining) {
                 return Ok(listing);
             }
             let field = |offset| u32::from_ne_bytes(entry[offset..offset + 4].try_into().unwrap());

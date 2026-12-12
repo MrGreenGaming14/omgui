@@ -10,16 +10,25 @@ use omgui_bus::NodeKey;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 
 use crate::operation_error;
+use crate::peers;
+use crate::profiles::ButtonPlans;
+use crate::remote_shell;
 use crate::updates;
 use crate::user_tile_store::Catalog;
 
 #[derive(Default)]
 struct State {
     app: OnceCell<Application>,
+    history: Mutex<Option<Application>>,
     user_tiles: Arc<AsyncMutex<Catalog>>,
     projects: Arc<AsyncMutex<()>>,
     theme_system: AtomicU8,
     updates: Arc<updates::Slot>,
+    netd: omgui_p2p::NetdSlot,
+    peers: Arc<peers::Slot>,
+    remote_shells: Arc<remote_shell::Slot>,
+    tools: Arc<crate::tools::Runtime>,
+    plans: Arc<ButtonPlans>,
     closed: bool,
 }
 
@@ -61,11 +70,34 @@ impl Lease {
         Arc::clone(&self.state.updates)
     }
 
+    pub(crate) fn netd(&self) -> &omgui_p2p::NetdSlot {
+        &self.state.netd
+    }
+
+    pub(crate) fn peers(&self) -> &Arc<peers::Slot> {
+        &self.state.peers
+    }
+
+    pub(crate) fn remote_shells(&self) -> &Arc<remote_shell::Slot> {
+        &self.state.remote_shells
+    }
+
+    pub(crate) fn tools(&self) -> Arc<crate::tools::Runtime> {
+        Arc::clone(&self.state.tools)
+    }
+
+    pub(crate) fn button_plans(&self) -> Arc<ButtonPlans> {
+        Arc::clone(&self.state.plans)
+    }
+
     pub(crate) async fn load(&self) -> Result<&Application> {
-        self.state.app.get_or_try_init(|| {
+        let app = self.state.app.get_or_try_init(|| {
             let path = self.data_dir.clone();
             blocking(move || Application::load(path).map_err(|error| operation_error("Load workspace", error)))
-        }).await
+        }).await?;
+        crate::session_changes::attach(&self.data_dir, app);
+        self.state.history.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        Ok(app)
     }
 
     pub(crate) async fn history<T: Send + 'static>(
@@ -88,8 +120,12 @@ impl Lease {
     }
 
     pub(crate) fn open_history(&self) -> Result<Application> {
-        Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
-            .map_err(|error| operation_error("Open session store", error))
+        let mut history = self.state.history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(app) = self.app().or(history.as_ref()) { return Ok(app.clone()); }
+        let app = Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
+            .map_err(|error| operation_error("Open session store", error))?;
+        *history = Some(app.clone());
+        Ok(app)
     }
 
     pub(crate) async fn user_tiles<T: Send + 'static>(
@@ -133,14 +169,23 @@ pub(crate) async fn exclusive<T, F: Future<Output = Result<T>>>(
 }
 
 pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
-    let (_, slot) = workspace(data_dir).await?;
+    let (path, slot) = workspace(data_dir).await?;
     // Wait for admitted calls and prevent any later call from starting another runtime.
     let mut state = slot.write().await;
     state.closed = true;
-    if let Some(app) = state.app.take() {
-        app.shutdown().await.map_err(|error| operation_error("Shut down workspace", error))?;
-    }
-    Ok(())
+    state.plans.close_all();
+    crate::session_changes::stop(&path);
+    state.history.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    crate::surfaces::shutdown(&path).await;
+    state.tools.shutdown().await;
+    state.remote_shells.close_all().await;
+    state.peers.stop().await;
+    let shut = match state.app.take() {
+        Some(app) => app.shutdown().await.map_err(|error| operation_error("Shut down workspace", error)),
+        None => Ok(()),
+    };
+    state.netd.shutdown().await;
+    shut
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -148,16 +193,17 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T>
 }
 
 async fn workspace(data_dir: String) -> Result<(PathBuf, Slot)> {
-    blocking(move || {
-        let path = Path::new(&data_dir);
-        if !path.is_absolute() {
-            return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
-        }
-        let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
-        let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = workspaces.entry(path.clone()).or_default().clone();
-        Ok((path, slot))
-    }).await
+    blocking(move || workspace_at(Path::new(&data_dir))).await
+}
+
+fn workspace_at(path: &Path) -> Result<(PathBuf, Slot)> {
+    if !path.is_absolute() {
+        return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
+    }
+    let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
+    let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = workspaces.entry(path.clone()).or_default().clone();
+    Ok((path, slot))
 }
 
 // Resolve aliases without creating a fresh data directory just to read history.

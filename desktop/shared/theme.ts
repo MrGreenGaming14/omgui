@@ -1,6 +1,7 @@
 export interface ThemeSnapshot {
   revision: string;
   active: string;
+  profileName: string | null;
   variant: 'light' | 'dark';
   choices: {id: string; name: string; extends?: string | null}[];
   values: Record<string, string>;

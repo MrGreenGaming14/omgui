@@ -1,5 +1,21 @@
 /* Runtime recipe declarations use Astryx's stable astryx-* targets. This file
    paints app-specific surfaces and consumes their validated theme variables. */
+/* Keep text in the selected typeface. Chromium loads this offline fallback
+   only when a run needs glyphs the preceding fonts do not provide. */
+@font-face {
+  font-family: 'OMGUI Emoji';
+  src: url('@fontsource/noto-color-emoji/files/noto-color-emoji-emoji-400-normal.woff2') format('woff2');
+  font-display: swap;
+  /* The bundled emoji face includes #, * and 0–9; keep ASCII in text fonts. */
+  unicode-range: U+0080-10FFFF;
+}
+
+[data-astryx-theme='neutral'] {
+  --font-family-body: Figtree, system-ui, 'OMGUI Emoji', sans-serif;
+  --font-family-heading: var(--font-family-body);
+  --font-family-code: ui-monospace, 'SF Mono', Monaco, Consolas, 'Liberation Mono', 'Courier New', 'OMGUI Emoji', monospace;
+}
+
 [data-omgui-theme] {
   --omgui-mono-style: var(--omgui-font-mono-style, normal);
   --omgui-mono-stretch: var(--omgui-font-mono-stretch, normal);
@@ -62,7 +78,32 @@
   line-height: var(--omgui-line-terminal, var(--text-code-leading));
   caret-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
 }
-[data-omgui-theme] .astryx-chat-message :is(.astryx-markdown, .astryx-markdown p, .user-bubble p) {
+/* Keep the reading column and workspace fonts at their theme sizes. Only the
+   transcript's typography tokens are scaled, including Markdown and code. */
+.chat-layout {
+  --omgui-chat-body-size: var(--text-body-size);
+  --omgui-chat-supporting-size: var(--text-supporting-size);
+  --omgui-chat-code-size: var(--text-code-size);
+  --omgui-chat-heading-1-size: var(--text-heading-1-size);
+  --omgui-chat-heading-2-size: var(--text-heading-2-size);
+  --omgui-chat-heading-3-size: var(--text-heading-3-size);
+  --omgui-chat-heading-4-size: var(--text-heading-4-size);
+  --omgui-chat-heading-5-size: var(--text-heading-5-size);
+  --omgui-chat-heading-6-size: var(--text-heading-6-size);
+}
+.chat-layout .astryx-chat-message-list {
+  --text-body-size: calc(var(--omgui-chat-body-size) * var(--omgui-chat-text-scale, 1));
+  --text-supporting-size: calc(var(--omgui-chat-supporting-size) * var(--omgui-chat-text-scale, 1));
+  --text-code-size: calc(var(--omgui-chat-code-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-1-size: calc(var(--omgui-chat-heading-1-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-2-size: calc(var(--omgui-chat-heading-2-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-3-size: calc(var(--omgui-chat-heading-3-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-4-size: calc(var(--omgui-chat-heading-4-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-5-size: calc(var(--omgui-chat-heading-5-size) * var(--omgui-chat-text-scale, 1));
+  --text-heading-6-size: calc(var(--omgui-chat-heading-6-size) * var(--omgui-chat-text-scale, 1));
+}
+
+[data-omgui-theme] .astryx-chat-message :is(.astryx-markdown, .astryx-markdown p, .user-bubble p, .voice-message-text) {
   line-height: var(--omgui-line-prose, var(--text-body-leading));
 }
 [data-omgui-theme] .astryx-code-block { --color-syntax-background: var(--color-background-surface); }
@@ -162,16 +203,19 @@
   max-inline-size: min(calc(100vw - 2 * var(--spacing-2)), var(--omgui-layout-popup-width, 100vw));
   max-block-size: min(calc(100dvh - 2 * var(--spacing-2)), var(--omgui-layout-tall-height, 100dvh));
 }
-[data-omgui-theme] .astryx-dialog[data-variant='standard'] { max-inline-size: min(100dvw, var(--omgui-layout-dialog-width, 100dvw)); }
-[data-omgui-theme] .astryx-dialog:has(.preferences-panel) {
-  inline-size: min(100dvw, var(--omgui-layout-window-width, 100dvw));
-  max-inline-size: 100dvw;
-  max-block-size: min(100dvh, var(--omgui-layout-window-height, 100dvh));
+[data-omgui-theme] .astryx-dialog[data-variant='standard'] {
+  max-inline-size: min(100dvw, var(--omgui-layout-dialog-width, 100dvw));
+  --duration-medium-max: var(--duration-fast);
+}
+[data-omgui-theme] .astryx-dialog.preferences-dialog {
+  inline-size: min(92dvw, var(--omgui-layout-window-width, 64rem));
+  max-inline-size: calc(100dvw - 2 * var(--spacing-4));
+  max-block-size: min(85dvh, var(--omgui-layout-window-height, 85dvh));
 }
 [data-omgui-theme] .preferences-fields { max-inline-size: var(--omgui-layout-content-width, 100%); }
-[data-omgui-theme] .preferences-fields label:not(.preferences-checkbox) { min-inline-size: min(100%, var(--omgui-layout-label-column, 0px)); }
+[data-omgui-theme] .preferences-fields label { min-inline-size: min(100%, var(--omgui-layout-label-column, 0px)); }
 [data-omgui-theme] .preferences-code { max-block-size: var(--omgui-layout-list-width, unset); }
-[data-omgui-theme] :is(.astryx-chat-composer-drawer, .todo-list) { max-block-size: var(--omgui-layout-todos-height, none); }
+[data-omgui-theme] .astryx-chat-composer-drawer { max-block-size: var(--omgui-layout-todos-height, none); }
 [data-omgui-theme] .astryx-chat-message-list { scroll-padding-block-end: var(--omgui-layout-composer-inset, 0px); }
 [data-omgui-theme] [data-omgui-recipe='container.activity'] {
   inline-size: var(--omgui-layout-activity-width, auto);

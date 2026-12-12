@@ -4,8 +4,14 @@
   max-inline-size: 100%;
 }
 
-.conversation-composer :has(> .session-controls, > * > .session-controls) {
-  align-items: flex-start;
+.composer-icon {
+  flex: none;
+}
+
+/* Astryx's small button slot is narrower than the reference glyphs. */
+.astryx-button :has(> .composer-icon) {
+  inline-size: fit-content;
+  block-size: fit-content;
 }
 
 .session-controls-fields > :is(.session-control-picker, .session-control-trigger, .session-control-delegated) {
@@ -17,8 +23,17 @@
   padding-inline: var(--spacing-1);
 }
 
-.session-control-trigger.astryx-selector {
-  gap: var(--spacing-1);
+.session-control-trigger.astryx-selector,
+.session-control-trigger.astryx-button {
+  gap: var(--spacing-1-5);
+}
+
+.session-control-trigger :is(.astryx-selector-indicator-icon, .composer-icon[data-icon='down']) {
+  inline-size: 1.1875rem;
+  block-size: 1.1875rem;
+  stroke-width: 1.65;
+  color: inherit;
+  opacity: 0.7;
 }
 
 .session-control-value {
@@ -32,14 +47,34 @@
   padding-inline: var(--spacing-2);
 }
 
-@container conversation-pane (width >= 22rem) {
-  .conversation-composer :has(> .session-controls) {
+.conversation-composer {
+  container: composer-footer / inline-size;
+}
+
+@container composer-footer (width >= 22rem) {
+  .conversation-composer :has(> .session-controls),
+  .session-controls > .session-controls-fields {
     flex-wrap: nowrap;
+  }
+  /* Shrink the model first so short effort labels stay readable. */
+  .session-controls > .session-controls-fields > :is(.session-control-picker, .session-control-trigger):first-child {
+    flex: 1 1 6rem;
+    max-inline-size: fit-content;
   }
 }
 
-@container conversation-pane (width < 22rem) {
-  .session-controls-fields {
+@container composer-footer (width < 32rem) {
+  .session-controls > .session-controls-fields {
+    gap: var(--spacing-1);
+  }
+}
+
+@container composer-footer (width < 26rem) {
+  .session-controls .composer-icon:is([data-icon='model'], [data-icon='effort']) {
+    display: none;
+  }
+
+  .conversation-composer :has(> .composer-send-actions) {
     flex-wrap: wrap;
   }
 }
@@ -53,3 +88,58 @@
 }
 
 .session-controls-message [data-error='true'] { color: var(--color-text-error); }
+
+.composer-toolbar {
+  position: relative;
+  padding-inline: min(10%, calc(2 * var(--spacing-6)));
+}
+
+.composer-activity {
+  position: absolute;
+  inset-inline-start: min(3%, var(--spacing-4));
+  pointer-events: none;
+}
+
+.composer-activity svg :is(circle, path) {
+  stroke-width: 1.5;
+}
+
+.composer-tools {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.session-settings-slot {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--color-text-secondary);
+}
+
+.session-settings-slot:has(> :empty) {
+  display: none;
+}
+
+.session-control-voice-slot {
+  flex: none;
+}
+
+.session-control-voice-slot > div {
+  display: contents;
+}
+
+.session-control-voice-slot:empty,
+.session-control-voice-slot:has(> :empty) {
+  display: none;
+}
+
+.session-controls-fields:empty {
+  display: none;
+}
+
+.session-controls:not(:has(
+  > .session-controls-fields:not(:empty),
+  > .session-controls-message:not(:empty),
+  > :not(.session-controls-fields, .session-controls-message)
+)) {
+  display: none;
+}

@@ -533,6 +533,19 @@ impl Mapper {
         self.ledger.turn().map(|t| t.node)
     }
 
+    pub(super) fn check_steer_turn(&self, turn: NodeId) -> Result<()> {
+        if self.state() == SessionState::Waiting {
+            return fail(Errc::Busy, "Answer the pending decision before steering the current turn.");
+        }
+        if self.turn() != Some(turn) {
+            return fail(Errc::Conflict, "The selected Claude turn has already ended.");
+        }
+        if self.pending_opening.is_some() {
+            return fail(Errc::Busy, "Claude has not acknowledged the previous prompt.");
+        }
+        Ok(())
+    }
+
     pub(super) fn activity_node(&self) -> Option<NodeId> {
         self.turn().or_else(|| self.steers.values().map(|steer| steer.node).min())
     }

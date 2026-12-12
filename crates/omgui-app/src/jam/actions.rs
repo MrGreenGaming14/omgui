@@ -2,7 +2,7 @@ use omgui_jam::{USER, run::Control};
 use serde::Deserialize;
 
 use crate::Application;
-use super::{runner, snapshot::session_board_root};
+use super::{exec, incident_action, runner, snapshot::{review_token, session_board_root}};
 
 /// Desktop actions use the human board principal, never an agent tool caller.
 #[derive(Debug, Deserialize)]
@@ -19,6 +19,8 @@ pub enum JamAction {
     Resume { run: String },
     Cancel { run: String },
     Rerun { run: String },
+    Review { run: String, path: String, token: String, allow: bool },
+    Resolve { run: String, incident: u32, action: String, outcome: Option<String> },
 }
 
 impl Application {
@@ -32,6 +34,7 @@ impl Application {
         self.try_orchestration(|runtime| {
             let root = session_board_root(runtime, session)?.ok_or("No local session with that ID.")?;
             let boards = &runtime.services.boards;
+            let run_store = &runtime.services.run_store;
             let error = |error: omgui_util::error::Error| error.to_string();
             let effects = match action {
                 JamAction::Post { channel, title, body } => {
@@ -60,19 +63,44 @@ impl Application {
                     if node.is_empty() || node.len() > 16384 || !position.iter().all(|axis| axis.is_finite()) {
                         return Err("Invalid Jam node position.".into());
                     }
-                    let board = boards.load(&root).map_err(error)?;
-                    let entry = board.runs.iter().find(|entry| entry.id == run).ok_or("Jam run not found.")?;
+                    if !boards.load(&root).map_err(error)?.runs.iter().any(|entry| entry.id == run) {
+                        return Err("Jam run not found.".into());
+                    }
+                    let layout = run_store.layout(&root, &run).map_err(error)?;
                     let mut positions: std::collections::BTreeMap<String, [f32; 2]> =
-                        serde_json::from_str(entry.layout.as_deref().unwrap_or("{}")).map_err(|e| format!("Read Jam layout: {e}"))?;
+                        serde_json::from_str(layout.as_deref().unwrap_or("{}")).map_err(|e| format!("Read Jam layout: {e}"))?;
                     positions.insert(node, position);
                     let layout = serde_json::to_string(&positions).map_err(|e| e.to_string())?;
-                    return boards.save_layout(&root, &run, &layout).map_err(error);
+                    return run_store.save_layout(&root, &run, &layout).map_err(error);
                 }
-                JamAction::ResetLayout { run } => return boards.save_layout(&root, &run, "{}").map_err(error),
+                JamAction::ResetLayout { run } => {
+                    if !boards.load(&root).map_err(error)?.runs.iter().any(|entry| entry.id == run) {
+                        return Err("Jam run not found.".into());
+                    }
+                    return run_store.save_layout(&root, &run, "{}").map_err(error);
+                }
                 JamAction::Pause { run } => runner::user_control(runtime, &root, &run, Control::Pause)?,
                 JamAction::Resume { run } => runner::user_control(runtime, &root, &run, Control::Resume)?,
                 JamAction::Cancel { run } => runner::user_control(runtime, &root, &run, Control::Cancel)?,
                 JamAction::Rerun { run } => runner::user_rerun(runtime, &root, &run)?,
+                JamAction::Review { run, path, token, allow } => {
+                    let key = (root, run);
+                    let stale = "This program has changed or is no longer awaiting review.";
+                    let current = runner::run(runtime, &key).ok_or(stale)?;
+                    let node = current.nodes.iter().find(|node| node.path == path && node.state == omgui_jam::run::NodeState::Held)
+                        .ok_or(stale)?;
+                    if review_token(&key.0, current, node).as_deref() != Some(&token) { return Err(stale.into()); }
+                    let reviewed = node.pending.as_ref().and_then(|pending| pending.reviewed_key()).map(str::to_owned);
+                    let effects = exec::approve(runtime, &key.0, &key.1, &path, allow, reviewed.as_deref());
+                    runtime.launch(effects);
+                    if runner::run(runtime, &key).is_some_and(|run| run.held_exec(&path).is_some()) {
+                        return Err("Program is still held. Review the current command and working directory.".into());
+                    }
+                    return Ok(());
+                }
+                JamAction::Resolve { run, incident, action, outcome } => {
+                    runner::resolve_incident(runtime, &root, &run, incident, incident_action(&action, outcome)?, USER)?
+                }
             };
             runtime.launch(effects);
             Ok(())

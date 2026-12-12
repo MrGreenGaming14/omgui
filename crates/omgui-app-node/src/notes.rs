@@ -66,7 +66,7 @@ fn serialize(project: &str, shared: bool, file: &Snapshot) -> Result<String> {
 }
 
 fn stale() -> Error {
-    Error::from_reason("Project notes changed on disk since they were loaded. Reload the saved notes before trying again.")
+    Error::from_reason("Project notes changed on disk since they were loaded.")
 }
 
 #[napi]

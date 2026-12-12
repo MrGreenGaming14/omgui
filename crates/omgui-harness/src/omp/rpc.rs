@@ -34,6 +34,8 @@ const MAX_PROTOCOL: u32 = 2;
 const EVENT_CAPACITY: usize = 1024;
 const AUDIO_CAPACITY: usize = 256;
 const DEFAULT_REASSEMBLY_LIMIT: u64 = 64 * 1024 * 1024;
+// Session prompts are acknowledged on the event stream, in stdout order.
+const PROMPT_ID_PREFIX: &str = "prompt-";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename = "image", rename_all = "camelCase")]
@@ -214,6 +216,11 @@ pub struct PromptAck {
     pub agent_invoked: Option<bool>,
 }
 
+pub(super) fn prompt_response(frame: &Value) -> Option<(&str, Result<PromptAck>)> {
+    let id = frame["id"].as_str().filter(|id| id.starts_with(PROMPT_ID_PREFIX))?;
+    (frame["type"] == "response").then(|| (id, rpc::v1_result(frame).and_then(rpc::decode)))
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RestoredQueue {
@@ -255,6 +262,13 @@ pub struct SessionState {
     pub queued_messages: Option<QueuedMessages>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl SessionState {
+    pub(super) fn configured_effort(&self) -> Option<&str> {
+        self.extra.get("configuredThinkingLevel").or_else(|| self.extra.get("thinkingLevel"))
+            .and_then(Value::as_str)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -400,6 +414,7 @@ pub enum Event {
     MessageEnd { #[serde(default)] message: Value, message_id: Option<String> },
     ToolExecutionStart { tool_call_id: String, tool_name: String, args: Option<Value>, intent: Option<String> },
     ToolExecutionUpdate { tool_call_id: String, args: Option<Value>, partial_result: Option<Value> },
+    ToolStreamUpdate { tool_call_id: String, update: Option<Value> },
     ToolExecutionEnd { tool_call_id: String, result: Option<Value>, #[serde(default)] is_error: bool },
     AutoCompactionStart { reason: String, action: String },
     ManualCompactionStart { mode: Option<String> },
@@ -723,7 +738,8 @@ impl RpcClient {
         };
         let owner = if opts.ctx.session_id.is_empty() { Owner::Job("OMP RPC".into()) } else { Owner::Session(opts.ctx.session_id.clone()) };
         track_tokio(&mut command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
-        let rpc = StdioRpc::spawn(command, OmpFrames::default(), Arc::new(inbound)).map_err(|error| fail("spawn", error))?;
+        let rpc = StdioRpc::spawn_with_classifier(command, OmpFrames::default(), Arc::new(inbound), OmpFrames::classify_with_pending)
+            .map_err(|error| fail("spawn", error))?;
         let ready = match tokio::time::timeout(opts.ready_timeout, ready_rx).await {
             Ok(Ok(ready)) => ready,
             Ok(Err(_)) => return Err(fail("ready", rpc.closed().await)),
@@ -818,6 +834,15 @@ impl RpcClient {
 
     pub fn reserve_id(&self) -> String {
         format!("c{}", self.inner.rpc.next_id())
+    }
+
+    pub(super) fn reserve_prompt_id(&self) -> String {
+        format!("{PROMPT_ID_PREFIX}{}", self.inner.rpc.next_id())
+    }
+
+    pub(super) fn send_prompt_as(&self, id: &str, message: String, images: Vec<ImageContent>, streaming_behavior: Option<&'static str>) -> Result<()> {
+        let frame = serde_json::to_value(Command::Prompt { message, images, streaming_behavior })?;
+        self.inner.rpc.send(&rpc::v1_command(Some(&json!(id)), "prompt", frame))
     }
 
     pub async fn request_as<T: DeserializeOwned>(&self, id: String, command: Command) -> Result<T> {
@@ -934,11 +959,17 @@ impl Framing for OmpFrames {
     }
 
     fn classify(&self, msg: Value) -> Option<rpc::Incoming> {
+        self.classify_with_pending(msg, &|_| false)
+    }
+}
+
+impl OmpFrames {
+    fn classify_with_pending(&self, msg: Value, is_pending: &dyn Fn(&str) -> bool) -> Option<rpc::Incoming> {
         let kind = msg["type"].as_str().unwrap_or_default().to_owned();
         if kind == "rpc_chunk" {
             let pushed = self.0.locked().push(&msg).and_then(|bytes| bytes.map(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())).transpose());
             return match pushed {
-                Ok(Some(frame)) if frame["type"] != "rpc_chunk" => self.classify(frame),
+                Ok(Some(frame)) if frame["type"] != "rpc_chunk" => self.classify_with_pending(frame, is_pending),
                 Ok(Some(_)) => {
                     tracing::warn!("a reassembled frame was itself a chunk");
                     None
@@ -960,10 +991,13 @@ impl Framing for OmpFrames {
                 }
                 rpc::Incoming::Notification { method: kind, params: msg }
             }
-            "response" if msg["id"].is_string() => {
-                let id = msg["id"].as_str().unwrap_or_default().to_owned();
-                rpc::Incoming::Response { id, result: rpc::v1_result(&msg) }
-            }
+            "response" => match msg["id"].as_str() {
+                // A registered RPC owns its response even when the ID resembles a detached prompt's.
+                Some(id) if !id.starts_with(PROMPT_ID_PREFIX) || is_pending(id) => {
+                    rpc::Incoming::Response { id: id.to_owned(), result: rpc::v1_result(&msg) }
+                }
+                _ => rpc::Incoming::Notification { method: kind, params: msg },
+            },
             "host_tool_call" | "host_uri_request" => rpc::Incoming::Request { id: msg["id"].clone(), method: kind, params: msg },
             "host_tool_cancel" | "host_uri_cancel" => rpc::Incoming::Cancel { id: msg["targetId"].clone() },
             _ => rpc::Incoming::Notification { method: kind, params: msg },

@@ -186,7 +186,7 @@ pub struct Edge {
 }
 
 /// A graph and every graph it instantiates, checked together. New loads use resolved file paths as keys.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Loaded {
     pub root: PathBuf,
     pub graphs: BTreeMap<PathBuf, Graph>,
@@ -330,8 +330,13 @@ pub fn list_configs(roots: &Roots) -> Vec<ConfigInfo> {
 
 /// Find a graph by name in search order: `<dir>/<name>/<name>.jam`, then `<dir>/<name>.toml`.
 pub fn find(name: &str, roots: &Roots) -> Option<PathBuf> {
+    find_with_source(name, roots, None)
+}
+
+fn find_with_source(name: &str, roots: &Roots, source: Option<&Path>) -> Option<PathBuf> {
     if !valid_name(name) { return None; }
-    roots.search_dirs().flat_map(|(dir, _)| [folder_file(dir, name), dir.join(format!("{name}.toml"))]).find(|path| path.is_file())
+    roots.search_dirs().flat_map(|(dir, _)| [folder_file(dir, name), dir.join(format!("{name}.toml"))])
+        .find(|path| source == Some(path.as_path()) || path.is_file())
 }
 
 fn folder_file(dir: &Path, name: &str) -> PathBuf { dir.join(name).join(format!("{name}.{JAM_EXT}")) }
@@ -356,7 +361,7 @@ pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result
     let key = omgui_util::fs::canonicalize(&file).map_err(|error| vec![load_error(&file, 0, error.to_string())])?;
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
     let Some(root) = loader.read(&key) else { return Err(loader.errors) };
-    loader.finish(key, root, args)
+    loader.finish(key, root, Some(args))
 }
 
 const SESSION_GRAPH_PATH: &str = "session graph";
@@ -368,6 +373,17 @@ pub fn load_source(text: &str, roots: &Roots, args: BTreeMap<String, String>) ->
 
 /// [`load_source`] for an edit of a graph loaded from `path`, so a jam folder keeps its scripts, agents and siblings.
 pub fn load_source_at(text: &str, path: &Path, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
+    load_source_with(text, path, roots, Some(args))
+}
+
+/// Validate an editable graph at its intended location, without requiring runtime argument values.
+pub fn check_source_at(text: &str, path: &Path, roots: &Roots) -> Result<(), Vec<LoadError>> {
+    load_source_with(text, path, roots, None).map(drop)
+}
+
+fn load_source_with(
+    text: &str, path: &Path, roots: &Roots, args: Option<BTreeMap<String, String>>,
+) -> Result<Loaded, Vec<LoadError>> {
     // The saved source, not whatever now occupies its path, owns the graph.
     let key = path.parent().zip(path.file_name())
         .and_then(|(dir, name)| omgui_util::fs::canonicalize(dir).ok().map(|dir| dir.join(name)))
@@ -970,8 +986,8 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
-    fn finish(mut self, key: PathBuf, mut root: Parsed, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
-        check_required(&root.graph.args, &args, &root.graph.path, root.args, None, &mut self.errors);
+    fn finish(mut self, key: PathBuf, mut root: Parsed, args: Option<BTreeMap<String, String>>) -> Result<Loaded, Vec<LoadError>> {
+        if let Some(args) = &args { check_required(&root.graph.args, args, &root.graph.path, root.args, None, &mut self.errors); }
         self.walk(&mut root, [key.as_path(); JAM_MAX_DEPTH], 1);
         if !self.errors.is_empty() {
             self.errors.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
@@ -986,7 +1002,7 @@ impl Loader<'_> {
             if !file.targets.is_empty() { targets.insert(path.clone(), file.targets); }
             graphs.insert(path, file.graph);
         }
-        Ok(Loaded { root: key, graphs, targets, args })
+        Ok(Loaded { root: key, graphs, targets, args: args.unwrap_or_default() })
     }
 
     fn read(&mut self, path: &Path) -> Option<Parsed> {
@@ -1025,11 +1041,17 @@ impl Loader<'_> {
                 continue;
             };
             if first {
-                let sibling = folder.map(|dir| dir.join(format!("{child_name}.{JAM_EXT}"))).filter(|path| path.is_file());
-                let Some(child_path) = sibling.or_else(|| find(child_name, self.roots)) else {
+                let top = stack[0];
+                let sibling = folder.map(|dir| dir.join(format!("{child_name}.{JAM_EXT}")))
+                    .filter(|path| path.as_path() == top || path.is_file());
+                let Some(child_path) = sibling.or_else(|| find_with_source(child_name, self.roots, Some(top))) else {
                     self.errors.push(load_error(path, site.target, format!("unknown graph {child_name:?}")).at_node(&node.id));
                     continue;
                 };
+                if child_path.as_path() == top {
+                    self.errors.push(load_error(path, site.target, format!("recursive inclusion of graph {child_name:?}")).at_node(&node.id));
+                    continue;
+                }
                 match omgui_util::fs::canonicalize(&child_path) {
                     Ok(key) => { file.targets.insert(node.id.clone(), key); }
                     Err(error) => { self.errors.push(load_error(&child_path, 0, error.to_string())); }

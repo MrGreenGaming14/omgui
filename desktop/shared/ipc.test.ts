@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionRow } from './api';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout, parseTileNode,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionChanges, parseSessionRows, parseStoredLayout, parseTileNode,
   parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
+import { MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILE_NAME_BYTES } from './promptFiles';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';
 
@@ -13,6 +14,7 @@ const row: SessionRow = {
   id: 'session-id',
   title: 'Example session',
   project: null,
+  delegated: false,
   harness: null,
   node: 'local',
   waiting: false,
@@ -24,6 +26,18 @@ const row: SessionRow = {
 function withWireSeq(seq: string): string {
   return `{"seq":${seq},${JSON.stringify({ ...row, extra: 'not public' }).slice(1)}`;
 }
+
+test('streamed text belongs to a changed session and has an ordered, safe range', () => {
+  const delta = {session: 's', stream: 'token', from: 0, to: 1, id: '42', role: 'assistant', text: 'hello'};
+  const batch = {cursor: '1', resync: false, changed: ['s'], removed: [], deltas: [delta]};
+  assert.deepEqual(parseSessionChanges(batch), batch);
+  for (const bad of [{session: 'other'}, {stream: ''}, {id: '0'}, {role: 'tool'}, {to: 0}, {from: -1},
+    {to: 1.5}, {to: Number.MAX_SAFE_INTEGER + 1}, {text: []}, {raw: 'internal'}]) {
+    assert.throws(() => parseSessionChanges({...batch, deltas: [{...delta, ...bad}]}), /Invalid transcript/);
+  }
+  assert.throws(() => parseSessionChanges({...batch, resync: true}), /Invalid session/);
+  assert.throws(() => parseSessionChanges({...batch, removed: ['s']}), /Invalid transcript/);
+});
 
 test('rejects a sender that is not the expected main frame, even at the right URL', () => {
   assert.throws(() => assertRendererSender(false, expectedURL, expectedURL), /Unauthorized/);
@@ -49,7 +63,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', [], 'queue', '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], 'steer', [], '42', '/tmp/session-store']],
     [requests.reconnectSession, [row.id, 'do not send this draft']],
     [requests.awaitDelivery, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
     [requests.withdrawQueuedMessage, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
@@ -231,6 +245,84 @@ test('enforces both prompt image count and aggregate byte limits', () => {
   assert.throws(() => requests.send.parse([row.id, '', [half, half, png]]), /total size exceeds/);
 });
 
+test('only a steer can target a valid active journal turn', () => {
+  const target = '18446744073709551615';
+  const args = [row.id, 'Focus on the west beds', undefined, 'steer', undefined, target] as const;
+  assert.deepEqual(requests.send.parse(args), args);
+  assert.throws(() => requests.send.parse([row.id, 'Later', undefined, 'queue', undefined, target]), /steer turn ID/);
+  for (const invalid of [42, '0', '042', `${target}0`, '/tmp/session-store']) {
+    assert.throws(() => requests.send.parse([...args.slice(0, -1), invalid]), /steer turn ID/);
+  }
+});
+
+test('accepts valid file-only and mixed prompts while rejecting unsafe filenames, extra keys, and raw paths', () => {
+  const txt = { name: 'notes.txt', bytes: new TextEncoder().encode('hello') };
+  const emptyFile = { name: 'Makefile', bytes: new Uint8Array(0) };
+  const ppt = { name: 'deck.ppt', bytes: Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0) };
+  const xslx = { name: 'sheet.xslx', bytes: Uint8Array.of(0x50, 0x4b, 0x03, 0x04) };
+  assert.deepEqual(requests.send.parse([row.id, '', undefined, undefined, [txt, emptyFile]]),
+    [row.id, '', undefined, undefined, [txt, emptyFile]]);
+  assert.deepEqual(requests.send.parse([row.id, 'Review', [png], 'steer', [ppt, xslx]]),
+    [row.id, 'Review', [png], 'steer', [ppt, xslx]]);
+
+  assert.throws(() => requests.send.parse([row.id, ' \t', undefined, undefined, []]), /Invalid message/);
+
+  for (const invalid of [
+    null,
+    '/tmp/notes.txt',
+    ['/tmp/notes.txt'],
+    [{ name: 'notes.txt', bytes: txt.bytes, path: '/tmp/notes.txt' }],
+    [{ name: 'notes.txt', bytes: txt.bytes, mime: 'text/plain' }],
+    [{ name: 'notes.txt', bytes: Array.from(txt.bytes) }],
+    [{ name: 'notes.txt', bytes: Uint8ClampedArray.from(txt.bytes) }],
+  ]) {
+    assert.throws(() => requests.send.parse([row.id, 'Hello', undefined, undefined, invalid]), /Invalid prompt file/);
+  }
+  assert.throws(
+    () => requests.send.parse([row.id, 'Hello', undefined, undefined,
+      [{ name: 'notes.txt', bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) }]]),
+    /Send PNG attachments as images/,
+  );
+
+  for (const badName of [
+    '', '.', '..', 'notes.', ' lead.txt', 'trail.txt ',
+    'sub/notes.txt', 'sub\\notes.txt', 'C:notes.txt', 'notes.txt:stream',
+    'bad<file>.txt', 'bad|file.txt', 'bad"file.txt', 'bad?file.txt', 'bad*file.txt',
+    'CON', 'con.txt', 'NUL.docx', 'PRN.ppt', 'aux.xlsx', 'COM1', 'lpt9.pdf',
+    'line\nbreak.txt', 'nul\0.txt', '\u202Etxt.exe', 'a'.repeat(MAX_PROMPT_FILE_NAME_BYTES + 1),
+  ]) {
+    assert.throws(
+      () => requests.send.parse([row.id, 'Hello', undefined, undefined, [{ name: badName, bytes: txt.bytes }]]),
+      /Invalid prompt file name/,
+    );
+  }
+});
+
+test('enforces prompt file count and aggregate byte limits', () => {
+  const file = { name: 'notes.txt', bytes: Uint8Array.of(1, 2, 3) };
+  const files = Array.from({ length: MAX_PROMPT_FILES }, () => file);
+  assert.equal(requests.send.parse([row.id, '', undefined, undefined, files])[4]?.length, MAX_PROMPT_FILES);
+  assert.throws(() => requests.send.parse([row.id, '', undefined, undefined, [...files, file]]), /at most 16 files/);
+
+  const half = { name: 'part.bin', bytes: new Uint8Array(MAX_PROMPT_FILE_BYTES / 2) };
+  assert.equal(requests.send.parse([row.id, '', undefined, undefined, [half, half]])[4]?.[1]?.bytes.byteLength, half.bytes.byteLength);
+  assert.throws(() => requests.send.parse([row.id, '', undefined, undefined, [half, half, file]]), /total size exceeds/);
+});
+
+test('transcript files retain safe display metadata without exposing host paths or raw bytes', () => {
+  const safe = { name: 'deck.ppt', kind: 'Legacy PowerPoint (.ppt)', bytes: 128 };
+  const transcript = { status: '', working: false, decisions: [] };
+  const parsed = parseTranscript(JSON.stringify({
+    ...transcript,
+    messages: [{ id: '1', role: 'user', text: '', files: [{ ...safe, path: '/private/files-abc/1/deck.ppt', raw: [1, 2] }] }],
+  }));
+  assert.deepEqual(parsed.messages[0]?.files, [safe]);
+  assert.throws(() => parseTranscript(JSON.stringify({
+    ...transcript,
+    messages: [{ id: '1', role: 'user', text: '', files: [{ name: '../escape.txt', kind: 'Text file', bytes: 10 }] }],
+  })), /Invalid transcript file/);
+});
+
 test('preserves harness readiness and rejects malformed choices', () => {
   const choices = [{id: 'omp', unavailableReason: null}, {id: 'codex', unavailableReason: '`codex` not found'}];
   assert.deepEqual(parseHarnesses(JSON.stringify(choices)), choices);
@@ -261,9 +353,9 @@ test('projects transcript data and rejects malformed messages or status', () => 
   const message = { id: 'm1', role: 'assistant', text: 'Hello' };
   assert.deepEqual(
     parseTranscript(JSON.stringify({
-      messages: [{ ...message, hidden: true }], status: 'Working', working: true, decisions: [], hidden: true,
+      messages: [{ ...message, hidden: true }], status: 'Working', working: true, activeTurn: '42', decisions: [], hidden: true,
     })),
-    { messages: [message], status: 'Working', working: true, decisions: [] },
+    { messages: [message], status: 'Working', working: true, activeTurn: '42', decisions: [] },
   );
   for (const transcript of [
     null,
@@ -272,9 +364,46 @@ test('projects transcript data and rejects malformed messages or status', () => 
     { messages: [{ ...message, text: 42 }], status: '', working: false, decisions: [] },
     { messages: [], status: null, working: false, decisions: [] },
     { messages: [], status: '', working: 'false', decisions: [] },
+    { messages: [], status: 'Working', working: true, activeTurn: 42, decisions: [] },
     { messages: [], status: '', working: false },
   ]) {
     assert.throws(() => parseTranscript(JSON.stringify(transcript)), /Invalid transcript/);
+  }
+});
+
+test('transcript commands keep raw names, descriptions and alias order', () => {
+  const transcript = {messages: [], status: '', working: false, decisions: []};
+  const parse = (commands: unknown) => parseTranscript(JSON.stringify({...transcript, commands}));
+  const command = {name: '/skill:Docs/write', description: 'Write docs', aliases: ['Raw', 'write-docs']};
+  const commands = [command, {name: 'resume'}, {name: 'branch'}];
+  assert.deepEqual(parse([{...command, internal: true}, ...commands.slice(1)]), {...transcript, commands});
+  assert.deepEqual(parse(undefined), transcript);
+  assert.deepEqual(parse([]), {...transcript, commands: []});
+  for (const invalid of [null, {}, [null], [[]], [{...command, name: 3}],
+    [{...command, description: null}], [{...command, aliases: 'Raw'}], [{...command, aliases: [null]}]]) {
+    assert.throws(() => parse(invalid), /Invalid transcript command/);
+  }
+});
+
+test('transcript todos preserve order, state and optional phase without forwarding extra fields', () => {
+  const transcript = {messages: [], status: '', working: false, decisions: []};
+  const parse = (todos: unknown) => parseTranscript(JSON.stringify({...transcript, todos}));
+  const active = {id: '9', text: 'Review changes', state: 'in_progress', phase: ' Phase 2 '};
+  const todos = [
+    active,
+    {id: '5', text: 'Write tests', state: 'pending'},
+    {id: '4', text: 'First draft', state: 'done'},
+    {id: '7', text: 'Await credentials', state: 'blocked'},
+    {id: '6', text: 'Superseded task', state: 'cancelled'},
+  ];
+  assert.deepEqual(parse([{...active, internal: true}, ...todos.slice(1)]), {...transcript, todos});
+  assert.deepEqual(parse(undefined), transcript);
+  assert.deepEqual(parse([]), {...transcript, todos: []});
+  for (const invalid of [
+    null, {}, [null], [[]], [{...active, id: 9}], [{...active, text: false}],
+    [{...active, state: 'running'}], [{...active, phase: null}],
+  ]) {
+    assert.throws(() => parse(invalid), /Invalid transcript todo/);
   }
 });
 
@@ -290,6 +419,40 @@ test('transcript activities preserve ordered summaries and distinguish unknown f
   assert.deepEqual(parse({...read.activity, raw: {path: '/private'}}), {...transcript, messages: [read, thought]});
   for (const invalid of [{kind: 'markdown'}, {status: 'success'}, {durationMs: -1}, {durationMs: '4'}]) {
     assert.throws(() => parse({...read.activity, ...invalid}), /Invalid transcript activity/);
+  }
+});
+
+test('transcript activities preserve awaiting approval and denied states', () => {
+  for (const status of ['awaiting-approval', 'denied']) {
+    const activity = {kind: 'command', label: 'Bash: pwd', status, durationMs: null};
+    const transcript = parseTranscript(JSON.stringify({
+      messages: [{id: '1', role: 'tool', text: '', activity}], status: '', working: true, decisions: [],
+    }));
+    assert.deepEqual(transcript.messages[0]?.activity, activity);
+  }
+});
+
+test('transcript previews preserve literal input, streamed output, file paths and actual start timestamps', () => {
+  const command = {kind: 'command', input: "printf '<tool>\\n'", output: '<tool>\n', startedAt: 1_771_236_000_000};
+  const edit = {kind: 'edit', input: '*** Update File: notes.md\n-old\n+new', output: ''};
+  const write = {kind: 'write', input: 'Title\n\nText', output: '', path: 'orchard.ts'};
+  const call = (preview: unknown) => ({
+    id: 'call', role: 'tool', text: '',
+    activity: {kind: 'tool', label: 'Call', status: 'pending', durationMs: null, preview},
+  });
+  const base = {status: '', working: true, decisions: []};
+  const parse = (...previews: unknown[]) => parseTranscript(JSON.stringify({
+    ...base, messages: previews.map(call),
+  }));
+  assert.deepEqual(parse({...command, raw: ['not public']}, edit, write), {
+    ...base, messages: [call(command), call(edit), call(write)],
+  });
+  for (const invalid of [
+    null, [], {...command, kind: 'read'}, {...command, input: null}, {...command, output: []},
+    {...command, startedAt: null}, {...command, startedAt: -1}, {...command, startedAt: 1.5},
+    {...command, startedAt: Number.MAX_SAFE_INTEGER + 1}, {...write, path: {}},
+  ]) {
+    assert.throws(() => parse(invalid), /Invalid transcript activity preview/);
   }
 });
 
@@ -350,6 +513,7 @@ test('rejects malformed native session lists and rows', () => {
   }
   for (const wrongField of [
     { id: 1 }, { title: null }, { project: false }, { harness: {} }, { node: null },
+    { delegated: 'false' },
     { waiting: 'false' }, { working: 'true' }, { bound: 1 }, { updated: '1' }, { updated: 1.5 },
   ]) {
     const json = JSON.stringify([{ ...row, seq: 0, ...wrongField }]);
@@ -361,7 +525,7 @@ test('rejects malformed native session lists and rows', () => {
 });
 
 test('projects only renderer fields while accepting the maximum native sequence', () => {
-  const named = { ...row, id: 'second', project: 'work', harness: 'example', working: true };
+  const named = { ...row, id: 'second', project: 'work', delegated: true, harness: 'example', working: true };
   const json = `[${withWireSeq('18446744073709551615')},${JSON.stringify({ ...named, seq: 0 })}]`;
   assert.deepEqual(parseSessionRows(json), [row, named]);
   assert.deepEqual(parseSessionRows('[]'), []);
@@ -441,12 +605,30 @@ test('does not expose the host review binding or undeclared native definition fi
   const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
   const review = { ...publicDefinition, grant_revision: 'b'.repeat(64) };
   assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
-  const catalog = {revision: '1', definitions: [publicDefinition], notices: []};
+  const catalog = {revision: '1', definitions: [publicDefinition], unavailable: [], notices: []};
   assert.deepEqual(parseUserTiles(JSON.stringify({...catalog, definitions: [review]})), catalog);
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, definitions: new Array(65).fill(publicDefinition)})),
     /Invalid native user tile catalog/);
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, notices: ['a'.repeat(1025)]})),
     /Invalid native user tile catalog/);
+});
+
+test('carries a missing script location separately without exposing executable tile fields', () => {
+  const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
+  const missing = {id: 'ferry-reader', title: 'Ferry reader', scriptPath: 'scripts/tools/lecteur été.RHAI'};
+  const catalog = {revision: '2', definitions: [publicDefinition], unavailable: [missing], notices: []};
+  assert.deepEqual(parseUserTiles(JSON.stringify(catalog)), catalog);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, granted: true}]})),
+    /Invalid unavailable user tile/);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: new Array(64).fill(missing)})),
+    /Invalid native user tile catalog/);
+  for (const scriptPath of [
+    '/profile/scripts/reader.rhai', 'C:/profile/scripts/reader.rhai', 'scripts\\reader.rhai',
+    'scripts/../reader.rhai', 'scripts/./reader.rhai', 'scripts//reader.rhai', 'scripts/C:/reader.rhai',
+  ]) {
+    assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, scriptPath}]})),
+      /Invalid unavailable user tile/);
+  }
 });
 
 test('preview accepts only bounded source and a capability declaration, never session access', () => {
@@ -473,4 +655,23 @@ test('rejects malformed or unbounded tile views before forwarding them', () => {
   ]) {
     assert.throws(() => parseTileNode(JSON.stringify(invalid)), /Invalid user tile view/);
   }
+});
+
+test('detached gesture requests carry only an allowlisted tile action', () => {
+  assert.deepEqual(requests.detachedGesture.parse(['surfacesOpenFile']), ['surfacesOpenFile']);
+  assert.deepEqual(requests.detachedGesture.parse(['peersAnswerRemoteDecision']), ['peersAnswerRemoteDecision']);
+  for (const action of ['terminalStart', 'deleteSession', 'authorizeTileWindow', 'surfaceOpenFile', '', null, 1]) {
+    assert.throws(() => requests.detachedGesture.parse([action]), /Invalid detached gesture action/);
+  }
+  assert.throws(() => requests.detachedGesture.parse(['surfacesOpenFile', 'extra']), /expects 1 arguments/);
+});
+
+test('notes close IPC accepts only correlated decisions and explicit readiness', () => {
+  assert.deepEqual(requests.answerNotesClose.parse([1, 'cancel']), [1, 'cancel']);
+  assert.deepEqual(requests.notesCloseReady.parse([false]), [false]);
+  for (const id of [null, '1', 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => requests.answerNotesClose.parse([id, 'allow']), /Invalid notes close answer/);
+  }
+  assert.throws(() => requests.answerNotesClose.parse([1, 'save']), /Invalid notes close answer/);
+  assert.throws(() => requests.notesCloseReady.parse([1]), /Invalid notes close readiness/);
 });

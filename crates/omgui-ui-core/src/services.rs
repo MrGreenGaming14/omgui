@@ -46,14 +46,12 @@ impl NodeServices {
 pub struct Dirs {
     pub data: PathBuf,
     pub sessions: PathBuf,
-    pub boards: PathBuf,
-    pub jams: PathBuf,
     pub omp: PathBuf,
 }
 
 impl Dirs {
     pub fn new(data: PathBuf) -> Self {
-        Self { sessions: data.join("sessions"), boards: data.join("boards"), jams: data.join("jams"), omp: data.join("omp"), data }
+        Self { sessions: data.join("sessions"), omp: data.join("omp"), data }
     }
 
     /// The app-owned private folder a delegated child's harness keeps its state in (`SessionConfig::private_dir`).
@@ -207,7 +205,6 @@ pub struct Services {
     pub config: ConfigStore,
     pub workspace: PathBuf,
     pub library: Arc<Library>,
-    pub boards: omgui_jam::board::Boards,
     pub harnesses: Harnesses,
     pub models: Backend,
     pub omp_program: OmpProgram,
@@ -254,17 +251,18 @@ impl Services {
 
     pub fn assemble(node: NodeServices, dirs: Dirs, workspace: PathBuf, parts: Parts) -> Result<Self, String> {
         let store = Store::new(&dirs.sessions, JournalOptions::default()).map_err(|error| format!("Can't open the session store {}: {error}", dirs.sessions.display()))?;
-        let boards = omgui_jam::board::Boards::open(&dirs.boards).map_err(|error| format!("Can't open the board store {}: {error}", dirs.boards.display()))?;
+        let board_dir = dirs.data.join("boards");
+        let boards = omgui_jam::board::Boards::open(&board_dir).map_err(|error| format!("Can't open the board store {}: {error}", board_dir.display()))?;
         let peer = omgui_p2p::NodeSlot::default();
         let netd = omgui_p2p::NetdSlot::default();
         let library = Arc::new(Library::new(store, node.bus_key(), Arc::new(peer.authorizer()) as Arc<dyn Authorize>));
         let Parts { mut harnesses, models, omp_program, summarizer, home, opener } = parts;
         let application = Application::with_peer_slot(library.clone(), dirs.data.clone(), node.key.clone(), peer.clone());
-        application.use_orchestration_boards(boards.clone(), home.clone());
+        application.use_orchestration_boards(boards, home.clone());
         application.configure_session_services(home.clone(), summarizer.clone());
         harnesses.attach(&application);
         let config = application.config().clone();
-        Ok(Self { application, node, dirs, config, workspace, library, boards, harnesses, models: Backend::new(models), omp_program, summarizer, home, opener, peer, netd })
+        Ok(Self { application, node, dirs, config, workspace, library, harnesses, models: Backend::new(models), omp_program, summarizer, home, opener, peer, netd })
     }
 }
 

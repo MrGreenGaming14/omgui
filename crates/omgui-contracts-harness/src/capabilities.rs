@@ -49,6 +49,10 @@ pub struct Capabilities {
     pub context_delivery: Vec<ContextDelivery>,
     pub host_tools: bool,
     pub mcp_servers: bool,
+    /// The adapter can launch a sandbox-only session: no native tools, extensions, MCP servers,
+    /// skills, rules or tool configuration, only the host tools the app registers explicitly.
+    /// False by default, because an adapter that doesn't enforce the policy must never run a worker.
+    pub sandbox_only: bool,
     pub queue_mid_turn: bool,
     pub effort: bool,
     pub import: bool,
@@ -59,8 +63,8 @@ impl Capabilities {
     pub const fn builder() -> CapsBuilder {
         CapsBuilder(Capabilities {
             schema_version: 0, features: Vec::new(), model_switch: ModelSwitch::Never, decisions: Vec::new(),
-            context_delivery: Vec::new(), host_tools: false, mcp_servers: false, queue_mid_turn: false,
-            effort: false, import: false, export: false,
+            context_delivery: Vec::new(), host_tools: false, mcp_servers: false, sandbox_only: false,
+            queue_mid_turn: false, effort: false, import: false, export: false,
         })
     }
 
@@ -79,7 +83,7 @@ macro_rules! setters {
 }
 
 impl CapsBuilder {
-    setters!(host_tools, mcp_servers, queue_mid_turn, effort, import, export;
+    setters!(host_tools, mcp_servers, sandbox_only, queue_mid_turn, effort, import, export;
         schema: schema_version: u32, model_switch: model_switch: ModelSwitch;
         features: features: Feature, decisions: decisions: DecisionKind, context: context_delivery: ContextDelivery);
 

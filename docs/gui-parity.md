@@ -296,7 +296,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P261 | Sessions: plan mode | Prompt sent while plan gate active | Prompt wrapped with plan-step instructions | areas/sessions/mod.rs:548 |
 | P262 | Sessions: plan mode | Turn ends Done in plan mode | Raises plan review decision; failure notice `Can't raise the plan review: {error}` | areas/sessions/plan.rs:128 |
 | P263 | Sessions: plan mode | Approval decision arrives while gate active | Gate auto-answers blocked tool decisions; failure raw error notice | areas/sessions/mod.rs:600 |
-| P264 | Sessions: plan review | Answer plan card when session not running | Card reopens with error `The session isn't running: send a message to resume it, then answer the plan` | areas/sessions/plan.rs:136 |
+| P264 | Sessions: plan review | Restart or resume a session with an unanswered plan review | Card shows `Cancelled` because the process that raised it is gone; Plan stays active and the next completed planning turn raises a fresh review | areas/sessions/plan.rs:136 |
 | P265 | Sessions: plan review | Answer plan card when not in plan mode anymore | Card reopens with error `This session isn't in plan mode anymore` | areas/sessions/plan.rs:140 |
 | P266 | Sessions: plan review | Approve / Edit(reason) / Reject(reason) plan (async) | Approve: leaves plan mode and sends execute prompt; Edit/Reject: stays in plan with revise prompt (only if session active) | areas/sessions/plan.rs:144 |
 | P267 | Sessions: plan review | Plan answer fails | Card reopens with `Can't answer the plan: {error}`; plan re-restored | areas/sessions/plan.rs:175 |

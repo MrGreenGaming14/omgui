@@ -1,10 +1,13 @@
+#[cfg(unix)]
+mod common;
+
 use std::{collections::BTreeMap, fs, path::Path};
 
 use omgui_app::{Application, delegation::record_lineage, jam::JamAction};
 use omgui_bus::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, attr};
-use omgui_jam::{USER, graph::{Roots, load_source_at}, run::{Control, NodeState, Run, RunStatus}};
+use omgui_jam::{USER, graph::{Roots, load_source_at}, run::{Control, NodeState, Run, RunStatus, RunStore}};
 
 fn app(dir: &Path) -> Application {
     Application::open_local(dir.into(), NodeKey([1; 32]), "local-node".into()).unwrap()
@@ -113,7 +116,9 @@ outcomes = ['pass']
         let boards = first.orchestration_boards().unwrap();
         boards.create("lead", "lead", "ask").unwrap();
         boards.create("other", "lead", "ask").unwrap();
-        boards.save_run("lead", &original.id, "checks", &original.to_record()).unwrap();
+        let runs = RunStore::open(first.data_dir().join("jam-runs")).unwrap();
+        runs.save("lead", &original).unwrap();
+        boards.index_run("lead", &original.id, "checks", original.status.as_str()).unwrap();
     }
     // The existing run's graph, not the source now on disk, owns a rerun.
     fs::write(&path, "not a graph anymore").unwrap();
@@ -139,7 +144,7 @@ outcomes = ['pass']
     act(JamAction::Rerun { run: id() }).unwrap();
     let boards = app.orchestration_boards().unwrap();
     let board = boards.load("lead").unwrap();
-    let repeated = Run::from_record(&board.live_run().unwrap().record).unwrap();
+    let repeated = app.jam_run("lead", &board.live_run().unwrap().id).unwrap();
     assert_ne!(repeated.id, original.id);
     assert_eq!(repeated.loaded.args, args);
     assert_eq!(repeated.loaded.top().path, original.loaded.top().path);
@@ -163,17 +168,122 @@ async fn dragging_nodes_persists_only_the_target_runs_layout() {
         "[[node]]\nid='prep'\nprompt='Prepare'\noutcomes=['ok']\n[[node]]\nid='check'\nafter=['prep']\nprompt='Verify'\noutcomes=['ok']",
         &Roots::default(), BTreeMap::new(),
     ).unwrap();
-    let record = Run::new("review", graph, 1).to_record();
-    boards.save_run("lead", "review", "Review", &record).unwrap();
+    let run = Run::new("review", graph, 1);
+    let data = app.data_dir().join("jam-runs");
+    let runs = RunStore::open(&data).unwrap();
+    runs.save("lead", &run).unwrap();
+    boards.index_run("lead", &run.id, "Review", run.status.as_str()).unwrap();
+    let state_path = data.join("lead/review/state.json");
+    let state = fs::read(&state_path).unwrap();
+    let snapshot = serde_json::to_value(app.session_jam_snapshot("lead").unwrap()).unwrap();
+    let revision = snapshot["revision"].as_str();
     let place = |node: &str, position| JamAction::Place { run: "review".into(), node: node.into(), position };
     assert!(app.session_jam_action("other", place("prep", [1., 1.])).is_err());
     for (node, xy) in [("prep", [1., 1.]), ("check", [2.5, 3.]), ("prep", [-0.25, 0.])] {
         app.session_jam_action("lead", place(node, xy)).unwrap();
     }
-    let snapshot = || serde_json::to_value(app.session_jam_snapshot("lead").unwrap()).unwrap();
-    assert_eq!(snapshot()["runs"][0]["positions"], serde_json::json!({"prep":[-0.25,0.0],"check":[2.5,3.0]}));
-    assert_eq!(boards.load("lead").unwrap().runs[0].record, record);
+    let layout = || serde_json::from_str::<serde_json::Value>(&runs.layout("lead", "review").unwrap().unwrap()).unwrap();
+    let positions = serde_json::json!({"prep":[-0.25,0.0],"check":[2.5,3.0]});
+    assert_eq!(layout(), positions);
+    let moved = serde_json::to_value(app.session_jam_snapshot_since("lead", revision, None).unwrap().unwrap()).unwrap();
+    assert_eq!(moved["runs"][0]["positions"], positions);
+    assert_eq!(fs::read(&state_path).unwrap(), state);
     app.session_jam_action("lead", JamAction::ResetLayout { run: "review".into() }).unwrap();
-    assert_eq!(snapshot()["runs"][0]["positions"], serde_json::json!({}));
+    assert_eq!(layout(), serde_json::json!({}));
+    let reset = app.session_jam_snapshot_since("lead", moved["revision"].as_str(), None).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(reset).unwrap()["runs"][0]["positions"], serde_json::json!({}));
+    assert_eq!(fs::read(&state_path).unwrap(), state);
+    app.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_again_keeps_saved_folder_graph_args_and_bundled_outputs() {
+    use std::sync::Arc;
+
+    use common::{application, start, until};
+    use omgui_app::jam::DoneArgs;
+    use omgui_contracts_harness::{Adapter, Answer, Capabilities};
+    use omgui_core::TurnStatus;
+    use omgui_harness::testing::ScriptedAdapter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let root = "lead";
+    start(&app, dir.path(), root).await;
+    let harness = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+        .with_delegation_access(&[AccessLevel::ReadOnly]).with_question();
+    let adapter: Arc<dyn Adapter> = Arc::new(harness.clone());
+    app.register_adapter(adapter.clone(), &["always-ask"]);
+    app.set_delegation_target(&adapter, "omp", true, Some(dir.path().join("no-omp")));
+    let boards = app.orchestration_boards().unwrap();
+    boards.create(root, "lead", "full").unwrap();
+
+    let folder = dir.path().join(".omp/jams/repeat");
+    fs::create_dir_all(folder.join("agents")).unwrap();
+    let source_path = folder.join("repeat.jam");
+    fs::write(&source_path, r#"
+args = { target = 'required' }
+[[node]]
+id = 'check'
+run = ['check.sh', '{{args.target}}']
+outcomes = ['pass']
+[[node]]
+id = 'step'
+graph = 'sibling'
+args = { target = '{{args.target}}' }
+[[edge]]
+from = 'check'
+on = 'pass'
+to = 'step'
+"#).unwrap();
+    fs::write(folder.join("sibling.jam"), r#"
+[interface]
+args = { target = 'required' }
+outcomes = ['done']
+[[node]]
+id = 'report'
+agent = 'reporter'
+prompt = 'Report on {{args.target}}.'
+outcomes = ['done']
+"#).unwrap();
+    fs::write(folder.join("agents/reporter.md"), "---\nname: reporter\n---\nBundled reporter instructions.\n").unwrap();
+    fs::write(folder.join("check.sh"), "printf '{\"outcome\":\"pass\",\"summary\":\"bundled check: %s\"}\\n' \"$1\"\n").unwrap();
+
+    let latest = || {
+        let board = boards.load(root).unwrap();
+        app.jam_run(root, &board.runs.last().unwrap().id).unwrap()
+    };
+    let waiting_worker = |run: &Run| {
+        let id = run.nodes.iter().find(|node| node.path == "step/report")?.session.as_ref()?;
+        let dom = app.snapshot(id).ok()?;
+        let turn = dom.children_of_kind(dom.root()?.id, ElementKind::Turn).next()?;
+        if turn.str_attr(attr::STATUS) != Some(TurnStatus::Waiting.as_str()) { return None; }
+        let decision = dom.children_of_kind(turn.id, ElementKind::Decision).next()?.id;
+        Some((id.clone(), decision))
+    };
+    let args = BTreeMap::from([("target".into(), "saved target".into())]);
+    app.start_jam_config(root, "repeat", args.clone(), false).unwrap();
+    let original = latest();
+    let (worker, decision) = until(|| waiting_worker(&app.jam_run(root, &original.id).unwrap())).await;
+    app.report_jam_outcome(&worker, DoneArgs { outcome: "done".into(), summary: "Reported".into(), items: None }).unwrap();
+    app.answer(&worker, decision, Answer { values: vec!["Red".into()], by: USER.into(), reason: None }).await.unwrap();
+    until(|| matches!(latest().status, RunStatus::Finished { .. }).then_some(())).await;
+
+    fs::write(&source_path, "[[node]]\nid = 'different'\nrun = ['false']\noutcomes = ['pass', 'fail']\n").unwrap();
+    app.session_jam_action(root, JamAction::Rerun { run: original.id.clone() }).unwrap();
+
+    let repeated = latest();
+    assert_ne!(repeated.id, original.id, "Run again must start a new run from the saved graph");
+    assert_eq!(repeated.loaded.top().path, omgui_util::fs::canonicalize(source_path).unwrap());
+    assert_eq!(repeated.loaded.args, args);
+    let (new_worker, _) = until(|| waiting_worker(&app.jam_run(root, &repeated.id).unwrap())).await;
+    let repeated = app.jam_run(root, &repeated.id).unwrap();
+    let check = repeated.nodes.iter().find(|node| node.path == "check").unwrap();
+    assert_eq!(check.summary.as_deref(), Some("bundled check: saved target"));
+    assert_ne!(new_worker, worker);
+    assert_eq!(harness.seen().prompts.iter().filter(|prompt| {
+        prompt.contains("Report on saved target.") && prompt.contains("Bundled reporter instructions.")
+    }).count(), 2);
     app.shutdown().await.unwrap();
 }

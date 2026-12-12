@@ -154,7 +154,7 @@ pub fn list(agent_dir: &Path, project: Option<&Path>) -> (Vec<AgentFile>, Vec<(P
         for path in entries.flatten().map(|e| e.path()) {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             let enabled = name.ends_with(".md");
-            if !(enabled || name.ends_with(".md.disabled")) || !path.is_file() {
+            if !(enabled || name.ends_with(".md.disabled")) || !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
                 continue;
             }
             match std::fs::read_to_string(&path).with_context(|| path.display()).and_then(|text| parse(&text)) {

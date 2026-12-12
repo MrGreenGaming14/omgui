@@ -1,6 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {useId, useMemo, useRef, useState} from 'react';
+import {useId, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
@@ -30,7 +30,7 @@ function DecisionError({children}: {children: string}) {
 
 const declineValues = ['deny', 'no', 'reject'];
 
-function ChoiceInputs({label, description, options, multi, required, disabled, value, onChange}: {
+function ChoiceInputs({label, description, options, multi, required, disabled, value, onChange, onConfirm}: {
   label: string;
   description?: string;
   options: Option[];
@@ -39,18 +39,42 @@ function ChoiceInputs({label, description, options, multi, required, disabled, v
   disabled: boolean;
   value: string[];
   onChange: (values: string[]) => void;
+  onConfirm?: () => void;
 }) {
   if (multi) {
     return (
-      <CheckboxList label={label} description={description} isRequired={required} isDisabled={disabled}
+      <CheckboxList label={label} description={description} isRequired={required} isOptional={!required} isDisabled={disabled}
         value={value} onChange={onChange}>
         {options.map(option => <CheckboxListItem key={option.value} label={option.label} value={option.value} />)}
       </CheckboxList>
     );
   }
+  const lastNumber = Math.min(options.length, 9);
+  const hint = onConfirm && lastNumber > 0
+    ? `With a choice focused, press ${lastNumber === 1 ? '1' : `1–${lastNumber}`} to select, then Enter to submit.`
+    : undefined;
   return (
-    <RadioList label={label} description={description} isRequired={required} isDisabled={disabled}
-      value={value[0] ?? ''} onChange={choice => onChange(choice === '' ? [] : [choice])}>
+    <RadioList label={label} description={description && hint ? `${description} ${hint}` : description || hint}
+      isRequired={required} isOptional={!required} isDisabled={disabled}
+      value={value[0] ?? ''} onChange={choice => onChange(choice === '' ? [] : [choice])}
+      onKeyDown={onConfirm && (event => {
+        if (disabled || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+          event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        const target = event.target as HTMLInputElement;
+        if (!target.matches('input[type="radio"]') || target !== target.ownerDocument.activeElement) return;
+        if (event.key === 'Enter' && target.checked && target.value !== '') {
+          event.preventDefault();
+          onConfirm();
+        } else if (/^[1-9]$/.test(event.key)) {
+          const option = options[Number(event.key) - 1];
+          if (!option) return;
+          const radio = event.currentTarget.querySelector<HTMLInputElement>(`input[type="radio"][value="${CSS.escape(option.value)}"]`);
+          if (!radio) return;
+          event.preventDefault();
+          radio.focus();
+          radio.click();
+        }
+      })}>
       {!required && <RadioListItem label="No selection" value="" />}
       {options.map(option => <RadioListItem key={option.value} label={option.label} value={option.value} />)}
     </RadioList>
@@ -97,6 +121,17 @@ function EditorControls({decision, disabled, submit}: ControlsProps) {
   );
 }
 
+function focusNumberedChoice(event: KeyboardEvent<HTMLElement>, scope: ParentNode | null = event.currentTarget) {
+  if (!scope || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !/^[1-9]$/.test(event.key)) return;
+  const button = scope.querySelector<HTMLButtonElement>(
+    `[data-approval-choices] button[aria-keyshortcuts="${event.key}"]:enabled`);
+  if (!button) return;
+  event.preventDefault();
+  // Moving focus is reversible. Only the button's normal activation answers.
+  button.focus();
+}
+
 function ReviewControls({decision, disabled, submit}: ControlsProps) {
   const [reason, setReason] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
@@ -114,20 +149,27 @@ function ReviewControls({decision, disabled, submit}: ControlsProps) {
       </VStack>
     );
   }
+  const numbered = decision.kind === 'approval';
   return (
     <VStack gap={3}>
       {decision.options.some(option => declineValues.includes(option.value)) && (
         <TextArea label={plan ? 'Reason for rejecting' : 'Reason for denying'} isOptional rows={2}
           value={reason} onChange={setReason} isDisabled={disabled} />
       )}
-      <HStack gap={2} wrap="wrap">
-        {decision.options.map(option => (
-          <Button key={option.value} label={option.label} variant="secondary" isDisabled={disabled}
-            onClick={() => {
-              if (plan && option.value === 'edit') setDraft(decision.body);
-              else submit([option.value], declineValues.includes(option.value) ? reason : '');
-            }} />
-        ))}
+      <HStack gap={2} wrap="wrap" role={numbered ? 'group' : undefined} aria-label={numbered ? 'Approval choices' : undefined}
+        data-approval-choices={numbered || undefined} onKeyDown={numbered ? focusNumberedChoice : undefined}>
+        {decision.options.map((option, index) => {
+          const shortcut = numbered && index < 9 ? String(index + 1) : undefined;
+          return (
+            <Button key={option.value} label={option.label} variant="secondary" isDisabled={disabled}
+              aria-label={shortcut ? option.label : undefined} aria-keyshortcuts={shortcut}
+              icon={shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
+              onClick={() => {
+                if (plan && option.value === 'edit') setDraft(decision.body);
+                else submit([option.value], declineValues.includes(option.value) ? reason : '');
+              }} />
+          );
+        })}
       </HStack>
     </VStack>
   );
@@ -223,9 +265,13 @@ function errorText(error: unknown) {
 function FormControls({decision, disabled, submit}: ControlsProps) {
   const schema = useMemo(() => {
     try {
-      return {fields: parseFields(decision.fields), error: null};
+      const fields = parseFields(decision.fields);
+      const required = fields.find(field => field.required);
+      const keyboardChoice = required?.kind === 'choice' && !fields.some(field => field !== required && field.required)
+        ? required : undefined;
+      return {fields, keyboardChoice, error: null};
     } catch (error) {
-      return {fields: null, error: errorText(error)};
+      return {fields: null, keyboardChoice: undefined, error: errorText(error)};
     }
   }, [decision.fields]);
   const [edits, setEdits] = useState(() => new Map<string, FieldValue>());
@@ -257,7 +303,8 @@ function FormControls({decision, disabled, submit}: ControlsProps) {
         const props = {label: field.label, description: field.description, isDisabled: disabled};
         if (Array.isArray(value) && (field.kind === 'choice' || field.kind === 'choices')) {
           return <ChoiceInputs key={field.name} label={field.label} description={field.description} options={field.options}
-            multi={field.kind === 'choices'} required={field.required} disabled={disabled} value={value} onChange={setValue} />;
+            multi={field.kind === 'choices'} required={field.required} disabled={disabled} value={value} onChange={setValue}
+            onConfirm={field === schema.keyboardChoice ? sendForm : undefined} />;
         }
         if (typeof value === 'boolean') {
           return <CheckboxInput key={field.name} {...props} value={value} onChange={setValue} />;
@@ -329,6 +376,26 @@ function DecisionRequest({decision, onAnswer}: DecisionProps) {
   );
 }
 
-export function DecisionCard(props: DecisionProps) {
-  return <DecisionRequest key={props.decision.id} {...props} />;
+export function DecisionCards({decisions, onAnswer}: {
+  decisions: readonly PendingDecision[];
+  onAnswer: (id: string, values: string[], reason: string) => Promise<void>;
+}) {
+  const approvals = decisions.reduce((count, decision) =>
+    count + Number(decision.kind === 'approval' && decision.options.length > 0), 0);
+  const unambiguous = approvals === 1;
+  return (
+    <>
+      {decisions.map(decision => <DecisionRequest key={decision.id} decision={decision}
+        onAnswer={(values, reason) => onAnswer(decision.id, values, reason)} />)}
+      {approvals > 0 && (
+        // Keep one neutral backward Tab stop after all cards, not before another card's Skip.
+        <Text as="p" type="supporting" color="secondary" tabIndex={0} className="approval-shortcut-hint"
+          onKeyDown={unambiguous ? event => focusNumberedChoice(event, event.currentTarget.parentElement) : undefined}>
+          {unambiguous
+            ? 'Numbers stay as text while typing. Tab or Shift+Tab to this hint or a choice, press its number, then Enter.'
+            : 'Numbers stay as text while typing. Tab to a choice on the approval you want, press its number, then Enter.'}
+        </Text>
+      )}
+    </>
+  );
 }

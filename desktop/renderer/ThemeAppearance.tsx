@@ -268,9 +268,10 @@ export function ThemeAppearance() {
   return <VStack gap={3}>
     {error && <p className="preferences-error" role="alert">{error}</p>}
     {!snapshot ? !error && <Text type="supporting" role="status">Loading themes…</Text> : <>
+      <Text as="p" role="status" style={{overflowWrap: 'anywhere'}}>Active profile: {(!error && snapshot.profileName) || 'Unavailable'}</Text>
       <Selector label="Theme" value={snapshot.choices.some(choice => choice.id === snapshot.active) ? snapshot.active : 'system'}
         options={snapshot.choices.map(choice => ({value: choice.id, label: choice.name}))} width="100%" size="sm" isDisabled={busy}
-        onChange={value => {if (value && value !== snapshot.active) void apply({kind: 'select', id: value});}} />
+        onChange={value => {if (value && value !== snapshot.active) void apply({kind: 'select', id: value}, 'Theme saved.');}} />
       <CheckboxInput label="Plain background" size="sm" value={snapshot.values['window.plain'] === 'true'} isDisabled={busy}
         description="Turn off decorative backgrounds and window transparency for this profile."
         onChange={value => void apply({kind: 'plain', value})} />

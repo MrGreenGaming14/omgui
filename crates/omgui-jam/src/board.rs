@@ -25,15 +25,11 @@ impl AutoState {
             Self::Done => "done", Self::Error => "error",
         }
     }
-
-    fn parse(text: &str) -> Option<Self> {
-        [Self::Working, Self::Idle, Self::Waiting, Self::Done, Self::Error].into_iter().find(|state| state.as_str() == text)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Member {
-    pub id: String, pub label: String, pub status: Option<String>, pub state: Option<AutoState>, pub updated: i64,
+    pub id: String, pub label: String, pub status: Option<String>, pub updated: i64,
     pub node: Option<String>, pub run: Option<String>,
 }
 
@@ -57,7 +53,7 @@ pub struct Post {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct RunEntry { pub id: String, pub graph: String, pub record: String, pub layout: Option<String>, pub created: i64 }
+pub struct RunEntry { pub id: String, pub graph: String, pub status: String, pub created: i64 }
 
 /// Immutable snapshot of one board.
 #[derive(Debug)]
@@ -79,12 +75,7 @@ impl Board {
     pub fn label<'a>(&'a self, id: &'a str) -> &'a str { self.member(id).map_or(id, |member| &member.label) }
 
     pub fn live_run(&self) -> Option<&RunEntry> {
-        #[derive(serde::Deserialize)]
-        struct Status { status: crate::run::RunStatus }
-
-        self.runs.iter().rev().find(|run| serde_json::from_str::<Status>(&run.record).is_ok_and(|record| {
-            matches!(record.status, crate::run::RunStatus::Running | crate::run::RunStatus::Paused)
-        }))
+        self.runs.iter().rev().find(|run| matches!(run.status.as_str(), "running" | "paused"))
     }
 
     pub fn can_see(&self, viewer: &str, channel: &str) -> bool {
@@ -164,7 +155,7 @@ impl Board {
                         out.read.insert(id.to_owned(), read.str_items().map(str::to_owned).collect());
                     }
                     out.members.push(Member { id: id.to_owned(), label: field(node, attr::NAME).to_owned(),
-                        status: node.str_attr(attr::STATUS).map(str::to_owned), state: node.str_attr(attr::STATE).and_then(AutoState::parse),
+                        status: node.str_attr(attr::STATUS).map(str::to_owned),
                         node: node.str_attr(attr::NODE).map(str::to_owned), run: node.str_attr(attr::RUN).map(str::to_owned),
                         updated: created(node) });
                 }
@@ -176,8 +167,7 @@ impl Board {
                     posts.extend(dom.children_of_kind(node.id, K::Post).map(|post| (post, name)));
                 }
                 K::Run => out.runs.push(RunEntry { id: field(node, attr::ID).to_owned(), graph: field(node, attr::NAME).to_owned(),
-                    record: node.str_attr(attr::RECORD).unwrap_or_default().to_owned(),
-                    layout: node.str_attr(attr::LAYOUT).map(str::to_owned), created: created(node) }),
+                    status: node.str_attr(attr::STATUS).unwrap_or_default().to_owned(), created: created(node) }),
                 _ => {}
             }
         }

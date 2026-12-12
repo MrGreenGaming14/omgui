@@ -22,6 +22,9 @@ if (process.versions.electron) {
     const run = source => window.webContents.executeJavaScript(source);
     const composer = JSON.stringify('.astryx-chat-composer > :has(textarea)');
     await run('ready');
+    assert.equal(await run(`paint('.updates-count').color`), 'rgb(16, 16, 16)');
+    assert.equal(await run(`paint('.updates-count').backgroundColor`), 'rgb(238, 196, 72)');
+    assert.equal(await run(`paint('.plain-badge').color`), 'rgb(158, 158, 158)');
     assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)');
     assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(33, 43, 53)');
     assert.equal(await run(`paint('.composer-keyword-field').backgroundColor`), 'rgba(0, 0, 0, 0)');
@@ -58,6 +61,20 @@ if (process.versions.electron) {
     debuggerApi.attach();
     await debuggerApi.sendCommand('DOM.enable');
     await debuggerApi.sendCommand('CSS.enable');
+    await run(`document.fonts.load('16px "OMGUI Emoji"', '0🙂')`);
+    await run('document.fonts.ready');
+    const platformFonts = async selector => {
+      const {root} = await debuggerApi.sendCommand('DOM.getDocument');
+      const {nodeId} = await debuggerApi.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector});
+      return (await debuggerApi.sendCommand('CSS.getPlatformFontsForNode', {nodeId})).fonts;
+    };
+    const asciiFonts = await platformFonts('.ascii-fallback-probe');
+    assert.ok(asciiFonts.length > 0 && asciiFonts.every(font => !/emoji/i.test(font.familyName)),
+      'ASCII digits and punctuation must use a text font even when the emoji face is the first fallback');
+    const emojiFonts = await platformFonts('.emoji-fallback-probe');
+    assert.ok(emojiFonts.some(font => /emoji/i.test(font.familyName)), 'actual emoji must still use the emoji face');
+    const keycapFonts = await platformFonts('.keycap-fallback-probe');
+    assert.ok(keycapFonts.some(font => /emoji/i.test(font.familyName)), 'keycap emoji must still render as emoji');
     const {root} = await debuggerApi.sendCommand('DOM.getDocument');
     const {nodeId} = await debuggerApi.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector: '.tile-tab'});
     await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover']});
@@ -70,6 +87,9 @@ if (process.versions.electron) {
     assert.equal(await run(`paint('.astryx-chat-message-list').width`), '300px', 'explicit profile width wins over theme default');
 
     await run('update()');
+    assert.equal(await run(`paint('.updates-count').color`), 'rgb(255, 255, 255)');
+    assert.equal(await run(`paint('.updates-count').backgroundColor`), 'rgb(131, 103, 0)');
+    assert.equal(await run(`paint('.plain-badge').color`), 'rgb(106, 106, 106)');
     assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(86, 52, 18)');
     assert.equal(await run(`getComputedStyle(document.documentElement).colorScheme`), 'light');
     assert.equal(await run(`paint('.workspace', '::before').backgroundImage`), 'none');
@@ -95,6 +115,7 @@ if (process.versions.electron) {
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j014AAAAASUVORK5CYII=';
     await build({
       absWorkingDir: workingDir, bundle: true, target: 'es2022', platform: 'browser', jsx: 'automatic',
+      loader: {'.woff2': 'file'},
       define: {'process.env.NODE_ENV': '"production"'}, outfile: join(dir, 'fixture.js'),
       stdin: {resolveDir: workingDir, loader: 'tsx', contents: `
         import '@astryxdesign/core/reset.css';
@@ -102,6 +123,7 @@ if (process.versions.electron) {
         import '@astryxdesign/theme-neutral/theme.css';
         import {createRoot} from 'react-dom/client';
         import {flushSync} from 'react-dom';
+        import {Badge} from '@astryxdesign/core/Badge';
         import {Button} from '@astryxdesign/core/Button';
         import {ChatComposer, ChatMessageList} from '@astryxdesign/core/Chat';
         import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
@@ -127,7 +149,12 @@ if (process.versions.electron) {
               value={'Check @"a path/ultrathink" for me'} className="composer-input" readOnly />} />
           </section>
           <section className="chat-layout"><ChatMessageList>Message</ChatMessageList></section>
+          <code className="ascii-fallback-probe" style={{fontFamily: "'OMGUI Emoji', monospace"}}>c0f180de #* 123</code>
+          <span className="emoji-fallback-probe" style={{fontFamily: "'OMGUI Emoji', sans-serif"}}>🙂</span>
+          <span className="keycap-fallback-probe" style={{fontFamily: "'OMGUI Emoji', sans-serif"}}>1️⃣</span>
           <Button label="Go" variant="primary" icon={<Icon icon="search" />} />
+          <Button label="Updates" endContent={<Badge label={4} variant="warning" className="updates-count" />} />
+          <Badge label="Neutral" className="plain-badge" />
           <TextInput label="Search" />
           <CheckboxInput label="Option" value />
           <Slider label="Effort" value={50} />
@@ -138,7 +165,7 @@ if (process.versions.electron) {
         const snapshot = {revision: 'test', active: 't', variant: 'dark', choices: [], notices: [], overrides: {},
           sources: {'style.input.field.base.bg': 'Built-in (dark)', 'style.input.field.base.border': 'Built-in (dark)', 'style.input.field.focused.border': 'Profile override'},
           values: {
-            'color.ground': '#101010', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
+            'color.ground': '#10101040', 'color.warn': '#eec448', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
             'color.mention': '#1869bb', 'style.container.ground.base.bg': '#00000000',
             'text.label': '21', 'font.label.family': 'Theme Test Font', 'layout.composer.width': '420',
             'icon.set': 'custom', 'motion.shimmer.cycle': '1300', 'motion.spinner.turns': '3',
@@ -153,6 +180,7 @@ if (process.versions.electron) {
             'style.input.field.base.bg': '#222222', 'style.input.field.base.border': '#464646',
             'style.input.field.base.padding_x': '13', 'style.input.field.focused.border': '#ca7134',
             'style.check.box.selected.bg': '#287777', 'style.slider.handle.base.bg': '#445566',
+            'style.container.badge.base.fg': '#9e9e9e',
             'style.meter.danger.base.bg': '#d0647f',
           },
           assets: [{kind: 'image', name: 'test.png', url: ${JSON.stringify(png)}},
@@ -167,16 +195,17 @@ if (process.versions.electron) {
             .map(animation => animation.finished.catch(() => {})));
           return true;
         };
-        window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true'},
+        window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true',
+          'color.ground': '#ffffff', 'color.warn': '#836700'},
           assets: [{kind: 'icon', name: 'search', url: 'https://invalid.test/glyph.png'}],
-          recipeSlots: {'style.container.composer.base.bg': '#563412', 'style.container.side.base.bg': 'url(https://invalid.test/leak)'}}, root);
+          recipeSlots: {'style.container.badge.base.fg': '#6a6a6a', 'style.container.composer.base.bg': '#563412', 'style.container.side.base.bg': 'url(https://invalid.test/leak)'}}, root);
         window.restore = () => applyTheme(null, root);
         window.ready = document.fonts.load('21px "Theme Test Font"').then(() => true);
       `},
     });
     const file = join(dir, 'fixture.html');
     await writeFile(file, `<!doctype html><html lang="en" data-astryx-theme="neutral" data-theme="dark"><head>
-      <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; font-src data:">
+      <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; font-src 'self' data:">
       <link rel="stylesheet" href="fixture.css"><script defer src="fixture.js"></script></head><body><section id="root"></section></body></html>`);
     const result = spawnSync(executable, ['--disable-background-networking', fileURLToPath(import.meta.url), file], {stdio: 'inherit', timeout: 15000});
     if (result.error) throw result.error;

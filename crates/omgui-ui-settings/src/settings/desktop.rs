@@ -1,11 +1,13 @@
 use iced::widget::{column, row, rule, text_input};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_settings::app::{InteropSettings, SessionHook};
-use omgui_ui_core::app::{App, Message};
-use omgui_ui_core::shell::{self, windows::{InteropLimit, Msg, Overlay, SettingsTab, jams, parse_limit}};
+use omgui_ui_core::app::{App, FeatureMsg, Message};
+use omgui_ui_core::shell::{self, windows::{InteropLimit, Msg, Overlay, SettingsTab, parse_limit}};
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole, TextRole, sp, tokens};
 use omgui_ui_kit::widgets::{confirm, label, scrollable, text_button};
+
+use super::jams;
 
 fn own(msg: Msg) -> Message { Message::Shell(shell::Msg::Window(msg)) }
 
@@ -26,7 +28,12 @@ pub fn interop_enabled(app: &mut App, enabled: bool) -> Task<Message> {
     Task::none()
 }
 
+fn interop_restriction(app: &App, id: &str) -> Option<&'static str> {
+    app.services.harnesses.list.iter().find(|harness| harness.id == id)?.adapter.interop_restriction()
+}
+
 pub fn interop_harness(app: &mut App, harness: String, injection: bool, enabled: bool) -> Task<Message> {
+    if enabled && interop_restriction(app, &harness).is_some() { return Task::none(); }
     if injection && enabled && warns_before_inject(&harness) {
         app.shell.windows.interop_inject_pending = Some(harness);
     } else {
@@ -39,14 +46,15 @@ pub fn interop_harness(app: &mut App, harness: String, injection: bool, enabled:
 }
 
 pub fn interop_inject_answer(app: &mut App, harness: String, confirmed: bool) -> Task<Message> {
-    app.shell.windows.interop_inject_pending = None;
-    if confirmed {
+    let pending = app.shell.windows.interop_inject_pending.take();
+    if confirmed && pending.as_deref() == Some(harness.as_str()) && interop_restriction(app, &harness).is_none() {
         app.edit_config("interop settings", |config| config.interop.allow(&harness, true, true));
     }
     Task::none()
 }
 
 pub fn interop_caller_mode(app: &mut App, enabled: bool) -> Task<Message> {
+    if enabled && interop_restriction(app, "antigravity").is_some() { return Task::none(); }
     app.shell.windows.interop_caller_pending = enabled;
     if !enabled {
         app.edit_config("interop settings", |config| config.interop.follow_caller_mode("antigravity", false));
@@ -55,7 +63,9 @@ pub fn interop_caller_mode(app: &mut App, enabled: bool) -> Task<Message> {
 }
 
 pub fn interop_caller_answer(app: &mut App, confirmed: bool) -> Task<Message> {
-    if std::mem::take(&mut app.shell.windows.interop_caller_pending) && confirmed {
+    if std::mem::take(&mut app.shell.windows.interop_caller_pending) && confirmed
+        && interop_restriction(app, "antigravity").is_none()
+    {
         app.edit_config("interop settings", |config| config.interop.follow_caller_mode("antigravity", true));
     }
     Task::none()
@@ -103,32 +113,34 @@ pub fn save_interop_limits(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-pub fn edit_jam(app: &mut App, edit: jams::Edit) -> Task<Message> {
-    if matches!(edit, jams::Edit::Field(..) | jams::Edit::InheritGraphDirs(_)) {
-        app.shell.windows.jam_draft.edit(edit, &[]);
-    } else if let Some(config) = app.read_config("Jam settings") {
-        app.shell.windows.jam_draft.edit(edit, &config.jam.graph_dirs);
-    }
-    Task::none()
-}
+#[derive(Debug, Clone)]
+enum JamSettingsMsg { Edit(jams::Edit), Save, Revert }
 
-pub fn save_jams(app: &mut App) -> Task<Message> {
-    if app.shell.windows.jam_draft.is_dirty() {
-        let draft = std::mem::take(&mut app.shell.windows.jam_draft);
-        match app.edit_config("Jam settings", |config| draft.apply_app(&mut config.jam)) {
-            Some(Ok(())) => {}
-            result => {
-                if let Some(Err(error)) = result { app.notify(error); }
-                app.shell.windows.jam_draft = draft;
+impl FeatureMsg for JamSettingsMsg {
+    fn update(self, app: &mut App) -> Task<Message> {
+        match self {
+            Self::Edit(edit) => {
+                if matches!(edit, jams::Edit::Field(..) | jams::Edit::InheritGraphDirs(_)) {
+                    app.state_mut::<jams::Draft>().edit(edit, &[]);
+                } else if let Some(config) = app.read_config("Jam settings") {
+                    app.state_mut::<jams::Draft>().edit(edit, &config.jam.graph_dirs);
+                }
             }
+            Self::Save if app.state::<jams::Draft>().is_dirty() => {
+                let draft = std::mem::take(app.state_mut::<jams::Draft>());
+                match app.edit_config("Jam settings", |config| draft.apply_app(&mut config.jam)) {
+                    Some(Ok(())) => {}
+                    result => {
+                        if let Some(Err(error)) = result { app.notify(error); }
+                        *app.state_mut::<jams::Draft>() = draft;
+                    }
+                }
+            }
+            Self::Save => {}
+            Self::Revert => *app.state_mut::<jams::Draft>() = Default::default(),
         }
+        Task::none()
     }
-    Task::none()
-}
-
-pub fn revert_jams(app: &mut App) -> Task<Message> {
-    app.shell.windows.jam_draft = Default::default();
-    Task::none()
 }
 
 /// Harnesses that stay out of interop until the user turns them on and run on the
@@ -179,10 +191,19 @@ pub fn view_interop(app: &App) -> Element<'_, Message> {
         label("Tool availability is applied when a session starts. Turning off injection disables calls from existing sessions.", TextRole::Caption, Tone::Muted),
     ].spacing(sp(SpaceRole::M));
     for harness in &app.services.harnesses.list {
+        if let Some(reason) = harness.adapter.interop_restriction() {
+            controls = controls.push(column![
+                label(harness.label.clone(), TextRole::Body, Tone::Normal),
+                label(reason, TextRole::Caption, Tone::Muted),
+            ].spacing(sp(SpaceRole::Xs)));
+            continue;
+        }
         let allows = |injection| config.interop.allows(&harness.id, injection);
+        let caps = harness.adapter.capabilities();
         let control = |title, checked, injection| {
             let id = harness.id.clone();
-            iced::widget::checkbox(checked).label(title).font(tokens().font(TextRole::Body)).on_toggle_maybe((enabled && (injection || !harness.adapter.delegation_access().is_empty())).then_some(move |enabled| {
+            let supported = if injection { caps.host_tools || caps.mcp_servers } else { harness.adapter.can_be_delegation_target() };
+            iced::widget::checkbox(checked && supported).label(title).font(tokens().font(TextRole::Body)).on_toggle_maybe((enabled && supported).then_some(move |enabled| {
                 own(Msg::InteropHarness { harness: id.clone(), injection, enabled })
             }))
         };
@@ -228,6 +249,7 @@ pub fn view_interop(app: &App) -> Element<'_, Message> {
     });
     controls = controls.push(rule::horizontal(1).style(style::rule))
         .push(label("Delegation limits", TextRole::Heading, Tone::Normal))
+        .push(label("Applies to app-owned delegation, not native omp task workers. Zero blocks new work at that limit.", TextRole::Caption, Tone::Muted))
         .extend(limits)
         .push(invalid.then(|| label("Enter a non-negative whole number for each limit.", TextRole::Caption, Tone::Danger)))
         .push(text_button("Save limits", ButtonKind::Secondary, save.clone()));
@@ -242,13 +264,13 @@ pub fn view_jams(app: &App) -> Element<'_, Message> {
     let Ok(config) = app.services.config.load() else {
         return label("Jam settings could not be read.", TextRole::Body, Tone::Muted).into();
     };
-    let draft = &app.shell.windows.jam_draft;
-    let fields = jams::view_app(draft, &config.jam, |edit| own(Msg::EditJam(edit)));
+    let draft = app.state::<jams::Draft>();
+    let fields = jams::view_app(draft, &config.jam, |edit| JamSettingsMsg::Edit(edit).into());
     let error = draft.error();
     let help = label("Defaults for new runs. Projects and sessions can override these settings.", TextRole::Caption, Tone::Muted);
     let actions = row![
-        text_button("Revert", ButtonKind::Ghost, draft.is_dirty().then(|| own(Msg::RevertJams))),
-        text_button("Save", ButtonKind::Primary, (draft.is_dirty() && error.is_none()).then(|| own(Msg::SaveJams))),
+        text_button("Revert", ButtonKind::Ghost, draft.is_dirty().then(|| JamSettingsMsg::Revert.into())),
+        text_button("Save", ButtonKind::Primary, (draft.is_dirty() && error.is_none()).then(|| JamSettingsMsg::Save.into())),
     ].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let error = error.map(|error| label(error, TextRole::Caption, Tone::Danger));
     column![help, scrollable(fields).height(Fill), error, actions].spacing(sp(SpaceRole::M)).into()

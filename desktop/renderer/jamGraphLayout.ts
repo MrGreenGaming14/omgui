@@ -1,4 +1,4 @@
-import type {JamRun} from '../shared/jam';
+import type {DetailedJamRun, JamNode} from '../shared/jam';
 
 export const NODE_WIDTH = 208;
 export const NODE_HEIGHT = 92;
@@ -8,7 +8,7 @@ const LABEL_PITCH = 22;
 const RAIL_PITCH = 9;
 const RAIL_INSET = 18;
 
-type Edge = JamRun['edges'][number];
+type Edge = DetailedJamRun['edges'][number];
 type Point = {x: number; y: number};
 type Box = Point & {width: number; height: number};
 type Route = Draft & {
@@ -196,7 +196,7 @@ function routeOutside(links: Draft[], baseline: number, direction: number) {
   }
 }
 
-export function layoutJamGraph(nodes: readonly Pick<JamRun['nodes'][number], 'id'>[], edges: readonly Edge[]): GraphLayout {
+export function layoutJamGraph(nodes: readonly Pick<JamNode, 'id'>[], edges: readonly Edge[]): GraphLayout {
   const index = new Map<string, number>();
   nodes.forEach(({id}, i) => index.set(id, i));
   const links: Link[] = [];

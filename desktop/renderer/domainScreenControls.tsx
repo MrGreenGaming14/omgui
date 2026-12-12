@@ -1,0 +1,97 @@
+import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {Button} from '@astryxdesign/core/Button';
+import {VStack} from '@astryxdesign/core/Layout';
+import {Heading, Text} from '@astryxdesign/core/Text';
+import {setLaunchModelChoice} from './SessionControls';
+import './preferences.css';
+
+export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
+const POLL_MS = 1_500;
+
+/** Read in the background without replacing the focused form or its draft. */
+export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp?: () => Promise<string>, visible = true) {
+  const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
+  const [refresh, setRefresh] = useState(0);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const generation = useRef(0);
+  const revision = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    let active = true;
+    let reading = false;
+    async function read(background: boolean) {
+      if (reading) return;
+      reading = true;
+      const started = generation.current;
+      try {
+        if (background && stamp && revision.current === await stamp()) return;
+        const next = await load();
+        if (!active || started !== generation.current) return;
+        if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
+        setState({load, value: next});
+      } catch (cause) {
+        if (active && started === generation.current) {
+          setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
+        }
+      } finally { reading = false; }
+    }
+    void read(false);
+    const timer = poll ? setInterval(() => { if (!document.hidden && visibleRef.current) void read(true); }, POLL_MS) : undefined;
+    return () => { active = false; clearInterval(timer); };
+  }, [load, poll, refresh, stamp]);
+  return {
+    value: state?.load === load ? state.value : undefined,
+    error: state?.load === load ? state.error : undefined,
+    reload: () => setRefresh(current => current + 1),
+    setValue(next: T) {
+      generation.current++;
+      if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
+      setState({load, value: next});
+    },
+  };
+}
+
+export function Screen({title, children, embedded = false}: {title: string; children: ReactNode; embedded?: boolean}) {
+  const body = <><Heading level={2}>{title}</Heading>{children}</>;
+  return embedded ? body : <VStack className="preferences-panel standalone-domain" gap={3} role="region" aria-label={title}>{body}</VStack>;
+}
+
+export function Feedback({error, notice}: {error?: string; notice?: string}) {
+  return <>{error && <Text as="p" role="alert" className="preferences-error">{error}</Text>}
+    {notice && <Text as="p" role="status">{notice}</Text>}</>;
+}
+
+export function ResourceStatus({error, reload, loading}: {error?: string; reload: () => void; loading: boolean}) {
+  if (error) return <><Feedback error={error} /><Button label="Retry" size="sm" onClick={reload} /></>;
+  return loading ? <Text as="p" role="status">Loading…</Text> : null;
+}
+
+export function useApplyModel({session, harness, project}: SessionTarget) {
+  const [notice, setNotice] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setNotice(undefined); setError(undefined); }, [session, harness, project]);
+  return {
+    notice, error, busy, enabled: harness === 'omp',
+    async apply(kind: 'model' | 'role', value: string) {
+      if (harness !== 'omp' || busy) return;
+      setBusy(true);
+      setError(undefined);
+      setNotice(undefined);
+      try {
+        if (session) {
+          const warning = await window.omgui.sessionControlsSet(session, {kind, value});
+          setNotice(warning ?? `Selected ${value} for the current session.`);
+        } else {
+          setLaunchModelChoice(harness, kind, value, project);
+          setNotice(`Selected ${value} for the next omp session.`);
+        }
+      } catch (cause) { setError(String(cause)); }
+      finally { setBusy(false); }
+    },
+  };
+}
+
+export function splitSelectors(value: string) {
+  return value.split(/[\n,]/).map(item => item.trim()).filter(Boolean);
+}

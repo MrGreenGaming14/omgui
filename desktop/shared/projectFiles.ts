@@ -14,7 +14,27 @@ export type ProjectFileResult =
   | {status: 'binary' | 'tooLarge'}
   | ProjectPathError;
 
+/**
+ * Up to 64 slash-separated, project-relative regular file paths.
+ * Exact, prefix, then substring matches on basename or relative path are ranked
+ * case-insensitively, with case-sensitive lexical ties. A slash scopes the
+ * search to a project-relative folder. Build, dependency and VCS internals
+ * are not searched. `partial` distinguishes a traversal limit from the
+ * result limit; `unavailable` means the local project root could not be searched.
+ */
+export type ProjectFileSearchResult =
+  | {status: 'complete'; paths: string[]}
+  | {status: 'partial'; paths: string[]; limit: 'traversal' | 'results'}
+  | {status: 'unavailable'};
+
 const encoder = new TextEncoder();
+
+export function isProjectFileSearchQuery(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 1024 &&
+    !value.startsWith('/') && !/[\\:\p{Cc}\p{Cs}]/u.test(value) &&
+    !value.split('/').some(part => part === '.' || part === '..') &&
+    encoder.encode(value).length <= 1024;
+}
 
 export function isProjectFilePath(value: unknown): value is string[] {
   if (!Array.isArray(value) || value.length > 64) return false;

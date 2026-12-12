@@ -1,5 +1,5 @@
 //! Preference views backed by the app config and omp's own files.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,10 +7,11 @@ use std::sync::{LazyLock, Mutex};
 
 use napi::{Error, Result};
 use napi_derive::napi;
-use omgui_contracts_harness::Feature;
+use omgui_contracts_harness::{Adapter, Feature};
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
-    app::{BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
+    app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP,
+        CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
@@ -25,9 +26,22 @@ const MAX_DOCUMENTS: usize = 1024;
 // Serialize the read/compare/rename sequence between Electron requests.
 static EDITS: Mutex<()> = Mutex::new(());
 
-static NATIVE_RULE_HARNESSES: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| HARNESSES.iter()
-    .filter(|h| (h.build)(&Default::default(), None).capabilities().has(Feature::AdvisorRules))
-    .map(|h| h.id).collect());
+#[derive(Clone, Copy)]
+struct HarnessSupport { native_rules: bool, inject: bool, target: bool, restriction: Option<&'static str> }
+
+fn harness_support(adapter: &dyn Adapter) -> HarnessSupport {
+    let caps = adapter.capabilities();
+    let restriction = adapter.interop_restriction();
+    HarnessSupport {
+        native_rules: caps.has(Feature::AdvisorRules),
+        inject: restriction.is_none() && (caps.host_tools || caps.mcp_servers),
+        target: adapter.can_be_delegation_target(),
+        restriction,
+    }
+}
+
+static HARNESS_SUPPORT: LazyLock<BTreeMap<&'static str, HarnessSupport>> = LazyLock::new(|| HARNESSES.iter()
+    .map(|h| (h.id, harness_support((h.build)(&Default::default(), None).as_ref()))).collect());
 type Io<T> = io::Result<T>;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -323,7 +337,18 @@ pub(crate) async fn preferences_edit_rule(data_dir: String, project: Option<Stri
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HarnessSetting { id: &'static str, label: &'static str, app_rules: Option<bool> }
+struct HarnessSetting {
+    id: &'static str,
+    label: &'static str,
+    app_rules: Option<bool>,
+    interop_inject: Option<bool>,
+    interop_target: Option<bool>,
+    interop_restriction: Option<&'static str>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Limits<T> { depth: T, children: T, live: T }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -332,12 +357,15 @@ struct Settings<'a> {
     color_scheme: Option<ColorScheme>,
     reduce_motion: Option<bool>,
     chat_line_length: Option<u16>,
+    chat_text_size: u16,
+    composer_glow: &'a ComposerGlowSettings,
     busy_message_mode: BusySendMode,
     interop_enabled: bool,
+    interop_limits: Limits<String>,
     harnesses: Vec<HarnessSetting>,
 }
 
-fn store(dir: &Path) -> Result<ConfigStore> {
+pub(crate) fn store(dir: &Path) -> Result<ConfigStore> {
     let store = ConfigStore::in_dir(dir);
     entry(store.path(), false).map_err(|e| operation_error("Check app config", e))?;
     Ok(store)
@@ -349,12 +377,14 @@ fn load(store: &ConfigStore) -> Result<Config> {
 
 fn settings(lease: &Lease, config: &Config) -> Result<String> {
     let harnesses = HARNESSES.iter().map(|h| {
-        let adapter = lease.app().and_then(|app| app.adapter(h.id));
-        let native_rules = adapter.map_or_else(|| NATIVE_RULE_HARNESSES.contains(h.id),
-            |a| a.capabilities().has(Feature::AdvisorRules));
+        let support = lease.app().and_then(|app| app.adapter(h.id))
+            .map_or_else(|| HARNESS_SUPPORT[h.id], |adapter| harness_support(adapter.as_ref()));
         HarnessSetting {
             id: h.id, label: h.label,
-            app_rules: (!native_rules).then(|| config.interop.hook(h.id, SessionHook::Rules)),
+            app_rules: (!support.native_rules).then(|| config.interop.hook(h.id, SessionHook::Rules)),
+            interop_inject: support.inject.then(|| config.interop.allows(h.id, true)),
+            interop_target: support.target.then(|| config.interop.allows(h.id, false)),
+            interop_restriction: support.restriction,
         }
     }).collect();
     encode(Settings {
@@ -362,8 +392,15 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
         color_scheme: config.color_scheme,
         reduce_motion: config.reduce_motion,
         chat_line_length: config.chat_line_length,
+        chat_text_size: config.chat_text_size,
+        composer_glow: &config.composer_glow,
         busy_message_mode: config.busy_message_mode,
         interop_enabled: config.interop.enabled,
+        interop_limits: Limits {
+            depth: config.interop.max_depth.to_string(),
+            children: config.interop.max_children.to_string(),
+            live: config.interop.max_live.to_string(),
+        },
         harnesses,
     })
 }
@@ -374,6 +411,19 @@ pub(crate) async fn preferences_settings(data_dir: String) -> Result<String> {
     blocking(move || settings(&lease, &load(&store(lease.data_dir())?)?)).await
 }
 
+// Unlike hand-written TOML, a replacement from the renderer must be complete.
+#[derive(Deserialize)]
+#[serde(remote = "ComposerGlowSettings", deny_unknown_fields)]
+struct GlowEdit {
+    enabled: bool,
+    working: bool,
+    voice: bool,
+    waiting: bool,
+    palette: ComposerGlowPalette,
+    colors: [String; 3],
+    source: ComposerGlowSource,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Setting {
@@ -381,8 +431,12 @@ enum Setting {
     ColorScheme { value: Option<ColorScheme> },
     ReduceMotion { value: Option<bool> },
     ChatLineLength { value: Option<u16> },
+    ChatTextSize { value: u16 },
+    ComposerGlow { #[serde(with = "GlowEdit")] value: ComposerGlowSettings },
     BusyMessageMode { value: BusySendMode },
     InteropEnabled { value: bool },
+    InteropHarness { harness: String, injection: bool, value: bool },
+    InteropLimits { value: Limits<String> },
     AppRules { harness: String, value: bool },
 }
 
@@ -400,8 +454,15 @@ fn set_key(doc: &mut dyn TableLike, keys: &[&str], new: Option<Item>) -> Result<
         inline = child.is_inline_table();
         table = child.as_table_like_mut().ok_or_else(|| Error::from_reason(format!("{parent} is not a settings table")))?;
     }
-    if let Some(new) = new {
-        if let Some(old) = table.get_mut(key) { *old = new; } else { table.insert(key, new); }
+    if let Some(mut new) = new {
+        if let Some(old) = table.get_mut(key) {
+            if let (Some(before), Some(after)) = (old.as_value_mut(), new.as_value_mut()) {
+                std::mem::swap(before.decor_mut(), after.decor_mut());
+            }
+            *old = new;
+        } else {
+            table.insert(key, new);
+        }
     } else {
         table.remove(key);
     }
@@ -409,10 +470,10 @@ fn set_key(doc: &mut dyn TableLike, keys: &[&str], new: Option<Item>) -> Result<
 }
 
 fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
-    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    let mut snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
     let mut config = load(store)?;
-    let edit = |keys: &[&str], item| -> Result<()> {
-        write_setting(snapshot, keys, item)
+    let mut edit = |keys: &[&str], item| -> Result<()> {
+        write_settings(&mut snapshot, [(keys, item)])
     };
     match setting {
         Setting::DefaultHarness { value: id } => {
@@ -437,6 +498,39 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             if config.chat_line_length != length { edit(&["chat_line_length"], length.map(|length| value(i64::from(length))))?; }
             config.chat_line_length = length;
         }
+        Setting::ChatTextSize { value: size } => {
+            if !valid_chat_text_size(size) {
+                return Err(Error::from_reason(format!(
+                    "Chat text size must be a multiple of {CHAT_TEXT_SIZE_STEP} between {CHAT_TEXT_SIZE_MIN} and {CHAT_TEXT_SIZE_MAX}")));
+            }
+            if config.chat_text_size != size {
+                edit(&["chat_text_size"], (size != CHAT_TEXT_SIZE_DEFAULT).then(|| value(i64::from(size))))?;
+            }
+            config.chat_text_size = size;
+        }
+        Setting::ComposerGlow { value: glow } => {
+            if !glow.valid_colors() {
+                return Err(Error::from_reason("Composer glow requires three #RRGGBB colors"));
+            }
+            let old = &config.composer_glow;
+            if *old != glow {
+                let mut fields = toml_edit::ser::to_document(&glow)
+                    .map_err(|e| operation_error("Encode composer glow", e))?;
+                let default = ComposerGlowSettings::default();
+                let changes: [(&[&str], bool, bool); 7] = [
+                    (&["composer_glow", "enabled"], old.enabled != glow.enabled, glow.enabled == default.enabled),
+                    (&["composer_glow", "working"], old.working != glow.working, glow.working == default.working),
+                    (&["composer_glow", "voice"], old.voice != glow.voice, glow.voice == default.voice),
+                    (&["composer_glow", "waiting"], old.waiting != glow.waiting, glow.waiting == default.waiting),
+                    (&["composer_glow", "palette"], old.palette != glow.palette, glow.palette == default.palette),
+                    (&["composer_glow", "colors"], old.colors != glow.colors, glow.colors == default.colors),
+                    (&["composer_glow", "source"], old.source != glow.source, glow.source == default.source),
+                ];
+                write_settings(&mut snapshot, changes.into_iter().filter(|(_, changed, _)| *changed)
+                    .map(|(path, _, reset)| (path, if reset { None } else { fields.remove(path[1]) })))?;
+                config.composer_glow = glow;
+            }
+        }
         Setting::BusyMessageMode { value: mode } => {
             if config.busy_message_mode != mode {
                 edit(&["busy_message_mode"], (mode == BusySendMode::Steer).then(|| value("steer")))?;
@@ -447,9 +541,44 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             if config.interop.enabled != enabled { edit(&["interop", "enabled"], (!enabled).then(|| value(false)))?; }
             config.interop.enabled = enabled;
         }
+        Setting::InteropHarness { harness, injection, value: enabled } => {
+            let field = if injection { "inject" } else { "target" };
+            let support = HARNESS_SUPPORT.get(harness.as_str()).ok_or_else(|| Error::from_reason("Unknown harness"))?;
+            if !(if injection { support.inject } else { support.target }) {
+                return Err(Error::from_reason(support.restriction.unwrap_or(
+                    if injection { "This harness does not accept session tools." } else { "This harness does not support delegated access." })));
+            }
+            if config.interop.allows(&harness, injection) != enabled {
+                config.interop.allow(&harness, injection, enabled);
+                let policy = config.interop.harness.get(&harness);
+                let flag = policy.and_then(|policy| if injection { policy.inject } else { policy.target });
+                edit(&["interop", "harness", &harness, field], flag.map(value))?;
+            }
+        }
+        Setting::InteropLimits { value: limits } => {
+            let parse = |input: &str| -> Result<usize> {
+                input.trim().parse::<i64>().ok().and_then(|number| usize::try_from(number).ok())
+                    .ok_or_else(|| Error::from_reason("Each delegation limit must be a non-negative whole number."))
+            };
+            let depth = parse(&limits.depth)?;
+            let children = parse(&limits.children)?;
+            let live = parse(&limits.live)?;
+            let changes: [(&[&str], usize, usize); 3] = [
+                (&["interop", "max_depth"], config.interop.max_depth, depth),
+                (&["interop", "max_children"], config.interop.max_children, children),
+                (&["interop", "max_live"], config.interop.max_live, live),
+            ];
+            if changes.iter().any(|(_, old, new)| old != new) {
+                write_settings(&mut snapshot, changes.into_iter()
+                    .filter(|(_, old, new)| old != new).map(|(path, _, new)| (path, Some(value(new as i64)))))?;
+            }
+            config.interop.max_depth = depth;
+            config.interop.max_children = children;
+            config.interop.max_live = live;
+        }
         Setting::AppRules { harness, value: enabled } => {
-            if !HARNESSES.iter().any(|h| h.id == harness) { return Err(Error::from_reason("Unknown harness")); }
-            if NATIVE_RULE_HARNESSES.contains(harness.as_str()) {
+            let support = HARNESS_SUPPORT.get(harness.as_str()).ok_or_else(|| Error::from_reason("Unknown harness"))?;
+            if support.native_rules {
                 return Err(Error::from_reason("This harness reads rules natively"));
             }
             if config.interop.hook(&harness, SessionHook::Rules) != enabled {
@@ -466,21 +595,27 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
 // The typed store provides the current values and shared schema validation; only
 // the selected setting is patched in its current on-disk snapshot.
 fn write_setting(mut snapshot: Snapshot, keys: &[&str], item: Option<Item>) -> Result<()> {
+    write_settings(&mut snapshot, [(keys, item)])
+}
+
+fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIterator<Item = (&'a [&'a str], Option<Item>)>) -> Result<()> {
     let mut doc = snapshot.text().map_err(|e| operation_error("Read app config", e))?
         .parse::<DocumentMut>().map_err(|e| operation_error("Read app config", e))?;
     if snapshot.contents().is_none() { doc["version"] = value(i64::from(CURRENT_VERSION)); }
-    if item.is_none() {
-        // toml_edit attaches preceding comments to the following key. Resetting
-        // a preference removes the key, not the user's standalone comments.
-        let (leaf, path) = keys.split_last().expect("nonempty setting path");
-        let table = path.iter().try_fold(doc.as_table() as &dyn TableLike,
-            |table, key| table.get(key)?.as_table_like());
-        if let Some(prefix) = table.and_then(|t| t.key(leaf)).and_then(|k| k.leaf_decor().prefix())
-            .and_then(|raw| raw.as_str()).filter(|s| s.contains('#')) {
-            doc.set_trailing(format!("{}{prefix}", doc.trailing().as_str().unwrap_or("")));
+    for (keys, item) in changes {
+        if item.is_none() {
+            // toml_edit attaches preceding comments to the following key. Resetting
+            // a preference removes the key, not the user's standalone comments.
+            let (leaf, path) = keys.split_last().expect("nonempty setting path");
+            let table = path.iter().try_fold(doc.as_table() as &dyn TableLike,
+                |table, key| table.get(key)?.as_table_like());
+            if let Some(prefix) = table.and_then(|t| t.key(leaf)).and_then(|k| k.leaf_decor().prefix())
+                .and_then(|raw| raw.as_str()).filter(|s| s.contains('#')) {
+                doc.set_trailing(format!("{}{prefix}", doc.trailing().as_str().unwrap_or("")));
+            }
         }
+        set_key(doc.as_table_mut(), keys, item)?;
     }
-    set_key(doc.as_table_mut(), keys, item)?;
     entry(snapshot.path(), false).map_err(|e| operation_error("Check app config", e))?;
     snapshot.save_checked(doc.to_string().as_bytes()).map_err(|e| operation_error("Save app config", e))
 }
@@ -490,6 +625,55 @@ pub(crate) fn clear_legacy_color_scheme(data_dir: &Path) -> Result<()> {
     let _edit = EDITS.lock().expect("preferences edit lock poisoned");
     edit_setting(&store(data_dir)?, Setting::ColorScheme { value: None })?;
     Ok(())
+}
+
+pub(crate) fn set_harness_default(data_dir: &Path, id: &str) -> Result<()> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    edit_setting(&store(data_dir)?, Setting::DefaultHarness { value: id.to_owned() })?;
+    Ok(())
+}
+
+/// The Surfaces tile's browser capture, shared with the Rust app's `[surfaces]` settings.
+pub(crate) fn browser_capture(data_dir: &Path) -> Result<BrowserCapture> {
+    Ok(load(&store(data_dir)?)?.surfaces.browser_capture)
+}
+
+pub(crate) fn set_browser_capture(data_dir: &Path, capture: BrowserCapture) -> Result<()> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    if load(&store)?.surfaces.browser_capture == capture { return Ok(()); }
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    let item = (capture == BrowserCapture::VirtualDisplay).then(|| value("virtual-display"));
+    write_setting(snapshot, &["surfaces", "browser_capture"], item)
+}
+
+pub(crate) fn set_harness_executable(data_dir: &Path, id: &str, executable: Option<&Path>) -> Result<()> {
+    if !HARNESSES.iter().any(|h| h.id == id) {
+        return Err(Error::from_reason("Unknown harness"));
+    }
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    let item = executable
+        .map(|path| {
+            let text = path.to_str().ok_or_else(|| Error::from_reason("Executable path must be valid UTF-8"))?;
+            Ok::<_, Error>(value(text))
+        })
+        .transpose()?;
+    write_setting(snapshot, &["harness", "executables", id], item)
+}
+
+pub(crate) fn set_active_profile(data_dir: &Path, slug: &str) -> Result<()> {
+    if !omgui_settings::app::valid_slug(slug) || slug.len() > 128 {
+        return Err(Error::from_reason("Invalid profile slug"));
+    }
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    if load(&store)?.profile == slug {
+        return Ok(());
+    }
+    write_setting(snapshot, &["profile"], Some(value(slug)))
 }
 
 #[napi]
@@ -571,6 +755,12 @@ fn edit_pins(data_dir: &Path, project: bool, edit: impl FnOnce(&mut BTreeSet<Str
     Ok(())
 }
 
+pub(crate) fn edit_app_config<R>(data_dir: &Path, change: impl FnOnce(&mut Config) -> R) -> Result<R> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    store.edit(change).map_err(|e| operation_error("Save app config", e))
+}
+
 #[napi]
 pub(crate) async fn preferences_tools(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -594,7 +784,7 @@ struct Role<'a> { role: &'a str, #[serde(flatten)] selectors: Selectors }
 #[serde(deny_unknown_fields)]
 struct RoleEdit { role: String, before: Selectors, after: Selectors }
 
-fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
+pub(crate) fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
     let config = load(&store(lease.data_dir())?)?;
     let executable = config.harness.executable(omp::HARNESS).unwrap_or_else(|| Path::new("omp"));
     Ok(OmpLaunch { executable: executable.to_path_buf().into(), ..OmpLaunch::default() })

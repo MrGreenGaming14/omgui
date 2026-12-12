@@ -1,12 +1,12 @@
 import type {ProjectDiff} from './projectDiff';
-import type {ProjectDirectoryResult, ProjectFileResult} from './projectFiles';
-import {isProjectFilePath} from './projectFiles';
+import {isProjectFilePath, isProjectFileSearchQuery, type ProjectDirectoryResult, type ProjectFileResult, type ProjectFileSearchResult} from './projectFiles';
 import {assertTerminalCommand, type TerminalSnapshot} from './projectTerminal';
 import {parseSessionId, request} from './ipc';
 
 export interface ProjectToolsApi {
   listProjectFiles(session: string, segments: string[]): Promise<ProjectDirectoryResult>;
   readProjectFile(session: string, segments: string[]): Promise<ProjectFileResult>;
+  searchProjectFiles(session: string, query: string): Promise<ProjectFileSearchResult>;
   projectDiff(session: string): Promise<ProjectDiff>;
   terminalStart(session: string, handle: string): Promise<TerminalSnapshot>;
   terminalRead(session: string, handle: string): Promise<TerminalSnapshot>;
@@ -33,6 +33,10 @@ export const projectToolsRequests = {
     const target = fileTarget(args);
     if (!target[1].length) throw new TypeError('Choose a project file');
     return target;
+  }),
+  searchProjectFiles: request<[string, string]>('searchProjectFiles', 2, ([session, query]) => {
+    if (!isProjectFileSearchQuery(query)) throw new TypeError('Invalid project file search query');
+    return [parseSessionId(session), query];
   }),
   projectDiff: request<[string]>('projectDiff', 1, ([id]) => [parseSessionId(id)]),
   terminalStart: request('terminalStart', 2, terminalTarget),

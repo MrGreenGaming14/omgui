@@ -5,6 +5,8 @@ mod endpoint;
 mod mcp_backend;
 mod mcp_surface;
 mod tools;
+#[cfg(test)]
+mod tests;
 #[cfg(feature = "remote-video")]
 mod video;
 
@@ -24,10 +26,11 @@ use omgui_contracts_base::tools::ToolSpec;
 use omgui_mcp::Manager;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 
 #[derive(Clone, Debug)]
 pub struct HubConfig {
@@ -156,6 +159,38 @@ pub enum HubEvent {
     Show { path: PathBuf, owner: Option<String> },
 }
 
+/// Which owners may still open surfaces: retirement is final for a session, and closing
+/// is final for the hub, so a late open can never resurrect a deleted or shut-down owner.
+#[derive(Default)]
+struct Admission {
+    closed: bool,
+    retired: HashSet<String>,
+    /// Admitted opens per owner (`None` is a shared open), and in total.
+    pending: HashMap<Option<String>, usize>,
+    total: usize,
+}
+
+/// One admitted open; retiring its owner waits for this to drop.
+struct Admit<'a> {
+    hub: &'a SurfaceHub,
+    owner: Option<String>,
+}
+
+impl Drop for Admit<'_> {
+    fn drop(&mut self) {
+        let mut admission = self.hub.admission.locked();
+        if let Some(count) = admission.pending.get_mut(&self.owner) {
+            *count -= 1;
+            if *count == 0 {
+                admission.pending.remove(&self.owner);
+            }
+        }
+        admission.total = admission.total.saturating_sub(1);
+        drop(admission);
+        self.hub.admission_changed();
+    }
+}
+
 pub struct SurfaceHub {
     config: HubConfig,
     tool_input_seq: AtomicU64,
@@ -164,6 +199,10 @@ pub struct SurfaceHub {
     vnc: RfbServer,
     mcp: McpBackend,
     open: Mutex<Vec<Opened>>,
+    admission: Mutex<Admission>,
+    admission_changed: watch::Sender<u64>,
+    /// Per-endpoint reservations, so one handshake at a time owns a VNC address's credentials.
+    vm_slots: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     events: broadcast::Sender<HubEvent>,
     #[cfg(feature = "remote-video")]
     video: RemoteVideo,
@@ -180,6 +219,9 @@ impl SurfaceHub {
             vnc: RfbServer::default(),
             mcp: McpBackend::default(),
             open: Mutex::new(Vec::new()),
+            admission: Mutex::default(),
+            admission_changed: watch::channel(0).0,
+            vm_slots: Mutex::default(),
             events: broadcast::channel(64).0,
             config,
         })
@@ -197,16 +239,73 @@ impl SurfaceHub {
         let _ = self.events.send(event);
     }
 
+    fn admission_changed(&self) {
+        self.admission_changed.send_modify(|version| *version += 1);
+    }
+
+    /// Admits one open for `owner`; the returned guard keeps retirement and shutdown waiting.
+    fn admit(&self, owner: Option<&str>) -> Result<Admit<'_>> {
+        let mut admission = self.admission.locked();
+        if admission.closed {
+            return Err(Error::new(Errc::Closed, "the surface hub is closed"));
+        }
+        if let Some(owner) = owner
+            && admission.retired.contains(owner)
+        {
+            return Err(Error::new(Errc::Rejected, format!("session {owner} has no surfaces to open")));
+        }
+        *admission.pending.entry(owner.map(str::to_owned)).or_default() += 1;
+        admission.total += 1;
+        Ok(Admit { hub: self, owner: owner.map(str::to_owned) })
+    }
+
+    async fn wait_until(&self, done: impl Fn(&Admission) -> bool) {
+        let mut changed = self.admission_changed.subscribe();
+        while !done(&self.admission.locked()) {
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Refuses later opens for a deleted session and waits for its admitted ones to settle.
+    pub async fn retire_owner(&self, owner: &str) {
+        self.admission.locked().retired.insert(owner.to_owned());
+        self.admission_changed();
+        self.wait_until(|admission| !admission.pending.get(&Some(owner.to_owned())).is_some_and(|count| *count > 0)).await;
+    }
+
+    /// Refuses every later open and waits for the admitted ones, so a shutdown sweep is final.
+    pub async fn close_admission(&self) {
+        self.admission.locked().closed = true;
+        self.admission_changed();
+        self.wait_until(|admission| admission.total == 0).await;
+    }
+
+    /// The reservation for a VNC endpoint: one handshake owns it from credential change to registration.
+    fn vm_slot(&self, address: &str) -> Arc<AsyncMutex<()>> {
+        let mut slots = self.vm_slots.locked();
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        if let Some(slot) = slots.get(address).and_then(Weak::upgrade) {
+            return slot;
+        }
+        let slot = Arc::new(AsyncMutex::new(()));
+        slots.insert(address.to_owned(), Arc::downgrade(&slot));
+        slot
+    }
+
     pub fn tools(self: &Arc<Self>) -> Vec<ToolSpec> {
         tools::scoped(self, None)
     }
 
     pub async fn open_browser(&self, url: &str, owner: Option<String>) -> Result<Opened> {
+        let _admitted = self.admit(owner.as_deref())?;
         let tab = self.browser.open_tab(url, &self.config).await?;
         Ok(self.register(Opened::new(tab, Origin::Browser, owner)))
     }
 
     pub async fn open_document(&self, path: &Path, owner: Option<String>) -> Result<Opened> {
+        let _admitted = self.admit(owner.as_deref())?;
         let document = self.docs.open_file(path).await?;
         Ok(self.register(Opened::new(Arc::new(document), Origin::Document, owner)))
     }
@@ -222,7 +321,25 @@ impl SurfaceHub {
         }
     }
 
+    /// The surface a VNC address would open, before any credentials are stored for it.
+    pub fn vm_uri(&self, address: &str) -> Result<SurfaceUri> {
+        self.vnc.uri(address)
+    }
+
     pub async fn open_vm(&self, address: &str, password: Option<String>, owner: Option<String>) -> Result<Opened> {
+        let uri = self.vnc.uri(address)?;
+        // One reservation per endpoint: a pending handshake keeps its credentials until it
+        // registers, so another session can't slip a password change in between.
+        let slot = self.vm_slot(uri.name());
+        let _handshake = slot.lock_owned().await;
+        let _admitted = self.admit(owner.as_deref())?;
+        // Another session's desktop keeps its credentials: refuse before `add` stores them.
+        if let Some(existing) = self.opened(&uri) {
+            if !visible_to(existing.owner.as_deref(), owner.as_deref()) {
+                return Err(Error::new(Errc::Rejected, format!("{uri} belongs to another session")));
+            }
+            return Ok(existing);
+        }
         let uri = self.vnc.add(address, password)?;
         self.open(&uri, owner).await
     }
@@ -232,6 +349,7 @@ impl SurfaceHub {
     }
 
     pub async fn open(&self, uri: &SurfaceUri, owner: Option<String>) -> Result<Opened> {
+        let _admitted = self.admit(owner.as_deref())?;
         if let Some(opened) = self.opened(uri) {
             return Ok(opened);
         }

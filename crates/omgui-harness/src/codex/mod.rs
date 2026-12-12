@@ -5,10 +5,10 @@ pub mod rollout;
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, MessageStatus, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::workload::{Owner, track_tokio};
@@ -246,13 +246,13 @@ fn mcp_overrides(config: &SessionConfig) -> Vec<String> {
 }
 
 fn turn_input(prompt: &Prompt) -> Json {
-    let text = |text: String| json!({ "type": "text", "text": text, "text_elements": [] });
-    let mut input = vec![text(prompt.text.clone())];
+    let text = |text: &str| json!({ "type": "text", "text": text, "text_elements": [] });
+    let mut input = vec![text(&prompt.model_text())];
     for attachment in &prompt.attachments {
         let path = attachment.path.to_string_lossy();
         input.push(match attachment.image_mime().is_some() {
             true => json!({ "type": "localImage", "path": path }),
-            false => text(format!("Attached file: {path}")),
+            false => text(&format!("Attached file: {path}")),
         });
     }
     Json::Array(input)
@@ -306,6 +306,8 @@ impl CodexSession {
         open: Open<'_>,
         attach: impl FnOnce(&str, Option<&str>, &DomWriter) -> Result<Mapper>,
     ) -> Result<Self> {
+        // Codex has no verified launch that runs a sandbox worker without host tools or settings.
+        refuse_sandbox_launch("Codex", &config)?;
         let boot = async move {
             let mut command = crate::kit::proc::session_command(&config, &adapter.executable);
             command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
@@ -386,6 +388,45 @@ impl HarnessSession for CodexSession {
             Err(error) => m.turn_rejected(&error.msg, w),
         }).map_err(DeliveryError::Uncertain)?;
         outcome.map(drop).map_err(DeliveryError::Uncertain)
+    }
+
+    async fn steer_with_delivery(&self, turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
+        use DeliveryError::{Rejected, Uncertain};
+        let input = turn_input(&prompt);
+        let (node, expected, reply) = self.shared.mapped(|m, w| {
+            let expected = m.steer_turn(turn)?.to_owned();
+            // Anchor the journal entry before native item events can overtake the
+            // acknowledgment. Retain its original text and editor attachments.
+            let attrs = [(attr::ROLE, Role::User.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::BY, prompt.by.as_str())];
+            let node = w.commit(prompt.journal_message(turn, attrs)?)?;
+            let params = json!({ "threadId": self.thread_id, "expectedTurnId": expected, "input": input });
+            let reply = match self.rpc.begin_request_as(self.rpc.next_id().into(), "turn/steer", params) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    w.remove(node)?;
+                    return Err(error.into());
+                }
+            };
+            Ok((node, expected, reply))
+        }).map_err(Rejected)?;
+        let delivery = match reply.await {
+            Ok(value) if str_at(&value, "turnId") == Some(expected.as_str()) => Ok(()),
+            Ok(_) => Err(Uncertain(Error::new(Errc::Protocol, "Codex did not confirm the expected steering turn"))),
+            Err(RpcError::Command { code, message, .. }) => {
+                if code.as_deref() == Some("-32601") {
+                    Err(Rejected(Error::new(Errc::Unsupported, "This Codex version does not support steering. Use Queue to send after the turn ends.")))
+                } else {
+                    Err(Rejected(Error::new(Errc::Rejected, format!("Codex did not accept the steer: {message}"))))
+                }
+            }
+            Err(error) => Err(Uncertain(error.into())),
+        };
+        self.shared.mapped(|_, w| match &delivery {
+            Ok(()) => w.set(node, attr::STATUS, MessageStatus::Done),
+            Err(Rejected(_)) => w.remove(node),
+            Err(Uncertain(_)) => w.set(node, attr::STATUS, MessageStatus::Error),
+        }).map_err(Uncertain)?;
+        delivery
     }
 
     async fn interrupt(&self) -> Result<()> {

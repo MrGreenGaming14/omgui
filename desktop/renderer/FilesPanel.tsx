@@ -10,6 +10,8 @@ const listStyle: CSSProperties = {margin: 0, listStyle: 'none'};
 const nestedListStyle: CSSProperties = {
   ...listStyle, marginInlineStart: 'var(--spacing-2)', borderInlineStart: 'thin solid var(--color-border)',
 };
+// Each wrapper may shrink below its longest name, so a row ends in an ellipsis instead of widening the panel.
+const fillStyle: CSSProperties = {minInlineSize: 0};
 const nameButtonStyle: CSSProperties = {maxInlineSize: '100%'};
 const previewStyle: CSSProperties = {
   whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflow: 'auto', maxBlockSize: '40vh', margin: 0,
@@ -32,7 +34,7 @@ function Folder({name, parent, ...browse}: Browse & {name: string; parent: strin
     <Button label={name} aria-label={name} size="sm" variant="ghost" aria-expanded={!!path}
       style={nameButtonStyle} icon={<Text aria-hidden="true" color="inherit">{path ? '▾' : '▸'}</Text>}
       onClick={() => setPath(current => current ? undefined : [...parent, name])}>
-      <Text dir="auto" color="inherit" maxLines={1} hasTruncateTooltip={false}>{name}</Text>
+      <Text dir="auto" color="inherit" maxLines={1}>{name}</Text>
     </Button>
     {path && <Directory {...browse} path={path} />}
   </>;
@@ -75,12 +77,12 @@ function FileRow({name, directory, parent, session, onOpen}: Browse & {name: str
     ? <Folder name={name} parent={parent} session={session} onOpen={onOpen} />
     : <Button label={name} aria-label={name} size="sm" variant="ghost" style={nameButtonStyle}
       onClick={() => onOpen([...parent, name])}>
-      <Text dir="auto" color="inherit" maxLines={1} hasTruncateTooltip={false}>{name}</Text>
+      <Text dir="auto" color="inherit" maxLines={1}>{name}</Text>
     </Button>}
   </li>;
 }
 
-function Preview({session, path}: {session: string; path: string[]}) {
+export function ProjectFilePreview({session, path}: {session: string; path: string[]}) {
   const [result, setResult] = useState<ProjectFileResult>();
   useEffect(() => {
     let current = true;
@@ -107,13 +109,14 @@ function Preview({session, path}: {session: string; path: string[]}) {
 
 export function FilesPanel({session, project}: {session: string; project: string}) {
   const [selection, setSelection] = useState<{path: string[]; version: number}>();
-  return <VStack as="section" aria-label="Project files" width="100%" minHeight={0} isScrollable padding={3} gap={2}>
+  return <VStack as="section" aria-label="Project files" width="100%" minHeight={0} isScrollable padding={3} gap={2}
+    style={fillStyle}>
     <Text as="p" type="supporting" color="secondary" wordBreak="break-all">Files for {project}</Text>
-    <VStack isScrollable minHeight={0} style={selection ? {maxBlockSize: '45%'} : undefined}>
+    <VStack isScrollable minHeight={0} style={selection ? {...fillStyle, maxBlockSize: '45%'} : fillStyle}>
       <Directory session={session} path={rootPath}
         onOpen={path => setSelection(previous => ({path, version: (previous?.version ?? 0) + 1}))} />
     </VStack>
-    {selection ? <Preview key={selection.version} session={session} path={selection.path} />
+    {selection ? <ProjectFilePreview key={selection.version} session={session} path={selection.path} />
       : <Text as="p" type="supporting" color="secondary">Select a file to preview its text.</Text>}
   </VStack>;
 }

@@ -1,18 +1,42 @@
-import type {OmguiApi, SendOutcome} from '../shared/api';
+import type {OmguiApi, PromptFile, SendOutcome} from '../shared/api';
 import {parseSend} from '../shared/ipc';
 import type {BusySendMode} from '../shared/preferences';
 import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
+import {
+  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, PNG_SIGNATURE, validatePromptFileName,
+} from '../shared/promptFiles';
 
 export type DraftImage = {number: number; file: File};
+export type DraftFile = {id: number; file: File};
 
 export interface Draft {
   text: string;
   // Retain recent inactive bindings for native undo without reusing evicted numbers.
   images: DraftImage[];
   lastImage: number;
+  files: DraftFile[];
+  lastFile: number;
 }
 
-export const emptyDraft: Draft = {text: '', images: [], lastImage: 0};
+export const emptyDraft: Draft = {text: '', images: [], lastImage: 0, files: [], lastFile: 0};
+
+export function hasDraftContent(draft: Draft): boolean {
+  return Boolean(draft.text.trim() || draft.files.length);
+}
+
+export function unavailableOmpSessionCommand(text: string): string | undefined {
+  return /^\s*(\/(?:resume|branch))(?=\s|$)/.exec(text)?.[1];
+}
+
+export async function isPngFile(file: File): Promise<boolean> {
+  if (file.size < PNG_SIGNATURE.length) return false;
+  try {
+    const header = new Uint8Array(await file.slice(0, PNG_SIGNATURE.length).arrayBuffer());
+    return hasPngSignature(header);
+  } catch {
+    return false;
+  }
+}
 
 export const imageTokenSource = String.raw`\[Image #([0-9]+)\]`;
 const imagePattern = new RegExp(imageTokenSource, 'g');
@@ -80,6 +104,36 @@ function imageLimit(images: DraftImage[]) {
   }
 }
 
+function fileLimit(files: DraftFile[]) {
+  if (files.length > MAX_PROMPT_FILES) return `Attach at most ${MAX_PROMPT_FILES} files per message.`;
+  if (files.reduce((size, {file}) => size + file.size, 0) > MAX_PROMPT_FILE_BYTES) {
+    return `Attached files must total at most ${MAX_PROMPT_FILE_BYTES / 1024 ** 2} MiB.`;
+  }
+  for (const {file} of files) {
+    const error = validatePromptFileName(file.name);
+    if (error) return `${file.name || 'Unnamed file'}: ${error}`;
+  }
+}
+
+export function addFiles(draft: Draft, files: File[]) {
+  if (!files.length) return {draft};
+  const used = new Set(draft.files.map(entry => entry.id));
+  let id = draft.lastFile;
+  const added = files.map(file => {
+    do { id++; } while (used.has(id));
+    return {id, file};
+  });
+  const combined = [...draft.files, ...added];
+  const warning = fileLimit(combined);
+  if (warning) return {warning};
+  return {draft: {...draft, files: combined, lastFile: id}};
+}
+
+export function removeFile(draft: Draft, id: number): Draft {
+  const files = draft.files.filter(entry => entry.id !== id);
+  return files.length === draft.files.length ? draft : {...draft, files};
+}
+
 export function pasteImages(draft: Draft, files: File[], start: number, end: number) {
   const used = occupiedNumbers(draft);
   let number = draft.lastImage;
@@ -92,6 +146,7 @@ export function pasteImages(draft: Draft, files: File[], start: number, end: num
   const prefix = start === end && start > 0 && !/\s/u.test(draft.text[start - 1]) ? ' ' : '';
   const inserted = `${prefix}${added.map(image => imageToken(image.number)).join(' ')} `;
   const next = {
+    ...draft,
     text: draft.text.slice(0, start) + inserted + draft.text.slice(end),
     images: [...draft.images, ...added],
     lastImage: number,
@@ -140,15 +195,28 @@ export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
     const replacement = renamed.get(image.number);
     return replacement === undefined ? image : {...image, number: replacement};
   }) : unsent.images;
+  const sentFileIds = new Set(sent.files.map(file => file.id));
+  let fileId = Math.max(sent.lastFile, unsent.lastFile);
+  const unsentFiles = unsent.files.map(entry => {
+    if (!sentFileIds.has(entry.id)) return entry;
+    do { fileId++; } while (sentFileIds.has(fileId));
+    sentFileIds.add(fileId);
+    return {...entry, id: fileId};
+  });
   return retainImages(emptyDraft, {
     text: sent.text && text ? `${sent.text}\n\n${text}` : sent.text || text,
     images: !sent.images.length ? images : !images.length ? sent.images : [...sent.images, ...images],
     lastImage: number,
+    files: !sent.files.length ? unsentFiles : !unsentFiles.length ? sent.files : [...sent.files, ...unsentFiles],
+    lastFile: fileId,
   });
 }
 
-export async function sendDraft(session: string, draft: Draft, mode: BusySendMode,
+export async function sendDraft(session: string, draft: Draft, mode?: BusySendMode, turn?: string,
   send: OmguiApi['send'] = (...args) => window.omgui.send(...args)): Promise<SendOutcome> {
+  if (session.startsWith('peer:') && (draft.files.length || activeImages(draft).length)) {
+    return {state: 'rejected', message: 'File attachments are only supported in local sessions.'};
+  }
   const active = activeImages(draft);
   let images: Uint8Array[] | undefined;
   if (active.length) {
@@ -160,9 +228,22 @@ export async function sendDraft(session: string, draft: Draft, mode: BusySendMod
       return {state: 'rejected', message: 'A PNG attachment could not be read. Remove it or attach it again.'};
     }
   }
+  let files: PromptFile[] | undefined;
+  if (draft.files.length) {
+    const warning = fileLimit(draft.files);
+    if (warning) return {state: 'rejected', message: warning};
+    try {
+      files = await Promise.all(draft.files.map(async ({file}) => ({
+        name: file.name,
+        bytes: new Uint8Array(await file.arrayBuffer()),
+      })));
+    } catch {
+      return {state: 'rejected', message: 'An attached file could not be read. Remove it or attach it again.'};
+    }
+  }
   let args: Parameters<OmguiApi['send']>;
   try {
-    args = parseSend([session, draft.text, images, mode]);
+    args = parseSend([session, draft.text, images, mode, files, turn]);
   } catch (error) {
     return {state: 'rejected', message: (error as TypeError).message};
   }

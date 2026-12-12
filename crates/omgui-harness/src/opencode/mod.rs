@@ -6,7 +6,7 @@ pub use native::OpenCodeNative;
 
 use crate::kit::NativeCodec;
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
 use omgui_core::{DecisionKind, Dom, DomWriter, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
@@ -16,10 +16,9 @@ use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:4096";
@@ -80,11 +79,14 @@ impl OpenCodeAdapter {
     }
 
     async fn attach(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, mapper: impl AsyncFnOnce(&Client, &DomWriter) -> Result<Mapper>) -> Result<Box<dyn HarnessSession>> {
+        // An OpenCode server owns its own tool policy; this adapter can't isolate a sandbox worker.
+        refuse_sandbox_launch(HARNESS, &config)?;
         let client = Client::new(&self.base, &config.cwd.to_string_lossy());
         let events = client.endpoint(Method::GET, "/event", None).await?;
-        let mapper = Mutex::new(mapper(&client, &DomWriter::new(&*sink)).await?);
+        let mapper = mapper(&client, &DomWriter::new(&*sink)).await?;
+        let state = watch::Sender::new(mapper.state());
         let mode = Mutex::new(config.mode.unwrap_or(SessionMode::Normal));
-        let inner = Arc::new(Inner { client, sink, mapper, notify: Notify::new(), context: config.context, mode, closed: AtomicBool::new(false), failure: Mutex::default() });
+        let inner = Arc::new(Inner { client, sink, mapper: Mutex::new(mapper), state, context: config.context, mode, failure: Mutex::default() });
         let worker = tokio::spawn(read_events(inner.clone(), events));
         Ok(Box::new(OpenCodeSession { inner, worker }))
     }
@@ -139,6 +141,10 @@ impl Adapter for OpenCodeAdapter {
             .import()
             .export()
             .build()
+    }
+
+    fn interop_restriction(&self) -> Option<&'static str> {
+        Some("OpenCode shares MCP registrations by directory, not by session.")
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -199,10 +205,9 @@ struct Inner {
     client: Client,
     sink: Arc<dyn PatchSink>,
     mapper: Mutex<Mapper>,
-    notify: Notify,
+    state: watch::Sender<SessionState>,
     context: Option<String>,
     mode: Mutex<SessionMode>,
-    closed: AtomicBool,
     failure: Mutex<Option<String>>,
 }
 
@@ -212,9 +217,20 @@ impl Inner {
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut Mapper, &DomWriter) -> Result<T>) -> Result<T> {
-        let result = f(&mut self.mapper.locked(), &DomWriter::new(&*self.sink));
-        self.notify.notify_waiters();
+        let mut mapper = self.mapper.locked();
+        let result = f(&mut mapper, &DomWriter::new(&*self.sink));
+        self.update_state(mapper.state());
         result
+    }
+
+    fn update_state(&self, next: SessionState) {
+        self.state.send_if_modified(|state| {
+            if *state == SessionState::Closed || *state == next {
+                return false;
+            }
+            *state = next;
+            true
+        });
     }
 
     fn model(&self) -> Result<Json> {
@@ -268,8 +284,7 @@ async fn read_events(inner: Arc<Inner>, mut events: Response) {
         buf.drain(..start);
     };
     *inner.failure.locked() = Some(reason);
-    inner.closed.store(true, Ordering::Relaxed);
-    inner.notify.notify_waiters();
+    inner.update_state(SessionState::Closed);
     if let Err(error) = inner.write(Mapper::cancel_turn) {
         tracing::warn!(%error, "could not settle the OpenCode journal after losing its event stream");
     }
@@ -288,7 +303,7 @@ impl Drop for OpenCodeSession {
 
 impl OpenCodeSession {
     fn open(&self) -> Result<&Inner> {
-        if self.inner.closed.load(Ordering::Relaxed) { fail(Errc::Closed, "the session is closed") } else { Ok(&self.inner) }
+        if self.state() == SessionState::Closed { fail(Errc::Closed, "the session is closed") } else { Ok(&self.inner) }
     }
 
     fn idle(&self) -> Result<()> {
@@ -306,7 +321,7 @@ impl HarnessSession for OpenCodeSession {
         use DeliveryError::{Rejected, Uncertain};
         let inner = self.open().map_err(Rejected)?;
         let id = native::ascending("msg", omgui_util::time::now_ms());
-        let mut parts = vec![json!({ "type": "text", "text": prompt.text })];
+        let mut parts = vec![json!({ "type": "text", "text": prompt.model_text() })];
         for attachment in &prompt.attachments {
             let Ok(url) = reqwest::Url::from_file_path(&attachment.path) else {
                 return Err(Rejected(Error::new(Errc::InvalidArgument, "an attachment needs an absolute file path")));
@@ -394,35 +409,27 @@ impl HarnessSession for OpenCodeSession {
     }
 
     fn state(&self) -> SessionState {
-        if self.inner.closed.load(Ordering::Relaxed) { SessionState::Closed } else { self.inner.mapper.locked().state() }
+        *self.inner.state.borrow()
     }
 
     fn disconnect_reason(&self) -> Option<String> { self.inner.failure.locked().clone() }
 
     async fn wait_closed(&self) {
-        loop {
-            let mut notified = std::pin::pin!(self.inner.notify.notified());
-            notified.as_mut().enable();
-            if self.inner.closed.load(Ordering::Relaxed) { return; }
-            notified.await;
-        }
+        let _ = self.inner.state.subscribe().wait_for(|state| *state == SessionState::Closed).await;
     }
 
     async fn wait_idle(&self) -> Result<()> {
-        loop {
-            let notified = self.inner.notify.notified();
-            match self.state() {
-                SessionState::Idle => return Ok(()),
-                SessionState::Closed => return fail(Errc::Closed, "the session is closed"),
-                _ => notified.await,
-            }
+        let mut state = self.inner.state.subscribe();
+        if state.wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await.is_ok_and(|s| *s == SessionState::Idle) {
+            Ok(())
+        } else {
+            fail(Errc::Closed, "the session is closed")
         }
     }
 
     async fn shutdown(&self) -> Result<()> {
-        self.inner.closed.store(true, Ordering::Relaxed);
+        self.inner.update_state(SessionState::Closed);
         self.worker.abort();
-        self.inner.notify.notify_waiters();
         Ok(())
     }
 }

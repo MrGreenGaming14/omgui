@@ -1,7 +1,59 @@
+import type {IconName} from '@astryxdesign/core/Icon';
 import {parseUserTileInstance, type UserTileInstance} from '../../shared/api';
+import type {ProfileHiddenStack, ProfileLayout, ProfileLayoutTile} from '../../shared/profiles';
 
-export const BUILTIN_TILES = ['sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'diff', 'jam', 'jam.board', 'jam.graph'] as const;
-export type BuiltinTile = typeof BUILTIN_TILES[number];
+export type TileIcon = IconName | 'chat' | 'notes' | 'folder' | 'script';
+
+export type TileCatalogEntry = {
+  readonly id: string;
+  readonly title: string;
+  readonly icon: TileIcon;
+};
+
+export const TILE_CATALOG = [
+  {id: 'sidebar', title: 'Sidebar', icon: 'viewColumns'},
+  {id: 'chat', title: 'Chat', icon: 'chat'},
+  {id: 'composer', title: 'Composer', icon: 'arrowUp'},
+  {id: 'decisions', title: 'Decisions', icon: 'checkDouble'},
+  {id: 'notes', title: 'Notes', icon: 'notes'},
+  {id: 'files', title: 'Files', icon: 'folder'},
+  {id: 'terminal', title: 'Terminal', icon: 'script'},
+  {id: 'process-manager', title: 'Process Manager', icon: 'arrowsUpDown'},
+  {id: 'surfaces', title: 'Surfaces', icon: 'viewColumns'},
+  {id: 'diff', title: 'Diff', icon: 'viewColumns'},
+  {id: 'jam', title: 'Jam', icon: 'folder'},
+  {id: 'jam.board', title: 'Jam Board', icon: 'chat'},
+  {id: 'jam.graph', title: 'Jam Graph', icon: 'viewColumns'},
+  {id: 'agents', title: 'Live Agents', icon: 'viewColumns'},
+  {id: 'jobs', title: 'Background Jobs', icon: 'clock'},
+  {id: 'session', title: 'Session tree', icon: 'arrowsUpDown'},
+  {id: 'btw', title: 'Side questions', icon: 'chat'},
+  {id: 'harnesses', title: 'Harnesses', icon: 'wrench'},
+  {id: 'tools', title: 'Tools', icon: 'wrench'},
+  {id: 'usage', title: 'Usage', icon: 'clock'},
+  {id: 'screen.updates', title: 'Updates', icon: 'arrowUp'},
+  {id: 'appearance', title: 'Appearance', icon: 'wrench'},
+  {id: 'sandbox', title: 'Sandbox', icon: 'folder'},
+  {id: 'screen.sessions', title: 'Sessions', icon: 'viewColumns'},
+  {id: 'screen.projects', title: 'Projects', icon: 'folder'},
+  {id: 'screen.models', title: 'Models', icon: 'viewColumns'},
+  {id: 'screen.agents', title: 'Agent Definitions', icon: 'notes'},
+  {id: 'screen.workflows', title: 'Workflows', icon: 'arrowsUpDown'},
+  {id: 'profiles', title: 'Profiles', icon: 'wrench'},
+  {id: 'buttons', title: 'Buttons', icon: 'script'},
+  {id: 'peers', title: 'Peers', icon: 'arrowsUpDown'},
+  {id: 'screen.peers', title: 'Peers screen', icon: 'viewColumns'},
+  {id: 'remote-shell', title: 'Remote shell', icon: 'script'},
+  {id: 'blank', title: 'Blank', icon: 'viewColumns'},
+] as const satisfies readonly TileCatalogEntry[];
+
+export type BuiltinTile = (typeof TILE_CATALOG)[number]['id'];
+export const BUILTIN_TILES: readonly BuiltinTile[] = TILE_CATALOG.map(entry => entry.id);
+
+// Legacy tile IDs used when decoding Electron layouts or applying Rust profile layouts.
+export const LEGACY_TILE_IDS: Readonly<Record<string, BuiltinTile>> = {
+  'screen.decisions': 'decisions',
+};
 export type Tile = BuiltinTile | UserTileInstance;
 export type Pane = {type: 'pane'; id: string; tabs: Tile[]; active: Tile};
 export type Split = {type: 'split'; id: string; axis: 'row' | 'column'; ratio: number; first: Tree; second: Tree};
@@ -20,7 +72,17 @@ export type LayoutAction =
 
 export const MIN_RATIO = 0.05;
 export const MAX_RATIO = 0.95;
-export const MAX_LAYOUT_TILES = 32;
+export const MAX_LAYOUT_TILES = 64;
+
+const LAYOUT_EDIT_ACTIONS: Readonly<Record<LayoutAction['type'], boolean>> = {
+  focus: false, maximize: false, lock: false, select: false,
+  open: true, close: true, move: true, resize: true, hide: true, restore: true, swap: true, replace: true, reset: true,
+};
+
+/** Whether an action changes what a profile stores; focus, selection, lock and maximize do not. */
+export function isLayoutEdit(action: LayoutAction): boolean {
+  return LAYOUT_EDIT_ACTIONS[action.type];
+}
 
 export function defaultLayout(): LayoutState {
   return {
@@ -88,9 +150,107 @@ function cutPane(node: Tree, pane: Pane): Cut | undefined {
   if (second) return {...second, root: {...node, second: second.root}};
 }
 
-function adjacentPane(node: Tree, last: boolean): Pane {
+export function adjacentPane(node: Tree, last: boolean): Pane {
   while (node.type === 'split') node = last ? node.second : node.first;
   return node;
+}
+
+export type PaneDirection = 'left' | 'right' | 'up' | 'down';
+
+type PaneRect = {
+  readonly id: string;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+};
+
+const GEOMETRY_EPSILON = 1e-9;
+
+function collectPaneRects(
+  node: Tree,
+  left = 0,
+  top = 0,
+  width = 1,
+  height = 1,
+  result: PaneRect[] = [],
+): PaneRect[] {
+  if (node.type === 'pane') {
+    result.push({id: node.id, left, top, right: left + width, bottom: top + height});
+    return result;
+  }
+  if (node.axis === 'row') {
+    const firstWidth = width * node.ratio;
+    collectPaneRects(node.first, left, top, firstWidth, height, result);
+    collectPaneRects(node.second, left + firstWidth, top, width - firstWidth, height, result);
+  } else {
+    const firstHeight = height * node.ratio;
+    collectPaneRects(node.first, left, top, width, firstHeight, result);
+    collectPaneRects(node.second, left, top + firstHeight, width, height - firstHeight, result);
+  }
+  return result;
+}
+
+/** Finds the closest adjacent pane in `direction` using normalized split-tree geometry. */
+export function adjacentPaneInDirection(
+  tree: Tree,
+  paneId: string,
+  direction: PaneDirection,
+): string | null {
+  const rects = collectPaneRects(tree);
+  const source = rects.find(rect => rect.id === paneId);
+  if (!source) return null;
+
+  const horizontal = direction === 'left' || direction === 'right';
+  const sourceCenter = horizontal
+    ? (source.top + source.bottom) / 2
+    : (source.left + source.right) / 2;
+
+  let best: {
+    id: string;
+    gap: number;
+    overlap: number;
+    centerDist: number;
+    top: number;
+    left: number;
+  } | null = null;
+
+  for (const candidate of rects) {
+    if (candidate.id === source.id) continue;
+    const gap = direction === 'left' ? source.left - candidate.right
+      : direction === 'right' ? candidate.left - source.right
+      : direction === 'up' ? source.top - candidate.bottom
+      : candidate.top - source.bottom;
+    if (gap < -GEOMETRY_EPSILON) continue;
+
+    const overlap = horizontal
+      ? Math.min(candidate.bottom, source.bottom) - Math.max(candidate.top, source.top)
+      : Math.min(candidate.right, source.right) - Math.max(candidate.left, source.left);
+    if (overlap <= GEOMETRY_EPSILON) continue;
+
+    const candidateCenter = horizontal
+      ? (candidate.top + candidate.bottom) / 2
+      : (candidate.left + candidate.right) / 2;
+    const centerDist = Math.abs(candidateCenter - sourceCenter);
+
+    if (
+      !best ||
+      gap < best.gap - GEOMETRY_EPSILON ||
+      (Math.abs(gap - best.gap) <= GEOMETRY_EPSILON && (
+        overlap > best.overlap + GEOMETRY_EPSILON ||
+        (Math.abs(overlap - best.overlap) <= GEOMETRY_EPSILON && (
+          centerDist < best.centerDist - GEOMETRY_EPSILON ||
+          (Math.abs(centerDist - best.centerDist) <= GEOMETRY_EPSILON && (
+            candidate.top < best.top - GEOMETRY_EPSILON ||
+            (Math.abs(candidate.top - best.top) <= GEOMETRY_EPSILON && candidate.left < best.left - GEOMETRY_EPSILON)
+          ))
+        ))
+      ))
+    ) {
+      best = {id: candidate.id, gap, overlap, centerDist, top: candidate.top, left: candidate.left};
+    }
+  }
+  return best?.id ?? null;
 }
 
 function afterCut(state: LayoutState, pane: Pane, cut: Cut): LayoutState {
@@ -165,7 +325,7 @@ function moveTile(state: LayoutState, target: Pane, action: Extract<LayoutAction
     // The marker measures the order before we remove the dragged tab.
     if (from >= 0 && from < index) index--;
     if (from === index) return selectTab(state, target, tile);
-    const tabs = target.tabs.slice();
+    const tabs = target.active === 'blank' && target.tabs.length === 1 ? [] : target.tabs.slice();
     if (from >= 0) tabs.splice(from, 1);
     else if (source) state = removeTab(state, source, tile);
     else state = removeHiddenTab(state, tile);
@@ -214,7 +374,9 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
       const hidden = state.hidden?.find(item => item.tabs.includes(action.tile));
       if (hidden) return restorePane(state, hidden, action.tile);
       if (!hasRoom(state)) return state;
-      const root = replaceNode(state.root, pane.id, {...pane, tabs: [...pane.tabs, action.tile], active: action.tile});
+      // A blank layout has a real, persistable pane until the user picks its first tile.
+      const tabs = pane.active === 'blank' && pane.tabs.length === 1 ? [action.tile] : [...pane.tabs, action.tile];
+      const root = replaceNode(state.root, pane.id, {...pane, tabs, active: action.tile});
       return focusPane({...state, root}, pane.id);
     }
     case 'move': return moveTile(state, pane, action);
@@ -242,7 +404,23 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
 }
 
 type RecordValue = Record<string, unknown>;
-type Seen = {ids: Set<string>; tiles: Set<Tile>};
+type ReadContext = {
+  repair: boolean;
+  ids: Set<string>;
+  tiles: Set<Tile>;
+  rawPaneIds: Set<string>;
+  rawTabCount: number;
+  focus: string;
+};
+type PaneResult<T extends Pane> =
+  | {malformed: true}
+  | {malformed: false; tree: T | null; hasFocus: boolean};
+type TreeResult =
+  | {malformed: true}
+  | {malformed: false; tree: Tree | null; hasFocus: boolean};
+
+const MAX_RAW_TILE_ID_LENGTH = 256;
+const builtinTileSet = new Set<string>(BUILTIN_TILES);
 
 function hasKeys(value: unknown, required: string[], optional?: string): value is RecordValue {
   if (value === null || typeof value !== 'object') return false;
@@ -256,18 +434,23 @@ function isId(id: unknown): id is string {
   return typeof id === 'string' && id.length > 0 && id.length <= 64 && !/[^A-Za-z0-9_-]/.test(id);
 }
 
-function claimId(id: unknown, seen: Seen): id is string {
-  if (!isId(id) || seen.ids.has(id)) return false;
-  seen.ids.add(id);
+function claimId(id: unknown, ids: Set<string>): id is string {
+  if (!isId(id) || ids.has(id)) return false;
+  ids.add(id);
   return true;
 }
 
 export function isBuiltinTile(tile: unknown): tile is BuiltinTile {
-  return BUILTIN_TILES.some(value => tile === value);
+  return typeof tile === 'string' && builtinTileSet.has(tile);
 }
 
 export function isTile(tile: unknown): tile is Tile {
   return isBuiltinTile(tile) || parseUserTileInstance(tile) !== null;
+}
+
+export function resolveTileId(raw: string): Tile | null {
+  const mapped = Object.hasOwn(LEGACY_TILE_IDS, raw) ? LEGACY_TILE_IDS[raw] : raw;
+  return isTile(mapped) ? mapped : null;
 }
 
 function isAxis(axis: unknown): axis is Split['axis'] {
@@ -278,61 +461,275 @@ function isRatio(ratio: unknown): ratio is number {
   return typeof ratio === 'number' && ratio >= MIN_RATIO && ratio <= MAX_RATIO;
 }
 
-function parsePane(value: unknown, seen: Seen, hidden = false): HiddenPane | null {
-  if (!hasKeys(value, ['type', 'id', 'tabs', 'active'], hidden ? 'placement' : undefined)) return null;
+function readPane(value: unknown, ctx: ReadContext, hidden: false): PaneResult<Pane>;
+function readPane(value: unknown, ctx: ReadContext, hidden: true): PaneResult<HiddenPane>;
+function readPane(value: unknown, ctx: ReadContext, hidden: boolean): PaneResult<HiddenPane> {
+  if (!hasKeys(value, ['type', 'id', 'tabs', 'active'], hidden ? 'placement' : undefined)) return {malformed: true};
   const {type, id, tabs, active, placement} = value;
-  if (type !== 'pane' || !claimId(id, seen) || !Array.isArray(tabs) || !tabs.length ||
-    tabs.length > MAX_LAYOUT_TILES - seen.tiles.size) return null;
-  const validated: Tile[] = [];
-  let selected: Tile | undefined;
-  for (const tab of tabs) {
-    if (!isTile(tab) || seen.tiles.has(tab)) return null;
-    validated.push(tab);
-    seen.tiles.add(tab);
-    if (tab === active) selected = tab;
+  if (type !== 'pane' || !claimId(id, ctx.ids) || !Array.isArray(tabs) || !tabs.length) return {malformed: true};
+  if (ctx.repair) {
+    if (ctx.ids.size > MAX_LAYOUT_TILES * 4 || tabs.length > MAX_LAYOUT_TILES * 2 ||
+      ctx.rawTabCount + tabs.length > MAX_LAYOUT_TILES * 2) return {malformed: true};
+    ctx.rawTabCount += tabs.length;
+  } else if (tabs.length > MAX_LAYOUT_TILES - ctx.tiles.size) {
+    return {malformed: true};
   }
-  if (!selected) return null;
-  const pane: Pane = {type, id, tabs: validated, active: selected};
-  if (!Object.hasOwn(value, 'placement')) return pane;
-  if (!hasKeys(placement, ['split', 'beside', 'axis', 'ratio', 'after'])) return null;
-  const {split, beside, axis, ratio, after} = placement;
-  if (!claimId(split, seen) || !isId(beside) || beside === id || beside === split || !isAxis(axis) || !isRatio(ratio) || typeof after !== 'boolean') return null;
-  return {...pane, placement: {split, beside, axis, ratio, after}};
+  if (typeof active !== 'string' || active.length === 0 || active.length > MAX_RAW_TILE_ID_LENGTH) {
+    return {malformed: true};
+  }
+  ctx.rawPaneIds.add(id);
+
+  const validated: Tile[] = [];
+  for (const rawTab of tabs) {
+    if (ctx.repair) {
+      if (typeof rawTab !== 'string' || rawTab.length === 0 || rawTab.length > MAX_RAW_TILE_ID_LENGTH) {
+        return {malformed: true};
+      }
+      const tile = resolveTileId(rawTab);
+      if (tile === null || ctx.tiles.has(tile)) continue;
+      if (ctx.tiles.size >= MAX_LAYOUT_TILES) return {malformed: true};
+      ctx.tiles.add(tile);
+      validated.push(tile);
+    } else {
+      if (!isTile(rawTab) || ctx.tiles.has(rawTab)) return {malformed: true};
+      ctx.tiles.add(rawTab);
+      validated.push(rawTab);
+    }
+  }
+
+  let validPlacement: Placement | undefined;
+  if (Object.hasOwn(value, 'placement')) {
+    if (!hasKeys(placement, ['split', 'beside', 'axis', 'ratio', 'after'])) return {malformed: true};
+    const {split, beside, axis, ratio, after} = placement;
+    if (!claimId(split, ctx.ids) || !isId(beside) || beside === id || beside === split ||
+      !isAxis(axis) || !isRatio(ratio) || typeof after !== 'boolean') return {malformed: true};
+    validPlacement = {split, beside, axis, ratio, after};
+  }
+
+  const hasFocus = id === ctx.focus;
+  if (!validated.length) return {malformed: false, tree: null, hasFocus};
+
+  let selected: Tile | undefined;
+  if (ctx.repair) {
+    const resolvedActive = resolveTileId(active);
+    selected = resolvedActive !== null && validated.includes(resolvedActive) ? resolvedActive : validated[0];
+  } else {
+    selected = validated.find(tab => tab === active);
+    if (!selected) return {malformed: true};
+  }
+
+  const pane: HiddenPane = validPlacement
+    ? {type, id, tabs: validated, active: selected, placement: validPlacement}
+    : {type, id, tabs: validated, active: selected};
+  return {malformed: false, tree: pane, hasFocus};
 }
 
-function parseTree(value: unknown, seen: Seen, depth: number): Tree | null {
+function readTree(value: unknown, ctx: ReadContext, depth: number): TreeResult {
   // Every leaf needs a distinct tile, so no valid root-to-leaf path is deeper.
-  if (depth >= MAX_LAYOUT_TILES) return null;
-  if (typeof value === 'object' && value !== null && 'type' in value && value.type === 'pane') return parsePane(value, seen);
-  if (!hasKeys(value, ['type', 'id', 'axis', 'ratio', 'first', 'second']) || value.type !== 'split') return null;
+  if (depth >= MAX_LAYOUT_TILES) return {malformed: true};
+  if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'type') && (value as RecordValue).type === 'pane') {
+    return readPane(value, ctx, false);
+  }
+  if (!hasKeys(value, ['type', 'id', 'axis', 'ratio', 'first', 'second']) || value.type !== 'split') return {malformed: true};
   const {id, axis, ratio} = value;
-  if (!claimId(id, seen) || !isAxis(axis) || !isRatio(ratio)) return null;
-  const first = parseTree(value.first, seen, depth + 1);
-  if (!first) return null;
-  const second = parseTree(value.second, seen, depth + 1);
-  return second ? {type: 'split', id, axis, ratio, first, second} : null;
+  if (!claimId(id, ctx.ids) || !isAxis(axis) || !isRatio(ratio)) return {malformed: true};
+  if (ctx.repair && ctx.ids.size > MAX_LAYOUT_TILES * 4) return {malformed: true};
+  const first = readTree(value.first, ctx, depth + 1);
+  if (first.malformed) return first;
+  const second = readTree(value.second, ctx, depth + 1);
+  if (second.malformed) return second;
+  const hasFocus = first.hasFocus || second.hasFocus;
+  if (!first.tree && !second.tree) return {malformed: false, tree: null, hasFocus};
+  if (!first.tree) {
+    if (first.hasFocus) ctx.focus = adjacentPane(second.tree!, false).id;
+    return {malformed: false, tree: second.tree, hasFocus};
+  }
+  if (!second.tree) {
+    if (second.hasFocus) ctx.focus = adjacentPane(first.tree, true).id;
+    return {malformed: false, tree: first.tree, hasFocus};
+  }
+  return {malformed: false, tree: {type: 'split', id, axis, ratio, first: first.tree, second: second.tree}, hasFocus};
 }
 
-/** Validates persisted data without replacing an invalid layout with a default. */
-export function parseLayout(raw: unknown): LayoutState | null {
+function readLayout(raw: unknown, repair: boolean): LayoutState | null {
   if (!hasKeys(raw, ['root', 'focus', 'locked', 'maximized'], 'hidden')) return null;
   const {focus, locked, maximized} = raw;
   if (!isId(focus) || typeof locked !== 'boolean' || (maximized !== null && !isId(maximized))) return null;
-  const seen: Seen = {ids: new Set(), tiles: new Set()};
-  const root = parseTree(raw.root, seen, 0);
-  if (!root || findNode(root, focus)?.type !== 'pane' || (maximized !== null && findNode(root, maximized)?.type !== 'pane')) return null;
-  const state = {root, focus, locked, maximized};
+  const ctx: ReadContext = {
+    repair,
+    ids: new Set(),
+    tiles: new Set(),
+    rawPaneIds: new Set(),
+    rawTabCount: 0,
+    focus,
+  };
+  const rootResult = readTree(raw.root, ctx, 0);
+  if (rootResult.malformed || !rootResult.hasFocus) return null;
+  if (maximized !== null && !ctx.rawPaneIds.has(maximized)) return null;
+  const root = rootResult.tree;
+  if (!root) return null;
+  const resolvedMaximized = maximized !== null && findNode(root, maximized)?.type === 'pane' ? maximized : null;
+  const state: LayoutState = {root, focus: ctx.focus, locked, maximized: resolvedMaximized};
   if (!Object.hasOwn(raw, 'hidden')) return state;
-  if (!Array.isArray(raw.hidden) || raw.hidden.length > MAX_LAYOUT_TILES - seen.tiles.size) return null;
+  if (!Array.isArray(raw.hidden) || raw.hidden.length > MAX_LAYOUT_TILES - (repair ? 0 : ctx.tiles.size)) return null;
   const hidden: HiddenPane[] = [];
   for (const item of raw.hidden) {
-    const pane = parsePane(item, seen, true);
-    if (!pane) return null;
-    hidden.push(pane);
+    const paneResult = readPane(item, ctx, true);
+    if (paneResult.malformed) return null;
+    if (paneResult.tree) hidden.push(paneResult.tree);
   }
   return {...state, hidden};
 }
 
+/** Validates persisted data without replacing an invalid layout with a default. */
+export function parseLayout(raw: unknown): LayoutState | null {
+  return readLayout(raw, false);
+}
+
+/** Decodes persisted data, aliasing legacy tile IDs and collapsing unknown or duplicate tabs. */
 export function decodeLayout(raw: unknown): LayoutState {
-  return parseLayout(raw) ?? defaultLayout();
+  return readLayout(raw, true) ?? defaultLayout();
+}
+
+const PROFILE_USER_TAB = /^tile\.([a-z0-9-]+)(?:#[1-9][0-9]*)?$/;
+const PROFILE_BAR_TAB = /^bar\.[a-z0-9-]+$/;
+const PROFILE_TAB_IDS: ReadonlyMap<Tile, string> = new Map(
+  Object.entries(LEGACY_TILE_IDS).map(([legacy, tile]) => [tile, legacy] as const),
+);
+
+/**
+ * Maps a tab ID from an `omgui-settings::app` profile layout to an Electron tile: legacy
+ * IDs through `LEGACY_TILE_IDS`, scripted tiles (`tile.<id>`, `tile.<id>#<n>`) to a new
+ * user tile instance, and tile-placed button bars (`bar.<id>`) to the Buttons tile.
+ */
+export function profileTabToTile(tab: string, newInstanceId: () => string = () => crypto.randomUUID()): Tile | null {
+  const user = PROFILE_USER_TAB.exec(tab);
+  if (user) return resolveTileId(`user:${user[1]}:${newInstanceId()}`);
+  if (PROFILE_BAR_TAB.test(tab)) return 'buttons';
+  return resolveTileId(tab);
+}
+
+function profileRatio(ratio: number): number {
+  return Number.isFinite(ratio) ? Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratio)) : 0.5;
+}
+
+/**
+ * Converts a profile layout into an Electron layout. Tabs Electron does not know are
+ * dropped, detached windows open as tabs in the focused pane, and hidden stacks keep
+ * their restore position beside the pane that holds their anchor tab.
+ */
+export function profileLayoutToElectronLayout(
+  layout: ProfileLayout,
+  newInstanceId: () => string = () => crypto.randomUUID(),
+): LayoutState {
+  let panes = 0;
+  let splits = 0;
+  const paneByTab = new Map<string, string>();
+  const paneRecords = new Map<string, {tabs: string[]}>();
+  let firstPane: string | undefined;
+  let chatPane: string | undefined;
+
+  function stack(rawTabs: readonly string[], active: number): {id: string; tabs: string[]; active: string} {
+    const id = `pane-${++panes}`;
+    const tabs: string[] = [];
+    let selected: string | undefined;
+    rawTabs.forEach((raw, index) => {
+      const tile = profileTabToTile(raw, newInstanceId);
+      if (!tile) return;
+      tabs.push(tile);
+      if (index === active) selected = tile;
+    });
+    // An all-unknown stack keeps a placeholder so decoding collapses it like any empty pane.
+    if (!tabs.length) tabs.push('unknown');
+    return {id, tabs, active: selected ?? tabs[0]};
+  }
+
+  function convert(node: ProfileLayoutTile): RecordValue {
+    if ('split' in node) {
+      return {
+        type: 'split', id: `split-${++splits}`, axis: node.split, ratio: profileRatio(node.ratio),
+        first: convert(node.a), second: convert(node.b),
+      };
+    }
+    const pane = stack(node.tabs, node.active);
+    firstPane ??= pane.id;
+    if (pane.tabs.includes('chat')) chatPane ??= pane.id;
+    for (const raw of node.tabs) if (!paneByTab.has(raw)) paneByTab.set(raw, pane.id);
+    const record = {type: 'pane', ...pane};
+    paneRecords.set(pane.id, record);
+    return record;
+  }
+
+  const root = convert(layout.main);
+  const focus = chatPane ?? firstPane!;
+  const hidden: RecordValue[] = layout.hidden.map(entry => {
+    const pane = stack(entry.tabs, entry.active);
+    const beside = paneByTab.get(entry.beside);
+    return beside
+      ? {type: 'pane', ...pane, placement: {
+        split: `split-${++splits}`, beside, axis: entry.axis, ratio: profileRatio(entry.ratio), after: entry.after,
+      }}
+      : {type: 'pane', ...pane};
+  });
+  const focused = paneRecords.get(focus)!;
+  for (const window of layout.windows) {
+    const tile = profileTabToTile(window.tab, newInstanceId);
+    if (tile) focused.tabs.push(tile);
+  }
+  return decodeLayout({root, focus, locked: false, maximized: null, hidden});
+}
+
+/**
+ * Converts an Electron layout into a profile layout the Rust app can read: legacy IDs are
+ * restored and user tile instances become `tile.<id>` tabs.
+ */
+export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout {
+  const instances = new Map<string, number>();
+  const tabs = new Map<Tile, string>();
+  function tab(tile: Tile): string {
+    let mapped = tabs.get(tile);
+    if (mapped) return mapped;
+    const user = parseUserTileInstance(tile);
+    if (user) {
+      const n = (instances.get(user.definitionId) ?? 0) + 1;
+      instances.set(user.definitionId, n);
+      mapped = n === 1 ? `tile.${user.definitionId}` : `tile.${user.definitionId}#${n}`;
+    } else {
+      mapped = PROFILE_TAB_IDS.get(tile) ?? tile;
+    }
+    tabs.set(tile, mapped);
+    return mapped;
+  }
+  function stack(pane: Pane): {tabs: string[]; active: number} {
+    return {tabs: pane.tabs.map(tab), active: Math.max(0, pane.tabs.indexOf(pane.active))};
+  }
+  function convert(node: Tree): ProfileLayoutTile {
+    if (node.type === 'pane') return stack(node);
+    return {split: node.axis, ratio: profileRatio(node.ratio), a: convert(node.first), b: convert(node.second)};
+  }
+
+  const main = convert(state.root);
+  const fallback = findNode(state.root, state.focus) ?? state.root;
+  const hidden: ProfileHiddenStack[] = (state.hidden ?? []).map(pane => {
+    const anchor = (pane.placement && findNode(state.root, pane.placement.beside)) || fallback;
+    const first = adjacentPane(anchor, false);
+    const last = adjacentPane(anchor, true);
+    return {
+      ...stack(pane),
+      beside: tab(first.active),
+      besideEnd: first === last ? null : tab(last.active),
+      axis: pane.placement?.axis ?? 'row',
+      after: pane.placement?.after ?? true,
+      ratio: profileRatio(pane.placement?.ratio ?? 0.5),
+    };
+  });
+  return {main, hidden, windows: []};
+}
+
+/**
+ * The layout to store when leaving a profile. An untouched layout returns nothing, so a
+ * switch never rewrites Rust-only detached windows or tabs this app does not know.
+ */
+export function profileLayoutForSave(layout: LayoutState | undefined, dirty: boolean): ProfileLayout | undefined {
+  return layout && dirty ? electronLayoutToProfileLayout(layout) : undefined;
 }

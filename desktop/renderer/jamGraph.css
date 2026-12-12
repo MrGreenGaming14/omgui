@@ -5,7 +5,7 @@
   --jam-muted: var(--color-text-secondary);
   --jam-accent: var(--color-info);
   --jam-node-surface: var(--color-background-surface);
-  --jam-mono: ui-monospace, 'Cascadia Code', SFMono-Regular, Consolas, monospace;
+  --jam-mono: var(--font-family-code);
   display: grid;
   flex: 1 1 0;
   grid-template: 'stage views' auto 'stage inspector' minmax(0, 1fr) / minmax(0, 17fr) minmax(13rem, 8fr);
@@ -110,7 +110,7 @@
 .jam-graph [data-state='asked'] { --jam-state: var(--color-text-accent, var(--jam-accent)); }
 .jam-graph [data-state='held'] { --jam-state: var(--color-text-warning); }
 .jam-graph [data-state='done'] { --jam-state: var(--color-text-success); }
-.jam-graph [data-state='failed'] { --jam-state: var(--color-text-error); }
+.jam-graph :is([data-state='failed'], [data-state='faulted']) { --jam-state: var(--color-text-error); }
 
 .jam-graph-node {
   position: absolute;
@@ -129,13 +129,37 @@
   cursor: grab;
 }
 
-.jam-graph-node:is([data-state='running'], [data-state='asked'], [data-state='held'], [data-state='failed']) {
+.jam-graph-node:is([data-state='running'], [data-state='asked'], [data-state='held'], [data-state='failed'], [data-state='faulted']) {
   border-color: var(--jam-state);
+}
+
+.jam-graph-outline button[data-state='running'] { position: relative; }
+
+.jam-graph :is(.jam-graph-node, .jam-graph-outline button)[data-state='running']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: var(--spacing-0-5, thin) solid var(--jam-state);
+  border-radius: inherit;
+  pointer-events: none;
+  animation: var(--jam-working-animation, jam-working-border) var(--omgui-motion-cycle, 1800ms) ease-in-out infinite;
+}
+
+@keyframes jam-working-border {
+  50% { opacity: 0.25; }
+}
+
+[data-omgui-reduce-motion='true'] .jam-graph { --jam-working-animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-omgui-reduce-motion='false']) .jam-graph { --jam-working-animation: none; }
+}
+@media (forced-colors: active) {
+  .jam-graph { --jam-working-animation: none; }
 }
 
 .jam-graph-node:is([data-state='asked'], [data-state='cancelled']) { border-style: dashed; }
 
-.jam-graph-node:is([data-state='held'], [data-state='failed']) {
+.jam-graph-node:is([data-state='held'], [data-state='failed'], [data-state='faulted']) {
   background: color-mix(in srgb, var(--jam-node-surface), var(--jam-state) 9%);
 }
 

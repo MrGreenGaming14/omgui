@@ -1,4 +1,4 @@
-use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Config, DecisionDefault, JAM_MAX_DEPTH, JamOverrides, JamSettings, Relay, invalid};
+use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, Config, DecisionDefault, JAM_MAX_DEPTH, JamOverrides, JamSettings, Relay, invalid, valid_chat_text_size};
 use crate::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::error::Result;
 use omgui_util::text::is_http_url;
@@ -39,6 +39,8 @@ static RULES: &[Rule] = &[
         _ => Ok(()),
     } },
     Rule { key: "chat_line_length", check: |c| when(c.chat_line_length.is_some_and(|l| !(CHAT_LINE_LENGTH_MIN..=CHAT_LINE_LENGTH_MAX).contains(&l)), format!("must be between {CHAT_LINE_LENGTH_MIN} and {CHAT_LINE_LENGTH_MAX}")) },
+    Rule { key: "chat_text_size", check: |c| when(!valid_chat_text_size(c.chat_text_size), format!("must be a multiple of {CHAT_TEXT_SIZE_STEP} between {CHAT_TEXT_SIZE_MIN} and {CHAT_TEXT_SIZE_MAX}")) },
+    Rule { key: "composer_glow.colors", check: |c| when(!c.composer_glow.valid_colors(), "must contain three #RRGGBB colors") },
     Rule { key: "network.tailscale.hostname", check: |c| when(
         c.network.tailscale.as_ref().is_some_and(|ts| !ts.hostname.is_empty() && !dns_label(&ts.hostname)),
         "must be a DNS label of at most 63 ASCII alphanumeric or hyphen characters, beginning and ending with an alphanumeric character",
@@ -124,6 +126,7 @@ impl JamSettings {
             max_live: self.max_live,
             max_depth: Some(self.max_depth),
             digest_items: Some(self.digest_items),
+            digest_interval_secs: Some(self.digest_interval_secs),
             first_prompt_titles: Some(self.first_prompt_titles),
         }.validate()
     }
@@ -141,6 +144,7 @@ impl JamOverrides {
             max_live: self.max_live,
             max_depth: self.max_depth,
             digest_items: self.digest_items,
+            digest_interval_secs: self.digest_interval_secs,
             first_prompt_titles: self.first_prompt_titles,
         }.validate()
     }
@@ -156,6 +160,7 @@ struct JamCheck<'a> {
     max_live: Option<usize>,
     max_depth: Option<usize>,
     digest_items: Option<usize>,
+    digest_interval_secs: Option<u64>,
     first_prompt_titles: Option<usize>,
 }
 
@@ -181,6 +186,9 @@ impl JamCheck<'_> {
         }
         if self.program_timeout_secs.is_some_and(|n| n == 0 || n > u64::MAX / 1000) {
             return Err(invalid("jam.program_timeout_secs", "must be a positive timeout in seconds representable in milliseconds"));
+        }
+        if self.digest_interval_secs.is_some_and(|n| !(1..=86_400).contains(&n)) {
+            return Err(invalid("jam.digest_interval_secs", "must be between 1 and 86400"));
         }
         for (key, n) in [("jam.concurrency", self.concurrency), ("jam.max_live", self.max_live)] {
             if n == Some(0) {

@@ -1,4 +1,3 @@
-pub mod jam;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]
@@ -123,6 +122,7 @@ pub enum Msg {
     Scanned(Vec<Found>, Vec<String>),
     Imported(ImportReport),
     Audit(String, Vec<AuditRecord>),
+    ServerAdded(Result<String, String>),
     Done(Result<Option<String>, String>),
 }
 
@@ -147,7 +147,8 @@ pub struct State {
     imports: Option<Vec<Import>>,
     scanning: bool,
     hosts: BTreeMap<String, RemoteHost>,
-    server_form: Option<Draft>,
+    server_form: Option<ServerDraft>,
+    adding_server: bool,
     host_form: Option<Draft>,
     limits: Option<Limits>,
     audit: Option<(String, Vec<AuditRecord>)>,
@@ -157,6 +158,16 @@ pub struct State {
     open_blocks: HashMap<String, bool>,
     expanded: Option<ToolId>,
     pub plugins: plugins::Plugins,
+}
+
+struct ServerDraft {
+    draft: Draft,
+    connecting: bool,
+    error: Option<String>,
+}
+
+impl Default for ServerDraft {
+    fn default() -> Self { Self { draft: Draft::new(true), connecting: false, error: None } }
 }
 
 /// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
@@ -178,7 +189,7 @@ impl State {
         let state = Self {
             section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectTools::default(), projects: Vec::new(),
             registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
-            server_form: None, host_form: None, limits: None, audit: None, prompts: Vec::new(), peers: Vec::new(), peer_filter: None, open_blocks: HashMap::new(), expanded: None, plugins: Default::default(),
+            server_form: None, adding_server: false, host_form: None, limits: None, audit: None, prompts: Vec::new(), peers: Vec::new(), peer_filter: None, open_blocks: HashMap::new(), expanded: None, plugins: Default::default(),
         };
         (state, warning)
     }
@@ -189,7 +200,6 @@ impl State {
         if server.is_empty() { !self.settings.disabled_tools.contains(tool) } else { self.settings.mcp_tool_enabled(server, tool) }
     }
 
-    fn form(&mut self, server: bool) -> &mut Option<Draft> { if server { &mut self.server_form } else { &mut self.host_form } }
 }
 
 pub fn omp(app: &App) -> Option<PathBuf> {
@@ -400,7 +410,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("tools.servers", "MCP servers", "Tools", |app, _| show(app, Section::Servers)),
     Command::new("tools.plugins", "Plugins", "Tools", |app, _| show(app, Section::Plugins)),
     Command::new("tools.add-server", "Add MCP server", "Tools", |app, _| {
-        app.tools_mut().server_form.get_or_insert_with(|| Draft::new(true));
+        app.tools_mut().server_form.get_or_insert_with(ServerDraft::default);
         show(app, Section::Servers)
     }),
     Command::new("tools.import-servers", "Import MCP servers from .claude, .cursor, .codex", "Tools", |app, _| {
@@ -507,32 +517,51 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             };
             return Task::perform(run, |result| Message::from(Msg::Done(result)));
         }
-        Msg::FormOpen(server) => { tools.form(server).get_or_insert_with(|| Draft::new(server)); }
-        Msg::FormKind(http) => tools.server_form.iter_mut().for_each(|form| form.http = http),
+        Msg::FormOpen(true) => { tools.server_form.get_or_insert_with(ServerDraft::default); }
+        Msg::FormOpen(false) => { tools.host_form.get_or_insert_with(|| Draft::new(false)); }
+        Msg::FormKind(http) => {
+            if let Some(form) = tools.server_form.as_mut().filter(|form| !form.connecting) {
+                form.error = None;
+                form.draft.http = http;
+            }
+        }
         Msg::FormEdit(server, key, value) => {
-            if let Some(form) = tools.form(server) {
+            let draft = if server {
+                tools.server_form.as_mut().filter(|form| !form.connecting).map(|form| {
+                    form.error = None;
+                    &mut form.draft
+                })
+            } else { tools.host_form.as_mut() };
+            if let Some(form) = draft {
                 form.errors.remove(key);
                 form.values.insert(key, value);
             }
         }
         Msg::FormSubmit(true) => {
+            if tools.adding_server { return Task::none(); }
             let names = tools.servers.iter().map(|server| server.name.as_str());
-            let Some(spec) = tools.server_form.as_mut().and_then(|form| form.submit(page::server_spec(form, names))) else { return Task::none() };
+            let Some(spec) = tools.server_form.as_mut().and_then(|form| {
+                form.error = None;
+                form.draft.submit(page::server_spec(&form.draft, names))
+            }) else { return Task::none() };
             let Some(registry) = registry(app) else { return Task::none() };
-            app.tools_mut().server_form = None;
-            app.notify(format!("Connecting to {}…", spec.name));
+            let tools = app.tools_mut();
+            tools.adding_server = true;
+            if let Some(form) = &mut tools.server_form { form.connecting = true; }
             let add = async move {
                 let name = spec.name.clone();
-                registry.add(spec).await.map(|tools| Some(format!("Added {name} with {} tools", tools.len()))).map_err(|error| format!("Can't add {name}: {error}"))
+                registry.add(spec).await.map(|tools| format!("Added {name} with {} tools", tools.len()))
+                    .map_err(|error| format!("Can't add {name}: {error}"))
             };
-            return Task::perform(add, |result| Message::from(Msg::Done(result)));
+            return Task::perform(add, |result| Message::from(Msg::ServerAdded(result)));
         }
         Msg::FormSubmit(false) => {
             let Some((alias, host)) = tools.host_form.as_mut().and_then(|form| form.submit(page::host(form, &tools.hosts))) else { return Task::none() };
             tools.host_form = None;
             edit_hosts(app, |entries| entries.insert(alias, host).and(None));
         }
-        Msg::FormCancel(server) => *tools.form(server) = None,
+        Msg::FormCancel(true) => tools.server_form = None,
+        Msg::FormCancel(false) => tools.host_form = None,
         Msg::ImportScan => return scan(app),
         Msg::ImportSelect(index, on) => { if let Some(import) = tools.imports.as_mut().and_then(|rows| rows.get_mut(index)) { import.selected = on } }
         Msg::ImportSubmit => {
@@ -637,6 +666,25 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             refresh_servers(app);
         }
+        Msg::ServerAdded(result) => {
+            tools.adding_server = false;
+            let form = tools.server_form.as_mut().filter(|form| form.connecting);
+            match result {
+                Ok(notice) => {
+                    if form.is_some() { tools.server_form = None; }
+                    app.notify(notice);
+                    refresh_servers(app);
+                }
+                Err(error) => {
+                    if let Some(form) = form {
+                        form.connecting = false;
+                        form.error = Some(error);
+                    } else {
+                        app.notify(error);
+                    }
+                }
+            }
+        }
         Msg::Done(result) => {
             if let Ok(Some(notice)) | Err(notice) = result { app.notify(notice) }
             refresh_servers(app);
@@ -681,7 +729,7 @@ fn bridge_spec(app: &App, config: &SessionConfig, settings: &ProjectTools) -> Op
 }
 
 fn interop_inject(app: &App, harness: &str) -> bool {
-    app.services.config.load().is_ok_and(|config| config.interop.inject(harness))
+    app.services.application.interop_injects(harness)
 }
 
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {

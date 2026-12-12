@@ -5,6 +5,7 @@ use serde::Deserialize;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AudioCommand {
     StartLive,
+    ConnectLive { sdp_offer: String },
     StopLive,
     MuteLive(bool),
 }
@@ -14,6 +15,7 @@ pub type AudioRequest = BoxFuture<'static, Result<AudioResponse>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AudioResponse {
     LiveStarted { voice: String },
+    LiveConnected { voice: String, sdp_answer: String },
     LiveMuted { muted: bool },
     LiveStopped,
 }

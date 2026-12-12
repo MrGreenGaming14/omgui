@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
+import {CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
 
 const project = '4af7b6ba-ae04-42a9-8a0d-066a3d190e93';
 const rule = {kind: 'rules', scope: 'project', name: 'review.md'};
@@ -36,6 +36,33 @@ test('settings IPC accepts discrete field edits only and validates numeric range
     [{kind: 'chatLineLength', value: null}]);
 });
 
+test('chat text size IPC accepts only 10% steps from 80% to 200%', () => {
+  for (const value of [CHAT_TEXT_SIZE_MIN, 110, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX]) {
+    assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatTextSize', value, profile: 'ignored'}]),
+      [{kind: 'chatTextSize', value}]);
+  }
+  for (const value of [70, 85, 210, 100.5, NaN, Infinity, '100', null]) {
+    assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatTextSize', value}]), /preference change/);
+  }
+});
+
+test('composer glow IPC accepts only complete choices and three RGB hex colors', () => {
+  const parse = (value: unknown) => requests.preferencesEditSetting.parse([{kind: 'composerGlow', value}]);
+  const glow = {enabled: true, working: false, voice: true, waiting: true, palette: 'custom',
+    colors: ['#aB0011', '#ffffff', '#234567'], source: 'both'};
+  for (const palette of ['lime', 'sunset', 'white', 'custom']) {
+    for (const source of ['microphone', 'speech', 'both']) {
+      const value = {...glow, palette, source};
+      assert.deepEqual(parse({...value, profile: 'ignored'}), [{kind: 'composerGlow', value}]);
+    }
+  }
+  for (const invalid of [{enabled: 1}, {working: 'yes'}, {voice: null}, {waiting: undefined}, {palette: 'red'},
+    {source: 'mic'}, {colors: glow.colors.slice(1)}, {colors: [...glow.colors, '#123456']}, {colors: Array(3)},
+    ...['#fff', '#abcdef80', '112233', '#12345g', 'var(--x)', 123456].map(color => ({colors: ['#ffffff', color, '#000000']}))]) {
+    assert.throws(() => parse({...glow, ...invalid}), /preference change/);
+  }
+});
+
 test('busy message settings accept only Queue and Steer', () => {
   for (const value of ['queue', 'steer']) {
     const edit = {kind: 'busyMessageMode', value};
@@ -44,4 +71,16 @@ test('busy message settings accept only Queue and Steer', () => {
   for (const value of ['all', 'send', null]) {
     assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'busyMessageMode', value}]), /preference change/);
   }
+});
+
+test('delegation limits use exact TOML integers and reject malformed edits', () => {
+  const value = {depth: '0', children: '0008', live: '9223372036854775807'};
+  const edit = {kind: 'interopLimits', value};
+  assert.deepEqual(requests.preferencesEditSetting.parse([edit]), [{...edit, value: {...value, children: '8'}}]);
+  for (const children of ['-1', '1e2', '', '8.5', '9223372036854775808', 2]) {
+    assert.throws(() => requests.preferencesEditSetting.parse([{...edit, value: {...value, children}}]), /preference change/);
+  }
+  assert.throws(() => requests.preferencesEditSetting.parse([
+    {kind: 'interopHarness', harness: 'omp', value: false, injection: 'false'},
+  ]), /preference change/);
 });

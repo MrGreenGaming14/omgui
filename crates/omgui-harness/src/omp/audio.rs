@@ -21,6 +21,7 @@ pub fn request(client: &RpcClient, supported: bool, command: AudioCommand) -> Re
     }
     let wire = match &command {
         AudioCommand::StartLive => Command::LiveStart { voice: None, instructions: None },
+        AudioCommand::ConnectLive { sdp_offer } => Command::LiveConnect { sdp_offer: sdp_offer.clone(), voice: None, instructions: None },
         AudioCommand::StopLive => Command::LiveStop,
         AudioCommand::MuteLive(muted) => Command::LiveMute { muted: Some(*muted) },
     };
@@ -32,6 +33,13 @@ pub fn request(client: &RpcClient, supported: bool, command: AudioCommand) -> Re
                 #[derive(Deserialize)]
                 struct Started { voice: String }
                 AudioResponse::LiveStarted { voice: decode::<Started>(value)?.voice }
+            }
+            AudioCommand::ConnectLive { .. } => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Connected { voice: String, sdp_answer: String }
+                let Connected { voice, sdp_answer } = decode(value)?;
+                AudioResponse::LiveConnected { voice, sdp_answer }
             }
             AudioCommand::StopLive => AudioResponse::LiveStopped,
             AudioCommand::MuteLive(_) => {

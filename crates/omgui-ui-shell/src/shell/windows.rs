@@ -234,9 +234,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::InteropHookAnswer { hook, confirmed } => settings::desktop::interop_hook_answer(app, hook, confirmed),
         Msg::EditInteropLimit(limit, value) => settings::desktop::edit_interop_limit(app, limit, value),
         Msg::SaveInteropLimits => settings::desktop::save_interop_limits(app),
-        Msg::EditJam(edit) => settings::desktop::edit_jam(app, edit),
-        Msg::SaveJams => settings::desktop::save_jams(app),
-        Msg::RevertJams => settings::desktop::revert_jams(app),
         Msg::CloseOverlay => {
             omgui_ui_profiles::script::close_overlay(app);
             Task::none()

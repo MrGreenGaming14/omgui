@@ -1,4 +1,4 @@
-import {copyFile} from 'node:fs/promises';
+import {copyFile, mkdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 
@@ -22,7 +22,7 @@ await Promise.all([
   }),
   build({
     ...common,
-    entryPoints: {index: 'renderer/index.tsx'},
+    entryPoints: {index: 'renderer/bootstrap.tsx'},
     outdir: 'dist/renderer',
     platform: 'browser',
     format: 'iife',
@@ -34,3 +34,11 @@ await Promise.all([
 ]);
 
 await copyFile(new URL('renderer/index.html', desktop), new URL('dist/renderer/index.html', desktop));
+await copyFile(new URL('node_modules/@fontsource/jetbrains-mono/LICENSE', desktop),
+  new URL('dist/renderer/assets/JetBrains-Mono-LICENSE.txt', desktop));
+await copyFile(new URL('node_modules/@fontsource/noto-color-emoji/LICENSE', desktop),
+  new URL('dist/renderer/assets/Noto-Color-Emoji-LICENSE.txt', desktop));
+await copyFile(new URL('renderer/LICENSE-LobeHub', desktop), new URL('dist/renderer/assets/LobeHub-LICENSE.txt', desktop));
+await copyFile(new URL('node_modules/temml/LICENSE', desktop), new URL('dist/renderer/assets/Temml-LICENSE.txt', desktop));
+await mkdir(new URL('dist/assets', desktop), {recursive: true});
+await copyFile(new URL('assets/omp.ico', desktop), new URL('dist/assets/omp.ico', desktop));

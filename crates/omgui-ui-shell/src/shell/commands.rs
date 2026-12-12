@@ -79,7 +79,7 @@ pub const COMMANDS: &[Command] = &[
         .each(|_| vec![("start".into(), "Help: Getting started".into()), ("docs".into(), "Help: User documentation".into())]),
     Command::new(tiles::REVEAL_COMMAND, "", "Panels", tiles::reveal).hidden(),
     Command::new(TAB_COMMAND, "", "Commands", open_tab)
-        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | "jam.board" | "jam.graph" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
+        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("chat.pin.", "", "Chats", super::session_tiles::open).each(super::session_tiles::commands),
     Command::new("chat.load.", "", "Chats", |app, id| {
         let tab = format!("{}{id}", omgui_ui_core::shell::tiles::SESSION_CHAT_PREFIX);

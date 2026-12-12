@@ -169,14 +169,17 @@ pub(super) fn pending(dom: &Dom) -> Vec<Value> {
     dom.iter().filter_map(|node| Pending::read(dom, node).map(|card| card.project(dom))).collect()
 }
 
-pub(super) async fn answer(app: &Application, session: &str, decision: &str, values: Vec<String>, reason: String) -> Result<()> {
+pub(super) fn validate_in(dom: &Dom, decision: &str, values: Vec<String>, reason: String) -> Result<(NodeId, Answer)> {
     let id = decision_id(decision)?;
+    let reply = dom.get(id).and_then(|node| Pending::read(dom, node))
+        .ok_or_else(|| Error::from_reason("The decision is no longer waiting"))?
+        .validate(values, reason)?;
+    Ok((id, reply))
+}
+
+pub(super) async fn answer(app: &Application, session: &str, decision: &str, values: Vec<String>, reason: String) -> Result<()> {
     let live = app.library().live(session).ok_or_else(|| Error::from_reason("The selected session is not open"))?;
-    let reply = live.writer.with_dom(|dom| {
-        dom.get(id).and_then(|node| Pending::read(dom, node))
-            .ok_or_else(|| Error::from_reason("The decision is no longer waiting"))?
-            .validate(values, reason)
-    })?;
+    let (id, reply) = live.writer.with_dom(|dom| validate_in(dom, decision, values, reason))?;
     app.answer(session, id, reply).await.map_err(|err| Error::from_reason(format!("Answer decision: {err}")))
 }
 
