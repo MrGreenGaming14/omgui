@@ -14,7 +14,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {isValidControlId, type ProfileBar, type ProfileButton, type ProfilePlace} from '../shared/profiles';
-import {analyzeButton, buttonShortcuts, mapButtonStep} from './buttonActions';
+import {buttonEligibility, buttonShortcuts, mapButtonStep} from './buttonActions';
 import {parseShortcut} from './keymap';
 import {ProfileButtonBar} from './ProfileButtons';
 import {
@@ -110,7 +110,10 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
 
   const active = snapshot?.active ?? null;
   const unassigned = useMemo(() => active ? unassignedButtons(active.bars, active.buttons) : [], [active]);
-  const shortcutNotices = useMemo(() => active ? buttonShortcuts(active.buttons, navigator.platform).notices : [], [active]);
+  const shortcutNotices = useMemo(
+    () => active ? buttonShortcuts(active.buttons, navigator.platform, active.origin).notices : [],
+    [active],
+  );
 
   const mutate = async (work: () => Promise<string>) => {
     if (busy) return;
@@ -257,11 +260,9 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
             {active.buttons.length === 0 ? <Text type="supporting" color="secondary">No buttons in this profile.</Text> : (
               <List aria-label="Profile buttons" edge="flush" density="compact" hasDividers>
                 {active.buttons.map(button => {
-                  const analysis = analyzeButton(button, active.origin);
-                  const kind = analysis.kind === 'steps'
-                    ? `${button.steps.length} step${button.steps.length === 1 ? '' : 's'}${analysis.runnable ? '' : ' · some steps cannot run here'}`
-                    : analysis.reason;
+                  const eligibility = buttonEligibility(button, active.origin);
                   const bars = buttonBarIds(active.bars, button.id);
+                  const kind = eligibility.summary;
                   return (
                     <ListItem key={button.id} isSelected={draft?.previousId === button.id}
                       label={<HStack gap={2} vAlign="center" wrap="wrap">
@@ -311,7 +312,7 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
                 {draft.sourceKind === 'steps' && (
                   <VStack gap={2}>
                     <Text type="supporting" color="secondary">
-                      Steps such as open: files, insert: text, prompt: text, theme: dark, profile: work, set: key=value, notify: text, copy: text, or a command such as session.new.
+                      Steps such as open: files, insert: text, prompt: text, shell: echo hi, theme: dark, profile: work, set: key=value, notify: text, copy: text, or a command such as session.new. Shell steps ask before they run.
                     </Text>
                     {draft.steps.length > 0 && (
                       <List aria-label="Button steps" edge="flush" density="compact" hasDividers>
@@ -320,7 +321,9 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
                           return (
                             <ListItem key={`${index}:${step}`}
                               label={<Text type="code" className="buttons-step-code">{step}</Text>}
-                              description={result.mappable ? undefined : `Can't run here: ${result.reason}`}
+                              description={result.mappable
+                                ? result.action.kind === 'shell' ? 'Runs after confirmation in the host shell.' : undefined
+                                : `Can't run here: ${result.reason}`}
                               endContent={<HStack gap={1} vAlign="center">
                                 <Button label="Up" size="sm" variant="ghost" isDisabled={busy || index === 0}
                                   onClick={() => moveStep(index, index - 1)} />
@@ -341,11 +344,11 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
                   </VStack>
                 )}
                 {draft.sourceKind === 'script' && (
-                  <TextArea label="Rhai script" description="Saved with the profile; it runs in the Rust app." rows={6}
+                  <TextArea label="Rhai script" description="Saved with the profile; it runs through the local Rhai compiler." rows={6}
                     value={draft.script} isDisabled={busy} hasSpellCheck={false} onChange={script => edit({script})} />
                 )}
                 {draft.sourceKind === 'file' && (
-                  <TextInput label="File" description="Relative to the profile's scripts/ folder; it runs in the Rust app." size="sm"
+                  <TextInput label="File" description="Relative to the profile's scripts/ folder; it runs through the local Rhai compiler." size="sm"
                     value={draft.file} isDisabled={busy} onChange={file => edit({file})} />
                 )}
                 <VStack gap={1}>

@@ -620,6 +620,12 @@ fn edit_pins(data_dir: &Path, project: bool, edit: impl FnOnce(&mut BTreeSet<Str
     Ok(())
 }
 
+pub(crate) fn edit_app_config<R>(data_dir: &Path, change: impl FnOnce(&mut Config) -> R) -> Result<R> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    store.edit(change).map_err(|e| operation_error("Save app config", e))
+}
+
 #[napi]
 pub(crate) async fn preferences_tools(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;

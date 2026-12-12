@@ -96,6 +96,73 @@ pub fn backend_name() -> &'static str {
     backends()[0].name
 }
 
+#[cfg(windows)]
+type NativeId = (u32, u64);
+#[cfg(unix)]
+type NativeId = (u64, u64);
+#[cfg(not(any(windows, unix)))]
+type NativeId = ();
+
+#[cfg(windows)]
+fn native_id(path: &Path) -> Result<NativeId> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle};
+    let file = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle belongs to `file`, and `info` is a valid output buffer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    // Zero only means the filesystem doesn't report one; refuse rather than fall back to a path.
+    if index == 0 { return Err(error(format!("{} has no stable filesystem identity", path.display()))); }
+    Ok((info.dwVolumeSerialNumber, index))
+}
+
+#[cfg(unix)]
+fn native_id(path: &Path) -> Result<NativeId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn native_id(_: &Path) -> Result<NativeId> { Ok(()) }
+
+/// The original checkout a patch was produced against, retained so an apply can refuse a
+/// different checkout that now occupies the same path.
+///
+/// The canonical workspace and Git root name the checkout, and their concrete filesystem
+/// identities tell a replacement at the same paths from the original.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutIdentity {
+    workspace: PathBuf,
+    root: PathBuf,
+    workspace_id: NativeId,
+    root_id: NativeId,
+}
+
+impl CheckoutIdentity {
+    pub fn capture(workspace: &Path) -> Result<Self> {
+        let workspace = omgui_util::fs::canonicalize(workspace)?;
+        let root = toplevel(&workspace)?;
+        Ok(Self { workspace_id: native_id(&workspace)?, root_id: native_id(&root)?, workspace, root })
+    }
+
+    pub fn workspace(&self) -> &Path { &self.workspace }
+
+    pub fn root(&self) -> &Path { &self.root }
+
+    /// Refuse when the recorded path now names a different checkout.
+    pub fn recheck(&self) -> Result<()> {
+        if Self::capture(&self.workspace)? != *self {
+            return fail(Errc::Conflict, "the sandbox workspace was replaced since the run, so its patch was not applied");
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct IsolatedCheckout {
     repo: PathBuf,
     name: String,
@@ -206,20 +273,37 @@ fn overlay(source: &Path, checkout: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn apply_patch(workspace: &Path, patch: &[u8]) -> Result<()> {
-    let root = toplevel(workspace)?;
-    for check in [true, false] {
-        let mut command = git(&root);
-        command.arg("apply").args(check.then_some("--check")).args(["--binary", "-"]);
-        track(&mut command, Owner::Job("Sandbox patch".into()))?;
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), patch)?;
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            return fail(Errc::Conflict, format!("git apply: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
+fn apply_pass(root: &Path, patch: &[u8], check: bool) -> Result<()> {
+    let mut command = git(root);
+    command.arg("apply").args(check.then_some("--check")).args(["--binary", "-"]);
+    track(&mut command, Owner::Job("Sandbox patch".into()))?;
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), patch)?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return fail(Errc::Conflict, format!("git apply: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(())
+}
+
+fn apply_to(root: &Path, patch: &[u8], before_write: impl FnOnce() -> Result<()>) -> Result<()> {
+    apply_pass(root, patch, true)?;
+    before_write()?;
+    apply_pass(root, patch, false)
+}
+
+pub fn apply_patch(workspace: &Path, patch: &[u8]) -> Result<()> {
+    let root = toplevel(workspace)?;
+    apply_to(&root, patch, || Ok(()))
+}
+
+/// Apply a patch only to the exact checkout it was recorded against.
+///
+/// The identity is rechecked before `git apply --check` and again immediately before the write,
+/// so a checkout that replaced the original at the same path is refused before anything changes.
+pub fn apply_patch_verified(identity: &CheckoutIdentity, patch: &[u8]) -> Result<()> {
+    identity.recheck()?;
+    apply_to(identity.root(), patch, || identity.recheck())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

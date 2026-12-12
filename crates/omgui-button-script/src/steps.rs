@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::script::api::{Action, UNARY_ACTIONS};
+use crate::api::{Action, UNARY_ACTIONS};
 
 /// Parses one step string into an action; nested `button.<id>` references are rejected.
 pub fn parse_step(step: &str) -> Result<Action, String> {

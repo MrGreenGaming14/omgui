@@ -11,6 +11,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockRea
 
 use crate::operation_error;
 use crate::peers;
+use crate::profiles::ButtonPlans;
 use crate::remote_shell;
 use crate::updates;
 use crate::user_tile_store::Catalog;
@@ -26,6 +27,8 @@ struct State {
     netd: omgui_p2p::NetdSlot,
     peers: Arc<peers::Slot>,
     remote_shells: Arc<remote_shell::Slot>,
+    tools: Arc<crate::tools::Runtime>,
+    plans: Arc<ButtonPlans>,
     closed: bool,
 }
 
@@ -77,6 +80,14 @@ impl Lease {
 
     pub(crate) fn remote_shells(&self) -> &Arc<remote_shell::Slot> {
         &self.state.remote_shells
+    }
+
+    pub(crate) fn tools(&self) -> Arc<crate::tools::Runtime> {
+        Arc::clone(&self.state.tools)
+    }
+
+    pub(crate) fn button_plans(&self) -> Arc<ButtonPlans> {
+        Arc::clone(&self.state.plans)
     }
 
     pub(crate) async fn load(&self) -> Result<&Application> {
@@ -162,9 +173,11 @@ pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
     // Wait for admitted calls and prevent any later call from starting another runtime.
     let mut state = slot.write().await;
     state.closed = true;
+    state.plans.close_all();
     crate::session_changes::stop(&path);
     state.history.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     crate::surfaces::shutdown(&path).await;
+    state.tools.shutdown().await;
     state.remote_shells.close_all().await;
     state.peers.stop().await;
     let shut = match state.app.take() {
@@ -180,16 +193,17 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T>
 }
 
 async fn workspace(data_dir: String) -> Result<(PathBuf, Slot)> {
-    blocking(move || {
-        let path = Path::new(&data_dir);
-        if !path.is_absolute() {
-            return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
-        }
-        let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
-        let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = workspaces.entry(path.clone()).or_default().clone();
-        Ok((path, slot))
-    }).await
+    blocking(move || workspace_at(Path::new(&data_dir))).await
+}
+
+fn workspace_at(path: &Path) -> Result<(PathBuf, Slot)> {
+    if !path.is_absolute() {
+        return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
+    }
+    let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
+    let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = workspaces.entry(path.clone()).or_default().clone();
+    Ok((path, slot))
 }
 
 // Resolve aliases without creating a fresh data directory just to read history.

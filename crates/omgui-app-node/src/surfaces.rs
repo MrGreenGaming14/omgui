@@ -21,7 +21,7 @@ use omgui_contracts_base::surface::{
     Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceMode, SurfaceUri,
 };
 use omgui_contracts_harness::SessionConfig;
-use omgui_mcp::{Manager, Registry};
+use omgui_mcp::Manager;
 use omgui_settings::app::BrowserCapture;
 use omgui_surfaces::docs::{Format, LinkTarget, Paged, open_pages};
 use omgui_surfaces::pixels::{self, MAX_EDGE};
@@ -249,7 +249,9 @@ fn surface_error(operation: &str) -> impl Fn(omgui_util::error::Error) -> Error 
 async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     let lease = Lease::acquire(data_dir).await?;
     let path = lease.data_dir().to_owned();
-    let surfaces = workspace(&path).await?;
+    // The tile and every session launch share the workspace's one MCP manager.
+    let manager = lease.tools().mcp_manager(&path).await.ok();
+    let surfaces = workspace_with(&path, manager).await?;
     // The hub outlives this call; holding the lease while waiting would stall workspace shutdown.
     drop(lease);
     if surfaces.closed.load(Ordering::Acquire) {
@@ -259,14 +261,21 @@ async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
 }
 
 /// The workspace's hub, started on first use. Runs under a caller's lease, never its own.
+/// Tests start it without a launch hook, so it gets no shared MCP manager.
+#[cfg(test)]
 async fn workspace(path: &Path) -> Result<Arc<Surfaces>> {
+    workspace_with(path, None).await
+}
+
+/// Start the hub with the workspace's one MCP manager, so declared servers are not opened twice.
+async fn workspace_with(path: &Path, manager: Option<Manager>) -> Result<Arc<Surfaces>> {
     let cell = WORKSPACES.locked().entry(path.to_owned()).or_default().clone();
-    Ok(cell.get_or_try_init(|| Surfaces::start(path.to_owned())).await?.clone())
+    Ok(cell.get_or_try_init(move || Surfaces::start(path.to_owned(), manager)).await?.clone())
 }
 
 /// The surface MCP servers for a session launch, once they are listening.
-pub(crate) async fn endpoint_specs(data_dir: &Path, session: &str) -> Vec<McpServerSpec> {
-    let Ok(surfaces) = workspace(data_dir).await else { return Vec::new() };
+pub(crate) async fn endpoint_specs(data_dir: &Path, session: &str, manager: Option<Manager>) -> Vec<McpServerSpec> {
+    let Ok(surfaces) = workspace_with(data_dir, manager).await else { return Vec::new() };
     if surfaces.closed.load(Ordering::Acquire) {
         return Vec::new();
     }
@@ -284,6 +293,7 @@ pub(crate) async fn contribute_config(
     harness: &str,
     session: &str,
     config: &mut SessionConfig,
+    manager: Option<Manager>,
 ) {
     let Some(adapter) = app.adapter(harness) else { return };
     if config.delegated_access.is_some() {
@@ -291,12 +301,12 @@ pub(crate) async fn contribute_config(
     }
     let capabilities = adapter.capabilities();
     if capabilities.host_tools {
-        if let Ok(surfaces) = workspace(data_dir).await {
+        if let Ok(surfaces) = workspace_with(data_dir, manager).await {
             config.host_tools.extend(surfaces.hub.tools());
         }
     } else if capabilities.mcp_servers && harness != "opencode" {
         // OpenCode shares MCP registrations by directory; it cannot isolate this bearer by session.
-        config.mcp_servers.extend(endpoint_specs(data_dir, session).await);
+        config.mcp_servers.extend(endpoint_specs(data_dir, session, manager).await);
     }
 }
 
@@ -332,13 +342,11 @@ pub(crate) async fn shutdown(data_dir: &Path) {
         // Quitting continues past a surface that fails to close.
         let _ = surfaces.hub.close(&opened.info.uri).await;
     }
-    if let Some(manager) = &surfaces.manager {
-        manager.shutdown().await;
-    }
+    // The MCP manager belongs to the workspace, not this hub; the runtime shuts it down last.
 }
 
 impl Surfaces {
-    async fn start(data_dir: PathBuf) -> Result<Arc<Self>> {
+    async fn start(data_dir: PathBuf, manager: Option<Manager>) -> Result<Arc<Self>> {
         let dir = data_dir.clone();
         let config = blocking(move || {
             let mut config = HubConfig::discover(&dir.join("surfaces"));
@@ -349,17 +357,6 @@ impl Surfaces {
             }
             Ok(config)
         }).await?;
-        let manager = Manager::new(omgui_mcp::Options::default()).ok();
-        if let Some(manager) = &manager {
-            match crate::preferences::store(&data_dir) {
-                Ok(store) => {
-                    if let Err(error) = Registry::open(store, manager.clone()).await {
-                        eprintln!("Could not load MCP servers for surfaces: {error}");
-                    }
-                }
-                Err(error) => eprintln!("Could not read MCP servers for surfaces: {error}"),
-            }
-        }
         let surfaces = Self::new(SurfaceHub::new(config), data_dir, manager);
         if let Some(manager) = &surfaces.manager {
             let _ = surfaces.hub.refresh_declared(manager).await;

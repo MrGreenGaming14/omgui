@@ -1803,3 +1803,12 @@ async fn a_silent_dispatched_app_call_closes_the_cli_and_resumes_without_replay(
         assert_eq!(frames.iter().filter(|f| f["request"]["subtype"] == "mcp_call").count(), 1);
     }
 }
+
+#[tokio::test]
+async fn claude_refuses_a_sandbox_only_worker_launch() {
+    let files = Files::new();
+    let config = SessionConfig { sandbox_only: true, ..files.config(None) };
+    let error = claude().start(config, Arc::new(WatchSink::default())).await.err().unwrap();
+    assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "claude-code doesn't support sandbox-only launches"));
+    assert!(!files.dir.path().join("args").exists(), "Claude must not start for a worker");
+}
