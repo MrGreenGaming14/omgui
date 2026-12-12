@@ -78,7 +78,7 @@ pub enum Known {
     #[serde(rename = "session.error")] SessionError { #[serde(flatten)] at: Ref, error: Option<Json> },
     #[serde(rename = "message.updated")] MessageUpdated { #[serde(flatten)] at: Ref, info: Json },
     #[serde(rename = "message.removed")] MessageRemoved(Ref),
-    #[serde(rename = "message.part.updated")] PartUpdated { #[serde(flatten)] at: Ref, part: Json },
+    #[serde(rename = "message.part.updated")] PartUpdated { #[serde(flatten)] at: Ref, part: Json, time: Option<Json> },
     #[serde(rename = "message.part.delta")] PartDelta { #[serde(flatten)] at: Ref, field: String, delta: String },
     #[serde(rename = "message.part.removed")] PartRemoved(Ref),
     #[serde(rename = "todo.updated")] TodoUpdated { #[serde(flatten)] at: Ref, todos: Vec<Todo> },
@@ -167,6 +167,7 @@ pub struct Reply {
 struct Msg {
     turn: NodeId,
     user: bool,
+    local: bool,
     ext: Option<NodeId>,
     oc: String,
     model: Option<String>,
@@ -223,6 +224,7 @@ type Usage = ([i64; 5], f64);
 #[derive(Default)]
 struct TurnState {
     steps: BTreeMap<String, Usage>,
+    sent: bool,
     error: bool,
     aborted: bool,
     last_ts: i64,
@@ -419,6 +421,7 @@ impl Mapper {
         attrs.extend((!prompt.by.is_empty()).then(|| (attr::BY, prompt.by.as_str().into())));
         let message = w.commit(prompt.journal_message(turn, attrs)?)?;
         self.bind = Some((message_id.to_owned(), message, prompt.model_text().into_owned()));
+        self.current.sent = true;
         Ok(turn)
     }
 
@@ -433,6 +436,19 @@ impl Mapper {
 
     pub fn finish(&mut self, w: &DomWriter) -> Result<()> {
         self.close_active(&w.at(self.current.last_ts.max(w.now())), None)
+    }
+
+    pub(super) fn usage<'a>(&'a self, event: &'a Event) -> Option<crate::kit::usage::Record<'a>> {
+        let Event::Known(Known::PartUpdated { at, part, time }) = event else { return None };
+        if !self.current.sent || at.session != self.native_id || str_at(part, "/sessionID") != Some(self.native_id.as_str())
+            || str_at(part, "/type") != Some("step-finish")
+        {
+            return None;
+        }
+        let message = self.messages.get(str_at(part, "/messageID")?)?;
+        if !message.local || self.active() != Some(message.turn) { return None }
+        let (provider, model) = omgui_settings::models::selector::ModelRef::split(message.model.as_deref()?)?;
+        super::usage::step(part, time.as_ref()?.as_i64()?, provider, model)
     }
 
     pub fn apply_event(&mut self, w: &DomWriter, event: Event) -> Result<()> {
@@ -548,7 +564,7 @@ impl Mapper {
         if let Some(model) = model_at(info, "/model/providerID", "/model/modelID").filter(|_| self.active() == Some(turn)) {
             self.current.model = Some(model);
         }
-        self.messages.insert(id.to_owned(), Msg { turn, user: true, ext: None, oc, model: None, compacted: false });
+        self.messages.insert(id.to_owned(), Msg { turn, user: true, local: false, ext: None, oc, model: None, compacted: false });
         Ok(())
     }
 
@@ -577,7 +593,8 @@ impl Mapper {
                 };
                 let attrs = [(attr::HARNESS, HARNESS), (attr::TYPE, EXT_MESSAGE), (X_MESSAGE, id)];
                 let ext = w.at(int_at(info, "/time/created").unwrap_or_else(|| w.now())).insert(turn, K::Ext, attrs, text.as_str())?;
-                self.messages.insert(id.to_owned(), Msg { turn, user: false, ext: Some(ext), oc: text, model, compacted: false });
+                let local = parent == Some(turn) && self.active() == Some(turn) && self.current.sent;
+                self.messages.insert(id.to_owned(), Msg { turn, user: false, local, ext: Some(ext), oc: text, model, compacted: false });
                 turn
             }
         };
@@ -1041,7 +1058,7 @@ impl Mapper {
         if let Some(id) = turn.str_attr(attr::ID) {
             self.turns.insert(id.to_owned(), turn.id);
             let oc = turn.str_attr(X_OC).unwrap_or_default().to_owned();
-            self.messages.insert(id.to_owned(), Msg { turn: turn.id, user: true, ext: None, oc, model: None, compacted: true });
+            self.messages.insert(id.to_owned(), Msg { turn: turn.id, user: true, local: false, ext: None, oc, model: None, compacted: true });
         }
         for node in dom.children(turn.id) {
             let message = node.str_attr(X_MESSAGE).unwrap_or_default().to_owned();
@@ -1049,7 +1066,7 @@ impl Mapper {
             let (id, oc, kind) = match node.kind {
                 K::Ext if node.str_attr(attr::TYPE) == Some(EXT_MESSAGE) => {
                     let model = model_at(&parse_object(&node.text).unwrap_or(Json::Null), "/providerID", "/modelID");
-                    self.messages.insert(message, Msg { turn: turn.id, user: false, ext: Some(node.id), oc: node.text.clone(), model, compacted: true });
+                    self.messages.insert(message, Msg { turn: turn.id, user: false, local: false, ext: Some(node.id), oc: node.text.clone(), model, compacted: true });
                     continue;
                 }
                 K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) => (node.str_attr(X_PART), node.str_attr(X_FILE).unwrap_or_default().to_owned(), PartKind::Ext { node: node.id, text: node.text.clone() }),

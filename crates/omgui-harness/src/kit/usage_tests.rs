@@ -55,3 +55,24 @@ fn lines_append_and_carry_the_optional_session() {
     assert_eq!(lines[1]["session_id"], "session");
     assert_eq!(lines[1]["session_file"], "sessions/one.jsonl");
 }
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "opencode"))]
+#[test]
+fn report_only_to_an_existing_spool_and_keep_cache_write_only_calls() {
+    let agent = tempfile::tempdir().unwrap();
+    let plugin = agent.path().join("tokenmunchers");
+    assert!(Reporter::detect(false, "claude-code").is_none());
+    assert!(Reporter::in_agent_dir(agent.path(), "claude-code").is_none());
+    assert!(!plugin.exists());
+    std::fs::create_dir(&plugin).unwrap();
+    let mut reporter = Reporter::in_agent_dir(agent.path(), "claude-code").unwrap();
+    for model in ["file:///home/private", "claude-sonnet-4-6"] {
+        reporter.record(Record { id: "msg_one", provider: "anthropic", model, ts: 1_800_000_000_000,
+            tokens: Tokens { input: 0, output: 0, cache_read: 0, cache_write: 31 } });
+    }
+    let text = std::fs::read_to_string(plugin.join("external-usage.jsonl")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({
+        "v": 1, "source": "claude-code", "id": "msg_one", "provider": "anthropic", "model": "claude-sonnet-4-6",
+        "ts": 1_800_000_000_000_i64, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 31
+    }));
+}

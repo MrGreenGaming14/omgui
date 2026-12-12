@@ -360,6 +360,7 @@ struct Settings<'a> {
     chat_text_size: u16,
     composer_glow: &'a ComposerGlowSettings,
     busy_message_mode: BusySendMode,
+    tokenmunchers_usage: bool,
     interop_enabled: bool,
     interop_limits: Limits<String>,
     harnesses: Vec<HarnessSetting>,
@@ -395,6 +396,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
         chat_text_size: config.chat_text_size,
         composer_glow: &config.composer_glow,
         busy_message_mode: config.busy_message_mode,
+        tokenmunchers_usage: config.tokenmunchers_usage,
         interop_enabled: config.interop.enabled,
         interop_limits: Limits {
             depth: config.interop.max_depth.to_string(),
@@ -434,6 +436,7 @@ enum Setting {
     ChatTextSize { value: u16 },
     ComposerGlow { #[serde(with = "GlowEdit")] value: ComposerGlowSettings },
     BusyMessageMode { value: BusySendMode },
+    TokenmunchersUsage { value: bool },
     InteropEnabled { value: bool },
     InteropHarness { harness: String, injection: bool, value: bool },
     InteropLimits { value: Limits<String> },
@@ -536,6 +539,10 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
                 edit(&["busy_message_mode"], (mode == BusySendMode::Steer).then(|| value("steer")))?;
             }
             config.busy_message_mode = mode;
+        }
+        Setting::TokenmunchersUsage { value: enabled } => {
+            if config.tokenmunchers_usage != enabled { edit(&["tokenmunchers_usage"], enabled.then(|| value(true)))?; }
+            config.tokenmunchers_usage = enabled;
         }
         Setting::InteropEnabled { value: enabled } => {
             if config.interop.enabled != enabled { edit(&["interop", "enabled"], (!enabled).then(|| value(false)))?; }

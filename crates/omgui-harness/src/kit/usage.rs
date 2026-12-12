@@ -45,7 +45,7 @@ pub(crate) fn append(agent_dir: &Path, call: &Call) -> std::io::Result<()> {
 }
 
 /// [`append`] with a hook between opening the live file and writing the line, for the claim race.
-pub(crate) fn append_with(agent_dir: &Path, call: &Call, mut before_write: impl FnMut()) -> std::io::Result<()> {
+pub(crate) fn append_with(agent_dir: &Path, call: &Call, before_write: impl FnMut()) -> std::io::Result<()> {
     if call.input == 0 && call.output == 0 && call.cache_read == 0 {
         return Ok(());
     }
@@ -70,7 +70,11 @@ pub(crate) fn append_with(agent_dir: &Path, call: &Call, mut before_write: impl 
     if let Some(session_file) = &call.session_file {
         line["session_file"] = Value::from(session_file.to_string_lossy().into_owned());
     }
-    let mut bytes = serde_json::to_vec(&line).map_err(std::io::Error::other)?;
+    write_line(&dir, &line, before_write)
+}
+
+fn write_line(dir: &Path, line: &impl serde::Serialize, mut before_write: impl FnMut()) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec(line).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
     let path = dir.join("external-usage.jsonl");
     for _ in 0..ATTEMPTS {
@@ -88,6 +92,93 @@ pub(crate) fn append_with(agent_dir: &Path, call: &Call, mut before_write: impl 
         }
     }
     Err(std::io::Error::other("the usage line was not in the live external usage file after writing it"))
+}
+
+/// The spool uses the tool name as its source and deduplication namespace. This
+/// does not implement munch's proposed generic ingest (tokenmunchers#18).
+#[cfg(any(feature = "claude", feature = "codex", feature = "opencode"))]
+pub(crate) struct Reporter {
+    dir: PathBuf,
+    source: &'static str,
+    seen: std::collections::HashSet<String>,
+}
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "opencode"))]
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) struct Tokens {
+    #[serde(rename = "input_tokens")]
+    pub input: u64,
+    #[serde(rename = "output_tokens")]
+    pub output: u64,
+    #[serde(rename = "cache_read_tokens")]
+    pub cache_read: u64,
+    #[serde(rename = "cache_write_tokens")]
+    pub cache_write: u64,
+}
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "opencode"))]
+#[derive(serde::Serialize)]
+pub(crate) struct Record<'a> {
+    pub id: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub ts: i64,
+    #[serde(flatten)]
+    pub tokens: Tokens,
+}
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "opencode"))]
+impl Reporter {
+    pub fn detect(enabled: bool, source: &'static str) -> Option<Self> {
+        if !enabled { return None }
+        Self::in_agent_dir(&agent_dir()?, source)
+    }
+
+    pub(crate) fn in_agent_dir(agent_dir: &Path, source: &'static str) -> Option<Self> {
+        let dir = agent_dir.join("tokenmunchers");
+        dir.is_dir().then(|| Self { dir, source, seen: Default::default() })
+    }
+
+    pub fn record(&mut self, record: Record<'_>) {
+        let Tokens { input, output, cache_read, cache_write } = record.tokens;
+        if input == 0 && output == 0 && cache_read == 0 && cache_write == 0
+            || record.ts <= 0 || !label(record.id, 128, false) || !label(record.provider, 64, false)
+            || !label(record.model, 128, true) || self.seen.contains(record.id)
+        {
+            return;
+        }
+        #[derive(serde::Serialize)]
+        struct Line<'a> {
+            v: u8,
+            source: &'static str,
+            #[serde(flatten)]
+            record: &'a Record<'a>,
+        }
+        match write_line(&self.dir, &Line { v: 1, source: self.source, record: &record }, || {}) {
+            Ok(()) => { self.seen.insert(record.id.to_owned()); }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(harness = self.source, %error, "could not append TokenMunchers usage"),
+        }
+    }
+}
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "opencode"))]
+fn label(value: &str, max_len: usize, model: bool) -> bool {
+    value.len() <= max_len && value.as_bytes().get(1..3) != Some(b":/") && value.split('/').all(|part| {
+        let start = if model { part.strip_prefix('@').unwrap_or(part) } else { part };
+        start.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c) || model && b":@+".contains(&c))
+    }) && (model || !value.contains('/'))
+}
+
+/// Munch's terminal routing points the provider's base URL at `/_tm/<capability>/<route>`.
+/// Do not report these calls a second time, or log/serialize the capability.
+#[cfg(any(feature = "claude", feature = "codex"))]
+pub(crate) fn munch_route(env: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
+    fn is_route(value: &str) -> bool {
+        value.split_once("://").and_then(|(_, url)| url.split_once('/')).is_some_and(|(_, path)| path.starts_with("_tm/"))
+    }
+    env.get(key).map_or_else(|| std::env::var(key).is_ok_and(|url| is_route(&url)), |url| is_route(url))
 }
 
 /// What distinguishes the file we wrote to from a fresh one TokenMunchers created after claiming ours.

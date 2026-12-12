@@ -10,6 +10,10 @@ use omgui_util::error::Error;
 
 use crate::{AppEvent, Application};
 
+pub(crate) fn supports_tokenmunchers_usage(harness: &str) -> bool {
+    matches!(harness, omgui_harness::claude::HARNESS | omgui_harness::codex::HARNESS | omgui_harness::opencode::HARNESS)
+}
+
 impl Application {
     /// Resolve launch policy from caller selections, saved preferences and the session journal.
     /// The journal owns a resumed session's location and caps its delegated access. Native
@@ -31,9 +35,12 @@ impl Application {
 
         let delegated = config.delegated_access.is_some();
         if let Some(dom) = dom { crate::session_controls::saved_launch_approval(&mut config, dom); }
-        if (config.executable.is_none() || (!delegated && config.approval_mode.is_none()))
+        let usage_supported = supports_tokenmunchers_usage(harness);
+        config.tokenmunchers_usage = false;
+        if (usage_supported || config.executable.is_none() || (!delegated && config.approval_mode.is_none()))
             && let Ok(saved) = self.config().load()
         {
+            config.tokenmunchers_usage = usage_supported && saved.tokenmunchers_usage;
             let mut prefs = saved.harness;
             if !delegated && config.approval_mode.is_none()
                 && let Some(pref) = prefs.approval_modes.remove(harness)
@@ -142,6 +149,18 @@ mod tests {
         attrs.extend([(attr::ID, id.into()), (attr::HARNESS, OMP.into()), (attr::NODE, app.node().into()), (attr::CREATED, 1i64.into())]);
         writer.commit_if_revision(0, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
         writer.with_dom(Dom::clone)
+    }
+
+    #[test]
+    fn tokenmunchers_usage_requires_opt_in_and_only_reaches_the_selected_adapters() {
+        let (_dir, app) = app();
+        let launch = |harness| app.session_config(harness, SessionConfig::default(), None).tokenmunchers_usage;
+        assert!(!launch("claude-code"));
+        app.config().edit(|saved| saved.tokenmunchers_usage = true).unwrap();
+        for harness in ["claude-code", "codex", "opencode"] { assert!(launch(harness), "{harness}"); }
+        for harness in ["omp", "antigravity"] { assert!(!launch(harness), "{harness}"); }
+        app.config().edit(|saved| saved.tokenmunchers_usage = false).unwrap();
+        assert!(!launch("opencode"));
     }
 
     #[test]

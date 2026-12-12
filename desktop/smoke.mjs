@@ -22,6 +22,7 @@ import {exerciseNotesClose} from './notes-smoke.mjs';
 import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace-smoke.mjs';
 import {exerciseInterop} from './interop-smoke.mjs';
 import {exerciseComposer} from './composer-smoke.mjs';
+import {exercisePlugins} from './plugins-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -51,6 +52,7 @@ const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
 const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
+const pluginsOnly = process.argv.includes('--plugins-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -131,6 +133,19 @@ async function launch() {
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronPackage, 'dist'), executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    if (pluginsOnly) {
+      const data = appData(env);
+      await mkdir(data);
+      await writeFile(join(data, 'config.toml'), 'version = 1\n[network.discovery]\nmdns = false\ntailscale = false\n');
+      for (const key of ['OMGUI_OPENCODE_PROOF', 'OMGUI_OPENCODE_PROOF_RUN']) {
+        if (process.env[key]) electronEnv[key] = resolve(process.env[key]);
+      }
+      assert.equal(Boolean(electronEnv.OMGUI_OPENCODE_PROOF), Boolean(electronEnv.OMGUI_OPENCODE_PROOF_RUN));
+      await childRun('Desktop plugins and TokenMunchers smoke', electron,
+        ['--disable-background-networking', script, '--plugins-only'], electronEnv, 70_000, {processGroup: true});
+      console.log('Desktop plugins smoke passed: scope isolation, canceled and stale plans, native config lifecycle, opt-in persistence');
+      return;
+    }
     if (interopOnly) {
       const fixture = fileURLToPath(new URL('./interop-smoke.mjs', import.meta.url));
       const data = appData(env);
@@ -2167,7 +2182,7 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
+      sandboxProvidersOnly || sessionSummaryOnly || composerOnly || pluginsOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
@@ -2186,6 +2201,16 @@ function runInElectron() {
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (layoutTemplatesOnly) return exerciseLayoutTemplates(window);
       if (sandboxProvidersOnly) return exerciseSandboxProviders(window, dialog);
+      if (pluginsOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exercisePlugins(window, dialog, require('./native/omgui_app.node'), appData(),
+          {clickButton, expectPage, mouseClick, pressKey, screenshot});
+      }
       if (sidebarOnly) return exerciseSidebar(window);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
       if (sessionSummaryOnly) {

@@ -73,6 +73,13 @@ test('busy message settings accept only Queue and Steer', () => {
   }
 });
 
+test('TokenMunchers requires an explicit boolean opt-in', () => {
+  const parse = (value: unknown) => requests.preferencesEditSetting.parse([{kind: 'tokenmunchersUsage', value}]);
+  assert.deepEqual(parse(true), [{kind: 'tokenmunchersUsage', value: true}]);
+  assert.deepEqual(parse(false), [{kind: 'tokenmunchersUsage', value: false}]);
+  for (const value of ['true', 1, null, undefined]) assert.throws(() => parse(value), /preference change/);
+});
+
 test('delegation limits use exact TOML integers and reject malformed edits', () => {
   const value = {depth: '0', children: '0008', live: '9223372036854775807'};
   const edit = {kind: 'interopLimits', value};

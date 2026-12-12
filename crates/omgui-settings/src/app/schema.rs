@@ -146,6 +146,9 @@ pub struct Config {
     /// Electron's default when sending a message to a busy session.
     #[serde(default, skip_serializing_if = "BusySendMode::is_queue")]
     pub busy_message_mode: BusySendMode,
+    /// Allow supported adapters to write per-call metadata to the TokenMunchers plugin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tokenmunchers_usage: bool,
 
     /// Expand activity groups and their nested thoughts/tool calls in the chat transcript by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

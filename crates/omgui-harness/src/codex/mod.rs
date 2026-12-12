@@ -1,6 +1,7 @@
 pub mod account;
 mod mapper;
 pub mod rollout;
+mod usage;
 
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
@@ -124,6 +125,7 @@ struct Shared {
     state: watch::Sender<SessionState>,
     session_id: String,
     host_tools: Arc<[ToolSpec]>,
+    usage: OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl Shared {
@@ -186,7 +188,14 @@ impl Inbound for Shared {
     }
 
     async fn on_notification(&self, method: &str, params: Json) {
-        match self.mapped(|m, w| m.handle(None, method, &params, w)) {
+        match self.mapped(|m, w| {
+            if method == "turn/completed" && let Some(usage) = self.usage.get()
+                && let Some(id) = params.pointer("/turn/id").and_then(Json::as_str).filter(|id| m.turn_id() == Some(*id))
+            {
+                let _ = usage.send(id.to_owned());
+            }
+            m.handle(None, method, &params, w)
+        }) {
             Err(error) if error.code != Errc::Closed => tracing::warn!(%error, "codex: couldn't record an event"),
             _ => {}
         }
@@ -314,8 +323,12 @@ impl CodexSession {
             track_tokio(&mut command, Owner::Session(config.session_id.clone()))
                 .map_err(|error| startup_error("Codex", "spawn", RpcError::Io(error)))?;
             let (method, params) = open_request(&config, &open);
+            let usage = crate::kit::usage::Reporter::detect(config.tokenmunchers_usage
+                && !crate::kit::usage::munch_route(&config.env, "OPENAI_BASE_URL"), HARNESS);
+            let fresh_rollout = !matches!(open, Open::Resume { .. });
             let (state, session_id) = (watch::Sender::new(SessionState::Idle), config.session_id.clone());
-            let shared = Arc::new(Shared { mapper: Mutex::new(None), sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into() });
+            let shared = Arc::new(Shared { mapper: Mutex::new(None), sink, writer: OnceLock::new(), state, session_id,
+                host_tools: config.host_tools.into(), usage: OnceLock::new() });
             let rpc = StdioRpc::spawn(command, FRAMES, shared.clone()).map_err(|error| startup_error("Codex", "spawn", error))?;
             let _ = shared.writer.set(rpc.writer());
             let settings = Mutex::new(TurnSettings { model: None, effort: config.effort, mode: config.mode });
@@ -330,6 +343,11 @@ impl CodexSession {
             let Some(thread) = opened.pointer("/thread/id").and_then(Json::as_str) else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
             session.thread_id = thread.to_owned();
             let mapper = attach(thread, opened.get("model").and_then(Json::as_str), &DomWriter::new(&*session.shared.sink))?;
+            if let Some(reporter) = usage
+                && let Some(usage) = usage::Rollout::attach(reporter, &opened, thread, fresh_rollout)
+            {
+                let _ = session.shared.usage.set(usage.follow());
+            }
             session.settings.locked().model = mapper.model().map(str::to_owned);
             session.shared.state.send_replace(mapper.state());
             *session.shared.mapper.locked() = Some(mapper);

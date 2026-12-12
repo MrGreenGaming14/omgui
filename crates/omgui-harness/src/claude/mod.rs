@@ -9,6 +9,7 @@ mod task_output;
 mod workflow;
 pub mod native;
 mod resume;
+mod usage;
 mod version;
 pub use driver::{ClaudeAdapter, HOST_SERVER};
 use omgui_core::attr;

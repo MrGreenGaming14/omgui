@@ -854,6 +854,8 @@ fn start_job(
         executable: app.target_executable(&args.harness),
         model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
         delegated_commands: policy.commands(&args.harness), usage_parent,
+        tokenmunchers_usage: crate::configuration::supports_tokenmunchers_usage(&args.harness)
+            && app.handle.config().load().is_ok_and(|saved| saved.tokenmunchers_usage),
         ..Default::default()
     };
     // Each standalone OMP allocates both a Tokio pool and an equally sized filesystem
