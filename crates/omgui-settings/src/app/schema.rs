@@ -52,6 +52,46 @@ fn is_default_chat_text_size(size: &u16) -> bool { *size == CHAT_TEXT_SIZE_DEFAU
 #[serde(rename_all = "lowercase")]
 pub enum ColorScheme { Light, Dark }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerGlowPalette { Lime, Sunset, White, Custom }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerGlowSource { Microphone, Speech, Both }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComposerGlowSettings {
+    pub enabled: bool,
+    pub working: bool,
+    pub voice: bool,
+    pub waiting: bool,
+    pub palette: ComposerGlowPalette,
+    pub colors: [String; 3],
+    pub source: ComposerGlowSource,
+}
+
+impl Default for ComposerGlowSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true, working: true, voice: true, waiting: false,
+            palette: ComposerGlowPalette::Sunset,
+            colors: ["#c39aff", "#46e2d0", "#ffa15e"].map(String::from),
+            source: ComposerGlowSource::Both,
+        }
+    }
+}
+
+impl ComposerGlowSettings {
+    fn is_default(&self) -> bool { *self == Self::default() }
+
+    pub fn valid_colors(&self) -> bool {
+        self.colors.iter().all(|color| color.len() == 7 && color.starts_with('#')
+            && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BusySendMode {
@@ -101,6 +141,8 @@ pub struct Config {
     /// Chat transcript text size as a percentage of the theme's size; the default is not saved.
     #[serde(default = "chat_text_size", skip_serializing_if = "is_default_chat_text_size")]
     pub chat_text_size: u16,
+    #[serde(default, skip_serializing_if = "ComposerGlowSettings::is_default")]
+    pub composer_glow: ComposerGlowSettings,
     /// Electron's default when sending a message to a busy session.
     #[serde(default, skip_serializing_if = "BusySendMode::is_queue")]
     pub busy_message_mode: BusySendMode,

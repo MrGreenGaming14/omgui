@@ -6,6 +6,8 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {VoicePhase, VoiceStatus} from '../shared/voice';
 import type {VoiceBlock} from './liveVoiceTranscript';
+import {useGlowSettings} from './composerGlowSettings';
+import {VoicePeer, type VoiceSignal} from './voicePeer';
 import './liveVoice.css';
 
 const labels: Record<Exclude<VoicePhase, 'ended'>, string> = {
@@ -26,6 +28,8 @@ interface Capture {
   stopping: boolean;
   muting: boolean;
   timer?: number;
+  peer?: VoicePeer;
+  muteRevision: number;
 }
 
 function message(error: unknown, fallback: string): string {
@@ -39,6 +43,7 @@ interface LiveVoiceProps {
   after: string | undefined;
   onTranscript: (session: string, update: VoiceBlock) => void;
   transcriptReady: boolean;
+  onSignal: (voice: VoiceSignal | null) => void;
 }
 
 /** The keyed child ends its capture before controls for another session can start one. */
@@ -46,7 +51,8 @@ export function LiveVoice({session, ...props}: LiveVoiceProps) {
   return session === null ? null : <SessionVoice key={session} session={session} {...props} />;
 }
 
-function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}: LiveVoiceProps & {session: string}) {
+function SessionVoice({session, idleHost, after, transcriptReady, onTranscript, onSignal}: LiveVoiceProps & {session: string}) {
+  const glow = useGlowSettings()?.glow;
   const [available, setAvailable] = useState(false);
   const [interaction, setInteraction] = useState<'idle' | 'connecting' | 'active' | 'stopping'>('idle');
   const [status, setStatus] = useState<VoiceStatus | null>(null);
@@ -82,6 +88,8 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
 
   const close = useCallback(async (capture: Capture) => {
     capture.stopping = true;
+    capture.peer?.close();
+    onSignal(null);
     clearTimeout(capture.timer);
     let update: VoiceStatus | null | undefined;
     try {
@@ -91,7 +99,7 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
       publish(capture, update, true);
     }
     return update?.error ?? null;
-  }, [session, publish]);
+  }, [session, publish, onSignal]);
 
   useLayoutEffect(() => () => {
     const capture = active.current;
@@ -102,6 +110,8 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
   function finish(capture: Capture, problem: string | null) {
     if (active.current !== capture) return;
     clearTimeout(capture.timer);
+    capture.peer?.close();
+    onSignal(null);
     active.current = null;
     setInteraction('idle');
     setStatus(null);
@@ -124,6 +134,7 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
   }
 
   function read(capture: Capture) {
+    const muteRevision = capture.muteRevision;
     capture.reading = window.omgui.voiceStatus(session, capture.token).then(update => {
       const ended = !update || update.phase === 'ended';
       publish(capture, update, ended && !capture.stopping);
@@ -132,7 +143,22 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
         finish(capture, update?.error ?? null);
         return;
       }
-      setStatus(update);
+      if (capture.peer) {
+        const peer = capture.peer;
+        if (update.sdpAnswer) {
+          void peer.connect(update.sdpAnswer).then(() => {
+            if (active.current === capture && !capture.stopping) onSignal(peer);
+          }, error => void end(capture, message(error, 'Could not connect live audio.')));
+        }
+        if (muteRevision === capture.muteRevision && !capture.muting && !update.mutePending) {
+          if (update.error && !update.muted) {
+            void end(capture, update.error);
+            return;
+          }
+          peer.setMuted(update.muted);
+        }
+      }
+      setStatus(capture.peer ? {...update, ...capture.peer.levels()} : update);
       setInteraction('active');
       capture.timer = window.setTimeout(() => read(capture), 250);
     }).catch(error => {
@@ -146,13 +172,20 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
     if (!available || !transcriptReady || active.current) return;
     const capture: Capture = {
       token: crypto.randomUUID().replaceAll('-', ''), after, reported: false, stopping: false, muting: false,
+      muteRevision: 0,
     };
     active.current = capture;
     setInteraction('connecting');
     setError(null);
     try {
-      // Invoke synchronously from the button click, before yielding user activation.
-      await window.omgui.voiceStart(session, capture.token);
+      if (glow?.enabled && glow.voice) {
+        capture.peer = new VoicePeer(problem => void end(capture, problem));
+        const offer = await capture.peer.offer();
+        if (active.current !== capture || capture.stopping) return;
+        await window.omgui.voiceStart(session, capture.token, offer);
+      } else {
+        await window.omgui.voiceStart(session, capture.token);
+      }
       if (active.current === capture && !capture.stopping) read(capture);
     } catch (error) {
       finish(capture, message(error, 'Could not start live voice.'));
@@ -166,9 +199,14 @@ function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}:
     setMuteRequest(true);
     setError(null);
     try {
+      // Silence outgoing audio immediately; only unmute on confirmation.
+      if (!status.muted) capture.peer?.setMuted(true);
+      capture.muteRevision++;
       await window.omgui.voiceMute(session, capture.token, !status.muted);
     } catch (error) {
-      if (active.current === capture && !capture.stopping) setError(message(error, 'Could not change live voice mute.'));
+      const problem = message(error, 'Could not change live voice mute.');
+      if (capture.peer && !status.muted) void end(capture, problem);
+      else if (active.current === capture && !capture.stopping) setError(problem);
     } finally {
       capture.muting = false;
       if (active.current === capture) setMuteRequest(false);

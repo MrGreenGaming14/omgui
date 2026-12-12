@@ -24,6 +24,8 @@ import {JamProgramReviews} from './JamProgramReviews';
 import type {Tile} from './tiling/model';
 import {SessionControls, type ComposerControlAccess} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
+import {ComposerGlow} from './ComposerGlow';
+import type {VoiceSignal} from './voicePeer';
 import {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from './liveVoiceTranscript';
 import {PastedImage} from './PastedImage';
 import {ChatImage} from './ImageInspector';
@@ -441,6 +443,7 @@ type ComposerProps = {
   commands?: Transcript['commands'];
   voice: ReactNode;
   voiceTrigger: ReactNode;
+  glow: ReactNode;
   cliReady: boolean;
   canStart: boolean;
   onModelReady: (ready: boolean) => void;
@@ -456,7 +459,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, commands, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, commands, voice, voiceTrigger, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -724,6 +727,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
         className="conversation-composer"
         input={
           <VStack gap={2}>
+            {glow}
             {status}
             <VisuallyHidden role="status">{acknowledgement}</VisuallyHidden>
             {acknowledgement && <Text type="supporting" aria-hidden="true">{acknowledgement}</Text>}
@@ -1237,6 +1241,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
   const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const [voiceTranscript] = useState(createVoiceTranscriptStore);
+  const [signal, setSignal] = useState<VoiceSignal | null>(null);
   const voiceAfter = useMemo(() => {
     const messages = data?.messages;
     if (!messages) return;
@@ -1300,6 +1305,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
     <>
       {createPortal(<Composer options={options} todos={data?.todos} commands={readFailed ? undefined : data?.commands}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
+        glow={<ComposerGlow state={phase === 'working' || phase === 'waiting' ? phase : undefined} voice={signal} />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
         working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
         sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
@@ -1321,7 +1327,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
     const composerSlot = <>
       <section ref={composer.attach} />
       {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} after={voiceAfter}
-        transcriptReady={data !== undefined && !revalidating} onTranscript={voiceTranscript.update} />, voice.host)}
+        transcriptReady={data !== undefined && !revalidating} onTranscript={voiceTranscript.update} onSignal={setSignal} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.

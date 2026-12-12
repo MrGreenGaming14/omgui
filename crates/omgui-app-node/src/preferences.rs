@@ -11,7 +11,7 @@ use omgui_contracts_harness::{Adapter, Feature};
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
     app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP,
-        CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook, valid_chat_text_size},
+        CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
@@ -358,6 +358,7 @@ struct Settings<'a> {
     reduce_motion: Option<bool>,
     chat_line_length: Option<u16>,
     chat_text_size: u16,
+    composer_glow: &'a ComposerGlowSettings,
     busy_message_mode: BusySendMode,
     interop_enabled: bool,
     interop_limits: Limits<String>,
@@ -392,6 +393,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
         reduce_motion: config.reduce_motion,
         chat_line_length: config.chat_line_length,
         chat_text_size: config.chat_text_size,
+        composer_glow: &config.composer_glow,
         busy_message_mode: config.busy_message_mode,
         interop_enabled: config.interop.enabled,
         interop_limits: Limits {
@@ -409,6 +411,19 @@ pub(crate) async fn preferences_settings(data_dir: String) -> Result<String> {
     blocking(move || settings(&lease, &load(&store(lease.data_dir())?)?)).await
 }
 
+// Unlike hand-written TOML, a replacement from the renderer must be complete.
+#[derive(Deserialize)]
+#[serde(remote = "ComposerGlowSettings", deny_unknown_fields)]
+struct GlowEdit {
+    enabled: bool,
+    working: bool,
+    voice: bool,
+    waiting: bool,
+    palette: ComposerGlowPalette,
+    colors: [String; 3],
+    source: ComposerGlowSource,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Setting {
@@ -417,6 +432,7 @@ enum Setting {
     ReduceMotion { value: Option<bool> },
     ChatLineLength { value: Option<u16> },
     ChatTextSize { value: u16 },
+    ComposerGlow { #[serde(with = "GlowEdit")] value: ComposerGlowSettings },
     BusyMessageMode { value: BusySendMode },
     InteropEnabled { value: bool },
     InteropHarness { harness: String, injection: bool, value: bool },
@@ -438,8 +454,15 @@ fn set_key(doc: &mut dyn TableLike, keys: &[&str], new: Option<Item>) -> Result<
         inline = child.is_inline_table();
         table = child.as_table_like_mut().ok_or_else(|| Error::from_reason(format!("{parent} is not a settings table")))?;
     }
-    if let Some(new) = new {
-        if let Some(old) = table.get_mut(key) { *old = new; } else { table.insert(key, new); }
+    if let Some(mut new) = new {
+        if let Some(old) = table.get_mut(key) {
+            if let (Some(before), Some(after)) = (old.as_value_mut(), new.as_value_mut()) {
+                std::mem::swap(before.decor_mut(), after.decor_mut());
+            }
+            *old = new;
+        } else {
+            table.insert(key, new);
+        }
     } else {
         table.remove(key);
     }
@@ -484,6 +507,29 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
                 edit(&["chat_text_size"], (size != CHAT_TEXT_SIZE_DEFAULT).then(|| value(i64::from(size))))?;
             }
             config.chat_text_size = size;
+        }
+        Setting::ComposerGlow { value: glow } => {
+            if !glow.valid_colors() {
+                return Err(Error::from_reason("Composer glow requires three #RRGGBB colors"));
+            }
+            let old = &config.composer_glow;
+            if *old != glow {
+                let mut fields = toml_edit::ser::to_document(&glow)
+                    .map_err(|e| operation_error("Encode composer glow", e))?;
+                let default = ComposerGlowSettings::default();
+                let changes: [(&[&str], bool, bool); 7] = [
+                    (&["composer_glow", "enabled"], old.enabled != glow.enabled, glow.enabled == default.enabled),
+                    (&["composer_glow", "working"], old.working != glow.working, glow.working == default.working),
+                    (&["composer_glow", "voice"], old.voice != glow.voice, glow.voice == default.voice),
+                    (&["composer_glow", "waiting"], old.waiting != glow.waiting, glow.waiting == default.waiting),
+                    (&["composer_glow", "palette"], old.palette != glow.palette, glow.palette == default.palette),
+                    (&["composer_glow", "colors"], old.colors != glow.colors, glow.colors == default.colors),
+                    (&["composer_glow", "source"], old.source != glow.source, glow.source == default.source),
+                ];
+                write_settings(&mut snapshot, changes.into_iter().filter(|(_, changed, _)| *changed)
+                    .map(|(path, _, reset)| (path, if reset { None } else { fields.remove(path[1]) })))?;
+                config.composer_glow = glow;
+            }
         }
         Setting::BusyMessageMode { value: mode } => {
             if config.busy_message_mode != mode {

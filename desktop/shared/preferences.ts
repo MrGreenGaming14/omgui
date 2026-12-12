@@ -22,6 +22,16 @@ export interface ModelRoleEdit {role: string; before: Selectors; after: Selector
 
 export type BusySendMode = 'queue' | 'steer';
 
+export type ComposerGlowSettings = {
+  enabled: boolean;
+  working: boolean;
+  voice: boolean;
+  waiting: boolean;
+  palette: 'lime' | 'sunset' | 'white' | 'custom';
+  colors: [string, string, string];
+  source: 'microphone' | 'speech' | 'both';
+};
+
 export interface InteropLimits {depth: string; children: string; live: string}
 
 const maxInteropLimit = '9223372036854775807';
@@ -40,6 +50,7 @@ export interface PreferencesSettings {
   reduceMotion: boolean | null;
   chatLineLength: number | null;
   chatTextSize: number;
+  composerGlow: ComposerGlowSettings;
   busyMessageMode: BusySendMode;
   interopEnabled: boolean;
   interopLimits: InteropLimits;
@@ -58,6 +69,7 @@ export type SettingEdit =
   | {kind: 'reduceMotion'; value: boolean | null}
   | {kind: 'chatLineLength'; value: number | null}
   | {kind: 'chatTextSize'; value: number}
+  | {kind: 'composerGlow'; value: ComposerGlowSettings}
   | {kind: 'busyMessageMode'; value: BusySendMode}
   | {kind: 'interopEnabled'; value: boolean}
   | {kind: 'interopHarness'; harness: string; injection: boolean; value: boolean}
@@ -158,6 +170,10 @@ function modelRoleEdit(value: unknown): ModelRoleEdit {
   return {role: identifier(role), before: selectors(before), after: selectors(after)};
 }
 
+function glowColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value);
+}
+
 function settingEdit(raw: unknown): SettingEdit {
   const {kind, value, harness, injection} = record(raw);
   switch (kind) {
@@ -176,6 +192,16 @@ function settingEdit(raw: unknown): SettingEdit {
       if (typeof value === 'number' && Number.isInteger(value) && value >= CHAT_TEXT_SIZE_MIN &&
           value <= CHAT_TEXT_SIZE_MAX && value % CHAT_TEXT_SIZE_STEP === 0) return {kind, value};
       break;
+    case 'composerGlow': {
+      const {enabled, working, voice, waiting, palette, colors, source} = record(value);
+      if (typeof enabled === 'boolean' && typeof working === 'boolean' && typeof voice === 'boolean' &&
+          typeof waiting === 'boolean' && (palette === 'lime' || palette === 'sunset' || palette === 'white' || palette === 'custom') &&
+          (source === 'microphone' || source === 'speech' || source === 'both') && Array.isArray(colors) &&
+          colors.length === 3 && glowColor(colors[0]) && glowColor(colors[1]) && glowColor(colors[2])) {
+        return {kind, value: {enabled, working, voice, waiting, palette, colors: [colors[0], colors[1], colors[2]], source}};
+      }
+      break;
+    }
     case 'busyMessageMode':
       if (value === 'queue' || value === 'steer') return {kind, value};
       break;
