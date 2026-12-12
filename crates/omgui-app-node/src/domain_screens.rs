@@ -260,14 +260,14 @@ pub(crate) async fn agent_definition_draft(data_dir: String, project: Option<Str
     blocking(move || {
         let project = project.as_deref().map(Path::new);
         agent_dir_check(&dir, project)?;
-        let path = agents::find_path(&dir, project, |path| agent_id(path) == reference.id).ok_or_else(stale)?;
+        let (path, complete) = agents::find_path(&dir, project, |path| agent_id(path) == reference.id).ok_or_else(stale)?;
         require_entry(&path, false)?;
         let definition = fs::read_to_string(&path)
             .map_err(|err| operation_error("Read agent definition", err))
             .and_then(|text| agents::parse(&text).map_err(|err| operation_error("Parse agent definition", err)))
             .map_err(|err| {
                 // In an incomplete listing an unreadable selection was absent, hence stale.
-                if agents::discover(&dir, project).metadata().is_none() { stale() } else { err }
+                if complete() { err } else { stale() }
             })?;
         if agent_revision(&definition) != reference.revision { return Err(stale()); }
         encode(agent_draft(&definition))

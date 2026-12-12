@@ -176,13 +176,16 @@ fn ordered<T>((mut files, mut broken): Listing<T>, key: impl Fn(&T) -> (&str, &P
     (files, broken)
 }
 
+// A complete directory walk returns the paths whose metadata was deferred.
+// Full listings include every candidate, so their deferred vector stays empty.
 fn scan<T>(
     agent_dir: &Path,
     project: Option<&Path>,
     listing: &mut Listing<T>,
     mut include: impl FnMut(&Path) -> bool,
     mut visit: impl FnMut(Candidate, std::fs::Metadata, &mut Listing<T>),
-) -> bool {
+) -> Option<Vec<PathBuf>> {
+    let mut deferred = Vec::new();
     let mut complete = true;
     let dirs = [(agent_dir.join("agents"), AgentSource::User)].into_iter().chain(project.map(|p| (p.join(".omp").join("agents"), AgentSource::Project)));
     for (dir, source) in dirs {
@@ -201,30 +204,37 @@ fn scan<T>(
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
             let enabled = name.ends_with(".md");
             if !(enabled || name.ends_with(".md.disabled")) { continue }
-            if !include(&path) { continue }
+            if !include(&path) {
+                if complete { deferred.push(path); }
+                continue;
+            }
             let Ok(meta) = path.symlink_metadata() else { complete = false; continue };
             if meta.is_file() { visit(Candidate { path, source, enabled }, meta, listing); }
         }
     }
-    complete
+    complete.then_some(deferred)
 }
 
 /// Resolve an opaque selection against the same roots and filenames as the editor.
-/// Siblings need neither metadata nor a place in a sorted snapshot.
-pub fn find_path(agent_dir: &Path, project: Option<&Path>, mut matches: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
-    let mut listing = Listing::default();
+/// Only a failed read needs to check whether every sibling was inspectable.
+pub fn find_path(
+    agent_dir: &Path, project: Option<&Path>, mut matches: impl FnMut(&Path) -> bool,
+) -> Option<(PathBuf, impl FnOnce() -> bool)> {
+    let mut listing = Listing::<()>::default();
+    let mut selected = None;
     let mut matched = false;
-    scan(agent_dir, project, &mut listing, |path| {
+    let deferred = scan(agent_dir, project, &mut listing, |path| {
         if matched { return false }
         matched = matches(path);
         matched
-    }, |file, _, (paths, _)| paths.push(file.path));
-    listing.0.pop()
+    }, |file, _, _| selected = Some(file.path));
+    let complete = move || deferred.is_some_and(|paths| paths.iter().all(|path| path.symlink_metadata().is_ok()));
+    Some((selected?, complete))
 }
 
 pub fn list(agent_dir: &Path, project: Option<&Path>) -> Listing<AgentFile> {
     let mut listing = Listing::default();
-    scan(agent_dir, project, &mut listing, |_| true, |candidate, _, (files, broken)| {
+    let _ = scan(agent_dir, project, &mut listing, |_| true, |candidate, _, (files, broken)| {
         let Candidate { path, source, enabled } = candidate;
         match read(&path).and_then(|text| parse(&text)) {
             Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
@@ -244,7 +254,7 @@ pub struct Discovery {
 pub fn discover(agent_dir: &Path, project: Option<&Path>) -> Discovery {
     let mut entries = Vec::new();
     let mut listing = Listing::default();
-    let complete = scan(agent_dir, project, &mut listing, |_| true, |file, meta, _| entries.push((file, meta)));
+    let complete = scan(agent_dir, project, &mut listing, |_| true, |file, meta, _| entries.push((file, meta))).is_some();
     entries.sort_unstable_by(|a, b| a.0.path.cmp(&b.0.path));
     Discovery { entries, listing, complete }
 }

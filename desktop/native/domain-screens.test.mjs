@@ -149,8 +149,15 @@ test('draft lookup keeps listing problems separate from selected file errors', u
   await writeFile(user, Buffer.from([0xff]));
   await assert.rejects(read(), /Read agent definition:.*UTF-8/);
   if (process.getuid() === 0) return;
-  await chmod(agents, 0);
+  // A readable but unsearchable directory yields entries whose metadata fails.
+  await chmod(agents, 0o400);
   try {
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, 'broken');
+    await assert.rejects(read(), /Changed on disk/);
+    await chmod(agents, 0);
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, Buffer.from([0xff]));
     await assert.rejects(read(), /Changed on disk/);
     await writeFile(user, '---\nname: scout\n---\nOriginal');
     const [draft, listing] = await Promise.all([read(), list()]);
