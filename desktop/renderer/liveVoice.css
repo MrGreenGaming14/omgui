@@ -7,22 +7,23 @@
   display: none;
 }
 
-.live-voice meter {
-  appearance: none;
-  block-size: var(--spacing-1);
-  inline-size: 3rem;
+.voice-active svg {
+  color: var(--color-text-primary);
+  filter: drop-shadow(0 0 var(--spacing-1) var(--color-text-info));
 }
 
-.live-voice meter::-webkit-meter-bar {
-  background: var(--color-border-emphasized);
-  border: 0;
-  border-radius: var(--radius-full);
-  grid-row: 1 / -1;
+.voice-muted {
+  position: relative;
 }
 
-.live-voice meter::-webkit-meter-optimum-value {
-  background: var(--color-text-success);
+.voice-muted::after {
+  content: '';
+  position: absolute;
+  inline-size: var(--spacing-5);
+  block-size: calc(var(--border-width) * 2);
   border-radius: var(--radius-full);
+  background: currentColor;
+  transform: rotate(45deg);
 }
 
 .voice-message-text {

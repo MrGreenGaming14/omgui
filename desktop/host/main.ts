@@ -307,7 +307,6 @@ async function start(): Promise<void> {
 
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setPermissionCheckHandler(() => false);
-  rendererSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
   rendererSession.webRequest.onBeforeRequest(({ url, resourceType, webContentsId }, callback) => {
@@ -374,7 +373,12 @@ async function start(): Promise<void> {
   });
   registerSessionControls(handle, native, dataDir);
   registerSessionActivity(handle, native, dataDir, chooseExecutable);
-  registerVoice(handle, native, dataDir);
+  const takeMicrophone = registerVoice(handle, native, dataDir);
+  rendererSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    callback(permission === 'media' && contents === mainWindow?.webContents &&
+      details.isMainFrame && details.requestingUrl === expectedURL && 'mediaTypes' in details &&
+      details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio' && takeMicrophone(contents));
+  });
   registerUpdates(handle, native, dataDir, executable => {
     restartExecutable = executable;
     app.quit();

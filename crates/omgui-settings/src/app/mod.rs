@@ -11,6 +11,7 @@ pub use profile::{
 };
 pub use schema::{
     ActiveProject, Appearance, ApprovalPreference, BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP, CURRENT_VERSION, ColorScheme, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
+    ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource,
     JAM_MAX_DEPTH, JamOverrides, JamSettings,
     McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SessionHook, SurfaceSettings, TailscaleMode, TailscaleSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings, valid_chat_text_size,
 };
@@ -138,6 +139,10 @@ fn encode(config: &Config) -> Result<String> {
     doc.insert("version".to_owned(), Value::Integer(CURRENT_VERSION.into()));
     for key in &config.unknown {
         let Some((last, parents)) = key.path.split_last() else { continue };
+        // A default glow is omitted, but newer versions may still have settings in its table.
+        if parents.first().is_some_and(|key| key == "composer_glow") {
+            doc.entry("composer_glow").or_insert_with(|| Value::Table(Table::new()));
+        }
         if let Some(table) = parents.iter().try_fold(&mut doc, |table, k| table.get_mut(k)?.as_table_mut()) {
             table.entry(last.clone()).or_insert_with(|| key.value.clone());
         }

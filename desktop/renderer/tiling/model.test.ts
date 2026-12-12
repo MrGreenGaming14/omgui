@@ -17,6 +17,18 @@ function split(tree: Tree): Split {
   return tree;
 }
 
+test('a blank pane survives reload and is filled, not stacked, by the first open or drop', () => {
+  const layout = {main: {tabs: ['blank'], active: 0}, hidden: [], windows: []};
+  const state = decodeLayout(profileLayoutToElectronLayout(layout));
+  assert.deepEqual(electronLayoutToProfileLayout(state), layout);
+  const opened = reducer(state, {type: 'open', pane: state.focus, tile: 'chat'});
+  assert.deepEqual(pane(opened.root).tabs, ['chat']);
+  const beside = reducer(state, {type: 'move', pane: state.focus, tile: 'files', zone: 'right'});
+  const dropped = reducer(beside, {type: 'move', pane: state.focus, tile: 'files', zone: 'center'});
+  assert.deepEqual(pane(dropped.root).tabs, ['files']);
+  assert.deepEqual(electronLayoutToProfileLayout(state), layout);
+});
+
 test('same-pane drops insert before the named tab in either direction', () => {
   let state = defaultLayout();
   state = reducer(state, {type: 'open', pane: 'chat', tile: 'composer'});

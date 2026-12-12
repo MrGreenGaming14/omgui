@@ -7,10 +7,11 @@ import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
 import {AgentDefinitionsScreen} from './AgentDefinitionsScreen';
+import {publishGlowSettings} from './composerGlowSettings';
 import {ThemeAppearance} from './ThemeAppearance';
 import {ToolsPanel} from './ToolsPanel';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
-  CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type DocumentKey, type DocumentRow,
+  CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
   type DocumentTab, type InteropLimits, type ModelRole, type PreferencesDocument, type PreferencesProject,
   type PreferencesSettings, type Selectors, type SettingEdit} from '../shared/preferences';
 import './preferences.css';
@@ -32,6 +33,7 @@ function applyPreferences(settings: PreferencesSettings) {
   else root.style.setProperty('--omgui-chat-width', `${chatLineLength}ch`);
   if (chatTextSize === CHAT_TEXT_SIZE_DEFAULT) root.style.removeProperty('--omgui-chat-text-scale');
   else root.style.setProperty('--omgui-chat-text-scale', String(chatTextSize / 100));
+  publishGlowSettings(settings.composerGlow, settings.reduceMotion);
   window.dispatchEvent(new CustomEvent(busyMessageModeChanged, {detail: busyMessageMode}));
   window.dispatchEvent(new CustomEvent(preferencesChanged, {detail: settings}));
 }
@@ -413,6 +415,71 @@ function FieldFeedback({statusId, errorId, label, show, notice, error}: {
   </>;
 }
 
+const glowSwitches = [
+  ['enabled', 'Enable composer glow'],
+  ['working', 'While the agent is working'],
+  ['voice', 'During voice chat'],
+  ['waiting', 'While waiting for your input'],
+] as const;
+
+function ComposerGlowControls({glow, busy, save, notice, error}: {
+  glow: ComposerGlowSettings; busy: boolean; save: SaveSetting; notice?: string; error?: string;
+}) {
+  const headingId = useId();
+  const statusId = useId();
+  const errorId = useId();
+  const update = (patch: Partial<ComposerGlowSettings>) => void save({kind: 'composerGlow', value: {...glow, ...patch}},
+    {field: 'composerGlow', saved: 'Composer glow saved.'});
+
+  return <VStack as="section" gap={3} width="100%" className="preferences-group preferences-groups"
+    aria-labelledby={headingId} aria-busy={busy} aria-describedby={error ? errorId : statusId}>
+    <Heading level={3} id={headingId}>Composer glow</Heading>
+    <VStack gap={2}>
+      {glowSwitches.map(([key, label]) => (
+        <VStack key={key} className="preferences-switch-row">
+          <Switch label={label} value={glow[key]} isDisabled={busy || (key !== 'enabled' && !glow.enabled)}
+            size="sm" labelPosition="start" labelSpacing="spread" width="100%"
+            onChange={checked => update({[key]: checked})} />
+        </VStack>
+      ))}
+    </VStack>
+    <fieldset className="preferences-fields" disabled={busy || !glow.enabled} aria-label="Glow options">
+      <label>Voice source<select value={glow.source} disabled={!glow.voice}
+        onChange={event => update({source: event.currentTarget.value as ComposerGlowSettings['source']})}>
+        <option value="microphone">Microphone</option>
+        <option value="speech">AI speech</option>
+        <option value="both">Both</option>
+      </select></label>
+      <label>Glow palette<select value={glow.palette}
+        onChange={event => update({palette: event.currentTarget.value as ComposerGlowSettings['palette']})}>
+        <option value="lime">Lime · Blue · Lavender</option>
+        <option value="sunset">Lavender · Teal · Orange</option>
+        <option value="white">White</option>
+        <option value="custom">Custom</option>
+      </select></label>
+      {glow.palette === 'custom' && <HStack gap={2} width="100%" className="preferences-glow-colors">
+        {glow.colors.map((color, index) => (
+          <label key={index}>Color {index + 1}
+            <input type="color" defaultValue={color} ref={input => {
+              if (!input) return;
+              // React's onChange also fires during a drag. Save only the native picker commit.
+              input.value = color;
+              const commit = () => {
+                const colors: ComposerGlowSettings['colors'] = [...glow.colors];
+                colors[index] = input.value;
+                update({colors});
+              };
+              input.addEventListener('change', commit);
+              return () => input.removeEventListener('change', commit);
+            }} />
+          </label>
+        ))}
+      </HStack>}
+    </fieldset>
+    <FieldFeedback statusId={statusId} errorId={errorId} label="composer glow" show notice={notice} error={error} />
+  </VStack>;
+}
+
 /** Appearance preferences and live theme controls for both Settings modal and standalone tile. */
 export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<SettingsLeaveGuard | null>} = {}) {
   const {value, error, reload, busy, notice, saveError, field, save} = useSettingsEditor();
@@ -532,6 +599,8 @@ export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<Setting
             show={field === 'chatLineLength'} notice={notice} error={saveError} />
         </form>
       </div>
+      <ComposerGlowControls glow={value.composerGlow} busy={busy} save={save}
+        notice={field === 'composerGlow' ? notice : undefined} error={field === 'composerGlow' ? saveError : undefined} />
     </div>
     {leaving && lengthPending && <Dialog aria-label="Apply chat line length?" isOpen purpose="form" width="min(90vw, 28rem)"
       onOpenChange={open => { if (!open && !busy) continueEditing(); }}>
