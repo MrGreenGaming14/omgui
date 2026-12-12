@@ -67,11 +67,9 @@ fn is_open_step(node: &Node) -> bool {
 
 type Rank = (u64, Reverse<NodeId>);
 
-pub struct ReviewWait {
-    through: u64,
-    // Before a blank yields, a later head needs its own wait.
-    head: Option<Rank>,
-}
+/// The callback interval being serviced, independent of the reader's last
+/// drain and of which turn happened to have text when it parked.
+pub struct ReviewWait(u64);
 
 /// The journaled app review is the committed cutoff, independent of any
 /// observer installation. The host-only marker survives a removed card.
@@ -144,7 +142,7 @@ impl ReviewWindow {
             (old, Some(new)) => {
                 let since = self.interval_start.min(dom.seq());
                 for (&turn, &seq) in self.ready.range((Excluded(new), old.map_or(Unbounded, Excluded))) {
-                    self.candidates.insert((seq, Reverse(turn)), seq.max(since));
+                    self.candidates.insert((seq, Reverse(turn)), since);
                 }
                 self.reconsider = !self.candidates.is_empty();
             }
@@ -156,7 +154,7 @@ impl ReviewWindow {
         // Membership is atomic, but an advisor runs after the Done edge.
         if turn.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()) {
             if let Some(seq) = self.withdrawn.remove(&turn.id) {
-                self.offer(turn.id, seq, seq.max(self.interval_start));
+                self.offer(turn.id, seq, self.interval_start);
             }
         } else if let Some(seq) = self.ready.remove(&turn.id) {
             self.candidates.remove(&(seq, Reverse(turn.id)));
@@ -191,9 +189,20 @@ impl ReviewWindow {
         }
     }
 
-    fn update_membership(&mut self, dom: &Dom, patches: &[Patch]) {
+    fn update_membership(&mut self, dom: &Dom, patches: &[Patch], events: &[(u64, NodeId)]) {
         let previous = self.last_card;
-        for patch in patches { self.observe_patch(dom, patch); }
+        let mut events = events.iter().peekable();
+        for patch in patches {
+            // A ready edge belongs before its own advisor. Order comes from
+            // staging, but only the committed DOM can confer membership.
+            let since = self.interval_start;
+            self.observe_patch(dom, patch);
+            if let Some(&(seq, turn)) = events.next_if(|(seq, _)| *seq == patch.seq)
+                && turn > self.last_card && (patches.len() == 1 || ready_turn(dom, turn))
+            {
+                self.offer(turn, seq, since);
+            }
+        }
         if patches.iter().any(|patch| matches!(&patch.op, Op::Set { name, .. } if name == attr::PLAN_REVIEWED))
             && let Some(recorded) = dom.root().and_then(|root| root.str_attr(attr::PLAN_REVIEWED))
                 .and_then(|id| id.parse::<u64>().ok()).map(NodeId)
@@ -216,8 +225,9 @@ impl ReviewWindow {
     fn committed(&mut self, dom: &Dom, patches: &[Patch], events: &[(u64, NodeId)]) {
         self.usable.take();
         self.reconsider = false;
-        self.update_membership(dom, patches);
+        self.update_membership(dom, patches, events);
         if dom.root().is_none_or(|root| root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str())) {
+            self.interval_start = dom.seq().saturating_add(1);
             self.ready.clear();
             self.withdrawn.clear();
             self.yielded = None;
@@ -232,13 +242,6 @@ impl ReviewWindow {
             || matches!(&patch.op, Op::Set { name, .. } if name == attr::MODE))
         {
             self.select_step(dom);
-        }
-        // Stage establishes order inside a batch, never readiness by itself.
-        // For a singleton the projected DOM already is the committed DOM.
-        for &(seq, turn) in events {
-            if turn > self.last_card && (patches.len() == 1 || ready_turn(dom, turn)) {
-                self.offer(turn, seq, seq);
-            }
         }
         if self.yielded.is_some() && self.candidates.keys().next() != self.yielded.as_ref() {
             self.yielded = None;
@@ -257,12 +260,15 @@ impl ReviewWindow {
 
     // A wake may finish the blank head's handoff or submit the first usable
     // proposal. In either case membership must cover the callback boundary.
-    fn due(&self, dom: &Dom, through: u64) -> Option<(Rank, Rank)> {
+    fn due(&self, dom: &Dom, through: u64) -> Option<(Rank, Rank, ReviewWait)> {
         let (&head, &since) = self.candidates.first_key_value()?;
-        if head.0 > through { return None; }
         let (live, live_since) = self.first_usable(dom)?;
         if live_since > through && (self.yielded.is_some() || since > through) { return None; }
-        Some((head, live))
+        // An undrained seed may span several callbacks. Its first wait
+        // serves the head's interval; once that blank has yielded the
+        // successor can use the rest of the seed.
+        let interval = if self.yielded.is_some() { through } else { since.min(through) };
+        Some((head, live, ReviewWait(interval)))
     }
 }
 
@@ -288,17 +294,14 @@ impl ReviewOrder {
         window.includes(turn) && window.ready.contains_key(&turn)
     }
 
-    /// Waiting records a FIFO position, never permission to submit.
+    /// A wait cannot outlive the callback interval that admitted it.
     pub fn opportunity(&self, dom: &Dom, through: u64) -> Option<ReviewWait> {
-        let window = self.0.locked();
-        let (head, _) = window.due(dom, through)?;
-        Some(ReviewWait { through, head: window.yielded.is_none().then_some(head) })
+        self.0.locked().due(dom, through).map(|(_, _, wait)| wait)
     }
 
     pub fn after_wait<'a>(&self, dom: &'a Dom, wait: ReviewWait) -> Option<(NodeId, &'a str)> {
         let mut window = self.0.locked();
-        let (head, live @ (_, Reverse(winner))) = window.due(dom, wait.through)?;
-        if wait.head.is_some_and(|previous| previous < head) { return None; }
+        let (head, live @ (_, Reverse(winner)), _) = window.due(dom, wait.0)?;
         if head < live && window.yielded.is_none() {
             window.yielded = Some(head);
             return None;

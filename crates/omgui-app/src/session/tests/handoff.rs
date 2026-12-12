@@ -326,3 +326,75 @@ async fn reinstated(effect: &str, parked: bool) -> String {
     app.shutdown().await.unwrap();
     card.1
 }
+
+#[tokio::test]
+async fn a_drain_between_adjacent_plan_wakes_cannot_change_the_approved_prompt() {
+    for restore_b in [false, true] {
+        for early in [false, true] {
+            tokio::time::timeout(Duration::from_secs(3), adjacent_wakes(restore_b, early)).await.unwrap();
+        }
+    }
+}
+
+async fn adjacent_wakes(restore_b: bool, early: bool) {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([15; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
+    let id = "adjacent";
+    let mut feed = app.subscribe();
+    let running = app.start("scripted", SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), mode: Some(SessionMode::Plan),
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    }).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let through = writer.seq();
+    while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+    let propose = |text| {
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "")).unwrap().node;
+        let msg = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        (turn, msg)
+    };
+    let serial = answer_lock(&app.slot(id).unwrap(), &running).unwrap();
+    let first = serial.lock().await;
+    let (a, ma) = propose("A");
+    if !restore_b { writer.commit(Draft::set_text(ma, "")).unwrap(); }
+    let (b, mb) = propose("B2");
+    if restore_b {
+        writer.commit(Draft::set(b, attr::STATUS, TurnStatus::Cancelled)).unwrap();
+        propose("C");
+        if early { tokio::task::yield_now().await; }
+        writer.commit(Draft::remove(a)).unwrap();
+    } else {
+        if early { tokio::task::yield_now().await; }
+        propose("C");
+    }
+    tokio::task::yield_now().await;
+    let mut next = Box::pin(serial.lock());
+    assert!(futures::poll!(&mut next).is_pending());
+    if restore_b { writer.commit(Draft::set(b, attr::STATUS, TurnStatus::Done)).unwrap(); }
+    drop(first);
+    assert!(futures::poll!(&mut next).is_pending());
+    let second = next.await;
+    let expected = if restore_b {
+        // Removing A cannot invalidate the wait that covers B and C.
+        writer.commit(Draft::set_text(mb, "B3")).unwrap();
+        drop(second);
+        "B2"
+    } else {
+        // A already yielded. Removing B must not make C wait behind A3.
+        let mut third = Box::pin(serial.lock());
+        assert!(futures::poll!(&mut third).is_pending());
+        writer.commit(Draft::remove(b)).unwrap();
+        drop(second);
+        assert!(futures::poll!(&mut third).is_pending());
+        let _guard = third.await;
+        writer.commit(Draft::set_text(ma, "A3")).unwrap();
+        "C"
+    };
+    while !writer.with_dom(|dom| dom.iter().any(waiting)) { feed.recv().await.unwrap(); }
+    let dom = app.snapshot(id).unwrap();
+    assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), [expected], "{restore_b} {early}");
+    approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, expected).await;
+    app.shutdown().await.unwrap();
+}
