@@ -13,11 +13,11 @@ import {ComposerIcon} from './ComposerIcons';
 import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
+import {sessionStateChanged, useSessionFeed} from './sessionChanges';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
 const resetChoice = '\0reset-model';
-const fallbackIntervalMs = 4_000;
 const draftChoices = new Map<string, SessionLaunchChoices>();
 const draftListeners = new Set<() => void>();
 const subscribe = (callback: () => void) => {
@@ -173,6 +173,7 @@ export function SessionControls(props: ControlsProps) {
 }
 
 function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, settingsHost}: ControlsProps) {
+  const feed = useSessionFeed();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState('');
@@ -197,7 +198,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     let current: SessionControlState | undefined;
     let catalogBound: boolean | undefined;
     let pending: boolean | undefined;
-    let fallback: ReturnType<typeof setInterval> | undefined;
 
     async function read(catalog: boolean) {
       if (disposed || mutating.current) return;
@@ -238,30 +238,17 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     const refresh = () => void read(!session);
     refreshControls.current = read;
     void read(true);
-    const unwatch = session ? window.omgui.watchSessionChanges(changes => {
-      if (disposed) return;
-      if (!changes) {
-        fallback ??= setInterval(() => {
-          if (!document.hidden) refresh();
-        }, fallbackIntervalMs);
-        return;
-      }
-      const recovered = fallback !== undefined;
-      clearInterval(fallback);
-      fallback = undefined;
-      // Text-only edits cannot change model, role or permission controls.
-      const changed = changes.changed.includes(session) && !changes.deltas?.some(delta => delta.session === session);
-      if (recovered || changes.resync || changed || changes.removed.includes(session)) refresh();
+    const unwatch = session ? feed.subscribe(changes => {
+      if (sessionStateChanged(changes, session)) refresh();
     }) : undefined;
-    window.addEventListener('focus', refresh);
+    if (!session) window.addEventListener('focus', refresh);
     return () => {
       disposed = true;
       unwatch?.();
-      clearInterval(fallback);
-      window.removeEventListener('focus', refresh);
+      if (!session) window.removeEventListener('focus', refresh);
       refreshControls.current = undefined;
     };
-  }, [session, harness, project, workspaceRevision]);
+  }, [feed, session, harness, project, workspaceRevision]);
 
   const isDraft = session === null;
   const model = isDraft ? draft?.model : state?.model;

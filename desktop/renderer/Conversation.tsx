@@ -40,7 +40,8 @@ import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggest
 import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
-import type {SessionChangeFeed} from './sessionChanges';
+import {useSessionFeed} from './sessionChanges';
+import type {QueuedAction} from './sessionOperations';
 import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus, Elapsed} from './ComposerStatus';
@@ -84,7 +85,8 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
   );
 });
 
-function useTranscript(id: string | null, revision: number, sending: boolean, changes: SessionChangeFeed, store: TranscriptStore) {
+function useTranscript(id: string | null, revision: number, sending: boolean, store: TranscriptStore) {
+  const changes = useSessionFeed();
   const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
   useLayoutEffect(() => {
     const unsubscribe = changes.subscribe(store.invalidate);
@@ -98,8 +100,6 @@ function useTranscript(id: string | null, revision: number, sending: boolean, ch
   const read: TranscriptRead = selected.id === id ? selected : cached ? {...cached, revalidating: true} : {id};
   return {read, retry: store.refresh};
 }
-
-export type QueuedAction = 'edit' | 'cancel';
 
 type QueuedControls = {
   queued?: ReadonlyMap<string, {draft: Draft; withdrawal?: {action: QueuedAction}}>;
@@ -1027,13 +1027,13 @@ function isDelegatedChild(agent: AgentItem): agent is DelegatedChild {
   return Boolean(agent.childSessionId && agent.delegatedAccess);
 }
 
-function DelegatedTranscript({parentId, agent, changes, positions, refresh, openChildSession}: {
-  parentId: string; agent: DelegatedChild; changes: SessionChangeFeed; positions: Map<string, ReadingPosition>;
+function DelegatedTranscript({parentId, agent, positions, refresh, openChildSession}: {
+  parentId: string; agent: DelegatedChild; positions: Map<string, ReadingPosition>;
   refresh: () => void; openChildSession: (id: string) => void;
 }) {
   const id = agent.childSessionId;
   const [store] = useState(() => createTranscriptStore(id => window.omgui.transcript(id)));
-  const {read: {data, error}, retry} = useTranscript(id, 0, false, changes, store);
+  const {read: {data, error}, retry} = useTranscript(id, 0, false, store);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string>();
   const messages = data?.messages;
@@ -1092,7 +1092,6 @@ type ChatProps = {
   messages?: Transcript['messages'];
   shown: boolean;
   detached: boolean;
-  changes: SessionChangeFeed;
   positions: Map<string, ReadingPosition>;
   needsInput: boolean;
   status?: string;
@@ -1104,7 +1103,7 @@ type ChatProps = {
   retry: () => void;
 };
 
-function Conversation({options, read, messages, shown, detached, changes, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
+function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued, openChildSession} = options;
   const {id, data, error: readFailed} = read;
   const {current: activity, refresh: refreshActivity} = useSessionActivity(id, shown, false);
@@ -1208,7 +1207,7 @@ function Conversation({options, read, messages, shown, detached, changes, positi
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
         {id && shown && selectedChild ? <DelegatedTranscript key={selectedChild.childSessionId} parentId={id} agent={selectedChild}
-          changes={changes} positions={positions} refresh={refreshActivity} openChildSession={openChildSession} /> : (
+          positions={positions} refresh={refreshActivity} openChildSession={openChildSession} /> : (
         <ChatLayout
           ref={scroll}
           className="chat-layout"
@@ -1257,10 +1256,10 @@ export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile,
   return useContext(ConversationTileContext)!(tile, visible, detached);
 }
 
-export function ConversationTilesProvider({options, changes, children}: {options: ConversationOptions; changes: SessionChangeFeed; children: ReactNode}) {
+export function ConversationTilesProvider({options, children}: {options: ConversationOptions; children: ReactNode}) {
   const {id, revision, sending, waiting, newSession, focusRequest, editor, answer} = options;
   const {outgoing, clearOutgoing, transcripts} = options;
-  const {read, retry} = useTranscript(id, revision, sending, changes, transcripts);
+  const {read, retry} = useTranscript(id, revision, sending, transcripts);
   const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const [voiceTranscript] = useState(createVoiceTranscriptStore);
@@ -1366,7 +1365,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} changes={changes} positions={positions}
+        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
           messages={projection?.messages ?? data?.messages}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           voiceTranscript={voiceTranscript}
