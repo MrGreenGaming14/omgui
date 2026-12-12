@@ -111,7 +111,9 @@ pub(super) fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Prev
     };
     let warnings = if matches!(action.kind, ActionKind::Install | ActionKind::Enable) { vec![TRUSTED.into(), HANDOFF.into()] } else { Vec::new() };
     Ok(Preview { args: vec!["plugin".into(), verb.into(), id.clone()], action, program: executable(program)?,
-        cwd: cwd.to_owned(), effects: vec![effect], warnings, reload: Some(ACP.into()), expected: None })
+        cwd: cwd.to_owned(), effects: vec![effect], warnings, reload: Some(ACP.into()), expected: None,
+        #[cfg(feature = "opencode")]
+        opencode_edit: None })
 }
 
 fn same_plugin(a: &Plugin, b: &Plugin) -> bool {
