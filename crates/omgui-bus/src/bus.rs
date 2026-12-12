@@ -112,13 +112,15 @@ impl SessionWriter {
         (inner.dom.clone(), Subscription { queue })
     }
 
-    /// Seed and subscribe at one revision. `project` must be pure: it reads each
-    /// intermediate DOM during validation. Only committed patches reach `apply`.
+    /// Seed the reader and a persistent producer cursor at one revision. `project`
+    /// must be pure: it reads each intermediate DOM during validation. Only
+    /// committed patches advance the cursor in `apply`, even across batch drains.
     /// All three functions run under the writer lock and must not block.
-    pub fn watch<S, T: Default + Send + 'static, E: Send + 'static>(&self, seed: fn(&Dom) -> S,
-        project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &Patch, Option<E>)) -> (S, Changes<T>)
+    pub fn watch<S, C: Send + 'static, T: Default + Send + 'static, E: Send + 'static>(&self, seed: fn(&Dom) -> (S, C),
+        project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &mut C, &Patch, Option<E>)) -> (S, Changes<T>)
     {
         let mut inner = self.inner.locked();
+        let (initial, mut cursor) = seed(&inner.dom);
         let (tx, rx) = watch::channel(Mutex::new(Some(T::default())));
         if !inner.closed {
             inner.observers.retain_mut(|observe| observe(Observation::Prune));
@@ -131,7 +133,7 @@ impl SessionWriter {
                         let event = project(dom, patch);
                         tx.send_modify(|batch| {
                             if let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) {
-                                apply(batch, patch, event);
+                                apply(batch, &mut cursor, patch, event);
                             }
                         });
                     }
@@ -145,7 +147,7 @@ impl SessionWriter {
                             let Some(batch) = batch.get_mut().unwrap_or_else(PoisonError::into_inner) else { return };
                             for patch in patches {
                                 let event = events.next_if(|(seq, _)| *seq == patch.seq);
-                                apply(batch, patch, event.map(|(_, event)| event));
+                                apply(batch, &mut cursor, patch, event.map(|(_, event)| event));
                             }
                         });
                     }
@@ -153,7 +155,7 @@ impl SessionWriter {
                 true
             }));
         }
-        (seed(&inner.dom), Changes(rx))
+        (initial, Changes(rx))
     }
 
     pub fn request(&self, requester: &NodeKey, expected_seq: Option<u64>, draft: Draft, ts: i64) -> Result<Patch> {

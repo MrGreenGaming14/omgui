@@ -54,6 +54,10 @@ fn app_step(node: &Node) -> bool {
     }
 }
 
+pub fn is_open_step(node: &Node) -> bool {
+    node.kind == ElementKind::Todo && app_step(node) && node.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str())
+}
+
 /// Leave Plan mode and cancel only the reviews and steps this app raised.
 pub fn end(dom: &Dom, sink: &dyn PatchSink) -> Result<()> {
     let root = dom.root().ok_or_else(no_session)?.id;
@@ -63,9 +67,7 @@ pub fn end(dom: &Dom, sink: &dyn PatchSink) -> Result<()> {
     for review in reviews {
         sink.commit(Draft::set(review, attr::STATUS, DecisionStatus::Cancelled))?;
     }
-    let steps: Vec<NodeId> = dom.children_of_kind(root, ElementKind::Todo)
-        .filter(|node| app_step(node) && node.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str()))
-        .map(|node| node.id).collect();
+    let steps: Vec<NodeId> = dom.children(root).filter(|node| is_open_step(node)).map(|node| node.id).collect();
     for step in steps {
         sink.commit(Draft::set(step, attr::STATE, TodoState::Cancelled))?;
     }
@@ -129,11 +131,7 @@ pub fn completed_message(dom: &Dom, patch: &Patch) -> Option<NodeId> {
 }
 
 pub fn open_step(dom: &Dom) -> Option<NodeId> {
-    let root = dom.root()?;
-    dom.children_of_kind(root.id, ElementKind::Todo)
-        .filter(|todo| app_step(todo) && todo.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str()))
-        .last()
-        .map(|todo| todo.id)
+    dom.root()?.children.iter().rev().copied().find(|id| dom.get(*id).is_some_and(is_open_step))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

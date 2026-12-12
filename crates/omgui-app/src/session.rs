@@ -93,12 +93,15 @@ enum PromptTarget<'a> {
     Prepared(Option<(String, bool)>),
 }
 
-impl Slot {
-    pub(super) fn binding(&self) -> Option<Arc<dyn HarnessSession>> {
-        let state = self.state.locked();
-        if state.closing { return None; }
-        state.bound.as_ref().filter(|b| b.running.state() != SessionState::Closed).map(|b| Arc::clone(&b.running))
+impl SlotState {
+    fn binding(&self) -> Option<&Arc<dyn HarnessSession>> {
+        if self.closing { return None; }
+        self.bound.as_ref().filter(|b| b.running.state() != SessionState::Closed).map(|b| &b.running)
     }
+}
+
+impl Slot {
+    pub(super) fn binding(&self) -> Option<Arc<dyn HarnessSession>> { self.state.locked().binding().cloned() }
 
     fn disconnect_reason(&self) -> Option<String> {
         let state = self.state.locked();
@@ -110,7 +113,7 @@ impl Slot {
     }
 
     fn current(&self, binding: &Arc<dyn HarnessSession>) -> bool {
-        self.binding().is_some_and(|current| Arc::ptr_eq(&current, binding))
+        self.state.locked().binding().is_some_and(|current| Arc::ptr_eq(current, binding))
     }
 
     fn has_queued(&self, running: &Arc<dyn HarnessSession>) -> bool {
@@ -541,7 +544,11 @@ impl Application {
             None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open")).map(|live| live.writer),
         }?;
         let ((seq, delegated, completed), revisions) = writer.watch(|dom| {
-            (dom.seq(), dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()), completed_plan_turn(dom))
+            let root = dom.root();
+            let delegated = root.is_some_and(|node| node.attr(attr::DELEGATED_ACCESS).is_some());
+            let step = root.filter(|node| node.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())).and_then(|_| plan::open_step(dom));
+            let completed = completed_plan_turn(dom).filter(|turn| step.is_none_or(|step| *turn > step));
+            ((dom.seq(), delegated, completed), step)
         }, Change::project, Revision::apply);
         let (begin, ready) = tokio::sync::oneshot::channel();
         let decisions = self.install_decision_watch(id, &running, &writer, delegated);
@@ -836,8 +843,15 @@ impl Application {
         if !claim.matches_binding(&running, &live.writer) { return fail(Errc::Conflict, "the selected binding was replaced"); }
         let serial = answer_lock(slot, &running)?;
         let answer_guard = serial.lock().await;
-        if !slot.current(&running) { return fail(Errc::Closed, "the selected binding was retired"); }
-        verify_writer(self, id, Some(&live.writer))?;
+        {
+            // Reserve-close takes these locks in this order. Don't mistake a
+            // temporary close reservation for a permanently replaced writer.
+            let state = slot.state.locked();
+            if !state.binding().is_some_and(|current| Arc::ptr_eq(current, &running)) {
+                return fail(Errc::Closed, "the selected binding was retired");
+            }
+            verify_writer(self, id, Some(&live.writer))?;
+        }
         let decision = claim.decision();
         // Snapshot the journal before touching the slot: the queue path takes the slot lock and
         // then the journal, so holding the journal here would invert that order.
@@ -861,8 +875,8 @@ impl Application {
             if denial.is_some() && claim.manual_answer().is_some_and(|manual| manual.values.first().is_none_or(|value| value != answer::DENY)) {
                 return fail(Errc::PermissionDenied, "Plan mode blocks tool approval");
             }
-            let answer = claim.begin_dispatch(dom)?;
-            Ok((plan::is_app_plan(dom, decision), denial.unwrap_or(answer)))
+            let answer = claim.begin_dispatch(dom, denial)?;
+            Ok((plan::is_app_plan(dom, decision), answer))
         })?;
         if let Some(result) = self.answer_host_card(id, &running, &live.writer, decision, &answer) { return result; }
         if app_plan {
@@ -1185,6 +1199,7 @@ enum Review {
 
 enum Change {
     Rescan,
+    Step,
     Review(Review),
 }
 
@@ -1192,6 +1207,9 @@ impl Change {
     fn project(dom: &Dom, patch: &Patch) -> Option<Self> {
         let review = match &patch.op {
             Op::Insert { kind: ElementKind::Decision, .. } => Review::Decision(patch.node),
+            Op::Insert { kind: ElementKind::Todo, parent, .. } if *parent == dom.root()?.id && plan::is_open_step(dom.get(patch.node)?) => {
+                return Some(Self::Step);
+            }
             Op::Set { name, .. } => match dom.get(patch.node)?.kind {
                 ElementKind::Decision if name == attr::STATUS => Review::Decision(patch.node),
                 ElementKind::Decision => return Some(Self::Rescan),
@@ -1208,11 +1226,24 @@ impl Change {
 }
 
 impl Revision {
-    fn apply(&mut self, patch: &Patch, change: Option<Change>) {
+    fn apply(&mut self, step: &mut Option<NodeId>, patch: &Patch, change: Option<Change>) {
         self.seq = patch.seq;
         self.removed |= matches!(patch.op, Op::Remove);
         self.decisions |= matches!(change, Some(Change::Rescan | Change::Review(Review::Decision(_))));
-        let Some(Change::Review(review)) = change else { return; };
+        // A new app step can only review turns created after it. Filter before
+        // either queue grows, but keep the independent advisor status edge.
+        if matches!(change, Some(Change::Step)) {
+            step.get_or_insert(patch.node);
+        } else if *step == Some(patch.node) {
+            // A removed or edited step may expose an older legacy step.
+            *step = None;
+        }
+        let review = match change {
+            Some(Change::Review(Review::Plan(turn))) if step.is_some_and(|id| turn <= id) => return,
+            Some(Change::Review(Review::Status(turn))) if step.is_some_and(|id| turn <= id) => Review::Advisor(turn),
+            Some(Change::Review(review)) => review,
+            _ => return,
+        };
         if self.reviews.len() < 4096 {
             self.reviews.push(review);
         } else {
@@ -1391,12 +1422,12 @@ async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: 
     let BindingObserver { id, running, writer, .. } = &*observer;
     let Some(reg) = app.registered(running.harness()) else { return; };
     let (denial, done) = writer.with_dom(|dom| {
-        if !app_plan_active(&reg, dom) { return (None, false); }
+        if !app_plan_active(&reg, dom) { return (false, false); }
         let node = dom.get(event);
-        (node.and_then(plan::verdict), node.is_some_and(|node| node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
+        (node.is_some_and(|node| node.is_waiting_approval()), node.is_some_and(|node| node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
     });
-    if let Some(denial) = denial {
-        if let Err(error) = app.deny_for_plan(id, &observer.decisions, event, denial).await
+    if denial {
+        if let Err(error) = app.deny_for_plan(id, &observer.decisions, event).await
             && !matches!(error.code, Errc::Busy | Errc::Conflict | Errc::Closed)
         {
             app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
@@ -1431,3 +1462,6 @@ async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: 
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

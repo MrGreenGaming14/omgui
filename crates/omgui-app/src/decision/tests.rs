@@ -222,14 +222,81 @@ async fn a_direct_ask_launch_keeps_its_deny_only_ceiling_and_persists_it() {
 }
 
 #[tokio::test]
+async fn plan_refuses_the_live_approval_after_waiting_for_admission() {
+    use omgui_core::SessionMode;
+    for change in ["title", "body", "cancel", "retire", "settle", "normal"] {
+        let test = TestSession::new();
+        let app = &test.app;
+        let mut feed = app.subscribe();
+        let running = app.start("omp", SessionConfig {
+            session_id: SESSION.into(), cwd: test.directory.path().into(), approval_mode: Some("always-ask".into()),
+            mode: Some(SessionMode::Plan), ..Default::default()
+        }).await.unwrap();
+        let writer = app.library().live(SESSION).unwrap().writer;
+        let wait = Duration::from_secs(2);
+        tokio::time::timeout(wait, async {
+            while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { .. }) {}
+        }).await.unwrap();
+        let slot = app.slot(SESSION).unwrap();
+        let lane = slot.lane.write().await;
+        running.send(Prompt { text: "ask".into(), ..Default::default() }).await.unwrap();
+        let (id, message, root) = writer.with_dom(|dom| (
+            dom.iter().find(|n| n.is_waiting_approval()).unwrap().id,
+            dom.iter().find(|n| n.is_user_message()).unwrap().id,
+            dom.root().unwrap().id,
+        ));
+        tokio::time::timeout(wait, async {
+            while !app.0.decisions.state.locked().sessions[SESSION].entries.get(&id).is_some_and(|e| matches!(e.phase, Phase::Claimed { .. })) {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        if change == "title" {
+            writer.commit(Draft::set(id, attr::TITLE, "updated")).unwrap();
+        } else {
+            writer.commit(Draft::append(id, " updated")).unwrap();
+        }
+        for _ in 0..if change == "title" { 4096 } else { 4097 } { writer.commit(Draft::append(message, "x")).unwrap(); }
+        let close = (change == "cancel").then(|| app.request_close(SESSION).unwrap());
+        let retiring = (change == "retire").then(|| app.retire(SESSION, &running).unwrap());
+        if change == "settle" { writer.commit(Draft::set(id, attr::STATUS, DecisionStatus::Cancelled)).unwrap(); }
+        if change == "normal" { writer.commit(Draft::set(root, attr::MODE, SessionMode::Normal)).unwrap(); }
+        let through = writer.seq();
+        let (_, mut writes) = writer.subscribe(omgui_bus::Policy::every_patch(32));
+        drop(lane);
+        if let Some(close) = close {
+            tokio::task::yield_now().await;
+            assert!(recorded_answer(&writer, id).is_empty());
+            drop(close);
+        }
+        if let Some(retiring) = retiring {
+            retiring.await.unwrap();
+        } else {
+            tokio::time::timeout(wait, async {
+                while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq >= through) {}
+            }).await.unwrap();
+        }
+        let answers = std::iter::from_fn(|| writes.try_recv()).filter(|event| {
+            matches!(event, omgui_bus::Event::Patch(p) if p.node == id && matches!(&p.op, omgui_core::Op::Set { name, .. } if name == attr::ANSWER))
+        });
+        let deny = matches!(change, "title" | "body" | "cancel");
+        assert_eq!(answers.count(), usize::from(deny), "{change}");
+        if deny {
+            assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+            assert!(writer.with_dom(|dom| dom.get(id).unwrap().str_attr(attr::BY) == Some("plan-mode")));
+        }
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn abandonment_after_the_dispatch_boundary_does_not_retry() {
     let test = TestSession::new();
     let (running, writer, id) = test.start().await;
     let mut claim = test.app.claim_answer(SESSION, Some(&running), Some(&writer), id, reply(answer::ALLOW_ONCE)).unwrap();
     let origin = claim.origin.clone();
-    assert_eq!(test.app.deny_for_plan(SESSION, &origin, id, reply(answer::DENY)).await.unwrap_err().code, Errc::Busy);
+    assert_eq!(test.app.deny_for_plan(SESSION, &origin, id).await.unwrap_err().code, Errc::Busy);
     // The owner might have received this answer even though a cancelled caller never received its result.
-    writer.with_dom(|dom| claim.begin_dispatch(dom)).unwrap();
+    writer.with_dom(|dom| claim.begin_dispatch(dom, None)).unwrap();
     drop(claim);
     assert!(test.app.released_denials(SESSION, &origin).is_empty());
     test.app.set_unattended(policy(answer::DENY));

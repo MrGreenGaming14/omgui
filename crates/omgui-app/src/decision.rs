@@ -70,10 +70,12 @@ fn harness_request(node: &omgui_core::Node) -> bool {
         && !crate::delegation::owns_decision(node)
 }
 
-fn waiting(dom: &Dom, id: NodeId) -> Result<(&omgui_core::Node, Decision)> {
-    let node = dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| Error::new(Errc::Conflict, "the decision is no longer waiting"))?;
-    let decision = Decision::from_node(dom, node).ok_or_else(|| Error::new(Errc::Conflict, "the waiting decision is no longer valid"))?;
-    Ok((node, decision))
+fn waiting(dom: &Dom, id: NodeId) -> Result<&omgui_core::Node> {
+    dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| Error::new(Errc::Conflict, "the decision is no longer waiting"))
+}
+
+fn capture(dom: &Dom, node: &omgui_core::Node) -> Result<Decision> {
+    Decision::from_node(dom, node).ok_or_else(|| Error::new(Errc::Conflict, "the waiting decision is no longer valid"))
 }
 
 /// Unattended state of every watched session, owned by [`Application`].
@@ -186,6 +188,7 @@ impl Entry {
 
 enum Source {
     Manual { captured: Decision, request: Option<String>, answer: Answer },
+    Plan,
     Timer(Schedule),
 }
 
@@ -220,14 +223,15 @@ impl DispatchClaim {
     pub(crate) fn manual_answer(&self) -> Option<&Answer> {
         match &self.source {
             Source::Manual { answer, .. } => Some(answer),
-            Source::Timer(_) => None,
+            Source::Plan | Source::Timer(_) => None,
         }
     }
 
     /// Called with the exact writer's DOM and session answer lock held, immediately before delivery.
     /// The current policy, ceiling and deadline are read here; a timer carries no cached answer.
-    pub(crate) fn begin_dispatch(&mut self, dom: &Dom) -> Result<Answer> {
-        let (node, decision) = waiting(dom, self.decision)?;
+    pub(crate) fn begin_dispatch(&mut self, dom: &Dom, mut denial: Option<Answer>) -> Result<Answer> {
+        let node = waiting(dom, self.decision)?;
+        let decision = capture(dom, node)?;
         if node.created != self.created {
             return Err(Error::new(Errc::Conflict, "the selected decision was replaced"));
         }
@@ -237,7 +241,10 @@ impl DispatchClaim {
             .and_then(|watch| watch.entries.get_mut(&self.decision))
             .filter(|entry| entry.created == self.created && matches!(entry.phase, Phase::Claimed { token, .. } if token == self.token))
             .ok_or_else(|| Error::new(Errc::Conflict, "the answer claim is no longer current"))?;
+        // Plan refuses the live approval, not the wording seen before lane admission.
+        // Manual answers still require the exact request the caller selected.
         let mut answer = match &mut self.source {
+            Source::Plan => denial.take().ok_or_else(|| Error::new(Errc::Conflict, "Plan mode no longer blocks this decision"))?,
             Source::Manual { captured, request, answer } => {
                 if *captured != decision || request.as_deref() != node.str_attr(attr::REQUEST_ID) {
                     return Err(Error::new(Errc::Conflict, "the selected decision changed"));
@@ -267,7 +274,7 @@ impl DispatchClaim {
         }
         entry.phase = Phase::Submitted;
         self.cleanup = Cleanup::Submitted;
-        Ok(answer)
+        Ok(denial.unwrap_or(answer))
     }
 }
 
@@ -434,11 +441,11 @@ impl Application {
 
     fn claim_answer(&self, id: &str, binding: Option<&Arc<dyn HarnessSession>>, writer: Option<&Arc<SessionWriter>>, decision: NodeId, answer: Answer) -> Result<DispatchClaim> {
         let origin = self.decision_origin(id, binding, writer).ok_or_else(|| Error::new(Errc::Closed, "the selected binding is no longer running"))?;
-        self.claim_on(id, origin, decision, answer, false)
+        self.claim_on(id, origin, decision, Some(answer))
     }
 
-    pub(crate) async fn deny_for_plan(&self, id: &str, origin: &Arc<DecisionWatch>, decision: NodeId, denial: Answer) -> Result<()> {
-        let mut claim = self.claim_on(id, origin.clone(), decision, denial, true)?;
+    pub(crate) async fn deny_for_plan(&self, id: &str, origin: &Arc<DecisionWatch>, decision: NodeId) -> Result<()> {
+        let mut claim = self.claim_on(id, origin.clone(), decision, None)?;
         let result = self.dispatch_answer(id, &mut claim).await;
         // Close can be reserved while dispatch waits on the answer lock.
         if matches!(claim.cleanup, Cleanup::Release) && result.as_ref().is_err_and(|error| error.code == Errc::Closed) {
@@ -447,10 +454,14 @@ impl Application {
         result
     }
 
-    fn claim_on(&self, id: &str, origin: Arc<DecisionWatch>, decision: NodeId, answer: Answer, plan_denial: bool) -> Result<DispatchClaim> {
+    fn claim_on(&self, id: &str, origin: Arc<DecisionWatch>, decision: NodeId, manual: Option<Answer>) -> Result<DispatchClaim> {
         let writer = origin.writer.upgrade().ok_or_else(|| Error::new(Errc::Closed, "the selected journal is no longer open"))?;
         writer.with_dom(|dom| {
-            let (node, captured) = waiting(dom, decision)?;
+            let node = waiting(dom, decision)?;
+            let source = match manual {
+                Some(answer) => Source::Manual { captured: capture(dom, node)?, request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer },
+                None => Source::Plan,
+            };
             let mut state = self.0.decisions.state.locked();
             state.tokens += 1;
             let token = state.tokens;
@@ -460,8 +471,7 @@ impl Application {
                 entry.stop_timer();
                 *entry = Entry::new(node.created, omgui_util::time::now_ms());
             }
-            entry.claim(token, plan_denial)?;
-            let source = Source::Manual { captured, request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer };
+            entry.claim(token, matches!(source, Source::Plan))?;
             Ok(DispatchClaim { app: self.clone(), id: Arc::from(id), origin, decision, created: node.created, token, source, cleanup: Cleanup::Release })
         })
     }
