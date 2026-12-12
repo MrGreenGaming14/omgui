@@ -7,13 +7,14 @@ import os
 import subprocess
 import sys
 
+import ci_electron as electron
 import ci_integrations as integrations
 
 ALL = {'rust', 'go', 'electron', 'theme'}
 FULL_RUST = {
     '.github/workflows/ci.yml', '.github/workflows/ci-platform.yml', '.github/workflows/release.yml',
     '.gitattributes', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml',
-    'scripts/ci-scope.py', 'scripts/ci-rust.py', 'scripts/ci_integrations.py',
+    'scripts/ci-scope.py', 'scripts/ci-rust.py', 'scripts/ci_integrations.py', 'scripts/ci_electron.py',
     'scripts/integration-tests.json', 'scripts/test_ci_integrations.py', 'scripts/sccache-stats.sh',
     'scripts/integration-behaviors.json',
     'go.work', 'go.work.sum',
@@ -33,15 +34,9 @@ def classify(paths, tests):
             jobs.update(('go', 'rust'))
         if path.startswith('netd/') or path in {'go.work', 'go.work.sum'}:
             jobs.add('go')
-        if path.startswith('desktop/'):
-            jobs.add('electron')
         if (path.startswith(('crates/', 'experiments/astryx-workspace/')) or global_input(path)
                 or any(integrations.readers(tests, path))):
             jobs.add('rust')
-        if path in {'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', 'scripts/ci-rust.py', 'scripts/sccache-stats.sh'} or path.startswith(('.cargo/', '.github/actions/rust/', '.github/actions/sccache/')):
-            jobs.update(('rust', 'electron'))
-        if path.startswith(('crates/omgui-app-node/', 'crates/omgui-theme/', 'crates/omgui-bus/tests/fixtures/journal/')):
-            jobs.add('electron')
         if path in {'package.json', 'package-lock.json', 'scripts/astryx-tokens.mjs', 'crates/omgui-theme/src/astryx.rs'}:
             jobs.add('theme')
     return jobs
@@ -57,11 +52,22 @@ def changed_paths(base, head):
 
 
 def scope(paths, tests, event, ref, mode, skipped=None):
-    jobs = classify(paths, tests) if paths is not None else ALL
+    jobs = classify(paths, tests) if paths is not None else ALL.copy()
     if ref == 'refs/heads/main' or event == 'workflow_dispatch' or mode == 'full':
         jobs.add('rust')
+    metadata = None
+    if 'rust' in jobs:
+        try:
+            metadata = integrations.workspace()
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+            # Unknown dependency edges must not suppress either integration suite.
+            return jobs | {'electron'}, 'full', dict.fromkeys(tests, 'Cargo metadata unavailable'), \
+                electron.NativePlan('Cargo metadata unavailable')
+    native = electron.select(paths, metadata, event, ref, mode)
+    if native:
+        jobs.add('electron')
     if 'rust' not in jobs:
-        return jobs, 'full', {}
+        return jobs, 'full', {}, native
 
     narrow = event == 'pull_request' and ref != 'refs/heads/main' and mode in ('select', 'shadow')
     reason = None
@@ -71,16 +77,27 @@ def scope(paths, tests, event, ref, mode, skipped=None):
         reason = 'diff unavailable'
     elif any(global_input(path) for path in paths):
         reason = 'shared build or CI configuration'
-    try:
-        metadata = integrations.workspace()
-    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
-        # The compile step independently checks the full nextest binary list.
-        return jobs, 'full', dict.fromkeys(tests, 'Cargo metadata unavailable')
     selected = integrations.select(tests, metadata, None if reason else paths, skipped)
     if reason:
-        return jobs, 'full', dict.fromkeys(tests, reason)
+        return jobs, 'full', dict.fromkeys(tests, reason), native
     plan = 'full' if mode == 'shadow' or len(selected) == len(tests) else json.dumps(sorted(selected))
-    return jobs, plan, selected
+    return jobs, plan, selected, native
+
+
+def summary_text(reason):
+    return html.escape(reason).replace('|', '&#124;').replace('\n', ' ').replace('\r', ' ')
+
+
+def native_summary(native, mode):
+    label = 'Electron native integrations' + (' (shadow: running all)' if mode == 'shadow' else '')
+    lines = [f'### {label}', '', '| Test | Linux | Windows |', '|---|---|---|']
+    for name in sorted(electron.INPUTS):
+        cells = []
+        for platform in electron.PLATFORMS:
+            decision, reason = native.decision(platform, name)
+            cells.append(f'{decision}: {summary_text(reason)}')
+        lines.append(f'| `{name}` | {" | ".join(cells)} |')
+    return lines + ['']
 
 
 def main():
@@ -94,21 +111,26 @@ def main():
     mode = os.getenv('CI_INTEGRATIONS') or 'select'
     event = 'pull_request' if args.pr else os.getenv('GITHUB_EVENT_NAME', 'local')
     skipped = {}
-    jobs, plan, selected = scope(paths, tests, event, os.getenv('GITHUB_REF'), mode, skipped)
+    ref = os.getenv('GITHUB_REF')
+    jobs, plan, selected, native = scope(paths, tests, event, ref, mode, skipped)
     for job in sorted(ALL):
         print(f'{job}={str(job in jobs).lower()}')
     print('integrations=' + plan)
+    lines = []
+    if native:
+        print('native=' + json.dumps({os_name: native.command(os_name, mode) for os_name in electron.PLATFORMS}))
+        lines.extend(native_summary(native, mode))
     if 'rust' in jobs:
         label = 'Shadow (running all)' if mode == 'shadow' else 'Backend'
-        lines = [f'### {label} integrations: {len(selected)}/{len(tests)} targets selected', '',
-                 '| Target | Decision | Reason |', '|---|---|---|']
+        lines.extend([f'### {label} integrations: {len(selected)}/{len(tests)} targets selected', '',
+                      '| Target | Decision | Reason |', '|---|---|---|'])
         for key in sorted(tests):
             decision = 'Run' if key in selected else 'Skip'
             reason = selected.get(key, 'No changed dependency or input')
             if key not in selected and key in skipped:
                 reason = 'Reviewed as independent of ' + '; '.join(skipped[key])
-            text = html.escape(reason).replace('|', '&#124;').replace('\n', ' ').replace('\r', ' ')
-            lines.append(f'| `{key}` | {decision} | {text} |')
+            lines.append(f'| `{key}` | {decision} | {summary_text(reason)} |')
+    if lines:
         if summary := os.getenv('GITHUB_STEP_SUMMARY'):
             with open(summary, 'a', encoding='utf-8', errors='replace') as file:
                 print(*lines, sep='\n', file=file)
