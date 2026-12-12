@@ -1729,7 +1729,9 @@ async function exerciseStreaming(window, reads) {
 
   await typeMessage(contents, 'A long draft\n'.repeat(12));
   await expectPage(contents, 'composer growth keeps the last message above the draft', atBottom, latest);
-  pressKey(contents, 'a', ['control']);
+  pressKey(contents, 'A', ['control']);
+  await expectPage(contents, 'the long draft selected before replacing it', ({composer}) =>
+    composer.selectionStart === 0 && composer.selectionEnd === composer.value.length);
   await typeMessage(contents, orchard.prompt);
   await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expectPage(contents, 'the latest message before scrolling up', atBottom);
