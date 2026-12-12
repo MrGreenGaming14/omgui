@@ -390,21 +390,44 @@ if (process.versions.electron) {
     models.show();
     await run(`until(() => !child.document.hidden)`);
     await run(`tickModels(); until(() => modelInput().value === 'B')`);
-    await run(`edit(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(modelInput(), 'dirty');
+    const editModel = model => run(`edit(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(modelInput(), '${model}');
       modelInput().dispatchEvent(new Event('input', {bubbles:true}));
     }); until(() => modelButton('Discard changes'))`);
+    await editModel('dirty');
     await hideReload();
     await run(`held.reject(Error('hidden rejection')); window.held = null; window.failRead = true; settle()`);
     assert.doesNotMatch(await run('child.document.body.textContent'), /rejection|unavailable/);
     models.show();
     await run(`until(() => !child.document.hidden)`);
+    await run(`modelButton('Save Codex defaults').click(); until(() => child.document.body.textContent.includes('Changed on disk'))`);
     await run(`tickModels(); until(() => modelButton('Retry'))`);
     assert.match(await run('child.document.body.textContent'), /settings unavailable/);
     await run(`window.failRead = false; window.disk = 'C'; modelButton('Retry').click(); until(() => !modelButton('Retry'))`);
     assert.equal(await run('modelInput().value'), 'dirty');
-    await run(`modelButton('Save Codex defaults').click(); until(() => window.savedModel)`);
+    await run(`window.savedModel = null; modelButton('Save Codex defaults').click();
+      until(() => window.savedModel && !modelButton('Discard changes').disabled)`);
     assert.deepEqual(await run('[savedModel.beforeModel, savedModel.model]'), ['B', 'dirty']);
+    await run(`modelButton('Discard changes').click(); until(() => modelInput().value === 'C')`);
+
+    for (const first of ['Save', 'Retry']) {
+      await editModel(first);
+      await run(`window.failStamp = true; tickModels(); until(() => modelButton('Retry'))`);
+      await run(`window.failStamp = false; window.modelSave = Promise.withResolvers();
+        modelButton('Save Codex defaults').click(); until(() => modelSave.started)`);
+      await run(`window.held = Promise.withResolvers(); modelButton('Retry').click(); until(() => held.started)`);
+      const save = () => run(`modelSave.resolve(); until(() => !modelButton('Discard changes'))`);
+      const retry = () => run(`held.resolve(); window.held = null; ${first === 'Retry' ? "until(() => !modelButton('Retry'))" : 'settle()'}`);
+      if (first === 'Save') { await save(); await retry(); }
+      else { await retry(); await save(); }
+      await run(`window.modelReads = {full:0, stamp:0}; window.failRead = true`);
+      for (let i = 0; i < 3; i++) await run('tickModels(); settle()');
+      assert.deepEqual(await run('modelReads'), {full:0, stamp:3}, first + ' first: saved settings satisfy Retry');
+      assert.equal(await run('modelInput().value'), first);
+      assert.match(await run('child.document.body.textContent'), /Model settings saved\./);
+      assert.equal(await run(`!!modelButton('Retry')`), false);
+      await run(`window.failRead = false`);
+    }
 
     await run(`window.pendingSelection = Promise.withResolvers(); modelButton('Catalog').click(); until(() => pendingSelection.started)`);
     models.hide();
@@ -537,6 +560,8 @@ if (process.versions.electron) {
           window.nextCatalog = Promise.withResolvers();
           window.nextSelection = Promise.withResolvers();
           window.revision = 'original';
+          const settings = model => ({revision:'same', providers:[], customProviders:[], models:[], overrides:[],
+            harnesses:[{harness:'codex', name:'Codex', model, effort:'', efforts:[]}]});
           Object.assign(window.omgui, {
             async agentDefinitions() {
               editorReads.definitions++;
@@ -565,17 +590,25 @@ if (process.versions.electron) {
               if (document.hidden) nextSelection.resolve();
               return {model:session};
             },
-            async modelsSettingsStamp() { modelReads.stamp++; return 'same'; },
+            async modelsSettingsStamp() {
+              modelReads.stamp++;
+              if (window.failStamp) throw Error('stamp unavailable');
+              return 'same';
+            },
             async modelsSettings() {
               modelReads.full++;
+              const snapshot = settings(disk);
               if (window.held) { held.started = true; await held.promise; }
               if (window.failRead) throw Error('settings unavailable');
-              return {revision:'same', providers:[], customProviders:[], models:[], overrides:[],
-                harnesses:[{harness:'codex', name:'Codex', model:disk, effort:'', efforts:[]}]};
+              return snapshot;
             },
             async modelsEdit(_, change) {
               window.savedModel = change;
-              throw Error('Changed on disk');
+              if (!window.modelSave) throw Error('Changed on disk');
+              modelSave.started = true;
+              await modelSave.promise;
+              window.disk = change.model;
+              return settings(disk);
             },
           });
           edit(() => preview.render(<><AgentDefinitionsScreen session={null}/><ModelsScreen session="active" harness="omp"/></>));

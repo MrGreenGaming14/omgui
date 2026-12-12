@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
+import {useCallback, useEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
@@ -16,11 +16,16 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
   const revision = useRef<string | undefined>(undefined);
+  const setValue = useCallback((next: T) => {
+    generation.current++;
+    if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
+    setState({load, value: next});
+  }, [load, stamp]);
   useEffect(() => {
     let active = true;
     let reading = false;
-    // A stamp can skip polling, never the first visible load or an explicit Reload.
-    let checkStamp = false;
+    // Only a visible result (including an error) or an accepted Save satisfies this refresh.
+    const refreshGeneration = generation.current;
     // The portal can move between documents even while a request is in flight.
     const visible = () => !poll || poll.current?.ownerDocument.hidden === false;
     async function read() {
@@ -29,32 +34,27 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
       const started = generation.current;
       const isCurrent = () => active && started === generation.current && visible();
       try {
-        if (checkStamp && stamp && (revision.current === await stamp() || !isCurrent())) return;
+        if (stamp && started !== refreshGeneration && (revision.current === await stamp() || !isCurrent())) return;
         const request = load(isCurrent);
         if (!request) return; // Another reader is still busy; leave the current value and error alone.
         const next = await request;
         if (!isCurrent()) return;
-        if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
-        setState({load, value: next});
+        setValue(next);
       } catch (cause) {
         if (!isCurrent()) return;
+        generation.current++;
         setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
       } finally { reading = false; }
-      checkStamp = true;
     }
     void read();
     const timer = poll ? setInterval(read, POLL_MS) : undefined;
     return () => { active = false; clearInterval(timer); };
-  }, [load, poll, refresh, stamp]);
+  }, [load, poll, refresh, setValue, stamp]);
   return {
     value: state?.load === load ? state.value : undefined,
     error: state?.load === load ? state.error : undefined,
     reload: () => setRefresh(current => current + 1),
-    setValue(next: T) {
-      generation.current++;
-      if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
-      setState({load, value: next});
-    },
+    setValue,
   };
 }
 
