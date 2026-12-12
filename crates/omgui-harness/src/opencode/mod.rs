@@ -1,12 +1,10 @@
 pub mod mapper;
 mod native;
-mod usage;
 
 pub use mapper::HARNESS;
 pub use native::OpenCodeNative;
 
 use crate::kit::NativeCodec;
-use crate::kit::usage::Reporter;
 use async_trait::async_trait;
 use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
@@ -88,8 +86,7 @@ impl OpenCodeAdapter {
         let mapper = mapper(&client, &DomWriter::new(&*sink)).await?;
         let state = watch::Sender::new(mapper.state());
         let mode = Mutex::new(config.mode.unwrap_or(SessionMode::Normal));
-        let usage = Reporter::detect(config.tokenmunchers_usage, HARNESS);
-        let inner = Arc::new(Inner { client, sink, mapper: Mutex::new(mapper), state, context: config.context, mode, failure: Mutex::default(), usage: Mutex::new(usage) });
+        let inner = Arc::new(Inner { client, sink, mapper: Mutex::new(mapper), state, context: config.context, mode, failure: Mutex::default() });
         let worker = tokio::spawn(read_events(inner.clone(), events));
         Ok(Box::new(OpenCodeSession { inner, worker }))
     }
@@ -212,7 +209,6 @@ struct Inner {
     context: Option<String>,
     mode: Mutex<SessionMode>,
     failure: Mutex<Option<String>>,
-    usage: Mutex<Option<Reporter>>,
 }
 
 impl Inner {
@@ -247,14 +243,7 @@ impl Inner {
     fn event(&self, data: &str) {
         match serde_json::from_str::<Event>(data) {
             Ok(event) => {
-                if let Err(error) = self.write(|mapper, w| {
-                    if let Some(reporter) = self.usage.locked().as_mut()
-                        && let Some(record) = mapper.usage(&event)
-                    {
-                        reporter.record(record);
-                    }
-                    mapper.apply_event(w, event)
-                }) {
+                if let Err(error) = self.write(|mapper, w| mapper.apply_event(w, event)) {
                     tracing::error!(%error, "OpenCode event mapping failed");
                 }
             }

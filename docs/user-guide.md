@@ -204,8 +204,6 @@ In the desktop workbench, choose **Add tile → Surfaces** from a pane's **+** m
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.
 
-In **Settings → General → TokenMunchers**, opt in to report per-call token counts from supported sessions to the local TokenMunchers plugin. The setting is off by default and applies when a session starts or restarts. See [Data and privacy](data.md) for what the app writes and how the plugin picks it up.
-
 In Electron, each **Settings** section opens at the top. Open **Harnesses** and **Peers** from **Add tile**; scrolling one does not change the other, even when both are tabs in the same pane.
 
 In Electron, open **Add tile → Profiles** to list profiles, switch, duplicate, make a chat-first preview, rename, delete, import and export archives, or open the active profile's folder. **Switch** saves the outgoing layout only when you changed it, then applies the profile's layout and theme; an untouched profile keeps its stored detached windows and tabs. **Save current layout** stores the Electron tiles in the active profile so the Rust app opens the same layout; **Apply saved layout** restores it without switching profiles.

@@ -748,7 +748,6 @@ struct Shared {
     pdf_bytes: Mutex<usize>,
     activity: Mutex<Activity>,
     deadline: watch::Sender<Option<Deadline>>,
-    usage: Mutex<Option<super::usage::Usage>>,
 }
 
 struct PromptReceipt {
@@ -766,11 +765,9 @@ struct Reset {
 impl Shared {
     fn new(config: SessionConfig, mapper: Mapper) -> Arc<Self> {
         let state = watch::Sender::new(mapper.state());
-        let usage = super::usage::Usage::detect(&config);
         Arc::new_cyclic(|me| Self {
             me: me.clone(), mapper: Mutex::new(mapper), state, apps: watch::Sender::new(Vec::new()), app_gate: Default::default(), capture_epoch: Default::default(), app_permissions: Default::default(), writer: OnceLock::new(), config,
             reset: Mutex::default(), delivery: Mutex::default(), mode_switch: Default::default(), permission_request: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
-            usage: Mutex::new(usage),
         })
     }
 
@@ -889,9 +886,6 @@ impl Inbound for Shared {
                 return (mapper.timeout("Claude started a different session during recovered prompt delivery").map(|()| None), false);
             }
             let progress = mapper.is_turn_progress(kind, &msg);
-            if kind == "stream_event" && let Some(usage) = self.usage.locked().as_mut() {
-                usage.stream(mapper.turn(), &msg);
-            }
             let attaching = foreground_init && mapper.native_id().is_some() && mapper.confirmed_destination().is_none();
             let result = mapper.handle(msg);
             if attaching && result.is_ok() && mapper.confirmed_destination().is_some()

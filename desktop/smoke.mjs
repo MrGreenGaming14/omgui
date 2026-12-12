@@ -150,9 +150,9 @@ async function launch() {
         if (process.env[key]) electronEnv[key] = resolve(process.env[key]);
       }
       assert.equal(Boolean(electronEnv.OMGUI_OPENCODE_PROOF), Boolean(electronEnv.OMGUI_OPENCODE_PROOF_RUN));
-      await childRun('Desktop plugins and TokenMunchers smoke', electron,
+      await childRun('Desktop plugins smoke', electron,
         ['--disable-background-networking', script, '--plugins-only'], electronEnv, 70_000, {processGroup: true});
-      console.log('Desktop plugins smoke passed: scope isolation, canceled and stale plans, native config lifecycle, opt-in persistence');
+      console.log('Desktop plugins smoke passed: scope isolation, canceled and stale plans, native config lifecycle');
       return;
     }
     if (interopOnly) {

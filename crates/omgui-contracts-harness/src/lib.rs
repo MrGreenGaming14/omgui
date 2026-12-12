@@ -233,8 +233,6 @@ pub struct SessionConfig {
     pub private_dir: Option<PathBuf>,
     /// The OMP session a delegated child belongs to; model usage the child's harness reports is attributed to it.
     pub usage_parent: Option<UsageParent>,
-    /// Emit new per-call token counters to the existing TokenMunchers spool when supported.
-    pub tokenmunchers_usage: bool,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,

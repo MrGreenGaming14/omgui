@@ -829,13 +829,6 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
             </VStack>
           </VStack>
         </VStack>
-        <VStack as="section" gap={3} className="preferences-group">
-          <Heading level={3}>TokenMunchers</Heading>
-          <Switch label="Share token counts with the local TokenMunchers plugin" size="sm"
-            value={value.tokenmunchersUsage} isDisabled={busy}
-            description="Saves per-call token counts, model and request identifiers when supported. No messages, paths or credentials. Applies to new and restarted sessions."
-            onChange={checked => void save({kind: 'tokenmunchersUsage', value: checked})} />
-        </VStack>
         <FastRefreshSettings busy={busy} />
       </> : <>
         <InteropControls value={value} busy={busy} save={save} />

@@ -59,13 +59,6 @@ The app itself sends no telemetry and no analytics. It does connect to destinati
 - **Updates**: the updater contacts GitHub, npm and Google's Antigravity update service to check for versions and download staged payloads. It does not upload anything from your sessions.
 - **Audit log**: SSH activity records stay local in `remote-audit.db`.
 - **Antigravity usage**: with the TokenMunchers plugin installed, the app appends one local JSON line per Antigravity model call to `<agent dir>/tokenmunchers/external-usage.jsonl` (see below). The app itself uploads nothing; the plugin sends those counters to your TokenMunchers endpoint under its own settings.
-- **Opt-in model usage**: **Settings → General → TokenMunchers** enables local per-call counters for supported Claude Code, Codex and OpenCode sessions. It does not change OMP or Antigravity reporting.
-
-### Opt-in model usage
-
-This setting defaults to off and applies on session launch or restart. If `<agent dir>/tokenmunchers/` already exists, the app writes records to the plugin's `external-usage.jsonl`. The app does not create the directory, require an account to write records, or make an upload. The installed plugin imports the file when it runs in OMP. This does not use a standalone munch-daemon ingest.
-
-Each record contains only the harness source, a call identifier, timestamp, provider, model, and input, output and cache token counts. It contains no prompt, reply, filesystem path or credential. Imported history and turn totals are not records. OpenCode reports its own stable model-step identifier; its session stream does not expose the upstream response ID. Only native events that supply usable per-call identifiers and counts are eligible.
 
 ### Antigravity token usage
 

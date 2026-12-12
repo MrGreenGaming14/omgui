@@ -189,31 +189,4 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
   } finally {
     dialog.showMessageBox = originalDialog;
   }
-
-  pressKey(contents, 'Escape');
-  await clickButton(contents, 'Settings', 'nav');
-  const toggle = async checked => {
-    await expectPage(contents, `TokenMunchers setting ${checked ? 'on' : 'off'}`, ({settings}, checked) => {
-      const section = [...(settings?.querySelectorAll('section.preferences-group') ?? [])]
-        .find(section => section.querySelector('h3')?.innerText === 'TokenMunchers');
-      const input = section?.querySelector('input[type="checkbox"]');
-      if (input?.checked !== checked || input.disabled) return false;
-      section.scrollIntoView({block: 'nearest', behavior: 'instant'});
-      input.focus({preventScroll: true});
-      return document.activeElement === input;
-    }, checked);
-    pressKey(contents, 'Space');
-  };
-  const saved = async enabled => {
-    await text('the saved setting', 'Setting saved.');
-    const settings = JSON.parse(await native.preferencesSettings(data));
-    assert.equal(settings.tokenmunchersUsage, enabled);
-  };
-  assert.equal(JSON.parse(await native.preferencesSettings(data)).tokenmunchersUsage, false);
-  await toggle(false);
-  await saved(true);
-  await capture('tokenmunchers-opt-in');
-  await toggle(true);
-  await saved(false);
-  assert.doesNotMatch(await readFile(join(data, 'config.toml'), 'utf8'), /tokenmunchers_usage/);
 }
