@@ -8,6 +8,8 @@ test('project request parsers validate names, settings edits, new projects and c
 
   assert.deepEqual(projectsRequests.projectOverview.parse(['Orchard']), ['Orchard']);
   assert.throws(() => projectsRequests.projectOverview.parse(['']), /Invalid project name/);
+  assert.deepEqual(projectsRequests.projectWorkspace.parse(['Orchard']), ['Orchard']);
+  assert.throws(() => projectsRequests.projectWorkspace.parse(['Orchard', '/tmp/other']), /expects 1 arguments/);
 
   assert.deepEqual(projectsRequests.chooseProjectFolder.parse([]), []);
   assert.deepEqual(projectsRequests.setProjectFolder.parse(['Orchard']), ['Orchard']);

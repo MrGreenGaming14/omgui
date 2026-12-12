@@ -14,6 +14,8 @@ Under **App release channel**, **Stable** (the default) only offers newer non-pr
 2. Finish any work in active sessions, then select **Install `<version>` and restart** and confirm. The app verifies the download again, shuts down active sessions, and starts the new build without replacing the executable you launched.
 3. After restart, reopen **Updates** and confirm the version on the **Oh My GUI** row.
 
+Each build runs from its own folder, so on Windows the app sets a fixed AppUserModelID for its windows. The relaunched build uses the same ID as the launcher you started, which keeps every updated version on one taskbar button. A pin created from the running window points at the original launcher and its icon, so it survives later updates; pins made before this version or in Explorer should be recreated by pinning the running window again.
+
 Activation requires either a valid build attestation from the project's trusted release workflow on `main` or a signature from an explicitly configured trusted key. A matching checksum alone is not proof of origin. For manual downloads, follow the [checksum and attestation steps in Install](install.md).
 
 ## Upgrade from the Iced desktop

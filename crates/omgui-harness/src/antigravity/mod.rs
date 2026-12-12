@@ -35,6 +35,8 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     approval_mode: |m, ceiling| if ceiling { m.caller_mode.clone() } else { m.mode_id().map(str::to_owned) },
     probe: Probe::Handshake,
     delegation_access: &AccessLevel::ALL,
+    // ACP does not expose a verifiable non-personal sign-in for this adapter.
+    interop_restriction: Some("Antigravity interop is unavailable for personal or unverified sign-in."),
     launch_review,
     new_mapper: |root, config| {
         let mut mapper = (acp::DIALECT.new_mapper)(root, config)?;

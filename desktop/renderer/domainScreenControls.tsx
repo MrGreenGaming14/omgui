@@ -5,7 +5,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {setLaunchModelChoice} from './SessionControls';
 import './preferences.css';
 
-export type SessionTarget = {session: string | null; harness: string | null};
+export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
 const POLL_MS = 1_500;
 
 /** Read in the background without replacing the focused form or its draft. */
@@ -66,11 +66,11 @@ export function ResourceStatus({error, reload, loading}: {error?: string; reload
   return loading ? <Text as="p" role="status">Loading…</Text> : null;
 }
 
-export function useApplyModel({session, harness}: SessionTarget) {
+export function useApplyModel({session, harness, project}: SessionTarget) {
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setNotice(undefined); setError(undefined); }, [session, harness]);
+  useEffect(() => { setNotice(undefined); setError(undefined); }, [session, harness, project]);
   return {
     notice, error, busy, enabled: harness === 'omp',
     async apply(kind: 'model' | 'role', value: string) {
@@ -83,7 +83,7 @@ export function useApplyModel({session, harness}: SessionTarget) {
           const warning = await window.omgui.sessionControlsSet(session, {kind, value});
           setNotice(warning ?? `Selected ${value} for the current session.`);
         } else {
-          setLaunchModelChoice(harness, kind, value);
+          setLaunchModelChoice(harness, kind, value, project);
           setNotice(`Selected ${value} for the next omp session.`);
         }
       } catch (cause) { setError(String(cause)); }

@@ -28,7 +28,12 @@ pub fn interop_enabled(app: &mut App, enabled: bool) -> Task<Message> {
     Task::none()
 }
 
+fn interop_restriction(app: &App, id: &str) -> Option<&'static str> {
+    app.services.harnesses.list.iter().find(|harness| harness.id == id)?.adapter.interop_restriction()
+}
+
 pub fn interop_harness(app: &mut App, harness: String, injection: bool, enabled: bool) -> Task<Message> {
+    if enabled && interop_restriction(app, &harness).is_some() { return Task::none(); }
     if injection && enabled && warns_before_inject(&harness) {
         app.shell.windows.interop_inject_pending = Some(harness);
     } else {
@@ -41,14 +46,15 @@ pub fn interop_harness(app: &mut App, harness: String, injection: bool, enabled:
 }
 
 pub fn interop_inject_answer(app: &mut App, harness: String, confirmed: bool) -> Task<Message> {
-    app.shell.windows.interop_inject_pending = None;
-    if confirmed {
+    let pending = app.shell.windows.interop_inject_pending.take();
+    if confirmed && pending.as_deref() == Some(harness.as_str()) && interop_restriction(app, &harness).is_none() {
         app.edit_config("interop settings", |config| config.interop.allow(&harness, true, true));
     }
     Task::none()
 }
 
 pub fn interop_caller_mode(app: &mut App, enabled: bool) -> Task<Message> {
+    if enabled && interop_restriction(app, "antigravity").is_some() { return Task::none(); }
     app.shell.windows.interop_caller_pending = enabled;
     if !enabled {
         app.edit_config("interop settings", |config| config.interop.follow_caller_mode("antigravity", false));
@@ -57,7 +63,9 @@ pub fn interop_caller_mode(app: &mut App, enabled: bool) -> Task<Message> {
 }
 
 pub fn interop_caller_answer(app: &mut App, confirmed: bool) -> Task<Message> {
-    if std::mem::take(&mut app.shell.windows.interop_caller_pending) && confirmed {
+    if std::mem::take(&mut app.shell.windows.interop_caller_pending) && confirmed
+        && interop_restriction(app, "antigravity").is_none()
+    {
         app.edit_config("interop settings", |config| config.interop.follow_caller_mode("antigravity", true));
     }
     Task::none()
@@ -183,10 +191,19 @@ pub fn view_interop(app: &App) -> Element<'_, Message> {
         label("Tool availability is applied when a session starts. Turning off injection disables calls from existing sessions.", TextRole::Caption, Tone::Muted),
     ].spacing(sp(SpaceRole::M));
     for harness in &app.services.harnesses.list {
+        if let Some(reason) = harness.adapter.interop_restriction() {
+            controls = controls.push(column![
+                label(harness.label.clone(), TextRole::Body, Tone::Normal),
+                label(reason, TextRole::Caption, Tone::Muted),
+            ].spacing(sp(SpaceRole::Xs)));
+            continue;
+        }
         let allows = |injection| config.interop.allows(&harness.id, injection);
+        let caps = harness.adapter.capabilities();
         let control = |title, checked, injection| {
             let id = harness.id.clone();
-            iced::widget::checkbox(checked).label(title).font(tokens().font(TextRole::Body)).on_toggle_maybe((enabled && (injection || !harness.adapter.delegation_access().is_empty())).then_some(move |enabled| {
+            let supported = if injection { caps.host_tools || caps.mcp_servers } else { harness.adapter.can_be_delegation_target() };
+            iced::widget::checkbox(checked && supported).label(title).font(tokens().font(TextRole::Body)).on_toggle_maybe((enabled && supported).then_some(move |enabled| {
                 own(Msg::InteropHarness { harness: id.clone(), injection, enabled })
             }))
         };
@@ -232,6 +249,7 @@ pub fn view_interop(app: &App) -> Element<'_, Message> {
     });
     controls = controls.push(rule::horizontal(1).style(style::rule))
         .push(label("Delegation limits", TextRole::Heading, Tone::Normal))
+        .push(label("Applies to app-owned delegation, not native omp task workers. Zero blocks new work at that limit.", TextRole::Caption, Tone::Muted))
         .extend(limits)
         .push(invalid.then(|| label("Enter a non-negative whole number for each limit.", TextRole::Caption, Tone::Danger)))
         .push(text_button("Save limits", ButtonKind::Secondary, save.clone()));

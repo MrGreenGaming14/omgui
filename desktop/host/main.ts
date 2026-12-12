@@ -1,9 +1,11 @@
 import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
 import {createDetachedGestureGate} from './detachedGesture';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
+import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { once } from "node:events";
+import { constants, existsSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -12,9 +14,9 @@ import type { LayoutState, Tile } from "../renderer/tiling/model";
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
-  SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
+  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
@@ -28,11 +30,13 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {registerProfiles, type ProfilesNative} from './profiles';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
+import {createNotesCloseGate} from './notesClose';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localImagePath, type InspectedImage, type LocalImageStatus} from '../shared/localImage';
 import {registerJam, type JamNative} from './jam';
 import {registerProjects, type ProjectsNative} from './projects';
 import {registerSessions, type SessionsNative} from './sessions';
+import {startSessionInWorkspace, type SessionStartNative} from './sessionStart';
 import {registerSurfaces, type SurfacesNative} from './surfaces';
 import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../shared/surfaces';
 import {registerTheme, type ThemeNative} from './theme';
@@ -41,7 +45,7 @@ import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -57,9 +61,7 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCh
   readFullOutput(dataDir: string, id: string, callId: string): Promise<string | null | undefined>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
-  startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
   reconnectSession(dataDir: string, id: string): Promise<void>;
-  projectSessionFolder(dataDir: string, project: string): Promise<string | null | undefined>;
   listNoteProjects(dataDir: string): Promise<string>;
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
@@ -95,8 +97,10 @@ function isRendererAsset(rawURL: string, rendererDir: string): boolean {
   }
 }
 
-function restrictNavigation(contents: WebContents): void {
-  contents.on("will-frame-navigate", (event) => event.preventDefault());
+function restrictNavigation(contents: WebContents, reloadURL?: () => string | undefined): void {
+  contents.on("will-frame-navigate", event => {
+    if (!event.isMainFrame || event.url !== reloadURL?.()) event.preventDefault();
+  });
   contents.on("will-redirect", (event) => event.preventDefault());
   contents.on("will-attach-webview", (event) => event.preventDefault());
 }
@@ -157,8 +161,54 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(null);
   const rendererDir = join(__dirname, "renderer");
   const entryURL = pathToFileURL(join(rendererDir, "index.html"));
+  // Electron cannot load the .ico window icon on Linux, where the packaged
+  // binary's own resource is used instead.
+  const windowIcon = process.platform === "win32" ? join(__dirname, "assets", "omp.ico") : undefined;
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
-  const expectedURL = entryURL.href;
+  const devEntry = join(__dirname, '..', 'dev.mjs');
+  const source = !app.isPackaged && process.defaultApp && existsSync(devEntry);
+  let server: Electron.UtilityProcess | undefined;
+  let devHost: string | undefined;
+  let expectedURL = entryURL.href;
+  let switching = false;
+
+  function selectRenderer(port?: number) {
+    devHost = port ? `127.0.0.1:${port}` : undefined;
+    expectedURL = devHost ? `http://${devHost}/dev.html` : entryURL.href;
+  }
+
+  function stopRefresh() {
+    const child = server;
+    server = undefined;
+    selectRenderer();
+    child?.kill();
+  }
+
+  async function startRefresh() {
+    // Only a fixed, checkout-local entry point can start the watcher. Vite is
+    // isolated from the main process and released completely when switched off.
+    const child = utilityProcess.fork(devEntry, [], {serviceName: 'Fast Refresh'});
+    server = child;
+    const stopped = new AbortController();
+    child.once('exit', () => {
+      stopped.abort();
+      if (server !== child) return;
+      server = undefined;
+      if (!devHost) return;
+      selectRenderer();
+      if (quitState === 'running' && mainWindow && !mainWindow.isDestroyed()) {
+        void mainWindow.loadURL(expectedURL).catch(failStartup);
+      }
+    });
+    const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(15_000)]);
+    const [port] = await once(child, 'message', {signal}).catch(cause => {
+      throw new Error('Fast Refresh could not start. Check your desktop dependencies.', {cause});
+    });
+    if (server !== child || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('Invalid Fast Refresh server port.');
+    }
+    selectRenderer(port);
+  }
   const dataDir = resolveDataDir();
   const layoutPath = join(dataDir, "electron-layout.json");
   let saved = Promise.resolve();
@@ -169,7 +219,7 @@ async function start(): Promise<void> {
     "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
-    "renameProject", "deleteProject",
+    "renameProject", "deleteProject", "repairProjectFolder",
     "sessionExportExtension", "exportSession", "importSession",
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "profilesSnapshot", "profilesSwitch", "profilesCreate", "profilesRename", "profilesDelete", "profilesSaveLayout",
@@ -189,7 +239,7 @@ async function start(): Promise<void> {
   // A shortcut may still point at the initial install. Electron's relaunch
   // helper waits until this process exits and releases the instance lock.
   function relaunch(executable: string) {
-    app.relaunch({execPath: executable, args: process.argv.slice(1)});
+    app.relaunch({execPath: executable, args: handoffArguments(process.argv.slice(1), launcher)});
     app.quit();
   }
   if (app.isPackaged) {
@@ -208,6 +258,14 @@ async function start(): Promise<void> {
   let quitState: "running" | "stopping" | "stopped" = "running";
   let restartExecutable: string | undefined;
   let mainWindow: BrowserWindow | undefined;
+  const notesClose = createNotesCloseGate();
+  function sendNotesClose(window: BrowserWindow, id: number): void {
+    window.webContents.send(NOTES_CLOSE_CHANNEL, id);
+  }
+  function resetNotesClose(): void {
+    if (notesClose.setReady(false)) restartExecutable = undefined;
+  }
+  let closingApproved = false;
   const sessionChanges = startSessionChanges(native, dataDir, message => {
     if (!mainWindow || mainWindow.isDestroyed() || quitState !== "running") return;
     const contents = mainWindow.webContents;
@@ -220,7 +278,15 @@ async function start(): Promise<void> {
     if (quitState === "stopped") return;
     event.preventDefault();
     if (quitState === "stopping") return;
+    const window = mainWindow;
+    if (window && !window.isDestroyed() && !closingApproved &&
+        notesClose.request('quit', id => sendNotesClose(window, id))) return;
+    beginQuit();
+  });
+
+  function beginQuit(): void {
     quitState = "stopping";
+    stopRefresh();
     sessionChanges.stop();
     void (async () => {
       try {
@@ -237,7 +303,7 @@ async function start(): Promise<void> {
       if (restartExecutable) relaunch(restartExecutable);
       else app.quit();
     })();
-  });
+  }
 
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setPermissionCheckHandler(() => false);
@@ -249,7 +315,10 @@ async function start(): Promise<void> {
     const allowed = resourceType === "mainFrame"
       ? url === expectedURL && (webContentsId === undefined || isMainWindow)
       : (isMainWindow ? resourceType !== "subFrame" : resourceType === "stylesheet" || resourceType === "font") &&
-        isRendererAsset(url, rendererDir);
+        (devHost
+          ? url.startsWith(`http://${devHost}/`) ||
+            (resourceType === "webSocket" && url.startsWith(`ws://${devHost}/`))
+          : isRendererAsset(url, rendererDir));
     callback({ cancel: !allowed });
   });
 
@@ -271,6 +340,32 @@ async function start(): Promise<void> {
     ipcMain.handle(request.channel, (event, ...args: unknown[]) => {
       const window = requireMainWindow(event);
       return run(window, ...request.parse(args));
+    });
+  }
+  if (source) {
+    handle(requests.toggleFastRefresh, async window => {
+      if (switching) throw new Error('Fast Refresh is already switching.');
+      switching = true;
+      try {
+        const action = devHost ? 'Disable' : 'Enable';
+        const {response} = await dialog.showMessageBox(window, {
+          type: 'question', message: `${action} Fast Refresh?`,
+          detail: 'This reloads the window and discards unsaved drafts and notes. Running tasks continue.',
+          buttons: ['Cancel', `${action} and reload`], defaultId: 0, cancelId: 0,
+        });
+        if (response !== 1 || window.isDestroyed() || quitState !== 'running') return;
+        if (devHost) stopRefresh();
+        else await startRefresh();
+        if (!window.isDestroyed() && quitState === 'running') await window.loadURL(expectedURL);
+      } catch (error) {
+        stopRefresh();
+        if (!window.isDestroyed() && quitState === 'running' && window.webContents.getURL() !== expectedURL) {
+          await window.loadURL(expectedURL);
+        }
+        throw error;
+      } finally {
+        switching = false;
+      }
     });
   }
   registerAccounts(handle, native, dataDir, {
@@ -329,6 +424,25 @@ async function start(): Promise<void> {
     parseProjectNote(JSON.parse(await native.loadProjectNote(dataDir, project))));
   handle(requests.saveProjectNote, async (_window, project, revision, text, shared) =>
     parseProjectNote(JSON.parse(await native.saveProjectNote(dataDir, project, revision, text, shared))));
+  handle(requests.answerNotesClose, async (window, id, answer) => {
+    switch (notesClose.answer(id, answer)) {
+      case 'prompt':
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+        break;
+      case 'cancel':
+        restartExecutable = undefined;
+        break;
+      case 'quit':
+        beginQuit();
+        break;
+      case 'close':
+        closingApproved = true;
+        window.close();
+        break;
+    }
+  });
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
@@ -506,12 +620,25 @@ async function start(): Promise<void> {
     startingSession = true;
     try {
       const frame = window.webContents.mainFrame;
-      const configuredFolder = project ? await native.projectSessionFolder(dataDir, project) : null;
-      if (quitState !== "running" || window.isDestroyed()) return "";
-      requireMainWindow({sender: window.webContents, senderFrame: frame});
-      const cwd = configuredFolder ?? await chooseFolder(window);
-      if (cwd === null) return "";
-      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices), project));
+      return await startSessionInWorkspace(native, dataDir, {
+        authorized() {
+          if (quitState !== "running" || window.isDestroyed()) return false;
+          requireMainWindow({sender: window.webContents, senderFrame: frame});
+          return true;
+        },
+        choose: title => chooseFolder(window, title),
+        async confirmRepair(options) {
+          const {response} = await dialog.showMessageBox(window, {
+            ...options,
+            type: "warning",
+            buttons: ["Cancel", "Choose replacement…"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          return response === 1;
+        },
+      }, harness, choices, project);
     } finally {
       startingSession = false;
     }
@@ -534,19 +661,59 @@ async function start(): Promise<void> {
       height: 900,
       minWidth: 360,
       minHeight: 280,
+      icon: windowIcon,
       webPreferences: {
         ...rendererWebPreferences,
         preload: join(__dirname, "preload.cjs"),
-        additionalArguments: [`${RENDERER_URL_ARG}${expectedURL}`],
+        additionalArguments: [source ? SOURCE_RENDERER_ARG : `${RENDERER_URL_ARG}${expectedURL}`],
       },
     });
+    if (appDetails) window.setAppDetails(appDetails);
     mainWindow = window;
     profiles.watchWindow(window);
     bindWindowTheme(window, false);
     bindProjectTools(window);
-    window.on("closed", () => { mainWindow = undefined; });
+    window.on("close", event => {
+      if (quitState === "stopped" || closingApproved) return;
+      if (quitState === "stopping" || notesClose.request('close', id => sendNotesClose(window, id))) {
+        event.preventDefault();
+      }
+    });
+    window.on("closed", () => {
+      resetNotesClose();
+      closingApproved = false;
+      mainWindow = undefined;
+    });
     const contents = window.webContents;
-    restrictNavigation(contents);
+    restrictNavigation(contents, () => devHost ? expectedURL : undefined);
+    if (source) {
+      contents.ipc.on(SOURCE_RENDERER_CHANNEL, event => {
+        try {
+          requireMainWindow(event);
+          event.returnValue = expectedURL;
+        } catch {
+          event.returnValue = null;
+        }
+      });
+    }
+    contents.on("render-process-gone", resetNotesClose);
+    contents.on("did-start-navigation", details => {
+      if (details.isMainFrame && !details.isSameDocument) resetNotesClose();
+    });
+    const readiness = requests.notesCloseReady;
+    contents.ipc.on(readiness.channel, (event, ...args: unknown[]) => {
+      let registered = false;
+      try {
+        requireMainWindow(event);
+        const [ready] = readiness.parse(args);
+        if (ready) notesClose.setReady(true);
+        else resetNotesClose();
+        registered = true;
+      } catch {
+        // A readiness flag is only accepted from the authenticated main frame.
+      }
+      event.returnValue = registered;
+    });
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
     const detachedGesture = createDetachedGestureGate();
@@ -587,12 +754,14 @@ async function start(): Promise<void> {
           height: 600,
           minWidth: 320,
           minHeight: 240,
+          icon: windowIcon,
           webPreferences: rendererWebPreferences,
         },
         createWindow: (options) => {
           // Electron has already created this about:blank WebContents in the
           // opener's partition. Attach controls before returning it to Chromium.
           const child = new BrowserWindow(options);
+          if (appDetails) child.setAppDetails(appDetails);
           bindWindowTheme(child, true);
           const childContents = child.webContents;
           restrictNavigation(childContents);
@@ -623,8 +792,22 @@ async function start(): Promise<void> {
   app.on("activate", () => {
     if (!mainWindow && quitState === "running") void openWindow().catch(failStartup);
   });
+  if (source && process.argv.includes('--omgui-fast-refresh')) await startRefresh();
   await openWindow();
 }
+
+// Windows groups taskbar buttons and pins by AppUserModelID. A shortcut that
+// carries this ID joins the running window even when the updater hands off to
+// a different versioned executable path.
+applyAppIdentity(app, process.platform);
+
+// A pin records the command and icon of the window it was created from. Track
+// the installed launcher so a handed-off build pins that path, not its own
+// versioned folder, and forward it to later hand-offs.
+const launcher = stableLauncher(process.execPath, process.argv.slice(1));
+// An unpackaged run is Electron's own executable plus a script path; pinning
+// it would record a command that does not start OMGUI.
+const appDetails = app.isPackaged ? windowAppDetails(process.platform, process.execPath, launcher) : undefined;
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

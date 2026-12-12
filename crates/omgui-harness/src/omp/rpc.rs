@@ -264,6 +264,13 @@ pub struct SessionState {
     pub extra: Map<String, Value>,
 }
 
+impl SessionState {
+    pub(super) fn configured_effort(&self) -> Option<&str> {
+        self.extra.get("configuredThinkingLevel").or_else(|| self.extra.get("thinkingLevel"))
+            .and_then(Value::as_str)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct CancellationResult {
     pub cancelled: bool,

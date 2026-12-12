@@ -46,6 +46,14 @@
   }
 }
 
+/* Give the model the remaining space before wrapping or clipping short control values. */
+@container composer-footer (width >= 40rem) {
+  .session-controls > .session-controls-fields > :is(.session-control-picker, .session-control-trigger):first-child {
+    flex: 1 1 6rem;
+    max-inline-size: fit-content;
+  }
+}
+
 @container composer-footer (width < 26rem) {
   .conversation-composer :has(> .composer-send-actions) {
     flex-wrap: wrap;
@@ -62,16 +70,19 @@
 
 .session-controls-message [data-error='true'] { color: var(--color-text-error); }
 
-.session-control-permissions-voice {
-  flex: 0 0 auto;
-  min-inline-size: 0;
-  max-inline-size: 100%;
+.composer-tools {
+  flex: none;
+  margin-inline-start: auto;
 }
 
-.session-control-permissions-voice > :is(.session-control-picker, .session-control-delegated) {
-  flex: 0 1 auto;
+.session-settings-slot {
   min-inline-size: 0;
-  max-inline-size: min(100%, 16rem);
+  max-inline-size: 100%;
+  color: var(--color-text-secondary);
+}
+
+.session-settings-slot:has(> :empty) {
+  display: none;
 }
 
 .session-control-voice-slot {
@@ -87,25 +98,16 @@
   display: none;
 }
 
-.session-control-permissions-voice:not(:has(
+.session-controls-fields:not(:has(
   > :not(.session-control-voice-slot),
   > .session-control-voice-slot > :not(:empty)
 )) {
   display: none;
 }
 
-.session-controls-fields:not(:has(
-  > :not(.session-control-permissions-voice),
-  > .session-control-permissions-voice > :not(.session-control-voice-slot),
-  > .session-control-permissions-voice > .session-control-voice-slot > :not(:empty)
-)) {
-  display: none;
-}
-
 .session-controls:not(:has(
-  > .session-controls-fields > :not(.session-control-permissions-voice),
-  > .session-controls-fields > .session-control-permissions-voice > :not(.session-control-voice-slot),
-  > .session-controls-fields > .session-control-permissions-voice > .session-control-voice-slot > :not(:empty),
+  > .session-controls-fields > :not(.session-control-voice-slot),
+  > .session-controls-fields > .session-control-voice-slot > :not(:empty),
   > .session-controls-message:not(:empty),
   > :not(.session-controls-fields, .session-controls-message)
 )) {

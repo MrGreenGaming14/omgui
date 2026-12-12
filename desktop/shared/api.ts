@@ -6,7 +6,7 @@ import type {BusySendMode} from './preferences';
 import type {MermaidPreview} from './mermaid';
 import type {FeatureApi} from './features';
 import type {InspectedImage, LocalImageStatus} from './localImage';
-import type {ProjectNote} from './notes';
+import type {NotesCloseAnswer, ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
 
@@ -14,6 +14,11 @@ export interface HarnessChoice {
   id: string;
   unavailableReason: string | null;
 }
+
+export type SessionStartResult =
+  | {status: 'started'; session: string}
+  | {status: 'canceled'}
+  | {status: 'project-repaired'; folder: string};
 
 export interface SessionRow {
   id: string;
@@ -29,11 +34,23 @@ export interface SessionRow {
   updated: number;
 }
 
+/** A contiguous range of visible appends relative to one live snapshot. */
+export interface TranscriptDelta {
+  session: string;
+  stream: string;
+  from: number;
+  to: number;
+  id: string;
+  role: 'assistant' | 'reasoning';
+  text: string;
+}
+
 export interface SessionChanges {
   cursor: string;
   resync: boolean;
   changed: readonly string[];
   removed: readonly string[];
+  deltas?: readonly TranscriptDelta[];
 }
 
 export interface PendingDecision {
@@ -107,9 +124,11 @@ export interface ComposerCommand {
 }
 
 export interface Transcript {
+  stream?: string;
   cwd?: string;
   branch?: string;
   mode?: string;
+  model?: string;
   messages: { id: string; role: string; text: string; images?: SentImage[]; files?: SentFile[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;
@@ -190,6 +209,8 @@ export type DeliveryOutcome =
 export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
 
 export interface OmguiApi extends FeatureApi {
+  /** Only exposed when running from a source checkout. */
+  readonly fastRefresh?: {enabled: boolean; toggle(): Promise<void>};
   listSessions(): Promise<SessionRow[]>;
   /** A null update means the feed is temporarily unavailable. */
   watchSessionChanges(listener: (changes: SessionChanges | null) => void): () => void;
@@ -207,7 +228,7 @@ export interface OmguiApi extends FeatureApi {
   copyFullOutput(id: string, callId: string): Promise<{status: 'copied' | 'unavailable'}>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
-  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
+  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<SessionStartResult>;
   reconnectSession(id: string): Promise<void>;
   send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode, files?: PromptFile[], turn?: string): Promise<SendOutcome>;
   awaitDelivery(id: string, receipt: string): Promise<DeliveryOutcome>;
@@ -228,6 +249,8 @@ export interface OmguiApi extends FeatureApi {
   chooseNoteProject(): Promise<string | null>;
   loadProjectNote(project: string): Promise<ProjectNote>;
   saveProjectNote(project: string, revision: string, text: string, shared: boolean): Promise<ProjectNote>;
+  onNotesCloseRequested(listener: (id: number) => void): () => void;
+  answerNotesClose(id: number, answer: NotesCloseAnswer): Promise<void>;
 }
 
 declare global {

@@ -37,6 +37,7 @@ export interface AgentItem {
   nodeId: number;
   id?: string;
   childSessionId?: string;
+  harness?: string;
   presence: AgentPresence;
   title: string;
   fullTitle?: string;
@@ -175,6 +176,7 @@ export interface HarnessesOverview {
 export interface SessionActivityApi {
   sessionActivity(sessionId: string): Promise<SessionActivitySnapshot>;
   sessionAgentTranscript(sessionId: string, nodeId: number): Promise<AgentTranscriptPayload>;
+  sessionAgentTranscriptPreview(sessionId: string, nodeId: number): Promise<Transcript['messages']>;
   sessionAgentDetach(sessionId: string, nodeId: number): Promise<string>;
   sessionJobStop(sessionId: string, nodeId: number): Promise<void>;
   sessionTree(sessionId: string): Promise<SessionTreeSnapshot>;
@@ -245,6 +247,10 @@ function parseBtwRecordId(value: unknown): string | null {
 export const sessionActivityRequests = {
   sessionActivity: request('sessionActivity', 1, ([id]): [string] => [parseSessionId(id)]),
   sessionAgentTranscript: request('sessionAgentTranscript', 2, ([id, nodeId]): [string, number] => [
+    parseSessionId(id),
+    parseNodeId(nodeId),
+  ]),
+  sessionAgentTranscriptPreview: request('sessionAgentTranscriptPreview', 2, ([id, nodeId]): [string, number] => [
     parseSessionId(id),
     parseNodeId(nodeId),
   ]),
@@ -346,7 +352,7 @@ function parseAgentDetails(value: unknown): AgentDetailsView | undefined {
 function parseAgentItem(value: unknown, index: number): AgentItem {
   if (!isPlainRecord(value) || !isAgentPresence(value.presence) || !isActivityTone(value.tone) ||
       typeof value.title !== 'string' || !optionalString(value.fullTitle) ||
-      !optionalString(value.id) || !optionalString(value.childSessionId) ||
+      !optionalString(value.id) || !optionalString(value.childSessionId) || !optionalString(value.harness) ||
       typeof value.statusLabel !== 'string' || typeof value.running !== 'boolean' ||
       typeof value.pending !== 'boolean' || typeof value.waitingForInput !== 'boolean' ||
       typeof value.waitingOn !== 'boolean' || !optionalString(value.delegatedAccess) ||
@@ -361,6 +367,7 @@ function parseAgentItem(value: unknown, index: number): AgentItem {
     nodeId: parseNodeId(value.nodeId),
     ...(value.id === undefined ? {} : {id: value.id}),
     ...(value.childSessionId === undefined ? {} : {childSessionId: parseSessionId(value.childSessionId)}),
+    ...(value.harness === undefined ? {} : {harness: value.harness}),
     presence: value.presence,
     title: value.title,
     ...(value.fullTitle === undefined ? {} : {fullTitle: value.fullTitle}),

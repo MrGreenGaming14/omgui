@@ -184,7 +184,19 @@ impl Interop {
 }
 
 pub fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) } // lint:allow MCP tool response payload
-pub fn problem(code: &str) -> ToolOutput { ToolOutput::error(json!({"code":code}).to_string()) }
+pub fn problem(code: &str) -> ToolOutput {
+    let detail = match code {
+        "too_many_children" => Some("An app delegation limit is full. Wait for a delegated task to finish, stop one of your children, or review the limits in Settings → Interop. These limits do not count native omp task workers."),
+        "too_many_children_disabled" => Some("New delegated children are disabled by a zero limit in Settings → Interop."),
+        "target_interop_restricted" => Some("This harness cannot safely be used as an interop target. Choose a target listed by interop_capabilities."),
+        _ => None,
+    };
+    let value = match detail {
+        Some(message) => json!({"code":code, "message":message}),
+        None => json!({"code":code}),
+    };
+    ToolOutput::error(value.to_string())
+}
 
 pub async fn submit(send: mpsc::Sender<Request>, session: String, operation: Operation) -> Option<Reply> {
     let (reply, recv) = oneshot::channel();
@@ -458,6 +470,9 @@ pub(crate) fn caller_access(app: &Runtime, id: &str, config: Option<&omgui_setti
     let session = app.sessions().get(id).filter(|session| session.live_harness().is_some_and(|live| live.harness() == harness))
         .ok_or("parent_not_active")?;
     let policy = &config.filter(|config| config.interop.inject(harness)).ok_or("interop_disabled")?.interop;
+    if app.handle.adapter(harness).is_none_or(|adapter| adapter.interop_restriction().is_some()) {
+        return Err("interop_disabled");
+    }
     let mode = live_caller_mode(&session, &caller, policy);
     Ok(session.with_journal(|dom| source_access(mode.as_deref(), harness, dom)))
 }
@@ -510,13 +525,13 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
         return Effects::none();
     }
     if matches!(&request.operation, Operation::Delegate(_) | Operation::Subagent(_)) && !request.has_listener() { return Effects::none(); }
-    let probe = match (probe_targets, &request.operation) {
-        (true, Operation::Delegate(args)) if app.needs_target_probe(&args.harness) => Some(Some(args.harness.clone())),
-        (true, Operation::Subagent(_)) => subagent_harness(app, &request.session).ok()
-            .filter(|harness| app.needs_target_probe(harness)).map(Some),
-        (true, Operation::Capabilities) if app.has_unprobed_targets() => Some(None),
+    let probe = config.as_ref().filter(|_| probe_targets).and_then(|config| match &request.operation {
+        Operation::Delegate(args) if config.interop.target(&args.harness) && app.needs_target_probe(&args.harness) => Some(Some(args.harness.clone())),
+        Operation::Subagent(_) => subagent_harness(app, &request.session).ok()
+            .filter(|harness| config.interop.target(harness) && app.needs_target_probe(harness)).map(Some),
+        Operation::Capabilities if app.has_unprobed_targets(&config.interop) => Some(None),
         _ => None,
-    };
+    });
     if let Some(target) = probe && caller_access(app, &request.session, config.as_ref()).is_ok() {
         return Effects::job(move |app| async move {
             app.probe_delegation_targets(target.as_deref()).await;
@@ -757,7 +772,7 @@ fn start_job(
     let resume = match launch { Launch::Resume(id, call) => Some((id, call)), _ => None };
     if app.state.admission.stopped { return Err("parent_not_active"); }
     if !policy.target(&args.harness) { return Err("target_disabled"); }
-    let adapter = app.target_adapter(&args.harness).ok_or("target_unavailable")?;
+    let adapter = app.target_adapter(&args.harness)?;
     let requested = match args.access.as_deref() {
         Some(value) => {
             let level = AccessLevel::parse(value).map_err(|_| "unknown_access_level")?;
@@ -799,11 +814,12 @@ fn start_job(
         Ok((access, call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned), usage_parent))
     }).map_err(|_| "parent_not_active")??;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
+    if policy.max_live == 0 || !graph && policy.max_children == 0 { return Err("too_many_children_disabled"); }
     let wait = if !graph && resume.is_none() { launch_wait_reason(app) } else { None };
     if wait.is_none() && app.state.interop.starting.is_some() { return Err("session_starting"); }
     let id = resume.map_or_else(sessions::new_session_id, |(id, _)| id.to_owned());
     if let Err(code) = check_capacity(app, parent_id, &id, policy, graph)
-        && !(wait.is_some() && code == "too_many_children" && policy.max_live != 0 && policy.max_children != 0)
+        && !(wait.is_some() && code == "too_many_children")
     {
         return Err(code);
     }

@@ -214,7 +214,9 @@ export function modelSearchLabel(displayName: string, id: string, providerLabel?
   return parts.join('\n');
 }
 
-export function modelDisplayName(id: string, models: SessionControlState['models']): string {
+type NamedModels = readonly Pick<SessionControlState['models'][number], 'id' | 'name'>[];
+
+export function modelDisplayName(id: string, models: NamedModels): string {
   const name = models.find(model => model.id === id)?.name;
   if (name && name !== id) return name;
   return (id.slice(id.lastIndexOf('/') + 1) || id).replace(/[-_]+/g, ' ')
@@ -230,7 +232,7 @@ export function buildModelControlPlan({
   emptyChoice,
   resetChoice,
 }: {
-  state: Pick<SessionControlState, 'harness' | 'model' | 'role' | 'models' | 'bound' | 'modelUnavailable'>;
+  state: Pick<SessionControlState, 'harness' | 'model' | 'role' | 'roleModels' | 'bound' | 'modelUnavailable'> & {models: NamedModels};
   draft: SessionLaunchChoices | undefined;
   isDraft: boolean;
   needsModel: boolean;
@@ -240,7 +242,8 @@ export function buildModelControlPlan({
 }): ModelControlPlan {
   const model = isDraft ? draft?.model : state.model;
   const role = isDraft ? draft?.role : state.role;
-  const effectiveModel = model ?? (isDraft && !role ? state.model : null);
+  const roleModel = isDraft && role && Object.hasOwn(state.roleModels, role) ? state.roleModels[role].model : null;
+  const effectiveModel = model ?? (role ? roleModel : state.model);
   const activeBrand = effectiveModel ? resolveModelBrand(effectiveModel, state.harness) : null;
 
   const options: ModelPickerOptionPlan[] = state.models.map(({id, name}) => {
@@ -271,7 +274,7 @@ export function buildModelControlPlan({
     : undefined;
   const modelDefault = inheritedModel
     ? `Harness default (${inheritedModel})`
-    : isDraft && role ? `From role ${role}` : 'Harness default';
+    : isDraft && role ? `From role ${role}${roleModel ? ` (${modelDisplayName(roleModel, state.models)})` : ''}` : 'Harness default';
 
   if (isDraft || !model) {
     const inheritedIdentity = inheritedModel && state.model

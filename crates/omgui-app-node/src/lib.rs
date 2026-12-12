@@ -10,11 +10,13 @@ mod runtime;
 mod sent_files;
 mod sent_images;
 mod transcript;
+mod transcript_stream;
 mod user_tile_store;
 mod user_tiles;
 mod session_controls;
 mod session_activity;
 mod session_changes;
+mod session_usage;
 mod voice;
 mod accounts;
 mod preferences;
@@ -37,7 +39,7 @@ mod peers;
 mod remote_shell;
 
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
@@ -51,6 +53,7 @@ use omgui_settings::app::ConfigStore;
 use serde_json::Value;
 
 use runtime::{Lease, blocking};
+use sidebar_projects::{configured_folder, is_local_absolute, registered_folder_available};
 
 pub(crate) fn operation_error(operation: &str, error: impl Display) -> Error {
     Error::from_reason(format!("{operation}: {error}"))
@@ -169,8 +172,8 @@ async fn jam_action(data_dir: String, session_id: String, action: String) -> Res
     }).await
 }
 
-/// The host supplies only a journal ID. Neither a renderer path nor a path
-/// recorded by a harness is authority to inspect the local filesystem.
+/// Only the registered local folder can grant access. The recorded cwd must
+/// agree with it, but neither a journal path nor renderer input grants access.
 #[napi]
 async fn session_project_root(data_dir: String, id: String, protect_data: Option<bool>) -> Result<String> {
     use omgui_core::attr;
@@ -188,17 +191,11 @@ async fn session_project_root(data_dir: String, id: String, protect_data: Option
         let project = root.str_attr(attr::PROJECT).filter(|p| !p.is_empty()).ok_or_else(unavailable)?;
         let folder = FileSettingsStore::in_data_dir(lease.data_dir()).load(project)
             .map_err(|_| unavailable())?.folder.ok_or_else(unavailable)?;
-        // Reject UNC/device paths before any metadata lookup can contact a server.
-        #[cfg(windows)]
-        if !matches!(folder.components().next(), Some(std::path::Component::Prefix(prefix))
-            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
-        {
+        if !registered_folder_available(&folder) {
             return Err(unavailable());
         }
-        if !folder.is_absolute() || !folder.is_dir()
-            || omgui_util::fs::canonicalize(&folder).ok().as_ref() != Some(&folder)
-        {
-            return Err(unavailable());
+        if root.str_attr(attr::CWD).map(Path::new) != Some(folder.as_path()) {
+            return Err(Error::from_reason("This chat's working folder no longer matches its registered project folder"));
         }
         if protect_data == Some(true) {
             // A user can register a broad root like their home folder. Do not let a
@@ -218,8 +215,12 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
         let binding = app.binding(&id);
-        let dom = app.snapshot(&id).map_err(|error| operation_error("Read transcript", error))?;
+        let (dom, stream) = session_changes::snapshot(app, &id, binding.is_some())?;
         let mut projected = transcript::project(&dom);
+        if let Some(model) = dom.root().and_then(|root| root.str_attr(omgui_core::attr::MODEL)) {
+            projected["model"] = Value::String(model.to_owned());
+        }
+        if let Some(token) = stream { projected["stream"] = Value::String(token); }
         if let Some(commands) = transcript::project_commands(&dom, binding.as_deref().map(|binding| binding.harness())) {
             projected["commands"] = commands;
         }
@@ -292,6 +293,22 @@ async fn harnesses(data_dir: String) -> Result<String> {
     serde_json::to_string(&choices).map_err(|error| operation_error("Serialize harnesses", error))
 }
 
+fn infer_workspace_project(projects: &FileSettingsStore, cwd: &Path) -> omgui_util::error::Result<Option<String>> {
+    if !is_local_absolute(cwd) {
+        return Ok(None);
+    }
+    let mut found = None;
+    for name in projects.note_projects()?.into_iter().filter(|name| notes::valid_project(name)) {
+        if projects.load(&name)?.folder.as_deref() == Some(cwd) {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(name);
+        }
+    }
+    Ok(found)
+}
+
 #[napi]
 async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>, project: Option<String>) -> Result<String> {
     if find(&harness).is_none() {
@@ -305,22 +322,32 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
     let cwd = PathBuf::from(cwd);
     let (lease, cwd, project) = blocking(move || {
         let projects = FileSettingsStore::in_data_dir(lease.data_dir());
-        if !cwd.is_absolute() {
-            return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
-        }
-        let metadata = cwd.metadata().map_err(|error| operation_error("Open workspace folder", error))?;
-        if !metadata.is_dir() {
-            return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
-        }
-        if let Some(project) = project.as_deref() {
-            notes::require_project(&lease, &projects, project)?;
-        }
-        // An unreadable registration cannot authorize sharing, but it must
-        // not prevent starting an ordinary session in the chosen folder.
-        let project = project.or_else(|| projects.project_for_folder(&cwd).unwrap_or_else(|error| {
-            eprintln!("Starting without project context: {error}");
-            None
-        }));
+        let (cwd, project) = if let Some(name) = project {
+            let folder = configured_folder(&lease, &projects, &name)?
+                .ok_or_else(|| Error::from_reason(format!("Project {name:?} has no working folder")))?;
+            if !registered_folder_available(&folder) {
+                return Err(Error::from_reason(format!("Project {name:?} folder {} is unavailable. Restore or replace it and try again.", folder.display())));
+            }
+            if cwd != folder {
+                return Err(Error::from_reason(format!("Project {name:?} uses {}. Review its working folder and try again.", folder.display())));
+            }
+            (folder, Some(name))
+        } else {
+            if !cwd.is_absolute() {
+                return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
+            }
+            let cwd = omgui_util::fs::canonicalize(&cwd).map_err(|error| operation_error("Open workspace folder", error))?;
+            if !cwd.is_dir() {
+                return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
+            }
+            // Broken project metadata does not authorize project context, but
+            // it does not prevent a chat in the folder the user chose.
+            let project = infer_workspace_project(&projects, &cwd).unwrap_or_else(|error| {
+                eprintln!("Starting without project context: {error}");
+                None
+            });
+            (cwd, project)
+        };
         Ok((lease, cwd, project))
     }).await?;
     let id = omgui_util::text::unique("omgui");
@@ -334,7 +361,7 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         cwd,
         project,
         ..SessionConfig::default()
-    })?;
+    }).await?;
     updates::start(&lease, &harness, config).await?;
     Ok(id)
 }

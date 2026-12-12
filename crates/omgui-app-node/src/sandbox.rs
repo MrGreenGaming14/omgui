@@ -3,9 +3,9 @@
 //!
 //! Desktop sessions reach the sandbox only through [`contribute`], which attaches a native
 //! `sandbox_task` tool to an OMP launch the user's own Full access already covers; no other
-//! harness implements the sandbox-only worker launch. The renderer
-//! never chooses a provider, command or path: it reads runs by opaque id and asks the host to
-//! apply a retained patch after a native confirmation.
+//! harness implements the sandbox-only worker launch. The renderer configures provider inputs
+//! but cannot start a worker. It reads runs by opaque id and asks the host to apply a retained
+//! patch after a native confirmation.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -36,14 +36,18 @@ const MAX_MESSAGE: usize = 32 * 1024;
 const MAX_PATCH: usize = 1024 * 1024;
 
 /// The providers a desktop session may use. SSH and peer runs need audited host access and a
-/// peer grant this app doesn't mediate, and VM sandboxes aren't built for desktop sessions.
-const DESKTOP_KINDS: [SandboxKind; 2] = [SandboxKind::Local, SandboxKind::Docker];
+/// peer grant this app doesn't mediate.
+const DESKTOP_KINDS: [SandboxKind; 4] = [SandboxKind::Local, SandboxKind::Docker, SandboxKind::Firecracker, SandboxKind::Vm];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsView<'a> {
     docker_image: &'a str,
     docker_network: bool,
+    firecracker_kernel: &'a Path,
+    firecracker_rootfs: &'a Path,
+    vm_disk: &'a Path,
+    vm_kernel: &'a Path,
     ssh_hosts: &'a [String],
 }
 
@@ -52,6 +56,7 @@ struct SettingsView<'a> {
 struct Snapshot<'a> {
     settings: SettingsView<'a>,
     default_image: String,
+    isolation_backend: &'static str,
     statuses: Vec<ProviderRow>,
     runs: &'a [RunRow],
 }
@@ -61,6 +66,10 @@ struct Snapshot<'a> {
 struct Edit {
     docker_image: String,
     docker_network: bool,
+    firecracker_kernel: String,
+    firecracker_rootfs: String,
+    vm_disk: String,
+    vm_kernel: String,
     ssh_hosts: Vec<String>,
 }
 
@@ -68,7 +77,14 @@ fn plain(value: &str) -> bool {
     !value.is_empty() && value.len() <= 255 && !value.starts_with('-') && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// Apply an edit to the stored settings; the VM paths stay as they are because this build doesn't offer them.
+fn guest_path(value: String) -> std::result::Result<Option<PathBuf>, &'static str> {
+    if value.is_empty() { return Ok(None); }
+    if value.len() > 4096 || value.chars().any(char::is_control) || !Path::new(&value).is_absolute() {
+        return Err("Guest file paths must be absolute and contain no control characters");
+    }
+    Ok(Some(PathBuf::from(value)))
+}
+
 fn apply(mut settings: SandboxSettings, edit: Edit) -> std::result::Result<SandboxSettings, &'static str> {
     let image = edit.docker_image.trim();
     if !image.is_empty() && !plain(image) { return Err("The image must be one name without spaces"); }
@@ -76,6 +92,10 @@ fn apply(mut settings: SandboxSettings, edit: Edit) -> std::result::Result<Sandb
     settings.docker_image = if image.is_empty() { SandboxSettings::default().docker_image } else { image.to_owned() };
     settings.docker_network = edit.docker_network;
     settings.ssh_hosts = edit.ssh_hosts;
+    settings.firecracker_kernel = guest_path(edit.firecracker_kernel)?;
+    settings.firecracker_rootfs = guest_path(edit.firecracker_rootfs)?;
+    settings.vm_disk = guest_path(edit.vm_disk)?;
+    settings.vm_kernel = guest_path(edit.vm_kernel)?;
     Ok(settings)
 }
 
@@ -95,10 +115,9 @@ fn load(lease: &Lease) -> Result<SandboxSettings> {
 /// letting the tile advertise a run the desktop would refuse to start.
 fn desktop_status(mut status: ProviderStatus) -> ProviderStatus {
     let reason = match status.kind {
-        SandboxKind::Local | SandboxKind::Docker => None,
+        SandboxKind::Local | SandboxKind::Docker | SandboxKind::Firecracker | SandboxKind::Vm => None,
         SandboxKind::Ssh => Some("Desktop sessions don't run sandbox workers over SSH: their commands can't be reviewed or audited here. Use the Iced app for SSH sandboxes."),
         SandboxKind::Peer => Some("Peer sandbox runs need a peer grant and the peer service, which desktop sessions don't start."),
-        SandboxKind::Firecracker | SandboxKind::Vm => Some("This desktop build doesn't include VM sandboxes."),
     };
     if let Some(reason) = reason {
         status.availability = Availability::Unavailable;
@@ -217,7 +236,7 @@ fn kind_label(kind: SandboxKind) -> &'static str {
         SandboxKind::Local => "Local",
         SandboxKind::Docker => "Docker",
         SandboxKind::Firecracker => "Firecracker",
-        SandboxKind::Vm => "VM (qemu)",
+        SandboxKind::Vm => "QEMU",
         SandboxKind::Ssh => "SSH host",
         SandboxKind::Peer => "Peer",
     }
@@ -392,6 +411,7 @@ struct Guard {
     harness: String,
     cwd: PathBuf,
     project: Option<String>,
+    settings: SandboxSettings,
     /// The binding this admission belongs to; a rebind invalidates it.
     binding: Mutex<Option<Arc<dyn HarnessSession>>>,
     cancel: CancelTrigger,
@@ -441,8 +461,15 @@ impl Guard {
         if !full_access(&self.harness, mode.as_deref()) {
             let current = mode.unwrap_or_else(|| "its default mode".to_owned());
             return deny(format!(
-                "sandbox workers need full access (omp Full access or Claude Code Bypass permissions); this session is in {current}"
+                "sandbox workers need omp Full access; this session is in {current}"
             ));
+        }
+        let current = self.app.config().load()?;
+        if current.sandbox != self.settings {
+            return deny("sandbox settings changed; reconnect the session to use them");
+        }
+        if current.projects.get(self.project.as_deref().unwrap_or_default()).is_some_and(|tools| tools.disabled_tools.contains(TOOL)) {
+            return deny("sandbox_task is disabled for this project");
         }
         self.follow(&running)?;
         Ok(())
@@ -476,7 +503,7 @@ impl Guard {
 /// It is a no-op unless the launch is a local, top-level session whose effective approval mode
 /// already runs tools without asking. It never widens that policy: the worker's own approvals are
 /// refused rather than answered, and a run's options are ignored in favour of the saved settings.
-pub(crate) fn contribute(app: &Application, harness: &str, session: Option<&str>, config: &mut SessionConfig) {
+pub(crate) async fn contribute(app: &Application, harness: &str, session: Option<&str>, config: &mut SessionConfig) {
     config.host_tools.retain(|tool| tool.name != TOOL);
     if config.disabled_tools.iter().any(|name| name == TOOL) { return }
     let session_id = session.map_or_else(|| config.session_id.clone(), str::to_owned);
@@ -503,14 +530,22 @@ pub(crate) fn contribute(app: &Application, harness: &str, session: Option<&str>
     resolved.cwd = cwd.clone();
     let Ok(saved) = app.config().load() else { return };
     let board = board(app.data_dir());
-    let service = service(app, Arc::clone(&board), saved.sandbox);
+    let service = service(app, Arc::clone(&board), saved.sandbox.clone());
+    // This is the same set of prerequisite checks used by the tile. Do not use its cache:
+    // showing a provider in a tool's schema must not depend on someone having opened the tile.
+    let ready: Vec<_> = service.probe().await.into_iter()
+        .filter(|status| DESKTOP_KINDS.contains(&status.kind) && status.availability == Availability::Ready)
+        .map(|status| status.kind)
+        .collect();
+    if ready.is_empty() { return }
     let (cancel, trigger) = Cancel::pair();
     let guard = Guard {
         app: app.clone(), board, session: session_id, harness: harness.to_owned(), cwd, project: resolved.project.clone(),
+        settings: saved.sandbox,
         binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
     };
     let admission = Admission {
-        kinds: Some(DESKTOP_KINDS.to_vec()),
+        kinds: Some(ready),
         lock_options: true,
         approvals: Approvals::Deny,
         check: Some(Arc::new(move |ctx: &CallCtx| guard.check(ctx))),
@@ -551,8 +586,17 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
 
 fn snapshot(settings: &SandboxSettings, statuses: &[ProviderStatus], runs: &[RunRow]) -> Result<String> {
     let view = Snapshot {
-        settings: SettingsView { docker_image: &settings.docker_image, docker_network: settings.docker_network, ssh_hosts: &settings.ssh_hosts },
+        settings: SettingsView {
+            docker_image: &settings.docker_image,
+            docker_network: settings.docker_network,
+            firecracker_kernel: settings.firecracker_kernel.as_deref().unwrap_or_else(|| Path::new("")),
+            firecracker_rootfs: settings.firecracker_rootfs.as_deref().unwrap_or_else(|| Path::new("")),
+            vm_disk: settings.vm_disk.as_deref().unwrap_or_else(|| Path::new("")),
+            vm_kernel: settings.vm_kernel.as_deref().unwrap_or_else(|| Path::new("")),
+            ssh_hosts: &settings.ssh_hosts,
+        },
         default_image: SandboxSettings::default().docker_image,
+        isolation_backend: omgui_sandbox::isolation::backend_name(),
         statuses: statuses.iter().map(provider_row).collect(),
         runs,
     };
@@ -568,11 +612,11 @@ pub(crate) async fn sandbox_snapshot(data_dir: String, recheck: bool) -> Result<
     let data = lease.data_dir().to_path_buf();
     let (lease, settings) = blocking(move || { let settings = load(&lease)?; Ok((lease, settings)) }).await?;
     drop(lease);
-    let statuses = match runtime.sandbox_statuses().filter(|_| !recheck) {
+    let statuses = match (!recheck).then(|| runtime.sandbox_statuses(&settings)).flatten() {
         Some(statuses) => statuses,
         None => {
             let statuses = visible(probe(settings.clone()).await);
-            runtime.set_sandbox_statuses(statuses.clone());
+            runtime.set_sandbox_statuses(settings.clone(), statuses.clone());
             statuses
         }
     };
@@ -597,7 +641,7 @@ pub(crate) async fn sandbox_save(data_dir: String, edit: String) -> Result<Strin
         Ok(saved.expect("saved settings"))
     }).await?;
     let statuses = visible(probe(settings.clone()).await);
-    runtime.set_sandbox_statuses(statuses.clone());
+    runtime.set_sandbox_statuses(settings.clone(), statuses.clone());
     snapshot(&settings, &statuses, &board(&data).rows())
 }
 
@@ -639,15 +683,25 @@ mod tests {
     use std::time::Duration;
 
     fn edit(image: &str, hosts: &[&str]) -> Edit {
-        Edit { docker_image: image.into(), docker_network: true, ssh_hosts: hosts.iter().map(|host| (*host).to_owned()).collect() }
+        Edit {
+            docker_image: image.into(), docker_network: true, ssh_hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
+            firecracker_kernel: String::new(), firecracker_rootfs: String::new(), vm_disk: String::new(), vm_kernel: String::new(),
+        }
     }
 
     #[test]
-    fn an_empty_image_restores_the_default_and_keeps_vm_paths() {
-        let stored = SandboxSettings { docker_image: "alpine".into(), vm_disk: Some("/disk.img".into()), ..SandboxSettings::default() };
-        let saved = apply(stored, edit("  ", &["build"])).unwrap();
+    fn guest_paths_round_trip_and_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("guest disk.raw");
+        let mut changes = edit("  ", &["build"]);
+        changes.vm_disk = disk.to_str().unwrap().to_owned();
+        let saved = apply(SandboxSettings::default(), changes).unwrap();
         assert_eq!(saved.docker_image, SandboxSettings::default().docker_image);
-        assert_eq!(saved.vm_disk.as_deref(), Some(std::path::Path::new("/disk.img")));
+        assert_eq!(saved.vm_disk.as_deref(), Some(disk.as_path()));
+        let view: serde_json::Value = serde_json::from_str(&snapshot(&saved, &[], &[]).unwrap()).unwrap();
+        assert_eq!(view["settings"]["vmDisk"].as_str(), disk.to_str());
+        assert_eq!(view["settings"]["vmKernel"], "");
+        assert!(apply(saved.clone(), edit("", &[])).unwrap().vm_disk.is_none());
         assert!(saved.docker_network);
         assert_eq!(saved.ssh_hosts, ["build"]);
     }
@@ -658,6 +712,9 @@ mod tests {
         assert!(apply(SandboxSettings::default(), edit("debian stable", &[])).is_err());
         assert!(apply(SandboxSettings::default(), edit("debian", &["-oProxyCommand=x"])).is_err());
         assert!(apply(SandboxSettings::default(), edit("debian", &[""])).is_err());
+        let mut changes = edit("", &[]);
+        changes.firecracker_rootfs = "relative/guest.img".into();
+        assert!(apply(SandboxSettings::default(), changes).is_err());
     }
 
     #[test]
@@ -678,9 +735,10 @@ mod tests {
         let ready = |kind| ProviderStatus { kind, availability: Availability::Ready, detail: "ready".into() };
         assert_eq!(desktop_status(ready(SandboxKind::Local)).availability, Availability::Ready);
         assert_eq!(desktop_status(ready(SandboxKind::Docker)).availability, Availability::Ready);
+        assert_eq!(desktop_status(ready(SandboxKind::Firecracker)).availability, Availability::Ready);
+        assert_eq!(desktop_status(ready(SandboxKind::Vm)).availability, Availability::Ready);
         for (kind, needle) in [
             (SandboxKind::Ssh, "SSH"), (SandboxKind::Peer, "peer grant"),
-            (SandboxKind::Firecracker, "VM"), (SandboxKind::Vm, "VM"),
         ] {
             let status = desktop_status(ready(kind));
             assert_eq!(status.availability, Availability::Unavailable, "{kind}");
@@ -813,6 +871,7 @@ mod tests {
         Guard {
             app: app.clone(), board: Arc::new(Board::default()), session: "parent".into(), harness: "omp".into(),
             cwd: omgui_util::fs::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
+            settings: app.config().load().unwrap().sandbox,
             binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
         }
     }
@@ -857,6 +916,23 @@ mod tests {
         set_attr(&app, attr::PROJECT, None);
         let error = guard.check(&ctx).unwrap_err();
         assert!(error.msg.contains("project changed"), "{}", error.msg);
+    }
+
+    #[tokio::test]
+    async fn changing_saved_sandbox_settings_revokes_existing_admission() {
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (app, _) = bound(dir.path(), cwd.path(), None);
+        let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
+        let mut saved = app.config().load().unwrap();
+        saved.sandbox.docker_network = true;
+        app.config().save(&saved).unwrap();
+        let guard = guard_for(&app, cwd.path(), None);
+        guard.check(&ctx).unwrap();
+        saved.sandbox.docker_network = false;
+        app.config().save(&saved).unwrap();
+        let error = guard.check(&ctx).unwrap_err();
+        assert_eq!(error.code, Errc::PermissionDenied);
+        assert!(error.msg.contains("reconnect"), "{error}");
     }
 
     /// A run that only ends after its cancellation signal, and only when the test lets it.
@@ -997,16 +1073,16 @@ mod tests {
         assert!(blocked(&session(vec![(attr::MODE, Value::Str("plan".into()))])));
     }
 
-    #[test]
-    fn a_contribution_needs_full_access_and_a_matching_session() {
+    #[tokio::test]
+    async fn a_contribution_needs_full_access_and_a_matching_session() {
         let dir = tempfile::tempdir().unwrap();
         let app = application(dir.path());
         let cwd = tempfile::tempdir().unwrap();
         let mut config = SessionConfig { session_id: "parent".into(), cwd: cwd.path().into(), model: Some("model".into()), ..SessionConfig::default() };
-        contribute(&app, "omp", None, &mut config);
+        contribute(&app, "omp", None, &mut config).await;
         assert!(config.host_tools.is_empty(), "no adapter is registered here");
         let mut resumed = SessionConfig::default();
-        contribute(&app, "omp", Some("parent"), &mut resumed);
+        contribute(&app, "omp", Some("parent"), &mut resumed).await;
         assert_eq!(resumed.session_id, "parent");
         assert!(resumed.host_tools.is_empty());
     }

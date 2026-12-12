@@ -201,13 +201,39 @@ fn apply_project_settings_edit(current: ProjectSettings, edit: ProjectSettingsEd
     }
 }
 
+pub(crate) fn is_local_absolute(folder: &Path) -> bool {
+    // Reject network/device paths before a filesystem lookup.
+    #[cfg(windows)]
+    if !matches!(folder.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    {
+        return false;
+    }
+    folder.is_absolute()
+}
+
+pub(crate) fn registered_folder_available(folder: &Path) -> bool {
+    is_local_absolute(folder)
+        && omgui_util::fs::canonicalize(folder).is_ok_and(|real| real == folder && real.is_dir())
+}
+
+pub(crate) fn configured_folder(lease: &Lease, store: &FileSettingsStore, project: &str) -> Result<Option<PathBuf>> {
+    require_project(lease, store, project)?;
+    Ok(store.load(project).map_err(|error| operation_error("Read project folder", error))?.folder)
+}
+
 fn validate_project_folder(raw: &str) -> Result<PathBuf> {
     if raw.trim().is_empty() || raw.contains('\0') {
         return Err(Error::new(Status::InvalidArg, "Choose a project folder"));
     }
     let folder = PathBuf::from(raw);
-    if !folder.is_absolute() || !folder.is_dir() {
-        return Err(Error::from_reason(format!("{} isn't a folder", folder.display())));
+    if !is_local_absolute(&folder) {
+        return Err(Error::new(Status::InvalidArg, "Choose an absolute local project folder"));
+    }
+    let folder = omgui_util::fs::canonicalize(&folder)
+        .map_err(|error| operation_error("Open project folder", error))?;
+    if !is_local_absolute(&folder) || !folder.is_dir() {
+        return Err(Error::from_reason(format!("{} isn't a local folder", folder.display())));
     }
     Ok(folder)
 }
@@ -303,11 +329,35 @@ async fn create_project(data_dir: String, name: String, folder: String, instruct
 
 #[napi]
 async fn set_project_folder(data_dir: String, project: String, folder: String) -> Result<String> {
+    change_project_folder(data_dir, project, folder, FolderChange::Choose).await
+}
+
+#[napi]
+async fn repair_project_folder(data_dir: String, project: String, expected_folder: Option<String>, folder: String) -> Result<String> {
+    change_project_folder(data_dir, project, folder, FolderChange::Repair(expected_folder)).await
+}
+
+enum FolderChange {
+    Choose,
+    Repair(Option<String>),
+}
+
+async fn change_project_folder(data_dir: String, project: String, folder: String, change: FolderChange) -> Result<String> {
     validate_source(&project)?;
-    let folder = validate_project_folder(&folder)?;
     Lease::acquire(data_dir).await?.projects(move |lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
-        require_project(lease, &store, &project)?;
+        match change {
+            FolderChange::Choose => require_project(lease, &store, &project)?,
+            FolderChange::Repair(expected) => {
+                let current = configured_folder(lease, &store, &project)?;
+                if current.as_deref() != expected.as_deref().map(Path::new)
+                    || current.as_deref().is_some_and(registered_folder_available)
+                {
+                    return Err(Error::from_reason("The project folder changed or is available again. Review it and try again."));
+                }
+            }
+        }
+        let folder = validate_project_folder(&folder)?;
         let library = match lease.app() {
             Some(app) => Arc::clone(app.library()),
             None => Arc::clone(lease.open_history()?.library()),
@@ -469,7 +519,7 @@ mod tests {
         let spaced = dir.path().join(" spaced ");
         std::fs::create_dir(&spaced).unwrap();
         let raw = spaced.to_str().unwrap();
-        assert_eq!(validate_project_folder(raw).unwrap(), spaced);
+        assert_eq!(validate_project_folder(raw).unwrap(), omgui_util::fs::canonicalize(&spaced).unwrap());
         assert!(validate_project_folder(&format!(" {raw} ")).is_err());
         assert!(validate_project_folder("   ").is_err());
         assert!(validate_project_folder("relative").is_err());

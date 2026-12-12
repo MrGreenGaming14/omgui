@@ -79,7 +79,7 @@ test('stale text or sharing never clobbers current data', async t => {
   const settingsPath = join(projects, `${project}.json`);
   const missing = await load(data, project);
   await writeFile(notePath, '');
-  await assert.rejects(save(data, project, missing, 'overwrite', true), /changed on disk/);
+  await assert.rejects(save(data, project, missing, 'overwrite', true), {message: 'Project notes changed on disk since they were loaded.'});
   assert.equal(await readFile(notePath, 'utf8'), '');
   assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).ideas_in_context, undefined);
 

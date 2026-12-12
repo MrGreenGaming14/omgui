@@ -129,8 +129,17 @@ impl Application {
     }
 }
 
+/// Whether the prompt is an exact slash command the live harness advertises; such a prompt must
+/// reach the harness verbatim instead of gaining a rules or advisor prefix.
 fn native_command(dom: &Dom, text: &str) -> bool {
     let Some(name) = text.trim_start().strip_prefix('/').and_then(|text| text.split_whitespace().next()) else { return false; };
+    let Some(protocol) = dom.root().and_then(|root| root.str_attr(attr::HARNESS)) else { return false; };
+    if protocol == omgui_harness::acp::HARNESS || protocol == omgui_harness::antigravity::HARNESS {
+        // ACP advertises exact command names, without aliases.
+        return omgui_harness::acp::latest_commands(dom)
+            .is_some_and(|list| list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)));
+    }
+    if protocol != omgui_harness::omp::HARNESS { return false; }
     latest_commands(dom, NodeId::DOCUMENT).is_some_and(|list| {
         list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)
             || command.get("aliases").and_then(serde_json::Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias.as_str() == Some(name))))
@@ -142,6 +151,7 @@ mod tests {
     use super::*;
     use omgui_core::{DomWriter, MemorySink};
     use omgui_harness::omp::{HARNESS, mapper::COMMANDS};
+    use omgui_harness::acp;
     use serde_json::json;
 
     #[test]
@@ -168,5 +178,48 @@ mod tests {
         assert!(native("/write-docs"));
         writer.ext(root, HARNESS, COMMANDS, json!({"commands": [], "availableCommands":[{"name":"write-docs"}]})).unwrap();
         assert!(!native("/write-docs"));
+    }
+
+    fn acp_fixture(harness: &str) -> (MemorySink, NodeId) {
+        let sink = MemorySink::new();
+        let writer = DomWriter::new(&sink);
+        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, "local".into()), (attr::HARNESS, harness.into()),
+            (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core::Value::from(1i64)),
+        ], "").unwrap();
+        (sink, root)
+    }
+
+    #[test]
+    fn an_advertised_acp_slash_command_keeps_its_leading_slash() {
+        for harness in [acp::HARNESS, omgui_harness::antigravity::HARNESS] {
+            let (sink, root) = acp_fixture(harness);
+            let writer = DomWriter::new(&sink);
+            let native = |text| sink.with_dom(|dom| native_command(dom, text));
+            writer.ext(root, acp::HARNESS, COMMANDS, json!({"availableCommands":[
+                {"name":"modern-web-guidance","description":"Modern web guidance"}
+            ]})).unwrap();
+            assert!(native("/modern-web-guidance"), "{harness}");
+            assert!(native("  /modern-web-guidance extra"), "{harness}");
+            for text in ["/modern", "/MODERN-WEB-GUIDANCE", "/guidance", "modern-web-guidance"] {
+                assert!(!native(text), "{harness} {text}");
+            }
+
+            // A pending rules update stays off an advertised native command but prefixes any other
+            // slash text, exactly as `before_turn` does for a live session.
+            let mut hooks = TurnHooks::default();
+            let mut send = |text: &str| {
+                let mut text = text.to_owned();
+                if !sink.with_dom(|dom| native_command(dom, &text)) {
+                    hooks.before_turn(Some(Some("Use tabs".into())), false, &mut text);
+                }
+                text
+            };
+            assert_eq!(send("/modern-web-guidance"), "/modern-web-guidance", "{harness}");
+            assert_eq!(send("/modern"), "[Project rules]\nUse tabs\n\n/modern", "{harness}");
+
+            writer.ext(root, acp::HARNESS, COMMANDS, json!({"availableCommands":[]})).unwrap();
+            assert!(!native("/modern-web-guidance"), "{harness}: a removed command is not native");
+        }
     }
 }

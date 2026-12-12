@@ -55,6 +55,11 @@ export interface ChosenProjectFolder {
   token: string;
 }
 
+export interface ProjectWorkspace {
+  folder: string | null;
+  available: boolean;
+}
+
 export interface CreateProjectInput {
   name: string;
   token: string;
@@ -63,6 +68,7 @@ export interface CreateProjectInput {
 
 export interface ProjectsApi {
   listProjects(): Promise<ProjectSummary[]>;
+  projectWorkspace(project: string): Promise<ProjectWorkspace>;
   projectOverview(project: string): Promise<ProjectOverview>;
   chooseProjectFolder(): Promise<ChosenProjectFolder | null>;
   createProject(input: CreateProjectInput): Promise<string>;
@@ -181,6 +187,7 @@ function parseProjectSettingsEdit(value: unknown): ProjectSettingsEdit {
 
 export const projectsRequests = {
   listProjects: request('listProjects', 0, (): [] => []),
+  projectWorkspace: request('projectWorkspace', 1, ([project]): [string] => [parseNoteProject(project)]),
   projectOverview: request('projectOverview', 1, ([project]): [string] => [parseNoteProject(project)]),
   chooseProjectFolder: request('chooseProjectFolder', 0, (): [] => []),
   createProject: request('createProject', 1, ([input]): [CreateProjectInput] => [parseCreateProjectInput(input)]),

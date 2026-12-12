@@ -24,11 +24,46 @@ const X_OPTION_KINDS: &str = "x-acp-option-kinds";
 const X_OPTION: &str = "x-acp-option";
 const X_STOP_REASON: &str = "x-acp-stop-reason";
 const X_PRIORITY: &str = "x-acp-priority";
+/// The notification an ACP agent uses to advertise its slash commands; the node
+/// carries the `availableCommands` list of the newest advertisement.
+pub const COMMANDS: &str = "available_commands_update";
 
 omgui_util::str_enum! { StopReason { EndTurn => "end_turn", MaxTokens => "max_tokens", MaxTurnRequests => "max_turn_requests", Refusal => "refusal", Cancelled => "cancelled" } }
 omgui_util::str_enum! { ToolCallStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed", Failed => "failed" } }
 omgui_util::str_enum! { PlanStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed" } }
 omgui_util::str_enum! { OptionKind { AllowOnce => "allow_once", AllowAlways => "allow_always", RejectOnce => "reject_once", RejectAlways => "reject_always" } }
+
+fn commands_key(raw: &Json) -> &'static str {
+    if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
+}
+
+/// Read the newest advertised command list, in the shape the renderer consumes:
+/// `name`, an optional `description`, and an optional `input.hint` placeholder.
+/// An empty list is a real advertisement that clears every earlier command; a
+/// malformed or foreign update invalidates the inventory rather than falling
+/// back to an older list.
+pub fn latest_commands(dom: &Dom) -> Option<Vec<Json>> {
+    let listed = dom.iter().filter(|node| node.kind == E::Ext && node.str_attr(attr::TYPE) == Some(COMMANDS)).max_by_key(|node| node.id)?;
+    if listed.str_attr(attr::HARNESS) != Some(HARNESS) { return None; }
+    let mut raw: Json = serde_json::from_str(&listed.text).ok()?;
+    match raw.get_mut(commands_key(&raw))?.take() {
+        Json::Array(commands) => Some(commands.into_iter().filter_map(command).collect()),
+        _ => None,
+    }
+}
+
+fn command(raw: Json) -> Option<Json> {
+    let raw = raw.as_object()?;
+    let name = raw.get("name")?.as_str()?;
+    let mut command = json!({ "name": name });
+    if let Some(description) = raw.get("description").and_then(Json::as_str) {
+        command["description"] = description.into();
+    }
+    if let Some(hint) = raw.get("input").and_then(|input| input.get("hint")).and_then(Json::as_str) {
+        command["input"] = json!({ "hint": hint });
+    }
+    Some(command)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -357,7 +392,10 @@ impl AcpMapper {
                 return self.mode_changed(w, update["currentModeId"].as_str().unwrap_or_default());
             }
         }
-        if self.replay { Ok(()) } else { self.update(w, update.clone()) }
+        // Replayed history is already in the DOM, except the command inventory:
+        // it describes the session's current state, so a resumed session keeps
+        // the commands the agent re-advertises during `session/load`.
+        if self.replay && update["sessionUpdate"] != COMMANDS { Ok(()) } else { self.update(w, update.clone()) }
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {
