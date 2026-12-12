@@ -58,11 +58,11 @@ Chat and Background Jobs preserve basic ANSI colors and emphasis when the harnes
 
 ## Session Activity
 
-In Electron, select a saved or running session and choose **Add tile → Session Activity**. Select a row to inspect what was recorded for that turn, model reply, tool, job, decision or compaction. Use ↑/↓ to move, Home/End to reach either end, and Enter or Space to select. **Show in Chat** scrolls to a recorded source when available. For a waiting approval or question, **Open pending decisions** takes you to the existing decision controls.
+In Electron, select a saved or running session and choose **Add tile → Session Activity**. Use the running, failed and pending counts to jump to the next matching record. Select a row to inspect it, or move with the arrow keys or Home/End and select with Enter or Space. Escape closes details from the timeline. **Show in Chat** scrolls to an available source. **Open pending decisions** takes you to the existing decision controls.
 
-Turn/session wall time and summed step time answer different questions: overlapping steps can add up to more than elapsed time. **Partial** is the known amount; **Not reported** is not zero. Harnesses report different token fields, context windows and compaction coverage. Context occupancy needs both numbers from one reading. Compaction rows link to a recorded summary or covered turns where available.
+The timeline uses one time scale across turns. Bars show recorded intervals, rings mark starts without an end, and dots mark zero duration. Untimed rows have no mark. Overlapping steps can add up to more than elapsed wall time. **Partial** is the known amount; a dash means not reported, not zero. **Session metrics** shows the full breakdown. Context occupancy needs both numbers from one reading. Compaction rows link to a recorded summary or covered turns where available.
 
-Choose **Compare sessions** to select two or three visible local sessions and a baseline. Only comparable recorded readings get a delta. You can link back to a session's timeline without starting its harness. Session Activity does not open grant-only peer history, collect hidden prompts, monitor external processes, export session content or create a new transcript store. See the [harness coverage audit](design/session-activity.md#harness-coverage-audit).
+Choose **Compare** to select two or three visible local sessions and a baseline. Only comparable recorded readings get a delta. You can open a session's timeline without starting its harness. Session Activity does not open grant-only peer history, collect hidden prompts, monitor external processes, export session content or create a new transcript store. See the [harness coverage audit](design/session-activity.md#harness-coverage-audit).
 
 ## Side questions and Harnesses
 

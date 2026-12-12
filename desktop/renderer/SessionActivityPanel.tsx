@@ -1,16 +1,16 @@
-import {useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent} from 'react';
+import {useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ActivityRow} from '../shared/sessionTimeline';
 import {SessionActivityComparison} from './SessionActivityComparison';
-import {formatDurationMs} from './sessionActivityModel';
+import {formatTimelineDuration as duration} from './sessionActivityModel';
 import {
   activityWindow, buildActivityTree, initialVisibleActivityRows, moveActivityFocus, relocateActivityAnchor,
   type ActivityTree, type TimelineEntry,
 } from './sessionActivityTree';
-import {summarizeActivity, type ActivityMetric, type ActivityMetrics} from './sessionTimelineMetrics';
+import {summarizeActivity, type ActivityMetric, type ActivityMetrics, type ActivitySummary} from './sessionTimelineMetrics';
 import {useSessionTimeline} from './useSessionTimeline';
 
 interface SessionActivityPanelProps {
@@ -29,6 +29,57 @@ const percent = new Intl.NumberFormat(undefined, {style: 'percent', maximumFract
 const kinds: Record<ActivityRow['kind'], string> = {
   turn: 'Turn', model: 'Model', call: 'Tool call', job: 'Job', decision: 'Decision', error: 'Error', compaction: 'Compaction',
 };
+const paths = {
+  turn: 'M3 5h18M3 12h12M3 19h8',
+  call: 'm4 6 6 6-6 6m9-1h7',
+  model: 'm11 3 2.5 6.5L20 12l-6.5 2.5L11 21l-2.5-6.5L2 12l6.5-2.5ZM19 2v5m-2.5-2.5h5',
+  job: 'M8 4h8v5H8zM3 16h7v5H3zM14 16h7v5h-7zM12 9v4M6.5 16v-3h11v3',
+  decision: 'M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 12l3 3 5-6',
+  compaction: 'M3 4h18M3 20h18M3 12h18M9 7l3 3 3-3m-6 10 3-3 3 3',
+  error: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM9 9l6 6m0-6-6 6',
+  done: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM7.5 12l3 3 6-6',
+  running: 'M21 12a9 9 0 1 1-9-9m0 6a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+  waiting: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM10 9v6m4-6v6',
+  cancelled: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM5 19 19 5',
+  unknown: 'M4 12h16',
+  clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 6v6l4 2',
+  tokens: 'm2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
+  context: 'M3 18a10 10 0 1 1 18 0M12 14l5-6M5 18h14',
+  compare: 'M3 7h17l-4-4m5 14H4l4 4',
+  back: 'M20 12H4m7-7-7 7 7 7',
+  close: 'm6 6 12 12M6 18 18 6',
+  metrics: 'M4 20V9m8 11V4m8 16v-7',
+  chat: 'M4 3h16v14H9l-5 4ZM8 8h8m-8 4h5',
+};
+function Glyph({name}: {name: keyof typeof paths}) {
+  return <svg aria-hidden="true" className="activity-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
+}
+
+function stateIcon(status?: string) {
+  switch (status) {
+    case 'answered': case 'done': return 'done';
+    case 'error': return 'error';
+    case 'running': case 'streaming': return 'running';
+    case 'pending': case 'waiting': return 'waiting';
+    case 'cancelled': return 'cancelled';
+    default: return 'unknown';
+  }
+}
+
+function stateLabel(row: ActivityRow) {
+  if (row.status === 'error') return 'Failed';
+  if (row.kind === 'decision' && row.status === 'waiting') return 'Needs you';
+  return row.status ? row.status[0].toUpperCase() + row.status.slice(1) : notRecorded;
+}
+
+function recordName(entry: TimelineEntry) {
+  const {row} = entry;
+  if (row.kind === 'turn') return `Turn ${entry.turnNumber}`;
+  if (row.kind === 'job') return `${row.label} #${row.id}`;
+  if (row.kind === 'decision' && entry.parent?.row.kind === 'call') return `${row.label} · ${entry.parent.row.label}`;
+  return row.label || kinds[row.kind];
+}
 
 export function SessionActivityPanel({shown, ...props}: SessionActivityPanelProps) {
   // Close both the timeline feed and any comparison reads when the tile is hidden.
@@ -48,62 +99,98 @@ function SessionActivityContent({sessionId, sessions, onOpenTimeline, onJumpToCh
   const comparisonId = useId();
 
   return <VStack as="section" aria-label="Session Activity" data-session-activity
-    className="activity-timeline-panel" height="100%" minHeight={0} isScrollable padding={3} gap={3}>
-    <HStack gap={2} wrap="wrap" vAlign="center" hAlign="between">
-      <Heading level={2}>Session Activity</Heading>
-      {(sessionId || comparing) && <Button ref={comparisonToggle} size="sm" variant="ghost"
-        label={comparing ? 'Back to timeline' : 'Compare sessions'}
+    className="activity-timeline-panel" width="100%" height="100%" minHeight={0}>
+    <HStack className="activity-heading" gap={2} vAlign="center" hAlign="between" paddingInline={4} paddingBlock={3}>
+      <VStack gap={1} className="activity-identity">
+        <Heading level={2} maxLines={1}>{comparing ? 'Compare sessions' : session?.title || 'Session Activity'}</Heading>
+        {!comparing && sessionId && <HStack gap={2} vAlign="center">
+          {live !== undefined && <Text color="secondary" className="activity-source" data-live={live}>
+            {live ? 'Live journal' : 'Local history'}
+          </Text>}
+          {source && <Text color="secondary" maxLines={1}>{source}</Text>}
+        </HStack>}
+      </VStack>
+      {(sessionId || comparing) && <Button ref={comparisonToggle} size="sm" variant="secondary"
+        icon={<Glyph name={comparing ? 'back' : 'compare'} />}
+        aria-label={comparing ? 'Back to timeline' : 'Compare sessions'}
         aria-expanded={comparing} aria-controls={comparing ? comparisonId : undefined}
-        onClick={() => setComparisonSessionId(comparing ? undefined : sessionId ?? undefined)} />}
+        onClick={() => setComparisonSessionId(comparing ? undefined : sessionId ?? undefined)}
+        label={comparing ? 'Back to timeline' : 'Compare sessions'}>
+        {comparing ? 'Timeline' : 'Compare'}
+      </Button>}
     </HStack>
-    {comparisonSessionId !== undefined ? <VStack id={comparisonId}>
+    {comparisonSessionId !== undefined ? <VStack id={comparisonId} isScrollable className="activity-scroll" padding={4}>
       <SessionActivityComparison sessionId={comparisonSessionId} sessions={sessions} onOpenTimeline={id => {
         setComparisonSessionId(undefined);
         comparisonToggle.current?.focus();
         onOpenTimeline(id);
       }} />
-    </VStack> : !sessionId ? <Text color="secondary">Select a local session to view its activity.</Text> : <>
-      <VStack gap={1}>
-        <Text weight="semibold">{session?.title || 'Selected session'}</Text>
-        <Text color="secondary" type="supporting">
-          Harness: {source ?? notRecorded}{live === undefined ? '' : live ? ' · Live journal' : ' · Local history'}
-        </Text>
-      </VStack>
-      {error !== undefined ? <VStack gap={1} hAlign="start">
+    </VStack> : !sessionId ? <Text color="secondary">Select a local session to view its activity.</Text> :
+      error !== undefined ? <VStack gap={1} hAlign="start" padding={4} isScrollable>
         <Text role="alert">Session activity unavailable: {error}</Text>
         <Button size="sm" variant="secondary" label="Retry" onClick={refresh} />
       </VStack> : !tree || !metrics ? <Spinner label="Loading session activity…" /> : !tree.entries.length ? (
         <Text color="secondary">No activity recorded for this session yet.</Text>
-      ) : <>
-        <LatestContext tree={tree} />
-        <ActivityTimeline key={sessionId} tree={tree} turnMetrics={metrics.turns}
-          sessionId={sessionId} onJumpToChat={onJumpToChat} onOpenDecisions={onOpenDecisions} />
-        <VStack as="section" aria-label="Session metrics" gap={1}>
-          <Heading level={3}>Session metrics</Heading>
-          <Metrics readings={metrics.session} />
-        </VStack>
-      </>}
-    </>}
+      ) : <ActivityTimeline key={sessionId} tree={tree} metrics={metrics}
+        sessionId={sessionId} onJumpToChat={onJumpToChat} onOpenDecisions={onOpenDecisions} />}
   </VStack>;
 }
 
-function LatestContext({tree}: {tree: ActivityTree}) {
+function Stat({icon, label, value, partial, children}: {
+  icon: keyof typeof paths; label: string; value?: string; partial?: boolean; children: ReactNode;
+}) {
+  return <VStack gap={1} className="activity-stat" data-stat={icon}>
+    <HStack vAlign="center" gap={1.5}><Glyph name={icon} /><Text color="secondary" weight="medium">{label}</Text></HStack>
+    <HStack vAlign="center" gap={2} wrap="wrap">
+      <Text className="activity-figure" weight="semibold" hasTabularNumbers>{value ?? '—'}</Text>
+      {partial && <Text type="supporting" color="secondary">Partial</Text>}
+    </HStack>
+    <Text color="secondary" className="activity-stat-note">{children}</Text>
+  </VStack>;
+}
+
+function Overview({tree, readings}: {tree: ActivityTree; readings: ActivityMetrics}) {
+  const {wallMs, stepMs, tokens, inputTokens, outputTokens, failures, calls} = readings;
   const source = tree.context;
-  const reading = source?.context;
-  return <Text as="p" type="supporting" data-activity-context data-used={reading?.used} data-window={reading?.window}>
-    Recorded context: {source
-      ? `${number.format(source.context.used)} / ${number.format(source.context.window)} tokens`
-        + ` (${percent.format(source.context.used / source.context.window)}${source.context.estimated ? ', estimated' : ''})`
-        + ` · ${kinds[source.kind]} #${source.id}`
-      : tree.hasContext ? 'incomplete (no matching used and window reading)' : 'not recorded'}
-  </Text>;
+  const context = source?.context;
+  return <HStack className="activity-overview" aria-label="Session overview">
+    <Stat icon="clock" label="Wall time" value={wallMs.value === undefined ? undefined : duration(wallMs.value)}
+      partial={wallMs.coverage === 'partial'}>
+      {stepMs.value === undefined ? 'No timed steps' : `${formatMetric(stepMs, duration)} in steps`}
+    </Stat>
+    <Stat icon="tokens" label="Model tokens" value={tokens.value === undefined ? undefined : formatCount(tokens.value)}
+      partial={tokens.coverage === 'partial'}>
+      {`${inputTokens.value === undefined ? '—' : formatCount(inputTokens.value)} in · ${outputTokens.value === undefined ? '—' : formatCount(outputTokens.value)} out`}
+    </Stat>
+    <VStack data-activity-context data-used={context?.used} data-window={context?.window}>
+      <Stat icon="context" label={source ? `${kinds[source.kind]} #${source.id} context` : 'Context'}
+        value={context && `${context.estimated ? '≈ ' : ''}${percent.format(context.used / context.window)}`}>
+        {context ? `${formatCount(context.used)} / ${formatCount(context.window)} tokens${context.estimated ? ' · estimated' : ''}`
+          : tree.hasContext ? 'Incomplete reading' : notRecorded}
+      </Stat>
+    </VStack>
+    <Stat icon="error" label="Failed calls" value={failures.value === undefined ? undefined : formatCount(failures.value)}
+      partial={failures.coverage === 'partial'}>
+      {calls.value === undefined ? notRecorded : `${formatCount(calls.value)} tool call${calls.value === 1 ? '' : 's'}`}
+    </Stat>
+  </HStack>;
+}
+
+function Track({row, range}: {row: ActivityRow; range: NonNullable<ActivityTree['range']>}) {
+  const {started, ended} = row;
+  return <HStack className="activity-track" aria-hidden="true" vAlign="center">
+    {started !== undefined && (ended === undefined || ended >= started) &&
+      <HStack className="activity-mark" data-mark={ended === undefined ? 'start' : ended === started ? 'instant' : 'interval'}
+        style={{insetInlineStart: `${100 * (started - range.start) / range.span}%`,
+          inlineSize: `${100 * ((ended ?? started) - started) / range.span}%`}} />}
+  </HStack>;
 }
 
 interface Viewport {first: number; visible: number}
 
-function ActivityTimeline({tree, turnMetrics, ...actions}: RowActions & {
+function ActivityTimeline({tree, metrics, ...actions}: RowActions & {
   tree: ActivityTree;
-  turnMetrics: ReadonlyMap<string, ActivityMetrics>;
+  metrics: ActivitySummary;
 }) {
   const {entries, byId} = tree;
   const count = entries.length;
@@ -115,6 +202,7 @@ function ActivityTimeline({tree, turnMetrics, ...actions}: RowActions & {
   const [window, setWindow] = useState<Viewport>({first: 0, visible: initialVisibleActivityRows});
   const [focusedId, setFocusedId] = useState<string>();
   const [selectedId, setSelectedId] = useState<string>();
+  const [showMetrics, setShowMetrics] = useState(false);
   const selected = selectedId === undefined ? undefined : byId.get(selectedId);
   const candidate = focusedId === undefined ? selected : byId.get(focusedId);
   const firstVisible = Math.min(window.first, count - 1);
@@ -166,15 +254,38 @@ function ActivityTimeline({tree, turnMetrics, ...actions}: RowActions & {
     syncScroll();
   }
 
+  // The inspector can change the viewport height after a keyboard selection.
+  useLayoutEffect(() => {
+    if (selected) bringIntoView(selected);
+  }, [selectedId]);
+
   function select(entry: TimelineEntry, focus: boolean) {
     setFocusedId(entry.row.id);
+    setShowMetrics(false);
     setSelectedId(entry.row.id);
     if (focus) viewport.current!.focus();
     bringIntoView(entry);
   }
 
+  function closeInspector() {
+    setShowMetrics(false);
+    setSelectedId(undefined);
+    viewport.current!.focus();
+  }
+
+  function jumpTo(matches: (row: ActivityRow) => boolean) {
+    const next = entries.find(entry => entry.index > (selected?.index ?? -1) && matches(entry.row))
+      ?? entries.find(entry => matches(entry.row));
+    if (next) select(next, true);
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === 'Escape' && (selected || showMetrics)) {
+      event.stopPropagation();
+      closeInspector();
+      return;
+    }
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
@@ -190,13 +301,39 @@ function ActivityTimeline({tree, turnMetrics, ...actions}: RowActions & {
   }
 
   const rowId = (entry: TimelineEntry) => `${id}-row-${entry.row.id}`;
-  return <VStack gap={2}>
-    <VStack gap={1}>
+  const {range} = tree;
+  return <VStack className="activity-view" minHeight={0} data-timed={Boolean(range)}>
+    <Overview tree={tree} readings={metrics.session} />
+    <HStack className="activity-toolbar" vAlign="center" gap={2} paddingInline={4} wrap="wrap">
       <Heading level={3}>Timeline</Heading>
-      <Text id={`${id}-instructions`} type="supporting" color="secondary">
-        {number.format(count)} records. Use arrows or Home and End to move; Enter or Space selects.
+      <Text color="secondary" id={`${id}-instructions`}>{number.format(count)} records
+        <Text className="activity-assist">. Arrows or Home and End move; Enter or Space selects. Escape closes details.
+          Bars show recorded intervals, rings mark starts, dots mark zero duration. A dash means not recorded.</Text>
       </Text>
-      <VStack ref={viewport} role="tree" aria-label="Session activity timeline" tabIndex={0}
+      <HStack className="activity-tools" gap={1} vAlign="center" wrap="wrap">
+        {tree.running > 0 && <Button size="sm" variant="ghost" icon={<Glyph name="running" />} data-tone="running"
+          label={`${tree.running} running`} tooltip="Jump to next running step"
+          onClick={() => jumpTo(row => row.kind !== 'turn' && stateIcon(row.status) === 'running')} />}
+        {tree.failed > 0 && <Button size="sm" variant="ghost" icon={<Glyph name="error" />} data-tone="error"
+          label={`${tree.failed} failed`} tooltip="Jump to next failure" onClick={() => jumpTo(row => row.status === 'error')} />}
+        {tree.pending > 0 && <Button size="sm" variant="ghost" icon={<Glyph name="decision" />} data-tone="waiting"
+          label={`${tree.pending} pending`} tooltip="Jump to next pending decision"
+          onClick={() => jumpTo(row => row.kind === 'decision' && row.status === 'waiting')} />}
+        <Button size="sm" variant="ghost" icon={<Glyph name="metrics" />} label="Session metrics" isIconOnly
+          tooltip="Session metrics" aria-expanded={showMetrics} onClick={() => {
+            setSelectedId(undefined);
+            setShowMetrics(!showMetrics);
+          }} />
+      </HStack>
+    </HStack>
+    <HStack className="activity-columns activity-grid" aria-hidden="true" vAlign="center">
+      <Text>Activity</Text><Text className="activity-state-heading">Status</Text>
+      {range && <HStack className="activity-axis" hAlign="between">
+        <Text>0s</Text><Text>{duration(range.span / 2)}</Text><Text>{duration(range.span)}</Text>
+      </HStack>}
+      <Text justify="end">Duration</Text>
+    </HStack>
+    <VStack ref={viewport} role="tree" aria-label="Session activity timeline" tabIndex={0}
         aria-describedby={`${id}-instructions`} aria-activedescendant={rowId(focused)}
         data-activity-timeline className="activity-timeline-tree" isScrollable
         style={{'--activity-count': count} as CSSProperties} onKeyDown={onKeyDown}
@@ -208,45 +345,70 @@ function ActivityTimeline({tree, turnMetrics, ...actions}: RowActions & {
               aria-posinset={position} aria-setsize={siblingCount} aria-selected={row.id === selectedId}
               aria-expanded={entry.children?.length ? true : undefined} data-activity-row={row.id}
               data-kind={row.kind} data-activity-focused={row.id === focused.row.id || undefined}
-              className="activity-timeline-row" vAlign="center"
+              className="activity-timeline-row activity-grid" data-tone={stateIcon(row.status)}
               style={{'--activity-index': index, '--activity-indent': Math.min(depth - 1, 4)} as CSSProperties}
               onClick={() => select(entry, true)}>
-              <Text weight={row.kind === 'turn' ? 'semibold' : undefined} maxLines={1} hasTruncateTooltip={false}>
-                {row.label || kinds[row.kind]}
-              </Text>
-              <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip={false}>
-                {kinds[row.kind]}{row.status && ` · ${row.status}`}
+              <HStack className="activity-name" vAlign="center" gap={2}>
+                <Glyph name={row.kind} />
+                <Text weight={row.kind === 'turn' ? 'bold' : 'medium'} maxLines={1} hasTruncateTooltip={false}>
+                  {recordName(entry)}
+                </Text>
+                {row.kind === 'model' && row.usage?.total !== undefined &&
+                  <Text className="activity-model-tokens" color="secondary">{formatCount(row.usage.total)} tokens</Text>}
+              </HStack>
+              <HStack className="activity-state" gap={1.5} vAlign="center">
+                <Glyph name={stateIcon(row.status)} /><Text color="inherit" weight="medium" maxLines={1}
+                  hasTruncateTooltip={false}>{stateLabel(row)}</Text>
+              </HStack>
+              {range && <Track row={row} range={range} />}
+              <Text className="activity-duration" justify="end" hasTabularNumbers maxLines={1} hasTruncateTooltip={false}>
+                {row.durationMs === undefined ? '—' : duration(row.durationMs)}
               </Text>
             </VStack>;
           })}
         </VStack>
       </VStack>
-    </VStack>
-    {selected ? <RowDetails key={selected.row.id} entry={selected} tree={tree}
-      turnMetrics={turnMetrics.get(selected.row.id)} onSelectTurn={entry => select(entry, true)} {...actions} />
-      : <Text color="secondary">Select an activity record to see its details.</Text>}
+    {showMetrics ? <VStack className="activity-inspector" isScrollable padding={4} gap={3}>
+      <HStack hAlign="between" vAlign="center">
+        <Heading level={3}>Session metrics</Heading>
+        <Button size="sm" variant="ghost" label="Close metrics" icon={<Glyph name="close" />} isIconOnly onClick={closeInspector} />
+      </HStack>
+      <Metrics readings={metrics.session} />
+    </VStack> : selected && <RowDetails key={selected.row.id} entry={selected} tree={tree}
+      turnMetrics={metrics.turns.get(selected.row.id)} onClose={closeInspector}
+      onSelectTurn={entry => select(entry, true)} {...actions} />}
   </VStack>;
 }
 
-function RowDetails({entry, tree, turnMetrics, onSelectTurn, sessionId, onJumpToChat, onOpenDecisions}: RowActions & {
+function RowDetails({entry, tree, turnMetrics, onSelectTurn, onClose, sessionId, onJumpToChat, onOpenDecisions}: RowActions & {
   entry: TimelineEntry;
   tree: ActivityTree;
   turnMetrics?: ActivityMetrics;
   onSelectTurn: (turn: TimelineEntry) => void;
+  onClose: () => void;
 }) {
   const {row, parent, turn} = entry;
   const {usage, context, chat} = row;
-  return <VStack as="section" aria-label="Activity details" data-activity-details gap={2}>
-    <Heading level={3}>
-      {kinds[row.kind]} #{row.id}{row.label && `: ${row.label}`}
-    </Heading>
-    <VStack as="dl" className="activity-timeline-readings" gap={1}>
-      <Reading label="Status" value={row.status || notRecorded} />
-      {turn && <Reading label="Turn" value={`#${turn.row.id} ${turn.row.label}`} />}
+  return <VStack as="section" aria-label="Activity details" data-activity-details className="activity-inspector"
+    isScrollable paddingInline={4} paddingBlock={3} gap={3}>
+    <HStack vAlign="center" gap={2} wrap="wrap">
+      <Heading level={3}>{recordName(entry)}</Heading>
+      <Text color="secondary">{kinds[row.kind]} #{row.id} · {stateLabel(row)}</Text>
+      <HStack className="activity-tools" gap={1} vAlign="center" wrap="wrap">
+        {row.kind === 'decision' && row.status === 'waiting' ? (
+          <Button size="sm" label="Open pending decisions" icon={<Glyph name="decision" />} onClick={onOpenDecisions} />
+        ) : chat && (
+          <Button size="sm" label="Show in Chat" icon={<Glyph name="chat" />} onClick={() => onJumpToChat(sessionId, chat)} />
+        )}
+        <Button size="sm" variant="ghost" label="Close details" icon={<Glyph name="close" />} isIconOnly onClick={onClose} />
+      </HStack>
+    </HStack>
+    <VStack as="dl" className="activity-timeline-readings">
+      {turn && <Reading label="Turn" value={`${turn.turnNumber} · #${turn.row.id}`} />}
       {parent && parent !== turn && <Reading label="Parent" value={`#${parent.row.id} ${parent.row.label}`} />}
-      <Reading label="Started" value={row.started === undefined ? notRecorded : new Date(row.started).toLocaleString()} />
-      <Reading label="Ended" value={row.ended === undefined ? notRecorded : new Date(row.ended).toLocaleString()} />
-      <Reading label="Duration" value={formatDurationMs(row.durationMs) || notRecorded} />
+      <Reading label="Started" value={timestamp(row.started)} />
+      <Reading label="Ended" value={timestamp(row.ended)} />
+      <Reading label="Duration" value={row.durationMs === undefined ? notRecorded : duration(row.durationMs)} />
       {context && <>
         <Reading label="Context used" value={formatCount(context.used)} />
         <Reading label="Context window" value={formatCount(context.window)} />
@@ -261,7 +423,7 @@ function RowDetails({entry, tree, turnMetrics, onSelectTurn, sessionId, onJumpTo
         <Reading label="Cache write tokens" value={formatCount(usage.cacheWrite)} />
       </>}
     </VStack>
-    {row.detail && row.kind !== 'compaction' && <Text as="p">{row.detail}</Text>}
+    {row.detail && <Text as="p">{row.detail}</Text>}
     {turnMetrics && <VStack gap={1}>
       <Heading level={4}>Turn metrics</Heading>
       <Metrics readings={turnMetrics} />
@@ -271,14 +433,14 @@ function RowDetails({entry, tree, turnMetrics, onSelectTurn, sessionId, onJumpTo
       <Text color="secondary" type="supporting">{chat
         ? 'Open this compaction in Chat for any recorded summary.' : 'No Chat source was recorded for this compaction.'}</Text>
     </>}
-    <HStack gap={1} wrap="wrap">
-      {row.kind === 'decision' && row.status === 'waiting' ? (
-        <Button size="sm" variant="secondary" label="Open pending decisions" onClick={onOpenDecisions} />
-      ) : chat && (
-        <Button size="sm" variant="secondary" label="Show in Chat" onClick={() => onJumpToChat(sessionId, chat)} />
-      )}
-    </HStack>
   </VStack>;
+}
+
+function timestamp(value?: number) {
+  return value === undefined ? notRecorded : new Date(value).toLocaleString(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    fractionalSecondDigits: 3, hourCycle: 'h23',
+  });
 }
 
 const coversPageSize = 20;
@@ -318,10 +480,10 @@ function formatCount(value?: number): string {
 }
 
 function Reading({label, value}: {label: string; value: string}) {
-  return <HStack gap={1} wrap="wrap">
-    <dt><Text type="supporting" color="secondary">{label}:</Text></dt>
-    <dd><Text type="supporting">{value}</Text></dd>
-  </HStack>;
+  return <VStack gap={0.5}>
+    <dt><Text color="secondary">{label}</Text></dt>
+    <dd><Text weight="medium" hasTabularNumbers>{value}</Text></dd>
+  </VStack>;
 }
 
 function formatMetric(metric: ActivityMetric, format: (value: number) => string): string {
@@ -331,9 +493,9 @@ function formatMetric(metric: ActivityMetric, format: (value: number) => string)
 }
 
 function Metrics({readings}: {readings: ActivityMetrics}) {
-  return <VStack as="dl" className="activity-timeline-readings" gap={1}>
-    <Reading label="Elapsed wall time" value={formatMetric(readings.wallMs, formatDurationMs)} />
-    <Reading label="Summed step time" value={formatMetric(readings.stepMs, formatDurationMs)} />
+  return <VStack as="dl" className="activity-timeline-readings">
+    <Reading label="Elapsed wall time" value={formatMetric(readings.wallMs, duration)} />
+    <Reading label="Summed step time" value={formatMetric(readings.stepMs, duration)} />
     <Reading label="Turns" value={formatMetric(readings.turns, formatCount)} />
     <Reading label="Tool calls" value={formatMetric(readings.calls, formatCount)} />
     <Reading label="Tool call failures" value={formatMetric(readings.failures, formatCount)} />

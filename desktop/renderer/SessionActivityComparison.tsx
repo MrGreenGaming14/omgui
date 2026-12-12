@@ -2,8 +2,8 @@ import {useEffect, useMemo, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Selector, type SelectorOptionData} from '@astryxdesign/core/Selector';
-import {Heading, Text} from '@astryxdesign/core/Text';
-import {formatDurationMs} from './sessionActivityModel';
+import {Text} from '@astryxdesign/core/Text';
+import {formatTimelineDuration} from './sessionActivityModel';
 import {
   compareActivityMetric,
   resolveComparisonSessions,
@@ -29,10 +29,10 @@ const harnessNames: Partial<Record<string, string>> = {
   'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', acp: 'ACP', antigravity: 'Antigravity',
 };
 const comparisonMetrics: readonly [keyof ActivityMetrics, string][] = [
-  ['wallMs', 'Wall time'], ['stepMs', 'Summed step time'], ['turns', 'Turns'], ['calls', 'Calls'],
-  ['failures', 'Call failures'], ['tokens', 'Parent tokens'], ['inputTokens', 'Parent input tokens'],
-  ['outputTokens', 'Parent output tokens'], ['cacheReadTokens', 'Cache read tokens'], ['cacheWriteTokens', 'Cache write tokens'],
-  ['compactions', 'Compactions'],
+  ['wallMs', 'Wall time'], ['stepMs', 'Summed step time'], ['turns', 'Turns'], ['calls', 'Tool calls'],
+  ['failures', 'Failed calls'], ['compactions', 'Compactions'], ['tokens', 'Parent tokens'],
+  ['inputTokens', 'Input tokens'], ['outputTokens', 'Output tokens'], ['cacheReadTokens', 'Cache read'],
+  ['cacheWriteTokens', 'Cache write'],
 ];
 
 function useComparisonTimeline(session: ActivityComparisonSession | undefined, enabled: boolean) {
@@ -49,25 +49,23 @@ function useComparisonTimeline(session: ActivityComparisonSession | undefined, e
   return {summary, error: error ?? blockedError, retry: () => setBlocked(undefined)};
 }
 
-function ComparisonMetrics({summary, baseline}: {summary: ActivitySummary; baseline?: ActivitySummary}) {
-  return <VStack as="dl" gap={1} style={{margin: 0}}>
-    {comparisonMetrics.map(([key, label]) => {
-      const metric = summary.session[key];
-      const comparison = baseline && compareActivityMetric(key, summary, baseline);
-      const value = metric.value === undefined ? 'Not reported' : key === 'wallMs' || key === 'stepMs'
-        ? formatDurationMs(metric.value) : numberFormat.format(metric.value);
-      const delta = comparison?.kind === 'delta' ? percentFormat.format(comparison.percent / 100)
-        : comparison?.kind === 'accounting' ? 'Not comparable'
-          : comparison?.kind === 'zero-baseline' ? 'Zero baseline'
-            : comparison?.kind === 'coverage' && metric.coverage === 'observed' ? 'Incomplete baseline' : undefined;
-      return <HStack key={key} className="activity-detail-row">
-        <dt><Text type="supporting">{label}</Text></dt>
-        <dd className="activity-detail-value" style={{margin: 0}}><Text type="supporting">
-          {value}{metric.coverage === 'partial' ? ' (partial)' : ''}{delta ? ` · ${delta}` : ''}
-        </Text></dd>
-      </HStack>;
-    })}
-  </VStack>;
+function MetricValue({metricKey, summary, baseline}: {
+  metricKey: keyof ActivityMetrics; summary: ActivitySummary; baseline?: ActivitySummary;
+}) {
+  const metric = summary.session[metricKey];
+  if (metric.value === undefined) return <Text color="secondary" aria-label="Not reported">—</Text>;
+  const value = metricKey === 'wallMs' || metricKey === 'stepMs'
+    ? formatTimelineDuration(metric.value) : numberFormat.format(metric.value);
+  const comparison = baseline && compareActivityMetric(metricKey, summary, baseline);
+  const delta = metric.coverage === 'partial' ? 'Partial'
+    : comparison?.kind === 'delta' ? percentFormat.format(comparison.percent / 100)
+      : comparison?.kind === 'accounting' ? 'Not comparable'
+        : comparison?.kind === 'coverage' ? 'Incomplete baseline' : undefined;
+  return <HStack gap={2} hAlign="end" vAlign="center" wrap="wrap" className="activity-value">
+    <Text weight="semibold" hasTabularNumbers>{value}</Text>
+    {delta && <Text color="secondary" className="activity-delta" data-change={comparison?.kind === 'delta' && comparison.percent !== 0}
+      hasTabularNumbers>{delta}</Text>}
+  </HStack>;
 }
 
 /** Mounted by the Activity tile only while shown and in comparison mode. */
@@ -102,13 +100,14 @@ export function SessionActivityComparison({sessionId, sessions, onOpenTimeline}:
     if (baselineId === selection[slot] && baselineId !== id) setBaselineId(null);
   }
 
-  return <VStack gap={3} aria-label="Session comparison">
-    <HStack gap={2} vAlign="start" wrap="wrap">
+  const columns = slots.filter(slot => selection[slot] !== null);
+  return <VStack gap={4} aria-label="Session comparison">
+    <HStack gap={3} className="activity-choices">
       {slots.map(slot => {
         const id = selection[slot];
         const options = sessions.filter(session => !selection.includes(session.id) || session.id === id)
           .map(session => ({value: session.id, label: session.title, description: harnessNames[session.harness] ?? session.harness}));
-        return <VStack key={slot} style={{flex: '1 1 12rem', minWidth: 0}}>
+        return <VStack key={slot}>
           <Selector label={`Session ${slot + 1}`} value={id ?? noSelection} size="sm" width="100%"
             hasSearch={options.length > 8} onChange={value => chooseSession(slot, value)} options={[
               {value: noSelection, label: slot === 2 ? 'No third session' : 'Choose a session'},
@@ -117,37 +116,55 @@ export function SessionActivityComparison({sessionId, sessions, onOpenTimeline}:
             ]} />
         </VStack>;
       })}
-      <VStack style={{flex: '1 1 12rem', minWidth: 0}}>
+      <VStack>
         <Selector label="Baseline" value={baselineId ?? noSelection} size="sm" width="100%" isDisabled={!comparing}
           options={[{value: noSelection, label: 'Choose a baseline'}, ...baselineOptions]}
           onChange={value => setBaselineId(value && value !== noSelection ? value : null)} />
       </VStack>
     </HStack>
-    {!comparing ? <Text as="p" role="status">Choose two or three local sessions to compare.</Text> : <>
-      {baselineUnavailable ? <Text as="p" role="status">The selected baseline is unavailable. Choose another baseline to see percentage differences.</Text>
-        : baselineId === null ? <Text as="p" role="status">Choose a baseline to see percentage differences.</Text> : null}
-      <Text as="p" type="supporting" color="secondary">Counts reflect recorded activity. Percentage differences require comparable, fully observed metrics and a nonzero baseline.</Text>
+    {!comparing ? <Text role="status">Choose two or three local sessions to compare.</Text> : <>
+      {baselineUnavailable ? <Text role="status">The selected baseline is unavailable. Choose another baseline.</Text>
+        : baselineId === null ? <Text role="status">Choose a baseline to see percentage differences.</Text> : null}
+      <table className="activity-matrix" aria-label="Recorded session metrics">
+        <thead><tr>
+          <th scope="col"><Text weight="semibold">Metric</Text></th>
+          {columns.map(slot => {
+            const session = resolved[slot];
+            const {summary, error, retry} = timelines[slot];
+            const source = summary?.harness || session?.harness;
+            const isBaseline = baselineId === selection[slot];
+            return <th key={slot} scope="col" data-activity-comparison-session={slot} data-baseline={isBaseline}>
+              <VStack gap={1} hAlign="end">
+                <Text className="activity-column-label" weight="semibold" maxLines={2}>
+                  {session?.title || `Session ${slot + 1}`}
+                </Text>
+                {!session || error ? <>
+                  <Text role="status">Unavailable</Text>
+                  {session && <Button label="Retry" size="sm" variant="secondary" onClick={retry} />}
+                </> : <>
+                  <HStack gap={1} vAlign="center" hAlign="end" wrap="wrap">
+                    <Text color="secondary">{isBaseline ? 'Baseline · ' : ''}{source ? harnessNames[source] ?? source : 'Harness not reported'}</Text>
+                    <Button label="Open" aria-label={`Open timeline for ${session.title}`} size="sm" variant="ghost"
+                      tooltip={`Open ${session.title}`} onClick={() => onOpenTimeline(session.id)} />
+                  </HStack>
+                  {!summary && <Text role="status">Loading…</Text>}
+                </>}
+              </VStack>
+            </th>;
+          })}
+        </tr></thead>
+        <tbody>{comparisonMetrics.map(([key, label]) => <tr key={key} data-metric={key}>
+          <th scope="row"><Text>{label}</Text></th>
+          {columns.map(slot => {
+            const {summary} = timelines[slot];
+            const isBaseline = baselineId === selection[slot];
+            return <td key={slot} data-slot={slot} data-baseline={isBaseline}>
+              {summary && <MetricValue metricKey={key} summary={summary} baseline={isBaseline ? undefined : baseline} />}
+            </td>;
+          })}
+        </tr>)}</tbody>
+      </table>
+      <Text color="secondary">— Not reported. Differences require complete, comparable readings and a nonzero baseline.</Text>
     </>}
-    <HStack gap={2} vAlign="start" wrap="wrap">
-      {slots.map(slot => {
-        const id = selection[slot];
-        const session = resolved[slot];
-        const {summary, error, retry} = timelines[slot];
-        const sourceHarness = summary?.harness || session?.harness;
-        if (id === null || (!comparing && session)) return null;
-        return <VStack as="section" key={slot} gap={2} data-activity-comparison-session
-          style={{flex: '1 1 16rem', minWidth: 0}}>
-          <Heading level={3} className="activity-title">{session?.title ?? `Session ${slot + 1}`}</Heading>
-          {!session || error ? <Text as="p" role="status">This session is no longer available.</Text> : <>
-            <Text type="supporting" color="secondary">{sourceHarness ? harnessNames[sourceHarness] ?? sourceHarness : 'Harness not reported'}{id === baselineId ? ' · Baseline' : ''}</Text>
-            <Button label="Open timeline" aria-label={`Open timeline for ${session.title}`} size="sm" variant="secondary"
-              onClick={() => onOpenTimeline(id)} />
-            {summary ? <ComparisonMetrics summary={summary} baseline={id === baselineId ? undefined : baseline} />
-              : <Text as="p" role="status">Loading session activity…</Text>}
-          </>}
-          {session && error && <Button label="Retry" size="sm" variant="secondary" onClick={retry} />}
-        </VStack>;
-      })}
-    </HStack>
   </VStack>;
 }

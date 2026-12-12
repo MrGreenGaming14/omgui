@@ -8,6 +8,7 @@ export interface TimelineEntry {
   index: number;
   depth: number;
   position: number;
+  turnNumber?: number;
   siblingCount: number;
 }
 
@@ -22,6 +23,10 @@ export interface ActivityTree {
   byId: ReadonlyMap<string, TimelineEntry>;
   context?: ContextReading;
   hasContext: boolean;
+  range?: {start: number; span: number};
+  running: number;
+  failed: number;
+  pending: number;
 }
 
 /** Input is in canonical ID order. Group by recorded links, never by nearby rows. */
@@ -29,8 +34,24 @@ export function buildActivityTree(rows: readonly ActivityRow[]): ActivityTree {
   const byId = new Map<string, TimelineEntry>();
   let hasContext = false;
   let context: ContextReading | undefined;
+  let start = Infinity;
+  let end = -Infinity;
+  let turns = 0;
+  let running = 0;
+  let failed = 0;
+  let pending = 0;
   for (const row of rows) {
-    byId.set(row.id, {row, index: -1, depth: 1, position: 1, siblingCount: 1});
+    const entry: TimelineEntry = {row, index: -1, depth: 1, position: 1, siblingCount: 1};
+    byId.set(row.id, entry);
+    if (row.kind === 'turn') entry.turnNumber = ++turns;
+    else if (row.status === 'running' || row.status === 'streaming') running++;
+    if (row.status === 'error') failed++;
+    if (row.kind === 'decision' && row.status === 'waiting') pending++;
+    // An open record contributes its start only. Durations alone have no position.
+    if (row.started !== undefined && (row.ended === undefined || row.ended >= row.started)) {
+      start = Math.min(start, row.started);
+      end = Math.max(end, row.ended ?? row.started);
+    }
     if (row.context) {
       hasContext = true;
       if (hasContextPair(row)) context = row;
@@ -76,7 +97,8 @@ export function buildActivityTree(rows: readonly ActivityRow[]): ActivityTree {
   }
   push(roots, 1);
   flatten();
-  return {entries, byId, context, hasContext};
+  const range = end > start ? {start, span: end - start} : undefined;
+  return {entries, byId, context, hasContext, range, running, failed, pending};
 }
 
 export const initialVisibleActivityRows = 10;

@@ -46,6 +46,24 @@ test('context uses the latest complete pair in recording order without filling m
   assert.deepEqual(complete.context?.context, {used: 0, window: 500, estimated: true});
 });
 
+test('a common ruler preserves overlap and recorded starts without extending open or untimed work', () => {
+  const rows = [
+    row(1, 'turn', {started: 0, status: 'running'}),
+    row(2, 'call', {turn: '1', started: 10, ended: 40}),
+    row(3, 'job', {turn: '1', started: 20, ended: 30, status: 'error'}),
+    row(4, 'call', {durationMs: 500}),
+    row(5, 'job', {started: 50, status: 'running'}),
+    row(6, 'decision', {status: 'waiting'}),
+    row(7, 'call', {started: 90, ended: 80}),
+  ];
+  const tree = buildActivityTree(rows);
+  assert.deepEqual(tree.range, {start: 0, span: 50});
+  assert.equal(tree.running, 1, 'the turn is not a second running step');
+  assert.equal(tree.failed, 1);
+  assert.equal(tree.pending, 1);
+  assert.equal(buildActivityTree([row(1, 'call', {started: 0, ended: 0}), rows[3]]).range, undefined);
+});
+
 test('a patch adding work to an earlier group preserves the viewport record; removal uses its next survivor', () => {
   const rows = [row(1, 'turn'), row(2, 'call', {turn: '1'}), row(3, 'turn'), row(4, 'compaction')];
   const previous = buildActivityTree(rows);

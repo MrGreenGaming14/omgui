@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 const project = 'Orchard Study';
 const activity = 'session-activity';
 const title = 'Review the orchard stations';
+const followUp = 'Check the plot ledger and both stations';
 const reply = 'The orchard station review is ready for sign-off.';
 const summary = 'The east and west stations were reviewed.';
 const comparisons = [
@@ -96,14 +97,32 @@ async function serve() {
       emit({type: 'agent_start'});
       emit({type: 'message_start', message: {role: 'user', content: message}});
       if (message === title) {
+        // Stagger actual RPC events so the adapter records overlapping intervals.
+        start('inventory', 'find', 'Locate the station files');
+        await delay(150);
+        start('manifest', 'read', 'Check the manifest');
+        await delay(320);
+        end('inventory');
+        await delay(210);
+        end('manifest');
         assistant(reply, 101, 17);
+        finish(id);
+      } else if (message === followUp) {
+        await delay(90);
+        assistant('I will check both stations in parallel.', 124, 18);
         start('survey', 'task', 'Survey both stations');
+        await delay(80);
         lifecycle('east', 'survey', 'Check the east station', 'started');
         progress('east', 'survey', 42);
+        await delay(110);
         lifecycle('west', 'survey', 'Check the west station', 'started', 1);
+        await delay(60);
         start('index', 'grep', 'Check the station index', {query: rawMarker});
+        await delay(380);
         end('index', {isError: true, result: {content: [{type: 'text', text: `No matching station: ${rawMarker}`}]}});
+        await delay(90);
         start('ledger', 'read', 'Review the plot ledger', {path: 'plot-ledger.txt'});
+        await delay(70);
         waiting = id;
         emit({type: 'extension_ui_request', id: 'plot-ledger-review', method: 'select',
           title: 'Allow tool: read', options: ['Approve Once', 'Deny']});
@@ -136,6 +155,7 @@ async function serve() {
         const reference = comparisons.find(reference => reference.title === message);
         assert.ok(reference, `Unexpected fixture prompt: ${message}`);
         assistant('The reference survey is complete.', reference.input, reference.output);
+        await delay(reference === comparisons[0] ? 720 : 960);
         finish(id);
       }
     } else if (type === 'extension_ui_response') {
@@ -149,7 +169,7 @@ async function serve() {
       finish(waiting);
       waiting = undefined;
       emit({type: 'manual_compaction_start', mode: 'handoff'});
-      emit({type: 'manual_compaction_end', result: {summary, tokensBefore: 118}});
+      emit({type: 'manual_compaction_end', result: {summary, tokensBefore: 260}});
     } else answer(type === 'prompt' ? {agentInvoked: false} : {});
   }
 }
@@ -207,6 +227,7 @@ function paintedActivity(_page, id, used, window, title) {
 export async function exerciseSessionActivity(window, native, data, ui, requests, reopened) {
   const {chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, waitFor} = ui;
   const contents = window.webContents;
+  window.setContentSize(1440, 960);
   const timeline = async (id, revision = null) => JSON.parse(await native.sessionTimeline(data, id, revision));
   const openActivity = async pane => {
     await clickButton(contents, 'Add tile', {pane});
@@ -290,13 +311,15 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   }
   const id = await start();
   await send(id, title);
+  const firstTurn = await settled(id, null, null, title);
+  await send(id, followUp);
   const live = await waitFor(async () => {
     const read = await timeline(id);
     return read.rows.some(row => row.kind === 'decision' && row.status === 'waiting') && read;
   }, () => 'The fake harness approval did not reach the canonical timeline');
   assert.equal(live.live, true);
   assert.equal(live.harness, 'omp');
-  const turn = live.rows.find(row => row.kind === 'turn');
+  const turn = live.rows.findLast(row => row.kind === 'turn');
   const assistant = live.rows.find(row => row.kind === 'model');
   const parent = live.rows.find(row => row.kind === 'call' && row.label === 'task');
   const failed = live.rows.find(row => row.kind === 'call' && row.status === 'error');
@@ -314,6 +337,14 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   await selectSession(title);
   await openActivity('chat');
   await expectRow(turn);
+  await expectPage(contents, 'overlapping measured intervals and no fabricated span for untimed or open work',
+    (_, model, task, first, second) => {
+      const mark = id => document.querySelector(`[data-activity-row="${id}"] [data-mark]`);
+      const a = mark(first)?.getBoundingClientRect();
+      const b = mark(second)?.getBoundingClientRect();
+      return !mark(model) && mark(task)?.dataset.mark === 'start' && a && b && a.left < b.left &&
+        b.left < a.right && a.right < b.right;
+    }, assistant.id, parent.id, ...live.rows.filter(row => row.turn === firstTurn.turn && row.kind === 'call').map(row => row.id));
   await expectPage(contents, 'explicitly nested workers one level below their task call', (_, parent, jobs) => {
     const row = id => document.querySelector(`[data-activity-row="${id}"]`);
     const level = Number(row(parent)?.getAttribute('aria-level'));
@@ -322,26 +353,32 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   await focusTimeline();
   pressKey(contents, 'Home');
   pressKey(contents, 'Down');
+  pressKey(contents, 'Down');
+  pressKey(contents, 'Down');
   pressKey(contents, 'Enter');
   await expectPage(contents, 'arrow keys then Enter select the recorded model row', observe, 'selected', assistant.id);
   await jump(assistant, reply);
   await clickTab(contents, activity);
-  await selectRow(failed);
+  await clickButton(contents, '1 failed', {pane: activity});
+  await expectPage(contents, 'failure shortcut selects the failed call', observe, 'selected', failed.id);
   await expectPage(contents, 'the selected call shows the recorded failure', ({visible}) => {
     const details = document.querySelector('[data-activity-details]');
     return visible(details) && /\b(failed|error)\b/i.test(details.innerText);
   });
   await expectPage(contents, 'live job context in the Activity tile', observe, 'context', 42, contextWindow);
   await snapshot('live');
-  window.setContentSize(880, 800);
+  // Below the workbench breakpoint the app switches to Chat-only mode.
+  window.setContentSize(840, 900);
   await expectPage(contents, 'the Activity tile fits a narrow workspace pane', ({visible}) => {
     const panel = document.querySelector('[data-session-activity]');
-    return innerWidth === 880 && visible(panel) && panel.scrollWidth <= panel.clientWidth + 1 &&
+    return innerWidth === 840 && visible(panel) && panel.clientWidth < 672 && panel.scrollWidth <= panel.clientWidth + 1 &&
       visible(panel.querySelector('[data-activity-timeline]'));
   });
-  window.setContentSize(1280, 800);
-
-  await selectRow(decision);
+  await clickButton(contents, '1 pending', {pane: activity});
+  await expectPage(contents, 'pending shortcut selects the approval', observe, 'selected', decision.id);
+  await snapshot('narrow');
+  window.setContentSize(1440, 960);
+  await expectPage(contents, 'the restored workbench width', () => innerWidth === 1440);
   await clickButton(contents, 'Open pending decisions', {pane: activity});
   const decisionTarget = ({point, button, visible}, label) => {
     const panel = document.querySelector('[aria-label="Pending decisions"]');
@@ -357,10 +394,10 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   assert.equal(completed.rows.find(row => row.id === decision.id)?.status, 'answered');
   const compaction = completed.rows.find(row => row.kind === 'compaction');
   assert.equal(compaction.turn, undefined);
-  assert.deepEqual(compaction.covers, [turn.id]);
+  assert.deepEqual(compaction.covers, [firstTurn.turn, turn.id]);
   assert.deepEqual(completed.rows.filter(row => jobs.some(job => job.id === row.id)).map(row => row.status).sort(), ['done', 'error']);
   await clickTab(contents, activity);
-  await compareSessions(contents, ui);
+  await compareSessions(contents, ui, snapshot);
   await exerciseScale(contents, ui, requests, {start, send, settled, timeline, sessionPoint, focusTimeline});
   await selectSession(title);
   await openActivity('chat');
@@ -368,7 +405,7 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   await writeFile(checkpoint(), JSON.stringify({id, rows: (await timeline(id)).rows, launches: await readFile(launches(), 'utf8')}));
 }
 
-async function compareSessions(contents, {clickButton, expectPage, mouseClick}) {
+async function compareSessions(contents, {clickButton, expectPage, mouseClick}, snapshot) {
   const choose = async (label, title) => {
     mouseClick(contents, await expectPage(contents, `the ${label} comparison selector`, ({point, ready}, label) => {
       const panel = document.querySelector('[data-session-activity]');
@@ -386,15 +423,17 @@ async function compareSessions(contents, {clickButton, expectPage, mouseClick}) 
     ({visible, button}, sessions, baseline) => {
       const panel = document.querySelector('[aria-label="Session comparison"]');
       const selector = '[data-activity-comparison-session]';
-      const metric = (section, label) => [...(section?.querySelectorAll('dt') ?? [])].find(term => term.innerText.trim() === label);
+      const tokensFor = slot => panel.querySelector(`[data-metric="tokens"] [data-slot="${slot}"]`);
       return visible(panel) && [...panel.querySelectorAll(selector)].filter(visible).length === sessions.length &&
         sessions.every(({title, tokens}) => {
           const section = button(`Open timeline for ${title}`, panel)?.closest(selector);
-          return section && (title === baseline) === section.innerText.includes(' · Baseline') && metric(section, 'Wall time') &&
-            Number.parseInt(metric(section, 'Parent tokens')?.nextElementSibling?.innerText, 10) === tokens;
+          const cell = section && tokensFor(section.dataset.activityComparisonSession);
+          return cell && (title === baseline) === (section.dataset.baseline === 'true') &&
+            panel.querySelector('[data-metric="wallMs"]') && Number.parseInt(cell.innerText, 10) === tokens &&
+            (title === baseline || cell.innerText.includes('%'));
         });
     }, sessions, baseline);
-  const current = {title, tokens: 118};
+  const current = {title, tokens: 260};
   const [second, third] = comparisons.map(({title, input, output}) => ({title, tokens: input + output}));
   await clickButton(contents, 'Compare sessions', {pane: activity});
   await choose('Session 2', second.title);
@@ -404,6 +443,7 @@ async function compareSessions(contents, {clickButton, expectPage, mouseClick}) 
   await metrics(second.title, current, second, third);
   await choose('Baseline', `Session 3: ${third.title}`);
   await metrics(third.title, current, second, third);
+  await snapshot('comparison');
   await clickButton(contents, `Open timeline for ${third.title}`, {pane: activity});
   await expectPage(contents, 'comparison opens the selected local session’s own timeline', ({visible, button, nav}, title) => {
     const panel = document.querySelector('[data-session-activity]');

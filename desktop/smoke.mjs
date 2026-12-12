@@ -288,7 +288,7 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       }
       const args = ['--disable-background-networking', '--disable-breakpad', script, '--session-activity-only'];
       await childRun('Desktop live Session Activity smoke', electron, args, electronEnv, 100_000, {processGroup: true});
-      await childRun('Desktop reopened Session Activity smoke', electron, [...args, '--session-activity-reopened'],
+      await childRun('Desktop reopened Session Activity smoke', electron, [...args, '--session-activity-reopened', '--dark'],
         electronEnv, 20_000, {processGroup: true});
       return;
     }
