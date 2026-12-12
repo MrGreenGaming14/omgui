@@ -8,8 +8,9 @@ import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {allowRendererRequest} from './rendererRequests';
 import type { LayoutState, Tile } from "../renderer/tiling/model";
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
@@ -85,17 +86,6 @@ interface NativeBinding extends AccountsNative, DecisionNoticesNative, SessionAc
   initWorkload(): string | null;
   shutdownWorkload(): void;
   shutdown?(dataDir: string): Promise<void>;
-}
-
-function isRendererAsset(rawURL: string, rendererDir: string): boolean {
-  try {
-    const url = new URL(rawURL);
-    if (url.protocol !== "file:" || url.hostname) return false;
-    const path = relative(rendererDir, fileURLToPath(url));
-    return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-  } catch {
-    return false;
-  }
 }
 
 function restrictNavigation(contents: WebContents, reloadURL?: () => string | undefined): void {
@@ -343,16 +333,8 @@ async function start(): Promise<void> {
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
-  rendererSession.webRequest.onBeforeRequest(({ url, resourceType, webContentsId }, callback) => {
-    const isMainWindow = webContentsId !== undefined && webContentsId === mainWindow?.webContents.id;
-    const allowed = resourceType === "mainFrame"
-      ? url === expectedURL && (webContentsId === undefined || isMainWindow)
-      : (isMainWindow ? resourceType !== "subFrame" : resourceType === "stylesheet" || resourceType === "font") &&
-        (devHost
-          ? url.startsWith(`http://${devHost}/`) ||
-            (resourceType === "webSocket" && url.startsWith(`ws://${devHost}/`))
-          : isRendererAsset(url, rendererDir));
-    callback({ cancel: !allowed });
+  rendererSession.webRequest.onBeforeRequest((request, callback) => {
+    callback({cancel: !allowRendererRequest(request, mainWindow?.webContents.id, expectedURL, rendererDir, devHost)});
   });
 
   function requireMainWindow(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): BrowserWindow {

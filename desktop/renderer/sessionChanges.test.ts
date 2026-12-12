@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {SessionChanges} from '../shared/api';
-import {createSessionChangeFeed, type SessionInvalidation} from './sessionChanges';
+import {affectsSessionList, createSessionChangeFeed, type SessionInvalidation} from './sessionChanges';
+
+test('text batches leave the sidebar alone without swallowing another session’s state change', () => {
+  const batch: SessionInvalidation = {resync: false, removed: [], changed: ['a'], deltas: [
+    {session: 'a', stream: 'live', from: 0, to: 1, role: 'assistant', text: 'answer', id: 'reply'},
+  ]};
+  assert.equal(affectsSessionList(batch), false);
+  assert.equal(affectsSessionList({...batch, changed: ['a', 'b']}), true);
+  assert.equal(affectsSessionList({...batch, removed: ['b']}), true);
+  assert.equal(affectsSessionList({...batch, resync: true}), true);
+  assert.equal(affectsSessionList({...batch, deltas: undefined}), true);
+});
 
 test('the fallback resyncs during outages and stops after the feed recovers', t => {
   t.mock.timers.enable({apis: ['setInterval']});

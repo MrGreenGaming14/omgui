@@ -32,7 +32,7 @@ import {outgoingMessage, type Outgoing} from './outgoing';
 import {createTranscriptStore} from './transcriptModel';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, showSession, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from './keymap';
-import {createSessionChangeFeed} from './sessionChanges';
+import {affectsSessionList, createSessionChangeFeed} from './sessionChanges';
 import {firstVisibleSession, nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
@@ -333,9 +333,9 @@ export function Workspace() {
 
   useEffect(() => {
     let initialized = false;
-    const unsubscribe = sessionChanges.subscribe(() => {
+    const unsubscribe = sessionChanges.subscribe(changes => {
       if (initialized) {
-        invalidateHistory();
+        if (affectsSessionList(changes)) invalidateHistory();
       } else {
         // The subscription handshakes with a resync or an unavailable
         // status. Read after that baseline instead of reading twice on boot.

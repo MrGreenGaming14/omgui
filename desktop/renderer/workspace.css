@@ -434,7 +434,7 @@ body,
 }
 
 /* The tiny +/- glyphs need text-strength ink on the diff row tints. */
-.astryx-markdown[data-transcript-message] .astryx-code-block {
+:is(.astryx-markdown[data-transcript-message], [data-transcript-message] .astryx-markdown) .astryx-code-block {
   --color-syntax-added-marker: var(--color-syntax-string);
   --color-syntax-removed-marker: var(--color-syntax-tag);
 }

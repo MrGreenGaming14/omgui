@@ -2,6 +2,12 @@ import type {SessionChanges} from '../shared/api';
 
 export type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed' | 'deltas'>;
 
+// A mixed batch can contain text for one session and metadata for another.
+// The native feed omits deltas for any session with a structural change.
+export function affectsSessionList({resync, removed, changed, deltas}: SessionInvalidation) {
+  return resync || removed.length > 0 || changed.some(id => !deltas?.some(delta => delta.session === id));
+}
+
 export interface SessionChangeFeed {
   subscribe(listener: (changes: SessionInvalidation) => void): () => void;
   publish(changes: SessionInvalidation): void;

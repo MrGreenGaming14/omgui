@@ -6,7 +6,7 @@ import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
-import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
+import {createIncrementalState, Markdown, parseMarkdownIncremental, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensionNode} from '@astryxdesign/core/Markdown/plugins';
 import {Text} from '@astryxdesign/core/Text';
 import Temml from 'temml';
@@ -241,6 +241,39 @@ const footnotePlugins = [createTranscriptFootnotes({
 })] as const;
 const footnoteAndMermaidPlugins = [...footnotePlugins, ...mermaidPlugins];
 
+const MarkdownSection = memo(function MarkdownSection({text}: {text: string}) {
+  return <Markdown headingLevelStart={4} components={markdownComponents}
+    plugins={mermaidFence.test(text) ? mermaidPlugins : undefined}>{text}</Markdown>;
+});
+
+// The Markdown component's animated reveal starts at character zero, even
+// when resuming a long response. Use its incremental parser for boundaries
+// instead, keeping settled sections mounted and rendering the tail at once.
+function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
+  const [parser] = useState(() => createIncrementalState<true>());
+  const completeLines = text.slice(0, text.lastIndexOf('\n') + 1);
+  const sections = useMemo(() => {
+    parseMarkdownIncremental(completeLines, parser, {math: true, sourceRanges: true});
+    const settled = parser.settledBlocks;
+    const parts: ReactNode[] = [];
+    let start = 0;
+    // Leave the last block with the tail: consecutive list items may merge.
+    for (let i = 1; i < settled.length; i++) {
+      const end = settled[i].range?.start;
+      if (end === undefined || end - start < 1024) continue;
+      parts.push(<MarkdownSection key={start} text={completeLines.slice(start, end)} />);
+      start = end;
+    }
+    return {parts, start};
+  }, [completeLines, parser]);
+  return <SessionContext.Provider value={sessionId}>
+    <VStack gap={3} data-transcript-message="">
+      {sections.parts}
+      <MarkdownSection key={sections.start} text={text.slice(sections.start)} />
+    </VStack>
+  </SessionContext.Provider>;
+}
+
 function AssistantMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
   const scope = useId();
   const footnotes = text.includes('[^');
@@ -407,10 +440,15 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
   </VStack>;
 }
 
-export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false}: {
-  role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
+export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false, streaming}: {
+  role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean; streaming?: boolean;
 }) {
-  if (role === 'assistant') return <AssistantMarkdown text={text} sessionId={sessionId} />;
+  if (role === 'assistant') {
+    // Footnotes and link definitions resolve references across the whole document.
+    return streaming && !text.includes('[^') && !text.includes(']:')
+      ? <StreamingMarkdown text={text} sessionId={sessionId} />
+      : <AssistantMarkdown text={text} sessionId={sessionId} />;
+  }
   if (role === 'irc' || role === 'jam') {
     const label = role === 'irc' ? 'IRC message' : jamNoticeLabel(text);
     return (
