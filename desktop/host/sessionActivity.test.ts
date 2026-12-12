@@ -3,25 +3,53 @@ import {test} from 'node:test';
 import {agentTranscriptPreview} from './sessionActivity';
 
 test('transcript preview keeps the last five lines across messages in reading order', () => {
-  assert.equal(agentTranscriptPreview([
+  assert.deepEqual(agentTranscriptPreview([
     {id: '1', role: 'user', text: 'old\r\none\r\ntwo\r\n'},
     {id: '2', role: 'assistant', text: 'three\n\nfive\n'},
     {id: '3', role: 'assistant', text: ''},
-  ]), 'one\ntwo\nthree\n\nfive');
+  ]), [
+    {id: '1', role: 'user', text: 'one\ntwo'},
+    {id: '2', role: 'assistant', text: 'three\n\nfive'},
+  ]);
 });
 
 test('transcript preview can start within the latest message', () => {
-  assert.equal(agentTranscriptPreview([
+  assert.deepEqual(agentTranscriptPreview([
     {id: '1', role: 'assistant', text: 'old\n1\n2\n3\n4\n5'},
-  ]), '1\n2\n3\n4\n5');
+  ]), [{id: '1', role: 'assistant', text: '1\n2\n3\n4\n5'}]);
 });
 
 test('short transcripts include textless activity labels and omit missing messages', () => {
-  assert.equal(agentTranscriptPreview([]), '');
-  assert.equal(agentTranscriptPreview([
+  assert.deepEqual(agentTranscriptPreview([]), []);
+  assert.deepEqual(agentTranscriptPreview([
     {id: '1', role: 'user', text: 'Check the build'},
     {id: '2', role: 'tool', text: '', activity: {
       kind: 'command', label: 'npm run build', status: 'running', durationMs: null,
     }},
-  ]), 'Check the build\nnpm run build');
+  ]), [
+    {id: '1', role: 'user', text: 'Check the build'},
+    {id: '2', role: 'tool', text: 'npm run build'},
+  ]);
+});
+
+test('command output, edits and writes remain inspectable within the five-line tail', () => {
+  const tools = [
+    {kind: 'command', input: 'npm test', output: 'running\nok'},
+    {kind: 'edit', path: 'main.ts', input: '-old\n+new', output: 'Patched main.ts'},
+    {kind: 'write', path: 'log.txt', input: 'one\ntwo', output: 'Saved log.txt'},
+  ] as const;
+  const messages = tools.map(preview => ({
+    id: preview.kind, role: 'tool', text: `${preview.input}\n${preview.output}`,
+    activity: {kind: preview.kind === 'command' ? 'command' as const : 'file' as const,
+      label: preview.kind, status: 'done' as const, durationMs: 10, preview},
+  }));
+  assert.deepEqual(agentTranscriptPreview([
+    {id: 'before', role: 'assistant', text: 'old\nkeep this'},
+    ...messages,
+    {id: 'after', role: 'assistant', text: 'Done'},
+  ]), [
+    {id: 'before', role: 'assistant', text: 'keep this'},
+    ...messages.map(message => ({...message, text: ''})),
+    {id: 'after', role: 'assistant', text: 'Done'},
+  ]);
 });

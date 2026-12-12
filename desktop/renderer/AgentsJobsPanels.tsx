@@ -8,7 +8,7 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {FullOutputRef} from '../shared/api';
+import type {FullOutputRef, Transcript} from '../shared/api';
 import type {
   AgentItem,
   AgentPresence,
@@ -18,6 +18,7 @@ import type {
 } from '../shared/sessionActivity';
 import {MessageContent} from './ConversationContent';
 import {FullOutputAction} from './FullOutputAction';
+import {latestToolIndex} from './transcriptModel';
 import {
   AGENT_TAIL_LINES,
   agentCountsByPresence,
@@ -157,7 +158,7 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
 }) {
   const {nodeId, childSessionId, hasTranscript, canOpen, presence} = agent;
   const available = Boolean(childSessionId || hasTranscript || canOpen);
-  const [preview, setPreview] = useState<string>();
+  const [preview, setPreview] = useState<Transcript['messages']>();
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -166,9 +167,9 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
     let timer: number | undefined;
     async function read() {
       try {
-        const text = await window.omgui.sessionAgentTranscriptPreview(sessionId, nodeId);
+        const messages = await window.omgui.sessionAgentTranscriptPreview(sessionId, nodeId);
         if (!active) return;
-        setPreview(text);
+        setPreview(messages);
         setError(undefined);
         // Native agents can stream without updating their parent's activity snapshot.
         if (presence === 'live') timer = window.setTimeout(read, 2_500);
@@ -188,8 +189,18 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
   }
   if (error) return <Text type="supporting" className="activity-error">{error}</Text>;
   if (preview === undefined) return <Spinner label="Loading transcript preview…" />;
-  if (!preview) return <Text type="supporting" color="secondary">No transcript messages yet.</Text>;
-  return <pre className="activity-output-pre agent-transcript-preview" aria-label="Transcript preview">{preview}</pre>;
+  if (!preview.length) return <Text type="supporting" color="secondary">No transcript messages yet.</Text>;
+  const latest = latestToolIndex(preview);
+  return (
+    <VStack as="section" gap={1} padding={2} className="agent-transcript-preview" aria-label="Transcript preview">
+      {preview.map(({id, role, text, activity}, index) => activity ? (
+        <MessageContent key={id} role={role} text={text} activity={activity}
+          autoExpandPreview={index === latest} working={presence === 'live'} />
+      ) : (
+        <Text key={id} as="p" type="supporting" className="agent-transcript-text">{text}</Text>
+      ))}
+    </VStack>
+  );
 }
 
 function AgentCard({

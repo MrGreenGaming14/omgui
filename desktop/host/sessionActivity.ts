@@ -32,22 +32,29 @@ export interface SessionActivityNative {
 
 const PREVIEW_LINES = 5;
 
-// Walk backwards so expanding several cards doesn't split or send entire transcripts over IPC.
-export function agentTranscriptPreview(messages: Transcript['messages']): string {
-  const lines: string[] = [];
-  for (let i = messages.length - 1; i >= 0 && lines.length < PREVIEW_LINES; i--) {
-    const {text, activity} = messages[i];
+// A tool disclosure occupies one line. Keep its structured preview, not a
+// second copy of the command or patch embedded in the raw message text.
+export function agentTranscriptPreview(messages: Transcript['messages']): Transcript['messages'] {
+  const rows: Transcript['messages'] = [];
+  let remaining = PREVIEW_LINES;
+  for (let i = messages.length - 1; i >= 0 && remaining; i--) {
+    const {id, role, text, activity} = messages[i];
+    if (activity?.preview) {
+      rows.push({id, role, text: '', activity});
+      remaining--;
+      continue;
+    }
     const content = text || activity?.label;
     if (!content) continue;
-    let end = content.endsWith('\n') ? content.length - 1 : content.length;
-    while (lines.length < PREVIEW_LINES) {
-      const start = end === 0 ? 0 : content.lastIndexOf('\n', end - 1) + 1;
-      lines.push(content.slice(start, content[end - 1] === '\r' ? end - 1 : end));
-      if (!start) break;
-      end = start - 1;
-    }
+    const end = content.endsWith('\n') ? content.length - 1 : content.length;
+    let separator = end;
+    do {
+      separator = separator === 0 ? -1 : content.lastIndexOf('\n', separator - 1);
+      remaining--;
+    } while (separator >= 0 && remaining);
+    rows.push({id, role, text: content.slice(separator + 1, end).replace(/\r(?=\n|$)/g, '')});
   }
-  return lines.reverse().join('\n');
+  return rows.reverse();
 }
 
 export function registerSessionActivity(

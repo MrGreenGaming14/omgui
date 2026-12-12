@@ -90,8 +90,27 @@
 
 .agent-transcript-preview {
   min-inline-size: 0;
+  border-radius: var(--radius-element);
+  background: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 5%);
+}
+
+.agent-transcript-text {
+  margin: 0;
+  min-block-size: 1lh;
+  padding-inline: var(--spacing-2);
   white-space: pre;
+  overflow-x: auto;
   scrollbar-width: thin;
+}
+
+.agent-transcript-preview .transcript-activity + .transcript-activity {
+  margin-block-start: 0;
+}
+
+.agent-transcript-preview .transcript-activity-detail:has(.transcript-activity-preview) {
+  margin-inline-start: 0;
+  background: var(--color-background-surface);
+  border-radius: var(--radius-element);
 }
 
 .activity-wait-banner {

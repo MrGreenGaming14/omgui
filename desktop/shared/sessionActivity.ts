@@ -175,7 +175,7 @@ export interface HarnessesOverview {
 export interface SessionActivityApi {
   sessionActivity(sessionId: string): Promise<SessionActivitySnapshot>;
   sessionAgentTranscript(sessionId: string, nodeId: number): Promise<AgentTranscriptPayload>;
-  sessionAgentTranscriptPreview(sessionId: string, nodeId: number): Promise<string>;
+  sessionAgentTranscriptPreview(sessionId: string, nodeId: number): Promise<Transcript['messages']>;
   sessionAgentDetach(sessionId: string, nodeId: number): Promise<string>;
   sessionJobStop(sessionId: string, nodeId: number): Promise<void>;
   sessionTree(sessionId: string): Promise<SessionTreeSnapshot>;
