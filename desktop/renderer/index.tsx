@@ -954,14 +954,14 @@ export function Workspace() {
     composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
     topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,
     compactNav: compact && (
-      <>
+      <HStack className="compact-navigation" gap={1} vAlign="center">
         <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
         <Button label="Manage tiles" tooltip="Manage tiles" size="sm" variant="ghost" isIconOnly
           icon={manageTilesIcon} onClick={() => showTileAuthor()} />
         <Dialog ref={sessionsPicker} aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
           <Sidebar {...sidebarProps} onClose={closePicker} />
         </Dialog>
-      </>
+      </HStack>
     ),
     compactNew: compact && (
       <Button label="New session" tooltip="New session" size="sm" variant="ghost" isIconOnly

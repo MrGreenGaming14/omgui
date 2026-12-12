@@ -666,6 +666,7 @@ async function start(): Promise<void> {
       minWidth: 360,
       minHeight: 280,
       icon: windowIcon,
+      ...(process.platform === "linux" && {titleBarStyle: "hidden", titleBarOverlay: true}),
       webPreferences: {
         ...rendererWebPreferences,
         preload: join(__dirname, "preload.cjs"),
