@@ -825,7 +825,7 @@ impl Application {
         let (running, live) = self.running_journal(id, slot)?;
         if !claim.matches_binding(&running, &live.writer) { return fail(Errc::Conflict, "the selected binding was replaced"); }
         let serial = answer_lock(slot, &running)?;
-        let _answer = serial.lock().await;
+        let answer_guard = serial.lock().await;
         if !slot.current(&running) { return fail(Errc::Closed, "the selected binding was retired"); }
         verify_writer(self, id, Some(&live.writer))?;
         let decision = claim.decision();
@@ -862,6 +862,9 @@ impl Application {
                 Some(answer::EDIT) => plan::Verdict::Edit(answer.reason.unwrap_or_default()),
                 _ => plan::Verdict::Reject(answer.reason.unwrap_or_default()),
             };
+            // The exclusive lane still serializes this review. Relaunch waits for retirement,
+            // which needs the answer lock to settle the old binding's harness requests.
+            drop(answer_guard);
             return self.finish_plan(id, slot, &running, &live, decision, &answer.by, verdict).await;
         }
         if let Some(result) = self.answer_delegation_card(id, decision, &answer) {
