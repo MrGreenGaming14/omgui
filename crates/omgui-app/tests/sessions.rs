@@ -386,6 +386,52 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
 }
 
 #[tokio::test]
+async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
+    use omgui_core::{Draft, Role};
+    use omgui_settings::app::SessionHook;
+    for (statuses, rebind, compete) in [(true, false, false), (false, false, false), (true, true, true)] {
+        let (data, app) = application();
+        app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
+        app.configure_session_services(data.path().into(), Arc::new(|_| {
+            (Arc::new(|_, _| Box::pin(async { Ok("unexpected".into()) })), None)
+        }));
+        let id = "split";
+        let config = plan_config(&data, id, Some(SessionMode::Plan));
+        let mut feed = app.subscribe();
+        let running = app.start("scripted", config.clone()).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap();
+        let filler = turn(TurnStatus::Cancelled).node;
+        let noise = writer.commit(Draft::insert(filler, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
+        let first = turn(TurnStatus::Done);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == first.seq) {}
+        }).await.unwrap();
+        if rebind {
+            app.retire(id, &running).unwrap().await.unwrap();
+            app.resume(id, config).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+            }).await.unwrap();
+        }
+        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
+        message(first.node, "A");
+        for _ in 0..4096 {
+            writer.commit(if statuses { Draft::set(filler, attr::STATUS, TurnStatus::Cancelled) } else { Draft::append(noise, "x") }).unwrap();
+        }
+        if compete { message(turn(TurnStatus::Done).node, "B"); }
+        let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+        let dom = app.snapshot(id).unwrap();
+        assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["A"]);
+        assert!(!dom.iter().any(|n| n.str_attr(attr::BY) == Some("advisor")));
+        approve_plan(&app, id, review).await;
+        assert_eq!(app.snapshot(id).unwrap().iter().filter(|n| n.is_user_message() && n.text.ends_with("\n\nA")).count(), 1);
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Exec {
@@ -11,7 +12,7 @@ pub struct Exec {
     pub label: String,
     pub argv: Option<Vec<String>>,
     pub shell: Option<String>,
-    pub env: Vec<(String, String)>,
+    pub env: Arc<[(String, String)]>,
     pub timeout_ms: u64,
     pub main: String,
     pub channel: Option<String>,
@@ -28,7 +29,7 @@ impl Exec {
 pub struct PendingExec {
     pub command: String,
     pub cwd: String,
-    pub env: Vec<(String, String)>,
+    pub env: Arc<[(String, String)]>,
     pub timeout_ms: u64,
     pub exit: BTreeMap<String, String>,
     #[serde(default)]
@@ -325,7 +326,7 @@ impl Run {
         self.programs.iter().find_map(|(&row, program)| (!program.faulted && program.exec.path == path).then_some(row))
     }
 
-    pub(super) fn program_env(&self, scope: usize, path: &str, item: Option<&str>) -> Vec<(String, String)> {
+    pub(super) fn program_env(&self, scope: usize, path: &str, item: Option<&str>) -> Arc<[(String, String)]> {
         let context = &self.scopes[scope];
         let mut env = vec![
             ("JAM_RUN".into(), self.id.clone()), ("JAM_NODE".into(), path.into()), ("JAM_ITEM".into(), item.unwrap_or_default().into()),
@@ -338,7 +339,8 @@ impl Run {
             env.push((format!("JAM_OUT_{name}_SUMMARY"), group.summary.clone()));
             env.push((format!("JAM_OUT_{name}_ITEMS"), group.items.join("\n")));
         }
-        env
+        // Freeze once for the live visit, its action, approval record and process.
+        env.into()
     }
 }
 

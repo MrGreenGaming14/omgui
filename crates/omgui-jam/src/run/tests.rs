@@ -1239,12 +1239,11 @@ fn approval_key_tracks_argument_boundaries_and_distinguishes_environment_from_ja
     let key = approval_key(&exec, "/project");
     assert_ne!(key, approval_key(&exec, "/other"));
     let mut with_env = exec.clone();
-    with_env.env.push(("MODE".into(), "strict".into()));
+    with_env.env = [("MODE".into(), "strict".into())].into();
     assert_ne!(key, approval_key(&with_env, "/project"));
-    with_env.env.pop();
-    with_env.env.push(("JAM_OUT_SEED_SUMMARY".into(), "first summary".into()));
+    with_env.env = [("JAM_OUT_SEED_SUMMARY".into(), "first summary".into())].into();
     assert_eq!(key, approval_key(&with_env, "/project"));
-    with_env.env.last_mut().unwrap().1 = "different summary".into();
+    std::sync::Arc::make_mut(&mut with_env.env)[0].1 = "different summary".into();
     assert_eq!(key, approval_key(&with_env, "/project"));
     exec.argv = Some(strings(&["check", "two", "words"]));
     assert_ne!(key, approval_key(&exec, "/project"));

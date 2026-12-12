@@ -484,24 +484,37 @@ async fn task_budget_defers_programs_until_their_smaller_reservation_fits() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = application(dir.path(), false).await;
     sample(&app, PressureState::Normal, 1, false, false);
-    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
     let root = app.open_jam("parent").unwrap();
     app.set_jam_permissions(&root, "full");
-    let source = "[[node]]\nid = 'gate'\nrun = 'echo $JAM_NODE >> ran'\noutcomes = ['pass', 'fail']\n";
+    let source = r#"
+[[node]]
+id = 'seed'
+run = 'cat input'
+outcomes = ['pass']
+[[node]]
+id = 'gate'
+after = ['seed']
+run = 'echo "$JAM_NODE:$JAM_OUT_SEED_SUMMARY" >> ran'
+outcomes = ['pass', 'fail']
+"#;
+    let summary = "a".repeat(2048);
+    std::fs::write(dir.path().join("input"), &summary).unwrap();
     let id = app.apply_jam_graph(&root, None, source, false, Some(&[])).unwrap();
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
     let output = dir.path().join("ran");
+    until(|| app.jam_run(&root, &id).unwrap().nodes.get(1).and_then(|node| node.waiting.clone())).await;
     assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
-    assert_eq!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.as_deref(), Some("host capacity"));
+    assert_eq!(app.jam_run(&root, &id).unwrap().nodes[1].waiting.as_deref(), Some("host capacity"));
     assert!(!output.exists());
-    let edited = source.replace("echo $JAM_NODE >> ran", "touch replacement");
+    let edited = source.replace(r#"echo "$JAM_NODE:$JAM_OUT_SEED_SUMMARY" >> ran"#, "touch replacement");
     app.apply_jam_graph(&root, Some(&id), &edited, false, Some(&[])).unwrap();
     assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
 
     task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
-    until(|| (app.jam_run(&root, &id).unwrap().nodes[0].state == omgui_jam::run::NodeState::Done).then_some(())).await;
-    assert_eq!(std::fs::read_to_string(output).unwrap(), "gate\n");
+    until(|| (app.jam_run(&root, &id).unwrap().nodes[1].state == omgui_jam::run::NodeState::Done).then_some(())).await;
+    assert_eq!(std::fs::read_to_string(output).unwrap(), format!("gate:{summary}\n"));
     assert!(!dir.path().join("replacement").exists());
-    assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
+    assert!(app.jam_run(&root, &id).unwrap().nodes[1].waiting.is_none());
     app.shutdown().await.unwrap();
 }
 

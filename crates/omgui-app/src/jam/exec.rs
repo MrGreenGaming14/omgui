@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
@@ -211,7 +212,7 @@ fn hold(app: &mut Runtime, key: &Key, path: &str, invocation: &ResolvedInvocatio
 struct Program {
     invocation: ResolvedInvocation,
     label: String,
-    env: Vec<(String, String)>,
+    env: Arc<[(String, String)]>,
     timeout_ms: u64,
 }
 

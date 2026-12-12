@@ -548,7 +548,7 @@ impl Application {
         let prompts = PromptQueue::default();
         let observer = BindingObserver {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
-            decisions: decisions.clone(), changed: prompts.changed.clone(),
+            decisions: decisions.clone(), changed: prompts.changed.clone(), awaiting_text: None,
         };
         let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, completed, revisions, ready));
         let exit_observer = {
@@ -1225,10 +1225,11 @@ struct BindingObserver {
     writer: Arc<SessionWriter>,
     decisions: Arc<DecisionWatch>,
     changed: Arc<Notify>,
+    awaiting_text: Option<NodeId>,
 }
 
 impl BindingObserver {
-    async fn run(self, inner: Weak<crate::Inner>, seq: u64, completed: Option<NodeId>,
+    async fn run(mut self, inner: Weak<crate::Inner>, seq: u64, completed: Option<NodeId>,
         mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>)
     {
         if ready.await.is_err() { return; }
@@ -1243,6 +1244,11 @@ impl BindingObserver {
             if batch.decisions || batch.removed && app.has_watched_decisions(&self.id, &self.decisions) {
                 if !self.current(&app).await { return; }
                 app.rescan_decisions(&self.id, &self.decisions);
+            }
+            // Completion and content can straddle polls. Give the unfinished
+            // Plan first refusal on the next batch, without repeating a status.
+            if let Some(turn) = self.awaiting_text.take() {
+                self.review(&app, Review::Plan(turn)).await;
             }
             for review in batch.reviews {
                 self.review(&app, review).await;
@@ -1278,22 +1284,21 @@ impl BindingObserver {
         self.changed.notify_one();
     }
 
-    async fn reconcile_plan(&self, app: &Application, completed: Option<NodeId>) {
+    async fn reconcile_plan(&mut self, app: &Application, completed: Option<NodeId>) {
         let Some(reg) = app.registered(self.running.harness()) else { return; };
         let approvals = self.writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return Vec::new(); }
             dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect()
         });
         for node in approvals.into_iter().chain(completed) {
-            if !self.current(app).await { return; }
-            observe_plan(app, &self.id, &self.running, &self.writer, node).await;
+            self.review(app, Review::Plan(node)).await;
         }
     }
 
-    async fn review(&self, app: &Application, review: Review) {
+    async fn review(&mut self, app: &Application, review: Review) {
         let (Review::Plan(node) | Review::Status(node)) = review;
         if !self.current(app).await { return; }
-        observe_plan(app, &self.id, &self.running, &self.writer, node).await;
+        observe_plan(app, self, node).await;
         if matches!(review, Review::Status(_)) && self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
             && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
         {
@@ -1301,7 +1306,7 @@ impl BindingObserver {
         }
     }
 
-    async fn replay(&self, app: &Application, from: u64, through: u64) -> Result<()> {
+    async fn replay(&mut self, app: &Application, from: u64, through: u64) -> Result<()> {
         // A reservation can start during the last prefix answer. The journal
         // remains readable; review waits for this installation before dispatch.
         let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
@@ -1317,7 +1322,8 @@ impl BindingObserver {
     }
 }
 
-async fn observe_plan(app: &Application, id: &str, running: &Arc<dyn HarnessSession>, writer: &SessionWriter, event: NodeId) {
+async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: NodeId) {
+    let BindingObserver { id, running, writer, awaiting_text, .. } = observer;
     let Some(reg) = app.registered(running.harness()) else { return; };
     let (denial, done) = writer.with_dom(|dom| {
         if !app_plan_active(&reg, dom) { return (None, false); }
@@ -1336,13 +1342,17 @@ async fn observe_plan(app: &Application, id: &str, running: &Arc<dyn HarnessSess
         let _answer = serial.lock().await;
         if !slot.current(running) { return; }
         let review = writer.with_dom(|dom| {
-            if !app_plan_active(&reg, dom) { return None; }
+            if !app_plan_active(&reg, dom) || dom.get(event)?.str_attr(attr::STATUS) != Some(TurnStatus::Done.as_str()) {
+                return None;
+            }
             let root = dom.root()?.id;
             let step = plan::open_step(dom)?;
             if event <= step { return None; }
-            Some((root, step, plan::plan_text(dom, event)?.to_owned()))
+            let text = plan::plan_text(dom, event);
+            *awaiting_text = text.is_none().then_some(event);
+            Some((root, step, text?.to_owned()))
         });
-        if let Some((root, step, text)) = review && let Err(error) = plan::submit(writer, root, step, &text) {
+        if let Some((root, step, text)) = review && let Err(error) = plan::submit(writer.as_ref(), root, step, &text) {
             app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
         }
     }
