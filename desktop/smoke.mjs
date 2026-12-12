@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundQuestion, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseAurora, exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
@@ -37,6 +37,7 @@ const steerOnly = process.argv.includes('--steer-only');
 const streamingOnly = process.argv.includes('--streaming-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const backgroundOnly = process.argv.includes('--background-only');
+const backgroundSessionTitle = 'general';
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const layoutTemplatesOnly = process.argv.includes('--layout-templates-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
@@ -115,6 +116,7 @@ async function launch() {
       XDG_DATA_HOME: join(root, 'data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
+      ...(!backgroundOnly ? {OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'} : {}),
       ...(usageOnly ? {OMGUI_SMOKE_USAGE: '1'} : {}),
       XDG_RUNTIME_DIR: join(root, 'runtime'),
       // Exercise offline usage and update states without contacting release feeds.
@@ -274,7 +276,8 @@ esac
 `, {mode: 0o700});
     }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
-      [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : []), ...(streamingOnly ? ['--streaming-only'] : [])], env, 8_000);
+      [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : []), ...(streamingOnly ? ['--streaming-only'] : []),
+        ...(backgroundOnly ? ['--background-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
       const native = require('./native/omgui_app.node');
       const data = appData(env);
@@ -335,9 +338,12 @@ esac
       assert.equal(frames.filter(frame => frame.event === 'stdin-closed').length, 1);
       assert.deepEqual(frames.filter(frame => frame.id === keyboardApprovals[0].id).map(frame => frame.result),
         [{decision: 'accept'}], 'Only the explicit Allow once should reach the harness');
-      await childRun('Quit while hidden', electron, [...electronArgs, '--hidden-quit'], electronEnv, 15_000);
+      assert.deepEqual(frames.filter(frame => frame.id === backgroundQuestion.id).map(frame => frame.result),
+        [{answers: {color: {answers: []}}}], 'Only the explicit Skip question should reach the harness');
+      await childRun('Quit while hidden with notifications disabled', electron, [...electronArgs, '--hidden-quit'],
+        {...electronEnv, OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'}, 15_000);
       await childRun('Desktop background restart', electron, [...electronArgs, '--restart'], electronEnv, 15_000);
-      console.log('Desktop background smoke passed: live opt-in, pending approval, relaunch, Quit, persistence and last close');
+      console.log('Desktop background smoke passed: live opt-in, pending approval and question, notification deduplication, relaunch, Quit, persistence and last close');
       return;
     }
     if (workspaceFocusOnly) {
@@ -485,6 +491,7 @@ async function seed() {
       await native.send(data, orchardId, orchard.prompt);
       await expectReply(orchardId, orchard.reply, false);
     }
+    if (backgroundOnly) await native.renameSession(data, orchardId, backgroundSessionTitle);
     if (localImagesOnly) {
       const images = await seedLocalImages(join(root, 'orchard'));
       await native.send(data, orchardId, localImageTurn.prompt);
@@ -668,17 +675,17 @@ async function typeMessage(contents, text) {
   await expectPage(contents, 'typed text in the composer', ({composer}, value) => composer.value === value, text);
 }
 
-async function selectSession(contents, entry, other, {compact = false, expected = entry.reply} = {}) {
+async function selectSession(contents, entry, other, {compact = false, expected = entry.reply, title = entry.prompt} = {}) {
   if (compact) await clickButton(contents, 'Sessions', 'main');
-  await expectPage(contents, `the ${entry.prompt} sidebar entry`, ({button, dialog, nav, ready, visible}, title, compact) =>
-    nav && (!compact || visible(dialog) && dialog.contains(nav)) && ready(button(title, nav)), entry.prompt, compact);
-  await clickButton(contents, entry.prompt, 'nav');
-  await expectPage(contents, `${entry.prompt} shown with no messages from the other session`,
-    ({button, composer, dialog, hasMessage, headingIs, nav, ready, visible}, title, expected, excluded, compact) =>
-      headingIs(title) && hasMessage(title) && hasMessage(expected) && !hasMessage(excluded) &&
+  await expectPage(contents, `the ${title} sidebar entry`, ({button, dialog, nav, ready, visible}, title, compact) =>
+    nav && (!compact || visible(dialog) && dialog.contains(nav)) && ready(button(title, nav)), title, compact);
+  await clickButton(contents, title, 'nav');
+  await expectPage(contents, `${title} shown with no messages from the other session`,
+    ({button, composer, dialog, hasMessage, headingIs, nav, ready, visible}, title, prompt, expected, excluded, compact) =>
+      headingIs(title) && hasMessage(prompt) && hasMessage(expected) && !hasMessage(excluded) &&
       ready(composer) && document.activeElement === composer &&
       (compact ? !visible(nav) && !visible(dialog) : nav && button(title, nav)?.getAttribute('aria-current') === 'true'),
-    entry.prompt, expected, other.reply, compact);
+    title, entry.prompt, expected, other.reply, compact);
 }
 
 async function viewport(window, width, height, compact) {
@@ -1835,11 +1842,25 @@ async function exerciseFeedback(window) {
     'Recovery must not silently replay an uncertain send or the lost follow-up');
 }
 
-async function exerciseBackground(window, BrowserWindow, complete) {
+async function exerciseBackground(window, BrowserWindow, notices, complete) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   window.setContentSize(1280, 900);
   window.focus();
+  const root = process.env.OMGUI_SMOKE_ROOT;
+  const trayNotice = {title: 'OMGUI is still running in the system tray', body: ''};
+  const questionNotice = {title: 'general has a question', body: 'Color: Which color should I use?'};
+  const payloads = () => notices.map(({title, body}) => ({title, body}));
+  function hide() {
+    window.close();
+    assert.ok(!window.isVisible(), 'Closing with background mode on must hide the workspace');
+  }
+  async function closeToTrayFirstTime() {
+    assert.equal(notices.length, 0, 'No notification before the first close');
+    hide();
+    await waitFor(() => notices.length, () => 'First close did not request a tray notice');
+    assert.deepEqual(payloads(), [trayNotice]);
+  }
   const restart = process.argv.includes('--restart');
   const toggle = enabled => expectPage(contents, `background setting ${enabled}`, ({settings, point, ready}, enabled) => {
     const control = settings?.querySelector('[role="switch"]');
@@ -1847,8 +1868,8 @@ async function exerciseBackground(window, BrowserWindow, complete) {
   }, enabled);
   if (process.argv.includes('--hidden-quit')) {
     await expectPage(contents, 'loaded workspace', ({nav, visible}) => visible(nav));
-    window.close();
-    assert.ok(!window.isVisible());
+    hide();
+    assert.equal(notices.length, 0, 'The opt-out must suppress the first-close tray notice');
     complete();
     require('electron').app.quit();
     return;
@@ -1866,22 +1887,23 @@ async function exerciseBackground(window, BrowserWindow, complete) {
     await expectPage(child.webContents, 'detached sidebar', ({button, ready}) => ready(button('Return to workspace')));
     window.close();
     assert.ok(!window.isVisible() && child.isVisible());
+    assert.equal(notices.length, 0, 'Closing with background mode off must not announce a tray');
     complete();
     child.close();
     return;
   }
-  await selectSession(contents, orchard, station);
+  await selectSession(contents, orchard, station, {title: backgroundSessionTitle});
   const approval = keyboardApprovals[0];
   await typeMessage(contents, approval.prompt);
   pressKey(contents, 'Enter');
   await waitFor(async () => (await protocolFrames()).some(frame => frame.method === 'turn/start'),
     () => 'Missing running turn');
-  window.close();
-  assert.ok(!window.isVisible());
-  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, approval.id), '');
+  await closeToTrayFirstTime();
+  await writeFile(join(root, approval.id), '');
   const pending = () => expectPage(contents, 'one pending decision', ({button, transcript, ready}, command) =>
     transcript.innerText.split(command).length === 2 && ready(button('Deny', transcript)), approval.command);
   await pending();
+  await waitFor(() => notices[1], () => 'Hidden approval did not request a notification');
   await childRun('Second launch', process.execPath, [script, '--second-launch'], process.env, 8000);
   await waitFor(() => window.isVisible(), () => 'Second launch did not restore the workspace');
   await pending();
@@ -1895,16 +1917,49 @@ async function exerciseBackground(window, BrowserWindow, complete) {
   await typeMessage(contents, backgroundTurn.prompt);
   await clickButton(contents, 'Send', 'main');
   await expectPage(contents, 'survey started', ({hasMessage}, reply) => hasMessage(reply), backgroundTurn.reply);
-  window.close();
-  assert.ok(!window.isVisible());
-  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
+  hide();
+  const beforeQuestion = notices.length;
+  assert.equal(beforeQuestion, 2, 'Only the first tray close and the approval should have notified so far');
+  // Timestamp the release and the actual main-process show() call on the same clock.
+  const releasedAt = performance.now();
+  await writeFile(join(root, backgroundQuestion.release), '');
+  const question = await waitFor(() => notices[beforeQuestion],
+    () => 'Hidden Codex question did not request a notification');
+  assert.ok(!window.isVisible(), 'The question must notify before reopening the workspace');
+  const trayPayloads = () => payloads().filter(({title}) => title === trayNotice.title);
+  function assertNotices() {
+    assert.deepEqual(trayPayloads(), [trayNotice], 'Subsequent closes must not repeat the tray notice');
+    assert.deepEqual(payloads().slice(beforeQuestion), [questionNotice], 'Only one exact question notice should be recorded');
+  }
+  assertNotices();
+  await writeFile(join(root, backgroundQuestion.releaseProgress), '');
+  const pendingQuestion = () => expectPage(contents, 'one pending color question after further survey traffic',
+    ({button, hasMessage, ready, transcript}, text, progress) =>
+      hasMessage(progress) && transcript.innerText.split(text).length === 2 && ready(button('Skip question', transcript)),
+    backgroundQuestion.text, backgroundQuestion.progress);
+  await pendingQuestion();
+  await childRun('Reopen pending question', process.execPath, [script, '--second-launch'], process.env, 8000);
+  await waitFor(() => window.isVisible(), () => 'Workspace with a pending question did not reopen');
+  await pendingQuestion();
+  assertNotices();
+  assert.ok(!(await protocolFrames()).some(frame => frame.id === backgroundQuestion.id));
+  await screenshot(contents, 'background-question');
+  await clickButton(contents, 'Skip question', 'transcript');
+  await waitFor(async () => (await protocolFrames()).some(frame => frame.id === backgroundQuestion.id),
+    () => 'Explicit Skip question did not reach Codex');
+  hide();
+  await writeFile(join(root, backgroundTurn.release), '');
   const finished = () => expectPage(contents, 'one survey completion', ({transcript}, reply) =>
     transcript.innerText.split(reply).length === 2, backgroundTurn.finished);
   await finished();
   await childRun('Reopen completed work', process.execPath, [script, '--second-launch'], process.env, 8000);
   await waitFor(() => window.isVisible(), () => 'Survey workspace did not reopen');
   await finished();
+  assertNotices();
   await clickButton(contents, 'Settings', 'nav');
+  const trayCount = trayPayloads().length;
+  console.log(`Desktop background notifications: ${trayCount} tray hint, ${beforeQuestion - trayCount} approval, ` +
+    `${notices.length - beforeQuestion} question; fixture release to intercepted show(): ${(question.at - releasedAt).toFixed(1)} ms`);
   complete();
   await clickButton(contents, 'Quit app', 'settings');
 }
@@ -2208,7 +2263,7 @@ function runInElectron() {
         window.webContents.focus();
         return exerciseChat(window, {...tileUI, traceScrollReversal});
       }
-      if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
+      if (backgroundOnly) return exerciseBackground(window, BrowserWindow, notices, () => { completed = true; });
       if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},
         process.env.OMGUI_SMOKE_NOTES_PHASE, appData(), join(root, 'orchard'), tileUI, () => { completed = true; });
       if (projectWorkspaceOnly) {
@@ -2389,12 +2444,27 @@ function runInElectron() {
       app.whenReady().then(() => app.exit(app.requestSingleInstanceLock() ? 1 : 0));
       return;
     }
+    const notices = [];
+    if (backgroundOnly) {
+      // Replace the Electron boundary before loading main so it never probes support or sends a notification to the OS.
+      const {Notification} = require('electron');
+      assert.ok(Object.hasOwn(Notification.prototype, 'show'), 'Electron Notification.show must be patchable on its prototype');
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function () {
+        notices.push({title: this.title, body: this.body, at: performance.now()});
+      };
+    }
     // Keep the real renderer request filter, and enforce offline Chromium too.
     app.on('session-created', session => session.enableNetworkEmulation({offline: true}));
     let completed = false;
     app.on(notesCloseOnly ? 'will-quit' : 'before-quit', () => {
       if (!completed) fail(new Error('Desktop quit before the smoke completed'));
     });
+    if (backgroundOnly && process.argv.includes('--hidden-quit')) {
+      app.on('will-quit', () => {
+        if (notices.length) fail(new Error('The notification opt-out did not hold through hidden quit'));
+      });
+    }
     app.on('browser-window-created', () => {
       assert.equal(Menu.getApplicationMenu(), null, 'Workspace windows must not acquire the stock Electron menu');
     });

@@ -46,6 +46,14 @@ export const backgroundTurn = {
   finished: 'The survey is complete.',
   release: 'finish-background-survey',
 };
+export const backgroundQuestion = {
+  id: 'background-color-question',
+  title: 'Color',
+  text: 'Which color should I use?',
+  release: 'ask-background-color',
+  releaseProgress: 'show-background-progress',
+  progress: 'The route count is ready.',
+};
 export const steeringTurn = {
   prompt: 'Inspect the orchard watering plan',
   focus: 'west beds',
@@ -257,13 +265,16 @@ async function serve() {
           void inspectWateringPlan();
         } else if (text === backgroundTurn.prompt) {
           delta(backgroundTurn.reply);
-          const release = join(root, backgroundTurn.release);
-          for (let attempt = 0; !existsSync(release); attempt++) {
-            assert.ok(attempt < 300, 'Background survey was never released');
-            await delay(25);
-          }
-          delta(`\n\n${backgroundTurn.finished}`);
-          finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
+          await checkpoint(backgroundQuestion.release);
+          emit({id: backgroundQuestion.id, method: 'item/tool/requestUserInput', params: {
+            threadId, turnId: active.id, itemId: backgroundQuestion.id,
+            questions: [{id: 'color', header: backgroundQuestion.title, question: backgroundQuestion.text, options: []}],
+          }});
+          await checkpoint(backgroundQuestion.releaseProgress);
+          // Add a new transcript item while the same question is pending.
+          notify('item/completed', {turnId: active.id, item: {
+            id: 'survey-progress', type: 'agentMessage', text: backgroundQuestion.progress,
+          }});
         } else if (text === liveChat.prompt) {
           delta(liveChat.first);
           await checkpoint(liveChat.release);
@@ -305,6 +316,14 @@ async function serve() {
         break;
       }
       case undefined:
+        if (id === backgroundQuestion.id) {
+          assert.equal(active?.prompt, backgroundTurn.prompt);
+          assert.deepEqual(frame.result, {answers: {color: {answers: []}}});
+          await checkpoint(backgroundTurn.release);
+          delta(`\n\n${backgroundTurn.finished}`);
+          finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
+          break;
+        }
         if (id === approvalQuestion.id) {
           assert.equal(active?.prompt, keyboardApprovals[1].prompt);
           assert.ok(active.approvalAnswered);

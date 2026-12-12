@@ -661,7 +661,8 @@ impl Application {
         state.bound.as_ref().filter(|bound| Arc::ptr_eq(&bound.running, expected)).map(|bound| bound.turn_policy.clone())
     }
 
-    pub(crate) fn host_prompt_origin(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, Arc<SessionWriter>)> {
+    /// Capture a live local binding together with the exact journal it owns.
+    pub fn binding_and_writer(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, Arc<SessionWriter>)> {
         let slot = self.existing_slot(id)?;
         let state = slot.state.locked();
         if state.closing { return None; }

@@ -40,6 +40,8 @@ An approval that names a file shows the exact requested path, including any line
 
 When a decision card has focus, number keys pick an option and Enter confirms. Esc can deny a focused approval or reject a focused plan; outside a prompt it may close a UI layer or interrupt the turn. If you leave a session running unattended, review **Unattended prompt settings** rather than assuming it will time out. The [permissions guide](permissions.md) explains harness approval modes and other trust boundaries.
 
+When Oh My GUI is unfocused or running in the system tray, new requests for input can show a desktop notification with the chat name and a short summary. Start Oh My GUI with `OMGUI_NO_SYSTEM_NOTIFICATIONS=1` to turn off system notifications without changing background or tray behavior.
+
 ## Agents and Background Jobs
 
 When a session delegates work through OMGUI, open its child's tab beside **Parent session** in Electron Chat. The child tab streams a read-only transcript without switching the selected session. It shows the child's harness, reported model, granted access and status. **Stop child** cancels that task; the transcript remains available. Choose **Open child session** to answer the child's own pending input. Use **Session tree** to see which harness owns each branch.

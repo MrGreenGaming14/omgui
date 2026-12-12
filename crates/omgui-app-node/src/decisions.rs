@@ -1,11 +1,16 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
+use napi::bindgen_prelude::{Either, Null};
 use napi::{Error, Result, Status};
+use napi_derive::napi;
 use omgui_app::Application;
+use omgui_contracts_base::session::title;
 use omgui_contracts_harness::Answer;
 use omgui_core::{DecisionKind, DecisionStatus, Dom, ElementKind, Node, NodeId, answer as value, attr};
 use omgui_session::decision::form::{FieldType, Form};
 use omgui_session::decision::{APPROVALS, Choice, Decision, PLANS};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 struct Pending<'a> {
@@ -194,6 +199,59 @@ pub(super) fn pending(dom: &Dom) -> Vec<Value> {
     }).collect()
 }
 
+#[derive(Serialize)]
+struct DecisionNotice {
+    session: String,
+    id: String,
+    title: String,
+    body: String,
+}
+
+/// Native host only: project waiting cards of local live bindings, never history.
+#[napi]
+pub(crate) async fn pending_decision_notices(data_dir: String, ids: Either<Vec<String>, Null>) -> Result<String> {
+    crate::runtime::with_loaded_app(data_dir, move |app| {
+        let mut ids = match ids {
+            Either::A(ids) => ids,
+            Either::B(Null) => app.bindings(),
+        };
+        ids.sort_unstable();
+        ids.dedup();
+        let mut notices = Vec::new();
+        for id in ids {
+            let Some((binding, writer)) = app.binding_and_writer(&id) else { continue };
+            let start = notices.len();
+            writer.with_dom(|dom| project_notices(&id, dom, &mut notices));
+            if notices.len() != start && !app.binding(&id).is_some_and(|current| Arc::ptr_eq(&current, &binding)) {
+                // A retiring or replaced binding no longer owns an answerable card.
+                notices.truncate(start);
+            }
+        }
+        serde_json::to_string(&notices).map_err(|error| crate::operation_error("Serialize decision notices", error))
+    }).await.map(|notices| notices.unwrap_or_else(|| "[]".into()))
+}
+
+fn project_notices(session: &str, dom: &Dom, notices: &mut Vec<DecisionNotice>) {
+    let mut waiting = dom.iter().filter_map(|node| Pending::read(dom, node)).peekable();
+    if waiting.peek().is_none() { return; }
+    let name = title(dom);
+    let name = name.as_deref().unwrap_or("A session");
+    for Pending { decision, .. } in waiting {
+        let action = match decision.kind {
+            DecisionKind::Approval => "needs approval",
+            DecisionKind::Question => "has a question",
+            DecisionKind::Plan => "has a plan to review",
+            DecisionKind::Form => "needs a form filled in",
+        };
+        notices.push(DecisionNotice {
+            session: session.to_owned(),
+            id: decision.id.to_string(),
+            title: format!("{name} {action}"),
+            body: decision.summary(),
+        });
+    }
+}
+
 pub(super) fn validate_in(dom: &Dom, decision: &str, values: Vec<String>, reason: String) -> Result<(NodeId, Answer)> {
     let id = decision_id(decision)?;
     let reply = dom.get(id).and_then(|node| Pending::read(dom, node))
@@ -290,6 +348,85 @@ mod tests {
     fn reply(dom: &Dom, id: u64, values: &[&str], reason: &str) -> Result<Answer> {
         let pending = Pending::read(dom, dom.get(NodeId(id)).unwrap()).unwrap();
         pending.validate(values.iter().map(|v| (*v).into()).collect(), reason.into())
+    }
+
+    #[test]
+    fn pending_decision_notices_use_the_untitled_fallback_and_skip_cancelled_cards() {
+        let dom = journal("omp", vec![
+            card(NodeId(2), DecisionKind::Approval, &[]),
+            card(NodeId(3), DecisionKind::Plan, &[]),
+            card(NodeId(4), DecisionKind::Form, &[]),
+            card(NodeId(5), DecisionKind::Question, &[
+                (attr::STATUS, DecisionStatus::Cancelled.into()), (attr::REASON, "The harness stopped".into()),
+            ]),
+        ]);
+        let mut notices = Vec::new();
+        project_notices("untitled", &dom, &mut notices);
+        notices.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(notices.into_iter().map(|notice| notice.title).collect::<Vec<_>>(), [
+            "A session needs approval", "A session has a plan to review", "A session needs a form filled in",
+        ]);
+    }
+
+    #[tokio::test]
+    async fn pending_decision_notices_are_scoped_to_selected_live_local_bindings() {
+        use crate::runtime::test_host::{install_local, response, with_workspace};
+        use omgui_contracts_harness::{Adapter, Prompt, SessionConfig};
+        use omgui_harness::testing::ScriptedAdapter;
+
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let adapter = Arc::new(ScriptedAdapter::new("codex").with_question());
+            app.register_adapter(adapter.clone(), &[]);
+            let config = |id: &str| SessionConfig {
+                session_id: id.into(), cwd: dir.into(), node: app.node().into(), ..SessionConfig::default()
+            };
+            let prompt = |text: &str| Prompt { text: text.into(), ..Prompt::default() };
+            for (id, text) in [("first", "general"), ("other", "Other work")] {
+                app.start("codex", config(id)).await.unwrap();
+                app.send(id, prompt(text)).await.unwrap();
+            }
+            // An open journal (e.g. while preparing a launch) is not a live binding.
+            let history = app.library().create("history").unwrap();
+            let source = adapter.start(config("history"), history.writer).await.unwrap();
+            source.send(prompt("An abandoned request")).await.unwrap();
+            drop(source);
+
+            let waiting_id = |id| {
+                app.library().live(id).unwrap().writer.with_dom(|dom| {
+                    dom.iter().find(|node| node.is_waiting_decision()).unwrap().id.to_string()
+                })
+            };
+            let first_id = waiting_id("first");
+            let first = json!({
+                "session": "first", "id": first_id, "title": "general has a question",
+                "body": "Color: Which color should I use?",
+            });
+            let other = json!({
+                "session": "other", "id": waiting_id("other"), "title": "Other work has a question",
+                "body": "Color: Which color should I use?",
+            });
+            let query = async |ids| response(pending_decision_notices(dir.into(), ids).await);
+            assert_eq!(query(Either::B(Null)).await, json!([first, other]));
+            assert_eq!(query(Either::A(Vec::new())).await, json!([]));
+            app.library().close("history").unwrap();
+            assert_eq!(query(Either::A(vec![
+                "first".into(), "first".into(), "peer:elsewhere:first".into(), "history".into(),
+            ])).await, json!([first]));
+            assert!(app.library().live("history").is_none());
+
+            answer(&app, "first", &first_id, vec!["Blue".into()], String::new()).await.unwrap();
+            assert_eq!(query(Either::B(Null)).await, json!([other]));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn pending_decision_notices_do_not_create_an_unopened_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().canonicalize().unwrap().join("not-loaded");
+        let result = pending_decision_notices(missing.to_str().unwrap().into(), Either::B(Null)).await;
+        assert_eq!(crate::runtime::test_host::response(result), json!([]));
+        assert!(!missing.exists());
     }
 
     #[test]

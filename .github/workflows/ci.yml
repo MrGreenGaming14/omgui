@@ -98,6 +98,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
     defaults:
       run:
         working-directory: desktop
