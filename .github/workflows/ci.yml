@@ -23,6 +23,7 @@ jobs:
       go: ${{ steps.scope.outputs.go }}
       electron: ${{ steps.scope.outputs.electron }}
       theme: ${{ steps.scope.outputs.theme }}
+      integrations: ${{ steps.scope.outputs.integrations }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -50,6 +51,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR: ${{ github.event.pull_request.number }}
+          CI_INTEGRATIONS: ${{ vars.CI_INTEGRATIONS }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -85,6 +87,7 @@ jobs:
     with:
       rust: ${{ needs.setup.outputs.rust == 'true' }}
       go: ${{ needs.setup.outputs.go == 'true' }}
+      integrations: ${{ needs.setup.outputs.integrations }}
 
   electron:
     name: Electron (${{ matrix.os }})
