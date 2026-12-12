@@ -30,6 +30,17 @@ function DecisionError({children}: {children: string}) {
 
 const declineValues = ['deny', 'no', 'reject'];
 
+// The harness says what "Allow for this session" would remember; the card must not guess or imply
+// a wider grant than the label it would send.
+function rememberNote(scope: string | null): string | undefined {
+  if (!scope) return undefined;
+  if (scope === 'file') return 'Allow for this session remembers this file.';
+  if (scope === 'target') return 'Allow for this session remembers this target.';
+  if (scope === 'tool') return 'Allow for this session remembers this tool.';
+  const folder = scope.startsWith('directory: ') ? scope.slice('directory: '.length).trim() : '';
+  return folder ? `Allow for this session remembers the folder ${folder}.` : undefined;
+}
+
 function ChoiceInputs({label, description, options, multi, required, disabled, value, onChange, onConfirm}: {
   label: string;
   description?: string;
@@ -353,13 +364,20 @@ function DecisionRequest({decision, onAnswer}: DecisionProps) {
       setError(`Could not send your response: ${errorText(error)}`);
     }
   }
-  const controls = {decision, disabled: status !== 'ready', submit};
+  const cancelled = decision.status === 'cancelled';
+  const controls = {decision, disabled: cancelled || status !== 'ready', submit};
   const Controls = Object.hasOwn(controlByKind, decision.kind) ? controlByKind[decision.kind] : undefined;
   return (
     <section aria-labelledby={titleId}>
-      <Card data-omgui-recipe={status === 'ready' ? 'container.attention' : undefined}>
+      <Card data-omgui-recipe={!cancelled && status === 'ready' ? 'container.attention' : undefined}>
         <VStack gap={3}>
           <Heading id={titleId} level={3}>{decision.title.trim() || 'Input requested'}</Heading>
+          {decision.target && (
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Text type="label" color="secondary">File</Text>
+              <Text type="code" style={{overflowWrap: 'anywhere'}}>{decision.target}</Text>
+            </HStack>
+          )}
           {decision.body && decision.kind !== 'editor' && (
             decision.kind === 'approval' ? (
               <Text as="p" display="block" type="code" style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>
@@ -367,9 +385,16 @@ function DecisionRequest({decision, onAnswer}: DecisionProps) {
               </Text>
             ) : <MessageContent role={decision.kind === 'plan' ? 'assistant' : 'system'} text={decision.body} />
           )}
-          {Controls ? <Controls {...controls} /> : <DecisionError>This request type is not supported.</DecisionError>}
-          {status !== 'ready' && <Text type="supporting" role="status">{status === 'sending' ? 'Sending response…' : 'Response sent.'}</Text>}
-          {error && <DecisionError>{error}</DecisionError>}
+          {!cancelled && decision.kind === 'approval' && rememberNote(decision.sessionScope) && (
+            <Text type="supporting" color="secondary">{rememberNote(decision.sessionScope)}</Text>
+          )}
+          {cancelled
+            ? <Text role="status" type="supporting">{decision.reason || 'This request was cancelled.'}</Text>
+            : <>
+                {Controls ? <Controls {...controls} /> : <DecisionError>This request type is not supported.</DecisionError>}
+                {status !== 'ready' && <Text type="supporting" role="status">{status === 'sending' ? 'Sending response…' : 'Response sent.'}</Text>}
+                {error && <DecisionError>{error}</DecisionError>}
+              </>}
         </VStack>
       </Card>
     </section>
@@ -381,7 +406,7 @@ export function DecisionCards({decisions, onAnswer}: {
   onAnswer: (id: string, values: string[], reason: string) => Promise<void>;
 }) {
   const approvals = decisions.reduce((count, decision) =>
-    count + Number(decision.kind === 'approval' && decision.options.length > 0), 0);
+    count + Number(decision.kind === 'approval' && decision.status !== 'cancelled' && decision.options.length > 0), 0);
   const unambiguous = approvals === 1;
   return (
     <>

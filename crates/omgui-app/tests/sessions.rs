@@ -205,7 +205,7 @@ async fn plan_approval_executes_without_a_frontend() {
     app.send("plan", prompt("write the plan")).await.unwrap();
     let decision = waiting(&app, "plan", DecisionKind::Plan, &mut feed).await;
     assert!(app.send("plan", prompt("skip the review")).await.is_err());
-    app.answer("plan", decision, decide(answer::APPROVE)).await.unwrap();
+    approve_plan(&app, "plan", decision).await;
 
     let dom = app.snapshot("plan").unwrap();
     assert_eq!(dom.root().unwrap().str_attr(attr::MODE), Some(SessionMode::Normal.as_str()));
@@ -213,6 +213,11 @@ async fn plan_approval_executes_without_a_frontend() {
     assert!(dom.iter().any(|node| node.is_user_message() && node.text.contains("The user approved this plan. Carry it out now.")));
     assert!(!dom.iter().any(|node| node.text.contains("skip the review")));
     app.shutdown().await.unwrap();
+}
+
+async fn approve_plan(app: &Application, session: &str, review: NodeId) {
+    tokio::time::timeout(Duration::from_secs(5), app.answer(session, review, decide(answer::APPROVE)))
+        .await.expect("plan approval must not block on retiring the old binding").unwrap();
 }
 
 fn plan_application() -> (TempDir, Application, ScriptedAdapter) {
@@ -285,7 +290,7 @@ async fn omp_plan_rebinds_after_session_grant_and_restores_normal() {
 
     app.send("plan", prompt("write the plan")).await.unwrap();
     let review = waiting(&app, "plan", DecisionKind::Plan, &mut feed).await;
-    app.answer("plan", review, decide(answer::APPROVE)).await.unwrap();
+    approve_plan(&app, "plan", review).await;
     let configs = adapter.seen().configs;
     assert_eq!(configs.len(), 3, "approving restores an ordinary process before execution");
     assert!(!configs[2].app_plan);
@@ -409,7 +414,7 @@ async fn plan_relaunch_preserves_effective_launch_inputs() {
 
     app.send("keep", prompt("write the plan")).await.unwrap();
     let review = waiting(&app, "keep", DecisionKind::Plan, &mut feed).await;
-    app.answer("keep", review, decide(answer::APPROVE)).await.unwrap();
+    approve_plan(&app, "keep", review).await;
     let normal = adapter.seen().configs.last().cloned().unwrap();
     assert!(!normal.app_plan);
     assert_eq!(normal.executable.as_deref(), Some(executable.as_path()), "the managed executable survives the return to Normal");
@@ -495,7 +500,7 @@ async fn plan_relaunch_refreshes_live_model_and_effort() {
     let mut feed = app.subscribe();
     app.send("live", prompt("write the plan")).await.unwrap();
     let review = waiting(&app, "live", DecisionKind::Plan, &mut feed).await;
-    app.answer("live", review, decide(answer::APPROVE)).await.unwrap();
+    approve_plan(&app, "live", review).await;
     let normal = adapter.seen().configs.last().cloned().unwrap();
     assert_eq!(normal.model.as_deref(), Some("example/large"), "the live model survives the return to Normal");
     assert_eq!(normal.effort.as_deref(), Some("high"), "the live effort survives the return to Normal");

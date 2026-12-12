@@ -38,6 +38,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// Whether the orchestration layer raised this card and answers it itself, independent of the
+/// session's harness binding. A closing binding must leave such a decision alone.
+pub(crate) fn owns_decision(node: &Node) -> bool {
+    node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|request| {
+        matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST)
+            || request.starts_with(jam::incidents::REQUEST_PREFIX)
+    })
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
