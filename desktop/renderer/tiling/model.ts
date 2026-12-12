@@ -5,21 +5,33 @@ import {
 
 export type LayoutAction =
   | {type: 'focus' | 'maximize' | 'hide' | 'restore'; pane: string}
-  | {type: 'select' | 'open' | 'replace'; pane: string; tile: Tile}
+  | {type: 'select' | 'replace'; pane: string; tile: Tile}
+  | {type: 'open'; pane?: string; tile: Tile}
   | {type: 'close'; tile: Tile}
   | {type: 'swap'; pane: string; target: string}
   | {type: 'move'; tile: Tile; pane: string; zone: 'center' | 'left' | 'right' | 'top' | 'bottom'; before?: Tile}
   | {type: 'resize'; split: string; ratio: number}
-  | {type: 'lock' | 'reset'};
+  | {type: 'lock'}
+  | {type: 'reset'};
 
-const LAYOUT_EDIT_ACTIONS: Readonly<Record<LayoutAction['type'], boolean>> = {
-  focus: false, maximize: false, lock: false, select: false,
-  open: true, close: true, move: true, resize: true, hide: true, restore: true, swap: true, replace: true, reset: true,
-};
+export type LayoutSnapshot = {layout: LayoutState; dirty: boolean};
 
-/** Whether an action changes what a profile stores; focus, selection, lock and maximize do not. */
-export function isLayoutEdit(action: LayoutAction): boolean {
-  return LAYOUT_EDIT_ACTIONS[action.type];
+// Selection preserves the tab array. Skip unchanged subtrees when distinguishing
+// navigation from edits, even for actions (open, drop) that can do either.
+function sameStructure(a: Tree, b: Tree): boolean {
+  if (a === b) return true;
+  if (a.id !== b.id) return false;
+  if (a.type === 'pane') return b.type === 'pane' && a.tabs === b.tabs;
+  return b.type === 'split' && a.axis === b.axis && a.ratio === b.ratio &&
+    sameStructure(a.first, b.first) && sameStructure(a.second, b.second);
+}
+
+export function updateLayout(current: LayoutSnapshot, action: LayoutAction): LayoutSnapshot {
+  const previous = current.layout;
+  const layout = reducer(previous, action);
+  if (layout === previous) return current;
+  const dirty = current.dirty || previous.hidden !== layout.hidden || !sameStructure(previous.root, layout.root);
+  return {layout, dirty};
 }
 
 function findTile(node: Tree, tile: Tile): Pane | undefined {
@@ -259,6 +271,10 @@ function moveTile(state: LayoutState, target: Pane, action: Extract<LayoutAction
 
 export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
   if (action.type === 'lock') return {...state, locked: !state.locked};
+  if (action.type === 'open') {
+    const existing = findTile(state.root, action.tile);
+    if (existing) return selectTab(state, existing, action.tile);
+  }
   if (state.locked && action.type !== 'select' && action.type !== 'focus') return state;
   if (action.type === 'reset') return defaultLayout();
   if (action.type === 'close') {
@@ -276,16 +292,13 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
     const pane = state.hidden?.find(item => item.id === action.pane);
     return pane ? restorePane(state, pane) : state;
   }
-  if (!('pane' in action)) return state;
-  const pane = findNode(state.root, action.pane);
+  const pane = findNode(state.root, action.pane ?? state.focus);
   if (pane?.type !== 'pane') return state;
   switch (action.type) {
     case 'focus': return focusPane(state, pane.id);
     case 'select': return pane.tabs.includes(action.tile) ? selectTab(state, pane, action.tile) : state;
     case 'maximize': return {...state, focus: pane.id, maximized: state.maximized === pane.id ? null : pane.id};
     case 'open': {
-      const existing = findTile(state.root, action.tile);
-      if (existing) return selectTab(state, existing, action.tile);
       const hidden = state.hidden?.find(item => item.tabs.includes(action.tile));
       if (hidden) return restorePane(state, hidden, action.tile);
       if (!hasRoom(state)) return state;

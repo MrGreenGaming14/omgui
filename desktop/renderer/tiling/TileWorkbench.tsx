@@ -11,11 +11,12 @@ import {DetachedTile, useDetachedTiles} from './detach';
 import {formatShortcut, KEYMAP, matchShortcut, type LayoutShortcutId, type WorkspaceShortcutId} from '../keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
 import {
-  BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, parseUserTileInstance,
+  BUILTIN_TILES, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, parseUserTileInstance,
   type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree, type UserTileInstance,
 } from '../../shared/layout';
 import {TILE_CATALOG, type TileIcon} from './catalog';
-import {adjacentPaneInDirection, isLayoutEdit, reducer, type LayoutAction, type PaneDirection} from './model';
+import {adjacentPaneInDirection, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
+import {useLayout} from './useLayout';
 import './tiling.css';
 
 type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
@@ -49,68 +50,6 @@ function panesIn(tree: Tree, result: Pane[] = []): Pane[] {
     panesIn(tree.second, result);
   }
   return result;
-}
-
-function useLayout() {
-  const [layout, setLayout] = useState<LayoutState>();
-  const sent = useRef<LayoutState>(undefined);
-  const replaced = useRef(false);
-  const dirty = useRef(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      let loaded: LayoutState;
-      try {
-        loaded = decodeLayout(await window.omgui.loadLayout());
-      } catch {
-        loaded = defaultLayout();
-      }
-      // A profile layout applied before the saved layout arrived wins.
-      if (!cancelled && !replaced.current) {
-        sent.current = loaded;
-        dirty.current = false;
-        setLayout(loaded);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!layout || layout === sent.current) return;
-    sent.current = layout;
-    // Queue the IPC at commit; the host serializes disk writes and drains
-    // them on quit. Waiting here would leave pending work in the renderer.
-    void window.omgui.saveLayout(layout).catch(error => {
-      if (sent.current === layout) console.warn('Could not save the pane layout.', error);
-    });
-  }, [layout]);
-
-  const dispatch = useCallback<Dispatch>(action => {
-    setLayout(current => {
-      if (!current) return current;
-      const next = reducer(current, action);
-      if (next !== current && isLayoutEdit(action)) dirty.current = true;
-      return next;
-    });
-  }, []);
-  const restoreTile = useCallback((tile: Tile) => {
-    setLayout(current => {
-      if (!current) return current;
-      const pane = panesIn(current.root).find(candidate => candidate.tabs.includes(tile));
-      if (pane) return reducer(current, {type: 'select', pane: pane.id, tile});
-      const next = reducer(current, {type: 'open', pane: current.focus, tile});
-      if (next !== current) dirty.current = true;
-      return next;
-    });
-  }, []);
-  const replaceLayout = useCallback((next: LayoutState) => {
-    replaced.current = true;
-    dirty.current = false;
-    setLayout(next);
-  }, []);
-  const isLayoutDirty = useCallback(() => dirty.current, []);
-  return {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty};
 }
 
 function Glyph({name}: {name: GlyphName}) {
@@ -525,9 +464,7 @@ export interface TileWorkbenchCommands {
   resetLayout(): void;
   runLayoutCommand(command: LayoutShortcutId): void;
   applyLayout(next: LayoutState): void;
-  getLayout(): LayoutState | undefined;
-  /** Whether the user changed the layout since it was loaded or a profile applied one. */
-  isLayoutDirty(): boolean;
+  readonly snapshot: LayoutSnapshot | undefined;
 }
 
 type WorkbenchProps = {
@@ -577,15 +514,16 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
 export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
   revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, sessionsPicker, runWorkspaceCommand, composerActions,
   openTemplates, commandsRef}: WorkbenchProps) {
-  const {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty} = useLayout();
+  const {snapshot, dispatch, replaceLayout} = useLayout();
+  const layout = snapshot?.layout;
   const workbench = useRef<HTMLElement>(null);
   const startupFocus = useRef<LayoutState | 'settled'>(undefined);
   const [picker, setPicker] = useState<PickerRequest>();
   const pickerDialog = useRef<HTMLDialogElement>(null);
   const restoreDetached = useCallback((tile: Tile) => {
     setPicker(current => current?.source === tile ? undefined : current);
-    restoreTile(tile);
-  }, [restoreTile]);
+    dispatch({type: 'open', tile});
+  }, [dispatch]);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreDetached);
   // Stable portal containers follow tiles between panes and detached windows.
   const [mounts] = useState(() => new Map<Tile, HTMLElement>());
@@ -781,8 +719,8 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     if (!revealSidebarRequest || revealSidebarRequest === lastRevealSidebar.current) return;
     lastRevealSidebar.current = revealSidebarRequest;
     if (windows.has('sidebar')) showWindow('sidebar');
-    else restoreTile('sidebar');
-  }, [revealSidebarRequest, restoreTile, showWindow, windows]);
+    else dispatch({type: 'open', tile: 'sidebar'});
+  }, [revealSidebarRequest, dispatch, showWindow, windows]);
 
   const runWorkspaceAction = useCallback((command: WorkspaceShortcutId, source?: Tile) => {
     // Session navigation can update a detached view in place. Main-window
@@ -800,7 +738,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     if (command === 'panel.agents') {
       if (windows.has('agents')) showWindow('agents');
       else if (layout && !compact) {
-        restoreTile('agents');
+        dispatch({type: 'open', tile: 'agents'});
         requestAnimationFrame(() => document.getElementById(tabId('agents'))?.focus());
       }
       return;
@@ -821,7 +759,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
           refocusTab();
         }
       } else {
-        restoreTile('sidebar');
+        dispatch({type: 'open', tile: 'sidebar'});
       }
       return;
     }
@@ -839,7 +777,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         refocusTab();
       }
     }
-  }, [allPanes, compact, dispatch, layout, locked, maximized, requestSplit, resetFrom, restoreTile, showWindow, toggleLock, windows]);
+  }, [allPanes, compact, dispatch, layout, locked, maximized, requestSplit, resetFrom, showWindow, toggleLock, windows]);
 
   useEffect(() => {
     function register(owner: Window, location: PickerLocation) {
@@ -898,7 +836,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       },
       openTile(tile) {
         if (windows.has(tile)) showWindow(tile);
-        else restoreTile(tile);
+        else dispatch({type: 'open', tile});
       },
       closeTile(tile) {
         if (locked || !canClose) return;
@@ -943,13 +881,10 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         setDetachError(undefined);
         replaceLayout(next);
       },
-      getLayout() {
-        return layout;
-      },
-      isLayoutDirty,
+      snapshot,
     };
     return () => { commandsRef.current = null; };
-  }, [allPanes, canClose, closeAll, commandsRef, dialogOpen, dispatch, handleLayoutCommand, isLayoutDirty, layout, locked, redock, replaceLayout, resetFrom, restoreTile, showWindow, windows]);
+  }, [allPanes, canClose, closeAll, commandsRef, dialogOpen, dispatch, handleLayoutCommand, layout, locked, redock, replaceLayout, resetFrom, showWindow, snapshot, windows]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 
@@ -979,7 +914,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     dispatch({type: 'close', tile});
     if ((tile === 'files' || tile === 'terminal' || tile === 'diff') && placed.has('chat')
       && allPanes.some(pane => pane.active === tile)) {
-      restoreTile('chat');
+      dispatch({type: 'open', tile: 'chat'});
       requestAnimationFrame(() => workbench.current?.querySelector<HTMLTextAreaElement>(messageSelector)?.focus());
       return;
     }
@@ -1175,7 +1110,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     }
 
     const commands = request.kind === 'commands';
-    function addPlacedTile(tile: Tile, owner: Pane, isHidden: boolean) {
+    function addPlacedTile(tile: Tile, isHidden: boolean) {
       if (tile === 'blank' && request.kind === 'catalog') return;
       const detached = windows.has(tile);
       if (!detached && (compact && tile !== 'chat' || isHidden && locked)) return;
@@ -1184,14 +1119,14 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         if (detached) {
           showWindow(tile);
         } else {
-          dispatch(isHidden ? {type: 'open', pane: focusedPane.id, tile} : {type: 'select', pane: owner.id, tile});
+          dispatch({type: 'open', tile});
           window.focus();
           refocusTab();
         }
       }});
     }
-    for (const owner of allPanes) for (const tile of owner.tabs) addPlacedTile(tile, owner, false);
-    for (const owner of hidden) for (const tile of owner.tabs) addPlacedTile(tile, owner, true);
+    for (const owner of allPanes) for (const tile of owner.tabs) addPlacedTile(tile, false);
+    for (const owner of hidden) for (const tile of owner.tabs) addPlacedTile(tile, true);
     if (!locked && !compact && canAdd) for (const choice of available) {
       actions.push({id: choice.key, label: commands ? `Open ${choice.label} tile` : choice.label, description: 'Add tile', run: () => {
         if (!allPanes.includes(pane)) dispatch({type: 'restore', pane: pane.id});

@@ -3,6 +3,7 @@ import {
   type LayoutState, type Pane, type Tile, type Tree,
 } from '../../shared/layout';
 import type {ProfileHiddenStack, ProfileLayout, ProfileLayoutTile} from '../../shared/profiles';
+import type {LayoutSnapshot} from './model';
 
 type RecordValue = Record<string, unknown>;
 
@@ -145,6 +146,6 @@ export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout
  * The layout to store when leaving a profile. An untouched layout returns nothing, so a
  * switch never rewrites unsupported detached windows or tabs this app does not know.
  */
-export function profileLayoutForSave(layout: LayoutState | undefined, dirty: boolean): ProfileLayout | undefined {
-  return layout && dirty ? electronLayoutToProfileLayout(layout) : undefined;
+export function profileLayoutForSave(snapshot: LayoutSnapshot | undefined): ProfileLayout | undefined {
+  return snapshot?.dirty ? electronLayoutToProfileLayout(snapshot.layout) : undefined;
 }

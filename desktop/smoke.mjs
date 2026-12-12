@@ -1106,19 +1106,33 @@ function resetReplayGeometry({nav, paneRect, visible}, customized) {
   return panes;
 }
 
-async function exerciseLayoutTemplates(window) {
+async function readyWorkbench(window) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   assert.equal(contents.getURL(), renderer.href);
   window.setContentSize(1280, 800);
   window.focus();
   contents.focus();
+  // Chromium can report the resized DOM before the native title bar's hit regions settle.
+  await expectPage(contents, 'a focused workbench with the Chat toolbar inside the content area', ({visible, tabFor}) => {
+    const tab = tabFor('chat');
+    if (!document.hasFocus() || innerWidth !== 1280 || innerHeight !== 800 || !visible(tab)) return false;
+    const overlay = navigator.windowControlsOverlay;
+    return !overlay?.visible || tab.closest('.tile-bar').getBoundingClientRect().right <= overlay.getTitlebarAreaRect().right;
+  });
+  await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  return contents;
+}
+
+async function exerciseLayoutTemplates(window) {
+  const contents = await readyWorkbench(window);
   const arrange = async (pane, action) => {
     await clickButton(contents, 'Arrange layout', {pane});
     await clickButton(contents, action, 'menu');
   };
   const development = () => expectPage(contents, 'Files beside Chat above Terminal at the original proportions',
     ({paneIds, paneRect}) => {
+      if (document.querySelector('dialog[aria-label="Layout templates"]')) return false;
       const files = paneRect('files'), chat = paneRect('chat'), terminal = paneRect('terminal');
       return paneIds().length === 3 && files && chat && terminal && files.right <= chat.left &&
         terminal.left === chat.left && chat.bottom <= terminal.top && Math.abs(files.width / innerWidth - .25) < .01 &&
@@ -1134,10 +1148,20 @@ async function exerciseLayoutTemplates(window) {
     const previews = document.querySelectorAll('dialog[open][aria-label="Layout templates"] [role="img"][aria-label]');
     return previews.length === 3 && [...previews].every(visible);
   });
-  await screenshot(contents, 'templates');
+  if (process.env.OMGUI_SCREENSHOT) {
+    await evaluate(contents, async () => {
+      const dialog = document.querySelector('dialog[open][aria-label="Layout templates"]');
+      await Promise.all(dialog.getAnimations({subtree: true}).map(animation => animation.finished));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await screenshot(contents, 'templates');
+  }
   mouseClick(contents, await template('Development'));
   const width = await development();
-  await screenshot(contents, 'development');
+  if (process.env.OMGUI_SCREENSHOT) {
+    await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    await screenshot(contents, 'development');
+  }
   await resizeBetween(contents, 'files', 'chat', {x: 80, y: 0});
   await expectPage(contents, 'a resized Files pane', ({paneRect}, width) => paneRect('files').width > width + 50, width);
   await arrange('terminal', 'Replace tile');
@@ -1153,6 +1177,8 @@ async function exerciseLayoutTemplates(window) {
   await development();
 
   await clickTab(contents, 'chat');
+  await expectPage(contents, 'keyboard focus on Chat after applying the template', ({tabFor}) =>
+    document.activeElement === tabFor('chat'));
   pressKey(contents, 'K', ['control']);
   await chooseFromPicker(contents, 'commandPalette', 'layout templates', 'Layout templates');
   mouseClick(contents, await template('Code review'));
@@ -1179,12 +1205,7 @@ async function exerciseLayoutTemplates(window) {
 }
 
 async function exerciseWorkbenchReset(window, phase) {
-  const contents = window.webContents;
-  await once(contents, 'did-finish-load');
-  assert.equal(contents.getURL(), renderer.href);
-  window.setContentSize(1280, 800);
-  window.focus();
-  contents.focus();
+  const contents = await readyWorkbench(window);
   const checkpoint = join(process.env.OMGUI_SMOKE_ROOT, 'workbench-reset-smoke.json');
   const geometry = (description, customized) => expectPage(contents, description, resetReplayGeometry, customized);
   const defaults = () => geometry('the default Sidebar and Chat panes', false);
@@ -2047,12 +2068,7 @@ async function exercise(window, BrowserWindow, consent) {
 }
 
 async function exerciseHostLimits(window, dialog) {
-  const {webContents: contents} = window;
-  await once(contents, 'did-finish-load');
-  assert.equal(contents.getURL(), renderer.href);
-  window.setContentSize(1280, 800);
-  window.focus();
-  contents.focus();
+  const contents = await readyWorkbench(window);
   await clickButton(contents, 'Add tile', {pane: 'chat'});
   await clickButton(contents, 'Tools', 'menu');
   mouseClick(contents, await expectPage(contents, 'Remote hosts', ({point}) =>
@@ -2060,6 +2076,8 @@ async function exerciseHostLimits(window, dialog) {
   await clickButton(contents, 'Limits');
   mouseClick(contents, await expectPage(contents, 'an allowed path input', ({point}) =>
     point(document.querySelector('input[aria-label="Allowed path"]'))));
+  await expectPage(contents, 'keyboard focus on the allowed path', () =>
+    document.activeElement?.matches('input[aria-label="Allowed path"]'));
   await contents.insertText('/srv/app');
   await clickButton(contents, 'Add path');
   await expectPage(contents, 'the pending path', ({button}) => Boolean(button('Remove /srv/app')));

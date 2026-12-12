@@ -449,17 +449,14 @@ export function Workspace() {
     workbench.current?.applyLayout(profileLayoutToElectronLayout(layout));
   }, []);
   const currentProfileLayout = useCallback(() => {
-    const layout = workbench.current?.getLayout();
+    const layout = workbench.current?.snapshot?.layout;
     return layout && electronLayoutToProfileLayout(layout);
   }, []);
   // Save an edited outgoing layout before switching. Leave untouched layouts alone
   // so unsupported windows and unknown tabs survive.
   const switchProfile = useCallback(async (slug: string) => {
     if (profilesStore().getState().snapshot?.activeSlug === slug) return;
-    const outgoing = profileLayoutForSave(
-      workbench.current?.getLayout(),
-      workbench.current?.isLayoutDirty() ?? false,
-    );
+    const outgoing = profileLayoutForSave(workbench.current?.snapshot);
     if (outgoing) await window.omgui.profilesSaveLayout(outgoing);
     const next = await window.omgui.profilesSwitch(slug);
     profilesStore().set(next);
@@ -522,7 +519,7 @@ export function Workspace() {
     project: selectedProject ?? null,
     profile: activeProfile?.slug ?? '',
     theme: activeThemeId(),
-    layout: workbench.current?.getLayout(),
+    layout: workbench.current?.snapshot?.layout,
     draft: drafts.getSnapshot(id).draft.text,
   }), [activeProfile, drafts, id, operations, selectedProject]);
   const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.slug ?? null, buttonContext);
