@@ -242,7 +242,7 @@ test('composer focus is global on the platform primary modifier without taking t
 
 test('only composer focus can pass the exact Workspace page dialog', () => {
   const workspacePage: ShortcutDialog = {getClientRects: () => [{}]};
-  const ownerDocument = {querySelectorAll: () => [workspacePage]};
+  const ownerDocument = {querySelectorAll: (selector: string) => selector.includes(':popover-open') ? [] : [workspacePage]};
   const focusComposer = {key: 'l', code: 'KeyL', ctrlKey: true};
   const options = {platform: 'Linux x86_64', workspacePage};
   for (const target of [
@@ -256,6 +256,22 @@ test('only composer focus can pass the exact Workspace page dialog', () => {
     assert.equal(matchShortcut(keyEvent({...focusComposer, shiftKey: true, target}), options), null);
     assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true, target}), options), null);
   }
+});
+
+test('an empty open layer popover does not block the layout or palette shortcuts', () => {
+  const layerRoot: ShortcutDialog = {getClientRects: () => []};
+  const page = (popovers: readonly ShortcutDialog[]) =>
+    ({querySelectorAll: (selector: string) => selector.includes(':popover-open') ? popovers : []});
+  const target = (popovers: readonly ShortcutDialog[]): ShortcutTarget => ({tagName: 'SECTION', ownerDocument: page(popovers)});
+  const lock = {key: 'l', code: 'KeyL', ctrlKey: true, shiftKey: true};
+  const palette = {key: 'k', code: 'KeyK', ctrlKey: true};
+
+  assert.equal(matchShortcut(keyEvent({...lock, target: target([layerRoot])}), {platform: 'Win32'})?.id, 'layout.lock.toggle');
+  assert.equal(matchShortcut(keyEvent({...palette, target: target([layerRoot])}), {platform: 'Win32'})?.id, 'palette.toggle');
+
+  const visible: ShortcutDialog = {getClientRects: () => [{}]};
+  assert.equal(matchShortcut(keyEvent({...lock, target: target([visible])}), {platform: 'Win32'}), null);
+  assert.equal(matchShortcut(keyEvent({...palette, target: target([visible])}), {platform: 'Win32'}), null);
 });
 
 test('composer focus still respects nested and unrelated dialogs and open popovers', () => {
@@ -420,7 +436,7 @@ test('the palette chord can close its own search dialog without overriding other
   const target: ShortcutTarget = {
     tagName: 'INPUT',
     closest: () => commandPalette,
-    ownerDocument: {querySelectorAll: () => [commandPalette]},
+    ownerDocument: {querySelectorAll: (selector: string) => selector.includes(':popover-open') ? [] : [commandPalette]},
   };
   const chord = keyEvent({key: 'k', ctrlKey: true, target});
   assert.equal(matchShortcut(chord, {commandPalette})?.id, 'palette.toggle');

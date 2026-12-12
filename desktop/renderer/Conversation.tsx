@@ -236,7 +236,7 @@ function ActivityHistory({messages, start, end, label, sessionId, working}: {
   if (open) for (let i = start; i < end; i++) {
     const message = messages[i];
     rows.push(<Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
-      working={working && Boolean(message.activity?.preview)} />);
+      working={working && message.role === 'tool'} />);
   }
   return <VStack gap={1} className="transcript-activity">
     <Button label={label} variant="ghost" size="sm" className="transcript-activity-trigger"
@@ -336,6 +336,7 @@ interface ConversationOptions extends QueuedControls {
   title: string;
   project?: string | null;
   openRules: () => void;
+  commandSearch: ReactNode;
   onControlAccess?: (access: ComposerControlAccess | undefined) => void;
   openChildSession: (id: string) => void;
   harness?: string | null;
@@ -435,7 +436,7 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
-    | 'openRules' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
+    | 'openRules' | 'commandSearch' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
   todos?: Transcript['todos'];
   commands?: Transcript['commands'];
   voice: ReactNode;
@@ -470,7 +471,9 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const canMention = !!id && !!project && !isNonlocal;
   const active = completion?.session === id && !isNonlocal ? completion.token : null;
   const effectiveHarness = id ? harness : newSession.harness;
+  const ompSession = effectiveHarness === 'omp';
   const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
+  const chatSettings = usePaneSlot();
   const {onControlAccess} = options;
   const publishControls = useCallback((access: ComposerControlAccess | undefined) => {
     setControlAccess(access);
@@ -478,22 +481,24 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   }, [onControlAccess]);
   const applicableControls = controlAccess?.session === id && controlAccess.state.harness === effectiveHarness &&
     (id || controlAccess.project === (project ?? null)) ? controlAccess : undefined;
-  // The model role picker is an app control, including in releases of omp
-  // that do not register a text-mode /role command.
+  // Handle /role locally when the running omp version doesn't register it.
   const localRole = Boolean(applicableControls?.state.bound &&
     !commands?.some(command => command.name === 'role' || command.aliases?.includes('role')));
-  const availableCommands = useMemo(() => effectiveHarness !== 'omp' ? undefined
+  // Other harnesses offer the commands their session advertises (ACP
+  // available_commands_update); omp also gets the app's model controls.
+  const availableCommands = useMemo(() => !ompSession ? (id ? commands : undefined)
     : !id ? draftModelCommands
-    : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [effectiveHarness, id, localRole, commands]);
+    : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [ompSession, id, localRole, commands]);
   const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
   const commandRows = useMemo(() => {
     if (active?.kind !== 'commands' || !availableCommands) return [];
-    if (!active.argument) return commandSuggestions(availableCommands, active.query);
+    if (!active.argument) return commandSuggestions(availableCommands, active.query, ompSession);
+    if (!ompSession) return [];
     if (!applicableControls) return [];
     return modelArgumentSuggestions(active, {
       models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
     });
-  }, [active, availableCommands, applicableControls]);
+  }, [active, availableCommands, applicableControls, ompSession]);
   const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
   function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
     if (isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
@@ -704,6 +709,13 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
+      <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls">
+        <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
+        <HStack gap={1} vAlign="center" className="composer-tools">
+          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
+          {options.commandSearch}
+        </HStack>
+      </HStack>
       <ChatComposer
         onSubmit={() => sendDraft()}
         value={draft.text}
@@ -787,13 +799,12 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
               project={project ?? null} onControlAccess={publishControls}
               workspaceRevision={id ? undefined : newSession.workspaceRevision}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
-              voiceTrigger={voiceTrigger} />
+              settingsHost={chatSettings.host} voiceTrigger={voiceTrigger} />
             {options.composerControls}
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
-        sendButton={<HStack gap={1} vAlign="center" wrap="wrap" className="composer-send-actions">
-          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
+        sendButton={<HStack gap={1} paddingInlineEnd={1.5} vAlign="center" wrap="wrap" className="composer-send-actions">
           {working &&
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
             isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
@@ -1040,7 +1051,7 @@ function DelegatedTranscript({parentId, agent, changes, positions, refresh, open
         {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
         {messages?.slice(first).map((message, index) =>
           <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
-            working={data?.working === true && Boolean(message.activity?.preview)} />)}
+            working={data?.working === true && message.role === 'tool'} />)}
         {!!data?.decisions.length && <Text type="supporting" color="secondary">Open the child session to answer its pending input.</Text>}
       </ChatMessageList>
     </ChatLayout>
@@ -1134,7 +1145,7 @@ function Conversation({options, read, messages, shown, detached, changes, positi
         continue;
       }
       rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
-        autoExpandPreview={index === latest} working={working && Boolean(message.activity?.preview)} />);
+        autoExpandPreview={index === latest} working={working && message.role === 'tool'} />);
       appendVoice(index);
     }
     return rows;

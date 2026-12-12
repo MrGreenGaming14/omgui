@@ -945,12 +945,10 @@ export function Workspace() {
     queued: id ? queued.get(id) : undefined,
     withdrawQueued,
     sendBlocked, reconnect, interrupt, answer,
-    composerControls: <>
-      <Button label="Command palette" tooltip="Command palette" variant="ghost" size="sm" isIconOnly
-        icon={<Icon icon="search" size="sm" />}
-        onClick={event => workbench.current?.openCommandPalette(event.currentTarget.ownerDocument)} />
-      <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />
-    </>,
+    commandSearch: <Button label="Command palette" tooltip="Command palette" variant="ghost" size="sm" isIconOnly
+      icon={<Icon icon="search" size="sm" />}
+      onClick={event => workbench.current?.openCommandPalette(event.currentTarget.ownerDocument)} />,
+    composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
     topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,
     compactNav: compact && (
       <>
