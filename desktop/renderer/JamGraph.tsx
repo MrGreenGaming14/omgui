@@ -452,12 +452,20 @@ const Inspector = memo(function Inspector({run, layout, selected, choose, inspec
 
 type LayoutAction = Extract<JamAction, {kind: 'place' | 'resetLayout'}>;
 
-function RunGraph({run, act}: {run: DetailedJamRun; act: (action: JamAction) => Promise<void>}) {
+function RunGraph({run: snapshot, act}: {run: DetailedJamRun; act: (action: JamAction) => Promise<void>}) {
   const root = useRef<HTMLElement>(null);
   const inspector = useRef<HTMLElement>(null);
   const {width} = useSize(root);
   const narrow = width > 0 && width < PANEL_BREAKPOINT;
   const [mode, setMode] = useState<Mode>();
+  const [showHistory, setShowHistory] = useState(false);
+  // The declared node already shows its latest visit. Extra @N rows and
+  // removed definitions are history, but never hide a failure or active work.
+  const compact = useMemo(() => snapshot.nodes.filter(node =>
+    node.state !== 'done' || (node.definition !== null && !/@\d+$/.test(node.id))
+  ), [snapshot.nodes]);
+  const hidden = compact.length ? snapshot.nodes.length - compact.length : 0;
+  const run = !hidden || showHistory ? snapshot : {...snapshot, nodes: compact};
   const [selection, choose] = useState<string | null>(null);
   const [camera, setCamera] = useState<Camera | null>(null);
   const [pending, setPending] = useState<LayoutAction[]>([]);
@@ -525,6 +533,12 @@ function RunGraph({run, act}: {run: DetailedJamRun; act: (action: JamAction) => 
     <header className="jam-graph-views" role="group" aria-label="Graph view">
       <Button label="Canvas" size="sm" variant="ghost" aria-pressed={view === 'canvas'} onClick={() => setMode('canvas')} />
       <Button label="Outline" size="sm" variant="ghost" aria-pressed={view === 'outline'} onClick={() => setMode('outline')} />
+      {hidden > 0 && <Button label={showHistory ? 'Hide completed visits' : `Show ${hidden} completed ${hidden === 1 ? 'visit' : 'visits'}`}
+        size="sm" variant="ghost" onClick={() => {
+          setShowHistory(!showHistory);
+          setCamera(null);
+          if (showHistory && !compact.some(node => node.id === selection)) choose(null);
+        }} />}
       <Button label="Reset layout" size="sm" variant="ghost" isDisabled={!positions.size} onClick={() => {
         setCamera(null);
         saveLayout({kind: 'resetLayout', run: run.id});
