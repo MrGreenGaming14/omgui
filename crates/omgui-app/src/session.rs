@@ -548,7 +548,7 @@ impl Application {
         let prompts = PromptQueue::default();
         let observer = BindingObserver {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
-            decisions: decisions.clone(), changed: prompts.changed.clone(), awaiting_text: None,
+            decisions: decisions.clone(), changed: prompts.changed.clone(),
         };
         let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, completed, revisions, ready));
         let exit_observer = {
@@ -1157,41 +1157,68 @@ struct Revision {
     decisions: bool,
     removed: bool,
     reviews: Vec<Review>,
-    replay: Option<(u64, u64)>,
+    replay: Option<Replay>,
 }
 
-// Only status transitions trigger the advisor. A turn inserted complete can
-// supply a Plan without a later transition, including in the replay tail.
+struct Replay {
+    from: u64,
+    through: u64,
+    ready: Option<(u64, u64)>,
+}
+
+// Only status transitions trigger the advisor. A turn inserted Done has no
+// children yet; its first eligible message, not the empty insert, is the edge.
 enum Review {
     Plan(NodeId),
     Status(NodeId),
+    Advisor(NodeId),
 }
 
-impl Review {
-    fn inserted(patch: &Patch) -> Option<Self> {
-        match &patch.op {
-            Op::Insert { kind: ElementKind::Decision, .. } => Some(Self::Plan(patch.node)),
-            Op::Insert { kind: ElementKind::Turn, attrs, .. }
-                if attrs.get(attr::STATUS)?.as_str() == Some(TurnStatus::Done.as_str()) => Some(Self::Plan(patch.node)),
-            _ => None,
-        }
+fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
+    dom.get(turn).is_some_and(|n| n.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))
+        && dom.root().is_some_and(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str()))
+        && dom.children(turn).any(|message| plan::message_text(message).is_some())
+}
+
+fn completed_message(dom: &Dom, patch: &Patch) -> Option<NodeId> {
+    match &patch.op {
+        Op::Insert { kind: ElementKind::Message, .. } | Op::Append { .. } => {}
+        Op::Set { name, .. } if matches!(name.as_str(), omgui_core::schema::TEXT | attr::ROLE | attr::KIND) => {}
+        _ => return None,
     }
+    if dom.root()?.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }
+    let message = dom.get(patch.node)?;
+    let turn = dom.get(message.parent)?;
+    if turn.kind != ElementKind::Turn || turn.str_attr(attr::STATUS) != Some(TurnStatus::Done.as_str()) { return None; }
+    if let Op::Append { text } = &patch.op
+        && (text.trim().is_empty() || message.text.trim_start().len() > text.len())
+    {
+        return None;
+    }
+    plan::message_text(message).map(|_| turn.id)
 }
 
 impl Revision {
     fn apply(&mut self, dom: &Dom, patch: &Patch) {
         self.seq = patch.seq;
         let review = match &patch.op {
-            Op::Insert { kind, .. } => {
-                self.decisions |= *kind == ElementKind::Decision;
-                Review::inserted(patch)
+            Op::Insert { kind: ElementKind::Decision, .. } => {
+                self.decisions = true;
+                Some(Review::Plan(patch.node))
             }
             Op::Set { name, .. } => {
                 let kind = dom.get(patch.node).map(|node| node.kind);
                 self.decisions |= kind == Some(ElementKind::Decision)
                     || kind == Some(ElementKind::Session) && name == attr::DELEGATED_ACCESS;
-                (name == attr::STATUS && matches!(kind, Some(ElementKind::Turn | ElementKind::Decision)))
-                    .then_some(Review::Status(patch.node))
+                match kind {
+                    Some(ElementKind::Decision) if name == attr::STATUS => Some(Review::Plan(patch.node)),
+                    Some(ElementKind::Turn) if name == attr::STATUS => Some(if ready_turn(dom, patch.node) {
+                        Review::Status(patch.node)
+                    } else {
+                        Review::Advisor(patch.node)
+                    }),
+                    _ => None,
+                }
             }
             Op::Remove => {
                 self.removed = true;
@@ -1199,13 +1226,16 @@ impl Revision {
             }
             _ => None,
         };
-        let Some(review) = review else { return; };
+        let ready = matches!(review, None | Some(Review::Status(_)));
+        let Some(review) = review.or_else(|| completed_message(dom, patch).map(Review::Plan)) else { return; };
         // Only Plan and advisor triggers need ordering. Never drop one on lag:
         // the durable journal owns the tail beyond this bounded prefix.
         if self.reviews.len() < 4096 {
             self.reviews.push(review);
         } else {
-            self.replay.get_or_insert((patch.seq, patch.seq)).1 = patch.seq;
+            let tail = self.replay.get_or_insert(Replay { from: patch.seq, through: patch.seq, ready: None });
+            tail.through = patch.seq;
+            if ready { tail.ready.get_or_insert((patch.seq, patch.seq)).1 = patch.seq; }
         }
     }
 }
@@ -1216,7 +1246,7 @@ fn completed_plan_turn(dom: &Dom) -> Option<NodeId> {
     let root = dom.root()?;
     if root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }
     let turn = root.children.iter().rev().filter_map(|id| dom.get(*id)).find(|n| n.kind == ElementKind::Turn)?;
-    (turn.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())).then_some(turn.id)
+    ready_turn(dom, turn.id).then_some(turn.id)
 }
 
 struct BindingObserver {
@@ -1225,11 +1255,10 @@ struct BindingObserver {
     writer: Arc<SessionWriter>,
     decisions: Arc<DecisionWatch>,
     changed: Arc<Notify>,
-    awaiting_text: Option<NodeId>,
 }
 
 impl BindingObserver {
-    async fn run(mut self, inner: Weak<crate::Inner>, seq: u64, completed: Option<NodeId>,
+    async fn run(self, inner: Weak<crate::Inner>, seq: u64, completed: Option<NodeId>,
         mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>)
     {
         if ready.await.is_err() { return; }
@@ -1245,16 +1274,11 @@ impl BindingObserver {
                 if !self.current(&app).await { return; }
                 app.rescan_decisions(&self.id, &self.decisions);
             }
-            // Completion and content can straddle polls. Give the unfinished
-            // Plan first refusal on the next batch, without repeating a status.
-            if let Some(turn) = self.awaiting_text.take() {
-                self.review(&app, Review::Plan(turn)).await;
-            }
             for review in batch.reviews {
                 self.review(&app, review).await;
             }
-            if let Some((from, through)) = batch.replay
-                && let Err(error) = self.replay(&app, from, through).await
+            if let Some(tail) = batch.replay
+                && let Err(error) = self.replay(&app, tail).await
             {
                 app.publish(AppEvent::Problem { session: self.id.clone(), message: format!("Can't recover session reviews: {error}") });
                 self.reconcile_plan(&app, self.writer.with_dom(completed_plan_turn)).await;
@@ -1284,7 +1308,7 @@ impl BindingObserver {
         self.changed.notify_one();
     }
 
-    async fn reconcile_plan(&mut self, app: &Application, completed: Option<NodeId>) {
+    async fn reconcile_plan(&self, app: &Application, completed: Option<NodeId>) {
         let Some(reg) = app.registered(self.running.harness()) else { return; };
         let approvals = self.writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return Vec::new(); }
@@ -1295,26 +1319,54 @@ impl BindingObserver {
         }
     }
 
-    async fn review(&mut self, app: &Application, review: Review) {
-        let (Review::Plan(node) | Review::Status(node)) = review;
+    async fn review(&self, app: &Application, review: Review) {
+        let (Review::Plan(node) | Review::Status(node) | Review::Advisor(node)) = review;
         if !self.current(app).await { return; }
-        observe_plan(app, self, node).await;
-        if matches!(review, Review::Status(_)) && self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
+        if !matches!(review, Review::Advisor(_)) { observe_plan(app, self, node).await; }
+        if !matches!(review, Review::Plan(_)) && self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
             && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
         {
             app.observe_advisor(&self.id, &self.running, &self.writer, node);
         }
     }
 
-    async fn replay(&mut self, app: &Application, from: u64, through: u64) -> Result<()> {
+    async fn replay(&self, app: &Application, Replay { from, through, ready }: Replay) -> Result<()> {
         // A reservation can start during the last prefix answer. The journal
         // remains readable; review waits for this installation before dispatch.
         let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
+        // The endpoints are known ready turns. Only reconstruct intervening
+        // state if the first didn't consume the step (e.g. its turn was removed).
+        // A now-Done turn could still have been Running at an intervening insert.
+        let mut history = None;
         for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
             let patch = patch?;
+            if let Some((first, last)) = ready && (patch.seq == first || patch.seq == last) {
+                history = None;
+                if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS) {
+                    self.review(app, Review::Status(patch.node)).await;
+                } else if let Some(turn) = self.writer.with_dom(|dom| dom.get(patch.node).map(|n| n.parent)) {
+                    self.review(app, Review::Plan(turn)).await;
+                }
+                if patch.seq == first && first + 1 < last && self.writer.with_dom(plan::open_step).is_some() {
+                    history = Some(live.journal.load_at(first)?);
+                }
+                continue;
+            }
+            if let Some(dom) = &mut history {
+                dom.apply(&patch)?;
+                if let Some(turn) = completed_message(dom, &patch) {
+                    self.review(app, Review::Plan(turn)).await;
+                }
+            }
             let review = match &patch.op {
-                Op::Set { name, .. } if name == attr::STATUS => Some(Review::Status(patch.node)),
-                _ => Review::inserted(&patch),
+                Op::Set { name, .. } if name == attr::STATUS => self.writer.with_dom(|dom| match dom.get(patch.node)?.kind {
+                    ElementKind::Decision => Some(Review::Plan(patch.node)),
+                    ElementKind::Turn if history.as_ref().is_some_and(|past| ready_turn(past, patch.node)) => Some(Review::Status(patch.node)),
+                    ElementKind::Turn => Some(Review::Advisor(patch.node)),
+                    _ => None,
+                }),
+                Op::Insert { kind: ElementKind::Decision, .. } => Some(Review::Plan(patch.node)),
+                _ => None,
             };
             if let Some(review) = review { self.review(app, review).await; }
         }
@@ -1322,8 +1374,8 @@ impl BindingObserver {
     }
 }
 
-async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: NodeId) {
-    let BindingObserver { id, running, writer, awaiting_text, .. } = observer;
+async fn observe_plan(app: &Application, observer: &BindingObserver, event: NodeId) {
+    let BindingObserver { id, running, writer, .. } = observer;
     let Some(reg) = app.registered(running.harness()) else { return; };
     let (denial, done) = writer.with_dom(|dom| {
         if !app_plan_active(&reg, dom) { return (None, false); }
@@ -1348,9 +1400,7 @@ async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: 
             let root = dom.root()?.id;
             let step = plan::open_step(dom)?;
             if event <= step { return None; }
-            let text = plan::plan_text(dom, event);
-            *awaiting_text = text.is_none().then_some(event);
-            Some((root, step, text?.to_owned()))
+            Some((root, step, plan::plan_text(dom, event)?.to_owned()))
         });
         if let Some((root, step, text)) = review && let Err(error) = plan::submit(writer.as_ref(), root, step, &text) {
             app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });

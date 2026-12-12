@@ -88,13 +88,18 @@ pub fn is_app_plan(dom: &Dom, decision: NodeId) -> bool {
         && dom.root().is_some_and(|root| root.children.contains(&decision))
 }
 
+pub fn message_text(message: &Node) -> Option<&str> {
+    if message.kind != ElementKind::Message || message.str_attr(attr::ROLE) != Some(Role::Assistant.as_str())
+        || message.str_attr(attr::KIND).is_some_and(|k| k != MessageKind::Text.as_str())
+    {
+        return None;
+    }
+    let text = message.text.trim();
+    (!text.is_empty()).then_some(text)
+}
+
 pub fn plan_text(dom: &Dom, turn: NodeId) -> Option<&str> {
-    dom.children_of_kind(turn, ElementKind::Message)
-        .filter(|m| m.str_attr(attr::ROLE) == Some(Role::Assistant.as_str()))
-        .filter(|m| m.str_attr(attr::KIND).is_none_or(|k| k == MessageKind::Text.as_str()))
-        .map(|m| m.text.trim())
-        .filter(|text| !text.is_empty())
-        .last()
+    dom.children(turn).filter_map(message_text).last()
 }
 
 pub fn open_step(dom: &Dom) -> Option<NodeId> {
