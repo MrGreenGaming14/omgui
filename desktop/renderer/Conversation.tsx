@@ -41,7 +41,7 @@ import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import type {SessionChangeFeed} from './sessionChanges';
-import {activityHistory, activityPageStart, createTranscriptStore, isLatestIrc, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus, Elapsed} from './ComposerStatus';
 import {ComposerIcon} from './ComposerIcons';
@@ -1172,7 +1172,7 @@ function Conversation({options, read, messages, shown, detached, changes, positi
         continue;
       }
       rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
-        autoExpandPreview={index === latest || isLatestIrc(messages, index)} working={working && message.role === 'tool'} />);
+        autoExpandPreview={index === latest || isLatestNotice(messages, index)} working={working && message.role === 'tool'} />);
       appendVoice(index);
     }
     return rows;

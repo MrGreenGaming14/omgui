@@ -17,7 +17,7 @@ import type {
 } from '../shared/sessionActivity';
 import {MessageContent} from './ConversationContent';
 import {FullOutputAction} from './FullOutputAction';
-import {isLatestIrc, latestToolIndex} from './transcriptModel';
+import {isLatestNotice, isNotice, latestToolIndex} from './transcriptModel';
 import {
   AGENT_TAIL_LINES,
   agentCountsByPresence,
@@ -200,9 +200,9 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
   const latest = latestToolIndex(preview);
   return (
     <VStack as="section" gap={1} padding={2} className="agent-transcript-preview" aria-label="Transcript preview">
-      {preview.map(({id, role, text, activity}, index) => activity || role === 'irc' ? (
+      {preview.map(({id, role, text, activity}, index) => activity || isNotice(role) ? (
         <MessageContent key={id} role={role} text={text} activity={activity}
-          autoExpandPreview={index === latest || isLatestIrc(preview, index)} working={presence === 'live'} />
+          autoExpandPreview={index === latest || isLatestNotice(preview, index)} working={presence === 'live'} />
       ) : (
         <Text key={id} as="p" type="supporting" className="agent-transcript-text">{text}</Text>
       ))}
@@ -608,7 +608,7 @@ function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps)
                     text={message.text}
                     sessionId={message.role === 'assistant' ? sessionId : undefined}
                     activity={message.activity}
-                    autoExpandPreview={isLatestIrc(messages, index)}
+                    autoExpandPreview={isLatestNotice(messages, index)}
                     working={transcriptModal.payload?.transcript.working}
                   />
                 </VStack>
