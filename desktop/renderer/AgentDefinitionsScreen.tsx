@@ -57,11 +57,20 @@ export function AgentDefinitionsScreen({session, embedded}: {session: string | n
 
 function Definitions({actions, session, projectToken}: {actions: PollTarget; session: string | null; projectToken: string | null}) {
   const target = {session, projectToken};
-  const load = useCallback(() => window.omgui.agentDefinitions({session, projectToken}), [session, projectToken]);
+  // The list already follows the mounted document. Wake deferred discovery on its first visible read.
+  const [deferred] = useState(() => new Set<() => void>());
+  const load = useCallback(() => {
+    const request = window.omgui.agentDefinitions({session, projectToken});
+    if (deferred.size) {
+      for (const read of deferred) read();
+      deferred.clear();
+    }
+    return request;
+  }, [session, projectToken, deferred]);
   const tools = useCallback(() => window.omgui.agentDefinitionChoices({session, projectToken}), [session, projectToken]);
   const listing = useDomainResource(load, actions);
-  const choices = useDomainResource(tools);
-  const catalog = useDomainResource(loadCatalog);
+  const choices = useDomainResource(tools, actions, deferred);
+  const catalog = useDomainResource(loadCatalog, actions, deferred);
   const modelsId = useId();
   const [editor, setEditor] = useState(() => selection());
   const [modelText, setModelText] = useState('');

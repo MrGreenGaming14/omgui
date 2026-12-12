@@ -11,7 +11,9 @@ export type PollTarget = RefObject<HTMLElement | null>;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
 export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise<T> | undefined,
-  poll?: PollTarget, stamp?: () => Promise<string>) {
+  poll?: PollTarget, policy?: Set<() => void> | (() => Promise<string>)) {
+  const stamp = typeof policy === 'function' ? policy : undefined;
+  const deferred = typeof policy === 'object' ? policy : undefined;
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -32,7 +34,8 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
       if (reading || !visible()) return;
       reading = true;
       const started = generation.current;
-      const isCurrent = () => active && started === generation.current && visible();
+      // A one-shot request belongs to its mounted scope even if it finishes while hidden.
+      const isCurrent = () => active && started === generation.current && (!!deferred || visible());
       try {
         if (stamp && started !== refreshGeneration && (revision.current === await stamp() || !isCurrent())) return;
         const request = load(isCurrent);
@@ -46,10 +49,11 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
         setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
       } finally { reading = false; }
     }
-    void read();
-    const timer = poll ? setInterval(read, POLL_MS) : undefined;
-    return () => { active = false; clearInterval(timer); };
-  }, [load, poll, refresh, setValue, stamp]);
+    if (deferred && !visible()) deferred.add(read);
+    else void read();
+    const timer = poll && !deferred ? setInterval(read, POLL_MS) : undefined;
+    return () => { active = false; deferred?.delete(read); clearInterval(timer); };
+  }, [load, poll, deferred, refresh, setValue, stamp]);
   return {
     value: state?.load === load ? state.value : undefined,
     error: state?.load === load ? state.error : undefined,

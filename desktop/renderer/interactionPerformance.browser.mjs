@@ -442,6 +442,30 @@ if (process.versions.electron) {
     assert.match(await run('child.document.body.textContent'), /Current selection: second/);
     await run(`modelsFor('other', 'codex'); settle()`);
     assert.doesNotMatch(await run('child.document.body.textContent'), /Current selection:/);
+
+    await run(`agentsFor('A'); until(() => child.document.body.textContent.includes('tool-A'))`);
+    models.hide();
+    await run(`until(() => child.document.hidden)`);
+    const settled = await run('editorReads');
+    await run(`agentsFor('B'); settle()`);
+    await run(`agentsFor('C'); tickModels(); settle()`);
+    assert.deepEqual(await run('editorReads'), settled, 'a hidden session switch does not discover tools or models');
+    models.show();
+    await run(`until(() => !child.document.hidden)`);
+    await run(`tickModels(); until(() => child.document.body.textContent.includes('tool-C') && child.document.querySelector('datalist option'))`);
+    await run('tickModels(); settle()');
+    assert.equal(await run('editorReads.catalog'), settled.catalog + 1);
+    assert.equal(await run('editorReads.choices'), settled.choices + 1, 'discovery is not a recurring poll');
+
+    await run(`window.slowTools = Promise.withResolvers(); agentsFor('B'); until(() => slowTools.started)`);
+    await run(`window.failTools = true; agentsFor('C'); until(() => modelButton('Retry'))`);
+    assert.match(await run('child.document.body.textContent'), /tools unavailable/);
+    assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), true);
+    await run(`window.failTools = false; modelButton('Retry').click(); until(() => child.document.body.textContent.includes('tool-C'))`);
+    await run('slowTools.resolve(); settle()');
+    assert.doesNotMatch(await run('child.document.body.textContent'), /tool-B|tools unavailable/);
+    assert.match(await run('child.document.body.textContent'), /tool-C/);
+    assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), false);
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -555,7 +579,7 @@ if (process.versions.electron) {
         window.slowAgents = Promise.withResolvers();
         window.workflows = session => edit(() => preview.render(<WorkflowsScreen session={session} harness="omp"/>));
         window.editors = () => {
-          window.editorReads = {definitions:0, catalog:0, selection:0};
+          window.editorReads = {definitions:0, choices:0, catalog:0, selection:0};
           window.nextDefinitions = Promise.withResolvers();
           window.nextCatalog = Promise.withResolvers();
           window.nextSelection = Promise.withResolvers();
@@ -572,14 +596,19 @@ if (process.versions.electron) {
               if (document.hidden) nextDefinitions.resolve();
               return {agents:[{id:'scout', name:'scout', scope:'user', enabled:true, revision}], problems:[]};
             },
-            async agentDefinitionChoices() { return {tools:[], thinking:[]}; },
+            async agentDefinitionChoices({session}) {
+              editorReads.choices++;
+              if (session === 'B' && window.slowTools) { slowTools.started = true; await slowTools.promise; }
+              if (window.failTools) throw Error('tools unavailable');
+              return {tools:['tool-' + session], thinking:[]};
+            },
             async agentDefinitionDraft(_, ref) {
               return {name:'scout', description:'Search', model:[], thinking:'', tools:[], spawns:[], body:ref.revision};
             },
             async modelsCatalog() {
               editorReads.catalog++;
               if (document.hidden) nextCatalog.resolve();
-              return {models:[], roles:[]};
+              return {models:[{selector:'example:model', name:'Example', provider:'example'}], roles:[]};
             },
             async sessionControls(session) {
               editorReads.selection++;
@@ -627,6 +656,8 @@ if (process.versions.electron) {
         };
         window.modelReads = {full:0, stamp:0};
         window.disk = 'A';
+        window.agentsFor = session => edit(() => preview.render(
+          createPortal(<AgentDefinitionsScreen session={session}/>, child.document.body)));
         window.modelsFor = (session, harness = 'omp') => edit(() => preview.render(
           createPortal(<ModelsScreen session={session} harness={harness} isDetached/>, child.document.body)));
         window.modelButton = label => [...child.document.querySelectorAll('button')].find(button => button.textContent.trim() === label);
