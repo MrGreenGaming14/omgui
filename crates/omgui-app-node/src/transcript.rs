@@ -96,8 +96,7 @@ const PREVIEW_LINES: usize = 5;
 /// one line and keeps its structured preview, not a second copy of the command or patch in its text.
 pub(crate) fn preview(dom: &Dom) -> Value {
     let approvals = collect_approvals(dom);
-    let messages: Vec<Value> = dom.iter().filter_map(|node| project_node(dom, &approvals, node)).collect();
-    tail_lines(messages, PREVIEW_LINES)
+    tail_lines(project_rows(dom, &approvals, false), PREVIEW_LINES)
 }
 
 fn tail_lines(messages: Vec<Value>, mut remaining: usize) -> Value {
@@ -808,6 +807,8 @@ mod tests {
         let reply = at(6).insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Yes").unwrap();
         let ids: Vec<_> = sink.with_dom(project)["messages"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
         assert_eq!(ids, [start, worker, question, reply].map(|id| json!(id.to_string())));
+        let preview = sink.with_dom(preview);
+        assert!(preview.as_array().unwrap().iter().map(|row| &row["id"]).eq(&ids));
     }
 
     #[test]
@@ -841,6 +842,7 @@ mod tests {
         assert_eq!(sink.with_dom(project)["messages"], json!([
             {"id": message.to_string(), "role": "user", "text": "Continue"},
         ]));
+        assert_eq!(sink.with_dom(preview), sink.with_dom(project)["messages"]);
         assert_eq!(sink.with_dom(project_local_chat)["messages"], json!([
             {"id": first.to_string(), "role": "system", "text": "Context compacted\n\nFirst summary"},
             {"id": message.to_string(), "role": "user", "text": "Continue"},
