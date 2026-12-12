@@ -467,6 +467,37 @@ body,
 .composer-send-actions {
   flex: none;
   margin-inline-start: auto;
+  max-inline-size: 100%;
+}
+
+.composer-elapsed {
+  white-space: nowrap;
+  font-size: 0.8125rem;
+}
+
+.composer-area .composer-stop {
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  border-radius: 0.875rem;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--color-text-primary) 16%, transparent),
+    color-mix(in srgb, var(--color-text-secondary) 8%, transparent));
+  box-shadow: inset 0 0 0 var(--border-width) color-mix(in srgb, var(--color-text-primary) 20%, transparent);
+}
+
+@container composer-footer (width >= 32rem) {
+  .conversation-composer > :has(.composer-keyword-field) {
+    padding: var(--spacing-3) var(--spacing-4) var(--spacing-4);
+    row-gap: var(--spacing-5);
+  }
+
+  .conversation-composer :has(> .session-controls) {
+    gap: var(--spacing-3);
+  }
+
+  .conversation-composer .composer-send-actions,
+  .conversation-composer .live-voice {
+    gap: var(--spacing-4);
+  }
 }
 
 .composer-images {
@@ -554,6 +585,32 @@ body,
 .conversation-composer > :has(.composer-keyword-field) {
   border-color: var(--color-border);
   border-radius: var(--radius-page);
+}
+
+.conversation-composer > :has(.composer-glow) {
+  background-color: color-mix(in srgb, var(--color-background-popover) 70%, transparent);
+  background-image: linear-gradient(155deg, rgb(255 255 255 / 0.065), transparent 70%);
+  border-color: color-mix(in srgb, var(--color-text-primary) 16%, transparent);
+  backdrop-filter: blur(var(--spacing-2)) saturate(1.25);
+}
+
+.composer-glow {
+  --bleed: var(--spacing-6);
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: calc(-1 * var(--bleed));
+  inline-size: calc(100% + 2 * var(--bleed));
+  block-size: calc(100% + 2 * var(--bleed));
+  max-inline-size: none;
+  opacity: 0.9;
+}
+
+.conversation-composer:focus-within .composer-glow { opacity: 1; }
+.composer-glow[data-state='waiting'] { opacity: 0.55; }
+
+@media (forced-colors: active) {
+  .composer-glow { display: none; }
 }
 
 .conversation-composer > :has(.composer-keyword-field):is(:hover, :focus-within) {
