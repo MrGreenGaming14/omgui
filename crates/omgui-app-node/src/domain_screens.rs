@@ -12,7 +12,7 @@ use omgui_settings::models::{
     models_yml::APIS,
     selector::{Selector, THINKING_LEVELS},
     settings::{CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OverrideField, OVERRIDE_FIELDS, Section},
-    workflows::{self, ManagedFields, RuleBlock, RoutingNote, Rules, Workflow, WorkflowSnapshot},
+    workflows::{self, ManagedFields, RuleBlock, RoutingNote, Rules, Workflow},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -455,9 +455,7 @@ pub(crate) fn file_revision<const N: usize>(files: [&omgui_util::fs::Snapshot; N
     hex_digest(hash.finalize())
 }
 
-fn workflow_json(items: Vec<Workflow>, snapshot: &WorkflowSnapshot, known: Option<String>) -> Result<String> {
-    let revision = file_revision(snapshot.files());
-    if known.as_ref() == Some(&revision) { return encode(Value::Null); }
+fn workflow_json(items: Vec<Workflow>, revision: String) -> Result<String> {
     let workflows = items.into_iter().map(|workflow| WorkflowInput {
         role: workflow.role,
         models: workflow.models.iter().map(ToString::to_string).collect(),
@@ -497,8 +495,16 @@ fn workflow_input(input: WorkflowInput, previous: Option<&str>) -> Result<Workfl
 pub(crate) async fn workflow_definitions(data_dir: String, known: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let backend = models_backend(&lease).await?;
-    let (items, snapshot) = backend.load_workflows().await.map_err(|err| operation_error("Read workflows", err))?;
-    workflow_json(items, &snapshot, known)
+    let files = backend.files().await.map_err(|err| operation_error("Read workflows", err))?;
+    let mut revision = String::new();
+    let listing = workflows::WorkflowFiles::new(&files).load_if(|snapshot| {
+        revision = file_revision(snapshot.files());
+        known.as_ref() != Some(&revision)
+    }).map_err(|err| operation_error("Read workflows", err))?;
+    match listing {
+        Some((items, _)) => workflow_json(items, revision),
+        None => encode(Value::Null),
+    }
 }
 
 #[napi]
@@ -520,7 +526,7 @@ pub(crate) async fn workflow_edit(data_dir: String, revision: String, input: Str
         WorkflowChange::Delete { role } => backend.delete_workflow(&role, &snapshot).await,
     }.map_err(|err| operation_error("Save workflows", err))?;
     let (items, snapshot) = backend.load_workflows().await.map_err(|err| operation_error("Read saved workflows", err))?;
-    workflow_json(items, &snapshot, None)
+    workflow_json(items, file_revision(snapshot.files()))
 }
 
 #[cfg(test)]

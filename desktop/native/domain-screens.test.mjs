@@ -495,6 +495,28 @@ test('switching omp to identical workflow files invalidates the draft and pendin
   assert.notEqual((await read(absent.revision)).revision, absent.revision);
 });
 
+test('roles stay independent of a rules outage and workflows recover the missed selector', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const rules = join(agentDir, 'RULES.md');
+  const config = join(agentDir, 'config.yml');
+  const roles = revision => native.preferencesModelRoles(data, revision).then(JSON.parse);
+  const flows = revision => native.workflowDefinitions(data, revision).then(JSON.parse);
+  const [inventory, listing] = await Promise.all([roles(null), flows(null)]);
+  await writeFile(rules, '<!-- omp-gui:workflow RESEARCH -->\n');
+  await writeFile(config, 'modelRoles:\n  RESEARCH: test/large\n');
+  const [updated] = await Promise.all([roles(inventory.revision),
+    assert.rejects(flows(listing.revision), /Read workflows:.*workflow start marker has no end marker/)]);
+  assert.deepEqual(updated.roles.find(row => row.role === 'RESEARCH').candidates, ['test/large']);
+  await rm(rules);
+  const [hit, recovered] = await Promise.all([roles(updated.revision), flows(listing.revision)]);
+  assert.equal(hit, null);
+  assert.deepEqual(recovered.workflows, [{role: 'RESEARCH', models: ['test/large'], rules: {kind: 'none'}}]);
+  await writeFile(rules, '# External change\n');
+  assert.equal(await roles(updated.revision), null);
+  assert.notEqual((await flows(recovered.revision)).revision, recovered.revision);
+  await assert.rejects(native.workflowEdit(data, recovered.revision, JSON.stringify({kind: 'delete', role: 'RESEARCH'})), /Changed on disk/);
+});
+
 test('a config change and undo during workflow load cannot pin the wrong selectors for a notes edit', unsupported, async t => {
   const {data, agentDir} = await fixture(t);
   const config = join(agentDir, 'config.yml');
@@ -507,16 +529,19 @@ When the active model role is \`RESEARCH\`, operate in Research Mode.
 Original notes.
 <!-- /omp-gui:workflow -->
 `);
+  const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
+  const before = await read(null);
   // Replace each pipe before EOF so successive opens see A, B, then the original file A.
   const run = promisify(execFile);
-  await rename(config, join(agentDir, 'original'));
-  await run('mkfifo', ['config.yml', 'next'], {cwd: agentDir});
-  const writer = run('sh', ['-ec', `
-    { mv next config.yml; printf '%s' "$1"; } >config.yml
-    { mv original config.yml; printf '%s' "$2"; } >config.yml
-  `, 'sh', original, original.replace('RESEARCH: test/small', 'RESEARCH: test/large')], {cwd: agentDir, timeout: 10000});
-  const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
-  await Promise.all([writer, assert.rejects(read(null), /Read workflows:.*config\.yml changed on disk/)]);
+  for (const revision of [null, before.revision]) {
+    await rename(config, join(agentDir, 'original'));
+    await run('mkfifo', ['config.yml', 'next'], {cwd: agentDir});
+    const writer = run('sh', ['-ec', `
+      { mv next config.yml; printf '%s' "$1"; } >config.yml
+      { mv original config.yml; printf '%s' "$2"; } >config.yml
+    `, 'sh', original, original.replace('RESEARCH: test/small', 'RESEARCH: test/large')], {cwd: agentDir, timeout: 10000});
+    await Promise.all([writer, assert.rejects(read(revision), /Read workflows:.*config\.yml changed on disk/)]);
+  }
 
   const recovered = await read(null);
   assert.equal(await read(recovered.revision), null);

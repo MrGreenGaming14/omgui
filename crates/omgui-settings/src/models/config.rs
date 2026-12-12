@@ -45,8 +45,8 @@ impl OmpConfig {
         Ok(Self { doc, snapshot, touched: Vec::new() })
     }
 
-    pub(super) fn load_roles_snapshot(path: &Path) -> Result<(Vec<RoleAssignment>, Snapshot)> {
-        let config = Self::load(path)?;
+    pub(super) fn roles_from_snapshot(snapshot: Snapshot) -> Result<(Vec<RoleAssignment>, Snapshot)> {
+        let config = Self::from_snapshot(snapshot)?;
         config.snapshot.ensure_current()?;
         Ok((config.model_roles()?, config.snapshot))
     }

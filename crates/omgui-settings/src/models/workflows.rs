@@ -305,14 +305,25 @@ impl WorkflowFiles {
     pub fn new(files: &OmpFiles) -> Self { Self { config: files.config(), rules: files.agent_dir.join("RULES.md") } }
 
     pub fn load(&self) -> Result<(Vec<Workflow>, WorkflowSnapshot)> {
+        Ok(self.load_if(|_| true)?.expect("unconditional workflow load"))
+    }
+
+    pub fn load_if(&self, needed: impl FnOnce(&WorkflowSnapshot) -> bool) -> Result<Option<(Vec<Workflow>, WorkflowSnapshot)>> {
+        // A broken RULES.md must still fail before we attempt to open config.yml.
         let rules = Snapshot::load(&self.rules).with_context(|| self.rules.display())?;
         let parsed = parse(rules.text()?)?;
-        let (roles, config) = OmpConfig::load_roles_snapshot(&self.config)?;
+        let config = Snapshot::load(&self.config).with_context(|| self.config.display())?;
+        let snapshot = WorkflowSnapshot { config, rules };
+        if !needed(&snapshot) {
+            snapshot.config.ensure_current()?;
+            return Ok(None);
+        }
+        let (roles, config) = OmpConfig::roles_from_snapshot(snapshot.config)?;
         let workflows = roles.into_iter().map(|assignment| {
             let rules = parsed.blocks.iter().find(|b| b.role == assignment.role).map_or(Rules::None, |b| b.rules.clone());
             Workflow { role: assignment.role, models: assignment.candidates, rules }
         }).collect();
-        Ok((workflows, WorkflowSnapshot { config, rules }))
+        Ok(Some((workflows, WorkflowSnapshot { config, ..snapshot })))
     }
 
     fn check_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<()> {
