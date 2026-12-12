@@ -96,10 +96,18 @@ fn search(sessions: &LiveSessions, caller: &str, args: SearchArgs) -> Result<Too
     };
     let wanted = |id: &String| args.sessions.as_ref().map_or(id != caller, |only| only.contains(id));
     let (mut hits, mut total) = (Vec::new(), 0);
-    for (info, dom) in sessions.project(&project)? {
-        if !wanted(&info.id) || (!args.include_excluded && is_excluded(&dom)) {
-            continue;
-        }
+    let mut members = sessions.library.project_members(Some(&project))?;
+    members.retain(|info| wanted(&info.id));
+    members.sort_unstable_by(|a, b| b.created.cmp(&a.created).then_with(|| a.id.cmp(&b.id)));
+    for info in members {
+        // Search outside the writer lock, holding just the current history.
+        // Recheck identity and scope since the catalog read preceded this load.
+        let Ok(Some(dom)) = sessions.load(&info.id).inspect_err(|error| {
+            tracing::warn!(session = %info.id, %error, "skipping an unreadable session journal");
+        }) else { continue };
+        if dom.root().and_then(|r| r.str_attr(attr::ID)) != Some(info.id.as_str())
+            || session_project(&dom).as_ref() != Some(&project) || (!args.include_excluded && is_excluded(&dom)) { continue; }
+        let mut title = None;
         for node in dom.iter() {
             let Some(snippet) = matches(&args, kind, &needles, &dom, node) else { continue };
             total += 1;
@@ -107,7 +115,8 @@ fn search(sessions: &LiveSessions, caller: &str, args: SearchArgs) -> Result<Too
                 let mut path: Vec<String> = dom.ancestors(node.id).map(label).collect();
                 path.reverse();
                 let path = path.join(" > ");
-                hits.push(json!({"session": info.id, "session_title": info.title, "node": node.id.0, "element": node.kind.as_str(), "snippet": snippet, "path": path}));
+                let title = title.get_or_insert_with(|| omgui_contracts_base::session::title(&dom));
+                hits.push(json!({"session": info.id, "session_title": title, "node": node.id.0, "element": node.kind.as_str(), "snippet": snippet, "path": path}));
             }
         }
     }
@@ -134,17 +143,19 @@ fn matches(args: &SearchArgs, kind: Option<ElementKind>, needles: &[String], dom
         let shown = if text.is_empty() { node.str_attr(attr::TITLE).unwrap_or_default() } else { text };
         return Some(format!("{prefix}{}", one_line(clip(shown, BEFORE + AFTER))).trim_end().to_owned());
     }
-    let scope: Vec<&Node> = if kind.is_some() { dom.descendants(node.id).collect() } else { vec![node] };
+    let scope = std::iter::once(node).chain(kind.into_iter().flat_map(|_| dom.descendants(node.id).skip(1)));
     let mut found = vec![false; needles.len()];
     let mut snippet = None;
-    for field in scope.iter().flat_map(|n| std::iter::once(shared_text(n.kind, &n.attrs, &n.text)).chain(
+    for field in scope.flat_map(|n| std::iter::once(shared_text(n.kind, &n.attrs, &n.text)).chain(
         n.attrs.iter().filter(|(name, _)| is_shared_field(n.kind, name, true)).flat_map(|(_, value)| strings(value)))) {
-        let (lower, origin) = fold(field);
+        let lower: String = field.chars().flat_map(char::to_lowercase).collect();
         for (i, needle) in needles.iter().enumerate() {
             if let Some(at) = lower.find(needle.as_str()) {
                 found[i] = true;
-                let back = |at: usize| origin[at.min(origin.len() - 1)];
-                snippet.get_or_insert_with(|| window(field, back(at), back(at + needle.len())));
+                snippet.get_or_insert_with(|| {
+                    let back = |at| if field.is_ascii() { at } else { original_offset(field, at) };
+                    window(field, back(at), back(at + needle.len()))
+                });
             }
         }
         if found.iter().all(|f| *f) {
@@ -153,14 +164,16 @@ fn matches(args: &SearchArgs, kind: Option<ElementKind>, needles: &[String], dom
     }
     None
 }
-fn fold(text: &str) -> (String, Vec<usize>) {
-    let (mut lower, mut origin) = (String::with_capacity(text.len()), Vec::with_capacity(text.len() + 1));
+
+// Only a displayed match needs source offsets. Case folding can expand a
+// character, so a byte offset inside the expansion maps to its start.
+fn original_offset(text: &str, mut offset: usize) -> usize {
     for (at, ch) in text.char_indices() {
-        ch.to_lowercase().for_each(|low| lower.push(low));
-        origin.resize(lower.len(), at);
+        let width: usize = ch.to_lowercase().map(char::len_utf8).sum();
+        if offset < width { return at; }
+        offset -= width;
     }
-    origin.push(text.len());
-    (lower, origin)
+    text.len()
 }
 
 fn strings(value: &Value) -> impl Iterator<Item = &str> {

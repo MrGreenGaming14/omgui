@@ -163,7 +163,7 @@ struct Todo {
 }
 
 fn respond(id: Json, result: Json) -> Json {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+    super::DIALECT.framing.response(id, "", Ok(result))
 }
 
 fn cancelled(id: Json) -> Json {
@@ -171,15 +171,7 @@ fn cancelled(id: Json) -> Json {
 }
 
 /// A delegated child's scratch folder, removed when the session closes (or the mapper is dropped).
-pub(crate) struct Scratch(PathBuf);
-
-impl Scratch {
-    /// A mapper's scratch folder for a delegated child with a private folder.
-    fn for_config(config: &SessionConfig) -> Option<Self> {
-        let private = config.private_dir.as_ref().filter(|_| config.delegated_access.is_some())?;
-        Some(Self(private.join("tmp")))
-    }
-}
+struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -203,7 +195,7 @@ pub struct AcpMapper {
     decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
     replay: bool,
     pub(super) host: Arc<Host>,
-    pub(super) scratch: Option<Scratch>,
+    scratch: Option<Scratch>,
     /// Reports the model usage of this session's harness, when it can be read; only Antigravity has one.
     pub(super) usage: Option<Recorder>,
     /// A delegated child may read the client's files but never write them or run client terminals.
@@ -218,31 +210,10 @@ impl AcpMapper {
         Self { ledger, turn, model, native: None, mode_id: None, mode_updates: 0, caller_mode: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
     }
 
-    /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
-    pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
-        self.scratch = Scratch::for_config(config);
-    }
-
-    /// Reports this session's model usage after each turn, when the harness can say what it used.
-    pub(crate) fn attach_usage(&mut self, usage: Option<Recorder>) {
-        self.usage = usage;
-    }
-
-    /// Tells the usage recorder which harness version writes its database, once `initialize` reports it.
-    pub(crate) fn usage_version(&mut self, version: Option<&str>) {
-        if let Some(usage) = self.usage.as_mut() {
-            usage.set_version(version);
-        }
-    }
-
-    /// Applies the delegated policy after setup verifies the version, mode and session id.
-    pub(crate) fn arm_policy(&mut self, config: &SessionConfig) {
-        self.policy = Policy::for_config(config);
-    }
-
-    /// Records why a session runs at Ask policy; the policy itself stays disarmed.
-    pub(crate) fn unverified_notice(&self, w: &DomWriter, notice: &str) -> Result<()> {
-        w.ext(self.root(), HARNESS, "notice", notice).map(drop)
+    pub(crate) fn with_antigravity(mut self, config: &SessionConfig) -> Self {
+        self.scratch = config.private_dir.as_ref().filter(|_| self.delegated).map(|dir| Scratch(dir.join("tmp")));
+        self.usage = Recorder::for_config(config);
+        self
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {
@@ -374,9 +345,9 @@ impl AcpMapper {
     }
 
     pub(crate) fn closed(&mut self, w: &DomWriter, shutdown: bool) -> Result<Vec<Json>> {
-        let frames = self.end_turn(w, TurnEnd::Closed { shutdown })?;
-        self.ledger.close();
-        Ok(frames)
+        self.scratch = None;
+        self.host.release_all();
+        self.end_turn(w, TurnEnd::Closed { shutdown })
     }
 
     pub(crate) fn session_update(&mut self, w: &DomWriter, params: &Json) -> Result<()> {
@@ -395,7 +366,7 @@ impl AcpMapper {
         // Replayed history is already in the DOM, except the command inventory:
         // it describes the session's current state, so a resumed session keeps
         // the commands the agent re-advertises during `session/load`.
-        if self.replay && update["sessionUpdate"] != COMMANDS { Ok(()) } else { self.update(w, update.clone()) }
+        if self.replay && update["sessionUpdate"] != COMMANDS { Ok(()) } else { self.update(w, update) }
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {
@@ -461,25 +432,26 @@ impl AcpMapper {
         Ok(frames)
     }
 
-    fn update(&mut self, w: &DomWriter, mut update: Json) -> Result<()> {
-        let kind = update["sessionUpdate"].as_str().unwrap_or("malformed").to_owned();
-        let parsed = match Update::deserialize(&update) {
+    fn update(&mut self, w: &DomWriter, update: &Json) -> Result<()> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or("malformed");
+        let parsed = match Update::deserialize(update) {
             Ok(parsed) => parsed,
-            Err(e) => return self.ext_here(w, &kind, &format!("{e}: {update}")),
+            Err(e) => return self.ext_here(w, kind, &format!("{e}: {update}")),
         };
         match parsed {
-            Update::AgentMessageChunk { content, message_id } => self.chunk(w, MessageKind::Text, &content, message_id, &update),
-            Update::AgentThoughtChunk { content, message_id } => self.chunk(w, MessageKind::Thinking, &content, message_id, &update),
+            Update::AgentMessageChunk { content, message_id } => self.chunk(w, MessageKind::Text, &content, message_id, update),
+            Update::AgentThoughtChunk { content, message_id } => self.chunk(w, MessageKind::Thinking, &content, message_id, update),
             Update::ToolCall(call) | Update::ToolCallUpdate(call) if self.turn_node().is_some() => self.tool_call(w, call).map(drop),
             Update::Plan { entries } => self.plan(w, entries),
             Update::CurrentModeUpdate { current_mode_id } => self.mode_changed(w, &current_mode_id),
             Update::ConfigOptionUpdate { config_options } => self.config_changed(w, config_options),
             Update::SessionInfoUpdate { title: Some(title) } => w.set(self.root(), attr::TITLE, title),
             Update::Other => {
+                let mut update = update.clone();
                 update.as_object_mut().map(|o| o.remove("sessionUpdate"));
-                self.ext_here(w, &kind, &update)
+                self.ext_here(w, kind, &update)
             }
-            _ => self.ext_here(w, &kind, &update),
+            _ => self.ext_here(w, kind, update),
         }
     }
 

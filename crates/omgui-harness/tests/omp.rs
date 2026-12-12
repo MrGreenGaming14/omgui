@@ -375,6 +375,76 @@ fn native_import_times_calls_from_omp_start_and_result_stamps() {
 }
 
 #[test]
+fn omp_narration_is_visible_in_place_but_replays_as_signed_thinking() {
+    let update = |event: Value| json!({"type":"message_update","messageId":"m",
+        "message":{"role":"assistant"},"assistantMessageEvent":event});
+    let (mut mapper, sink) = feed_into(Mapper::new, &[
+        json!({"$":"send","id":"p","text":"Check the scores"}),
+        update(json!({"type":"thinking_start","contentIndex":0})),
+        update(json!({"type":"thinking_end","contentIndex":0,"content":"Check the totals.",
+            "block":{"type":"thinking","narration":false}})),
+        update(json!({"type":"thinking_start","contentIndex":1})),
+        update(json!({"type":"thinking_delta","contentIndex":1,"delta":"Wave 3 is done."})),
+    ]);
+    let id = sink.with_dom(|dom| dom.iter().find(|n| n.text == "Wave 3 is done." && n.is_thinking()).unwrap().id);
+    let w = DomWriter::new(&sink);
+    let end = update(json!({"type":"thinking_end","contentIndex":1,"content":"Wave 3 is done.",
+        "block":{"type":"thinking","narration":true,"thinkingSignature":"signed-update"}}));
+    mapper.apply(Input::Frame(Incoming::from_json(end)), &w).unwrap();
+    sink.with_dom(|dom| assert!(!dom.get(id).unwrap().is_thinking()));
+    for frame in [
+        json!({"type":"message_end","messageId":"m","message":{"role":"assistant"}}),
+        json!({"type":"tool_execution_start","toolCallId":"run","toolName":"read","args":{}}),
+        json!({"type":"tool_execution_end","toolCallId":"run","toolName":"read","result":{"content":[]}}),
+        json!({"type":"prompt_result","id":"p","agentInvoked":true,"status":"completed"}),
+    ] {
+        mapper.apply(Input::Frame(Incoming::from_json(frame)), &w).unwrap();
+    }
+    let check = |dom: &Dom| {
+        let turn = dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap();
+        let rows: Vec<_> = dom.children(turn.id).filter(|n| n.str_attr(attr::ROLE) == Some("assistant") || n.kind == ElementKind::Call)
+            .map(|n| (n.kind, n.text.as_str(), n.is_thinking())).collect();
+        assert_eq!(rows, [(ElementKind::Message, "Check the totals.", true),
+            (ElementKind::Message, "Wave 3 is done.", false), (ElementKind::Call, "", false)]);
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let reopened = reopen_journal(&sink, dir.path());
+    check(&reopened);
+    let path = dir.path().join("live.jsonl");
+    OmpNative::export(&reopened, &path).unwrap();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let answer = raw.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["message"]["role"] == "assistant").unwrap();
+    assert_eq!(answer["message"]["content"][1], json!({"type":"thinking","thinking":"Wave 3 is done.",
+        "narration":true,"thinkingSignature":"signed-update"}));
+    let imported = MemorySink::new();
+    OmpNative::import(&path, &imported).unwrap();
+    imported.with_dom(check);
+    OmpNative::export(&imported.dom(), &path).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+}
+
+#[test]
+fn omp_narration_uses_the_matching_full_update_or_unfinished_message_block() {
+    let update = |event: Value| json!({"type":"message_update","messageId":"m",
+        "message":{"role":"assistant"},"assistantMessageEvent":event});
+    let (_, dom) = feed(Mapper::new, &[
+        update(json!({"type":"thinking_start","contentIndex":0})),
+        update(json!({"type":"thinking_end","contentIndex":0,"content":"Ordinary thought"})),
+        update(json!({"type":"thinking_start","contentIndex":1})),
+        update(json!({"type":"thinking_end","contentIndex":1,"content":"First update",
+            "partial":{"content":[{"type":"thinking"},{"type":"thinking","narration":true}]}})),
+        update(json!({"type":"thinking_start","contentIndex":2})),
+        update(json!({"type":"thinking_delta","contentIndex":2,"delta":"Second update"})),
+        json!({"type":"message_end","messageId":"m","message":{"role":"assistant","content":[
+            {"type":"thinking"},{"type":"thinking","narration":true},{"type":"thinking","narration":true}]}}),
+    ]);
+    for (text, thinking) in [("Ordinary thought", true), ("First update", false), ("Second update", false)] {
+        assert_eq!(dom.iter().find(|n| n.text == text).unwrap().is_thinking(), thinking, "{text}");
+    }
+}
+
+#[test]
 fn omp_exported_live_history_keeps_the_response_and_resume_models() {
     let (_, dom) = feed(Mapper::new, &[
         json!({"$":"send", "id":"p", "text":"What is two plus two?"}),
@@ -3267,9 +3337,21 @@ fn run_details_unrelated_tool_end_enriches_nothing_and_opens_no_turn() {
     assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 0, "an unrelated result must not synthesize a blank turn");
 }
 
+fn reopen_journal(sink: &MemorySink, path: &Path) -> Dom {
+    use omgui_bus::{JournalOptions, Store};
+    let store = Store::new(path, JournalOptions { snapshot_every: 2, keep_snapshots: 2 }).unwrap();
+    let journal = store.create("s").unwrap();
+    let mut saved = Dom::new();
+    for patch in sink.patches() {
+        saved.apply(&patch).unwrap();
+        journal.append_applied(&patch, &saved).unwrap();
+    }
+    journal.close().unwrap();
+    store.open("s").unwrap().load().unwrap()
+}
+
 #[test]
 fn run_details_and_sparse_final_usage_reopen_from_the_gui_journal() {
-    use omgui_bus::{JournalOptions, Store};
     let frames = [
         lifecycle("observed", "started", &[]),
         progress(0, "observed", "running", &[], &[("currentTool", json!("read"))]),
@@ -3280,16 +3362,7 @@ fn run_details_and_sparse_final_usage_reopen_from_the_gui_journal() {
     sink.commit(Draft::insert(mapper.session(), ElementKind::Job,
         [(attr::KIND, "subagent"), (attr::ID, "legacy"), (attr::STATUS, "done")], "")).unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::new(temp.path(), JournalOptions { snapshot_every: 2, keep_snapshots: 2 }).unwrap();
-    let journal = store.create("s").unwrap();
-    let mut saved = Dom::new();
-    for patch in sink.patches() {
-        saved.apply(&patch).unwrap();
-        journal.append_applied(&patch, &saved).unwrap();
-    }
-    journal.close().unwrap();
-
-    let dom = store.open("s").unwrap().load().unwrap();
+    let dom = reopen_journal(&sink, temp.path());
     let (observed, detail) = details(&dom, "observed");
     assert_eq!(observed.str_attr(attr::STATUS), Some("done"));
     assert_eq!(detail.assignment.as_deref(), Some("Check reported totals"));

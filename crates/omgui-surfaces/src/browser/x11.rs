@@ -96,23 +96,23 @@ impl X11Capture {
             return Err(x11(format!("GetImage sent {} bytes for {width}x{height}", data.len())));
         }
         to_rgba(&mut data, self.layout);
-        let full = Bytes::from(data);
 
         let band = match &self.previous {
             Some((w, h, previous)) if !keyframe && (*w, *h) == (width, height) => {
-                let Some(band) = changed_rows(previous, &full, width) else { return Ok(None) };
+                let Some(band) = changed_rows(previous, &data, width) else { return Ok(None) };
                 Some(band)
             }
             _ => None,
         };
-        self.previous = Some((width, height, full.clone()));
+        let full = Bytes::from(data);
         let (region, keyframe, data) = match band {
             Some((first, last)) if first > 0 || last + 1 < height => {
                 let rows = first as usize * row..(last as usize + 1) * row;
                 (Rect { x: 0, y: first, width, height: last + 1 - first }, false, full.slice(rows))
             }
-            _ => (Rect { x: 0, y: 0, width, height }, true, full),
+            _ => (Rect { x: 0, y: 0, width, height }, true, full.clone()),
         };
+        self.previous = Some((width, height, full));
         let (seq, captured_us, input_seq, encoding) = (0, 0, 0, Encoding::Rgba);
         Ok(Some(Frame { seq, captured_us, input_seq, width, height, region, encoding, keyframe, data }))
     }
@@ -209,7 +209,7 @@ impl CaptureTarget {
                     let demand = self.demand.locked();
                     let Some(feed) = &demand.feed else { return };
                     if !demand.baseline {
-                        feed.publish(Frame { captured_us, input_seq, ..frame });
+                        feed.publish_live(Frame { captured_us, input_seq, ..frame });
                     }
                 }
                 Ok(None) => {}

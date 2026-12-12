@@ -108,7 +108,7 @@ impl Runtime<'_> {
     pub(super) fn observed_working(&self, id: &str, session: &sessions::Session, dom: &Dom) -> bool {
         self.state.observed.get(id).is_some_and(|cursor| {
             cursor.seq == Some(dom.seq())
-                && session.writer.as_ref().is_some_and(|writer| Arc::as_ptr(writer) == cursor.writer.as_ptr())
+                && Arc::as_ptr(&session.writer) == cursor.writer.as_ptr()
                 && cursor.waiting.is_empty()
                 && cursor.turn.is_none_or(|(turn, _)| dom.get(turn).and_then(|node| node.str_attr(attr::STATUS)) != Some(TurnStatus::Waiting.as_str()))
         })
@@ -175,7 +175,11 @@ impl Effects {
         Self(vec![Box::new(move |app| Box::pin(run(app)))])
     }
     pub fn batch(effects: impl IntoIterator<Item = Self>) -> Self {
-        Self(effects.into_iter().flat_map(|effect| effect.0).collect())
+        effects.into_iter().fold(Self::none(), |mut batch, next| {
+            if batch.0.is_empty() { return next; }
+            batch.0.extend(next.0);
+            batch
+        })
     }
     pub fn launch(self, app: &Application) {
         if self.0.is_empty() { return; }
@@ -263,6 +267,7 @@ impl Application {
     /// Start the board, journal and tool listeners on the current Tokio runtime.
     /// Repeated calls share one listener; an Application dropped by its owner does not keep it alive.
     pub fn start_orchestration(&self) {
+        if self.0.orchestration.executor.get().is_some() { return; }
         let Ok(executor) = Handle::try_current() else { return; };
         let boards = match self.orchestration_boards() {
             Ok(boards) => boards,
@@ -520,7 +525,7 @@ impl Application {
     fn orchestration_closed(&self, session: &str) {
         self.with_orchestration(|runtime| {
             if self.binding(session).is_some() { return; }
-            changed(runtime, Change::Closed(SessionId::from(session)));
+            changed(runtime, &SessionId::from(session), Change::Closed);
         });
     }
 
@@ -534,14 +539,13 @@ impl Application {
                 None => runtime.state.observed.entry(session.to_owned()).or_insert_with(|| Cursor::new(&writer, &marker)),
             };
             let same_binding = Arc::ptr_eq(&cursor.revision, &marker);
-            if !same_binding {
-                if cursor.writer.as_ptr() != Arc::as_ptr(&writer) {
-                    *cursor = Cursor::new(&writer, &marker);
-                } else {
-                    cursor.revision = marker;
-                }
-            } else if revision.zip(cursor.seq).is_some_and(|(emitted, observed)| observed >= emitted) { return; }
-            let id = SessionId::from(session);
+            if same_binding {
+                if revision.zip(cursor.seq).is_some_and(|(emitted, observed)| observed >= emitted) { return; }
+            } else if cursor.writer.as_ptr() == Arc::as_ptr(&writer) {
+                cursor.revision = marker;
+            } else {
+                *cursor = Cursor::new(&writer, &marker);
+            }
             let first = cursor.seq.is_none();
             let Some(changes) = writer.with_dom(|dom| {
                 let previous_seq = cursor.seq.replace(dom.seq());
@@ -552,7 +556,7 @@ impl Application {
                 if same_binding && previous_seq.is_some_and(|seq| seq >= cursor.revision.load(Ordering::Relaxed)) {
                     return Some(changes);
                 }
-                if first { changes.push(Change::Loaded(id.clone())); }
+                if first { changes.push(Change::Loaded); }
                 let previous = cursor.turn;
                 cursor.turn = None;
                 for node in sessions::turns(dom) {
@@ -560,19 +564,22 @@ impl Application {
                     cursor.turn = Some((node.id, open));
                     if first || previous.is_some_and(|(last, _)| node.id < last) { continue; }
                     let new = previous.is_none_or(|(last, _)| node.id > last);
-                    if new { changes.push(Change::TurnStarted { session: id.clone() }); }
+                    if new { changes.push(Change::TurnStarted); }
                     if !open && (new || previous.is_some_and(|(_, was_open)| was_open))
                         && let Some(status) = node.str_attr(attr::STATUS).and_then(TurnStatus::parse)
                     {
-                        changes.push(Change::TurnEnded { session: id.clone(), turn: node.id, status });
+                        changes.push(Change::TurnEnded { turn: node.id, status });
                     }
                 }
-                let waiting: HashSet<_> = dom.iter().filter(|node| node.is_waiting_decision()).map(|node| node.id).collect();
-                changes.extend(waiting.difference(&cursor.waiting).map(|&decision| Change::DecisionWaiting { session: id.clone(), decision }));
-                if cursor.waiting.difference(&waiting).next().is_some() {
-                    changes.push(Change::DecisionAnswered);
+                let previous = cursor.waiting.len();
+                cursor.waiting.retain(|id| dom.get(*id).is_some_and(|node| node.is_waiting_decision()));
+                let answered = cursor.waiting.len() != previous;
+                for node in dom.waiting_decisions() {
+                    if cursor.waiting.insert(node.id) {
+                        changes.push(Change::DecisionWaiting(node.id));
+                    }
                 }
-                cursor.waiting = waiting;
+                if answered { changes.push(Change::DecisionAnswered); }
                 Some(changes)
             }) else { return; };
             if let Some((turn, open)) = cursor.turn
@@ -580,10 +587,14 @@ impl Application {
             {
                 runtime.state.sent.remove(session);
             }
-            for change in changes { changed(runtime, change); }
+            let id = SessionId::from(session);
+            for change in changes { changed(runtime, &id, change); }
             // Text can change a child question. Keep journal effects and global retries
             // even when the set of turns and waiting decisions was unchanged.
-            if !first { changed(runtime, Change::Journal(id.clone())); }
+            if !first {
+                let decisions = child_decisions::changed(runtime, session);
+                runtime.launch(decisions);
+            }
             release(runtime, &id);
         });
     }
@@ -602,16 +613,25 @@ impl Application {
     }
 }
 
-fn changed(runtime: &mut Runtime<'_>, change: Change) {
-    let effects = super::changed(runtime, &change);
-    let jam = jam::changed(runtime, &change);
-    runtime.launch(Effects::batch([effects, jam]));
+fn changed(runtime: &mut Runtime<'_>, id: &SessionId, change: Change) {
+    // Loading refreshes questions before joining a board or finishing an existing turn.
+    let decisions = if matches!(change, Change::Loaded) { child_decisions::changed(runtime, id.as_str()) } else { Effects::none() };
+    runtime.state.interop.session_tools.notify();
+    let effects = match change {
+        Change::Loaded => super::finish_turn(runtime, id.as_str(), None),
+        Change::TurnEnded { turn, .. } => super::finish_turn(runtime, id.as_str(), Some(turn)),
+        Change::Closed => super::release_ready(runtime),
+        Change::DecisionAnswered => return,
+        _ => Effects::none(),
+    };
+    let jam = jam::changed(runtime, id, change);
+    runtime.launch(Effects::batch([decisions, effects, jam]));
 }
 
 fn release(runtime: &mut Runtime<'_>, id: &SessionId) {
     let incident = jam::incidents::release(runtime, id);
-    let result = super::release_ready(runtime, id);
-    let notice = jam::runner::release(runtime, id).unwrap_or_else(|| jam::release(runtime, id));
+    let result = super::release_ready(runtime);
+    let notice = jam::release(runtime, id);
     let pings = jam::pings::release_blocked(runtime, id);
     runtime.launch(Effects::batch([incident, result, notice, pings]));
 }

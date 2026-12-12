@@ -132,6 +132,23 @@ async fn project_tools_only_search_filter_and_render_shared_fields() {
 }
 
 #[tokio::test]
+async fn project_search_maps_expanding_case_folds_and_keeps_session_order() {
+    let env = env();
+    open(&env, "reader", Some("p"), "/work", 1);
+    for (id, at) in [("z", 2), ("a", 2), ("latest", 3)] {
+        let writer = open(&env, id, Some("p"), "/work", at);
+        turn(&writer, &format!("{}İstanbul café{}", "界".repeat(40), "界".repeat(60)), "done", 4);
+    }
+    env.library.close("latest").unwrap();
+    let result = tool(&env, "reader", PROJECT_SEARCH, json!({"query":"CAFÉ", "limit":2})).await.unwrap();
+    let page: Json = serde_json::from_str(&result).unwrap();
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["hits"][0]["session"], "latest");
+    assert_eq!(page["hits"][1]["session"], "a");
+    assert_eq!(page["hits"][0]["snippet"], format!("…{}İstanbul café{}…", "界".repeat(17), "界".repeat(40)));
+}
+
+#[tokio::test]
 async fn tools_search_and_read_the_callers_project() {
     let env = env();
     let a = open(&env, "a", Some("omgui"), "/w", 100);

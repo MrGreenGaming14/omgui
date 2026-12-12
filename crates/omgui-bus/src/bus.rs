@@ -1,5 +1,5 @@
 use crate::{NodeKey, SessionId};
-use omgui_core::{Dom, Draft, NodeId, Op, Patch, PatchSink};
+use omgui_core::{Dom, Draft, NodeId, Op, Patch, PatchSink, TextUpdate};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Result, fail};
 use std::collections::VecDeque;
@@ -265,6 +265,13 @@ impl PatchSink for SessionWriter {
         let mut inner = self.writable()?;
         let patch = inner.dom.prepare(draft, ts);
         inner.write(patch)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        let mut inner = self.writable()?;
+        let Some(draft) = update.draft(&inner.dom, node)? else { return Ok(None) };
+        let patch = inner.dom.prepare(draft, ts);
+        Ok(Some(inner.write(patch)?.seq))
     }
 }
 

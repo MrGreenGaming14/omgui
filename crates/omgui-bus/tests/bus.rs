@@ -1,5 +1,5 @@
 use omgui_bus::{Authorize, Event, JournalOptions, Listing, NodeKey, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, Role, Value, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
 use omgui_util::error::{Errc, Result, fail};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,30 @@ fn journal_writer(journal: Arc<omgui_bus::Journal>) -> SessionWriter {
         session: "s".into(), owner, local: owner, dom: Dom::new(),
         persist: Box::new(journal), authorize: Arc::new(TextOnly),
     })
+}
+
+#[test]
+fn full_text_reconciliation_persists_only_changes_and_preserves_patch_semantics() {
+    let (_dir, store, _) = store(0, &[]);
+    let journal = Arc::new(store.open("s").unwrap());
+    let writer = journal_writer(journal.clone());
+    for i in 0..3 { writer.commit(draft(i)).unwrap(); }
+    let w = DomWriter::new(&writer).at(42);
+    w.append(MSG, "hé").unwrap();
+    w.reconcile_text(MSG, TextUpdate::Growing("hé")).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Growing("héllo")).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Final("héllo".into())).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Final("héllo!".into())).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Growing("hello!")).unwrap();
+    assert_eq!(writer.seq(), 7);
+    let patches = journal.patches(5).unwrap().collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(patches[0].op, Op::Append { text: "llo".into() });
+    assert!(matches!(patches[1].op, Op::Set { .. }));
+    assert!(patches.iter().all(|patch| patch.ts == 42));
+    assert_eq!(journal.load().unwrap().get(MSG).unwrap().text, "hello!");
+    assert_eq!(w.reconcile_text(NodeId(99), TextUpdate::Growing("")).unwrap_err().code, Errc::NotFound);
+    writer.close();
+    assert_eq!(w.reconcile_text(MSG, TextUpdate::Growing("hello!")).unwrap_err().code, Errc::Closed);
 }
 
 #[test]

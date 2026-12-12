@@ -1,10 +1,11 @@
 use crate::Summarizers;
-use crate::digest::{RebuildOutcome, digest_of, digest_state, spawn_rebuilds};
-use crate::sessions::{LiveSessions, SessionInfo, blocking, exclude_draft, is_excluded, not_found};
+use crate::digest::{RebuildOutcome, digest_of, spawn_rebuilds};
+use crate::sessions::{LiveSessions, blocking, exclude_draft, is_excluded, not_found};
 use crate::settings::FileSettingsStore;
 use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{Dom, Draft, ElementKind, attr};
-use crate::model::{Notes, ProjectOverview, ProjectSettings, SessionRow};
+use crate::model::{DigestState, Notes, ProjectOverview, ProjectSettings, SessionRow};
+use omgui_session::library::ProjectMember;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Result, fail};
 use omgui_util::fs::Snapshot;
@@ -26,19 +27,22 @@ pub struct ProjectSummary {
     pub last_active: i64,
 }
 
-fn session_row(info: &SessionInfo, dom: &Dom) -> SessionRow {
-    let (root, digest) = (dom.root(), digest_of(dom));
-    let (id, title, created, last_active) = (info.id.clone(), info.title.clone(), info.created, info.last_active);
-    let harness = root.and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
-    let turns = root.map_or(0, |r| dom.children_of_kind(r.id, ElementKind::Turn).count());
-    let (digest_state, digest_model, excluded) = (digest_state(dom), digest.as_ref().and_then(|d| d.model.clone()), is_excluded(dom));
-    SessionRow { id, title, harness, created, last_active, turns, excluded, digest_state, digest_model, digest: digest.map(|d| d.content) }
+fn session_row(info: &ProjectMember, dom: &Dom) -> SessionRow {
+    let (id, created, last_active) = (info.id.clone(), info.created, info.last_active);
+    let title = omgui_contracts_base::session::title(dom);
+    let harness = dom.root().and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
+    let turns = dom.children_of_kind(info.root, ElementKind::Turn).count();
+    let (digest_state, digest_model, digest) = match digest_of(dom) {
+        Some(d) => (if d.stale { DigestState::Stale } else { DigestState::Fresh }, d.model, Some(d.content)),
+        None => (DigestState::Missing, None, None),
+    };
+    SessionRow { id, title, harness, created, last_active, turns, excluded: is_excluded(dom), digest_state, digest_model, digest }
 }
 
 pub const LINKS_DIR: &str = ".omgui";
 const GITIGNORE: &str = ".gitignore";
 
-fn links(project: &str, folder: &Path, dirs: &BTreeSet<PathBuf>) {
+fn links(project: &str, folder: &Path, dirs: BTreeSet<&Path>) {
     if folder.is_dir()
         && let Err(error) = sync_links(folder, dirs)
     {
@@ -46,9 +50,9 @@ fn links(project: &str, folder: &Path, dirs: &BTreeSet<PathBuf>) {
     }
 }
 
-fn sync_links(folder: &Path, dirs: &BTreeSet<PathBuf>) -> std::io::Result<()> {
+fn sync_links(folder: &Path, mut wanted: BTreeSet<&Path>) -> std::io::Result<()> {
     let links = folder.join(LINKS_DIR);
-    let mut wanted: BTreeSet<&Path> = dirs.iter().map(PathBuf::as_path).filter(|dir| *dir != folder && dir.is_dir()).collect();
+    wanted.retain(|dir| *dir != folder && dir.is_dir());
     let (mut taken, mut linked) = (BTreeSet::<OsString>::new(), false);
     if links.is_dir() {
         for entry in fs::read_dir(&links)? {
@@ -133,42 +137,38 @@ impl ProjectService {
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectSummary>> {
-        let mut folders = BTreeMap::new();
-        let mut projects: BTreeMap<String, (ProjectSummary, i64)> = BTreeMap::new();
-        for name in self.settings.names()? {
-            if let Some(folder) = self.settings.load(&name)?.folder {
-                folders.insert(name.clone(), folder);
-            }
-            projects.insert(name.clone(), (ProjectSummary { name, cwd: None, sessions: 0, last_active: 0 }, i64::MIN));
+        #[derive(Default)]
+        struct Project<'a> {
+            folder: Option<PathBuf>,
+            dirs: BTreeSet<&'a Path>,
+            sessions: usize,
+            last_active: i64,
+            cwd: Option<(i64, &'a str)>,
         }
-        let mut dirs: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
-        for info in self.sessions.members(None)? {
-            let name = info.project.trim();
-            if self.manage_links && folders.contains_key(name) && let Some(cwd) = &info.cwd {
-                dirs.entry(name.to_owned()).or_default().insert(PathBuf::from(cwd));
-            }
-            let fresh = || (ProjectSummary { name: name.to_owned(), cwd: None, sessions: 0, last_active: info.last_active }, i64::MIN);
-            let (summary, cwd_at) = projects.entry(name.to_owned()).or_insert_with(fresh);
-            summary.sessions += 1;
-            summary.last_active = summary.last_active.max(info.last_active);
-            if info.cwd.is_some() && info.last_active >= *cwd_at {
-                summary.cwd.clone_from(&info.cwd);
-                *cwd_at = info.last_active;
-            }
+        let names = self.settings.names()?;
+        let mut projects = BTreeMap::new();
+        for name in &names {
+            projects.insert(name.as_str(), Project { folder: self.settings.load(name)?.folder, ..Project::default() });
         }
-        if self.manage_links {
-            for (name, folder) in &folders {
-                links(name, folder, &dirs.remove(name).unwrap_or_default());
+        let members = self.sessions.library.project_members(None)?;
+        for info in &members {
+            let project = projects.entry(info.project.trim()).or_insert_with(|| Project { last_active: info.last_active, ..Project::default() });
+            project.sessions += 1;
+            project.last_active = project.last_active.max(info.last_active);
+            if let Some(dir) = info.cwd.as_deref() {
+                if project.folder.is_some() {
+                    if self.manage_links { project.dirs.insert(Path::new(dir)); }
+                } else if project.cwd.is_none_or(|(at, _)| info.last_active >= at) {
+                    project.cwd = Some((info.last_active, dir));
+                }
             }
         }
-        let mut projects: Vec<ProjectSummary> = projects
-            .into_iter()
-            .map(|(name, (mut summary, _))| {
-                summary.cwd = folders.remove(&name).map(|folder| folder.to_string_lossy().into_owned()).or(summary.cwd);
-                summary
-            })
-            .collect();
-        projects.sort_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.name.cmp(&b.name)));
+        let mut projects: Vec<_> = projects.into_iter().map(|(name, Project { folder, dirs, sessions, last_active, cwd })| {
+            if self.manage_links && let Some(folder) = &folder { links(name, folder, dirs); }
+            let cwd = folder.map(|dir| dir.to_string_lossy().into_owned()).or_else(|| cwd.map(|(_, dir)| dir.to_owned()));
+            ProjectSummary { name: name.to_owned(), cwd, sessions, last_active }
+        }).collect();
+        projects.sort_unstable_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.name.cmp(&b.name)));
         Ok(projects)
     }
 
@@ -192,15 +192,11 @@ impl ProjectService {
             return fail(Errc::InvalidArgument, "the project name is empty");
         }
         let _write = self.settings_write.locked();
-        let mut members = Vec::new();
-        for info in self.sessions.members(None)? {
-            if from != to && info.project.trim() == to {
-                return fail(Errc::AlreadyExists, format!("a project named {to} already exists"));
-            }
-            if info.project.trim() == from {
-                members.push(info);
-            }
+        let mut members = self.sessions.library.project_members(None)?;
+        if from != to && members.iter().any(|info| info.project.trim() == to) {
+            return fail(Errc::AlreadyExists, format!("a project named {to} already exists"));
         }
+        members.retain(|info| info.project.trim() == from);
         let files = self.settings.plan_rename(from, to, !members.is_empty())?;
         if from == to {
             return Ok(());
@@ -243,7 +239,7 @@ impl ProjectService {
         self.settings.save(project, &settings)?;
         drop(write);
         if self.manage_links && let Some(old) = old {
-            links(project, &old, &BTreeSet::new());
+            links(project, &old, BTreeSet::new());
         }
         Ok(folder)
     }
@@ -251,7 +247,7 @@ impl ProjectService {
     pub fn delete(&self, project: &str) -> Result<usize> {
         let _write = self.settings_write.locked();
         let files = self.settings.project_files(project)?;
-        let sessions = self.sessions.members(Some(project))?;
+        let sessions = self.sessions.library.project_members(Some(project))?;
         if files.iter().all(Option::is_none) && sessions.is_empty() {
             return fail(Errc::NotFound, "Project not found");
         }
@@ -262,7 +258,7 @@ impl ProjectService {
         }
         self.settings.remove(files)?;
         if let Some(folder) = folder {
-            links(project, &folder, &BTreeSet::new());
+            links(project, &folder, BTreeSet::new());
         }
         Ok(moved)
     }
@@ -284,17 +280,20 @@ impl ProjectService {
 
     pub fn overview(&self, project: &str) -> Result<ProjectOverview> {
         let settings = self.settings.load(project)?;
-        let (mut sessions, mut cwd) = (Vec::new(), None::<(i64, String)>);
-        for (info, dom) in self.sessions.project(project)? {
-            if let Some(dir) = &info.cwd
-                && cwd.as_ref().is_none_or(|(at, _)| info.last_active >= *at)
+        let mut sessions = Vec::new();
+        let mut latest: Option<Arc<ProjectMember>> = None;
+        // On an activity tie prefer the last session in creation-descending, ID-ascending order.
+        let priority = |m: &ProjectMember| (m.last_active, std::cmp::Reverse(m.created));
+        self.sessions.library.visit_project(project, |member, dom| {
+            if member.cwd.is_some() && latest.as_ref().is_none_or(|old|
+                priority(member).cmp(&priority(old)).then_with(|| member.id.cmp(&old.id)).is_gt())
             {
-                cwd = Some((info.last_active, dir.clone()));
+                latest = Some(Arc::clone(member));
             }
-            sessions.push(session_row(&info, &dom));
-        }
-        sessions.sort_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.id.cmp(&b.id)));
-        let cwd = settings.folder.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or_else(|| cwd.map(|(_, dir)| dir));
+            sessions.push(session_row(member, dom));
+        })?;
+        let cwd = settings.folder.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or_else(|| latest?.cwd.clone());
+        sessions.sort_unstable_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.id.cmp(&b.id)));
         Ok(ProjectOverview { name: project.to_owned(), cwd, settings, sessions })
     }
 

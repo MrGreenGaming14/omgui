@@ -7,7 +7,7 @@ use omgui_app::Application;
 use omgui_bus::SessionWriter;
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessSession, Prompt, SessionConfig};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TextUpdate, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_jam::USER;
 use omgui_mcp::{Manager, ServerSpec, allow_all, to_output};
@@ -489,6 +489,10 @@ impl PatchSink for ApprovalCall {
             *parent = self.0.commit_at(Draft::insert(*parent, ElementKind::Call, [(attr::TOOL, self.1)], ""), ts)?.node;
         }
         self.0.commit_at(draft, ts)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        self.0.reconcile_text_at(node, update, ts)
     }
 }
 

@@ -258,13 +258,17 @@ async fn compaction_and_the_advisor_use_the_small_model() {
     assert_eq!(compaction.attr(attr::COVERS), Some(&Value::List(turns.iter().map(|t| Value::Int(t.0 as i64)).collect())));
     assert_eq!(root_of(&lib, "s1-c").str_attr(attr::PARENT_SESSION), Some("s1"));
 
-    let advisor = Advisor::new(model);
-    let note = advisor.review(&dom, turns[0], Some("Use tabs.")).await.unwrap().unwrap();
-    assert!(asked.lock().unwrap()[1].contains("Use tabs.") && asked.lock().unwrap()[1].contains("user: first"));
-    assert!(asked.lock().unwrap()[1].contains("runs on the echo harness"), "the advisor must know whose turn it judges");
+    let advisor = live.writer.with_dom(|dom| Advisor::prepare(dom, turns[0], Some("Use tabs."))).unwrap();
+    let note = advisor.review(model.clone()).await.unwrap().unwrap();
+    {
+        let asked = asked.lock().unwrap();
+        assert!(asked[1].contains("Use tabs.") && asked[1].contains("user: first"));
+        assert!(!asked[1].contains("user: second"));
+        assert!(asked[1].contains("runs on the echo harness"), "the advisor must know whose turn it judges");
+    }
     let message = hooks::record_note(live.writer.as_ref(), turns[0], &note).unwrap();
     assert_eq!(live.writer.with_dom(|d| d.get(message).unwrap().str_attr(attr::BY).map(str::to_owned)).as_deref(), Some(hooks::ADVISOR));
-    assert_eq!(advisor.review(&dom, turns[0], None).await.unwrap(), None, "OK means no note");
+    assert_eq!(Advisor::prepare(&dom, turns[0], None).unwrap().review(model).await.unwrap(), None, "OK means no note");
 }
 
 #[test]

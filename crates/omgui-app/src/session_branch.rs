@@ -80,7 +80,7 @@ impl Application {
         let (running, live) = self.running_journal(id, &slot)?;
         let source = live.writer.with_dom(Dom::clone);
         branch_allowed(&source, "compact")?;
-        if source.iter().any(|node| node.is_open_turn()) || running.has_pending_input() {
+        if source.has_open_turn() || running.has_pending_input() {
             return fail(Errc::Busy, "Wait for the turn to end before compacting");
         }
         let adapter = self.require_adapter(running.harness())?.adapter;

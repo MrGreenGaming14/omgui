@@ -44,7 +44,7 @@ impl Application {
         if live.writer.with_dom(rewind::has_recovery_state) { return fail(Errc::Busy, "The previous rewind still has recovery state"); }
         let dom = live.writer.with_dom(Dom::clone);
         let running = slot.binding();
-        if dom.iter().any(|node| node.is_open_turn()) || running.as_ref().is_some_and(|h| h.has_pending_input() || h.state() != SessionState::Idle) {
+        if dom.has_open_turn() || running.as_ref().is_some_and(|h| h.has_pending_input() || h.state() != SessionState::Idle) {
             return fail(Errc::Busy, "Wait for the current turn to finish before rewinding");
         }
         let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).ok_or_else(|| Error::new(Errc::NotFound, "session has no recorded harness"))?;

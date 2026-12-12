@@ -47,25 +47,6 @@ pub struct RewindResult {
     pub message: Option<String>,
 }
 
-pub(super) struct TreeDetails {
-    title: String,
-    harness: Option<String>,
-    delegated: bool,
-    turns: Option<Vec<TreeTurn>>,
-}
-
-impl TreeDetails {
-    fn of(dom: &Dom) -> Self {
-        let root = dom.root();
-        Self {
-            title: SessionSummary::from_dom(dom).map(|summary| summary.title).unwrap_or_default(),
-            harness: root.and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned),
-            delegated: root.is_some_and(|r| r.attr(attr::DELEGATED_ACCESS).is_some()),
-            turns: None,
-        }
-    }
-}
-
 const BTW_HISTORY_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(crate) fn spawn_btw_observer(
@@ -203,10 +184,11 @@ impl Application {
                 self.library().live(child_id).is_some() && self.is_active_child(id, child_id);
             let child_state = match self.binding(child_id) {
                 Some(h) if h.state() != SessionState::Closed => {
-                    let busy = h.has_pending_input()
-                        || self
-                            .snapshot(child_id)
-                            .is_ok_and(|d| crate::delegation::sessions::dom_busy(&d));
+                    // The parent is an owned snapshot. Never hold its writer while reading a child.
+                    let busy = h.has_pending_input() || match self.library().live_for_read(child_id) {
+                        Some(live) => live.writer.with_dom(crate::delegation::sessions::dom_busy),
+                        None => self.snapshot(child_id).is_ok_and(|dom| crate::delegation::sessions::dom_busy(&dom)),
+                    };
                     if busy {
                         ChildSessionState::Busy
                     } else {
@@ -270,32 +252,32 @@ impl Application {
         id: &str,
         harness_label: impl Fn(&str) -> String,
     ) -> Result<SessionTreeSnapshot> {
-        let mut catalog = self.session_catalog(false)?;
-        let current = catalog.entries.entry(id.to_owned()).or_default();
+        let mut catalog = self.library().session_catalog(false)?;
+        let current = catalog.entry(id);
         if current.lineage.is_none() {
             current.lineage = Some(omgui_bus::SessionLineage::from_dom(self.snapshot(id)?.as_ref()));
         }
         let (family, parents_with_children) = {
-            let links = catalog.entries.iter().filter_map(|(id, entry)| {
+            let links = catalog.iter().filter_map(|(id, entry)| {
                 let lineage = entry.lineage.as_ref()?;
-                Some((id.as_str(), (lineage.parent.as_deref(), lineage.forked_at)))
+                Some((id, (lineage.parent.as_deref(), lineage.forked_at)))
             }).collect();
             collect_family_ids(&links, id)
         };
 
         let mut infos = Vec::with_capacity(family.len());
         for member_id in &family {
-            let entry = catalog.entries.get_mut(member_id).expect("family member is in the catalog");
+            let entry = catalog.entry(member_id);
             let needs_turns = member_id == id || parents_with_children.contains(member_id);
-            if entry.tree.as_ref().is_none_or(|tree| needs_turns && tree.turns.is_none()) {
+            if entry.row.is_none() || (needs_turns && entry.turns.is_none()) {
                 let dom = match self.snapshot(member_id) {
                     Ok(dom) => dom,
                     Err(error) if member_id == id => return Err(error),
                     Err(_) => continue,
                 };
-                let tree = entry.tree.get_or_insert_with(|| TreeDetails::of(&dom));
+                if entry.row.is_none() { entry.project_snapshot(member_id, &dom); }
                 if needs_turns {
-                    tree.turns = self.library().turn_seqs_for(member_id, &dom).ok().map(|turns| {
+                    entry.turns = self.library().turn_seqs_for(member_id, &dom).ok().map(|turns| {
                         turns.into_iter().map(|(node, seq)| TreeTurn {
                             node_id: node.0,
                             seq,
@@ -304,16 +286,16 @@ impl Application {
                     });
                 }
             }
-            let tree = entry.tree.as_ref().expect("family member was projected");
+            let row = entry.row.as_ref().and_then(Option::as_ref);
             let lineage = entry.lineage.as_ref().expect("family member has lineage");
             infos.push(TreeSessionInfo {
                 id: member_id.clone(),
                 parent: lineage.parent.clone(),
                 forked_at: lineage.forked_at,
-                title: tree.title.clone(),
-                harness: tree.harness.clone(),
-                delegated: tree.delegated,
-                turns: if needs_turns { tree.turns.clone().unwrap_or_default() } else { Vec::new() },
+                title: row.map(|r| r.title.clone()).unwrap_or_default(),
+                harness: row.and_then(|r| r.harness.clone()),
+                delegated: row.is_some_and(|r| r.delegated),
+                turns: if needs_turns { entry.turns.clone().unwrap_or_default() } else { Vec::new() },
             });
         }
         drop(catalog);

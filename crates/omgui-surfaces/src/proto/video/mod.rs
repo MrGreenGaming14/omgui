@@ -14,7 +14,7 @@ use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 
 pub(crate) fn video_error(message: impl Into<String>) -> Error {
@@ -37,12 +37,10 @@ impl LiveVideo {
     }
 
     pub fn choose(&self, accepted: &[Encoding]) -> Option<EncoderInfo> {
-        let hardware = |codec| {
-            let found = self.probed.iter().find(|p| p.works() && p.info.accel.is_hardware() && p.info.codec == codec);
-            found.map(|p| p.info.clone())
-        };
-        let mut codecs = accepted.iter().filter_map(|&e| [Codec::H264, Codec::Hevc].into_iter().find(|c| c.encoding() == e));
-        codecs.find_map(hardware).or_else(|| accepted.contains(&Encoding::H264).then(software_info))
+        let hardware = accepted.iter().find_map(|&encoding| {
+            self.probed.iter().find(|p| p.works() && p.info.accel.is_hardware() && p.info.codec.encoding() == encoding)
+        });
+        hardware.map(|p| p.info.clone()).or_else(|| accepted.contains(&Encoding::H264).then(software_info))
     }
 
     fn open(&self, info: &EncoderInfo, size: (u32, u32)) -> Result<LiveEncoder> {
@@ -73,7 +71,7 @@ struct Shared {
     live: Arc<LiveVideo>,
     source: Weak<dyn Surface>,
     runtime: tokio::runtime::Handle,
-    wanted: Mutex<Option<EncoderInfo>>,
+    wanted: Mutex<Option<Arc<EncoderInfo>>>,
     stream: Mutex<Option<StreamInfo>>,
     keyframe: AtomicBool,
     enabled: AtomicBool,
@@ -133,8 +131,8 @@ impl VideoSurface {
                         continue;
                     };
                     let worker = Worker {
-                        shared: state.clone(),
-                        feed: feed.clone(),
+                        shared: &state,
+                        feed: &feed,
                         decoder: FrameDecoder::new(),
                         canvas: RgbaImage::default(),
                         encoder: None,
@@ -173,25 +171,21 @@ impl Surface for VideoSurface {
         // Subscribe before counting: the last other viewer can leave concurrently.
         // A new viewing session gets a separate feed so an old encode cannot
         // deliver stale pixels to the returning viewer.
-        let existing = current.upgrade().and_then(|feed| {
+        let frames = if let Some(receiver) = current.upgrade().and_then(|feed| {
             let receiver = feed.subscribe();
             (feed.viewers() > 1).then_some(receiver)
-        });
-        let frames = match existing {
-            Some(receiver) => {
-                // A fresh encoder already starts with a pending keyframe.
-                self.shared.keyframe.store(true, Ordering::Release);
-                receiver
-            }
-            None => {
-                let feed = Arc::new(FrameFeed::new(8));
-                let receiver = feed.subscribe();
-                let source = self.inner.frames()?;
-                *current = Arc::downgrade(&feed);
-                self.sessions.send(Mutex::new(Some(Session { feed, source }))).map_err(|_| video_error("video worker stopped"))?;
-                receiver
-            }
+        }) {
+            self.shared.keyframe.store(true, Ordering::Release);
+            receiver
+        } else {
+            let feed = Arc::new(FrameFeed::new(8));
+            let receiver = feed.subscribe();
+            let source = self.inner.frames()?;
+            *current = Arc::downgrade(&feed);
+            self.sessions.send(Mutex::new(Some(Session { feed, source }))).map_err(|_| video_error("video worker stopped"))?;
+            receiver
         };
+        drop(current);
         self.shared.source_keyframe();
         Ok(frames)
     }
@@ -223,7 +217,7 @@ impl Surface for VideoSurface {
                 source_stream(self.inner.stream().map(|s| s.encoding).or_else(passed_on).unwrap_or(Encoding::Rgba))
             }
         };
-        *self.shared.wanted.locked() = chosen;
+        *self.shared.wanted.locked() = chosen.map(Arc::new);
         *self.shared.stream.locked() = Some(stream.clone());
         self.request_keyframe().await?;
         Ok(Some(stream))
@@ -234,40 +228,33 @@ impl Surface for VideoSurface {
     }
 }
 
-struct Worker {
-    shared: Arc<Shared>,
-    feed: Arc<FrameFeed>,
+struct Worker<'a> {
+    shared: &'a Shared,
+    feed: &'a FrameFeed,
     decoder: FrameDecoder,
     canvas: RgbaImage,
-    encoder: Option<(EncoderInfo, LiveEncoder)>,
+    encoder: Option<(Arc<EncoderInfo>, LiveEncoder)>,
     synced: bool,
 }
 
-impl Worker {
+impl Worker<'_> {
     async fn run(mut self, mut source: broadcast::Receiver<Arc<Frame>>) {
         let mut batch = Vec::new();
         loop {
-            let first = match source.recv().await {
-                Ok(frame) => frame,
+            match source.recv().await {
+                Ok(frame) => batch.push(frame),
                 Err(RecvError::Lagged(_)) => {
+                    batch.clear();
                     self.resync();
                     continue;
                 }
                 Err(RecvError::Closed) => return,
-            };
-            batch.push(first);
-            loop {
-                match source.try_recv() {
-                    Ok(frame) => batch.push(frame),
-                    Err(TryRecvError::Lagged(_)) => {
-                        batch.clear();
-                        self.resync();
-                    }
-                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                }
             }
-            self.handle(&batch);
-            batch.clear();
+            // Flush at one output backlog even if the source never goes idle.
+            if batch.len() == 8 || source.is_empty() {
+                self.handle(&batch);
+                batch.clear();
+            }
         }
     }
 
@@ -284,7 +271,7 @@ impl Worker {
             return;
         }
         let even = last.width.is_multiple_of(2) && last.height.is_multiple_of(2) && last.width > 0;
-        let wanted = self.shared.wanted.locked().clone().filter(|_| even);
+        let wanted = if even { self.shared.wanted.locked().clone() } else { None };
         // A VM may send dirty rectangles before the requested snapshot. Neither
         // a new viewer nor a newly enabled encoder has a canvas to patch yet.
         let batch = if !self.synced || self.encoder.is_some() != wanted.is_some() {
@@ -311,40 +298,42 @@ impl Worker {
         self.encode(wanted, last);
     }
 
-    fn pass_on(&mut self, frame: &Frame) {
-        *self.shared.stream.locked() = Some(source_stream(frame.encoding));
-        self.feed.publish(frame.clone());
+    fn pass_on(&self, frame: &Frame) {
+        {
+            let mut stream = self.shared.stream.locked();
+            if !stream.as_ref().is_some_and(|s| s.encoder == SOURCE && s.encoding == frame.encoding) {
+                *stream = Some(source_stream(frame.encoding));
+            }
+        }
+        self.feed.publish_live(frame.clone());
     }
 
-    fn encode(&mut self, wanted: EncoderInfo, last: &Frame) {
+    fn encode(&mut self, wanted: Arc<EncoderInfo>, last: &Frame) {
         let size = (self.canvas.width, self.canvas.height);
         if !self.encoder.as_ref().is_some_and(|(info, encoder)| *info == wanted && encoder.size() == size) {
             match self.shared.live.open(&wanted, size) {
                 Ok(encoder) => {
                     *self.shared.stream.locked() = Some(stream_info(&wanted));
-                    self.encoder = Some((wanted, encoder));
+                    self.encoder = Some((wanted.clone(), encoder));
                 }
-                Err(error) => return self.fall_back(&wanted, &error.to_string(), last),
+                Err(error) => return self.fall_back(&wanted, error, last),
             }
         }
-        let Some((info, encoder)) = self.encoder.as_mut() else { return };
+        let Some((_, encoder)) = self.encoder.as_mut() else { return };
         if self.shared.keyframe.swap(false, Ordering::AcqRel) {
             encoder.request_keyframe();
         }
         match encoder.encode(&self.canvas.data, last.input_seq, last.captured_us) {
-            Ok(Some(frame)) => self.feed.publish(frame),
+            Ok(Some(frame)) => self.feed.publish_live(frame),
             Ok(None) => {}
-            Err(error) => {
-                let info = info.clone();
-                self.encoder = None;
-                self.fall_back(&info, &error.to_string(), last);
-            }
+            Err(error) => self.fall_back(&wanted, error, last),
         }
     }
 
-    fn fall_back(&mut self, failed: &EncoderInfo, error: &str, last: &Frame) {
+    fn fall_back(&mut self, failed: &EncoderInfo, error: Error, last: &Frame) {
         tracing::warn!(encoder = %failed.name, %error, "live video encoder failed");
-        let next = (failed.accel.is_hardware() && failed.codec == Codec::H264).then(software_info);
+        self.encoder = None;
+        let next = (failed.accel.is_hardware() && failed.codec == Codec::H264).then(|| Arc::new(software_info()));
         *self.shared.wanted.locked() = next.clone();
         self.shared.keyframe.store(true, Ordering::Release);
         match next {

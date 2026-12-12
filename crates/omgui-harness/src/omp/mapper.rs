@@ -5,17 +5,19 @@ use crate::kit::TurnLedger;
 use omgui_contracts_base::agent_run::RunDetails;
 use omgui_contracts_base::session_activity::omp_bash_spill;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
-use omgui_core::schema::{TEXT, native_attr};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
+use omgui_core::schema::native_attr;
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TextUpdate, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::take;
 use std::sync::Arc;
 
 pub const COMMANDS: &str = "available_commands_update";
 pub const COMMANDS_SINCE: &str = "x-omgui-host-omp-commands-since";
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
+pub(super) const X_NARRATION: &str = "x-omgui-host-omp-narration";
+pub(super) const X_THINKING_SIGNATURE: &str = "x-omgui-host-omp-thinking-signature";
 const COMMAND_OUTPUT: &str = "command_output";
 /// The native task tool whose structured feed carries run results; other tools'
 /// outputs are never parsed as run envelopes.
@@ -64,7 +66,17 @@ struct TextBlock {
     message: Option<Arc<str>>,
     index: u32,
     node: NodeId,
-    text: String,
+}
+
+// OMP identifies user-facing narration only after the provider signs the block.
+// Change the existing row for display, retaining its native form for replay.
+fn present_narration(w: &DomWriter, node: NodeId, block: &Json) -> Result<()> {
+    if block["type"] != "thinking" || block["narration"] != true { return Ok(()) }
+    if let Some(signature) = block["thinkingSignature"].as_str() {
+        w.set(node, X_THINKING_SIGNATURE, signature)?;
+    }
+    w.set(node, X_NARRATION, true)?;
+    w.set(node, attr::KIND, MessageKind::Text)
 }
 
 #[derive(Debug, Default)]
@@ -73,57 +85,49 @@ struct Open {
     children: u32,
     echo: bool,
     calls: HashMap<String, NodeId>,
-    /// Tool name recorded per live call id, so end/update events can tell the
-    /// native task tool's structured feed apart from unrelated tool results.
-    tools: HashMap<String, String>,
-    pending_calls: HashSet<NodeId>,
+    /// Keep the call identity after completion for late task results and subagent links.
+    tools: BTreeMap<NodeId, ToolCall>,
+    tool_blocks: HashMap<u32, NodeId>,
     /// Usage belongs to the last inserted block even after its stream has ended.
     last_block: HashMap<Arc<str>, NodeId>,
     last_anonymous: Option<NodeId>,
-    jobs: HashMap<String, NodeId>,
     decisions: HashMap<String, NodeId>,
     requests: HashMap<NodeId, UiRequest>,
     blocks: Vec<TextBlock>,
     /// A message_end can precede the final delta or corrected text_end. These
     /// blocks still accept content but no longer participate in settlement.
     late_blocks: Vec<TextBlock>,
-    tool_blocks: HashMap<u32, String>,
-    inputs: HashMap<String, ToolInput>,
-    closed: HashSet<NodeId>,
     typed: Option<String>,
 }
 
 impl Open {
+    fn tool_mut(&mut self, id: &str) -> Option<(NodeId, &mut ToolCall)> {
+        let call = *self.calls.get(id)?;
+        Some((call, self.tools.get_mut(&call)?))
+    }
+
     fn text_block(&mut self, w: &DomWriter, message: Option<&str>, current: Option<&str>, index: u32) -> Result<Option<(&mut Vec<TextBlock>, usize)>> {
         let find = |blocks: &[TextBlock]| {
             let exact = message.or(current).and_then(|id| blocks.iter().rposition(|b| b.index == index && b.message.as_deref() == Some(id)));
             // An untagged continuation can follow a user echo that changed current_message.
             exact.or_else(|| if message.is_none() { blocks.iter().rposition(|b| b.index == index) } else { None })
         };
-        if let Some(i) = find(&self.blocks) {
-            return Ok(Some((&mut self.blocks, i)));
-        }
-        if let Some(i) = find(&self.late_blocks) {
-            return Ok(Some((&mut self.late_blocks, i)));
-        }
+        if let Some(i) = find(&self.blocks) { return Ok(Some((&mut self.blocks, i))); }
+        if let Some(i) = find(&self.late_blocks) { return Ok(Some((&mut self.late_blocks, i))); }
         // The first ID may arrive on a delta or end. Prefer an exact match above,
         // even a late one, before assigning the anonymous slot at this index.
-        if let Some(id) = message {
-            for blocks in [&mut self.blocks, &mut self.late_blocks] {
-                if let Some(i) = blocks.iter().position(|b| b.index == index && b.message.is_none()) {
-                    let block = &mut blocks[i];
-                    w.set(block.node, attr::ID, id)?;
-                    let id = Arc::<str>::from(id);
-                    block.message = Some(id.clone());
-                    if self.last_anonymous == Some(block.node) {
-                        self.last_anonymous = None;
-                    }
-                    self.last_block.entry(id).and_modify(|last| *last = (*last).max(block.node)).or_insert(block.node);
-                    return Ok(Some((blocks, i)));
-                }
-            }
-        }
-        Ok(None)
+        let Some(id) = message else { return Ok(None) };
+        let Some((blocks, i)) = [&mut self.blocks, &mut self.late_blocks].into_iter().find_map(|blocks| {
+            let i = blocks.iter().position(|b| b.index == index && b.message.is_none())?;
+            Some((blocks, i))
+        }) else { return Ok(None) };
+        let block = &mut blocks[i];
+        w.set(block.node, attr::ID, id)?;
+        let id = Arc::<str>::from(id);
+        block.message = Some(id.clone());
+        if self.last_anonymous == Some(block.node) { self.last_anonymous = None; }
+        self.last_block.entry(id).and_modify(|last| *last = (*last).max(block.node)).or_insert(block.node);
+        Ok(Some((blocks, i)))
     }
 
     fn settle_blocks(&mut self, w: &DomWriter, status: MessageStatus) -> Result<()> {
@@ -141,6 +145,38 @@ impl Open {
             self.children += 1;
         }
         Ok(node)
+    }
+}
+
+#[derive(Debug)]
+struct ToolCall {
+    name: String,
+    status: CallStatus,
+    job: Option<NodeId>,
+    input: Option<ToolInput>,
+}
+
+impl ToolCall {
+    fn live(&self) -> bool {
+        matches!(self.status, CallStatus::Pending | CallStatus::Running)
+    }
+
+    fn snapshot(&mut self, w: &DomWriter, call: NodeId, args: &Json) -> Result<()> {
+        let text = args.to_string();
+        if let Some(input) = &mut self.input {
+            if input.raw {
+                w.set(input.node, attr::FORMAT, "json")?;
+                input.raw = false;
+            }
+            if input.snapshot.as_ref() != Some(&text) {
+                w.set_text(input.node, text.as_str())?;
+                input.snapshot = Some(text);
+            }
+        } else {
+            let node = w.insert(call, K::Input, [(attr::FORMAT, "json")], text.as_str())?;
+            self.input = Some(ToolInput { node, snapshot: Some(text), raw: false });
+        }
+        Ok(())
     }
 }
 
@@ -176,7 +212,7 @@ struct SubagentJob {
     session: Option<String>,
     details: RunDetails,
     /// Last encoded RUN_DETAILS written, so identical ticks journal nothing.
-    last_encoded: Option<String>,
+    last_encoded: String,
     /// Last progress values written to the job attrs, so ticks only patch changes;
     /// `None` marks a cleared attribute (no sentinel values).
     shown: Vec<(&'static str, Option<Value>)>,
@@ -335,7 +371,7 @@ impl Mapper {
         self.queued.clear();
         // The turn end below cancels these without a reason; a card must still say why it can no
         // longer be answered. Answered and interrupted requests are no longer open here.
-        for decision in self.open.requests.keys().copied().collect::<Vec<_>>() {
+        for &decision in self.open.requests.keys() {
             w.set(decision, attr::REASON, STOPPED)?;
         }
         let turn = self.finish(w, TurnStatus::Cancelled);
@@ -413,11 +449,6 @@ impl Mapper {
         self.current_message = None;
     }
 
-    fn close(&mut self, w: &DomWriter, node: NodeId, status: impl Into<Value>) -> Result<()> {
-        self.open.closed.insert(node);
-        w.set(node, attr::STATUS, status)
-    }
-
     fn open_turn(&mut self, w: &DomWriter, local_output: bool) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
         let turn = self.ledger.begin_with(w, None)?;
@@ -460,7 +491,7 @@ impl Mapper {
         // Tool end/update operate on a call/job that already owns its turn; only start
         // (and ordinary message events) may need to open one. Late structured results
         // must never synthesize a blank turn.
-        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. });
+        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. });
         // Unidentified command output must not consume a previously queued steer.
         if needs_turn {
             self.ensure_turn(w)?;
@@ -592,8 +623,12 @@ impl Mapper {
         };
         for i in (0..self.open.blocks.len()).rev() {
             if self.open.blocks[i].message.as_deref() == id {
-                w.set(self.open.blocks[i].node, attr::STATUS, status)?;
-                self.open.late_blocks.push(self.open.blocks.remove(i));
+                let block = self.open.blocks.remove(i);
+                if assistant && let Some(content) = message["content"].get(block.index as usize) {
+                    present_narration(w, block.node, content)?;
+                }
+                w.set(block.node, attr::STATUS, status)?;
+                self.open.late_blocks.push(block);
             }
         }
         if assistant {
@@ -608,26 +643,31 @@ impl Mapper {
         Ok(())
     }
 
+    fn insert_call(&mut self, w: &DomWriter, turn: NodeId, id: &str, tool: &str, intent: Option<&str>, started: Option<i64>) -> Result<NodeId> {
+        let status = if started.is_some() { CallStatus::Running } else { CallStatus::Pending };
+        let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, status.into())];
+        attrs.extend(started.map(|t| (attr::STARTED, t.into())));
+        attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
+        let call = self.insert(w, turn, K::Call, attrs, "")?;
+        self.open.calls.insert(id.to_owned(), call);
+        self.open.tools.insert(call, ToolCall { name: tool.to_owned(), status, job: None, input: None });
+        Ok(call)
+    }
+
     fn tool_start(&mut self, w: &DomWriter, id: &str, tool: &str, args: Option<&Json>, intent: Option<&str>) -> Result<()> {
         let turn = self.ensure_turn(w)?;
         let started = w.now();
-        let existing = self.open.calls.get(id).copied();
-        let call = if let Some(call) = existing {
-            if !self.open.pending_calls.remove(&call) { return Ok(()) }
-            if self.open.tools[id] != tool {
+        let call = if let Some((call, state)) = self.open.tool_mut(id) {
+            if state.status != CallStatus::Pending { return Ok(()) }
+            if state.name != tool {
                 w.set(call, attr::TOOL, tool)?;
-                self.open.tools.insert(id.to_owned(), tool.to_owned());
+                tool.clone_into(&mut state.name);
             }
             if let Some(intent) = intent { w.set(call, attr::TITLE, intent)?; }
             w.set(call, attr::STARTED, started)?;
             call
         } else {
-            let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
-            attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
-            let call = self.insert(w, turn, K::Call, attrs, "")?;
-            self.open.calls.insert(id.to_owned(), call);
-            self.open.tools.insert(id.to_owned(), tool.to_owned());
-            call
+            self.insert_call(w, turn, id, tool, intent, Some(started))?
         };
         // A run may first be seen via lifecycle/progress before its parent call starts;
         // bind it to the resolved call node now, unless its generation contradicts the
@@ -638,55 +678,42 @@ impl Mapper {
                 w.set(job.node, attr::CALL, call)?;
             }
         }
-        if shell_tool(tool) {
+        let job = if shell_tool(tool) {
             let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, started.into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
-            let node = self.insert(w, turn, K::Job, attrs, "")?;
-            self.open.jobs.insert(id.to_owned(), node);
-        }
-        if let Some(args) = args { self.tool_input(w, id, call, args)?; }
-        if existing.is_some() { w.set(call, attr::STATUS, CallStatus::Running)?; }
-        Ok(())
-    }
-
-    fn tool_input(&mut self, w: &DomWriter, id: &str, call: NodeId, args: &Json) -> Result<()> {
-        let text = args.to_string();
-        if let Some(input) = self.open.inputs.get_mut(id) {
-            if input.raw {
-                w.set(input.node, attr::FORMAT, "json")?;
-                input.raw = false;
-            }
-            if input.snapshot.as_ref() != Some(&text) {
-                w.set_text(input.node, text.as_str())?;
-                input.snapshot = Some(text);
-            }
-        } else {
-            let node = w.insert(call, K::Input, [(attr::FORMAT, "json")], text.as_str())?;
-            self.open.inputs.insert(id.to_owned(), ToolInput { node, snapshot: Some(text), raw: false });
+            Some(self.insert(w, turn, K::Job, attrs, "")?)
+        } else { None };
+        let state = self.open.tools.get_mut(&call).unwrap();
+        state.job = job;
+        if let Some(args) = args { state.snapshot(w, call, args)?; }
+        if state.status == CallStatus::Pending {
+            state.status = CallStatus::Running;
+            w.set(call, attr::STATUS, state.status)?;
         }
         Ok(())
     }
 
     fn tool_update(&mut self, w: &DomWriter, id: &str, args: Option<&Json>, partial: Option<&Json>) -> Result<()> {
-        if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
-            if let Some(args) = args { self.tool_input(w, id, call, args)?; }
-            if let Some(result) = partial {
-                if let Some(job) = self.open.jobs.get(id) {
-                    if let Some(text) = partial_tool_text(result) { w.set_text(*job, text)?; }
-                } else if let Some(tool) = self.open.tools.get(id).filter(|tool| file_preview_tool(tool)) {
-                    if let Some(text) = edit_diff(tool, result).map(str::to_owned).or_else(|| partial_tool_text(result)) {
-                        w.set_text(call, text)?;
-                    }
-                }
-            }
+        let Some((call, tool)) = self.open.tool_mut(id) else { return Ok(()) };
+        if tool.live() && let Some(args) = args { tool.snapshot(w, call, args)?; }
+        let Some(result) = partial else { return Ok(()) };
+        if tool.name == TASK_TOOL { return self.task_results(w, id, result, true); }
+        if !tool.live() { return Ok(()) }
+        if let Some(job) = tool.job {
+            if let Some(text) = partial_tool_text(result) { w.set_text(job, text)?; }
+        } else if file_preview_tool(&tool.name)
+            && let Some(text) = edit_diff(&tool.name, result).map(str::to_owned).or_else(|| partial_tool_text(result))
+        {
+            w.set_text(call, text)?;
         }
-        self.task_results(w, id, partial, true)
+        Ok(())
     }
 
     fn tool_stream_update(&self, w: &DomWriter, id: &str, update: Option<&Json>) -> Result<()> {
-        let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) else { return Ok(()) };
-        if self.open.tools[id] != "edit" { return Ok(()) }
+        let Some(&call) = self.open.calls.get(id) else { return Ok(()) };
+        let tool = &self.open.tools[&call];
+        if !tool.live() || tool.name != "edit" { return Ok(()) }
         let Some(files) = update.and_then(|update| update["files"].as_array()) else { return Ok(()) };
         let mut text = String::new();
         for file in files {
@@ -699,17 +726,17 @@ impl Mapper {
     }
 
     fn tool_end(&mut self, w: &DomWriter, id: &str, result: Option<&Json>, is_error: bool) -> Result<()> {
-        let ended = w.now();
-        for node in [self.open.calls.get(id), self.open.jobs.get(id)].into_iter().flatten().filter(|node| !self.open.closed.contains(*node)) {
-            w.set(*node, attr::ENDED, ended)?;
-        }
-        if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
-            let mut attrs = vec![(attr::IS_ERROR, Value::from(is_error))];
-            if let Some(diff) = result.and_then(|result| edit_diff(&self.open.tools[id], result)).filter(|_| !is_error) {
-                attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
-            }
+        let Some((call, tool)) = self.open.tool_mut(id) else { return Ok(()) };
+        if tool.live() {
+            let ended = w.now();
+            w.set(call, attr::ENDED, ended)?;
+            if let Some(job) = tool.job { w.set(job, attr::ENDED, ended)?; }
             if let Some(result) = result {
-                if self.open.tools[id] == "bash" && let Some(spill) = omp_bash_spill(result) {
+                let mut attrs = vec![(attr::IS_ERROR, Value::from(is_error))];
+                if !is_error && let Some(diff) = edit_diff(&tool.name, result) {
+                    attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
+                }
+                if tool.name == "bash" && let Some(spill) = omp_bash_spill(result) {
                     let marker = if spill.is_empty() || self.native_output_scope.is_empty() {
                         String::new()
                     } else {
@@ -719,16 +746,17 @@ impl Mapper {
                 }
                 w.insert(call, K::Result, attrs, tool_text(result))?;
             }
-            self.open.pending_calls.remove(&call);
-            self.close(w, call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
+            tool.status = if is_error { CallStatus::Error } else { CallStatus::Done };
+            w.set(call, attr::STATUS, tool.status)?;
+            // Release completed arguments; a fragment-only stream can still receive late deltas.
+            tool.input.take_if(|input| input.snapshot.is_some());
+            if let Some(job) = tool.job {
+                w.set(job, attr::STATUS, if is_error { JobStatus::Error } else { JobStatus::Done })?;
+            }
         }
-        if let Some(job) = self.open.jobs.get(id).copied().filter(|job| !self.open.closed.contains(job)) {
-            self.close(w, job, if is_error { JobStatus::Error } else { JobStatus::Done })?;
-        }
-        self.task_results(w, id, result, false)?;
-        if self.open.tools.get(id).map(String::as_str) == Some("todo")
-            && let Some(todos) = result.and_then(|result| todo::tool_snapshot(result, is_error))
-        {
+        let Some(result) = result else { return Ok(()) };
+        if tool.name == TASK_TOOL { return self.task_results(w, id, result, false); }
+        if tool.name == "todo" && let Some(todos) = todo::tool_snapshot(result, is_error) {
             let root = self.session();
             self.todos.replace(w, root, todos)?;
         }
@@ -806,42 +834,38 @@ impl Mapper {
                 } else {
                     self.open.last_anonymous = Some(node);
                 }
-                self.open.blocks.push(TextBlock { message: id, index: *content_index, node, text: String::new() });
+                self.open.blocks.push(TextBlock { message: id, index: *content_index, node });
             }
             AssistantEvent::TextDelta { content_index, delta } | AssistantEvent::ThinkingDelta { content_index, delta } => {
                 let Some((blocks, i)) = self.open.text_block(w, message_id, self.current_message.as_deref(), *content_index)? else { return Ok(()) };
-                let block = &mut blocks[i];
-                block.text.push_str(delta);
-                w.append(block.node, delta.as_str())?;
+                w.append(blocks[i].node, delta.as_str())?;
             }
-            AssistantEvent::TextEnd { content_index, content } | AssistantEvent::ThinkingEnd { content_index, content } => {
+            AssistantEvent::TextEnd { content_index, content } | AssistantEvent::ThinkingEnd { content_index, content, .. } => {
                 let Some((blocks, i)) = self.open.text_block(w, message_id, self.current_message.as_deref(), *content_index)? else { return Ok(()) };
                 let block = blocks.remove(i);
-                if block.text != *content {
-                    w.set(block.node, TEXT, content.as_str())?;
+                w.reconcile_text(block.node, TextUpdate::Final(content.as_str().into()))?;
+                if let AssistantEvent::ThinkingEnd { block: meta, partial, .. } = event
+                    && let Some(meta) = meta.as_ref().or_else(|| partial.as_ref()?.get("content")?.get(*content_index as usize))
+                {
+                    present_narration(w, block.node, meta)?;
                 }
                 w.set(block.node, attr::STATUS, MessageStatus::Done)?;
             }
             AssistantEvent::ToolcallStart { content_index, block, partial } => {
-                let block = block.as_ref().or_else(|| partial.as_ref().and_then(|p| p["content"].get(*content_index as usize)));
-                let Some((id, tool)) = block.and_then(|b| Some((b["id"].as_str()?, b["name"].as_str()?))) else { return Ok(()) };
+                let Some(block) = block.as_ref().or_else(|| partial.as_ref().and_then(|p| p["content"].get(*content_index as usize))) else { return Ok(()) };
+                let (Some(id), Some(tool)) = (block["id"].as_str(), block["name"].as_str()) else { return Ok(()) };
                 if !(shell_tool(tool) || file_preview_tool(tool)) || self.open.calls.contains_key(id) { return Ok(()) }
                 let turn = self.ensure_turn(w)?;
-                let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Pending.into())];
-                attrs.extend(block.and_then(|b| b["intent"].as_str()).map(|intent| (attr::TITLE, Value::from(intent))));
-                let call = self.insert(w, turn, K::Call, attrs, "")?;
+                let call = self.insert_call(w, turn, id, tool, block["intent"].as_str(), None)?;
                 // The wire delta is literal for custom-format tools, JSON text otherwise.
-                let raw = block.is_some_and(|b| b["customWireName"].is_string());
+                let raw = block["customWireName"].is_string();
                 let node = w.insert(call, K::Input, [(attr::FORMAT, if raw { "text" } else { "json" })], "")?;
-                self.open.calls.insert(id.to_owned(), call);
-                self.open.tools.insert(id.to_owned(), tool.to_owned());
-                self.open.pending_calls.insert(call);
-                self.open.inputs.insert(id.to_owned(), ToolInput { node, snapshot: None, raw });
-                self.open.tool_blocks.insert(*content_index, id.to_owned());
+                self.open.tools.get_mut(&call).unwrap().input = Some(ToolInput { node, snapshot: None, raw });
+                self.open.tool_blocks.insert(*content_index, call);
             }
             AssistantEvent::ToolcallDelta { content_index, delta } => {
                 if !delta.is_empty()
-                    && let Some(input) = self.open.tool_blocks.get(content_index).and_then(|id| self.open.inputs.get(id))
+                    && let Some(input) = self.open.tool_blocks.get(content_index).and_then(|call| self.open.tools[call].input.as_ref())
                     && input.snapshot.is_none()
                 {
                     w.append(input.node, delta.as_str())?;
@@ -850,11 +874,11 @@ impl Mapper {
             AssistantEvent::ToolcallEnd { content_index, tool_call } => {
                 self.open.tool_blocks.remove(content_index);
                 if let Some(id) = tool_call["id"].as_str()
-                    && let Some(call) = self.open.calls.get(id).copied()
-                    && self.open.pending_calls.contains(&call)
+                    && let Some((call, tool)) = self.open.tool_mut(id)
+                    && tool.status == CallStatus::Pending
                     && let Some(args) = tool_call.get("arguments")
                 {
-                    self.tool_input(w, id, call, args)?;
+                    tool.snapshot(w, call, args)?;
                 }
             }
             AssistantEvent::Done | AssistantEvent::Error => {
@@ -911,11 +935,8 @@ impl Mapper {
         Ok(())
     }
 
-    fn task_results(&mut self, w: &DomWriter, call_id: &str, result: Option<&Json>, partial: bool) -> Result<()> {
-        // Only registered native task calls carry a run feed. Ignore ghost and unrelated
-        // tools, and leave live progress alone until a partial result has outcome evidence.
-        let Some(result) = result else { return Ok(()) };
-        if self.open.tools.get(call_id).map(String::as_str) != Some(TASK_TOOL) { return Ok(()); }
+    fn task_results(&mut self, w: &DomWriter, call_id: &str, result: &Json, partial: bool) -> Result<()> {
+        // Leave live progress alone until a partial result has outcome evidence.
         for (id, update) in task_run_results(result) {
             let live = update.status.is_none_or(|s| s == JobStatus::Running);
             if partial && live && update.details.result.is_none() { continue; }
@@ -944,7 +965,7 @@ impl Mapper {
         let turn = self.turn();
         let owner = call_id.unwrap_or(id).to_owned();
         let jobs = self.subagents.entry(id.to_owned()).or_default();
-        jobs.push(SubagentJob { node, status, owner, turn, call, session, details, last_encoded: Some(encoded), shown: Vec::new(), usage: None, usage_shown: Vec::new(), delegates: HashMap::new() });
+        jobs.push(SubagentJob { node, status, owner, turn, call, session, details, last_encoded: encoded, shown: Vec::new(), usage: None, usage_shown: Vec::new(), delegates: HashMap::new() });
         Ok(jobs.last_mut().expect("just inserted"))
     }
 
@@ -1111,9 +1132,8 @@ impl Mapper {
 
     fn approval_call(&self, title: &str) -> Option<NodeId> {
         let tool = title.strip_prefix("Allow tool: ")?;
-        let mut matching = self.open.calls.iter().filter_map(|(id, call)| {
-            (!self.open.closed.contains(call) && !self.open.pending_calls.contains(call)
-                && self.open.tools.get(id).is_some_and(|name| name == tool)).then_some(*call)
+        let mut matching = self.open.tools.iter().filter_map(|(&call, state)| {
+            (state.status == CallStatus::Running && state.name == tool).then_some(call)
         });
         let call = matching.next()?;
         matching.next().is_none().then_some(call)
@@ -1339,14 +1359,14 @@ impl Mapper {
             self.delivered.insert(id, DeliveredPrompt::Primary(turn));
         }
         open.settle_blocks(w, message)?;
-        let still = |map: &HashMap<String, NodeId>| map.values().copied().filter(|id| !open.closed.contains(id)).collect::<Vec<_>>();
         let (call_status, job_status) = if status == TurnStatus::Error {
             (CallStatus::Error, JobStatus::Error)
         } else {
             (CallStatus::Cancelled, JobStatus::Cancelled)
         };
-        still(&open.calls).into_iter().try_for_each(|id| w.close(id, call_status))?;
-        still(&open.jobs).into_iter().try_for_each(|id| w.close(id, job_status))?;
+        let live = open.tools.iter().filter(|(_, tool)| tool.live());
+        for (&call, _) in live.clone() { w.close(call, call_status)?; }
+        for job in live.filter_map(|(_, tool)| tool.job) { w.close(job, job_status)?; }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());
@@ -1419,22 +1439,17 @@ impl Mapper {
 }
 
 fn set_job_attr(w: &DomWriter, job: &mut SubagentJob, name: &'static str, value: Option<Value>) -> Result<()> {
-    match value {
-        None => {
-            // `None` in shown marks the attribute as cleared; no sentinel values needed.
-            if job.shown.iter().any(|(n, v)| *n == name && v.is_none()) { return Ok(()); }
-            job.shown.retain(|(n, _)| *n != name);
-            job.shown.push((name, None));
-            w.clear(job.node, name)
-        }
-        Some(value) => {
-            if job.shown.iter().any(|(n, v)| *n == name && v.as_ref() == Some(&value)) { return Ok(()); }
-            w.set(job.node, name, value.clone())?;
-            job.shown.retain(|(n, _)| *n != name);
-            job.shown.push((name, Some(value)));
-            Ok(())
-        }
+    let previous = job.shown.iter_mut().find(|(n, _)| *n == name);
+    if previous.as_ref().is_some_and(|entry| entry.1 == value) { return Ok(()) }
+    match &value {
+        Some(v) => w.set(job.node, name, v.clone())?,
+        None => w.clear(job.node, name)?,
     }
+    match previous {
+        Some(entry) => entry.1 = value,
+        None => job.shown.push((name, value)),
+    }
+    Ok(())
 }
 
 /// Sync the job's CURRENT_TOOL attribute with its typed current tool, clearing it when
@@ -1450,31 +1465,27 @@ fn persist_details(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
     }
     job.details.last_update_ms = Some(w.now());
     let encoded = job.details.encode();
-    if job.last_encoded.as_deref() != Some(encoded.as_str()) {
+    if job.last_encoded != encoded {
         w.set(job.node, attr::RUN_DETAILS, encoded.as_str())?;
-        job.last_encoded = Some(encoded);
+        job.last_encoded = encoded;
     }
     Ok(())
 }
 
 /// Write fresh usage attrs. Returns whether material (non-duration) usage was published;
 /// noninitial duration-only ticks are ignored so heartbeats journal nothing.
-fn patch_usage(w: &DomWriter, job: &mut SubagentJob, usage: Vec<(&'static str, Value)>, force: bool) -> Result<bool> {
-    if usage.is_empty() { return Ok(false); }
-    let fresh: Vec<(&'static str, Value)> = usage.iter().cloned().filter(|(n, v)| !job.usage_shown.contains(&(*n, v.clone()))).collect();
-    if fresh.is_empty() { return Ok(false); }
-    if !force && fresh.iter().all(|(n, _)| *n == attr::DURATION_MS) { return Ok(false); }
-    match job.usage {
-        None => job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?),
-        Some(node) => {
-            for (name, value) in &fresh {
-                w.set(node, name, value.clone())?;
-            }
+fn patch_usage(w: &DomWriter, job: &mut SubagentJob, mut usage: Vec<(&'static str, Value)>, force: bool) -> Result<bool> {
+    usage.retain(|entry| !job.usage_shown.contains(entry));
+    if usage.is_empty() || (!force && usage.iter().all(|(n, _)| *n == attr::DURATION_MS)) { return Ok(false); }
+    if let Some(node) = job.usage {
+        for (name, value) in usage {
+            w.set(node, name, value.clone())?;
+            job.usage_shown.retain(|(n, _)| *n != name);
+            job.usage_shown.push((name, value));
         }
-    }
-    for (name, value) in usage {
-        job.usage_shown.retain(|(n, _)| *n != name);
-        job.usage_shown.push((name, value));
+    } else {
+        job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?);
+        job.usage_shown = usage;
     }
     Ok(true)
 }
@@ -1513,17 +1524,13 @@ impl SubagentJob {
 
     /// Publish after merging usage so one report advances the snapshot at most once.
     fn publish(&mut self, w: &DomWriter, mut update: AgentRunUpdate, changed: bool, force_usage: bool) -> Result<()> {
-        if let Some(model) = update.model {
-            set_job_attr(w, self, attr::MODEL, Some(model.into()))?;
-        }
-        if let Some(tokens) = update.context_tokens {
-            set_job_attr(w, self, attr::CONTEXT_TOKENS, Some(tokens.into()))?;
-        }
-        if let Some(window) = update.context_window {
-            set_job_attr(w, self, attr::CONTEXT_WINDOW, Some(window.into()))?;
-        }
-        if let Some(code) = update.exit_code {
-            set_job_attr(w, self, attr::EXIT_CODE, Some(code.into()))?;
+        for (name, value) in [
+            (attr::MODEL, update.model.map(Value::from)),
+            (attr::CONTEXT_TOKENS, update.context_tokens.map(Value::from)),
+            (attr::CONTEXT_WINDOW, update.context_window.map(Value::from)),
+            (attr::EXIT_CODE, update.exit_code.map(Value::from)),
+        ] {
+            if value.is_some() { set_job_attr(w, self, name, value)?; }
         }
         sync_current_tool(w, self)?;
         if let Some(duration) = update.duration_ms {

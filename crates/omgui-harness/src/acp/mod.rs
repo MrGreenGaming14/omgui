@@ -75,10 +75,10 @@ fn launch(_: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<
 
 fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM is empty"))?;
-    let model = config.model.clone().or_else(|| root.str_attr(attr::MODEL).map(str::to_owned));
-    let mut mapper = AcpMapper::new(root.id, model, Host::new(&config.cwd)?);
-    mapper.delegated = config.delegated_access.is_some();
-    mapper.policy = Policy::before_setup(config);
+    let mut mapper = (DIALECT.new_mapper)(root.id, config)?;
+    if mapper.model.is_none() {
+        mapper.model = root.str_attr(attr::MODEL).map(str::to_owned);
+    }
     mapper.adopt(dom);
     Ok(mapper)
 }
@@ -134,15 +134,18 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 if read_only && !verified_policy {
                     return fail(Errc::Unsupported, "target_access_unsupported: read-only Antigravity needs a verified agy release (1.5.25 to below 1.6.0)");
                 }
-                e.with(|m, _| {
-                    m.usage_version(info["version"].as_str());
+                e.with(|m, w| {
+                    let version = info["version"].as_str();
+                    if let Some(usage) = &mut m.usage {
+                        usage.set_version(version);
+                    }
+                    if downgraded {
+                        let version = version.unwrap_or_default();
+                        let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask without app session tools; Read-only delegation is unavailable.");
+                        w.ext(m.root(), HARNESS, "notice", &notice)?;
+                    }
                     Ok(())
                 })?;
-                if downgraded {
-                    let version = info["version"].as_str().unwrap_or_default();
-                    let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask without app session tools; Read-only delegation is unavailable.");
-                    e.with(|m, w| m.unverified_notice(w, &notice))?;
-                }
             }
             let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
             if let Start::Probe = start {
@@ -177,7 +180,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             if verified_policy {
                 e.with(|m, _| {
                     if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
-                        m.arm_policy(config);
+                        m.policy = Policy::for_config(config);
                     } else if read_only {
                         return fail(Errc::Unsupported, "target_access_unsupported: could not establish default mode for a read-only Antigravity session");
                     }
@@ -207,15 +210,12 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         }
     }
     let model = config.model.as_deref().filter(|_| models.is_null());
-    if let Some(model) = model
-        && e.with(|m, _| Ok(select_option(&m.config_options, "model").is_none()))?
-    {
-        return fail(Errc::Unsupported, format!("the agent offers no way to select model {model}"));
-    }
     for (category, value) in [("model", model), ("thought_level", config.effort.as_deref())] {
         let Some(value) = value else { continue };
         if e.with(|m, _| Ok(select_option(&m.config_options, category).is_some()))? {
             set_config_option(e, category, value).await?;
+        } else if category == "model" {
+            return fail(Errc::Unsupported, format!("the agent offers no way to select model {value}"));
         }
     }
     let delegated = config.delegated_access.is_some();
@@ -367,20 +367,16 @@ fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>
         }
         Frame::Note(..) => Vec::new(),
         Frame::Request(id, "session/request_permission", params) => m.permission(w, id.clone(), params)?,
-        Frame::Request(_, method, params) => {
+        Frame::Request(id, method, params) => {
             if m.delegated && (client_action_refused(method) || (m.policy.is_read_only() && method == "fs/read_text_file")) {
                 let refused = RpcError::Command { command: "request".into(), message: format!("`{method}` is not available to a delegated session"), code: Some(METHOD_NOT_FOUND.to_string()), data: None };
-                return Ok(vec![Out::Answer(Box::pin(std::future::ready(Err(refused))))]);
+                return Ok(vec![Out::Frame(DIALECT.framing.response(id.clone(), method, Err(refused)))]);
             }
             let (host, method, params) = (m.host.clone(), method.to_owned(), params.clone());
             return Ok(vec![Out::Answer(Box::pin(async move { host.serve(&method, params).await }))]);
         }
         Frame::Response(id, result) => m.response(w, id, result.as_ref().map_err(ToString::to_string))?,
-        Frame::Closed(shutdown) => {
-            m.scratch = None;
-            m.host.release_all();
-            m.closed(w, shutdown)?
-        }
+        Frame::Closed(shutdown) => m.closed(w, shutdown)?,
     };
     Ok(frames.into_iter().map(Out::Frame).collect())
 }
@@ -394,7 +390,7 @@ fn prompt(e: Engine<AcpMapper>, prompt: Prompt) -> Fut<'static, (), DeliveryErro
             }
             m.prompt(w, id.to_string(), &prompt)?;
             let params = json!({ "sessionId": m.native(), "prompt": prompt_blocks(&prompt) });
-            Ok(e.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params })))
+            Ok(e.send(&DIALECT.framing.request(&id.into(), "session/prompt", params)))
         }).map_err(DeliveryError::Rejected)?;
         if let Err(error) = sent {
             e.feed(|m, w| m.response(w, &id.to_string(), Err(error.msg.clone()))).map_err(DeliveryError::Uncertain)?;
@@ -408,7 +404,10 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     Box::pin(async move {
         match cmd {
             Cmd::Interrupt => e.feed(|m, w| m.interrupt(w))?,
-            Cmd::Answer(decision, answer) => e.feed(|m, w| Ok(vec![m.answer(decision, &answer, w)?]))?,
+            Cmd::Answer(decision, answer) => {
+                let frame = e.with(|m, w| m.answer(decision, &answer, w))?;
+                e.send(&frame)?;
+            }
             Cmd::SetModel(selection) => {
                 let offered = e.with(|m, _| Ok(m.models.as_ref().map(|models| legacy_model_values(models).any(|m| m["modelId"] == selection.model))))?;
                 match (offered, &selection.role) {

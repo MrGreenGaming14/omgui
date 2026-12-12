@@ -26,7 +26,7 @@ use omgui_util::time::now_ms;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::delegation::{self as interop, Delegate, Isolation, Runtime, Effects, sessions::{self, Change}};
+use crate::delegation::{self as interop, Delegate, Isolation, Runtime, Effects, sessions};
 use crate::delegation::admission::{self, Attempt, Entry, SESSION_TASKS};
 
 use super::{incidents, join_as, opening_prompt, pings, runs};
@@ -58,7 +58,7 @@ pub struct Runs {
     active: BTreeMap<Key, Active>,
     sessions: HashMap<String, Binding>,
     native: HashMap<String, native::Binding>,
-    notices: HashMap<String, VecDeque<Notice>>,
+    notices: BTreeMap<String, VecDeque<Notice>>,
 }
 
 pub fn main_of(app: &Runtime, session: &str) -> Option<String> {
@@ -74,7 +74,7 @@ pub(super) fn suppress_ping(app: &Runtime, session: &str, channel_add: Option<&s
     // Native workers can read board activity, but do not have a session notice inbox.
     if native::is_member(session) { return true; }
     // Reopened workers from an earlier process no longer belong to a running node.
-    let Some(open) = app.sessions().get(session).filter(|open| open.is_local() && open.is_delegated()) else { return false };
+    let Some(open) = app.sessions().get(session).filter(|open| open.is_delegated()) else { return false };
     let parent = open.with_journal(|dom| dom.root()?.str_attr(attr::PARENT_SESSION).map(str::to_owned));
     parent.is_some_and(|parent| interop::runner_child(app, &parent, session))
 }
@@ -527,16 +527,7 @@ fn run_entry<'a>(board: &'a Board, id: &str) -> Result<&'a RunEntry, String> {
     board.runs.iter().find(|entry| entry.id == id).ok_or_else(|| format!("No jam run with ID {id:?} on this board."))
 }
 
-pub fn changed(app: &mut Runtime, change: &Change) -> Effects {
-    let (id, closed) = match change {
-        Change::TurnEnded { session, .. } => (session.as_str(), false),
-        Change::Closed(session) => (session.as_str(), true),
-        Change::Loaded(session) => {
-            interop::recover_graph_jobs(app, session.as_str());
-            return Effects::none();
-        }
-        _ => return Effects::none(),
-    };
+pub(super) fn ended(app: &mut Runtime, id: &str, closed: bool) -> Effects {
     let awaiting_ask = has_queued_ask(app, id);
     let native = if closed { native::owner_closed(app, id) } else { Effects::none() };
     let effect = node_event(app, id, closed, |run, path| {
@@ -820,8 +811,7 @@ pub fn release(app: &mut Runtime, id: &SessionId) -> Option<Effects> {
     let queue = queues.get_mut(id.as_str()).unwrap();
     let text = queue.pop_front().unwrap().text;
     if queue.is_empty() { queues.remove(id.as_str()); }
-    let mut prompt = Prompt { text, by: "jam".into(), ..Default::default() };
-    pings::attach_context(app, id.as_str(), &mut prompt);
+    let prompt = Prompt { text, by: "jam".into(), ..Default::default() };
     Some(sessions::send_notice(app, id.clone(), prompt, send))
 }
 
@@ -902,7 +892,7 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: &Key, path: &str) -> Attempt
     });
     match result {
         Ok((session, task)) => {
-            let launched = app.state.interop.starting.as_deref() == Some(session.as_str());
+            let launched = app.state.interop.starting.is_some();
             let runs = &mut app.state.jam.runs;
             let run = &mut runs.active.get_mut(key).unwrap().run;
             let (start, _) = run.pending_agent(path).unwrap();

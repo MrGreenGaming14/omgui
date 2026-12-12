@@ -78,12 +78,12 @@ impl OpenCodeAdapter {
         Self { base: base.into() }
     }
 
-    async fn attach(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, mapper: impl AsyncFnOnce(&Client, &DomWriter) -> Result<Mapper>) -> Result<Box<dyn HarnessSession>> {
+    async fn attach(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, mapper: impl AsyncFnOnce(&Client, &DomWriter, &SessionConfig) -> Result<Mapper>) -> Result<Box<dyn HarnessSession>> {
         // An OpenCode server owns its own tool policy; this adapter can't isolate a sandbox worker.
         refuse_sandbox_launch(HARNESS, &config)?;
         let client = Client::new(&self.base, &config.cwd.to_string_lossy());
         let events = client.endpoint(Method::GET, "/event", None).await?;
-        let mapper = mapper(&client, &DomWriter::new(&*sink)).await?;
+        let mapper = mapper(&client, &DomWriter::new(&*sink), &config).await?;
         let state = watch::Sender::new(mapper.state());
         let mode = Mutex::new(config.mode.unwrap_or(SessionMode::Normal));
         let inner = Arc::new(Inner { client, sink, mapper: Mutex::new(mapper), state, context: config.context, mode, failure: Mutex::default() });
@@ -92,13 +92,12 @@ impl OpenCodeAdapter {
     }
 }
 
-fn resumed(dom: &Dom) -> Result<(Mapper, String)> {
+fn resumed(dom: &Dom) -> Result<Mapper> {
     let mapper = Mapper::from_dom(dom)?;
-    let id = mapper.native_id().to_owned();
-    if id.is_empty() {
+    if mapper.native_id().is_empty() {
         return fail(Errc::Parse, "the session has no OpenCode native_id");
     }
-    Ok((mapper, id))
+    Ok(mapper)
 }
 
 #[async_trait]
@@ -151,8 +150,7 @@ impl Adapter for OpenCodeAdapter {
         if !config.host_tools.is_empty() || !config.disabled_tools.is_empty() {
             return Err(unsupported(HARNESS, "host tools or disabled tools"));
         }
-        let start = config.clone();
-        self.attach(config, sink, async move |client: &Client, w: &DomWriter| {
+        self.attach(config, sink, async |client: &Client, w: &DomWriter, start: &SessionConfig| {
             let native = client.json(Method::POST, "/session", Some(json!({}))).await?;
             for server in &start.mcp_servers {
                 let config = match &server.transport {
@@ -163,27 +161,26 @@ impl Adapter for OpenCodeAdapter {
                 };
                 client.endpoint(Method::POST, "/mcp", Some(json!({ "name": server.name, "config": config }))).await?;
             }
-            Mapper::start(w, &start, native)
+            Mapper::start(w, start, native)
         })
         .await
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let (mut mapper, id) = resumed(dom)?;
-        let config_model = config.model.clone();
-        self.attach(config, sink, async move |client: &Client, w: &DomWriter| {
-            client.endpoint(Method::GET, &format!("/session/{id}"), None).await?;
+        let mut mapper = resumed(dom)?;
+        self.attach(config, sink, async move |client: &Client, w: &DomWriter, config: &SessionConfig| {
+            client.endpoint(Method::GET, &format!("/session/{}", mapper.native_id()), None).await?;
             mapper.cancel_turn(w)?;
-            if let Some(model) = config_model.as_deref() { mapper.set_model(w, model)?; }
+            if let Some(model) = config.model.as_deref() { mapper.set_model(w, model)?; }
             Ok(mapper)
         })
         .await
     }
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let (mut mapper, source) = resumed(dom)?;
-        self.attach(config, sink, async move |client: &Client, w: &DomWriter| {
-            let native: Json = client.json(Method::POST, &format!("/session/{source}/fork"), Some(json!({}))).await?;
+        let mut mapper = resumed(dom)?;
+        self.attach(config, sink, async move |client: &Client, w: &DomWriter, _: &SessionConfig| {
+            let native: Json = client.json(Method::POST, &format!("/session/{}/fork", mapper.native_id()), Some(json!({}))).await?;
             let Some(id) = native.get("id").and_then(Json::as_str) else { return fail(Errc::Protocol, "the fork response has no id") };
             mapper.set_native_id(w, id)?;
             mapper.cancel_turn(w)?;
@@ -212,30 +209,18 @@ struct Inner {
 }
 
 impl Inner {
-    fn id(&self) -> String {
-        self.mapper.locked().native_id().to_owned()
+    fn path(&self, endpoint: &str) -> String {
+        format!("/session/{}/{endpoint}", self.mapper.locked().native_id())
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut Mapper, &DomWriter) -> Result<T>) -> Result<T> {
         let mut mapper = self.mapper.locked();
         let result = f(&mut mapper, &DomWriter::new(&*self.sink));
-        self.update_state(mapper.state());
+        crate::kit::engine::publish(&self.state, mapper.state());
         result
     }
 
-    fn update_state(&self, next: SessionState) {
-        self.state.send_if_modified(|state| {
-            if *state == SessionState::Closed || *state == next {
-                return false;
-            }
-            *state = next;
-            true
-        });
-    }
-
-    fn model(&self) -> Result<Json> {
-        let mapper = self.mapper.locked();
-        let Some(model) = mapper.model() else { return fail(Errc::InvalidArgument, "no provider/model is selected") };
+    fn model(model: &str) -> Result<Json> {
         let Some((provider, model)) = omgui_settings::models::selector::ModelRef::split(model) else { return fail(Errc::InvalidArgument, "the model must be provider/model") };
         Ok(json!({ "providerID": provider, "modelID": model }))
     }
@@ -284,7 +269,7 @@ async fn read_events(inner: Arc<Inner>, mut events: Response) {
         buf.drain(..start);
     };
     *inner.failure.locked() = Some(reason);
-    inner.update_state(SessionState::Closed);
+    crate::kit::engine::publish(&inner.state, SessionState::Closed);
     if let Err(error) = inner.write(Mapper::cancel_turn) {
         tracing::warn!(%error, "could not settle the OpenCode journal after losing its event stream");
     }
@@ -329,18 +314,21 @@ impl HarnessSession for OpenCodeSession {
             let filename = attachment.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             parts.push(json!({ "type": "file", "url": url.as_str(), "filename": filename, "mime": attachment.mime.as_deref().unwrap_or("application/octet-stream") }));
         }
-        let mut body = json!({ "messageID": id, "parts": parts });
-        if inner.mapper.locked().model().is_some() {
-            body["model"] = inner.model().map_err(Rejected)?;
-        }
+        let mut body = json!({ "messageID": id });
+        body["parts"] = Json::Array(parts);
         if let Some(context) = &inner.context {
             body["system"] = json!(context);
         }
         if *inner.mode.locked() == SessionMode::Plan {
             body["agent"] = json!("plan");
         }
-        let turn = inner.write(|mapper, w| mapper.begin_turn(w, &id, &prompt)).map_err(Rejected)?;
-        if let Err(error) = inner.client.endpoint(Method::POST, &format!("/session/{}/prompt_async", inner.id()), Some(body)).await {
+        let turn = inner.write(|mapper, w| {
+            if let Some(model) = mapper.model() {
+                body["model"] = Inner::model(model)?;
+            }
+            mapper.begin_turn(w, &id, &prompt)
+        }).map_err(Rejected)?;
+        if let Err(error) = inner.client.endpoint(Method::POST, &inner.path("prompt_async"), Some(body)).await {
             inner.write(|mapper, w| mapper.fail_turn(w, turn, &error.msg)).map_err(Uncertain)?;
             return Err(Uncertain(error));
         }
@@ -352,7 +340,7 @@ impl HarnessSession for OpenCodeSession {
         if self.state() == SessionState::Idle {
             return Ok(());
         }
-        inner.client.endpoint(Method::POST, &format!("/session/{}/abort", inner.id()), None).await?;
+        inner.client.endpoint(Method::POST, &inner.path("abort"), None).await?;
         inner.write(|mapper, w| mapper.cancel_turn(w))
     }
 
@@ -400,8 +388,10 @@ impl HarnessSession for OpenCodeSession {
         if instructions.is_some() {
             return Err(unsupported(HARNESS, "custom compaction instructions"));
         }
-        let body = self.inner.model()?;
-        self.inner.client.endpoint(Method::POST, &format!("/session/{}/summarize", self.inner.id()), Some(body)).await.map(drop)
+        let Some(body) = self.inner.mapper.locked().model().map(Inner::model).transpose()? else {
+            return fail(Errc::InvalidArgument, "no provider/model is selected");
+        };
+        self.inner.client.endpoint(Method::POST, &self.inner.path("summarize"), Some(body)).await.map(drop)
     }
 
     fn harness(&self) -> &'static str {
@@ -428,7 +418,7 @@ impl HarnessSession for OpenCodeSession {
     }
 
     async fn shutdown(&self) -> Result<()> {
-        self.inner.update_state(SessionState::Closed);
+        crate::kit::engine::publish(&self.inner.state, SessionState::Closed);
         self.worker.abort();
         Ok(())
     }

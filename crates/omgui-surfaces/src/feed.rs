@@ -31,18 +31,27 @@ impl FrameFeed {
         self.tx.closed().await;
     }
 
+    fn stamp(&self, frame: Frame) -> Arc<Frame> {
+        Arc::new(Frame { seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1, ..frame })
+    }
+
     pub fn publish(&self, frame: Frame) {
-        let frame = Arc::new(Frame { seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1, ..frame });
+        let frame = self.stamp(frame);
         if frame.keyframe {
             *self.last_key.locked() = Some(frame.clone());
         }
         let _ = self.tx.send(frame);
     }
 
+    // Live captures request a fresh baseline instead of replaying a cached picture.
+    pub(crate) fn publish_live(&self, frame: Frame) {
+        let _ = self.tx.send(self.stamp(frame));
+    }
+
     pub fn republish_keyframe(&self) {
-        let last = self.last_key.locked().clone();
+        let last = self.last_key.locked().as_deref().cloned();
         if let Some(last) = last {
-            self.publish(Frame::clone(&last));
+            self.publish_live(last);
         }
     }
 }
@@ -50,17 +59,15 @@ impl FrameFeed {
 #[derive(Default)]
 pub struct InputLog {
     entries: VecDeque<(u64, u64)>,
-    highest: u64,
 }
 
 impl InputLog {
     pub fn record(&mut self, seq: u64, sent_us: u64) {
-        self.highest = self.highest.max(seq);
+        let (last, highest) = self.entries.back().copied().unwrap_or_default();
         if self.entries.len() == INPUT_HISTORY {
             self.entries.pop_front();
         }
-        let sent_us = self.entries.back().map_or(sent_us, |&(last, _)| sent_us.max(last));
-        self.entries.push_back((sent_us, self.highest));
+        self.entries.push_back((sent_us.max(last), seq.max(highest)));
     }
 
     pub fn seq_before(&self, captured_us: u64) -> u64 {

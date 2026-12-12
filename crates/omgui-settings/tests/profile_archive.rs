@@ -243,6 +243,39 @@ fn import_rejects_archives_over_the_limits() {
 }
 
 #[test]
+fn export_charges_only_written_entries_across_the_profile_and_theme() {
+    let (tmp, store) = store();
+    let mut p = portable_profile("Budget");
+    p.buttons.clear();
+    p.bars.clear();
+    let slug = store.create("Budget", &p).unwrap();
+    let scripts = store.dir(&slug).join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    // A skipped first file must not consume the last available media slot.
+    fs::File::create(scripts.join("000.rhai")).unwrap().set_len(50 * 1024 * 1024).unwrap();
+    for n in 1..=497 {
+        fs::write(scripts.join(format!("{n:03}.rhai")), []).unwrap();
+    }
+    folder_theme(&tmp, "nord", b"name='Nord'", &[("tail.ttf", b"font")]);
+    let theme = themes_dir(&tmp).join("nord");
+    for name in ["images", "icons"] {
+        fs::create_dir(theme.join(name)).unwrap();
+        fs::write(theme.join(name).join("last.png"), b"last").unwrap();
+    }
+    let dest = tmp.path().join("budget.omgui-profile");
+    let notices = store.export(&slug, &dest).unwrap();
+    assert_eq!(notices.len(), 3);
+    for (notice, asset) in notices.iter().zip(["Script `000.rhai`", "Icon `last.png`", "Font `tail.ttf`"]) {
+        assert!(notice.starts_with(asset) && notice.contains("limits"), "{notice}");
+    }
+    let mut zip = zip::ZipArchive::new(fs::File::open(dest).unwrap()).unwrap();
+    assert_eq!(zip.len(), 500);
+    assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "profile.toml");
+    assert_eq!(zip.by_index(498).unwrap().name().unwrap(), "themes/nord/theme.toml");
+    assert_eq!(zip.by_index(499).unwrap().name().unwrap(), "themes/nord/images/last.png");
+}
+
+#[test]
 fn import_ignores_unknown_entries_with_notices() {
     let (tmp, store) = store();
     let zip_path = tmp.path().join("clean.omgui-profile");

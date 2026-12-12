@@ -51,25 +51,25 @@ fn translated_history(dom: &Dom) -> Result<String> {
     Ok(history)
 }
 
-pub(crate) fn turn_transcript(dom: &Dom, turn: NodeId) -> String {
-    let mut out = String::new();
-    if let Some(node) = dom.get(turn) {
-        push_turn(dom, node, &mut out);
-    }
-    out
-}
-
 fn push_turn(dom: &Dom, turn: &Node, out: &mut String) {
     for item in dom.children(turn.id) {
         match item.kind {
             ElementKind::Message if !item.is_thinking() => {
                 let who = item.str_attr(attr::BY).filter(|by| *by == hooks::ADVISOR).or(item.str_attr(attr::ROLE)).unwrap_or("message");
-                out.push_str(&format!("{who}: {}\n", item.text));
+                out.push_str(who);
+                out.push_str(": ");
+                out.push_str(&item.text);
+                out.push('\n');
             }
             ElementKind::Call => {
-                out.push_str(&format!("tool {}:\n", item.str_attr(attr::TOOL).unwrap_or("unknown")));
+                out.push_str("tool ");
+                out.push_str(item.str_attr(attr::TOOL).unwrap_or("unknown"));
+                out.push_str(":\n");
                 for part in dom.children(item.id) {
-                    out.push_str(&format!("{}: {}\n", part.kind.as_str(), part.text));
+                    out.push_str(part.kind.as_str());
+                    out.push_str(": ");
+                    out.push_str(&part.text);
+                    out.push('\n');
                 }
             }
             _ => {}

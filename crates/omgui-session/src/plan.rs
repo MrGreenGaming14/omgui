@@ -47,6 +47,20 @@ pub fn ensure_step(dom: &Dom, sink: &dyn PatchSink) -> Result<NodeId> {
     insert_step(sink, root, BEGIN_STEP)
 }
 
+/// A resumed restricted process needs a step only if no review survived.
+/// Project the root id, not a second copy of the entire transcript.
+pub fn rearm(writer: &SessionWriter) -> Result<()> {
+    let root = writer.with_dom(|dom| {
+        let root = dom.root()?;
+        if root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) || open_step(dom).is_some()
+            || dom.children_of_kind(root.id, ElementKind::Decision).any(|node| node.is_waiting_decision() && is_app_plan(dom, node.id))
+        { return None; }
+        Some(root.id)
+    });
+    if let Some(root) = root { insert_step(writer, root, BEGIN_STEP)?; }
+    Ok(())
+}
+
 fn insert_step(sink: &dyn PatchSink, root: NodeId, text: &str) -> Result<NodeId> {
     let attrs = [(attr::STATE, Value::from(TodoState::InProgress)), (attr::ORIGIN, Value::from(STEP_ORIGIN))];
     Ok(sink.commit(Draft::insert(root, ElementKind::Todo, attrs, text))?.node)
@@ -325,14 +339,11 @@ impl ReviewOrder {
 pub fn end(dom: &Dom, sink: &dyn PatchSink) -> Result<()> {
     let root = dom.root().ok_or_else(no_session)?.id;
     sink.commit(Draft::set(root, attr::MODE, SessionMode::Normal))?;
-    let reviews: Vec<NodeId> = dom.children_of_kind(root, ElementKind::Decision)
-        .filter(|node| node.is_waiting_decision() && is_app_plan(dom, node.id)).map(|node| node.id).collect();
-    for review in reviews {
-        sink.commit(Draft::set(review, attr::STATUS, DecisionStatus::Cancelled))?;
+    for review in dom.children_of_kind(root, ElementKind::Decision).filter(|node| node.is_waiting_decision() && is_app_plan(dom, node.id)) {
+        sink.commit(Draft::set(review.id, attr::STATUS, DecisionStatus::Cancelled))?;
     }
-    let steps: Vec<NodeId> = dom.children(root).filter(|node| is_open_step(node)).map(|node| node.id).collect();
-    for step in steps {
-        sink.commit(Draft::set(step, attr::STATE, TodoState::Cancelled))?;
+    for step in dom.children(root).filter(|node| is_open_step(node)) {
+        sink.commit(Draft::set(step.id, attr::STATE, TodoState::Cancelled))?;
     }
     Ok(())
 }

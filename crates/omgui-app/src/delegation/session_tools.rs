@@ -81,7 +81,7 @@ impl Drop for Registration {
 #[derive(Default)]
 pub struct State {
     waiters: Option<Arc<Mutex<Waiters>>>,
-    queues: HashMap<String, VecDeque<QueuedPrompt>>,
+    queues: std::collections::BTreeMap<String, VecDeque<QueuedPrompt>>,
 }
 
 pub struct QueuedPrompt { caller: String, text: String }
@@ -192,8 +192,8 @@ pub struct Descendant {
 }
 
 pub(crate) fn with_local_dom<T>(app: &Runtime, id: &str, read: impl FnOnce(&Dom) -> T) -> Option<T> {
-    match app.sessions().get(id) {
-        Some(session) => session.is_local().then(|| session.with_journal(read)),
+    match app.sessions().writer(id) {
+        Some(writer) => Some(writer.with_dom(read)),
         None => app.handle.library().load(id).ok().map(|dom| read(&dom)),
     }
 }
@@ -222,7 +222,7 @@ impl Descendant {
     }
 
     fn binding(&self, app: &Runtime) -> Option<Arc<dyn HarnessSession>> {
-        let harness = app.sessions().get(&self.id).filter(|session| session.is_local())?.live_harness()?;
+        let harness = app.sessions().get(&self.id)?.live_harness()?;
         self.with_transcript(app, |_| ()).map(|()| harness)
     }
 
@@ -233,10 +233,10 @@ impl Descendant {
     fn status(&self, app: &Runtime) -> &'static str {
         if self.active(app) {
             let status = self.with_transcript(app, |dom| {
-                let turn = sessions::turns(dom).last();
+                let turn = sessions::turns(dom).next_back();
                 let status = turn.and_then(|turn| turn.str_attr(attr::STATUS)).and_then(TurnStatus::parse);
                 if status == Some(TurnStatus::Waiting) || turn.is_some_and(|turn| {
-                    turn.is_open_turn() && dom.descendants(turn.id).any(Node::is_waiting_decision)
+                    turn.is_open_turn() && dom.waiting_decisions().any(|node| dom.ancestors(node.id).any(|a| a.id == turn.id))
                 }) {
                     return "waiting_for_input";
                 }

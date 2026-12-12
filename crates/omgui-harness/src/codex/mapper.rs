@@ -6,11 +6,12 @@ use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::schema::TEXT;
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role,
-    TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
+    TextUpdate, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
 };
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value as Json, json};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 type Attrs = Vec<(&'static str, Value)>;
@@ -40,9 +41,8 @@ enum Kind {
 struct Item {
     node: NodeId,
     kind: Kind,
-    streamed: usize,
+    has_text: bool,
     result: Option<NodeId>,
-    result_streamed: usize,
     diff: String,
 }
 
@@ -338,7 +338,7 @@ impl Mapper {
         if kind != Kind::User {
             self.ledger.open(id.to_owned(), node);
         }
-        self.items.insert(id.to_owned(), Item { node, kind, streamed: 0, result: None, result_streamed: 0, diff: String::new() });
+        self.items.insert(id.to_owned(), Item { node, kind, has_text: false, result: None, diff: String::new() });
     }
 
     fn text_delta(&mut self, params: &Json, kind: Kind, item_type: &str, w: &DomWriter) -> Result<()> {
@@ -346,15 +346,13 @@ impl Mapper {
         if !delta.is_empty() {
             let node = self.message_item(str_at(params, "turnId"), id, kind, item_type, w)?;
             w.append(node, delta)?;
-            self.items.get_mut(id).into_iter().for_each(|item| item.streamed += delta.len());
+            self.items.get_mut(id).expect("tracked message").has_text = true;
         }
         Ok(())
     }
 
     fn summary_part(&mut self, params: &Json, w: &DomWriter) -> Result<()> {
-        let Some(item) = str_at(params, "itemId").and_then(|id| self.items.get_mut(id)) else { return Ok(()) };
-        if item.streamed > 0 {
-            item.streamed += 2;
+        if let Some(item) = str_at(params, "itemId").and_then(|id| self.items.get(id)).filter(|item| item.has_text) {
             w.append(item.node, "\n\n")?;
         }
         Ok(())
@@ -367,7 +365,6 @@ impl Mapper {
             Some(result) => w.append(result, delta)?,
             None => item.result = Some(w.insert(item.node, E::Result, Attrs::new(), delta)?),
         }
-        item.result_streamed += delta.len();
         Ok(())
     }
 
@@ -426,8 +423,8 @@ impl Mapper {
         let ty = str_at(item, "type").unwrap_or_default();
         let (kind, text) = match ty {
             "userMessage" => return self.user_message(turn_id, id, item, w),
-            "agentMessage" | "plan" => (Kind::Message, str_at(item, "text").unwrap_or_default().to_owned()),
-            "reasoning" => (Kind::Thinking, reasoning_text(item)),
+            "agentMessage" | "plan" => (Kind::Message, str_at(item, "text").map(Cow::Borrowed)),
+            "reasoning" => (Kind::Thinking, Some(Cow::Owned(reasoning_text(item)))),
             "contextCompaction" if !started => {
                 let covers: Vec<Value> = self.turns[self.covered..].iter().map(|t| Value::from(*t)).collect();
                 self.covered = self.turns.len();
@@ -444,16 +441,16 @@ impl Mapper {
             }
         };
         let node = self.message_item(turn_id, id, kind, ty, w)?;
-        let streamed = self.items.get(id).map_or(0, |i| i.streamed);
         if started {
-            if !text.is_empty() && streamed == 0 {
-                w.append(node, text.as_str())?;
-                self.items.get_mut(id).into_iter().for_each(|item| item.streamed = text.len());
+            let entry = self.items.get_mut(id).expect("tracked message");
+            if let Some(text) = text.filter(|s| !s.is_empty() && !entry.has_text) {
+                w.append(node, text.into_owned())?;
+                entry.has_text = true;
             }
             return Ok(());
         }
-        if streamed != text.len() {
-            w.set(node, TEXT, text)?;
+        if let Some(text) = text {
+            w.reconcile_text(node, TextUpdate::Final(text))?;
         }
         w.set(node, attr::STATUS, MessageStatus::Done)?;
         self.items.remove(id);
@@ -484,19 +481,19 @@ impl Mapper {
         self.ledger.take(&id.to_owned());
         let exit_code = item.get("exitCode").and_then(Json::as_i64).filter(|_| str_at(item, "type") == Some("commandExecution"));
         let (output, status) = match str_at(item, "type").unwrap_or_default() {
-            "commandExecution" => (str_at(item, "aggregatedOutput").map(str::to_owned), CallStatus::Done),
-            "fileChange" => (Some(changes(item).map(change_line).collect::<Vec<_>>().join("\n")), CallStatus::Done),
+            "commandExecution" => (str_at(item, "aggregatedOutput").map(Cow::Borrowed), CallStatus::Done),
+            "fileChange" => (Some(Cow::Owned(changes(item).map(change_line).collect::<Vec<_>>().join("\n"))), CallStatus::Done),
             "mcpToolCall" => match item.get("error").and_then(|e| str_at(e, "message")) {
-                Some(message) => (Some(message.to_owned()), CallStatus::Error),
-                None => (Some(content_text(item.pointer("/result/content"))), CallStatus::Done),
+                Some(message) => (Some(Cow::Borrowed(message)), CallStatus::Error),
+                None => (Some(Cow::Owned(content_text(item.pointer("/result/content")))), CallStatus::Done),
             },
             "dynamicToolCall" => {
                 let failed = item.get("success").and_then(Json::as_bool) == Some(false);
-                (Some(content_text(item.get("contentItems"))), if failed { CallStatus::Error } else { CallStatus::Done })
+                (Some(Cow::Owned(content_text(item.get("contentItems")))), if failed { CallStatus::Error } else { CallStatus::Done })
             }
             "collabAgentToolCall" => {
                 self.agent_jobs(entry.node, item, w)?;
-                (Some(item.get("agentsStates").map(|v| canonical(v.clone())).unwrap_or_default()), CallStatus::Done)
+                (Some(Cow::Owned(item.get("agentsStates").map(|v| canonical(v.clone())).unwrap_or_default())), CallStatus::Done)
             }
             _ => (None, CallStatus::Done),
         };
@@ -509,13 +506,13 @@ impl Mapper {
         let is_error = status == CallStatus::Error;
         let result = match entry.result {
             Some(result) => {
-                if let Some(output) = output.filter(|o| o.len() != entry.result_streamed) {
-                    w.set(result, TEXT, output)?;
+                if let Some(output) = output {
+                    w.reconcile_text(result, TextUpdate::Final(output))?;
                 }
                 w.set(result, attr::IS_ERROR, is_error)?;
                 result
             }
-            None => w.insert(entry.node, E::Result, [(attr::IS_ERROR, is_error)], output.unwrap_or_default())?,
+            None => w.insert(entry.node, E::Result, [(attr::IS_ERROR, is_error)], output.unwrap_or_default().into_owned())?,
         };
         if let Some(code) = exit_code {
             w.set(result, "x-exit-code", code)?;
