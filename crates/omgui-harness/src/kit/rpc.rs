@@ -101,6 +101,10 @@ pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
     let detail = match &error {
         RpcError::NotFound(_) => "the executable was not found".to_owned(),
         RpcError::Io(io) => format!("i/o failed ({:?})", io.kind()),
+        RpcError::Exited { status, stream_failure: None, cause: ExitCause::Other, .. } => match status {
+            Some(status) => format!("it exited ({status})"),
+            None => "it exited".to_owned(),
+        },
         RpcError::Exited { status, stream_failure, cause, .. } => exit_reason(status.as_ref(), stream_failure.as_deref(), *cause),
         RpcError::Version { offered, min, max } => format!("it offers RPC protocol versions {offered:?} but this client supports {min}..={max}"),
         RpcError::StartTimeout(timeout) => format!("it did not answer within {timeout:?}"),
