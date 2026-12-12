@@ -53,30 +53,28 @@ pub(super) fn route(app: &Runtime, key: &Key, start: &Start, args: &Delegate, co
     Ok(Route::Start(owner, access))
 }
 
-pub(super) fn launch(app: &mut Runtime, key: Key, start: Start, args: Delegate, owner: Arc<dyn HarnessSession>, access: AccessLevel) -> Attempt {
-    let member = run(app, &key).unwrap().member_id(&start.path);
+pub(super) fn launch(app: &mut Runtime, key: &Key, path: &str, args: Delegate, owner: Arc<dyn HarnessSession>, access: AccessLevel) -> Attempt {
+    let member = run(app, key).unwrap().member_id(path);
     let attempt_id = omgui_util::text::unique("jam-worker");
-    if let Err(error) = enroll(app, &key, &member, &start) {
-        app.notify(error);
-        return refuse(app, &key, &start.path, "board_membership_unavailable");
-    }
-    let active = app.state.jam.runs.active.get_mut(&key).unwrap();
+    if let Err(reason) = enroll(app, key, path, &member, &args) { return refuse(app, key, path, reason); }
+    let active = app.state.jam.runs.active.get_mut(key).unwrap();
+    let main = active.run.pending_agent(path).unwrap().0.main.clone();
     active.run.set_clock(super::now_ms());
-    if !active.run.native_intent(&start.path, &key.0, &attempt_id) { return Attempt::done(Effects::none()); }
-    let saved = save(app, &key.0, &app.state.jam.runs.active[&key].run);
+    if !active.run.native_intent(path, &key.0, &attempt_id) { return Attempt::Done(Effects::none()); }
+    let saved = save(app, &key.0, &app.state.jam.runs.active[key].run);
     if app.report("Can't save native jam worker intent", saved).is_none() {
-        return Attempt::done(advance(app, &key, |run| run.native_failed(&start.path, "run_record_unavailable")));
+        return Attempt::Done(advance(app, key, |run| run.native_failed(path, "run_record_unavailable")));
     }
     let mut prompt = args.task;
     interop::append_jam_prompt(&mut prompt, opening_prompt(app, &key.0, &member));
     let tools = crate::jam::native_board::tools(app.handle, &member);
     let (lease, mut closed) = oneshot::channel();
     app.state.jam.runs.native.insert(member.clone(), Binding {
-        path: start.path, main: start.main, owner_session: key.0.clone(), key,
+        path: path.into(), main, owner_session: key.0.clone(), key: key.clone(),
         attempt_id: attempt_id.clone(), owner: owner.clone(), _lease: lease,
     });
     let config = NativeWorkerConfig { attempt_id: attempt_id.clone(), prompt, model: args.model, effort: args.effort, access };
-    Attempt::launched(Effects::job(move |app| async move {
+    Attempt::Launched(Effects::job(move |app| async move {
         if !matches!(closed.try_recv(), Err(oneshot::error::TryRecvError::Empty)) { return; }
         let settings = (config.model.clone(), config.effort.clone());
         let started = owner.start_native_worker(config, tools).await;

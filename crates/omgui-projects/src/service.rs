@@ -142,16 +142,17 @@ impl ProjectService {
             projects.insert(name.clone(), (ProjectSummary { name, cwd: None, sessions: 0, last_active: 0 }, i64::MIN));
         }
         let mut dirs: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
-        for (info, _) in self.sessions.all()? {
-            if let Some(cwd) = &info.cwd {
-                dirs.entry(info.project.clone()).or_default().insert(PathBuf::from(cwd));
+        for info in self.sessions.members(None)? {
+            let name = info.project.trim();
+            if self.manage_links && folders.contains_key(name) && let Some(cwd) = &info.cwd {
+                dirs.entry(name.to_owned()).or_default().insert(PathBuf::from(cwd));
             }
-            let fresh = || (ProjectSummary { name: info.project.clone(), cwd: None, sessions: 0, last_active: info.last_active }, i64::MIN);
-            let (summary, cwd_at) = projects.entry(info.project.clone()).or_insert_with(fresh);
+            let fresh = || (ProjectSummary { name: name.to_owned(), cwd: None, sessions: 0, last_active: info.last_active }, i64::MIN);
+            let (summary, cwd_at) = projects.entry(name.to_owned()).or_insert_with(fresh);
             summary.sessions += 1;
             summary.last_active = summary.last_active.max(info.last_active);
             if info.cwd.is_some() && info.last_active >= *cwd_at {
-                summary.cwd = info.cwd;
+                summary.cwd.clone_from(&info.cwd);
                 *cwd_at = info.last_active;
             }
         }
@@ -192,14 +193,12 @@ impl ProjectService {
         }
         let _write = self.settings_write.locked();
         let mut members = Vec::new();
-        for (info, dom) in self.sessions.all()? {
-            if from != to && info.project == to {
+        for info in self.sessions.members(None)? {
+            if from != to && info.project.trim() == to {
                 return fail(Errc::AlreadyExists, format!("a project named {to} already exists"));
             }
-            if info.project == from && let Some(root) = dom.root()
-                && let Some(old) = root.str_attr(attr::PROJECT)
-            {
-                members.push((info.id, root.id, old.to_owned()));
+            if info.project.trim() == from {
+                members.push(info);
             }
         }
         let files = self.settings.plan_rename(from, to, !members.is_empty())?;
@@ -209,18 +208,20 @@ impl ProjectService {
 
         let mut attempted = 0;
         let result = (|| {
-            for (id, root, _) in &members {
+            for member in &members {
+                let id = &member.id;
                 attempted += 1;
-                self.sessions.commit(id, Draft::set(*root, attr::PROJECT, to))
+                self.sessions.commit(id, Draft::set(member.root, attr::PROJECT, to))
                     .with_context(|| format!("can't rename the project of session {id}"))?;
             }
             files.apply()
         })();
         if let Err(mut error) = result {
-            for (id, _, old) in members[..attempted].iter().rev() {
+            for member in members[..attempted].iter().rev() {
+                let id = &member.id;
                 let restored = self.sessions.get(id).and_then(|dom| {
                     let Some(root) = dom.root().filter(|root| root.str_attr(attr::PROJECT) == Some(to)) else { return Ok(()) };
-                    self.sessions.commit(id, Draft::set(root.id, attr::PROJECT, old.as_str())).map(drop)
+                    self.sessions.commit(id, Draft::set(root.id, attr::PROJECT, member.project.as_str())).map(drop)
                 });
                 if let Err(rollback) = restored {
                     error.msg.push_str(&format!("; can't restore the project of session {id}: {rollback}"));
@@ -250,18 +251,14 @@ impl ProjectService {
     pub fn delete(&self, project: &str) -> Result<usize> {
         let _write = self.settings_write.locked();
         let files = self.settings.project_files(project)?;
-        let mut sessions = self.sessions.all()?;
-        sessions.retain(|(info, _)| info.project == project);
+        let sessions = self.sessions.members(Some(project))?;
         if files.iter().all(Option::is_none) && sessions.is_empty() {
             return fail(Errc::NotFound, "Project not found");
         }
         let folder = if self.manage_links && files[0].is_some() { self.settings.load(project)?.folder } else { None };
-        let mut moved = 0;
-        for (info, dom) in sessions {
-            if let Some(root) = dom.root() {
-                self.sessions.commit(&info.id, Draft::clear(root.id, attr::PROJECT))?;
-                moved += 1;
-            }
+        let moved = sessions.len();
+        for info in sessions {
+            self.sessions.commit(&info.id, Draft::clear(info.root, attr::PROJECT))?;
         }
         self.settings.remove(files)?;
         if let Some(folder) = folder {

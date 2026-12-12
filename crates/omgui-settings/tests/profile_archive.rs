@@ -678,6 +678,44 @@ fn folder_theme_chain_collision_suffixes_and_rewrites() {
 }
 
 #[test]
+fn theme_collision_retargets_only_the_parsed_parent() {
+    let (source, exporter) = store();
+    let mut profile = portable_profile("Portable");
+    profile.buttons.clear();
+    profile.bars.clear();
+    let slug = exporter.create("Portable", &profile).unwrap();
+    let zip = source.path().join("theme.omgui-profile");
+    let themes = themes_dir(&source);
+    fs::create_dir_all(&themes).unwrap();
+    fs::write(themes.join("base-dark.toml"), "base = 'dark'\n").unwrap();
+
+    for (line, expected) in [
+        ("  extends='base-dark'", "  extends='base-dark-portable'"),
+        (r#""extends" = "base\u002Ddark""#, r#""extends" = "base\u002Ddark-portable""#),
+        ("extends = '''base-dark'''", "extends = '''base-dark-portable'''"),
+    ] {
+        let child = |line: &str| format!("name = 'Nord'\r\n{line} # parent\r\n[nested]\r\nextends='base-dark'");
+        fs::write(themes.join("nord.toml"), child(line)).unwrap();
+        assert!(exporter.export(&slug, &zip).unwrap().is_empty());
+
+        let (dest, importer) = store();
+        let installed = themes_dir(&dest);
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("base-dark.toml"), "base = 'light'\n").unwrap();
+        let (imported, notices) = importer.import(&zip).unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        let id = importer.load(&imported).unwrap().appearance.theme.0;
+        let text = fs::read_to_string(installed.join(format!("{id}.toml"))).unwrap();
+        assert_eq!(text, child(expected));
+        let doc: toml::Table = text.parse().unwrap();
+        let parent = doc["extends"].as_str().unwrap();
+        let inherited = fs::read_to_string(installed.join(format!("{parent}.toml"))).unwrap();
+        assert_eq!(inherited, "base = 'dark'\n");
+        assert_eq!(fs::read_to_string(installed.join("base-dark.toml")).unwrap(), "base = 'light'\n");
+    }
+}
+
+#[test]
 fn folder_theme_chain_reuses_identical_parents() {
     let (tmp_a, store_a) = store();
     let mut p = portable_profile("Reuse");

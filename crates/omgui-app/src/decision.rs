@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, answer, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, NodeId, PatchSink, answer, attr};
 use omgui_session::decision::Decision;
 pub use omgui_session::decision::TIMEOUT_BY;
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
@@ -70,10 +70,12 @@ fn harness_request(node: &omgui_core::Node) -> bool {
         && !crate::delegation::owns_decision(node)
 }
 
-fn waiting(dom: &Dom, id: NodeId) -> Result<(&omgui_core::Node, Decision)> {
-    let node = dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| Error::new(Errc::Conflict, "the decision is no longer waiting"))?;
-    let decision = Decision::from_node(dom, node).ok_or_else(|| Error::new(Errc::Conflict, "the waiting decision is no longer valid"))?;
-    Ok((node, decision))
+fn waiting(dom: &Dom, id: NodeId) -> Result<&omgui_core::Node> {
+    dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| Error::new(Errc::Conflict, "the decision is no longer waiting"))
+}
+
+fn capture(dom: &Dom, node: &omgui_core::Node) -> Result<Decision> {
+    Decision::from_node(dom, node).ok_or_else(|| Error::new(Errc::Conflict, "the waiting decision is no longer valid"))
 }
 
 /// Unattended state of every watched session, owned by [`Application`].
@@ -96,17 +98,29 @@ struct State {
 pub(crate) struct DecisionWatch {
     binding: Weak<dyn HarnessSession>,
     writer: Weak<SessionWriter>,
+    first_request: NodeId,
+    end_requests: OnceLock<NodeId>,
     delegated: bool,
+    pub(crate) released: tokio::sync::Notify,
 }
 
 impl DecisionWatch {
     fn is_binding(&self, binding: &Arc<dyn HarnessSession>) -> bool { std::ptr::addr_eq(self.binding.as_ptr(), Arc::as_ptr(binding)) }
     fn is_writer(&self, writer: &Arc<SessionWriter>) -> bool { self.writer.as_ptr() == Arc::as_ptr(writer) }
+
+    pub(crate) fn retire(&self, next: NodeId) {
+        let _ = self.end_requests.set(next);
+    }
+
+    fn includes(&self, id: NodeId) -> bool {
+        id >= self.first_request && self.end_requests.get().is_none_or(|&end| id < end)
+    }
 }
 
 struct Watch {
     origin: Arc<DecisionWatch>,
     entries: HashMap<NodeId, Entry>,
+    denials: Vec<NodeId>,
 }
 
 impl Drop for Watch {
@@ -139,7 +153,7 @@ struct Schedule {
 enum Phase {
     Waiting,
     Armed { token: u64, due: Schedule, abort: AbortHandle },
-    Claimed(u64),
+    Claimed { token: u64, denial_pending: bool },
     /// Delivery may have occurred. Only the journal can settle this entry, not cancellation or an RPC error.
     Submitted,
 }
@@ -163,12 +177,17 @@ impl Entry {
         }
     }
 
-    fn claim(&mut self, token: u64) -> Result<()> {
-        if matches!(self.phase, Phase::Claimed(_) | Phase::Submitted) {
+    fn claim(&mut self, token: u64, plan_denial: bool) -> Result<()> {
+        // Register the missed review under the same lock as release. Once
+        // submitted, even an uncertain delivery must never schedule a retry.
+        if let Phase::Claimed { denial_pending, .. } = &mut self.phase {
+            *denial_pending |= plan_denial;
+        }
+        if matches!(self.phase, Phase::Claimed { .. } | Phase::Submitted) {
             return Err(Error::new(Errc::Busy, "this decision is already being answered"));
         }
         self.stop_timer();
-        self.phase = Phase::Claimed(token);
+        self.phase = Phase::Claimed { token, denial_pending: false };
         Ok(())
     }
 
@@ -179,11 +198,13 @@ impl Entry {
 
 enum Source {
     Manual { captured: Decision, request: Option<String>, answer: Answer },
+    Plan,
     Timer(Schedule),
 }
 
 enum Cleanup {
     Release,
+    RetryDenial,
     RearmTimer,
     SuppressTimer,
     Submitted,
@@ -212,14 +233,15 @@ impl DispatchClaim {
     pub(crate) fn manual_answer(&self) -> Option<&Answer> {
         match &self.source {
             Source::Manual { answer, .. } => Some(answer),
-            Source::Timer(_) => None,
+            Source::Plan | Source::Timer(_) => None,
         }
     }
 
     /// Called with the exact writer's DOM and session answer lock held, immediately before delivery.
     /// The current policy, ceiling and deadline are read here; a timer carries no cached answer.
-    pub(crate) fn begin_dispatch(&mut self, dom: &Dom) -> Result<Answer> {
-        let (node, decision) = waiting(dom, self.decision)?;
+    pub(crate) fn begin_dispatch(&mut self, dom: &Dom, mut denial: Option<Answer>) -> Result<Answer> {
+        let node = waiting(dom, self.decision)?;
+        let decision = capture(dom, node)?;
         if node.created != self.created {
             return Err(Error::new(Errc::Conflict, "the selected decision was replaced"));
         }
@@ -227,9 +249,12 @@ impl DispatchClaim {
         let State { sessions, generation, policy, .. } = &mut *state;
         let entry = sessions.get_mut(self.id.as_ref()).filter(|watch| Arc::ptr_eq(&watch.origin, &self.origin))
             .and_then(|watch| watch.entries.get_mut(&self.decision))
-            .filter(|entry| entry.created == self.created && matches!(entry.phase, Phase::Claimed(token) if token == self.token))
+            .filter(|entry| entry.created == self.created && matches!(entry.phase, Phase::Claimed { token, .. } if token == self.token))
             .ok_or_else(|| Error::new(Errc::Conflict, "the answer claim is no longer current"))?;
+        // Plan refuses the live approval, not the wording seen before lane admission.
+        // Manual answers still require the exact request the caller selected.
         let mut answer = match &mut self.source {
+            Source::Plan => denial.take().ok_or_else(|| Error::new(Errc::Conflict, "Plan mode no longer blocks this decision"))?,
             Source::Manual { captured, request, answer } => {
                 if *captured != decision || request.as_deref() != node.str_attr(attr::REQUEST_ID) {
                     return Err(Error::new(Errc::Conflict, "the selected decision changed"));
@@ -259,7 +284,7 @@ impl DispatchClaim {
         }
         entry.phase = Phase::Submitted;
         self.cleanup = Cleanup::Submitted;
-        Ok(answer)
+        Ok(denial.unwrap_or(answer))
     }
 }
 
@@ -268,8 +293,14 @@ impl Drop for DispatchClaim {
         if matches!(self.cleanup, Cleanup::Submitted) { return; }
         {
             let mut state = self.app.0.decisions.state.locked();
-            let Some(entry) = state.watch(&self.id, &self.origin).and_then(|watch| watch.entries.get_mut(&self.decision)) else { return };
-            if entry.created != self.created || !matches!(entry.phase, Phase::Claimed(token) if token == self.token) { return; }
+            let Some(watch) = state.watch(&self.id, &self.origin) else { return };
+            let Some(entry) = watch.entries.get_mut(&self.decision) else { return };
+            let Phase::Claimed { token, denial_pending } = entry.phase else { return };
+            if entry.created != self.created || token != self.token { return; }
+            if denial_pending || matches!(self.cleanup, Cleanup::RetryDenial) {
+                watch.denials.push(self.decision);
+                self.origin.released.notify_one();
+            }
             entry.phase = Phase::Waiting;
             if matches!(self.cleanup, Cleanup::SuppressTimer) && let Source::Timer(due) = &self.source {
                 entry.suppressed = Some(*due);
@@ -281,32 +312,30 @@ impl Drop for DispatchClaim {
 
 impl Application {
     /// Only binding installation can create or replace a watch.
-    pub(crate) fn install_decision_watch(&self, id: &str, binding: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>, delegated: bool) -> Arc<DecisionWatch> {
+    pub(crate) fn install_decision_watch(&self, id: &str, binding: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>,
+        delegated: bool, first_request: NodeId) -> Arc<DecisionWatch>
+    {
         let decisions = &self.0.decisions;
         decisions.runtime.get_or_init(Handle::current);
-        let origin = Arc::new(DecisionWatch { binding: Arc::downgrade(binding), writer: Arc::downgrade(writer), delegated });
+        let origin = Arc::new(DecisionWatch {
+            binding: Arc::downgrade(binding), writer: Arc::downgrade(writer), delegated, released: Default::default(),
+            first_request, end_requests: OnceLock::new(),
+        });
         let mut state = decisions.state.locked();
         state.policy(self);
-        state.sessions.insert(id.to_owned(), Watch { origin: Arc::clone(&origin), entries: HashMap::new() });
+        state.sessions.insert(id.to_owned(), Watch { origin: Arc::clone(&origin), entries: HashMap::new(), denials: Vec::new() });
         origin
     }
 
-    /// Follow durable decision changes of this binding, including changes to its delegation ceiling.
-    pub(crate) async fn observe_decisions(&self, id: &str, origin: &Arc<DecisionWatch>, writer: &Arc<SessionWriter>, patch: &Patch) {
-        let touches = match &patch.op {
-            Op::Insert { kind, .. } => *kind == ElementKind::Decision,
-            Op::Set { name, .. } => writer.with_dom(|dom| dom.get(patch.node).is_some_and(|node| {
-                node.kind == ElementKind::Decision || node.kind == ElementKind::Session && name == attr::DELEGATED_ACCESS
-            })),
-            Op::Remove => self.0.decisions.state.locked().watch(id, origin).is_some_and(|watch| !watch.entries.is_empty()),
-            Op::Append { .. } => false,
-        };
-        if touches {
-            self.rescan_decisions(id, origin);
-        }
+    pub(crate) fn released_denials(&self, id: &str, origin: &Arc<DecisionWatch>) -> Vec<NodeId> {
+        self.0.decisions.state.locked().watch(id, origin).map(|watch| std::mem::take(&mut watch.denials)).unwrap_or_default()
     }
 
-    /// Reconcile this binding's journal (also after a recovered subscription snapshot).
+    pub(crate) fn has_watched_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) -> bool {
+        self.0.decisions.state.locked().watch(id, origin).is_some_and(|watch| !watch.entries.is_empty())
+    }
+
+    /// Reconcile waiting decisions and their delegation ceiling from the current binding.
     pub(crate) fn rescan_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) {
         let Some(writer) = origin.writer.upgrade() else { return };
         writer.with_dom(|dom| {
@@ -320,9 +349,9 @@ impl Application {
                 if !live { entry.stop_timer(); }
                 live
             });
-            for node in dom.iter().filter(|node| node.is_waiting_decision()) {
+            for node in dom.iter().filter(|node| node.is_waiting_decision() && (origin.includes(node.id) || !harness_request(node))) {
                 let entry = watch.entries.entry(node.id).or_insert_with(|| Entry::new(node.created, now));
-                if matches!(entry.phase, Phase::Claimed(_) | Phase::Submitted) { continue; }
+                if matches!(entry.phase, Phase::Claimed { .. } | Phase::Submitted) { continue; }
                 let due = Decision::from_node(dom, node).and_then(|decision| entry.answer_at(&decision, policy.as_ref().unwrap(), delegated))
                     .map(|(at, _)| Schedule { generation: *generation, at });
                 if matches!(&entry.phase, Phase::Armed { due: armed, .. } if Some(*armed) == due) { continue; }
@@ -334,19 +363,17 @@ impl Application {
             }
         });
     }
+}
 
-    /// Settle a closing binding's waiting decisions before its journal closes, so a card never
-    /// outlives the harness that could answer it. Only this binding's journal is touched, the write
-    /// is serialized with in-flight answers through its answer lock, and decisions orchestration or
-    /// a host prompt owns are left to their owners.
-    pub(crate) async fn settle_closing_decisions(&self, id: &str, writer: &Arc<SessionWriter>, answers: &Arc<AsyncMutex<()>>) {
+impl DecisionWatch {
+    pub(crate) async fn settle(&self, id: &str, writer: &SessionWriter, answers: &AsyncMutex<()>) {
         let _serial = answers.lock().await;
-        let (harness, decisions) = writer.with_dom(|dom| {
-            let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or("The harness").to_owned();
-            let decisions = dom.iter().filter(|node| harness_request(node)).map(|node| node.id).collect::<Vec<_>>();
-            (harness, decisions)
-        });
-        let reason = format!("{harness} stopped before this was answered");
+        let Some((reason, decisions)) = writer.with_dom(|dom| {
+            let decisions = dom.iter().filter(|node| self.includes(node.id) && harness_request(node)).map(|node| node.id).collect::<Vec<_>>();
+            if decisions.is_empty() { return None; }
+            let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or("The harness");
+            Some((format!("{harness} stopped before this was answered"), decisions))
+        }) else { return };
         for decision in decisions {
             // An answer or the harness itself may have settled it since the scan; only a still
             // waiting request of this binding is written, and the reason never replaces an answer's.
@@ -359,14 +386,16 @@ impl Application {
                 continue;
             }
             if writer.with_dom(|dom| dom.get(decision).is_some_and(harness_request)) {
-                let closed = DomWriter::new(writer.as_ref()).close(decision, DecisionStatus::Cancelled);
+                let closed = DomWriter::new(writer).close(decision, DecisionStatus::Cancelled);
                 if let Err(error) = closed {
                     tracing::warn!(%id, decision = decision.0, %error, "could not close the decision of a closing binding");
                 }
             }
         }
     }
+}
 
+impl Application {
     /// Stop watching only the binding and journal that actually closed.
     pub(crate) fn forget_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) {
         let mut state = self.0.decisions.state.locked();
@@ -425,9 +454,30 @@ impl Application {
 
     fn claim_answer(&self, id: &str, binding: Option<&Arc<dyn HarnessSession>>, writer: Option<&Arc<SessionWriter>>, decision: NodeId, answer: Answer) -> Result<DispatchClaim> {
         let origin = self.decision_origin(id, binding, writer).ok_or_else(|| Error::new(Errc::Closed, "the selected binding is no longer running"))?;
+        self.claim_on(id, origin, decision, Some(answer))
+    }
+
+    pub(crate) async fn deny_for_plan(&self, id: &str, origin: &Arc<DecisionWatch>, decision: NodeId) -> Result<()> {
+        let mut claim = self.claim_on(id, origin.clone(), decision, None)?;
+        let result = self.dispatch_answer(id, &mut claim).await;
+        // Close can be reserved while dispatch waits on the answer lock.
+        if matches!(claim.cleanup, Cleanup::Release) && result.as_ref().is_err_and(|error| error.code == Errc::Closed) {
+            claim.cleanup = Cleanup::RetryDenial;
+        }
+        result
+    }
+
+    fn claim_on(&self, id: &str, origin: Arc<DecisionWatch>, decision: NodeId, manual: Option<Answer>) -> Result<DispatchClaim> {
         let writer = origin.writer.upgrade().ok_or_else(|| Error::new(Errc::Closed, "the selected journal is no longer open"))?;
         writer.with_dom(|dom| {
-            let (node, captured) = waiting(dom, decision)?;
+            let node = waiting(dom, decision)?;
+            if !origin.includes(node.id) && harness_request(node) {
+                return Err(Error::new(Errc::Conflict, "the decision belongs to a retired binding"));
+            }
+            let source = match manual {
+                Some(answer) => Source::Manual { captured: capture(dom, node)?, request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer },
+                None => Source::Plan,
+            };
             let mut state = self.0.decisions.state.locked();
             state.tokens += 1;
             let token = state.tokens;
@@ -437,8 +487,7 @@ impl Application {
                 entry.stop_timer();
                 *entry = Entry::new(node.created, omgui_util::time::now_ms());
             }
-            entry.claim(token)?;
-            let source = Source::Manual { captured, request: node.str_attr(attr::REQUEST_ID).map(str::to_owned), answer };
+            entry.claim(token, matches!(source, Source::Plan))?;
             Ok(DispatchClaim { app: self.clone(), id: Arc::from(id), origin, decision, created: node.created, token, source, cleanup: Cleanup::Release })
         })
     }
@@ -463,7 +512,7 @@ impl Application {
         if *armed != token { return None; }
         let due = *due;
         // This is the timer's own task; drop the abort handle without aborting it.
-        entry.phase = Phase::Claimed(token);
+        entry.phase = Phase::Claimed { token, denial_pending: false };
         Some(DispatchClaim {
             app: self.clone(), id: Arc::from(id), origin: Arc::clone(&watch.origin), decision, created: entry.created,
             token, source: Source::Timer(due), cleanup: Cleanup::Release,

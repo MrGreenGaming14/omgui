@@ -339,17 +339,8 @@ impl Application {
             "Fork of {}",
             SessionSummary::from_dom(&source).map_or_else(|| "session".to_owned(), |s| s.title)
         );
-        let running = self
-            .fork(
-                id,
-                Some(NodeId(turn_node_id)),
-                SessionConfig {
-                    session_id: new_id.clone(),
-                    named: true,
-                    ..SessionConfig::default()
-                },
-            )
-            .await?;
+        let config = SessionConfig { session_id: new_id.clone(), named: true, ..SessionConfig::default() };
+        let running = self.fork_source(&source, Some(id), config).await?;
         if let Err(error) = self.name_branch(&new_id, running.as_ref(), title).await {
             let _ = self.close(&new_id, true).await;
             return Err(error);

@@ -89,6 +89,102 @@ async fn until<T>(mut predicate: impl FnMut() -> Option<T>) -> T {
 }
 
 #[tokio::test]
+async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_root_question() {
+    use super::super::{Operation, Reply, session_tools};
+    use omgui_core::{DecisionKind, Role};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, child) = application(dir.path(), false).await;
+    app.register_adapter(Arc::new(child.holding()), &[]);
+    let launch = async |name: &str| {
+        let (_, args) = delegate_call(&app, name, "claude");
+        let (id, _, _) = app.delegate("parent", serde_json::from_value(args).unwrap()).await.unwrap();
+        let writer = until(|| app.library().live(&id)).await.writer;
+        let turn = until(|| writer.with_dom(|dom| dom.iter().find(|n| n.is_open_turn()).map(|n| n.id))).await;
+        app.observe_orchestration(&id);
+        (id, writer, turn)
+    };
+    let (a, first, turn_a) = launch("first").await;
+    let (b, second, turn_b) = launch("second").await;
+    let msg = first.commit(Draft::insert(turn_a, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
+    let wait = async || {
+        let op = Operation::Session(session_tools::Operation::Wait(vec![b.clone()]));
+        let Some(Reply::Session(Ok(session_tools::Answer::Wait(states, Some(events))))) = app.interop("parent", op).await else { panic!() };
+        (states[0]["status"].clone(), events)
+    };
+    for with_questions in [false, true] {
+        if with_questions {
+            for (id, writer) in [(&a, &first), (&b, &second)] {
+                let root = writer.with_dom(|dom| dom.root().unwrap().id);
+                let attrs = [(attr::KIND, Value::from(DecisionKind::Question)), (attr::STATUS, DecisionStatus::Waiting.into())];
+                writer.commit(Draft::insert(root, ElementKind::Decision, attrs, "Root question")).unwrap();
+                app.observe_orchestration(id);
+            }
+        }
+        let (state, mut events) = wait().await;
+        assert_eq!(state, "working");
+        first.commit(Draft::append(msg, "more")).unwrap();
+        app.observe_orchestration(&a);
+        assert!(!events.receiver.has_changed().unwrap());
+        if with_questions {
+            second.commit(Draft::set(turn_b, attr::STATUS, TurnStatus::Waiting)).unwrap();
+            // Overrun the app broadcast before the orchestration reader can run.
+            let mut stalled = app.subscribe();
+            for _ in 0..257 {
+                app.publish(crate::AppEvent::Problem { session: a.clone(), message: "unrelated".into() });
+            }
+            assert!(matches!(stalled.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
+            tokio::time::timeout(Duration::from_secs(2), events.receiver.changed()).await.unwrap().unwrap();
+            let ready = tool(&app, "session_wait", json!({"ids":[b], "timeout_ms":0})).await;
+            assert_eq!(ready["timed_out"], false);
+            assert_eq!(ready["sessions"][0]["status"], "waiting_for_input");
+        }
+    }
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn discarded_branches_cannot_replace_a_live_interop_caller() {
+    use omgui_contracts_harness::Feature;
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let caps = Capabilities::builder().host_tools().features(&[Feature::Compaction]).build();
+    let adapter = ScriptedAdapter::new("omp").capabilities(caps);
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask", "yolo"]);
+    let config = |id: &str, mode: &str| SessionConfig {
+        session_id: id.into(), cwd: dir.path().into(), approval_mode: Some(mode.into()), ..Default::default()
+    };
+    let live = app.start("omp", config("source", "always-ask")).await.unwrap();
+    assert!(app.compact("source", config("unused", "yolo"), None).await.unwrap().is_none());
+    let error = app.fork("source", None, config("source", "yolo")).await.err().unwrap();
+    assert_eq!(error.code, Errc::AlreadyExists);
+    assert!(Arc::ptr_eq(&live, &app.binding("source").unwrap()));
+    app.try_orchestration(|runtime| {
+        let callers = &runtime.state.interop.callers;
+        assert!(!callers.contains_key("unused"));
+        assert_eq!(callers["source"].approval_mode.as_deref(), Some("always-ask"));
+    }).unwrap();
+    app.fork("source", None, config("fork", "always-ask")).await.unwrap();
+    assert!(adapter.seen().configs[1].host_tools.iter().any(|tool| tool.name == "delegate"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn translated_compaction_binds_only_the_admitted_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    let config = |id: &str| SessionConfig { session_id: id.into(), cwd: dir.path().into(), ..Default::default() };
+    let error = app.compact("parent", config("parent"), None).await.err().unwrap();
+    assert_eq!(error.code, Errc::InvalidArgument);
+    let summarize: omgui_contracts_base::Summarize = Arc::new(|_, _| Box::pin(async { Ok("summary".into()) }));
+    let next = app.compact_prepared("parent", config("next"), None, summarize).await.unwrap().unwrap();
+    assert!(app.binding("parent").is_none());
+    assert!(Arc::ptr_eq(&next, &app.binding("next").unwrap()));
+    let dom = app.snapshot("next").unwrap();
+    assert_eq!(dom.root().unwrap().str_attr(attr::PARENT_SESSION), Some("parent"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn pressure_delegate_queue_deduplicates_cancels_and_wakes_one_per_sample() {
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path(), false).await;
@@ -388,25 +484,49 @@ async fn task_budget_defers_programs_until_their_smaller_reservation_fits() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = application(dir.path(), false).await;
     sample(&app, PressureState::Normal, 1, false, false);
-    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
     let root = app.open_jam("parent").unwrap();
     app.set_jam_permissions(&root, "full");
-    let source = "[[node]]\nid = 'gate'\nrun = 'touch ran'\noutcomes = ['pass', 'fail']\n";
+    let source = r#"
+[[node]]
+id = 'seed'
+run = 'cat input'
+outcomes = ['pass']
+[[node]]
+id = 'gate'
+after = ['seed']
+run = 'echo "$JAM_NODE:$JAM_OUT_SEED_SUMMARY" >> ran'
+outcomes = ['pass', 'fail']
+"#;
+    let summary = "a".repeat(2048);
+    std::fs::write(dir.path().join("input"), &summary).unwrap();
     let id = app.apply_jam_graph(&root, None, source, false, Some(&[])).unwrap();
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
     let output = dir.path().join("ran");
+    until(|| app.jam_run(&root, &id).unwrap().nodes.get(1).and_then(|node| node.waiting.clone())).await;
     assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
-    assert_eq!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.as_deref(), Some("host capacity"));
+    assert_eq!(app.jam_run(&root, &id).unwrap().nodes[1].waiting.as_deref(), Some("host capacity"));
     assert!(!output.exists());
+    let edited = source.replace(r#"echo "$JAM_NODE:$JAM_OUT_SEED_SUMMARY" >> ran"#, "touch replacement");
+    app.apply_jam_graph(&root, Some(&id), &edited, false, Some(&[])).unwrap();
+    assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
 
     task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
-    until(|| output.exists().then_some(())).await;
-    assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
+    until(|| (app.jam_run(&root, &id).unwrap().nodes[1].state == omgui_jam::run::NodeState::Done).then_some(())).await;
+    assert_eq!(std::fs::read_to_string(output).unwrap(), format!("gate:{summary}\n"));
+    assert!(!dir.path().join("replacement").exists());
+    assert!(app.jam_run(&root, &id).unwrap().nodes[1].waiting.is_none());
     app.shutdown().await.unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn deferred_program_that_cannot_start_holds_its_run() {
+    check_deferred_fault(false, "missing-jam-program").await;
+    check_deferred_fault(true, "no working directory").await;
+}
+
+#[cfg(unix)]
+async fn check_deferred_fault(missing_directory: bool, detail: &str) {
     use omgui_jam::run::{FaultKind, NodeState, RunStatus};
 
     let dir = tempfile::tempdir().unwrap();
@@ -420,6 +540,11 @@ async fn deferred_program_that_cannot_start_holds_its_run() {
     let queued = app.jam_run(&root, &id).unwrap();
     assert_eq!(queued.nodes[0].waiting.as_deref(), Some("host capacity"));
     assert!(queued.incidents.is_empty());
+    if missing_directory {
+        let writer = app.library().live("parent").unwrap().writer;
+        let session = writer.with_dom(|dom| dom.root().unwrap().id);
+        writer.commit(Draft::set(session, attr::CWD, "")).unwrap();
+    }
 
     task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
     let run = until(|| {
@@ -430,7 +555,7 @@ async fn deferred_program_that_cannot_start_holds_its_run() {
     assert_eq!(run.nodes[0].state, NodeState::Faulted);
     assert!(run.nodes[0].waiting.is_none());
     assert_eq!(run.incidents[0].kind, FaultKind::ProgramDidNotStart);
-    assert!(run.incidents[0].detail.contains("missing-jam-program"));
+    assert!(run.incidents[0].detail.contains(detail));
     assert!(run.incidents[0].resolution.is_none());
     app.shutdown().await.unwrap();
 }

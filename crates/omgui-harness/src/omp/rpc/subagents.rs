@@ -1,4 +1,4 @@
-use super::{SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult};
+use super::{SubagentLifecycle, SubagentProgress, SubagentStatus};
 use omgui_contracts_base::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
 use omgui_core::{Value, schema::{JobStatus, attr}};
 use serde_json::Value as Json;
@@ -11,6 +11,9 @@ const OUTPUT: usize = 1_600;
 #[derive(Default)]
 pub(in crate::omp) struct AgentRunUpdate {
     pub details: RunDetails,
+    // RunDetails treats empty vectors as omitted. Only explicit arrays can clear history.
+    pub clear_tools: bool,
+    pub clear_output: bool,
     pub model: Option<String>,
     pub context_tokens: Option<i64>,
     pub context_window: Option<i64>,
@@ -48,6 +51,21 @@ impl SubagentProgress {
         self.progress["id"].as_str().filter(|id| !id.is_empty())
     }
 
+    fn status(&self) -> Option<JobStatus> {
+        match self.progress["status"].as_str() {
+            Some("pending" | "running") => Some(JobStatus::Running),
+            Some("completed") => Some(JobStatus::Done),
+            Some("failed") => Some(JobStatus::Error),
+            Some("aborted") => Some(JobStatus::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub(in crate::omp) fn is_live(&self) -> bool {
+        // Unlike an absent status, an unknown wire status cannot resolve a live tie.
+        self.progress["status"].as_str().is_none() || self.status() == Some(JobStatus::Running)
+    }
+
     pub(in crate::omp) fn snapshot(&self) -> AgentRunUpdate {
         let p = &self.progress;
         let mut update = common(p);
@@ -61,15 +79,8 @@ impl SubagentProgress {
         details.completion_percent = p["completionPercent"].as_i64().filter(|percent| (0..=100).contains(percent));
         details.stage = text(p, "stage", LABEL);
         details.tool_count = p["toolCount"].as_i64();
-        let status = p["status"].as_str();
-        update.status = match status {
-            Some("pending" | "running") => Some(JobStatus::Running),
-            Some("completed") => Some(JobStatus::Done),
-            Some("failed") => Some(JobStatus::Error),
-            Some("aborted") => Some(JobStatus::Cancelled),
-            _ => None,
-        };
-        details.pending = update.status.map(|_| status == Some("pending"));
+        update.status = self.status();
+        details.pending = update.status.map(|_| p["status"] == "pending");
         if update.status.is_none_or(|status| status == JobStatus::Running) {
             live_activity(p, details);
         }
@@ -87,6 +98,8 @@ impl SubagentProgress {
         }).collect();
         details.recent_output = array(p, "recentOutput").take(8)
             .filter_map(|line| safe_run_text(line.as_str()?, PREVIEW)).collect();
+        update.clear_tools = p["recentTools"].is_array() && details.recent_tools.is_empty();
+        update.clear_output = p["recentOutput"].is_array() && details.recent_output.is_empty();
         update
     }
 }
@@ -126,7 +139,7 @@ fn live_activity(p: &Json, details: &mut RunDetails) {
 
 /// The caller verifies this result belongs to a `task` call and correlates each
 /// entry to that call's run. Top-level content and arbitrary detail keys are not snapshots.
-pub(in crate::omp) fn task_run_results(result: &Json) -> Vec<TaskRunResult> {
+pub(in crate::omp) fn task_run_results(result: &Json) -> impl Iterator<Item = (&str, AgentRunUpdate)> {
     array(&result["details"], "results").filter_map(|r| {
         let id = r["id"].as_str()?.trim();
         if id.is_empty() { return None; }
@@ -157,8 +170,8 @@ pub(in crate::omp) fn task_run_results(result: &Json) -> Vec<TaskRunResult> {
         if result != RunResult::default() {
             update.details.result = Some(result);
         }
-        Some(TaskRunResult { id: id.to_owned(), index: update.details.index, update })
-    }).collect()
+        Some((id, update))
+    })
 }
 
 fn common(p: &Json) -> AgentRunUpdate {

@@ -1,3 +1,6 @@
+mod catalog;
+pub use catalog::ProjectMember;
+
 use super::no_session;
 use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
 use omgui_contracts_base::activity_timeline::{self, Change, TimelineUpdate};
@@ -19,6 +22,7 @@ type CachedSnapshot = (String, JournalFingerprint, Arc<Dom>);
 pub struct Live {
     pub writer: Arc<SessionWriter>,
     pub journal: Arc<Journal>,
+    pub reviews: crate::plan::ReviewOrder,
     pub(crate) rewind: Arc<Mutex<()>>,
 }
 
@@ -46,6 +50,7 @@ pub struct Library {
     authorize: Arc<dyn Authorize>,
     live: Mutex<HashMap<String, Entry>>,
     cache: Mutex<VecDeque<CachedSnapshot>>,
+    catalog: Mutex<catalog::Catalog>,
 }
 
 struct Entry {
@@ -56,6 +61,7 @@ struct Entry {
 pub struct Creating {
     staged: StagedJournal,
     pub writer: Arc<SessionWriter>,
+    pub reviews: crate::plan::ReviewOrder,
 }
 
 impl Creating {
@@ -97,7 +103,7 @@ fn no_turn() -> Error {
 
 impl Library {
     pub fn new(store: Store, local: NodeKey, authorize: Arc<dyn Authorize>) -> Self {
-        Self { store, local, authorize, live: Mutex::default(), cache: Mutex::default() }
+        Self { store, local, authorize, live: Mutex::default(), cache: Mutex::default(), catalog: Mutex::default() }
     }
 
     pub fn store(&self) -> &Store {
@@ -112,17 +118,17 @@ impl Library {
     pub fn stage(&self, id: &str) -> Result<Creating> {
         let staged = self.store.stage(id)?;
         let writer = Arc::new(self.writer(id, Arc::clone(staged.journal()), Dom::new()));
-        Ok(Creating { staged, writer })
+        Ok(Creating { staged, reviews: crate::plan::ReviewOrder::track(&writer), writer })
     }
 
-    pub fn publish(&self, Creating { staged, writer }: Creating) -> Result<Arc<SessionWriter>> {
+    pub fn publish(&self, Creating { staged, writer, reviews }: Creating) -> Result<Arc<SessionWriter>> {
         let id = writer.session();
         let mut live = self.live.locked();
         if live.contains_key(id.as_str()) {
             return fail(Errc::AlreadyExists, format!("session {id} is already open"));
         }
         let journal = staged.publish()?;
-        let session = Live { writer: writer.clone(), journal, rewind: Arc::default() };
+        let session = Live { writer: writer.clone(), journal, reviews, rewind: Arc::default() };
         live.insert(id.as_str().to_owned(), Entry { live: session, closing: false });
         Ok(writer)
     }
@@ -170,7 +176,8 @@ impl Library {
             return fail(Errc::AlreadyExists, format!("session {id} is already open"));
         }
         let writer = Arc::new(self.writer(id, Arc::clone(&journal), dom));
-        let session = Live { writer, journal, rewind: Arc::default() };
+        let reviews = crate::plan::ReviewOrder::track(&writer);
+        let session = Live { writer, journal, reviews, rewind: Arc::default() };
         live.insert(id.to_owned(), Entry { live: session.clone(), closing: false });
         Ok(session)
     }

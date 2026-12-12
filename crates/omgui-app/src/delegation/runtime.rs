@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicU64, Ordering}};
 
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
-use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
+use omgui_core::{Dom, JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
@@ -77,11 +77,18 @@ pub(crate) struct State {
     observed: HashMap<String, Cursor>,
 }
 
-#[derive(Default)]
 struct Cursor {
+    writer: Weak<SessionWriter>,
+    revision: Arc<AtomicU64>,
     seq: Option<u64>,
     turn: Option<(NodeId, bool)>,
     waiting: HashSet<NodeId>,
+}
+
+impl Cursor {
+    fn new(writer: &Arc<SessionWriter>, revision: &Arc<AtomicU64>) -> Self {
+        Self { writer: Arc::downgrade(writer), revision: revision.clone(), seq: None, turn: None, waiting: HashSet::new() }
+    }
 }
 
 impl State {
@@ -98,6 +105,14 @@ pub(crate) struct Runtime<'a> {
 
 impl Runtime<'_> {
     pub(crate) fn sessions(&self) -> Sessions<'_> { Sessions { handle: self.handle, sent: &self.state.sent } }
+    pub(super) fn observed_working(&self, id: &str, session: &sessions::Session, dom: &Dom) -> bool {
+        self.state.observed.get(id).is_some_and(|cursor| {
+            cursor.seq == Some(dom.seq())
+                && session.writer.as_ref().is_some_and(|writer| Arc::as_ptr(writer) == cursor.writer.as_ptr())
+                && cursor.waiting.is_empty()
+                && cursor.turn.is_none_or(|(turn, _)| dom.get(turn).and_then(|node| node.str_attr(attr::STATUS)) != Some(TurnStatus::Waiting.as_str()))
+        })
+    }
     fn target(&self, id: &str) -> Option<(&TargetInfo, Arc<dyn Adapter>)> {
         let target = self.state.targets.get(id)?;
         let adapter = self.handle.adapter(id)?;
@@ -513,15 +528,30 @@ impl Application {
 
     fn observe_revision(&self, session: &str, revision: Option<u64>) {
         self.with_orchestration(|runtime| {
-            if self.binding(session).is_none() { return; }
-            let Some(live) = self.library().live(session) else { return; };
+            let Some((writer, marker)) = self.orchestration_revision(session) else { return; };
+            let cursor = match runtime.state.observed.get_mut(session) {
+                Some(cursor) => cursor,
+                None => runtime.state.observed.entry(session.to_owned()).or_insert_with(|| Cursor::new(&writer, &marker)),
+            };
+            let same_binding = Arc::ptr_eq(&cursor.revision, &marker);
+            if !same_binding {
+                if cursor.writer.as_ptr() != Arc::as_ptr(&writer) {
+                    *cursor = Cursor::new(&writer, &marker);
+                } else {
+                    cursor.revision = marker;
+                }
+            } else if revision.zip(cursor.seq).is_some_and(|(emitted, observed)| observed >= emitted) { return; }
             let id = SessionId::from(session);
-            let cursor = runtime.state.observed.entry(session.to_owned()).or_default();
-            if revision.zip(cursor.seq).is_some_and(|(emitted, observed)| observed >= emitted) { return; }
-            let (changes, turn) = live.writer.with_dom(|dom| {
-                if cursor.seq == Some(dom.seq()) { return (Vec::new(), cursor.turn); }
-                let first = cursor.seq.is_none();
+            let first = cursor.seq.is_none();
+            let Some(changes) = writer.with_dom(|dom| {
+                let previous_seq = cursor.seq.replace(dom.seq());
+                if same_binding && previous_seq == Some(dom.seq()) { return None; }
                 let mut changes = Vec::new();
+                // The event can lag the writer. Compare the committed non-append watermark
+                // under the same lock as the snapshot, not against the emitted sequence.
+                if same_binding && previous_seq.is_some_and(|seq| seq >= cursor.revision.load(Ordering::Relaxed)) {
+                    return Some(changes);
+                }
                 if first { changes.push(Change::Loaded(id.clone())); }
                 let previous = cursor.turn;
                 cursor.turn = None;
@@ -542,18 +572,18 @@ impl Application {
                 if cursor.waiting.difference(&waiting).next().is_some() {
                     changes.push(Change::DecisionAnswered);
                 }
-                cursor.seq = Some(dom.seq());
                 cursor.waiting = waiting;
-                if !first { changes.push(Change::Journal(id.clone())); }
-                (changes, cursor.turn)
-            });
-            if changes.is_empty() { return; }
-            if let Some((turn, open)) = turn
+                Some(changes)
+            }) else { return; };
+            if let Some((turn, open)) = cursor.turn
                 && runtime.state.sent.get(session).is_some_and(|previous| Some(turn) != *previous || !open)
             {
                 runtime.state.sent.remove(session);
             }
             for change in changes { changed(runtime, change); }
+            // Text can change a child question. Keep journal effects and global retries
+            // even when the set of turns and waiting decisions was unchanged.
+            if !first { changed(runtime, Change::Journal(id.clone())); }
             release(runtime, &id);
         });
     }
@@ -646,5 +676,53 @@ impl Application {
             });
         }
         complete
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_bus::NodeKey;
+    use omgui_core::{DecisionKind, DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_harness::testing::ScriptedAdapter;
+
+    #[tokio::test]
+    async fn delayed_text_event_observes_intervening_decisions_and_turn_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Application::open_local(dir.path().into(), NodeKey([1; 32]), "local".into()).unwrap();
+        app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &[]);
+        let id = "stream";
+        app.start("scripted", SessionConfig { session_id: id.into(), cwd: dir.path().into(), ..Default::default() }).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+        let message = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
+        app.observe_orchestration(id);
+        let status = || app.try_orchestration(|runtime| child_decisions::status(runtime, id, None)).unwrap();
+        let busy = || app.try_orchestration(|runtime| crate::delegation::session_tools::busy(runtime, id)).unwrap();
+        let append = || {
+            writer.commit(Draft::append(message, "more")).unwrap();
+            writer.with_dom(Dom::seq)
+        };
+        let emitted = append();
+        let attrs = [(attr::KIND, Value::from(DecisionKind::Question)), (attr::STATUS, DecisionStatus::Waiting.into())];
+        let decision = writer.commit(Draft::insert(root, ElementKind::Decision, attrs, "Question")).unwrap().node;
+        append();
+        app.observe_revision(id, Some(emitted));
+        assert_eq!(status()["status"], "waiting_for_input");
+
+        app.track_orchestration_send(id);
+        writer.commit(Draft::remove(decision)).unwrap();
+        writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+        app.observe_revision(id, Some(append()));
+        assert_eq!(status()["status"], "working");
+        assert!(!busy());
+
+        // A fresh append still reconciles a send made since the last snapshot.
+        app.track_orchestration_send(id);
+        assert!(busy());
+        app.observe_revision(id, Some(append()));
+        assert!(!busy());
+        app.shutdown().await.unwrap();
     }
 }

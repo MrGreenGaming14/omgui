@@ -82,7 +82,7 @@ fn run_store_keeps_graph_revisions_separate_from_state_and_layout() {
     assert!(!other.save("lead", &run).unwrap());
     assert!(!changes.has_changed().unwrap());
     assert_eq!(store.revision("lead"), 1);
-    let (_, old_graph) = other.read("lead", "run").unwrap().unwrap();
+    let old_graph = other.read_graph("lead", "run", 0).unwrap();
     assert!(old_graph.contains("old prompt"));
 
     run.start();
@@ -95,7 +95,8 @@ fn run_store_keeps_graph_revisions_separate_from_state_and_layout() {
     run.reconfigure(new_graph).unwrap();
     assert!(store.save("lead", &run).unwrap());
     assert_eq!(std::fs::read_to_string(old_graph_path).unwrap(), old_graph);
-    let (state, graph) = other.read("lead", "run").unwrap().unwrap();
+    let state = other.read_state("lead", "run").unwrap().unwrap();
+    let graph = other.read_graph("lead", "run", run.graph_revision).unwrap();
     assert!(graph.contains("new prompt"));
     assert!(run_dir.join("graph-1.json").is_file());
     assert_eq!(other.load("lead", "run").unwrap(), run);
@@ -104,11 +105,77 @@ fn run_store_keeps_graph_revisions_separate_from_state_and_layout() {
     let layout = r#"{"review":[42,1]}"#;
     store.save_layout("lead", "run", layout).unwrap();
     assert_eq!(other.layout("lead", "run").unwrap().as_deref(), Some(layout));
-    assert_eq!(other.read("lead", "run").unwrap().unwrap().0, state);
+    assert_eq!(other.read_state("lead", "run").unwrap().unwrap(), state);
     drop((store, other, changes));
     let reopened = RunStore::open(dir.path()).unwrap();
     assert_eq!(reopened.revision("lead"), 4);
     assert_eq!(reopened.load("lead", "run").unwrap(), run);
+}
+
+#[test]
+fn run_store_invalidates_live_readers_if_only_the_revision_write_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path()).unwrap();
+    let mut run = run(graph("top", vec![agent("review", "Review", &["ok"])], vec![]), vec![], 1);
+    store.save("lead", &run).unwrap();
+    let previous = store.revision("lead");
+    let revision = dir.path().join("lead/revision");
+    std::fs::remove_file(&revision).unwrap();
+    std::fs::create_dir(&revision).unwrap();
+
+    let layout = r#"{"review":[1,2]}"#;
+    assert!(store.save_layout("lead", "run", layout).is_err());
+    assert_eq!(store.layout("lead", "run").unwrap().as_deref(), Some(layout));
+    assert_ne!(store.revision("lead"), previous);
+
+    let changes = store.changes();
+    let previous = store.revision("lead");
+    run.start();
+    run.control(Control::Pause, "lead");
+    assert!(store.save("lead", &run).is_err());
+    assert!(changes.has_changed().unwrap());
+    assert_ne!(store.revision("lead"), previous);
+    assert_eq!(store.summary("lead", "run").unwrap(), Some((RunStatus::Paused, 0)));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_store_invalidates_visible_writes_even_when_directory_sync_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path()).unwrap();
+    let mut run = run(graph("top", vec![agent("review", "Review", &["ok"])], vec![]), vec![], 1);
+    store.save("lead", &run).unwrap();
+    let run_dir = dir.path().join("lead/run");
+    // Permit rename but deny opening the directory for sync (unless privileged).
+    std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let can_sync = std::fs::File::open(&run_dir).is_ok();
+    let mut changes = store.changes();
+    run.start();
+    run.control(Control::Pause, "lead");
+    let saved = store.save("lead", &run);
+    assert!(changes.has_changed().unwrap());
+    drop(changes.borrow_and_update());
+    let layout = store.save_layout("lead", "run", "{}");
+    std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(saved.is_ok(), can_sync);
+    assert_eq!(layout.is_ok(), can_sync);
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(store.revision("lead"), 3);
+    assert_eq!(store.summary("lead", "run").unwrap(), Some((RunStatus::Paused, 0)));
+    assert_eq!(store.layout("lead", "run").unwrap().as_deref(), Some("{}"));
+}
+
+#[test]
+fn run_store_does_not_publish_a_failed_layout_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path()).unwrap();
+    std::fs::create_dir_all(dir.path().join("lead/run/layout.json")).unwrap();
+    let changes = store.changes();
+    assert!(store.save_layout("lead", "run", "{}").is_err());
+    assert_eq!(store.revision("lead"), 0);
+    assert!(!changes.has_changed().unwrap());
 }
 
 #[test]
@@ -139,11 +206,12 @@ fn run_store_rejects_invalid_path_components() {
     let store = RunStore::open(dir.path()).unwrap();
     let too_long = "a".repeat(129);
     for invalid in ["", ".", "..", "../outside", r"root\run", "é", too_long.as_str()] {
-        assert_eq!(store.read(invalid, "run").unwrap_err().code, Errc::InvalidArgument);
+        assert_eq!(store.read_state(invalid, "run").unwrap_err().code, Errc::InvalidArgument);
+        assert_eq!(store.read_graph("lead", invalid, 0).unwrap_err().code, Errc::InvalidArgument);
         assert_eq!(store.save_layout("lead", invalid, "{}").unwrap_err().code, Errc::InvalidArgument);
         assert!(!store.exists("lead", invalid));
     }
-    assert_eq!(store.read("lead", "missing").unwrap(), None);
+    assert_eq!(store.read_state("lead", "missing").unwrap(), None);
 }
 
 fn paths(actions: &[Action]) -> Vec<&str> {
@@ -200,6 +268,8 @@ fn native_intent_and_ack_round_trip_for_reconciliation_even_while_paused() {
         recover("a", "attempt-a", None), recover("b", "attempt-b", Some("worker-b")),
     ]);
     assert!(recovered.control(Control::Resume, "operator").is_empty());
+    assert!(recovered.pending_agent("a").is_none());
+    assert!(recovered.pending_agent("b").is_none());
     assert!(recovered.done("b", "ok", "reported", strings(&["keep"])).is_ok());
     assert!(recovered.done("b", "ok", "duplicate", strings(&["replace"])).is_err());
     assert!(recovered.ended("b").is_empty());
@@ -231,6 +301,19 @@ fn removing_and_readding_a_path_cannot_reauthorize_a_retired_attempt() {
 }
 
 #[test]
+fn a_deferred_visit_keeps_its_prompt_and_outcomes_across_a_graph_edit() {
+    let mut run = run(graph("top", vec![agent("step", "original", &["ok"])], vec![]), vec![], 1);
+    assert_eq!(paths(&run.start()), ["step"]);
+    let mut edited = run.loaded.clone();
+    edited.graphs.get_mut(&edited.root).unwrap().nodes[0] = agent("step", "replacement", &["other"]);
+    assert!(run.reconfigure(edited).unwrap().is_empty());
+    let (start, execution) = run.pending_agent("step").unwrap();
+    assert_eq!(start.prompt, "original");
+    assert_eq!(execution, Execution::Auto);
+    assert_eq!(run.outcomes("step").unwrap(), ["ok"]);
+}
+
+#[test]
 fn fallback_binding_survives_restart_without_affecting_later_visits() {
     let mut retry = edge("step", "retry", "step");
     retry.max_visits = Some(1);
@@ -246,8 +329,10 @@ fn fallback_binding_survives_restart_without_affecting_later_visits() {
     assert_eq!(recovered.nodes[1].execution, Some(ExecutionBinding::Session {
         fallback_reason: Some("native execution unsupported".into()),
     }));
+    assert_eq!(recovered.pending_agent("step").unwrap().1, Execution::Session);
     recovered.started("step", "standalone", None, None);
     assert_eq!(recovered.path_of("standalone"), Some("step"));
+    assert!(recovered.pending_agent("step").is_none());
 
     let actions = finish(&mut recovered, "step", "retry", "", &[]);
     assert!(matches!(&actions[..], [Action::Start(start)] if start.path == "step@2" && start.execution == Execution::Auto));
@@ -313,6 +398,11 @@ fn a_refused_session_fallback_faults_the_visit() {
     assert_eq!(run.nodes[0].state, NodeState::Faulted);
     assert_eq!(run.incidents[0].kind, FaultKind::LaunchRefused);
     assert_eq!(run.incidents[0].detail, "session launch denied");
+    let mut run = round_trip(&run);
+    assert!(run.pending_agent("step").is_none());
+    let retried = run.resolve(1, Resolve::Retry, "operator").unwrap();
+    assert!(matches!(&retried[..], [Action::Start(start)] if start.execution == Execution::Auto));
+    assert!(run.native_intent("step", "lead", "second"));
 }
 
 #[test]
@@ -882,6 +972,20 @@ fn skipping_a_faulted_program_routes_the_chosen_outcome() {
 }
 
 #[test]
+fn skipping_a_faulted_program_keeps_the_siblings_slot_occupied() {
+    let source = format!("{CHECK}\n[[node]]\nid = 'sibling'\nprompt = ''\noutcomes = ['done']\n");
+    let mut run = program_run(&source, &[], 1);
+    assert_eq!(only_exec(&run.start()).path, "check");
+    assert!(matches!(&run.fault("check", FaultKind::ProgramDidNotStart, "missing")[..],
+        [Action::Start(start), Action::Incident { id: 1 }] if start.path == "sibling"));
+
+    let mut run = round_trip(&run);
+    assert!(run.resolve(1, Resolve::Skip { outcome: "pass".into() }, "operator").unwrap().is_empty());
+    assert_eq!(paths(&finish(&mut run, "sibling", "done", "", &[])), ["ok"]);
+    assert_eq!(finish(&mut run, "ok", "done", "", &[]), finished("done"));
+}
+
+#[test]
 fn restart_does_not_relaunch_or_recover_faulted_rows() {
     let mut run = program_run(r#"
 [[node]]
@@ -984,7 +1088,9 @@ fn held_program_survives_restart_and_keeps_exact_command_on_release() {
     let mut recovered = round_trip(&run);
     assert!(recovered.restarted().is_empty());
     assert_eq!(recovered.held_exec("check"), Some(&initial));
+    assert!(recovered.running_exec("check").is_none());
     assert_eq!(only_exec(&recovered.release("check")), &initial);
+    assert_eq!(recovered.running_exec("check"), Some(&initial));
     assert_eq!(only_exec(&recovered.restarted()), &initial);
     assert_eq!(recovered.control(Control::Cancel, "user"), [
         Action::Kill { path: "check".into() }, Action::Finished(RunStatus::Cancelled),
@@ -1201,12 +1307,11 @@ fn approval_key_tracks_argument_boundaries_and_distinguishes_environment_from_ja
     let key = approval_key(&exec, "/project");
     assert_ne!(key, approval_key(&exec, "/other"));
     let mut with_env = exec.clone();
-    with_env.env.push(("MODE".into(), "strict".into()));
+    with_env.env = [("MODE".into(), "strict".into())].into();
     assert_ne!(key, approval_key(&with_env, "/project"));
-    with_env.env.pop();
-    with_env.env.push(("JAM_OUT_SEED_SUMMARY".into(), "first summary".into()));
+    with_env.env = [("JAM_OUT_SEED_SUMMARY".into(), "first summary".into())].into();
     assert_eq!(key, approval_key(&with_env, "/project"));
-    with_env.env.last_mut().unwrap().1 = "different summary".into();
+    std::sync::Arc::make_mut(&mut with_env.env)[0].1 = "different summary".into();
     assert_eq!(key, approval_key(&with_env, "/project"));
     exec.argv = Some(strings(&["check", "two", "words"]));
     assert_ne!(key, approval_key(&exec, "/project"));

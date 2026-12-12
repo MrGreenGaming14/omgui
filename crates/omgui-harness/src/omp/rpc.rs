@@ -24,12 +24,6 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 mod subagents;
 pub(super) use subagents::{AgentRunUpdate, task_run_results};
 
-pub(super) struct TaskRunResult {
-    pub id: String,
-    pub index: Option<i64>,
-    pub update: AgentRunUpdate,
-}
-
 const MIN_PROTOCOL: u32 = 1;
 const MAX_PROTOCOL: u32 = 2;
 const EVENT_CAPACITY: usize = 1024;

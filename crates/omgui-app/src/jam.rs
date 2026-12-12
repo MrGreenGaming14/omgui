@@ -39,6 +39,7 @@ pub(crate) struct State {
     incidents: incidents::Wakes,
     exec: exec::Programs,
     runs: runner::Runs,
+    snapshots: std::sync::Arc<snapshot::RunSnapshots>,
     members: HashMap<String, String>,
     pub(super) digests: HashMap<String, Instant>,
 }
