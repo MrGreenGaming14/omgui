@@ -471,6 +471,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const canMention = !!id && !!project && !isNonlocal;
   const active = completion?.session === id && !isNonlocal ? completion.token : null;
   const effectiveHarness = id ? harness : newSession.harness;
+  const ompSession = effectiveHarness === 'omp';
   const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
   const chatSettings = usePaneSlot();
   const {onControlAccess} = options;
@@ -483,18 +484,21 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   // Handle /role locally when the running omp version doesn't register it.
   const localRole = Boolean(applicableControls?.state.bound &&
     !commands?.some(command => command.name === 'role' || command.aliases?.includes('role')));
-  const availableCommands = useMemo(() => effectiveHarness !== 'omp' ? undefined
+  // Other harnesses offer the commands their session advertises (ACP
+  // available_commands_update); omp also gets the app's model controls.
+  const availableCommands = useMemo(() => !ompSession ? (id ? commands : undefined)
     : !id ? draftModelCommands
-    : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [effectiveHarness, id, localRole, commands]);
+    : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [ompSession, id, localRole, commands]);
   const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
   const commandRows = useMemo(() => {
     if (active?.kind !== 'commands' || !availableCommands) return [];
-    if (!active.argument) return commandSuggestions(availableCommands, active.query);
+    if (!active.argument) return commandSuggestions(availableCommands, active.query, ompSession);
+    if (!ompSession) return [];
     if (!applicableControls) return [];
     return modelArgumentSuggestions(active, {
       models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
     });
-  }, [active, availableCommands, applicableControls]);
+  }, [active, availableCommands, applicableControls, ompSession]);
   const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
   function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
     if (isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;

@@ -34,6 +34,51 @@ fn current_todos_promote_retained_legacy_acp_rows_without_touching_plan_rows() {
     assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
 }
 
+#[test]
+fn advertised_commands_are_read_and_later_updates_remove_them() {
+    let sink = MemorySink::new();
+    let w = DomWriter::new(&sink);
+    let root = insert_root(&w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mut mapper = AcpMapper::new(root, None, Host::new(temp.path()).unwrap());
+    assert_eq!(latest_commands(&sink.dom()), None);
+
+    mapper.update(&w, json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+        {"name": "modern-web-guidance", "description": "Modern web guidance", "input": {"hint": "url"}},
+        {"name": "chrome-extensions"},
+        {"description": "an advertisement without a name"}
+    ]})).unwrap();
+    assert_eq!(latest_commands(&sink.dom()), Some(vec![
+        json!({"name": "modern-web-guidance", "description": "Modern web guidance", "input": {"hint": "url"}}),
+        json!({"name": "chrome-extensions"}),
+    ]));
+
+    mapper.update(&w, json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+        {"name": "chrome-extensions", "description": "Chrome extensions"}
+    ]})).unwrap();
+    assert_eq!(latest_commands(&sink.dom()), Some(vec![json!({"name": "chrome-extensions", "description": "Chrome extensions"})]));
+
+    mapper.update(&w, json!({"sessionUpdate": "available_commands_update", "availableCommands": []})).unwrap();
+    assert_eq!(latest_commands(&sink.dom()), Some(Vec::new()), "an empty advertisement removes every earlier command");
+}
+
+#[test]
+fn a_replayed_command_advertisement_survives_session_load_but_history_does_not() {
+    let sink = MemorySink::new();
+    let w = DomWriter::new(&sink);
+    let root = insert_root(&w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mut mapper = AcpMapper::new(root, None, Host::new(temp.path()).unwrap());
+    mapper.load("native-1");
+    mapper.session_update(&w, &json!({"sessionId": "native-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "history"}}})).unwrap();
+    mapper.session_update(&w, &json!({"sessionId": "native-1", "update": {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "resume"}]}})).unwrap();
+
+    let dom = sink.dom();
+    let added: Vec<_> = dom.children(root).map(|node| (node.kind, node.str_attr(attr::TYPE))).collect();
+    assert_eq!(added, [(E::Ext, Some(COMMANDS))], "the replay only retains the command inventory");
+    assert_eq!(latest_commands(&dom), Some(vec![json!({"name": "resume"})]));
+}
+
 fn usage_recorder(temp: &std::path::Path) -> Recorder {
     let conversations = temp.join("conversations");
     std::fs::create_dir_all(&conversations).unwrap();

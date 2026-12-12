@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, answer, attr, current_todos};
 use omgui_core::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
-use omgui_harness::omp::{HARNESS, mapper::{COMMANDS_SINCE, latest_commands}};
+use omgui_harness::{acp, antigravity};
+use omgui_harness::omp::{HARNESS, mapper::{COMMANDS_SINCE, latest_commands as latest_omp_commands}};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
 
@@ -80,11 +81,23 @@ pub(crate) fn project(dom: &Dom) -> Value {
     Value::Object(view)
 }
 
+/// The commands a live binding advertises. The session root records the adapter
+/// protocol (omp or ACP), so the inventory is read from the protocol that wrote
+/// it rather than from the binding id, which names the product.
 pub(crate) fn project_commands(dom: &Dom, binding_harness: Option<&str>) -> Option<Value> {
-    if binding_harness != Some(HARNESS) { return None; }
-    let root = dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some(HARNESS))?;
-    let since = root.int_attr(COMMANDS_SINCE).and_then(|id| u64::try_from(id).ok()).unwrap_or_default();
-    let commands = latest_commands(dom, NodeId(since))?.into_iter().filter_map(|mut command| {
+    let binding_harness = binding_harness?;
+    let root = dom.root()?;
+    let protocol = root.str_attr(attr::HARNESS)?;
+    let commands = if protocol == HARNESS {
+        if binding_harness != HARNESS { return None; }
+        let since = root.int_attr(COMMANDS_SINCE).and_then(|id| u64::try_from(id).ok()).unwrap_or_default();
+        latest_omp_commands(dom, NodeId(since))?
+    } else if protocol == acp::HARNESS || protocol == antigravity::HARNESS {
+        acp::latest_commands(dom)?
+    } else {
+        return None;
+    };
+    let commands = commands.into_iter().filter_map(|mut command| {
         let object = command.as_object_mut()?;
         object.get("name")?.as_str()?;
         object.retain(|key, value| match key.as_str() {
@@ -878,6 +891,50 @@ mod tests {
         writer.set(root, attr::HARNESS, "acp").unwrap();
         writer.ext(root, HARNESS, COMMANDS, json!({"commands":[{"name":"wrong-root"}]})).unwrap();
         assert_eq!(commands(), None);
+    }
+
+    fn acp_commands_fixture(harness: &str) -> (MemorySink, NodeId) {
+        let sink = MemorySink::new();
+        let writer = DomWriter::new(&sink);
+        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, harness.into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        (sink, root)
+    }
+
+    #[test]
+    fn projects_commands_advertised_by_an_acp_session() {
+        // Antigravity roots keep their own HARNESS while the ACP mapper stamps the advertisements.
+        for harness in ["acp", "antigravity"] {
+            let (sink, root) = acp_commands_fixture(harness);
+            let writer = DomWriter::new(&sink);
+            let commands = |binding: &str| sink.with_dom(|dom| project_commands(dom, Some(binding)));
+            assert_eq!(commands("antigravity"), None, "{harness}: nothing is advertised yet");
+
+            writer.ext(root, "acp", "available_commands_update", json!({"availableCommands":[
+                {"name":"modern-web-guidance","description":"Modern web guidance","input":{"hint":"url"}},
+                {"name":"chrome-extensions"},
+                {"description":"an advertisement without a name"}
+            ]})).unwrap();
+            assert_eq!(commands("antigravity"), Some(json!([
+                {"name":"modern-web-guidance","description":"Modern web guidance"},
+                {"name":"chrome-extensions"}
+            ])), "{harness}");
+            assert_eq!(commands("acp"), commands("antigravity"), "{harness}");
+            assert_eq!(sink.with_dom(|dom| project_commands(dom, None)), None, "{harness}: history is not a live command source");
+
+            writer.ext(root, "acp", "available_commands_update", json!({"availableCommands":[{"name":"chrome-extensions"}]})).unwrap();
+            assert_eq!(commands("antigravity"), Some(json!([{"name":"chrome-extensions"}])), "{harness}: a later update replaces the list");
+            writer.ext(root, "acp", "available_commands_update", json!({"availableCommands":[]})).unwrap();
+            assert_eq!(commands("antigravity"), Some(json!([])), "{harness}: an empty advertisement clears the list");
+            writer.ext(root, "acp", "available_commands_update", "{not json").unwrap();
+            assert_eq!(commands("antigravity"), None, "{harness}: a malformed update invalidates the inventory");
+        }
+
+        let (sink, root) = acp_commands_fixture("claude");
+        let writer = DomWriter::new(&sink);
+        writer.ext(root, "acp", "available_commands_update", json!({"availableCommands":[{"name":"resume"}]})).unwrap();
+        assert_eq!(sink.with_dom(|dom| project_commands(dom, Some("claude"))), None, "a protocol without ACP advertisements reads nothing");
     }
 
     fn tool_block(index: u32, kind: &str, fields: Value) -> Value {
