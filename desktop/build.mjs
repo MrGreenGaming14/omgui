@@ -22,7 +22,7 @@ await Promise.all([
   }),
   build({
     ...common,
-    entryPoints: {index: 'renderer/bootstrap.tsx'},
+    entryPoints: {index: 'renderer/bootstrap.tsx', 'composerGlow.worker': 'renderer/composerGlow.worker.ts'},
     outdir: 'dist/renderer',
     platform: 'browser',
     format: 'iife',

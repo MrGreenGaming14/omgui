@@ -118,6 +118,7 @@ export function activityHistory(messages: Messages, start: number, latest: numbe
 export interface TranscriptStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): TranscriptRead;
+  getLayoutSnapshot(): TranscriptRead;
   getCached(id: string | null, revision: number): TranscriptRead | undefined;
   refresh(): void;
   select(id: string | null, revision: number, sending: boolean): void;
@@ -131,6 +132,7 @@ export interface TranscriptRead {
   revision?: number;
   startedAt?: number;
   revalidating?: true;
+  streamingId?: string;
 }
 
 type Turn = {key: string | undefined; at: number};
@@ -141,6 +143,7 @@ type ActiveStream = {
   next: number;
   insert: number;
   rows: Record<TranscriptDelta['role'], Map<string, number>>;
+  assistant?: string;
   appends?: Map<number, string>;
   frame?: number;
 };
@@ -215,6 +218,7 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
   let thinking = false;
   for (const {session, stream: token, id: rowId, role, text} of deltas) {
     if (session !== id || token !== stream.token || !text) continue;
+    stream.assistant = role === 'assistant' ? rowId : undefined;
     const rows = stream.rows[role];
     // Only look up a row on its first append after a snapshot. Live rows
     // normally sit at the tail, even in a transcript with years of history.
@@ -286,10 +290,14 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
   let cacheCost = 0;
   let selected: ActiveTranscript | undefined;
   let snapshot = emptyRead;
+  let layout = emptyRead;
 
-  function publish(read: TranscriptRead) {
+  function publish(read: TranscriptRead, textOnly = false) {
     if (read === snapshot) return;
     snapshot = read;
+    // The composer, voice anchors and decisions need row insertions and status
+    // changes, but not edits to the text of a row already on screen.
+    if (!textOnly) layout = read;
     for (const listener of listeners) listener();
   }
 
@@ -367,12 +375,14 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       stream.frame = frames.requestAnimationFrame(() => {
         if (entry !== selected || stream !== entry.stream) return;
         stream.frame = undefined;
-        entry.read = {...entry.read, data: flushAppends(entry.read.data!, stream)};
-        publish(entry.read);
+        const before = entry.read.data!;
+        const data = flushAppends(before, stream);
+        entry.read = {...entry.read, data, streamingId: stream.assistant};
+        publish(entry.read, data.composerActivity === before.composerActivity);
       });
     }
     if (data !== previous) {
-      entry.read = {...entry.read, data};
+      entry.read = {...entry.read, data, streamingId: stream.assistant};
       publish(entry.read);
     }
     return true;
@@ -432,7 +442,7 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
         entry.checkedAt = now();
         entry.dirty = entry.pending || entry.timer !== undefined;
         if (next !== before || previous.error || previous.revalidating || previous.revision !== revision || previous.startedAt !== entry.turn?.at) {
-          entry.read = {id: entry.id, data: next, revision, startedAt: entry.turn?.at};
+          entry.read = {id: entry.id, data: next, revision, startedAt: entry.turn?.at, streamingId: entry.stream?.assistant};
           publish(entry.read);
         }
       } catch (error) {
@@ -476,6 +486,7 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       return () => { listeners.delete(listener); };
     },
     getSnapshot: () => snapshot,
+    getLayoutSnapshot: () => layout,
     getCached,
     refresh,
     select(id: string | null, revision: number, sending: boolean) {

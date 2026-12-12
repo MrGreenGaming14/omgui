@@ -288,6 +288,27 @@ test('the first text in each streamed row is immediate; later fragments batch wi
   assert.equal(reads.length, 1);
 });
 
+test('the chat receives appends without invalidating controls until layout or activity changes', async () => {
+  const {store, reads, flushFrame} = transcripts();
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript('first'), stream: 'live', working: true});
+  await Promise.resolve();
+  const initial = store.getLayoutSnapshot();
+  push(store, append('live', 0, ' second'));
+  flushFrame();
+  assert.equal(store.getSnapshot().streamingId, 'reply');
+  assert.equal(store.getSnapshot().data!.messages[0].text, 'first second');
+  assert.equal(store.getLayoutSnapshot(), initial);
+  push(store, append('live', 1, 'reason', 'thought', 'reasoning'));
+  assert.equal(store.getLayoutSnapshot().data!.composerActivity?.kind, 'thinking');
+  assert.equal(store.getSnapshot().streamingId, undefined);
+  store.refresh();
+  reads[1].resolve(transcript('final'));
+  await Promise.resolve();
+  assert.equal(store.getLayoutSnapshot().data!.working, false);
+  assert.equal(store.getSnapshot().data!.messages[0].text, 'final');
+});
+
 test('snapshot reconciliation uses only its own early deltas and accepts a new cursor even when the projection is unchanged', async () => {
   const {store, reads, shown, flushFrame} = transcripts();
   store.select('a', 0, false);
