@@ -140,6 +140,12 @@ impl OmpService {
         Self { launch, client: tokio::sync::Mutex::new(None) }
     }
 
+    pub async fn session_model(&self) -> Result<(Option<String>, Option<String>)> {
+        let state: wire::SessionState = self.request(Command::GetState).await?;
+        let effort = state.configured_effort().map(str::to_owned);
+        Ok((state.model.map(|model| model.selector()), effort))
+    }
+
     async fn client(&self) -> Result<Arc<Client>> {
         let mut slot = self.client.lock().await;
         let executable = self.launch.executable.path();

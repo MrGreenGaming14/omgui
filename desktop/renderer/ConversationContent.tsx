@@ -1,6 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
+import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
@@ -16,6 +16,8 @@ import {FullOutputAction} from './FullOutputAction';
 import {ImageInspector} from './ImageInspector';
 import {MermaidPreview} from './MermaidPreview';
 import {ProjectFileLink} from './ProjectFileLink';
+import {paintTerminalRange} from './terminalOutputText';
+import {parseTerminalOutput} from './terminalPalette';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
@@ -272,15 +274,20 @@ function previewEnd(text: string) {
 function Output({role, text}: {role: 'tool' | 'reasoning'; text: string}) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
-  const end = previewEnd(text);
-  const hasMore = end < text.length;
+  const terminal = useMemo(() => role === 'tool' ? parseTerminalOutput(text) : undefined, [role, text]);
+  const visibleText = terminal?.text ?? text;
+  const end = previewEnd(visibleText);
+  const hasMore = end < visibleText.length;
+  const cropped = hasMore && !expanded;
+  const visibleEnd = cropped ? end : visibleText.length;
   const label = role === 'tool' ? 'tool output' : 'reasoning';
 
   return (
     <VStack gap={2} style={{minWidth: 0}}>
       <Text id={id} as="p" display="block" type={role === 'tool' ? 'code' : 'supporting'} data-transcript-message=""
         tabIndex={expanded && hasMore ? 0 : undefined} style={outputStyle}>
-        {hasMore && !expanded ? `${text.slice(0, end)}\n…` : text}
+        {terminal?.spans ? paintTerminalRange(terminal, 0, visibleEnd) : visibleText.slice(0, visibleEnd)}
+        {cropped && '\n…'}
       </Text>
       {hasMore && (
         <Button size="sm" variant="ghost" label={`${expanded ? 'Show less' : 'Show full'} ${label}`}

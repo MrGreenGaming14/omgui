@@ -1,4 +1,4 @@
-import {createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
+import {createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatSystemMessage} from '@astryxdesign/core/Chat';
@@ -8,39 +8,43 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
+import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
+import type {ProjectWorkspace} from '../shared/projects';
+import type {AgentItem} from '../shared/sessionActivity';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
-import {pngSize} from '../shared/png';
 import type {VoiceTurn} from '../shared/voice';
 import {MessageContent} from './ConversationContent';
 import {DecisionCards} from './DecisionCard';
 import {JamProgramReviews} from './JamProgramReviews';
 import type {Tile} from './tiling/model';
-import {SessionControls} from './SessionControls';
+import {SessionControls, type ComposerControlAccess} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from './liveVoiceTranscript';
 import {PastedImage} from './PastedImage';
-import {ImageInspector} from './ImageInspector';
+import {ChatImage} from './ImageInspector';
 import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
-import {commandSuggestions, completionInsertion, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
+import {commandSuggestions, completionInsertion, draftModelCommand, draftModelCommands, draftModelSelection,
+  modelArgumentSuggestions, modelRoleCommand, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
 import {mentionCompletion, mentionTrigger, projectMention, useProjectSuggestions} from './composerMentions';
 import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggestions';
 import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import type {SessionChangeFeed} from './sessionChanges';
-import {activityHistory, activityPageStart, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus} from './ComposerStatus';
 import {useConversationFind} from './ConversationFind';
 import {copyTranscriptMath} from './transcriptMathCopy';
+import {errorMessage, useSessionActivity} from './sessionActivityModel';
 
 type Todo = NonNullable<Transcript['todos']>[number];
 
@@ -95,7 +99,7 @@ function useTranscript(id: string | null, revision: number, sending: boolean, ch
 export type QueuedAction = 'edit' | 'cancel';
 
 type QueuedControls = {
-  queued?: ReadonlyMap<string, {withdrawal?: {action: QueuedAction}}>;
+  queued?: ReadonlyMap<string, {draft: Draft; withdrawal?: {action: QueuedAction}}>;
   withdrawQueued: (sessionId: string, rowId: string, action: QueuedAction) => void;
 };
 
@@ -112,15 +116,19 @@ function CopyMessageButton({text}: {text: string}) {
     onClick={() => void copy(text)} />;
 }
 
-function PendingMessage({role, text, files, onWithdraw, withdrawing}: Transcript['messages'][number] & {
-  onWithdraw?: (action: QueuedAction) => void; withdrawing?: boolean;
+function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Transcript['messages'][number] & {
+  draft?: Draft; onWithdraw?: (action: QueuedAction) => void; withdrawing?: boolean;
 }) {
+  const images = draft && activeImages(draft);
   return (
     <ChatMessage sender="user">
       <ChatMessageBubble className="user-bubble queued-bubble">
         <VStack gap={1}>
           <Text type="supporting" weight="semibold" color="secondary">{role === 'sending' ? 'Sending…' : 'Queued · Not sent yet'}</Text>
           {text && <MessageContent role={role} text={text} />}
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" className="sent-images">
+            {images.map(({file, number}) => <ChatImage key={number} name={`Image #${number}`} file={file} />)}
+          </HStack>}
           {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
             {files.map((file, index) => (
               <Token key={`${file.name}:${index}`} size="sm" label={file.name}
@@ -173,16 +181,12 @@ const Message = memo(function Message({sessionId, role, text, images, files, act
                 endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
             ))}
           </HStack>}
-          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center" className="sent-images">
             {images.map(({key, label}, index) => {
               if (!key) return <Text key={index}>{label} unavailable</Text>;
               const number = numberByIndex?.[index];
               const name = number === undefined ? label : `Image #${number}`;
-              const inspector = <ImageInspector key={key} label={`Open ${name.toLowerCase()}`} alt={name}
-                load={() => window.omgui.sentImage(sessionId, key).then(bytes => {
-                  const size = bytes && pngSize(bytes);
-                  return bytes && size ? {bytes, ...size, format: 'PNG' as const} : null;
-                })} />;
+              const inspector = <ChatImage key={key} name={name} session={sessionId} imageKey={key} />;
               return number === undefined ? inspector : <VStack key={key} gap={0} className="sent-image-border"
                 data-image-color={imageColor(number)} data-image-number={number}>{inspector}</VStack>;
             })}
@@ -250,6 +254,9 @@ interface NewSession {
   chooseHarness: (harness: string) => void;
   retryHarnesses: () => void;
   start: (sendDraft: boolean) => void;
+  openProjects: () => void;
+  workspace?: ProjectWorkspace | null;
+  workspaceRevision?: number;
 }
 
 const harnessNames: Record<string, string> = {
@@ -329,6 +336,8 @@ interface ConversationOptions extends QueuedControls {
   title: string;
   project?: string | null;
   openRules: () => void;
+  onControlAccess?: (access: ComposerControlAccess | undefined) => void;
+  openChildSession: (id: string) => void;
   harness?: string | null;
   waiting: boolean;
   drafts: DraftStore;
@@ -352,7 +361,7 @@ interface ConversationOptions extends QueuedControls {
   composerControls?: ReactNode;
   busyMessageMode: BusySendMode;
   send: (mode?: BusySendMode, turn?: string) => void;
-  sendBlocked: (reason: string) => void;
+  sendBlocked: (reason?: string) => void;
   interrupt: () => void;
   reconnect: () => void;
   answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
@@ -370,12 +379,13 @@ type SessionContextProps = {
 };
 
 function SessionContext({id, title, project, harness, context, newSession, canStart, isSummary = false}: SessionContextProps) {
-  const projectName = project?.trim() || (id?.startsWith('peer:') ? 'Remote workspace' : 'Local workspace');
+  const projectName = project?.trim() || (id?.startsWith('peer:') ? 'Remote workspace' : id ? 'Local workspace' : 'No project selected');
   const harnessLabel = harness ? (harnessNames[harness] ?? harness) : undefined;
   const modeLabel = context?.mode && context.mode !== 'normal'
     ? (context.mode === 'plan' ? 'Plan mode' : context.mode)
     : undefined;
   const showNewControls = !id && !isSummary;
+  const cwd = id ? context?.cwd : showNewControls ? newSession.workspace?.folder : undefined;
 
   return (
     <VStack gap={1} className="session-context" aria-label="Session context">
@@ -390,6 +400,8 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
             {showNewControls ? (
               <>
                 <HarnessPicker {...newSession} />
+                <Button label="Projects" size="sm" variant="ghost" icon={<Icon icon={FolderIcon} size="sm" />}
+                  isDisabled={newSession.starting} onClick={newSession.openProjects} />
                 <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
                   isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />
               </>
@@ -400,12 +412,22 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
           </HStack>
         )}
       </HStack>
-      {context?.cwd && (
+      {cwd && (
         <HStack gap={2} vAlign="center" className="session-context-directory">
           <Icon icon={FolderIcon} size="sm" color="secondary" />
-          <Text type="supporting" color="secondary" maxLines={1} className="session-context-folder">{context.cwd}</Text>
-          {context.branch && <Token size="sm" label={context.branch} className="session-context-branch" />}
+          <Text type="supporting" color="secondary" maxLines={id ? 1 : undefined} wordBreak="break-word"
+            className="session-context-folder">{cwd}</Text>
+          {context?.branch && <Token size="sm" label={context.branch} className="session-context-branch" />}
         </HStack>
+      )}
+      {showNewControls && (
+        <Text type="supporting" color="secondary">
+          {!project ? 'Choose a working folder when you start or send your first message. A project saves its folder for future chats.'
+            : newSession.workspace === undefined ? 'Checking the project’s working folder…'
+            : newSession.workspace === null ? 'Could not read the project’s working folder.'
+            : !newSession.workspace.available ? 'The project’s folder is unavailable. Start or send to review repair options.'
+            : 'New chats in this project start in this folder.'}
+        </Text>
       )}
     </VStack>
   );
@@ -413,7 +435,7 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
-    | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
+    | 'openRules' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
   todos?: Transcript['todos'];
   commands?: Transcript['commands'];
   voice: ReactNode;
@@ -443,37 +465,65 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
   const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
   type ActiveCompletion = CompletionToken & {kind: 'commands' | 'files'};
-  const [completion, setCompletion] = useState<{session: string; token: ActiveCompletion} | null>(null);
+  const [completion, setCompletion] = useState<{session: string | null; token: ActiveCompletion} | null>(null);
   const composingCompletion = useRef(false);
   const canMention = !!id && !!project && !isNonlocal;
   const active = completion?.session === id && !isNonlocal ? completion.token : null;
-  // Any harness whose transcript advertises commands offers slash suggestions;
-  // omp keeps them even before its first inventory arrives.
-  const slashCommands = harness === 'omp' || commands !== undefined;
-  const slashQuery = active?.kind === 'commands' && slashCommands ? active.query : undefined;
+  const effectiveHarness = id ? harness : newSession.harness;
+  const ompSession = effectiveHarness === 'omp';
+  const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
+  const {onControlAccess} = options;
+  const publishControls = useCallback((access: ComposerControlAccess | undefined) => {
+    setControlAccess(access);
+    onControlAccess?.(access);
+  }, [onControlAccess]);
+  const applicableControls = controlAccess?.session === id && controlAccess.state.harness === effectiveHarness &&
+    (id || controlAccess.project === (project ?? null)) ? controlAccess : undefined;
+  // The model role picker is an app control, including in releases of omp
+  // that do not register a text-mode /role command.
+  const localRole = Boolean(applicableControls?.state.bound &&
+    !commands?.some(command => command.name === 'role' || command.aliases?.includes('role')));
+  // Other harnesses offer the commands their session advertises (ACP
+  // available_commands_update); omp also gets the app's model controls.
+  const availableCommands = useMemo(() => !ompSession ? (id ? commands : undefined)
+    : !id ? draftModelCommands
+    : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [ompSession, id, localRole, commands]);
   const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
-  const commandRows = useMemo(() => commands && slashQuery !== undefined
-    ? commandSuggestions(commands, slashQuery, harness === 'omp') : [], [commands, slashQuery, harness]);
+  const commandRows = useMemo(() => {
+    if (active?.kind !== 'commands' || !availableCommands) return [];
+    if (!active.argument) return commandSuggestions(availableCommands, active.query, ompSession);
+    if (!ompSession) return [];
+    if (!applicableControls) return [];
+    return modelArgumentSuggestions(active, {
+      models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
+    });
+  }, [active, availableCommands, applicableControls, ompSession]);
   const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
   function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
-    if (!id || isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
+    if (isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
     const {value, selectionStart: start, selectionEnd: end} = input;
+    const slash = availableCommands && slashCompletion(value, start, end, availableCommands);
+    if (slash) return {...slash, kind: 'commands'};
     const mention = canMention ? mentionCompletion(value, start, end) : null;
-    if (mention) return {...mention, kind: 'files'};
-    const slash = slashCommands ? slashCompletion(value, start, end) : null;
-    return slash && {...slash, kind: 'commands'};
+    return mention && {...mention, kind: 'files'};
   }
   function readCompletion(input: HTMLTextAreaElement) {
     const token = completionAt(input);
-    setCompletion(current => id && token
+    setCompletion(current => token
       ? current?.session === id && current.token.kind === token.kind && sameCompletion(current.token, token) ? current : {session: id, token}
       : null);
+  }
+  // setRangeText bypasses React's value tracker. A subsequent native deletion
+  // back to the old value can then leave the removed image in the draft.
+  function setEditorValue(input: HTMLTextAreaElement, text: string, caret: number) {
+    input.value = text;
+    input.setSelectionRange(caret, caret);
   }
   function replaceDraftText(input: HTMLTextAreaElement, start: number, end: number, value: string) {
     input.setSelectionRange(start, end);
     // Use Chromium's editor operation so the replacement participates in Undo.
     if (!input.ownerDocument.execCommand('insertText', false, value)) {
-      input.setRangeText(value, start, end, 'end');
+      setEditorValue(input, input.value.slice(0, start) + value + input.value.slice(end), start + value.length);
       updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
     }
   }
@@ -488,7 +538,8 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     const following = input.value[token.end];
     const end = following === ' ' || following === '\t' ? token.end + 1 : token.end;
     replaceDraftText(input, token.start, end, end === token.end ? insert : insert + following);
-    setCompletion(null);
+    if (token.kind === 'commands' && !token.argument) readCompletion(input);
+    else setCompletion(null);
   }
   function startMention() {
     const input = editor.current;
@@ -506,9 +557,13 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     });
   }
   const mentioning = mentionQuery !== undefined;
+  const emptyModelArgument = active?.kind === 'commands' && (active.argument === 'model' || active.argument === 'switch') && !active.query;
+  const argumentStatus = emptyModelArgument && !commandRows.length
+    ? applicableControls?.state.modelUnavailable ?? 'No model choices are available yet. Use the Model picker or try again.'
+    : undefined;
   const suggestions = useComposerSuggestions({rows: mentioning ? fileSuggestions.rows : commandRows,
-    popup: mentioning ? 'files' : commandRows.length ? 'commands' : null,
-    status: mentioning ? fileSuggestions.status : undefined, accept: acceptCompletion, dismiss: () => setCompletion(null)});
+    popup: mentioning ? 'files' : commandRows.length || argumentStatus ? 'commands' : null,
+    status: mentioning ? fileSuggestions.status : argumentStatus, accept: acceptCompletion, dismiss: () => setCompletion(null)});
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
@@ -526,6 +581,27 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     const command = harness === 'omp' && !isNonlocal && unavailableOmpSessionCommand(getSnapshot().draft.text);
     if (command) {
       options.sendBlocked(`${command} is not available in the desktop composer.`);
+      return;
+    }
+    const snapshot = getSnapshot().draft;
+    const modelCommand = effectiveHarness === 'omp' && draftModelCommand(snapshot.text);
+    if (modelCommand && (!id || (modelCommand === 'role' && localRole))) {
+      const pick = applicableControls && draftModelSelection(snapshot.text, {
+        models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
+      });
+      if (!applicableControls || !pick || images.length || attachedFiles.length) {
+        options.sendBlocked('Choose a listed model, model role or effort, and run this command without attachments.');
+      } else {
+        void applicableControls.select(pick.kind, pick.value, pick.modelEffort).then(applied => {
+          if (!applied) {
+            options.sendBlocked('The model selection is not available yet.');
+          } else if (draftSession.current === id && getSnapshot().draft === snapshot) {
+            options.sendBlocked();
+            updateDraft(id, changeDraftText(snapshot, ''));
+            setCompletion(null);
+          }
+        });
+      }
       return;
     }
     const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
@@ -549,6 +625,14 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     if (suggestions.onKeyDown(event)) return;
     if (event.defaultPrevented || event.metaKey || event.altKey || event.shiftKey
       || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Tab' && !event.ctrlKey) {
+      const token = completionAt(event.currentTarget);
+      if (token?.kind === 'commands' && !token.query && (token.argument === 'model' || token.argument === 'switch')) {
+        event.preventDefault();
+        readCompletion(event.currentTarget);
+        return;
+      }
+    }
     if (event.key === 'Escape' && !event.ctrlKey && canEscapeInterrupt) {
       event.preventDefault();
       event.stopPropagation();
@@ -612,7 +696,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     drafts.setError(id, undefined);
     input.focus({preventScroll: true});
     if (imageResult.inserted && !input.ownerDocument.execCommand('insertText', false, imageResult.inserted)) {
-      input.setRangeText(imageResult.inserted, start, end, 'end');
+      setEditorValue(input, fileResult.draft.text, start + imageResult.inserted.length);
     }
     updateDraft(id, fileResult.draft);
     return undefined;
@@ -704,6 +788,8 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
           <>
             <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} mention={canMention ? startMention : undefined} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
+              project={project ?? null} onControlAccess={publishControls}
+              workspaceRevision={id ? undefined : newSession.workspaceRevision}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               voiceTrigger={voiceTrigger} />
             {options.composerControls}
@@ -711,7 +797,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
           </>
         )}
         sendButton={<HStack gap={1} vAlign="center" wrap="wrap" className="composer-send-actions">
-          <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
+          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
           {working &&
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
             isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
@@ -749,6 +835,7 @@ type ReadingPosition = {first: number; top: number};
 function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean,
   positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined) {
   const ref = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const restoringRef = useRef(false);
   const lastTopRef = useRef(0);
@@ -760,15 +847,34 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   const first = messages ? activityPageStart(messages, Math.min(start ?? Infinity, Math.max(0, count - messagePageSize))) : 0;
   if (count && start !== first) setStart(first);
   const firstRef = useRef(first);
-  const bottomOffset = useRef<number | undefined>(undefined);
+  const earlier = useRef<HTMLButtonElement>(null);
+  const bottomOffset = useRef<number | 'top' | undefined>(undefined);
 
-  const prepend = useCallback((all: boolean) => {
+  const prepend = useCallback((mode: 'page' | 'all' | 'home') => {
     const scroller = ref.current;
     if (!scroller || !firstRef.current) return;
-    bottomOffset.current = scroller.scrollHeight - scroller.scrollTop;
-    setStart(all ? 0 : Math.max(0, firstRef.current - messagePageSize));
+    bottomOffset.current = mode === 'home' ? 'top' : scroller.scrollHeight - scroller.scrollTop;
+    setStart(mode === 'page' ? Math.max(0, firstRef.current - messagePageSize) : 0);
   }, []);
-  const revealHistory = useCallback(() => prepend(true), [prepend]);
+  const revealHistory = useCallback(() => prepend('all'), [prepend]);
+  const showEarlier = useCallback(() => {
+    transcript.current?.focus({preventScroll: true});
+    prepend('page');
+  }, [prepend]);
+  const onTranscriptClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    const doc = event.currentTarget.ownerDocument;
+    if (doc.activeElement === doc.body && doc.getSelection()?.isCollapsed &&
+        !(event.target as Element).closest('.composer-area, button, a, input, textarea, dialog')) {
+      transcript.current?.focus({preventScroll: true});
+    }
+  }, []);
+  const onTranscriptKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!firstRef.current || event.key !== 'Home' || event.shiftKey || event.altKey || event.metaKey ||
+        (event.target !== event.currentTarget && event.target !== earlier.current)) return;
+    event.preventDefault();
+    event.currentTarget.focus({preventScroll: true});
+    prepend('home');
+  }, [prepend]);
 
   useLayoutEffect(() => {
     firstRef.current = first;
@@ -777,7 +883,8 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     if (!scroller || offset === undefined) return;
     bottomOffset.current = undefined;
     // Keep the same line in view even when browser scroll anchoring is off.
-    scroller.scrollTop = scroller.scrollHeight - offset;
+    scroller.scrollTop = offset === 'top' ? 0 : scroller.scrollHeight - offset;
+    if (offset === 'top') followingRef.current = false;
     lastTopRef.current = scroller.scrollTop;
     if (id && !followingRef.current) positions.set(id, {first, top: scroller.scrollTop});
   }, [first, id, positions]);
@@ -802,7 +909,10 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
         // Don't save intermediate positions while Astryx is following new content.
         positions.set(id, {first: firstRef.current, top: scrollTop});
         followingRef.current = false;
-        if (scrollTop < lastTopRef.current && scrollTop < scroller.clientHeight / 2) prepend(false);
+        // Tabbing onto the paging control also scrolls it into view. Don't
+        // remove it from under the keyboard user before they activate it.
+        if (scrollTop < lastTopRef.current && scrollTop < scroller.clientHeight / 2 &&
+            scroller.ownerDocument.activeElement !== earlier.current) prepend('page');
       }
       lastTopRef.current = scrollTop;
     };
@@ -874,15 +984,81 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     return () => observer.disconnect();
   }, [id, ready, hasComposer, positions]);
 
-  return {scroll: ref, first, prepend, revealHistory};
+  return {scroll: ref, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown};
+}
+
+type DelegatedChild = AgentItem & {childSessionId: string};
+
+function isDelegatedChild(agent: AgentItem): agent is DelegatedChild {
+  return Boolean(agent.childSessionId && agent.delegatedAccess);
+}
+
+function DelegatedTranscript({parentId, agent, changes, positions, refresh, openChildSession}: {
+  parentId: string; agent: DelegatedChild; changes: SessionChangeFeed; positions: Map<string, ReadingPosition>;
+  refresh: () => void; openChildSession: (id: string) => void;
+}) {
+  const id = agent.childSessionId;
+  const [store] = useState(() => createTranscriptStore(id => window.omgui.transcript(id)));
+  const {read: {data, error}, retry} = useTranscript(id, 0, false, changes, store);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string>();
+  const messages = data?.messages;
+  const {scroll, transcript, first, earlier, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
+    useTranscriptScroll(id, Boolean(messages?.length), false, positions, messages);
+  const model = data?.model ?? agent.summary?.model;
+  const harness = agent.harness && (harnessNames[agent.harness] ?? agent.harness);
+
+  async function stop() {
+    if (stopping) return;
+    setStopping(true);
+    setStopError(undefined);
+    try {
+      await window.omgui.sessionJobStop(parentId, agent.nodeId);
+      refresh();
+    } catch (cause) {
+      setStopError(errorMessage(cause));
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  return <VStack as="section" role="tabpanel" aria-label={agent.title} gap={0} className="delegated-transcript">
+    <HStack gap={2} wrap="wrap" vAlign="center" paddingInline={2} paddingBlock={1}>
+      {harness && <Token size="sm" label={harness} />}
+      <Token size="sm" label={model ?? 'Model not reported'} />
+      {agent.delegatedAccess && <Token size="sm" label={agent.delegatedAccess} />}
+      <Text type="supporting" role="status" color="secondary">
+        {agent.waitingForInput ? 'Needs input' : agent.statusLabel}
+      </Text>
+      {data && <Button label="Open child session" variant="ghost" size="sm" onClick={() => openChildSession(id)} />}
+      {agent.canStop && <Button label={stopping ? 'Stopping…' : 'Stop child'} variant="destructive" size="sm"
+        isDisabled={stopping} onClick={() => void stop()} />}
+    </HStack>
+    {stopError && <Text type="supporting" role="alert">{stopError}</Text>}
+    <ChatLayout ref={scroll} className="chat-layout" density="balanced" composer={null} onClick={onTranscriptClick}>
+      <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Delegated transcript"
+        isStreaming={data?.working === true && !agent.waitingForInput} onKeyDown={onTranscriptKeyDown}>
+        {!data && agent.running ? <Spinner label="Waiting for child transcript…" /> : error && !agent.output ? <ReadError message={error} retry={retry} /> : null}
+        {!messages?.length && agent.output && <Text as="p">{agent.output}</Text>}
+        {data && !messages?.length && <Text role="status" color="secondary">No transcript messages yet.</Text>}
+        {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
+        {messages?.slice(first).map((message, index) =>
+          <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
+            working={data?.working === true && Boolean(message.activity?.preview)} />)}
+        {!!data?.decisions.length && <Text type="supporting" color="secondary">Open the child session to answer its pending input.</Text>}
+      </ChatMessageList>
+    </ChatLayout>
+  </VStack>;
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'topbarControls'> & QueuedControls;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' |
+    'topbarControls' | 'openChildSession'> & QueuedControls;
   read: TranscriptRead;
   messages?: Transcript['messages'];
   shown: boolean;
   detached: boolean;
+  changes: SessionChangeFeed;
   positions: Map<string, ReadingPosition>;
   needsInput: boolean;
   status?: string;
@@ -894,9 +1070,15 @@ type ChatProps = {
   retry: () => void;
 };
 
-function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
-  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued} = options;
+function Conversation({options, read, messages, shown, detached, changes, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
+  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued, openChildSession} = options;
   const {id, data, error: readFailed} = read;
+  const {current: activity, refresh: refreshActivity} = useSessionActivity(id, shown, false);
+  const children = useMemo(() => activity.snapshot?.agents.filter(isDelegatedChild).sort((a, b) => a.nodeId - b.nodeId),
+    [activity.snapshot]);
+  const [childTab, setChildTab] = useState('parent');
+  const selectedChild = children?.find(child => child.childSessionId === childTab);
+  const parentVisible = shown && !selectedChild;
   const getVoiceHistory = useCallback(() => voiceTranscript.getSnapshot(id), [id, voiceTranscript]);
   const voiceHistory = useSyncExternalStore(voiceTranscript.subscribe, getVoiceHistory);
   const working = data?.working ?? false;
@@ -915,17 +1097,16 @@ function Conversation({options, read, messages, shown, detached, positions, need
   const transcriptReady = data !== undefined;
   const hasMessages = Boolean(messages?.length || (transcriptReady && voiceHistory.length));
   const streamingVoice = transcriptReady && voiceHistory.some(block => !block.ended && block.turns.some(turn => !turn.isFinal));
-  const {scroll, first, prepend, revealHistory} = useTranscriptScroll(id, shown && (hasMessages || Boolean(decisions)),
-    Boolean(composer), positions, messages);
-  const transcript = useRef<HTMLDivElement>(null);
-  const find = useConversationFind(shown && Boolean(id && hasMessages), detached, transcript, scroll, revealHistory);
+  const {scroll, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
+    useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)), Boolean(composer), positions, messages);
+  const find = useConversationFind(parentVisible && Boolean(id && hasMessages), detached, transcript, scroll, revealHistory);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
-    if (!shown || !document) return;
+    if (!parentVisible || !document) return;
     const copy = (event: ClipboardEvent) => copyTranscriptMath(event, document);
     document.addEventListener('copy', copy);
     return () => document.removeEventListener('copy', copy);
-  }, [detached, scroll, shown]);
+  }, [detached, scroll, parentVisible]);
   const messageRows = useMemo(() => {
     if (!messages) return;
     const latest = latestToolIndex(messages);
@@ -943,7 +1124,7 @@ function Conversation({options, read, messages, shown, detached, positions, need
       const message = messages[index];
       if (message.role === 'sending' || message.role === 'queued') {
         const item = queued?.get(message.id);
-        rows.push(<PendingMessage key={message.id} {...message} withdrawing={item?.withdrawal !== undefined}
+        rows.push(<PendingMessage key={message.id} {...message} draft={item?.draft} withdrawing={item?.withdrawal !== undefined}
           onWithdraw={id && item ? action => withdrawQueued(id, message.id, action) : undefined} />);
         continue;
       }
@@ -973,8 +1154,8 @@ function Conversation({options, read, messages, shown, detached, positions, need
               project={project} harness={id ? harness : newSession.harness || null}
               context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />
           </StackItem>
-          {topbarControls}
-          {status && (
+          {!selectedChild && topbarControls}
+          {!selectedChild && status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
               data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
           )}
@@ -982,27 +1163,39 @@ function Conversation({options, read, messages, shown, detached, positions, need
           {compactNew}
         </HStack>
         {find.panel}
+        {Boolean(children?.length) && <HStack paddingInline={2}>
+          <TabList aria-label="Delegated sessions" size="sm" overflow="scroll" value={selectedChild?.childSessionId ?? 'parent'}
+            onChange={setChildTab}>
+            <Tab value="parent" label="Parent session" />
+            {children?.map(child => <Tab key={child.childSessionId} value={child.childSessionId} label={child.title} />)}
+          </TabList>
+        </HStack>}
       </LayoutHeader>
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
+        {id && shown && selectedChild ? <DelegatedTranscript key={selectedChild.childSessionId} parentId={id} agent={selectedChild}
+          changes={changes} positions={positions} refresh={refreshActivity} openChildSession={openChildSession} /> : (
         <ChatLayout
           ref={scroll}
           className="chat-layout"
+          onClick={onTranscriptClick}
           density="balanced"
           emptyState={emptyState}
           composer={composer}
         >
           {hasMessages || decisions || readFailed ? (
             <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript"
-              isStreaming={streamingVoice || (working && !needsInput)}>
+              isStreaming={streamingVoice || (working && !needsInput)}
+              onKeyDown={onTranscriptKeyDown}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
-              {first > 0 && <Button label="Show earlier messages" variant="ghost" size="sm" onClick={() => prepend(false)} />}
+              {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
               {messageRows}
               {decisions}
               {id && shown && <JamProgramReviews sessionId={id} />}
             </ChatMessageList>
           ) : null}
         </ChatLayout>
+        )}
       </LayoutContent>
     } />
   );
@@ -1128,7 +1321,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
+        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} changes={changes} positions={positions}
           messages={projection?.messages ?? data?.messages}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           voiceTranscript={voiceTranscript}

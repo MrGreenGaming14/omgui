@@ -727,6 +727,9 @@ impl OmpAdapter {
         if let Some(model) = &state.model {
             w.set(root, attr::MODEL, model.selector())?;
         }
+        if let Some(effort) = state.configured_effort() {
+            w.set(root, attr::EFFORT, effort)?;
+        }
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
         let queue = state.queued_messages;
         let mut mapper = Mapper::new(root).titled(titled || config.named);
@@ -815,6 +818,8 @@ impl Adapter for OmpAdapter {
             (false, false, false) => &[],
         }
     }
+
+    fn can_be_delegation_target(&self) -> bool { true }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;

@@ -1,5 +1,6 @@
 use super::no_session;
 use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
+use omgui_contracts_base::session::is_summary_neutral_progress;
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
 use omgui_util::time::now_ms;
@@ -180,7 +181,7 @@ impl Library {
             dom,
             persist: Box::new(journal),
             authorize: Arc::clone(&self.authorize),
-        })
+        }).with_projection_filter(is_summary_neutral_progress)
     }
 
     pub fn edit(&self, id: &str, edit: impl FnOnce(&SessionWriter) -> Result<()>) -> Result<()> {

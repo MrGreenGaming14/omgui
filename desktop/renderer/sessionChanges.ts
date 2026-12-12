@@ -1,6 +1,6 @@
 import type {SessionChanges} from '../shared/api';
 
-export type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed'>;
+export type SessionInvalidation = Pick<SessionChanges, 'resync' | 'changed' | 'removed' | 'deltas'>;
 
 export interface SessionChangeFeed {
   subscribe(listener: (changes: SessionInvalidation) => void): () => void;

@@ -194,7 +194,7 @@ function Settings({visible}: {visible: boolean}) {
   </>;
 }
 
-export function ModelsScreen({session, harness, onOpenAccounts, isDetached, visible}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean; visible: boolean}) {
+export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached, visible}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean; visible: boolean}) {
   const [page, setPage] = useState<'Catalog' | 'Model settings' | 'Accounts'>('Catalog');
   return <Screen title="Models">
     <VStack className="preferences-actions" gap={2} role="group" aria-label="Models sections">
@@ -203,7 +203,7 @@ export function ModelsScreen({session, harness, onOpenAccounts, isDetached, visi
       <Button label="Accounts…" variant={page === 'Accounts' ? 'secondary' : 'ghost'} aria-pressed={isDetached ? page === 'Accounts' : undefined}
         size="sm" onClick={() => isDetached ? setPage('Accounts') : onOpenAccounts()} />
     </VStack>
-    {page === 'Catalog' ? <Catalog {...{session, harness, visible}} /> : page === 'Model settings' ? <Settings visible={visible} />
+    {page === 'Catalog' ? <Catalog {...{session, harness, project, visible}} /> : page === 'Model settings' ? <Settings visible={visible} />
       : <AccountsPanel />}
   </Screen>;
 }

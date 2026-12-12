@@ -4,7 +4,7 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack, StackItem} from '@astryxdesign/core/Layout';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {Text} from '@astryxdesign/core/Text';
-import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageMode, type UsageProvider, type UsageReport} from '../shared/usage';
+import {USAGE_REFRESH_MS, type SessionUsage, type UsageAccount, type UsageLimit, type UsageMode, type UsageProvider, type UsageReport} from '../shared/usage';
 import {isStale, percent, resetCaption, selectedAccount, usageAccounts, usagePeaks, usageWindows, type UsagePeaks, type UsageSelection} from './usageModel';
 import './usage.css';
 
@@ -205,10 +205,14 @@ function LimitRow({limit, now, stale}: {limit: UsageLimit; now: number; stale: b
 function AccountRow({account, now, spending, stale, recorded, selected = false}: {
   account: UsageAccount; now: number; spending?: string; stale: boolean; recorded: boolean; selected?: boolean;
 }) {
-  const {status, savedResets, usableResets, resetTarget} = account;
+  const {status, savedResets, usableResets, resetTarget, resetExpiresAt, resetUnavailable} = account;
   const reported = status === 'report' || status === 'unlinked-report';
   const resetLabel = savedResets === 0 ? 'No saved resets' : `${savedResets} saved ${savedResets === 1 ? 'reset' : 'resets'}${usableResets ? `, ${usableResets} usable now` : ''}`;
-  const busy = resetTarget !== null && resetTarget === spending;
+  const canRedeem = usableResets > 0 && !stale && !recorded && !!resetTarget && resetExpiresAt !== undefined && now < resetExpiresAt;
+  const reason = usableResets === 0 ? null : stale || recorded || resetUnavailable === 'refresh-required' ||
+    (resetExpiresAt !== undefined && now >= resetExpiresAt) ? 'Refresh usage to check whether this reset is still available.'
+    : !canRedeem ? 'This report has no valid credential ID for a reset. Refresh usage or sign in again.' : null;
+  const busy = canRedeem && resetTarget === spending;
   return <VStack gap={2} className="usage-account" aria-current={selected || undefined}>
     <HStack gap={2} align="center" justify="between">
       <VStack gap={0.5}>
@@ -216,9 +220,10 @@ function AccountRow({account, now, spending, stale, recorded, selected = false}:
         <Text as="h3" tabIndex={selected ? -1 : undefined}>{account.label}</Text>
         {status === 'unlinked-report' && <Text type="supporting" color="secondary">Unlinked quota report</Text>}
         {status === 'unlinked-sign-in' && <Text type="supporting" color="secondary">Unlinked sign-in</Text>}
-        {reported && !recorded && <Text type="supporting" color="secondary">{resetLabel}</Text>}
+        {reported && (!recorded || usableResets > 0) && <Text type="supporting" color="secondary">{resetLabel}</Text>}
+        {reported && reason && <Text type="supporting" color="secondary">{reason}</Text>}
       </VStack>
-      {resetTarget && !stale && <Button label={busy ? 'Using…' : 'Use a reset'} size="sm" isLoading={busy}
+      {canRedeem && resetTarget && <Button label={busy ? 'Using…' : 'Use a reset'} size="sm" isLoading={busy}
         isDisabled={!!spending && !busy} clickAction={() => redeem(resetTarget)} />}
     </HStack>
     {account.limits.length === 0 && <Text type="supporting" color="secondary">Quota not reported</Text>}
@@ -243,9 +248,30 @@ function Providers({providers, now, spending, stale = false, recorded = false, s
   </VStack>;
 }
 
+function SessionTotals({session, revision}: {session: string | null; revision: number}) {
+  const [reading, setReading] = useState<{id: string; revision: number; usage?: SessionUsage; error?: boolean} | null>(null);
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    void window.omgui.sessionUsage(session).then(
+      usage => { if (active) setReading({id: session, revision, usage}); },
+      () => { if (active) setReading({id: session, revision, error: true}); },
+    );
+    return () => { active = false; };
+  }, [session, revision]);
+  if (!session) return <Text type="supporting" color="secondary">Select a session to see its spend and tokens.</Text>;
+  const current = reading?.id === session && reading.revision === revision ? reading : null;
+  if (current?.error) return <Text role="alert">Could not read saved session usage.</Text>;
+  if (!current?.usage) return <Text role="status">Reading saved session usage…</Text>;
+  const {cost, tokens} = current.usage;
+  const amount = cost.value === null ? 'Not reported' : `$${cost.value.toFixed(4)}${cost.partial ? ' (partial)' : ''}`;
+  const count = tokens.value === null ? 'Not reported' : `${tokens.value.toLocaleString()}${tokens.partial ? ' (partial)' : ''}`;
+  return <Text>Session · {amount} · {count} tokens</Text>;
+}
+
 const updatedTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 
-export function UsagePanel({selection}: {selection?: UsageSelection}) {
+export function UsagePanel({selection, session = null, revision = 0}: {selection?: UsageSelection; session?: string | null; revision?: number}) {
   const panel = useRef<HTMLDivElement>(null);
   const didFocus = useRef(false);
   const {live, history, now, spending, resetError} = useUsage('live');
@@ -278,6 +304,7 @@ export function UsagePanel({selection}: {selection?: UsageSelection}) {
       <Text type="supporting" color="secondary" role="status">{live.loading || !report ? 'Reading subscriptions and usage…' : updated}</Text>
       <Button label="Refresh" size="sm" isLoading={live.loading} isDisabled={!!spending} onClick={() => { void refresh('live', true); }} />
     </HStack>
+    <SessionTotals session={session} revision={revision} />
     {resetError && <Text role="alert" className="usage-error">{resetError}</Text>}
     {report?.reportError && <Text role="alert" className="usage-error">{report.reportError}</Text>}
     {report && !failed && report.providers.length === 0 && <Text color="secondary">No subscriptions or usage reported.</Text>}

@@ -9,6 +9,7 @@ use omgui_projects::FileSettingsStore;
 use omgui_util::error::{Errc, fail};
 
 use crate::runtime::{Lease, blocking};
+use crate::sidebar_projects::{configured_folder, registered_folder_available};
 use crate::{operation_error, validate_session_id};
 
 #[napi]
@@ -65,14 +66,26 @@ async fn move_session(data_dir: String, id: String, project: Option<String>) -> 
     }).await
 }
 
+#[napi(object)]
+struct ProjectSessionFolder {
+    pub folder: Option<String>,
+    pub available: bool,
+}
+
 #[napi]
-async fn project_session_folder(data_dir: String, project: String) -> Result<Option<String>> {
+async fn project_session_folder(data_dir: String, project: String) -> Result<ProjectSessionFolder> {
     Lease::acquire(data_dir).await?.projects(move |lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
-        crate::notes::require_project(lease, &store, &project)?;
-        let folder = store.load(&project).map_err(|error| operation_error("Read project folder", error))?.folder;
-        Ok(folder.filter(|folder| folder.is_absolute() && folder.is_dir()).and_then(|folder| folder.into_os_string().into_string().ok()))
+        let folder = configured_folder(lease, &store, &project)?;
+        let available = folder.as_deref().is_some_and(registered_folder_available);
+        Ok(ProjectSessionFolder { folder: folder.map(|path| path.to_string_lossy().into_owned()), available })
     }).await
+}
+
+pub(crate) fn resolve_project_session_folder(lease: &Lease, project: &str) -> Result<Option<PathBuf>> {
+    let store = FileSettingsStore::in_data_dir(lease.data_dir());
+    Ok(configured_folder(lease, &store, project)?
+        .filter(|folder| folder.to_str().is_some() && registered_folder_available(folder)))
 }
 
 #[napi]

@@ -92,11 +92,36 @@ esac
   assert.equal(reportLive.reportError, null);
   const account = reportLive.providers.find(provider => provider.id === 'anthropic').accounts[0];
   assert.deepEqual(account.limits[0], {label: '5 Hour', window: '5h', fraction: 0.75, reportedAt: old, resetsAt: newer});
-  assert.equal(account.resetTarget, 'anthropic/420');
-  assert.ok(!/alice@example|not-for-display/.test(JSON.stringify(reportLive)));
+  assert.equal(account.resetTarget, null);
+  assert.equal(account.resetUnavailable, 'refresh-required');
   const codex = reportLive.providers.find(provider => provider.id === 'native:codex');
   assert.equal(codex.accounts[0].status, 'signed-in');
   assert.deepEqual(codex.accounts[0].limits, []);
+
+  const fresh = {generatedAt: Date.now(), reports: [{
+    provider: 'anthropic', fetchedAt: Date.now(), metadata: {email: 'alice@example.test', credentialId: 420},
+    limits: [], resetCredits: {availableCount: 2, redeemableCount: 1},
+  }]};
+  await writeFile(live, JSON.stringify(fresh));
+  const current = (await report('live')).providers.find(provider => provider.id === 'anthropic').accounts[0];
+  assert.equal(current.resetTarget, 'anthropic/420');
+  assert.ok(current.resetExpiresAt > Date.now());
+  fresh.reports[0].metadata.credentialId = 'not-an-id';
+  await writeFile(live, JSON.stringify(fresh));
+  const invalid = (await report('live')).providers.find(provider => provider.id === 'anthropic').accounts[0];
+  assert.equal(invalid.resetTarget, null);
+  assert.equal(invalid.resetUnavailable, 'invalid-credential');
+  assert.ok(!JSON.stringify(invalid).includes('not-an-id'));
+  fresh.reports[0].metadata.credentialId = 420;
+  delete fresh.reports[0].fetchedAt;
+  await writeFile(live, JSON.stringify(fresh));
+  const generated = (await report('live')).providers.find(provider => provider.id === 'anthropic').accounts[0];
+  assert.equal(generated.resetTarget, 'anthropic/420', 'generatedAt can date a report without fetchedAt');
+  delete fresh.generatedAt;
+  await writeFile(live, JSON.stringify(fresh));
+  const undated = (await report('live')).providers.find(provider => provider.id === 'anthropic').accounts[0];
+  assert.equal(undated.resetTarget, null);
+  assert.equal(undated.resetUnavailable, 'refresh-required');
 
   await writeFile(live, 'invalid-possible-secret');
   const failed = await report('live');

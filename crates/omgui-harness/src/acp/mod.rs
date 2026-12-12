@@ -49,6 +49,7 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     export: None,
     probe: Probe::Handshake,
     delegation_access: &[],
+    interop_restriction: None,
     launch_review: |_| Ok(Vec::new()),
 };
 

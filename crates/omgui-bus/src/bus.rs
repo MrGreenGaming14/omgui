@@ -38,6 +38,8 @@ pub struct SessionWriter {
 
 struct Inner {
     dom: Dom,
+    projection_revision: u64,
+    projection_neutral: Option<fn(&Patch) -> bool>,
     persist: Box<dyn Persist>,
     subs: Vec<Arc<Queue>>,
     closed: bool,
@@ -46,13 +48,28 @@ struct Inner {
 impl SessionWriter {
     pub fn new(config: WriterConfig) -> Self {
         let WriterConfig { session, owner, local, dom, persist, authorize } = config;
-        Self { session, owner, local, authorize, inner: Mutex::new(Inner { dom, persist, subs: Vec::new(), closed: false }) }
+        let projection_revision = dom.seq();
+        let inner = Inner { dom, projection_revision, projection_neutral: None, persist, subs: Vec::new(), closed: false };
+        Self { session, owner, local, authorize, inner: Mutex::new(inner) }
+    }
+
+    /// Track the last commit that could affect a consumer's projection.
+    /// The filter must return true only for patches that cannot change it.
+    pub fn with_projection_filter(mut self, is_neutral: fn(&Patch) -> bool) -> Self {
+        self.inner.get_mut().unwrap_or_else(PoisonError::into_inner).projection_neutral = Some(is_neutral);
+        self
     }
 
     pub fn session(&self) -> &SessionId { &self.session }
     pub fn is_writer(&self) -> bool { self.owner == self.local }
     pub fn seq(&self) -> u64 { self.inner.locked().dom.seq() }
     pub fn with_dom<R>(&self, read: impl FnOnce(&Dom) -> R) -> R { read(&self.inner.locked().dom) }
+
+    /// Read the snapshot and its projection's revision under the same lock.
+    pub fn with_dom_and_projection_revision<R>(&self, read: impl FnOnce(&Dom, u64) -> R) -> R {
+        let inner = self.inner.locked();
+        read(&inner.dom, inner.projection_revision)
+    }
 
     pub fn into_dom(mut self) -> Dom {
         std::mem::take(&mut self.inner.get_mut().unwrap_or_else(PoisonError::into_inner).dom)
@@ -140,6 +157,9 @@ impl Inner {
     }
 
     fn publish(&mut self, patch: Patch) -> Patch {
+        if !self.projection_neutral.is_some_and(|is_neutral| is_neutral(&patch)) {
+            self.projection_revision = patch.seq;
+        }
         if self.subs.is_empty() { return patch; }
         let shared = Arc::new(patch);
         self.subs.retain(|queue| queue.push(&shared));

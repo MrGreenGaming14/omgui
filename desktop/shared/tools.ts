@@ -94,7 +94,15 @@ export interface PluginPreview {
 }
 export interface PluginOutcome {harness: PluginHarness; ok: boolean; summary: string; code: number | null; stderr: string; reload: string | null}
 
-export interface SandboxSettings {dockerImage: string; dockerNetwork: boolean; sshHosts: string[]}
+export interface SandboxSettings {
+  dockerImage: string;
+  dockerNetwork: boolean;
+  firecrackerKernel: string;
+  firecrackerRootfs: string;
+  vmDisk: string;
+  vmKernel: string;
+  sshHosts: string[];
+}
 export type SandboxRunState = 'running' | 'finished' | 'failed';
 /** One sandbox run as the tile lists it; the patch and transcript load on demand. */
 export interface SandboxRun {
@@ -134,7 +142,13 @@ export interface SandboxRunDetail {
   pending: boolean;
   applied: boolean;
 }
-export interface SandboxSnapshot {settings: SandboxSettings; defaultImage: string; statuses: ProviderStatus[]; runs: SandboxRun[]}
+export interface SandboxSnapshot {
+  settings: SandboxSettings;
+  defaultImage: string;
+  isolationBackend: 'ovnfs' | 'git worktree';
+  statuses: ProviderStatus[];
+  runs: SandboxRun[];
+}
 
 export interface ToolsApi {
   toolsSnapshot(project: string, harness: string | null): Promise<ToolsSnapshot>;
@@ -293,12 +307,22 @@ export function parsePluginAction(value: unknown): PluginAction {
 
 export function parseSandboxSettings(value: unknown): SandboxSettings {
   const settings = record(value, 'sandbox settings');
-  exactKeys(settings, ['dockerImage', 'dockerNetwork', 'sshHosts'], 'sandbox settings');
+  exactKeys(settings, ['dockerImage', 'dockerNetwork', 'firecrackerKernel', 'firecrackerRootfs', 'vmDisk', 'vmKernel', 'sshHosts'], 'sandbox settings');
   const {sshHosts} = settings;
   if (!Array.isArray(sshHosts) || sshHosts.length > 64) throw new TypeError('Too many SSH hosts');
+  function guestPath(value: unknown, label: string): string {
+    const path = string(value, label, 4096, true);
+    if (/\p{Cf}/u.test(path)) throw new TypeError(`Invalid ${label}`);
+    // The native host checks absoluteness for its filesystem. Do not trim real path names.
+    return path;
+  }
   return {
     dockerImage: string(settings.dockerImage, 'image', 255, true),
     dockerNetwork: bool(settings.dockerNetwork, 'network'),
+    firecrackerKernel: guestPath(settings.firecrackerKernel, 'Firecracker kernel path'),
+    firecrackerRootfs: guestPath(settings.firecrackerRootfs, 'Firecracker root filesystem path'),
+    vmDisk: guestPath(settings.vmDisk, 'QEMU disk path'),
+    vmKernel: guestPath(settings.vmKernel, 'QEMU kernel path'),
     sshHosts: sshHosts.map(alias),
   };
 }

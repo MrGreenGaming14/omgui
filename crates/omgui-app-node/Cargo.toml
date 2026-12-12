@@ -30,7 +30,7 @@ omgui-models = { path = "../omgui-models" }
 omgui-p2p = { path = "../omgui-p2p" }
 omgui-projects = { path = "../omgui-projects" }
 omgui-remote = { path = "../omgui-remote" }
-omgui-sandbox = { path = "../omgui-sandbox" }
+omgui-sandbox = { path = "../omgui-sandbox", features = ["vm", "ovnfs"] }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-surfaces = { path = "../omgui-surfaces" }
