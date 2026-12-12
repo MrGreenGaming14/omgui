@@ -1,6 +1,8 @@
 use super::*;
+use omgui_bus::Store;
 use omgui_contracts_harness::{DraftAttachments, Prompt};
 use omgui_core::{Value, schema::is_host_only_field};
+use omgui_trust::PublicKey;
 
 fn accepted(projection: &mut Projection, patch: &Patch, access: Access<'_>) -> Option<Patch> {
     let mut patches = projection.accept(patch, access).unwrap();
@@ -19,12 +21,12 @@ fn job_call_references_follow_visible_node_numbers() {
     let hidden = add_call();
     let call = add_call();
     let access = |_: &Dom, _: Action, node: Option<NodeId>| node != Some(hidden);
-    let (mut live, _) = Projection::seeded(&source, &access, true).unwrap();
+    let (mut live, _) = Projection::seeded(source.clone(), &access, true, &[]).unwrap();
     let job = source.commit(Draft::Insert { parent: turn, index: Some(0), kind: K::Job,
         attrs: [(attr::KIND.into(), Value::from("shell")), (attr::CALL.into(), call.into())].into_iter().collect(),
         text: String::new() }, 1).unwrap();
     accepted(&mut live, &job, &access).unwrap();
-    let (seed, _) = Projection::seeded(&source, &access, true).unwrap();
+    let (seed, _) = Projection::seeded(source.clone(), &access, true, &[]).unwrap();
     for projection in [&live, &seed] {
         let visible_call = projection.ids[&call];
         let visible_job = projection.ids[&job.node];
@@ -34,7 +36,7 @@ fn job_call_references_follow_visible_node_numbers() {
     let update = source.commit(Draft::set(job.node, attr::CALL, hidden), 2).unwrap();
     accepted(&mut live, &update, &access).unwrap();
     assert!(live.visible.get(live.ids[&job.node]).unwrap().attr(attr::CALL).is_none());
-    let (seed, _) = Projection::seeded(&source, &access, true).unwrap();
+    let (seed, _) = Projection::seeded(source, &access, true, &[]).unwrap();
     assert!(seed.visible.get(seed.ids[&job.node]).unwrap().attr(attr::CALL).is_none());
 }
 
@@ -49,16 +51,17 @@ fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
     let first = source.commit(Draft::insert(a, K::Todo, [(attr::TODO_SERIES, "series"), (attr::STATE, "pending")], "First"), 4).unwrap().node;
     source.commit(Draft::insert(a, K::Todo, [(attr::STATE, "pending")], "Unrelated"), 5).unwrap();
     let access = |_: &Dom, _: Action, node: Option<NodeId>| node != Some(hidden);
-    let (mut live, mut patches) = Projection::seeded(&source, &access, true).unwrap();
+    let (mut live, mut history) = Projection::seeded(source.clone(), &access, true, &[Action::Fork]).unwrap();
     let b = source.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "done")], ""), 6).unwrap();
-    patches.push(accepted(&mut live, &b, &access).unwrap());
+    history.patches.push((&accepted(&mut live, &b, &access).unwrap()).into());
     let revision = source.commit(Draft::insert(b.node, K::Todo, [(attr::TODO_SERIES, "series"), (attr::STATE, "done")], "Renamed"), 7).unwrap();
-    patches.push(accepted(&mut live, &revision, &access).unwrap());
-    let (_, seed) = Projection::seeded(&source, &access, true).unwrap();
+    history.patches.push((&accepted(&mut live, &revision, &access).unwrap()).into());
+    history.source_seq = revision.seq;
+    let (_, seed) = Projection::seeded(source, &access, true, &[Action::Fork]).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let store = Store::new(temp.path(), omgui_bus::JournalOptions::default()).unwrap();
-    for (name, history) in [("live", patches), ("seed", seed)] {
-        let journal = fork(&store, &history, name, "peer").unwrap();
+    for (name, cut) in [("live", history), ("seed", seed)] {
+        let journal = cut.fork(&store, name, PublicKey([1; 32]), PublicKey([2; 32])).unwrap();
         let mut view = journal.load().unwrap();
         assert!(view.iter().all(|node| node.str_attr(attr::ID) != Some("private-task")));
         assert_eq!(view.get(first).unwrap().text, "Unrelated"); // Node numbers changed in the peer fork.
@@ -80,10 +83,10 @@ fn projected_opencode_fork_exports_the_shared_conversation() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../omgui-harness/fixtures/opencode/native.json");
     let sink = MemorySink::new();
     OpenCodeNative::import(&fixture, &sink).unwrap();
-    let (_, seed) = Projection::seeded(&sink.dom(), &|_, _, _| true, true).unwrap();
+    let (_, seed) = Projection::seeded(sink.dom(), &|_, _, _| true, true, &[Action::Fork]).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let store = Store::new(temp.path(), omgui_bus::JournalOptions::default()).unwrap();
-    let mut dom = fork(&store, &seed, "fork", "peer").unwrap().load().unwrap();
+    let mut dom = seed.fork(&store, "fork", PublicKey([1; 32]), PublicKey([2; 32])).unwrap().load().unwrap();
     let turn = dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id;
     dom.commit(Draft::insert(turn, ElementKind::Ext, [(attr::HARNESS, "other"), (attr::TYPE, "message")], "other extension"), 200).unwrap();
     let path = temp.path().join("export.json");
@@ -110,15 +113,15 @@ fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_rece
     let message = source.commit(Draft::insert(root.node, ElementKind::Ext, [
         (attr::HARNESS,"opencode"), (attr::TYPE,"message"), ("x-message","private-message"),
     ], r#"{"parentID":"private-parent"}"#), 2).unwrap();
-    let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
+    let (mut projection, seed) = Projection::seeded(source.clone(), &|_, _, _| true, true, &[]).unwrap();
     let update = source.commit(Draft::set_text(file.node, private), 3).unwrap();
     let lineage = source.commit(Draft::set(root.node, native_attr::CLAUDE_FORK, "private-lineage"), 4).unwrap();
     let metadata = source.commit(Draft::set(message.node, "x-oc", r#"{"attachments":[{"url":"file:///private-path"}]}"#), 5).unwrap();
     let changed = source.commit(Draft::set_text(message.node, r#"{"parentID":"private-updated"}"#), 6).unwrap();
     let mut view = Dom::new();
-    for patch in seed {
+    for patch in seed.patches {
         assert!(!format!("{patch:?}").contains("private-"));
-        view.apply(&patch).unwrap();
+        view.apply(&Patch::try_from(patch).unwrap()).unwrap();
     }
     assert_eq!(view.get(file.node).unwrap().text, omgui_contracts_base::session::FILE_PART_PLACEHOLDER);
     view.apply(&accepted(&mut projection, &update, &|_, _, _| true).unwrap()).unwrap();
@@ -146,10 +149,11 @@ fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas()
     let prompt = Prompt { text: "@notes.md [Image #1]".into(), editor_files: files.clone(), sent_images: vec!["private-key".into()], ..Default::default() };
     let message = || prompt.journal_message(root.node, [(attr::ROLE, "user"), ("x-shared", "tag")]).unwrap();
     let first = source.commit(message(), 2).unwrap();
-    let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
+    let (mut projection, mut seed) = Projection::seeded(source.clone(), &|_, _, _| true, true, &[]).unwrap();
     let second = source.commit(message(), 3).unwrap();
     let public = accepted(&mut projection, &second, &|_, _, _| true).unwrap();
-    for patch in [seed.last().unwrap(), &public] {
+    let initial = Patch::try_from(seed.patches.pop().unwrap()).unwrap();
+    for patch in [&initial, &public] {
         let Op::Insert { attrs, text, .. } = &patch.op else { panic!("expected a message") };
         assert!(!attrs.contains_key(attr::EDITOR_FILES));
         assert!(!attrs.contains_key(native_attr::SENT_IMAGES));
@@ -164,7 +168,7 @@ fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas()
     }
 
     // Decode the unfiltered frames an older owner would send before the
-    // recorder persists them. A following public update must still apply.
+    // fork journals them. A following public update must still apply.
     let append = source.commit(Draft::append(second.node, " done"), 6).unwrap();
     let received = [&root, &first, &second, &marker, &update, &append];
     let mut replica = Dom::new();
@@ -190,8 +194,8 @@ fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive(
     let delegated = source.commit(Draft::insert(turn, ElementKind::Job, [
         (attr::KIND, Value::from("subagent")), (attr::STATUS, "running".into()), (attr::SESSION, "shared-delegated-id".into()), (attr::DELEGATED_ACCESS, "read".into()),
     ], ""), 3).unwrap().node;
-    let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
-    for patch in &seed {
+    let (mut projection, seed) = Projection::seeded(source.clone(), &|_, _, _| true, true, &[]).unwrap();
+    for patch in &seed.patches {
         assert!(!format!("{patch:?}").contains("private-"));
     }
     let visible_hidden = projection.ids[&hidden];
@@ -217,7 +221,7 @@ fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive(
     assert_eq!(patch.op, Op::Set { name: attr::SESSION.into(), value: Some("shared-new-id".into()) });
 
     // A re-seed after all updates still hides both private attrs.
-    let (reseed, _) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
+    let (reseed, _) = Projection::seeded(source, &|_, _, _| true, true, &[]).unwrap();
     let reseen_hidden = reseed.visible.get(reseed.ids[&hidden]).unwrap();
     assert!(reseen_hidden.str_attr(attr::SESSION).is_none());
     assert!(reseen_hidden.attr(attr::RUN_DETAILS).is_none());
