@@ -1,6 +1,11 @@
 .tile-workbench {
   --tile-divider: var(--spacing-1);
   --tile-pane-min: 50px;
+  /* Electron reports the usable rectangle between Linux's native buttons.
+     Only the outermost top panes inherit the corresponding insets. */
+  --window-left: env(titlebar-area-x, 0rem);
+  --window-right: max(0rem, 100vw - var(--window-left) - env(titlebar-area-width, 100vw));
+  --window-height: env(titlebar-area-height, 0rem);
   display: flex;
   inline-size: 100%;
   block-size: 100%;
@@ -24,8 +29,18 @@
 }
 
 .tile-split[data-axis='row'] {
-  grid-template-columns: minmax(var(--tile-track-min), var(--tile-first-preview, var(--tile-first))) var(--tile-divider) minmax(var(--tile-track-min), var(--tile-second-preview, var(--tile-second)));
+  --free-min: min(var(--tile-pane-min), (100% - var(--tile-divider) - var(--window-left) - var(--window-right)) / 2);
+  grid-template-columns: minmax(calc(var(--free-min) + var(--window-left)), var(--tile-first-preview, var(--tile-first)))
+    var(--tile-divider) minmax(calc(var(--free-min) + var(--window-right)), var(--tile-second-preview, var(--tile-second)));
   grid-template-rows: minmax(0, 1fr);
+}
+
+.tile-split[data-axis='row'] > :first-child { --window-right: 0rem; }
+.tile-split[data-axis='row'] > :last-child { --window-left: 0rem; }
+.tile-split[data-axis='column'] > :last-child {
+  --window-left: 0rem;
+  --window-right: 0rem;
+  --window-height: 0rem;
 }
 
 .tile-split[data-axis='column'] {
@@ -70,7 +85,12 @@
   min-inline-size: 0;
   min-block-size: 0;
   overflow: hidden;
-  container: tile-pane / inline-size;
+}
+
+.tile-toolbar {
+  flex: none;
+  margin-inline: var(--window-left) var(--window-right);
+  container: tile-toolbar / inline-size;
 }
 
 .tile-bar {
@@ -85,7 +105,7 @@
   user-select: none;
 }
 
-.tile-pane[data-focused='true'] > .tile-bar {
+.tile-pane[data-focused='true'] > .tile-toolbar > .tile-bar {
   box-shadow: inset 0 -0.0625rem var(--color-border-emphasized);
 }
 
@@ -303,7 +323,21 @@
   display: none;
 }
 
-@container tile-pane (inline-size < 11rem) {
+/* Give unused tab-strip space to the window, not the scrollable tab list.
+   Keep a grip even with overflowing tabs; never cover a tab or pane action. */
+@container tile-toolbar not style(--window-height: 0rem) {
+  .tile-tabs { flex-grow: 0; }
+  .tile-actions { order: 2; }
+  .tile-bar::after {
+    content: '';
+    order: 1;
+    flex: 1 0 min(var(--spacing-8), calc(var(--window-left) + var(--window-right)), 12%);
+    block-size: var(--window-height);
+    app-region: drag;
+  }
+}
+
+@container tile-toolbar (inline-size < 11rem) {
   .tile-actions {
     display: none;
   }

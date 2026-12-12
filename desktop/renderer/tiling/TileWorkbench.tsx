@@ -1072,43 +1072,45 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     const paneDrop = drop?.pane === pane.id ? drop : undefined;
     return <section key={pane.id} className="tile-pane" data-pane={pane.id} data-active-tile={pane.active}
       data-focused={pane.id === focus} data-drop={paneDrop?.before ? undefined : paneDrop?.zone}>
-      <header className="tile-bar">
-        <IconButton label="Arrange layout" icon={locked ? 'lock' : 'drag'} popover={arrangeId}
-          draggable={!locked && !maximized && allPanes.length > 1} onDragStart={event => startDrag(event, pane.id, null)} onDragEnd={finishDrag} />
-        <section className="tile-tabs" role="tablist" aria-label={`${titleFor(pane.active)} pane tiles`} onWheel={event => {
-          if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.currentTarget.scrollWidth > event.currentTarget.clientWidth) {
-            event.currentTarget.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
-          }
-        }}>
-          {pane.tabs.map((tile, index) => <section className="tile-tab-group" key={tile} role="presentation" data-tab={tile}
-            data-insert-before={paneDrop?.before === tile || undefined}>
-            <button type="button" className="tile-tab" id={tabId(tile)} role="tab" aria-selected={pane.active === tile}
-              data-tile={tile} aria-controls={panelId(tile)} tabIndex={pane.active === tile ? 0 : -1}
-              draggable={!locked} onDragStart={event => startDrag(event, pane.id, tile)} onDragEnd={finishDrag}
-              onClick={() => dispatch({type: 'select', pane: pane.id, tile})} onKeyDown={event => selectWithKey(event, pane, index)}>
-              <Glyph name={isBuiltinTile(tile) ? icons[tile] : 'script'} />
-              <span className="tile-tab-title" title={titleFor(tile)}>{titleFor(tile)}</span>
-            </button>
-            {!locked && <IconButton label={`Close ${titleFor(tile)}`} icon="close" disabled={!canClose} onClick={() => closeTile(tile)} />}
-          </section>)}
+      <header className="tile-toolbar">
+        <section className="tile-bar">
+          <IconButton label="Arrange layout" icon={locked ? 'lock' : 'drag'} popover={arrangeId}
+            draggable={!locked && !maximized && allPanes.length > 1} onDragStart={event => startDrag(event, pane.id, null)} onDragEnd={finishDrag} />
+          <section className="tile-tabs" role="tablist" aria-label={`${titleFor(pane.active)} pane tiles`} onWheel={event => {
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.currentTarget.scrollWidth > event.currentTarget.clientWidth) {
+              event.currentTarget.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+            }
+          }}>
+            {pane.tabs.map((tile, index) => <section className="tile-tab-group" key={tile} role="presentation" data-tab={tile}
+              data-insert-before={paneDrop?.before === tile || undefined}>
+              <button type="button" className="tile-tab" id={tabId(tile)} role="tab" aria-selected={pane.active === tile}
+                data-tile={tile} aria-controls={panelId(tile)} tabIndex={pane.active === tile ? 0 : -1}
+                draggable={!locked} onDragStart={event => startDrag(event, pane.id, tile)} onDragEnd={finishDrag}
+                onClick={() => dispatch({type: 'select', pane: pane.id, tile})} onKeyDown={event => selectWithKey(event, pane, index)}>
+                <Glyph name={isBuiltinTile(tile) ? icons[tile] : 'script'} />
+                <span className="tile-tab-title" title={titleFor(tile)}>{titleFor(tile)}</span>
+              </button>
+              {!locked && <IconButton label={`Close ${titleFor(tile)}`} icon="close" disabled={!canClose} onClick={() => closeTile(tile)} />}
+            </section>)}
+          </section>
+          {!locked && <section className="tile-actions" aria-label="Pane controls">
+            <IconButton label="Add tile" icon="plus" popover={addId} />
+            {pane.active !== 'blank' && <IconButton label={windowLabel} icon="externalLink" onClick={toggleWindow} />}
+            {maximizeLabel && <IconButton label={maximizeLabel} icon={maximized ? 'restore' : 'maximize'} onClick={() => {
+              dispatch({type: 'maximize', pane: pane.id});
+              refocusTab();
+            }} />}
+          </section>}
         </section>
-        {!locked && <section className="tile-actions" aria-label="Pane controls">
-          <IconButton label="Add tile" icon="plus" popover={addId} />
-          {pane.active !== 'blank' && <IconButton label={windowLabel} icon="externalLink" onClick={toggleWindow} />}
-          {maximizeLabel && <IconButton label={maximizeLabel} icon={maximized ? 'restore' : 'maximize'} onClick={() => {
-            dispatch({type: 'maximize', pane: pane.id});
-            refocusTab();
-          }} />}
-        </section>}
+        <ArrangeMenu id={arrangeId} pane={pane} panes={allPanes} available={available} reveal={reveal} hidden={hidden}
+          locked={locked} canAdd={canAdd} canSplit={canSplit} canClose={canClose} dispatch={dispatch} windowLabel={windowLabel} maximizeLabel={maximizeLabel}
+          titleFor={titleFor} choiceFor={choiceFor} author={author} editDefinition={editDefinition}
+          openTemplates={openTemplates}
+          splitRequest={splitRequest?.pane === pane.id ? splitRequest : undefined} takeSplitRequest={takeSplitRequest}
+          closeDetached={closeDetached} onClose={closeTile} onWindow={toggleWindow} onRequestReset={() => setResetFrom(arrangeId)} />
+        {!locked && <AddMenu id={addId} pane={pane} available={available} reveal={reveal} hidden={hidden} canAdd={canAdd}
+          canSplit={canSplit} titleFor={titleFor} dispatch={dispatch} author={author} onSplit={side => requestSplit(pane, side, addId)} />}
       </header>
-      <ArrangeMenu id={arrangeId} pane={pane} panes={allPanes} available={available} reveal={reveal} hidden={hidden}
-        locked={locked} canAdd={canAdd} canSplit={canSplit} canClose={canClose} dispatch={dispatch} windowLabel={windowLabel} maximizeLabel={maximizeLabel}
-        titleFor={titleFor} choiceFor={choiceFor} author={author} editDefinition={editDefinition}
-        openTemplates={openTemplates}
-        splitRequest={splitRequest?.pane === pane.id ? splitRequest : undefined} takeSplitRequest={takeSplitRequest}
-        closeDetached={closeDetached} onClose={closeTile} onWindow={toggleWindow} onRequestReset={() => setResetFrom(arrangeId)} />
-      {!locked && <AddMenu id={addId} pane={pane} available={available} reveal={reveal} hidden={hidden} canAdd={canAdd}
-        canSplit={canSplit} titleFor={titleFor} dispatch={dispatch} author={author} onSplit={side => requestSplit(pane, side, addId)} />}
       {detachError === pane.active && <Text role="status" className="tile-error">Could not open {titleFor(pane.active)} in a window.</Text>}
       {body(pane.active)}
       {pane.tabs.filter(tile => tile !== pane.active).map(tile =>

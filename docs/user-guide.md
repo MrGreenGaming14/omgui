@@ -124,6 +124,8 @@ While a node runs, its box in the graph (and its row in **Outline**) shows what 
 
 ## Layout and shortcuts
 
+On Linux, the main window shares its top row with the tile tabs. Drag the empty space beside the tabs to move the window, or drag an edge to resize it. In compact mode, drag the space beside **Manage tiles**. Detached tiles keep their own title bars.
+
 Open a tile through the command palette (for example, **Open Files tab**, **Open Diff tab** or **Open Terminal tab**) or the **Add tile** (+) menu. Group tiles as tabs or split the focused pane with **Split pane left**, **right**, **up** or **down** (Ctrl/Cmd+Left, Right, Up or Down), drag tabs to rearrange them, and resize split panes with their divider. Use **Open in a window** to move a tile into a separate window and **Reattach** to put it back. If layout editing is locked, use **Unlock tile layout** in the palette. **Reset layout** restores the default arrangement for the current profile. For custom panels rather than built-in tiles, see the [scripted tile reference](tiles.md).
 
 In the desktop workbench, open **Arrange layout → Layout templates** or search for **Layout templates** in the command palette. You can also find them under **Profiles → New profile**. Enter an optional profile name, then choose a preview:
