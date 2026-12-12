@@ -368,13 +368,15 @@ mod tests {
         ]);
     }
 
-    #[tokio::test]
-    async fn pending_decision_notices_are_scoped_to_selected_live_local_bindings() {
-        use crate::runtime::test_host::{install_local, response, with_workspace};
+    #[test]
+    fn pending_decision_notices_are_scoped_to_selected_live_local_bindings() {
+        use crate::runtime::test_host::{install_local, response, run_in_workspace};
         use omgui_contracts_harness::{Adapter, Prompt, SessionConfig};
         use omgui_harness::testing::ScriptedAdapter;
 
-        with_workspace(async |dir| {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(run_in_workspace(temp.path(), async |dir| {
             let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
             let adapter = Arc::new(ScriptedAdapter::new("codex").with_question());
             app.register_adapter(adapter.clone(), &[]);
@@ -417,7 +419,11 @@ mod tests {
 
             answer(&app, "first", &first_id, vec!["Blue".into()], String::new()).await.unwrap();
             assert_eq!(query(Either::B(Null)).await, json!([other]));
-        }).await;
+        }));
+        // Closing a binding aborts its observers. Join the runtime before deleting
+        // the directory so their fixture handles are gone on Windows too.
+        drop(runtime);
+        temp.close().unwrap();
     }
 
     #[tokio::test]

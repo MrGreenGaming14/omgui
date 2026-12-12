@@ -101,6 +101,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       NATIVE_TESTS: ${{ needs.setup.outputs.native }}
+      OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
     defaults:
       run:
         working-directory: desktop
