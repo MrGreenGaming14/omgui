@@ -143,9 +143,20 @@ impl OmpAdapterConfig {
 
     fn spawn_options_with_mcp(&self, session: &SessionConfig, resume: Option<&str>) -> Result<(SpawnOptions, Option<PluginDir>)> {
         let mut options = self.spawn_options(session, resume)?;
-        let route = session.lsp_broker.as_ref().filter(|_| !session.app_plan && !session.sandbox_only && session.delegated_access.is_none());
+        let route = session.lsp_broker.as_ref().filter(|_| {
+            !session.app_plan && !session.sandbox_only
+                && !session.disabled_tools.iter().any(|name| matches!(name.as_str(), "read" | "lsp"))
+                && match session.delegated_access {
+                    Some(AccessLevel::Full) => session.delegation_source_cwd.is_some(),
+                    None => self.ordinary_approval(session) == Some("yolo"),
+                    _ => false,
+                }
+        });
         if route.is_none() {
             super::lsp_broker::clear_route(&mut options);
+            if session.lsp_broker.is_some() && !options.args.iter().any(|arg| arg == "--no-lsp") {
+                options.args.push("--no-lsp".into());
+            }
             if session.mcp_servers.is_empty() { return Ok((options, None)); }
         }
         let plugin = PluginDir::create(&self.state_dir, &session.mcp_servers)?;
@@ -447,6 +458,7 @@ impl From<ProbeFailure> for Error {
 }
 
 async fn access_probe(mut command: tokio::process::Command, stage: &'static str, args: &[&str]) -> Result<Vec<u8>, ProbeFailure> {
+    for key in super::lsp_broker::ROUTE_ENV { command.env_remove(key); }
     command.arg(stage).args(args);
     let failed_to_run = || ProbeFailure { stage, status: None, stderr: String::new() };
     track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
@@ -739,7 +751,8 @@ impl OmpAdapter {
             // The launcher uses the native worker executor of this stock release.
             // An unknown release must not be trusted to enforce its tool policy.
             if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(super::jam::compatible) {
-                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", include_str!("jam-launcher.ts"))
+                let launcher = concat!(include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
+                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
                     .ok().and_then(|path| std::path::absolute(path).ok());
             }
         }

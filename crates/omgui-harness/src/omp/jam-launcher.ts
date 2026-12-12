@@ -355,6 +355,7 @@ async function serve(fd: number, root: ExtensionContext, pi: ExtensionAPI, lane:
 
 export default function launcher(pi: ExtensionAPI) {
 	if (process.env.OMGUI_JAM_FD !== "3") return;
+	registerLaunchAdmission(pi, Boolean(process.env.OMGUI_LSP_ENDPOINT));
 	delete process.env.OMGUI_JAM_FD;
 	const fd = 3;
 	let lane: Lane | undefined;

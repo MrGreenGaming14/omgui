@@ -87,6 +87,11 @@ test('each detached tile owns only its narrowed gesture actions', () => {
   }
   assert.equal(allowsDetachedGesture('remote-shell', 'remoteShellOpen'), true);
   assert.equal(allowsDetachedGesture('remote-shell', 'peersCopyKey'), false);
+  for (const action of ['processManagerRustTrust', 'processManagerRustRevoke']) {
+    assert.equal(allowsDetachedGesture('process-manager', action), true);
+    assert.equal(allowsDetachedGesture('chat', action), false);
+  }
+  assert.equal(allowsDetachedGesture('process-manager', 'processManagerConfirmStop'), false);
   assert.equal(allowsDetachedGesture('profiles', 'profilesDelete'), true);
   assert.equal(allowsDetachedGesture('profiles', 'profilesSwitch'), false);
   assert.equal(allowsDetachedGesture('terminal', 'surfacesOpenFile'), false);

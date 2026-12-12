@@ -135,7 +135,7 @@ pub fn pressure_status() -> PressureStatus {
 }
 
 #[cfg(target_os = "linux")]
-mod linux {
+pub(super) mod linux {
     use super::*;
     use crate::LockExt;
     use std::{
@@ -153,10 +153,12 @@ mod linux {
     pub(super) fn start(shared: &'static LazyLock<Mutex<PressureStatus>>) -> Mutex<PressureStatus> {
         let start = Instant::now();
         let current = current_cgroup();
-        // Shadow remains available for observation without changing any kernel limits.
+        // Shadow reports admission pressure but does not adapt kernel limits or block starts.
         let enforce = std::env::var_os("OMGUI_PRESSURE_MODE").is_none_or(|mode| mode != "shadow");
         let mut machine = Machine::new(enforce);
-        machine.update(Duration::ZERO, unix_ms(), read_signals(current.as_deref()));
+        let (short, index_short) = super::super::platform::budget::sample(enforce, current.as_deref());
+        machine.update(Duration::ZERO, unix_ms(), read_signals(current.as_deref()), short);
+        super::super::platform::budget::publish(machine.status, index_short);
         let initial = machine.status;
         // A thread creation failure leaves admission permissive and marks the sampler unavailable.
         match thread::Builder::new().name("omgui-pressure".into()).spawn(move || {
@@ -164,8 +166,11 @@ mod linux {
             loop {
                 thread::sleep(SAMPLE_INTERVAL.saturating_sub(last.elapsed()));
                 last = Instant::now();
-                machine.update(last.duration_since(start), unix_ms(), read_signals(current.as_deref()));
+                let (short, index_short) = super::super::platform::budget::sample(enforce, current.as_deref());
+                machine.update(last.duration_since(start), unix_ms(), read_signals(current.as_deref()), short);
+                super::super::platform::budget::publish(machine.status, index_short);
                 *shared.locked() = machine.status;
+                super::super::platform::history::sample(unix_ms());
             }
         }) {
             Ok(_) => Mutex::new(initial),
@@ -177,7 +182,7 @@ mod linux {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
     }
 
-    fn current_cgroup() -> Option<PathBuf> {
+    pub(in crate::workload) fn current_cgroup() -> Option<PathBuf> {
         let text = fs::read_to_string("/proc/self/cgroup").ok()?;
         unified_cgroup(&text)
     }
@@ -277,6 +282,7 @@ mod linux {
         reclaim: Timer,
         recovery: Timer,
         held: bool,
+        launch_only: bool,
     }
 
     struct Trigger {
@@ -292,10 +298,10 @@ mod linux {
 
     impl ScopeTiming {
         fn reset_timers(&mut self) {
-            *self = Self { held: self.held, ..Self::default() };
+            *self = Self { held: self.held, launch_only: self.launch_only, ..Self::default() };
         }
 
-        fn observe(&mut self, now: Duration, values: &PressureReadings, managed: bool, oom_counter_known: bool) -> ScopeDecision {
+        fn observe(&mut self, now: Duration, values: &PressureReadings, managed: bool, oom_counter_known: bool, short: bool) -> ScopeDecision {
             let t = THRESHOLDS;
             let stalls = self.some.observe(now,
                 values.memory_some_avg10_pct.is_some_and(|value| value >= t.watch_some_avg10_pct), t.entry_seconds);
@@ -314,16 +320,20 @@ mod linux {
             let oom = managed && values.oom_kill_delta.is_some_and(|count| count > 0);
             let hold = if oom {
                 Some(Trigger { reason: PressureReason::OomKill, duration_s: 0 })
+            } else if short {
+                Some(Trigger { reason: PressureReason::LowMemoryHeadroom, duration_s: 0 })
             } else {
                 severe.map(|duration_s| Trigger { reason: PressureReason::SustainedMemoryPressure, duration_s })
                     .or_else(|| reclaim.map(|duration_s| Trigger { reason: PressureReason::SustainedWorkloadReclaim, duration_s }))
             };
             let watch = stalls.map(|duration_s| Trigger { reason: PressureReason::SustainedMemoryStalls, duration_s })
                 .or_else(|| low.map(|duration_s| Trigger { reason: PressureReason::LowMemoryHeadroom, duration_s }));
+            if !self.held { self.launch_only = short; }
+            if oom || severe.is_some() || reclaim.is_some() { self.launch_only = false; }
             self.held |= hold.is_some();
             let no_oom = !oom && (!oom_counter_known || values.oom_kill_delta == Some(0));
-            let recovered = self.recovery.observe(now, self.held && no_oom
-                && values.memory_full_avg10_pct.is_some_and(|value| value < t.recover_full_avg10_below_pct)
+            let recovered = self.recovery.observe(now, self.held && !short && no_oom
+                && values.memory_full_avg10_pct.map_or(self.launch_only, |value| value < t.recover_full_avg10_below_pct)
                 && values.memory_headroom_pct.is_some_and(|value| value > t.recover_hold_headroom_above_pct), t.recovery_seconds);
             if recovered.is_some() {
                 self.held = false;
@@ -369,7 +379,7 @@ mod linux {
             }
         }
 
-        fn update(&mut self, now: Duration, wall_ms: u64, mut signals: PressureSignals) {
+        fn update(&mut self, now: Duration, wall_ms: u64, mut signals: PressureSignals, short: bool) {
             if self.last_sample.replace(now).is_some_and(|last| now - last > MAX_SAMPLE_GAP) {
                 self.host.reset_timers();
                 self.cgroup.reset_timers();
@@ -399,8 +409,8 @@ mod linux {
                 || (managed && signals.cgroup.oom_kill_count.is_some());
             self.status.signals = signals;
 
-            let host = self.host.observe(now, &signals.host, false, false);
-            let group = self.cgroup.observe(now, &signals.cgroup, managed, managed && self.last_oom_count.is_some());
+            let host = self.host.observe(now, &signals.host, false, false, short && !managed);
+            let group = self.cgroup.observe(now, &signals.cgroup, managed, managed && self.last_oom_count.is_some(), short && managed);
             use PressureState::{Hold, Normal, Watch};
             let from = self.status.state;
             let next = if from == Hold {
@@ -454,8 +464,22 @@ mod linux {
         }
 
         fn at(machine: &mut Machine, second: u64, signals: PressureSignals) -> PressureState {
-            machine.update(Duration::from_secs(second), 1_000 * second, signals);
+            machine.update(Duration::from_secs(second), 1_000 * second, signals, false);
             machine.status.state
+        }
+
+        #[test]
+        fn insufficient_launch_room_holds_before_stalls_and_waits_for_stable_recovery() {
+            let mut machine = Machine::new(true);
+            let signals = PressureSignals {
+                cgroup: readings(0.0, 0.0, 20.0), cgroup_scope: Some(PressureScope::Omgui),
+                ..PressureSignals::default()
+            };
+            machine.update(Duration::ZERO, 0, signals, true);
+            assert_eq!(machine.status.state, Hold);
+            assert_eq!(machine.status.last_transition.unwrap().reason, PressureReason::LowMemoryHeadroom);
+            for second in 1..=30 { assert_eq!(at(&mut machine, second, signals), Hold); }
+            assert_eq!(at(&mut machine, 31, signals), Watch);
         }
 
         #[test]
