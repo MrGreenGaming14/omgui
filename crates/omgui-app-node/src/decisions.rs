@@ -87,7 +87,12 @@ impl<'a> Pending<'a> {
         if let Some(rules) = self.node.str_attr("x-claude-session-permissions") {
             append("Allow for this session would grant:\n", rules);
         }
-        body
+        // The grant can cover a directory. Name the linked file separately
+        // without replacing the harness's scope or its full arguments.
+        match &self.decision.target {
+            Some(path) => Cow::Owned(format!("File: {path}\n\n{body}")),
+            None => body,
+        }
     }
 
     fn project(self, dom: &Dom) -> Value {
@@ -309,6 +314,25 @@ mod tests {
         assert_eq!(pending(&dom)[0]["body"], concat!(
             "Show the current branch\n\nTool: Bash\n\nBlocked path: /workspace/output",
             "\n\nTool arguments:\n{\"command\":\"git branch --show-current\"}"
+        ));
+    }
+
+    #[test]
+    fn approval_names_the_file_before_the_directory_grant() {
+        let mut approval = card(NodeId(2), DecisionKind::Approval, &[(attr::CALL, NodeId(3).into())]);
+        approval.text = "Allow access to /workspace?".into();
+        let call = Node {
+            id: NodeId(3), kind: ElementKind::Call, parent: NodeId(1), children: vec![NodeId(4)],
+            attrs: [(attr::TOOL.into(), "edit".into())].into(), text: String::new(), created: 1,
+        };
+        let input = Node {
+            id: NodeId(4), kind: ElementKind::Input, parent: NodeId(3), children: Vec::new(),
+            attrs: Default::default(), text: r#"{"path":"/workspace/notes.md"}"#.into(), created: 1,
+        };
+        let dom = journal("omp", vec![approval, call, input]);
+        assert_eq!(pending(&dom)[0]["body"], concat!(
+            "File: /workspace/notes.md\n\nAllow access to /workspace?\n\nTool: edit",
+            "\n\nTool arguments:\n{\"path\":\"/workspace/notes.md\"}"
         ));
     }
 
