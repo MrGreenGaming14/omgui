@@ -330,6 +330,7 @@ impl<'a> Importer<'a> {
     /// A status it doesn't state is left unset rather than read as success.
     fn item_completed(&mut self, l: &Line) -> Result<()> {
         let Some(item) = l.payload.get("item") else { return Ok(()) };
+        if str_at(item, "type") != Some("CommandExecution") { return Ok(()); }
         let Some(call) = str_at(item, "id").and_then(|id| self.calls.get(id)).copied() else { return Ok(()) };
         let exit_code = item.get("exit_code").and_then(Json::as_i64);
         let status = match str_at(item, "status") {
@@ -778,6 +779,23 @@ mod item_outcome_tests {
         let sink = MemorySink::new();
         import(text.as_bytes(), &sink, "fixture").unwrap();
         sink.dom()
+    }
+
+    #[test]
+    fn non_command_completion_preserves_result_status_and_timing_in_either_order() {
+        let start = r#"{"timestamp":"2026-12-12T09:08:34.900Z","type":"session_meta","payload":{"id":"thread-1","cwd":"/work"}}
+{"timestamp":"2026-12-12T09:08:34.910Z","type":"response_item","payload":{"type":"function_call","name":"lookup","arguments":"{}","call_id":"lookup-1"}}"#;
+        let output = r#"{"timestamp":"2026-12-12T09:08:34.920Z","type":"response_item","payload":{"type":"function_call_output","call_id":"lookup-1","output":"found"}}"#;
+        let item = r#"{"timestamp":"2026-12-12T09:08:34.930Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":1797066514911,"completed_at_ms":1797066514930,"item":{"type":"DynamicToolCall","id":"lookup-1","success":true}}}"#;
+        for (first, second) in [(item, output), (output, item)] {
+            let dom = imported(&format!("{start}\n{first}\n{second}\n"));
+            let call = snapshot(&dom).rows.into_iter().find(|row| row.kind == RowKind::Call).unwrap();
+            assert_eq!(call.status.as_deref(), Some("done"));
+            assert_eq!(call.ended, Some(1_797_066_514_920));
+            let mut exported = Vec::new();
+            export(&dom, &mut exported).unwrap();
+            assert!(String::from_utf8(exported).unwrap().lines().any(|line| line == item));
+        }
     }
 
     #[test]
