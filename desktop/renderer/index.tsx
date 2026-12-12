@@ -47,6 +47,7 @@ import {ProjectsScreen} from './ProjectsScreen';
 import {PeersTile} from './PeersPanel';
 import {RemoteShellPanel} from './RemoteShellPanel';
 import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
+import {LayoutTemplates} from './tiling/LayoutTemplates';
 import type {PickerAction} from './tiling/CommandPicker';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/model';
 import type {ProfileButtonContext, ProfileLayout} from '../shared/profiles';
@@ -235,6 +236,7 @@ export function Workspace() {
   const tileRevision = useRef<string | null>(null);
   const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [templateName, setTemplateName] = useState<string>();
   const [revealSidebarRequest, setRevealSidebarRequest] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [projectsRevision, setProjectsRevision] = useState(0);
@@ -427,7 +429,7 @@ export function Workspace() {
 
   const showPicker = useCallback(() => setPicker(true), []);
 
-  const otherDialogOpen = Boolean(picker || projectsOpen || tileAuthor || shortcutsOpen);
+  const otherDialogOpen = Boolean(picker || projectsOpen || tileAuthor || shortcutsOpen || templateName !== undefined);
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
   const workbench = useRef<TileWorkbenchCommands>(null);
@@ -976,6 +978,7 @@ export function Workspace() {
         initialSessionReady={selectedId !== undefined || history.status === 'error'} commandsRef={workbench}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         workspacePage={workspacePage} workspaceDialogOpen={otherDialogOpen} runWorkspaceCommand={runWorkspaceCommand}
+        openTemplates={() => setTemplateName('')}
         sessionsPicker={projectsOpen || tileAuthor || shortcutsOpen ? undefined : sessionsPicker}
         composerActions={composerActions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
@@ -1053,6 +1056,7 @@ export function Workspace() {
                 applyLayout={applyProfileLayout}
                 currentLayout={currentProfileLayout}
                 openTile={target => workbench.current?.openTile(target)}
+                openTemplates={name => { window.focus(); setTemplateName(name); }}
                 toggleLayoutLock={() => workbench.current?.runLayoutCommand('layout.lock.toggle')}
               />
             )
@@ -1098,6 +1102,8 @@ export function Workspace() {
           <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
         </Dialog>
       ))}
+      {templateName !== undefined && <LayoutTemplates initialName={templateName} switchProfile={switchProfile}
+        onClose={() => setTemplateName(undefined)} />}
       {projectsOpen && <Dialog aria-label="Projects" isOpen width="min(92dvw, 56rem)" maxHeight="85dvh" padding={0}
         onOpenChange={setProjectsOpen}>
         <DialogHeader title="Projects" hasDivider onOpenChange={setProjectsOpen} />

@@ -44,6 +44,7 @@ export const TILE_CATALOG = [
   {id: 'peers', title: 'Peers', icon: 'arrowsUpDown'},
   {id: 'screen.peers', title: 'Peers screen', icon: 'viewColumns'},
   {id: 'remote-shell', title: 'Remote shell', icon: 'script'},
+  {id: 'blank', title: 'Blank', icon: 'viewColumns'},
 ] as const satisfies readonly TileCatalogEntry[];
 
 export type BuiltinTile = (typeof TILE_CATALOG)[number]['id'];
@@ -324,7 +325,7 @@ function moveTile(state: LayoutState, target: Pane, action: Extract<LayoutAction
     // The marker measures the order before we remove the dragged tab.
     if (from >= 0 && from < index) index--;
     if (from === index) return selectTab(state, target, tile);
-    const tabs = target.tabs.slice();
+    const tabs = target.active === 'blank' && target.tabs.length === 1 ? [] : target.tabs.slice();
     if (from >= 0) tabs.splice(from, 1);
     else if (source) state = removeTab(state, source, tile);
     else state = removeHiddenTab(state, tile);
@@ -373,7 +374,9 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
       const hidden = state.hidden?.find(item => item.tabs.includes(action.tile));
       if (hidden) return restorePane(state, hidden, action.tile);
       if (!hasRoom(state)) return state;
-      const root = replaceNode(state.root, pane.id, {...pane, tabs: [...pane.tabs, action.tile], active: action.tile});
+      // A blank layout has a real, persistable pane until the user picks its first tile.
+      const tabs = pane.active === 'blank' && pane.tabs.length === 1 ? [action.tile] : [...pane.tabs, action.tile];
+      const root = replaceNode(state.root, pane.id, {...pane, tabs, active: action.tile});
       return focusPane({...state, root}, pane.id);
     }
     case 'move': return moveTile(state, pane, action);
