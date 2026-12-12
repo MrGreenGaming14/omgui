@@ -216,3 +216,145 @@ async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
         app.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn committed_plan_order_survives_step_changes_and_ignores_transient_readiness() {
+    for schedule in ["drained", "paused", "late", "rebound"] {
+        for history in ["reopen", "remove", "done first", "blank first"] {
+            check_committed_plan(schedule, history).await;
+        }
+    }
+}
+
+async fn check_committed_plan(schedule: &str, history: &str) {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([5; 32]), "local".into()).unwrap();
+    let adapter = ScriptedAdapter::new("scripted");
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    let id = "committed";
+    let config = SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), app_plan: true, mode: Some(SessionMode::Plan),
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    };
+    let writer = app.library().create(id).unwrap().writer;
+    let running = Arc::from(omgui_contracts_harness::Adapter::start(&adapter, config.clone(), writer.clone()).await.unwrap());
+    let dom = writer.with_dom(Dom::clone);
+    let root = dom.root().unwrap().id;
+    let step = plan::begin(&dom, writer.as_ref()).unwrap();
+    let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+    let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+    let mut feed = app.subscribe();
+    if schedule != "late" { app.bind(id, Arc::clone(&running)).unwrap(); }
+    let split = matches!(history, "reopen" | "remove");
+    let change = if split {
+        if history == "reopen" { writer.commit(Draft::set(step, attr::STATE, "done")).unwrap(); }
+        let b = turn(TurnStatus::Running);
+        message(b, "B");
+        let newer = writer.commit(Draft::insert(root, ElementKind::Todo, [(attr::STATE, "in_progress")], "Revise the plan")).unwrap().node;
+        writer.commit(Draft::set(b, attr::STATUS, TurnStatus::Done)).unwrap();
+        newer
+    } else {
+        let a = turn(TurnStatus::Running);
+        let text = message(a, "x");
+        let mut batch = [Draft::set(a, attr::STATUS, TurnStatus::Done), Draft::set_text(text, "")];
+        if history == "blank first" { batch.reverse(); }
+        writer.commit_batch_if_revision(writer.seq(), batch).unwrap();
+        text
+    };
+    if schedule == "drained" {
+        let through = writer.seq();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
+        }).await.unwrap();
+    }
+    if schedule == "rebound" { app.retire(id, &running).unwrap().await.unwrap(); }
+    if split {
+        if history == "reopen" { writer.commit(Draft::set(step, attr::STATE, "in_progress")).unwrap(); }
+        writer.commit(Draft::remove(change)).unwrap();
+    } else {
+        message(turn(TurnStatus::Done), "B");
+        writer.commit(Draft::set_text(change, "A2")).unwrap();
+    }
+    if schedule == "late" { app.bind(id, running).unwrap(); }
+    if schedule == "rebound" { app.resume(id, config).await.unwrap(); }
+    let card = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(card) = writer.with_dom(|dom| dom.iter().find(|n| waiting(n)).map(|n| n.id)) { break card; }
+            feed.recv().await.unwrap();
+        }
+    }).await.unwrap_or_else(|_| panic!("missing card: {schedule} {history}"));
+    let snapshot = app.snapshot(id).unwrap();
+    assert_eq!(snapshot.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["B"], "{schedule} {history}");
+    approve_and_check(&app, id, card, "B").await;
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unusable_plan_does_not_hold_up_journal_publication_on_attach() {
+    for atomic in [true, false] {
+        let data = tempfile::tempdir().unwrap();
+        let app = Application::open_local(data.path().into(), NodeKey([6; 32]), "local".into()).unwrap();
+        let adapter = ScriptedAdapter::new("scripted");
+        app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+        let id = "empty";
+        let writer = app.library().create(id).unwrap().writer;
+        let running = omgui_contracts_harness::Adapter::start(&adapter, SessionConfig {
+            session_id: id.into(), cwd: data.path().into(), app_plan: true,
+            approval_mode: Some("always-ask".into()), ..Default::default()
+        }, writer.clone()).await.unwrap();
+        let dom = writer.with_dom(Dom::clone);
+        plan::begin(&dom, writer.as_ref()).unwrap();
+        let root = dom.root().unwrap().id;
+        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        let a = turn(TurnStatus::Running);
+        let text = message(a, "x");
+        let changes = [Draft::set(a, attr::STATUS, TurnStatus::Done), Draft::set_text(text, "")];
+        if atomic { writer.commit_batch_if_revision(writer.seq(), changes).unwrap(); }
+        else { for draft in changes { writer.commit(draft).unwrap(); } }
+        let noise = message(turn(TurnStatus::Cancelled), "");
+        let mut feed = app.subscribe();
+        app.bind(id, Arc::from(running)).unwrap();
+        let answers = answer_lock(&app.slot(id).unwrap(), &app.binding(id).unwrap()).unwrap();
+        let guard = answers.lock().await;
+        let through = writer.commit(Draft::append(noise, "noise")).unwrap().seq;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
+        }).await.unwrap_or_else(|_| panic!("Journal stalled: atomic={atomic}"));
+        assert!(!writer.with_dom(|dom| dom.iter().any(waiting)));
+        drop(guard);
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn blank_predecessors_leave_one_executable_plan() {
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([7; 32]), "local".into()).unwrap();
+    app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
+    let id = "prefix";
+    let mut feed = app.subscribe();
+    app.start("scripted", SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), mode: Some(SessionMode::Plan),
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    }).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let through = writer.seq();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
+    }).await.unwrap();
+    let messages = (0..64).map(|i| {
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "")).unwrap().node;
+        writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], format!("Plan {i}"))).unwrap().node
+    }).collect::<Vec<_>>();
+    for &message in &messages[..63] { writer.commit(Draft::set_text(message, " ")).unwrap(); }
+    let through = writer.seq();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq > through) {}
+    }).await.unwrap();
+    let dom = app.snapshot(id).unwrap();
+    assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Plan 63"]);
+    approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, "Plan 63").await;
+    app.shutdown().await.unwrap();
+}

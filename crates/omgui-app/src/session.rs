@@ -1216,6 +1216,10 @@ impl Change {
 }
 
 impl Revision {
+    fn plan(&mut self, turn: NodeId) {
+        if self.pending.insert(turn) { self.reviews.push(Review::Plan(turn)); }
+    }
+
     fn apply(&mut self, order: &mut plan::ReviewOrder, dom: &Dom, patches: &[Patch], changes: &mut [(u64, Change)]) {
         self.seq = dom.seq();
         self.removed |= patches.iter().any(|patch| matches!(patch.op, Op::Remove));
@@ -1228,9 +1232,9 @@ impl Revision {
         }
         for (_, change) in changes {
             if let Change::Review(Review::Plan(turn)) | Change::Status(turn) = *change
-                && order.contains(turn) && self.pending.insert(turn)
+                && order.contains(turn)
             {
-                self.reviews.push(Review::Plan(turn));
+                self.plan(turn);
             }
             let effect = match *change {
                 Change::Rescan => { self.decisions = true; continue; }
@@ -1248,6 +1252,9 @@ impl Revision {
             };
             self.pending.clear();
             self.reviews.push(effect);
+        }
+        if order.reconsider() {
+            for turn in order.seed() { self.plan(turn); }
         }
     }
 }
@@ -1340,8 +1347,7 @@ impl BindingObserver {
     async fn review(&self, app: &Application, review: Review) {
         if !self.current(app).await { return; }
         match review {
-            Review::Decision(node) => observe_plan(app, self, node).await,
-            Review::Plan(turn) if self.order.contains(turn) => observe_plan(app, self, turn).await,
+            Review::Decision(node) | Review::Plan(node) => observe_plan(app, self, node).await,
             Review::Advisor(turn) if self.writer.with_dom(|dom| dom.get(turn).is_some_and(|node|
                 node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))) =>
             {
@@ -1355,10 +1361,9 @@ impl BindingObserver {
 async fn observe_plan(app: &Application, observer: &BindingObserver, event: NodeId) {
     let BindingObserver { id, running, writer, .. } = observer;
     let Some(reg) = app.registered(running.harness()) else { return; };
-    let (denial, done) = writer.with_dom(|dom| {
+    let (denial, reviewable) = writer.with_dom(|dom| {
         if !app_plan_active(&reg, dom) { return (false, false); }
-        let node = dom.get(event);
-        (node.is_some_and(|node| node.is_waiting_approval()), node.is_some_and(|node| node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
+        (dom.get(event).is_some_and(|node| node.is_waiting_approval()), observer.order.has_work(dom, event))
     });
     if denial {
         if let Err(error) = app.deny_for_plan(id, &observer.decisions, event).await
@@ -1366,9 +1371,7 @@ async fn observe_plan(app: &Application, observer: &BindingObserver, event: Node
         {
             app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
         }
-    } else if done
-        && writer.with_dom(|dom| plan::open_step(dom).is_some_and(|step| event > step))
-    {
+    } else if reviewable {
         let Some(slot) = app.existing_slot(id) else { return; };
         let Ok(serial) = answer_lock(&slot, running) else { return; };
         let _answer = loop {
@@ -1380,16 +1383,9 @@ async fn observe_plan(app: &Application, observer: &BindingObserver, event: Node
             if !observer.current(app).await { return; }
         };
         let review = writer.with_dom(|dom| {
-            let last_card = observer.order.last_card();
-            if !app_plan_active(&reg, dom) || dom.get(event)?.str_attr(attr::STATUS) != Some(TurnStatus::Done.as_str())
-                || event <= last_card || dom.get(last_card).is_some_and(waiting)
-            {
-                return None;
-            }
-            let root = dom.root()?.id;
-            let step = plan::open_step(dom)?;
-            if event <= step { return None; }
-            Some((root, step, observer.order.text_through(dom, step, event)?.to_owned()))
+            if !app_plan_active(&reg, dom) { return None; }
+            let (step, text) = observer.order.text_through(dom, event)?;
+            Some((dom.root()?.id, step, text.to_owned()))
         });
         if let Some((root, step, text)) = review
             && let Err(error) = plan::submit(writer.as_ref(), root, step, &text)

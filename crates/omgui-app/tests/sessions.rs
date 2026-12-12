@@ -989,7 +989,7 @@ async fn rebinding_with_a_waiting_plan_does_not_review_an_older_turn_again() {
         let dom = app.snapshot(id).unwrap();
         let cutoff = omgui_session::plan::ReviewWindow::new(&dom);
         assert_eq!(cutoff.last_card(), current);
-        assert!(!cutoff.includes(&dom, dom.get(b).unwrap().parent));
+        assert!(!cutoff.includes(dom.get(b).unwrap().parent));
         app.shutdown().await.unwrap();
     }
 }

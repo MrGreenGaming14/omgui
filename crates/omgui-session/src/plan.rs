@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, Mutex};
 use omgui_bus::SessionWriter;
 use omgui_util::LockExt;
@@ -63,13 +64,18 @@ fn is_open_step(node: &Node) -> bool {
     node.kind == ElementKind::Todo && app_step(node) && node.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str())
 }
 
+type Rank = (u64, Reverse<NodeId>);
+
 /// The journaled app review is the committed cutoff, independent of any
 /// observer installation. The host-only marker survives a removed card.
 pub struct ReviewWindow {
-    first_step: std::cell::OnceCell<Option<NodeId>>,
+    step: Option<NodeId>,
+    reconsider: bool,
     last_card: NodeId,
     ready: BTreeMap<NodeId, u64>,
-    candidates: BTreeSet<(u64, Reverse<NodeId>)>,
+    candidates: BTreeSet<Rank>,
+    // Lower bound for the next text search, not an admission decision.
+    next: Option<Rank>,
 }
 
 impl ReviewWindow {
@@ -79,14 +85,15 @@ impl ReviewWindow {
         let last_card = dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Decision))
             .filter(|node| is_app_plan(dom, node.id)).map(|node| node.id).max().unwrap_or(NodeId::DOCUMENT).max(recorded);
         let mut window = Self {
-            first_step: std::cell::OnceCell::new(), last_card,
-            ready: BTreeMap::new(), candidates: BTreeSet::new(),
+            step: None, reconsider: false, last_card,
+            ready: BTreeMap::new(), candidates: BTreeSet::new(), next: None,
         };
         // A restored snapshot has no completion order. Prefer its latest usable
         // turn, then older survivors, ahead of all subsequent live completions.
         if let Some(root) = dom.root().filter(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())) {
+            window.step = open_step(dom);
             for &turn in root.children.iter().rev() {
-                if window.includes(dom, turn) && dom.get(turn).is_some_and(|node| node.kind == ElementKind::Turn) && ready_turn(dom, turn) {
+                if turn > last_card && dom.get(turn).is_some_and(|node| node.kind == ElementKind::Turn) && ready_turn(dom, turn) {
                     window.offer(turn, 0);
                 }
             }
@@ -96,20 +103,23 @@ impl ReviewWindow {
 
     pub fn last_card(&self) -> NodeId { self.last_card }
 
-    pub fn includes(&self, dom: &Dom, turn: NodeId) -> bool {
-        turn > self.last_card && self.first_step.get_or_init(|| {
-            dom.children(dom.root()?.id).filter(|node| is_open_step(node)).map(|node| node.id).min()
-        }).is_none_or(|first| turn > first)
+    pub fn includes(&self, turn: NodeId) -> bool {
+        turn > self.last_card && self.step.is_some_and(|step| turn > step)
     }
 
     fn offer(&mut self, turn: NodeId, seq: u64) {
         let rank = *self.ready.entry(turn).or_insert(seq);
-        self.candidates.insert((rank, Reverse(turn)));
+        if self.includes(turn) {
+            let key = (rank, Reverse(turn));
+            self.candidates.insert(key);
+            self.next = Some(self.next.map_or(key, |next| next.min(key)));
+        }
     }
 
     /// Committed batches, not intermediate edits, determine membership.
     fn committed(&mut self, dom: &Dom, patches: &[Patch], events: &[(u64, NodeId)]) {
         let previous = self.last_card;
+        self.reconsider = false;
         for patch in patches {
             if matches!(patch.op, Op::Remove) && let Some(rank) = self.ready.remove(&patch.node) {
                 self.candidates.remove(&(rank, Reverse(patch.node)));
@@ -131,34 +141,54 @@ impl ReviewWindow {
         if dom.root().is_none_or(|root| root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str())) {
             self.ready.clear();
             self.candidates.clear();
-            self.first_step.take();
+            self.step = None;
+            self.next = None;
             return;
         }
-        self.invalidate_step(dom, patches);
+        // A changed permission can expose older completions even when no
+        // message changes. Only a root Todo can change the selected step.
+        if patches.iter().any(|patch| Some(patch.node) == self.step || dom.get(patch.node)
+            .is_some_and(|node| is_open_step(node) && dom.root().is_some_and(|root| node.parent == root.id))
+            || matches!(&patch.op, Op::Set { name, .. } if name == attr::MODE))
+        {
+            let step = open_step(dom);
+            if step != self.step {
+                self.step = step;
+                self.candidates.clear();
+                if let Some(step) = step {
+                    self.candidates.extend(self.ready.range((Excluded(step), Unbounded))
+                        .map(|(&turn, &rank)| (rank, Reverse(turn))));
+                }
+                self.next = self.candidates.first().copied();
+                self.reconsider = self.next.is_some();
+            }
+        }
+        if previous == self.last_card && patches.iter().any(|patch| patch.node == self.last_card)
+            && !dom.get(self.last_card).is_some_and(Node::is_waiting_decision)
+        {
+            self.reconsider = self.next.is_some();
+        }
+        // Stage establishes order inside a batch, never readiness by itself.
+        // For a singleton the projected DOM already is the committed DOM.
         for &(seq, turn) in events {
-            if dom.contains(turn) && self.includes(dom, turn) {
+            if turn > self.last_card && (patches.len() == 1 || ready_turn(dom, turn)) {
                 self.offer(turn, seq);
             }
         }
     }
 
-    fn invalidate_step(&mut self, dom: &Dom, patches: &[Patch]) {
-        let Some(&first) = self.first_step.get() else { return; };
-        for patch in patches {
-            if first.is_some_and(|id| patch.node > id) { continue; }
-            let changed = match patch.op {
-                Op::Remove => first == Some(patch.node) || first.is_some_and(|id| !dom.contains(id)),
-                _ => {
-                    let open = dom.get(patch.node).is_some_and(|node| is_open_step(node)
-                        && dom.root().is_some_and(|root| node.parent == root.id));
-                    open != (first == Some(patch.node))
-                }
-            };
-            if changed {
-                self.first_step.take();
-                break;
+    fn first_live<'a>(&mut self, dom: &'a Dom) -> Option<(Rank, &'a str)> {
+        if dom.get(self.last_card).is_some_and(Node::is_waiting_decision) { return None; }
+        for key @ (_, Reverse(turn)) in self.candidates.range(self.next?..).copied() {
+            if dom.get(turn).is_some_and(|node| node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))
+                && let Some(text) = plan_text(dom, turn)
+            {
+                self.next = Some(key);
+                return Some((key, text));
             }
         }
+        self.next = None;
+        None
     }
 }
 
@@ -179,24 +209,33 @@ impl ReviewOrder {
         self.0.locked().candidates.iter().map(|&(_, Reverse(turn))| turn).collect()
     }
 
-    /// Re-admit in writer order under the answer lock. A failed check parks
-    /// that turn until another usable edit; a FIFO waiter may restore it
-    /// before the next admission. Never look ahead across a later effect.
-    pub fn text_through<'a>(&self, dom: &'a Dom, step: NodeId, through: NodeId) -> Option<&'a str> {
-        let mut window = self.0.locked();
-        let end = (*window.ready.get(&through)?, Reverse(through));
-        loop {
-            let key @ (_, Reverse(turn)) = window.candidates.range(..=end).find(|(_, Reverse(turn))| *turn > step).copied()?;
-            if dom.get(turn)?.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())
-                && let Some(text) = plan_text(dom, turn)
-            {
-                return Some(text);
-            }
-            window.candidates.remove(&key);
-        }
+    pub fn reconsider(&self) -> bool { self.0.locked().reconsider }
+
+    pub fn contains(&self, turn: NodeId) -> bool {
+        let window = self.0.locked();
+        window.includes(turn) && window.ready.contains_key(&turn)
     }
 
-    pub fn contains(&self, turn: NodeId) -> bool { self.0.locked().ready.contains_key(&turn) }
+    fn admission(window: &ReviewWindow, dom: &Dom, turn: NodeId) -> Option<Rank> {
+        let rank = (*window.ready.get(&turn)?, Reverse(turn));
+        (window.next? <= rank && window.includes(turn)
+            && dom.get(turn)?.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())).then_some(rank)
+    }
+
+    /// A blank predecessor can yield its FIFO place to a live competitor,
+    /// but an empty field must not wait on an unrelated answer. Once the
+    /// search advances, a new usable edit can lower the bound again.
+    pub fn has_work(&self, dom: &Dom, through: NodeId) -> bool {
+        let mut window = self.0.locked();
+        Self::admission(&window, dom, through).is_some() && window.first_live(dom).is_some()
+    }
+
+    pub fn text_through<'a>(&self, dom: &'a Dom, through: NodeId) -> Option<(NodeId, &'a str)> {
+        let mut window = self.0.locked();
+        let end = Self::admission(&window, dom, through)?;
+        let (rank, text) = window.first_live(dom)?;
+        (rank <= end).then_some((window.step?, text))
+    }
 
     pub fn last_card(&self) -> NodeId { self.0.locked().last_card }
 }
