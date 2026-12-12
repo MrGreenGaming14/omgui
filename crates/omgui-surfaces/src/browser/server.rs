@@ -233,10 +233,10 @@ impl BrowserServer {
         Ok(tab)
     }
 
-    fn tab_of(uri: SurfaceUri, page: Page, instance: Arc<Instance>, feed: Arc<FrameFeed>, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>, capture: Capture) -> Tab {
+    fn tab_of(uri: SurfaceUri, page: Page, instance: Arc<Instance>, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>, capture: Capture) -> Tab {
         let label = Mutex::new(uri.name().to_owned());
         let input_slots = tokio::sync::Semaphore::new(super::tab::WHEEL_WINDOW as usize);
-        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), input_slots, label, capture }
+        Tab { uri, page, instance, log, size, mapper: Default::default(), input_slots, label, capture }
     }
 
     async fn open_screencast_tab(&self, uri: SurfaceUri) -> Result<Tab> {
@@ -260,7 +260,7 @@ impl BrowserServer {
         let log = Arc::new(Mutex::new(InputLog::default()));
         let pump = tokio::spawn(screencast::pump(page.clone(), events, feed.clone(), log.clone()));
         let size = Arc::new(Mutex::new((width, height)));
-        Ok(Self::tab_of(uri, page, instance, feed, log, size, Capture::Screencast { pump, quality }))
+        Ok(Self::tab_of(uri, page, instance, log, size, Capture::Screencast { feed, pump, quality }))
     }
 
     #[cfg(target_os = "linux")]
@@ -288,20 +288,13 @@ impl BrowserServer {
                 return Err(error);
             }
         };
-        let feed = Arc::new(FrameFeed::new(FRAME_BACKLOG));
         let log = Arc::new(Mutex::new(InputLog::default()));
         let size = Arc::new(Mutex::new((width, height)));
         let screen = capture.screen_size();
-        let target = Arc::new(CaptureTarget {
-            feed: feed.clone(),
-            log: log.clone(),
-            size: size.clone(),
-            stop: AtomicBool::new(false),
-            keyframe: AtomicBool::new(true),
-            interval: Duration::from_secs(1) / DISPLAY_FPS,
-        });
-        drop(spawn_capture(capture, target.clone()));
-        Ok(Self::tab_of(uri, page, instance, feed, log, size, Capture::Display { target, screen }))
+        let target = Arc::new(CaptureTarget::new(FrameFeed::new(FRAME_BACKLOG), size.clone()));
+        let thread = spawn_capture(capture, target.clone(), log.clone(), Duration::from_secs(1) / DISPLAY_FPS);
+        let capture = Capture::Display { target, screen, thread: Mutex::new(Some(thread)) };
+        Ok(Self::tab_of(uri, page, instance, log, size, capture))
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -336,6 +329,8 @@ impl BrowserServer {
     async fn close(&self, tab: &Tab) {
         tab.stop_feed();
         let result = if self.shares(tab) { tab.page.clone().close().await.map_err(cdp) } else { tab.instance.shutdown().await };
+        #[cfg(target_os = "linux")]
+        tab.join_capture().await;
         if let Err(error) = result {
             tracing::warn!(%error, uri = %tab.uri(), "closing tab");
         }
@@ -347,7 +342,10 @@ impl BrowserServer {
         for tab in tabs.values() {
             tab.stop_feed();
             if !self.shares(tab) {
-                tab.instance.shutdown().await?;
+                let result = tab.instance.shutdown().await;
+                #[cfg(target_os = "linux")]
+                tab.join_capture().await;
+                result?;
             }
         }
         if let Some(shared) = &self.shared {

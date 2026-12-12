@@ -7,8 +7,7 @@ use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time::now_us;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::{self, ModeInfo, Rotation, SetConfig};
@@ -134,34 +133,102 @@ fn to_rgba(data: &mut [u8], layout: PixelLayout) {
     }
 }
 
-pub(crate) struct CaptureTarget {
-    pub feed: Arc<FrameFeed>,
-    pub log: Arc<Mutex<InputLog>>,
-    pub size: Arc<Mutex<(u32, u32)>>,
-    pub stop: AtomicBool,
-    pub keyframe: AtomicBool,
-    pub interval: Duration,
+#[derive(Default)]
+struct Demand {
+    // The only sender lives here, so stopping closes even a retained tab's stream.
+    feed: Option<FrameFeed>,
+    baseline: bool,
+    requested: bool,
 }
 
-pub(crate) fn spawn_capture(mut capture: X11Capture, target: Arc<CaptureTarget>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        target.keyframe.store(true, Ordering::Relaxed);
-        while !target.stop.load(Ordering::Relaxed) {
+impl Demand {
+    fn feed(&self) -> Result<&FrameFeed> {
+        self.feed.as_ref().ok_or_else(|| Error::new(Errc::Closed, "virtual display capture stopped"))
+    }
+}
+
+pub(crate) struct CaptureTarget {
+    size: Arc<Mutex<(u32, u32)>>,
+    demand: Mutex<Demand>,
+    wake: Condvar,
+}
+
+impl CaptureTarget {
+    pub(super) fn new(feed: FrameFeed, size: Arc<Mutex<(u32, u32)>>) -> Self {
+        let demand = Mutex::new(Demand { feed: Some(feed), ..Default::default() });
+        Self { size, demand, wake: Condvar::new() }
+    }
+
+    pub(super) fn subscribe(&self) -> Result<tokio::sync::broadcast::Receiver<Arc<Frame>>> {
+        let mut demand = self.demand.locked();
+        let receiver = demand.feed()?.subscribe();
+        demand.baseline = true;
+        self.wake.notify_one();
+        Ok(receiver)
+    }
+
+    pub(super) fn request_keyframe(&self) -> Result<()> {
+        let mut demand = self.demand.locked();
+        demand.feed()?;
+        demand.requested = true;
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn resize(&self, width: u32, height: u32) {
+        let mut demand = self.demand.locked();
+        *self.size.locked() = (width, height);
+        demand.baseline = true;
+    }
+
+    pub(super) fn stop(&self) {
+        self.demand.locked().feed = None;
+        self.wake.notify_one();
+    }
+
+    fn run(&self, log: &Mutex<InputLog>, interval: Duration, mut grab: impl FnMut(u32, u32, bool) -> Result<Option<Frame>>) {
+        loop {
+            let mut demand = self.wake.wait_while(self.demand.locked(), |d| {
+                !d.requested && d.feed.as_ref().is_some_and(|feed| feed.viewers() == 0)
+            }).unwrap_or_else(|e| e.into_inner());
+            if demand.feed.is_none() {
+                return;
+            }
+            let keyframe = demand.baseline || demand.requested;
+            demand.baseline = false;
+            demand.requested = false;
+            let (width, height) = *self.size.locked();
+            drop(demand);
+
             let started = Instant::now();
-            let (width, height) = *target.size.locked();
             let captured_us = now_us();
-            let input_seq = target.log.locked().seq_before(captured_us);
-            match capture.grab(width, height, target.keyframe.swap(false, Ordering::Relaxed)) {
-                Ok(Some(frame)) => target.feed.publish(Frame { captured_us, input_seq, ..frame }),
+            let input_seq = log.locked().seq_before(captured_us);
+            match grab(width, height, keyframe) {
+                Ok(Some(frame)) => {
+                    // A subscription or resize during GetImage invalidates this in-flight frame.
+                    let demand = self.demand.locked();
+                    let Some(feed) = &demand.feed else { return };
+                    if !demand.baseline {
+                        feed.publish(Frame { captured_us, input_seq, ..frame });
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => {
+                    self.stop();
                     tracing::warn!(%error, "virtual display capture stopped");
                     return;
                 }
             }
-            if let Some(rest) = target.interval.checked_sub(started.elapsed()) {
+            if let Some(rest) = interval.checked_sub(started.elapsed()) {
                 std::thread::sleep(rest);
             }
         }
-    })
+    }
 }
+
+pub(crate) fn spawn_capture(mut capture: X11Capture, target: Arc<CaptureTarget>, log: Arc<Mutex<InputLog>>, interval: Duration) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || target.run(&log, interval, |w, h, key| capture.grab(w, h, key)))
+}
+
+#[cfg(test)]
+mod tests;

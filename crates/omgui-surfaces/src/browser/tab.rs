@@ -17,8 +17,6 @@ use omgui_contracts_base::surface::{Document, Frame, Input, InputEvent, Surface,
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, OrCode, Result};
 use omgui_util::time::now_us;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{Semaphore, broadcast};
@@ -29,9 +27,9 @@ use tokio::task::JoinHandle;
 pub(super) const WHEEL_WINDOW: u32 = 2;
 
 pub(crate) enum Capture {
-    Screencast { pump: JoinHandle<()>, quality: u8 },
+    Screencast { feed: Arc<FrameFeed>, pump: JoinHandle<()>, quality: u8 },
     #[cfg(target_os = "linux")]
-    Display { target: Arc<CaptureTarget>, screen: (u32, u32) },
+    Display { target: Arc<CaptureTarget>, screen: (u32, u32), thread: Mutex<Option<std::thread::JoinHandle<()>>> },
 }
 
 impl Capture {
@@ -53,31 +51,17 @@ impl Capture {
             #[cfg(target_os = "linux")]
             Self::Display { target, .. } => {
                 set_viewport(page, width, height).await?;
-                *target.size.locked() = (width, height);
-                target.keyframe.store(true, Ordering::Relaxed);
+                target.resize(width, height);
                 Ok(())
             }
         }
-    }
-
-    fn keyframe(&self, feed: &FrameFeed, subscribe: bool) {
-        match self {
-            Self::Screencast { .. } => feed.republish_keyframe(),
-            #[cfg(target_os = "linux")]
-            Self::Display { target, .. } => {
-                if !subscribe {
-                    target.keyframe.store(true, Ordering::Relaxed);
-                }
-            }
-        }
-        let _ = subscribe;
     }
 
     fn stop(&self) {
         match self {
             Self::Screencast { pump, .. } => pump.abort(),
             #[cfg(target_os = "linux")]
-            Self::Display { target, .. } => target.stop.store(true, Ordering::Relaxed),
+            Self::Display { target, .. } => target.stop(),
         }
     }
 }
@@ -86,7 +70,6 @@ pub struct Tab {
     pub(crate) uri: SurfaceUri,
     pub(crate) page: Page,
     pub(crate) instance: Arc<Instance>,
-    pub(crate) feed: Arc<FrameFeed>,
     pub(crate) log: Arc<Mutex<InputLog>>,
     pub(crate) size: Arc<Mutex<(u32, u32)>>,
     pub(crate) mapper: Mutex<InputMapper>,
@@ -158,6 +141,16 @@ impl Tab {
     pub(crate) fn stop_feed(&self) {
         self.capture.stop();
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn join_capture(&self) {
+        if let Capture::Display { thread, .. } = &self.capture {
+            let handle = thread.locked().take();
+            if let Some(handle) = handle {
+                let _ = tokio::task::spawn_blocking(move || handle.join()).await;
+            }
+        }
+    }
 }
 
 impl Drop for Tab {
@@ -180,13 +173,23 @@ impl Surface for Tab {
     }
 
     fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
-        let receiver = self.feed.subscribe();
-        self.capture.keyframe(&self.feed, true);
-        Ok(receiver)
+        match &self.capture {
+            Capture::Screencast { feed, .. } => {
+                let receiver = feed.subscribe();
+                feed.republish_keyframe();
+                Ok(receiver)
+            }
+            #[cfg(target_os = "linux")]
+            Capture::Display { target, .. } => target.subscribe(),
+        }
     }
 
     async fn request_keyframe(&self) -> Result<()> {
-        self.capture.keyframe(&self.feed, false);
+        match &self.capture {
+            Capture::Screencast { feed, .. } => feed.republish_keyframe(),
+            #[cfg(target_os = "linux")]
+            Capture::Display { target, .. } => target.request_keyframe()?,
+        }
         Ok(())
     }
 
