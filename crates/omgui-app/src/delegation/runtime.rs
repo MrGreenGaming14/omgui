@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -51,11 +51,11 @@ pub(crate) struct Orchestration {
     target_probe: tokio::sync::Mutex<()>,
 }
 
-impl Default for Orchestration {
-    fn default() -> Self {
+impl Orchestration {
+    pub(crate) fn new(data: &Path) -> Self {
         let (send, inbox) = mpsc::channel(32);
         let (events, _) = broadcast::channel(128);
-        Self { services: OnceLock::new(), state: Mutex::new(State::new(send)), inbox: Mutex::new(Some(inbox)), events, executor: OnceLock::new(), host_start: Default::default(), target_probe: Default::default() }
+        Self { services: OnceLock::new(), state: Mutex::new(State::new(send, data)), inbox: Mutex::new(Some(inbox)), events, executor: OnceLock::new(), host_start: Default::default(), target_probe: Default::default() }
     }
 }
 
@@ -85,8 +85,8 @@ struct Cursor {
 }
 
 impl State {
-    fn new(send: mpsc::Sender<Request>) -> Self {
-        Self { interop: Interop::new(send), jam: Default::default(), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
+    fn new(send: mpsc::Sender<Request>, data: &Path) -> Self {
+        Self { interop: Interop::new(send, data), jam: Default::default(), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
     }
 }
 
@@ -339,17 +339,21 @@ impl Application {
             && self.config().load().is_ok_and(|config| config.interop.inject(harness))
     }
 
+    pub(super) fn with_rust_resources<T>(&self, run: impl FnOnce(&mut Option<super::resources::Resources>) -> T) -> T {
+        run(&mut self.0.orchestration.state.locked().interop.resources)
+    }
+
     /// Only an admitted launch may replace a route. A prepared config can be
     /// discarded, rejected as a duplicate, or used for a native compaction.
     pub(crate) fn stage_lsp(&self, harness: &str, config: &mut SessionConfig) -> Option<Arc<super::Route>> {
         config.lsp_broker = None;
-        if config.app_plan { return None; }
+        if harness != omgui_harness::omp::HARNESS { return None; }
         let mut state = self.0.orchestration.state.locked();
         let interop = &mut state.interop;
         let resources = interop.resources.as_mut()?;
-        let ctx = interop.callers.get(&config.session_id)?;
-        if ctx.harness.as_deref() != Some(harness) { return None; }
-        resources.register(self, config, ctx)
+        let ctx = interop.callers.get(&config.session_id);
+        let child = interop.live.get(&config.session_id).or_else(|| interop.idle.get(&config.session_id));
+        resources.register(self, config, ctx, child)
     }
 
     pub fn register_interop_caller(&self, config: &mut SessionConfig, harness: &str, capabilities: &Capabilities, parent: Option<String>) {

@@ -1,6 +1,12 @@
 use super::*;
 use std::time::Instant;
 
+impl Manager {
+    fn enroll(&self, owner: Owner) -> io::Result<Enrollment> {
+        self.create(&mut self.groups.locked(), owner, false)
+    }
+}
+
 #[track_caller]
 fn eventually(mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -44,6 +50,7 @@ fn child_membership_requires_the_exact_registered_leaf() {
     groups.rows.insert(29, Arc::new(Leaf {
         owner: Owner::Session("chat".into()), procs: path.join("cgroup.procs"), path,
         stopped: Arc::default(), entered: AtomicBool::new(false), closing: Mutex::default(), kill_requested: Mutex::default(),
+        analyzer: false, created: Instant::now(),
     }));
     let membership = "0::/user.slice/omgui-work-123-0123456789abcdef.scope/work/29\n";
     let group = groups.member(membership).unwrap();
@@ -126,6 +133,7 @@ fn enrollment_can_reuse_a_command_without_advancing_the_file_offset() {
         entered: AtomicBool::new(false),
         closing: Mutex::new(false),
         kill_requested: Mutex::default(),
+        analyzer: false, created: Instant::now(),
     }));
     let mut command = Command::new("/bin/true");
     enrollment.attach(&mut command).unwrap();
