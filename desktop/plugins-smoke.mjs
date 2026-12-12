@@ -11,6 +11,9 @@ const projectNames = ['Orchard', 'Station'];
 export async function exercisePlugins(window, dialog, native, data, ui) {
   const {clickButton, expectPage, mouseClick, pressKey, screenshot} = ui;
   const {webContents: contents} = window;
+  contents.on('console-message', event => {
+    if (event.level === 'error') console.error('Gallery renderer:', event.message);
+  });
   const root = process.env.OMGUI_SMOKE_ROOT;
   const proofRun = process.env.OMGUI_OPENCODE_PROOF_RUN;
   const paths = proofRun ? [join(proofRun, 'a'), join(proofRun, 'b')] : [join(root, 'orchard'), join(root, 'station')];
@@ -25,9 +28,15 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
   };
   if (!proofRun) await Promise.all(sources.map(source => writeFile(source, 'export default async () => ({});\n')));
   const config = paths.map(path => join(path, 'opencode.jsonc'));
-  const original = '{\n  // Keep this unrelated option and comment.\n  "autoupdate": false,\n}\n';
+  // OpenCode itself adds this schema on first launch. Seed it so that the
+  // native proof cannot be mistaken for a config write by the gallery.
+  const original = '{\n  "$schema": "https://opencode.ai/config.json",\n  // Keep this unrelated option and comment.\n  "autoupdate": false,\n}\n';
   await Promise.all(config.map(file => writeFile(file, original, {flag: 'wx'})));
   await Promise.all(paths.map((path, index) => native.createProject(data, projectNames[index], path, '')));
+  const capture = async name => {
+    await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    await screenshot(contents, name);
+  };
   await probe('baseline');
 
   const text = (description, value) => expectPage(contents, description, (_, value) => document.body.innerText.includes(value), value);
@@ -88,13 +97,13 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
       await expectPage(contents, `the ${harness} card`, (_, name) =>
         [...document.querySelectorAll('.tools-card-head')].some(head => head.innerText.split(' · ')[0] === name), harness);
     }
-    await select('Harness', 'opencode');
     await select('Project', projectNames[0]);
+    await select('Harness', 'opencode');
     await text('the available source guidance', 'OpenCode does not provide a browsable catalog here.');
 
     await install(sources[0], 'project');
     assert.equal(await readFile(config[0], 'utf8'), original, 'preview does not write config');
-    await screenshot(contents, 'opencode-preview');
+    await capture('opencode-preview');
     await clickButton(contents, 'Cancel');
     assert.equal(reviews, 0, 'renderer cancellation does not open the host dialog');
     assert.equal(await readFile(config[0], 'utf8'), original);
@@ -126,7 +135,7 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     await select('State', 'configured');
     await openRow('v1.js', 'project');
     await text('OpenCode native toggle limitation', 'Disable unavailable');
-    await screenshot(contents, 'opencode-configured');
+    await capture('opencode-configured');
 
     await clickButton(contents, 'Update');
     await expectPage(contents, 'focus in the replacement source', () =>
@@ -137,10 +146,11 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
     await applied();
     await probe('v2');
     await select('Project', projectNames[1]);
+    await select('Harness', 'opencode');
     await expectPage(contents, 'project B has no configured copy', () =>
       document.body.innerText.includes('Shows local `plugin` declarations') && !document.querySelector('.tools-plugin-row'));
     assert.equal(await readFile(config[1], 'utf8'), original);
-    await screenshot(contents, 'opencode-other-project');
+    await capture('opencode-other-project');
 
     await select('Project', projectNames[0]);
     await openRow('v2.js', 'project');
@@ -202,7 +212,7 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
   assert.equal(JSON.parse(await native.preferencesSettings(data)).tokenmunchersUsage, false);
   await toggle(false);
   await saved(true);
-  await screenshot(contents, 'tokenmunchers-opt-in');
+  await capture('tokenmunchers-opt-in');
   await toggle(true);
   await saved(false);
   assert.doesNotMatch(await readFile(join(data, 'config.toml'), 'utf8'), /tokenmunchers_usage/);

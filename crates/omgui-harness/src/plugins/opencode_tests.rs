@@ -214,6 +214,21 @@ fn expanded_file_url_does_not_create_an_unmanageable_reference() {
 }
 
 #[test]
+fn native_only_references_do_not_expose_credentials_in_rows() {
+    let f = Fixture::new();
+    let config = f.project.join("opencode.json");
+    let secret = "fixture-secret";
+    let spec = format!("https://example:{secret}@plugins.example/sample");
+    fs::write(&config, format!("{{\"plugin\":[{}]}}", quoted(&spec))).unwrap();
+    let paths = f.paths(&f.project);
+    let plugin = &paths.listing().rows[0];
+    assert!(!format!("{plugin:?}").contains(secret));
+    assert!(capabilities(Some(plugin)).iter().any(|c| matches!(c, Capability::Handoff(ActionKind::Remove, _))));
+    let guessed = action(ActionKind::Remove, "project", &row_id(&config, &spec, "edit"));
+    assert!(draft(&paths, &guessed, None).err().unwrap().contains(MANUAL));
+}
+
+#[test]
 fn inherited_project_rows_are_read_only_without_touching_ancestor_config() {
     let f = Fixture::new();
     let config = f.project.join("opencode.json");

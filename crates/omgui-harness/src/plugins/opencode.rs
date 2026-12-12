@@ -399,25 +399,30 @@ impl<'a> Entry<'a> {
     }
 
     fn row(&self, path: &Path, scope: Scope, editable: bool) -> Plugin {
-        let id = row_id(path, self.spec, if editable { "edit" } else { "readonly" });
-        let (id, editable) = if id.len() <= MAX_ROW_ID { (id, editable) } else {
-            let mut hasher = DefaultHasher::new();
-            id.hash(&mut hasher);
-            (format!("opencode:readonly:{:016x}", hasher.finish()), false)
-        };
         let (name, source, version) = if let Some(path) = configured_local(self.spec, path) {
             (path.file_name().and_then(|name| name.to_str()).unwrap_or(self.spec).to_owned(), Source::Path(path), None)
-        } else if let Some((name, version)) = npm(self.spec) {
-            (name.into(), Source::Npm(self.spec.into()), version.filter(|v| semver::Version::parse(v).is_ok()).map(str::to_owned))
+        } else if let Some((name, version)) = exact_npm(self.spec) {
+            (name.into(), Source::Npm(self.spec.into()), version.map(str::to_owned))
         } else {
-            (self.spec.into(), Source::Other(self.spec.into()), None)
+            // Native-only references may contain credentials. Do not expose them even in IPC IDs.
+            ("Custom plugin source".into(), Source::Other("Manage in OpenCode".into()), None)
+        };
+        let mut editable = editable && !matches!(source, Source::Other(_));
+        let id = if matches!(source, Source::Other(_)) {
+            opaque_row_id(path, self.spec)
+        } else {
+            let id = row_id(path, self.spec, if editable { "edit" } else { "readonly" });
+            if id.len() <= MAX_ROW_ID { id } else {
+                editable = false;
+                opaque_row_id(path, self.spec)
+            }
         };
         Plugin {
             id, name, scope: Some(scope.as_str().into()), source: Some(source),
             version, installed: Installed::Configured,
             native_details: Some(Details {
                 components: Err("Plugin components are not known from configuration alone.".into()),
-                facts: vec![("Configuration", path.display().to_string()), ("Reference", self.spec.into()), ("Status", CONFIG_ONLY.into())],
+                facts: vec![("Configuration", path.display().to_string()), ("Status", CONFIG_ONLY.into())],
                 warnings: if editable { Vec::new() } else { vec![MANUAL.into()] },
             }),
             ..Plugin::default()
@@ -429,6 +434,16 @@ fn row_id(path: &Path, spec: &str, mode: &str) -> String {
     // Paths containing `#` are encoded so provenance and the exact spec cannot alias another row.
     let origin = Url::from_file_path(path).map(|url| String::from(url)).unwrap_or_else(|()| path.display().to_string());
     format!("opencode:{mode}:{origin}#{spec}")
+}
+
+fn opaque_row_id(path: &Path, spec: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    (path, spec).hash(&mut hasher);
+    format!("opencode:readonly:{:016x}", hasher.finish())
+}
+
+fn exact_npm(spec: &str) -> Option<(&str, Option<&str>)> {
+    npm(spec).filter(|(_, version)| version.is_none_or(|v| semver::Version::parse(v).is_ok()))
 }
 
 fn npm(spec: &str) -> Option<(&str, Option<&str>)> {
@@ -482,10 +497,7 @@ fn selection(raw: &str, update: bool) -> Result<String, String> {
         }
         return Url::from_file_path(&path).map(String::from).map_err(|()| at(&path, "Cannot make an OpenCode file URL."));
     }
-    if npm(raw).is_some_and(|(_, version)| match version {
-        Some(version) => semver::Version::parse(version).is_ok(),
-        None => !update,
-    }) {
+    if exact_npm(raw).is_some_and(|(_, version)| !update || version.is_some()) {
         return Ok(raw.into());
     }
     if update {
@@ -568,6 +580,9 @@ fn draft(paths: &Paths, action: &Action, previous: Option<&Plugin>) -> Result<Dr
     let (path, changes, effect) = if let Some(id) = requested {
         let (index, entry) = matching.ok_or("The selected OpenCode plugin is not configured at this scope. Refresh and select it again.")?;
         let (file, text) = &files[index];
+        if configured_local(entry.spec, &file.path).is_none() && exact_npm(entry.spec).is_none() {
+            return Err(MANUAL.into());
+        }
         let text = text.as_deref().expect("entries require config text");
         let changes = if let Some(replacement) = &target {
             match (identity(entry.spec, &file.path), new_identity.expect("update has replacement")) {

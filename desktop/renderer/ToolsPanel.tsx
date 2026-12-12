@@ -883,7 +883,7 @@ function PluginDetailsView({harness, row, details, onAction, busy}: {
   const found = details?.value ?? row.details;
   return <Stack className="tools-plugin-details" style={{display: 'grid'}}>
     <dl>
-      <dt>Plugin</dt><dd>{row.name} · {row.id}</dd>
+      <dt>Plugin</dt><dd>{row.name}{harness !== 'opencode' && ` · ${row.id}`}</dd>
       <dt>Publisher</dt><dd>{row.publisher ?? 'unknown'}</dd>
       <dt>Description</dt><dd>{row.description ?? 'no description'}</dd>
       <dt>Catalog</dt><dd>{row.catalog ?? 'none'}</dd>
@@ -926,7 +926,7 @@ function PluginRowView({harness, row, filters, query, details, open, onToggle, o
   return <li className="tools-plugin">
     <button type="button" className="tools-plugin-row" aria-expanded={expanded} onClick={() => onToggle(key)}>
       <strong>{row.name}</strong>
-      <code>{row.id}</code>
+      {harness !== 'opencode' && <code>{row.id}</code>}
       <Text as="span" type="inherit" color="inherit" className="tools-row-copy">{pluginFacts(row)}</Text>
       <Text as="span" type="inherit" color="inherit" aria-hidden="true">{expanded ? '▴' : '▾'}</Text>
     </button>
@@ -1220,7 +1220,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     const slot = slots[id] ?? {};
     const catalogs = slot.catalogs;
     const groups = catalogs ? groupCatalogs(catalogs.rows) : [];
-    return <Card key={id} title={label(id)} count={slot.installed?.rows.length}>
+    return <Card key={id} title={label(id)} count={slot.installed?.rows.length || undefined}>
       {slot.installed?.cwd && <Text type="supporting" color="secondary" className="tools-mono">{slot.installed.cwd}</Text>}
       {slot.loadingInstalled && !slot.installed && <Note>Reading plugins…</Note>}
       {slot.installedError && <Alert>{slot.installedError}</Alert>}
@@ -1303,6 +1303,10 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     </Card>;
   });
 
+  function changeFilter<K extends keyof PluginFilters>(key: K, value: PluginFilters[K]) {
+    setFilters(current => ({...current, [key]: value}));
+  }
+
   const allHarnesses = [{value: '', label: 'All harnesses'}, ...PLUGIN_HARNESSES.map(id => ({value: id, label: HARNESS_LABELS[id]}))];
   const states: {value: StateFilter; label: string}[] = [
     {value: 'any', label: 'Any'}, {value: 'installed', label: 'Installed'}, {value: 'configured', label: 'Configured'},
@@ -1312,23 +1316,23 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     <Stack direction="horizontal" className="tools-toolbar">
       <Button size="sm" variant="secondary" label="Refresh plugins" isDisabled={actionBusy} onClick={refreshPlugins} />
       <label>Harness
-        <select value={filters.harness ?? ''} onChange={event => setFilters(current => ({...current, harness: (event.currentTarget.value || null) as PluginHarness | null}))}>
+        <select value={filters.harness ?? ''} onChange={event => changeFilter('harness', (event.currentTarget.value || null) as PluginHarness | null)}>
           {allHarnesses.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
         </select>
       </label>
       <label>State
-        <select value={filters.state} onChange={event => setFilters(current => ({...current, state: event.currentTarget.value as StateFilter}))}>
+        <select value={filters.state} onChange={event => changeFilter('state', event.currentTarget.value as StateFilter)}>
           {states.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
         </select>
       </label>
       <label>Catalog
-        <select value={filters.catalog ?? ''} onChange={event => setFilters(current => ({...current, catalog: event.currentTarget.value || null}))}>
+        <select value={filters.catalog ?? ''} onChange={event => changeFilter('catalog', event.currentTarget.value || null)}>
           <option value="">All catalogs</option>
           {catalogNames.map(name => <option key={name} value={name}>{name}</option>)}
         </select>
       </label>
       <label>Component
-        <select value={filters.component ?? ''} onChange={event => setFilters(current => ({...current, component: event.currentTarget.value || null}))}>
+        <select value={filters.component ?? ''} onChange={event => changeFilter('component', event.currentTarget.value || null)}>
           <option value="">Any component</option>
           {COMPONENT_KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}
         </select>
