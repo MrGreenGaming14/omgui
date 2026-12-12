@@ -1,5 +1,6 @@
 import {jamLibraryRequest, type JamLibraryRequest, type JamLibraryResult} from './jamLibrary';
-import {parseSessionId, request} from './ipc';
+import {parseSessionId} from './ipc';
+import {requestsFor} from './request';
 
 export type JamNodeDefinition =
   | {kind: 'agent'; agent: string | null; harness: string | null; prompt: string; description: string | null}
@@ -164,6 +165,8 @@ function waitTime(value: unknown) {
   }
   return value;
 }
+
+const request = requestsFor<JamApi>();
 
 export const jamRequests = {
   jamLibrary: jamLibraryRequest,

@@ -1,7 +1,8 @@
 import type {BusySendMode} from './preferences';
+import {requestsFor} from './request';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type ComposerCommand, type FullOutputRef, type HarnessChoice, type OmguiApi, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type TranscriptDelta, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
@@ -42,25 +43,6 @@ export function isNotesCloseId(id: unknown): id is number {
 export interface SessionChangesMessage {
   revision: number;
   changes: SessionChanges | null;
-}
-
-export interface Request<Args extends unknown[]> {
-  channel: string;
-  parse(args: readonly unknown[]): Args;
-}
-
-export function request<Args extends unknown[]>(
-  name: string,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${name}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
 }
 
 export function parseSessionId(value: unknown): string {
@@ -331,6 +313,10 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
   }
   return [parseSessionId(id), receipt];
 }
+
+// These internal bridge channels aren't methods on the renderer API.
+type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady';
+const request = requestsFor<OmguiApi & Record<BridgeChannels, unknown>>();
 
 export const requests = {
   toggleFastRefresh: request<[]>('toggleFastRefresh', 0, () => []),

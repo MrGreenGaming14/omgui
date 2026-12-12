@@ -599,11 +599,11 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
       const next = await window.omgui.toolsSaveLimits(host.alias, {
         readOnly: limits.readOnly, commands: limits.commands, autoApprove: limits.autoApprove, allowedPaths: limits.allowedPaths,
       });
-      if (next === null) {
+      if (next.status === 'canceled') {
         setNotice('Limits were not changed.');
         return;
       }
-      setNotice(next ?? `Saved ${host.alias}.`);
+      setNotice(next.notice ? `Saved ${host.alias}. ${next.notice}` : `Saved ${host.alias}.`);
       setLimits(undefined);
       onChanged();
     } catch (cause) {
@@ -664,7 +664,7 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
       </ul>}
       <Stack direction="horizontal" className="tools-inline">
         <input aria-label="Allowed path" value={limits.input} maxLength={1024} autoComplete="off" disabled={working}
-          placeholder="/srv/app or ~/project"
+          placeholder="/srv/app"
           onChange={event => setLimits({...limits, input: event.currentTarget.value})} />
         <Button type="button" size="sm" variant="secondary" label="Add path" isDisabled={working || !limits.input.trim()}
           onClick={() => {

@@ -51,10 +51,12 @@ test('an error server shows its message and only a running server is ok', () => 
   assert.equal(availabilityLabel(undefined), 'Checking…');
 });
 
-test('allowed paths must be absolute or home relative and appear once', () => {
-  assert.deepEqual(addAllowedPath(['/srv'], ' ~/project '), {paths: ['/srv', '~/project']});
+test('allowed paths must be absolute, have no parent segments and appear once', () => {
+  assert.deepEqual(addAllowedPath(['/srv'], ' /work/..cache '), {paths: ['/srv', '/work/..cache']});
   assert.deepEqual(addAllowedPath(['/srv'], '/srv'), {error: 'path is already allowed'});
-  assert.deepEqual(addAllowedPath([], 'srv'), {error: "path must start with '/' or '~'"});
+  for (const path of ['srv', '~/project', '/srv/..', '/srv/../other']) {
+    assert.deepEqual(addAllowedPath([], path), {error: 'Use an absolute path without “..” segments.'});
+  }
   assert.deepEqual(addAllowedPath([], '  '), {error: 'required'});
 });
 

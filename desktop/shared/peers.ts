@@ -1,4 +1,5 @@
-import {parseSessionId, parseTranscript, request} from './ipc';
+import {parseSessionId, parseTranscript} from './ipc';
+import {requestsFor} from './request';
 import type {Transcript} from './api';
 
 /** How often a visible Peers tile refetches the node state. */
@@ -387,6 +388,8 @@ function grantId(value: unknown): string {
 }
 
 const none = (): [] => [];
+
+const request = requestsFor<PeersApi>();
 
 export const peersRequests = {
   peersSnapshot: request('peersSnapshot', 0, none),

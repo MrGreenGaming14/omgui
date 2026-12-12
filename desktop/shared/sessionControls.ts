@@ -1,5 +1,6 @@
 import {parseSessionId} from './ipc';
 import {parseNoteProject} from './notes';
+import {requestsFor} from './request';
 
 export type SessionChatMode = 'normal' | 'plan';
 
@@ -93,11 +94,12 @@ const readRequest = {
   },
 };
 
-const setRequest = {
-  channel: 'omgui:sessionControlsSet',
-  parse(args: readonly unknown[]): [string, SessionControlSelection] {
-    const [session, selection] = args;
-    if (args.length !== 2 || !plainRecord(selection) || !Object.hasOwn(selection, 'kind')) {
+const request = requestsFor<SessionControlsApi>();
+
+export const sessionControlsRequests = {
+  sessionControls: readRequest,
+  sessionControlsSet: request<[string, SessionControlSelection]>('sessionControlsSet', 2, ([session, selection]) => {
+    if (!plainRecord(selection) || !Object.hasOwn(selection, 'kind')) {
       throw new TypeError('Invalid session control selection');
     }
     const {kind, value} = selection;
@@ -111,7 +113,5 @@ const setRequest = {
       throw new TypeError('Unknown session control');
     }
     return [id, {kind, value: choice(kind, value)}];
-  },
+  }),
 };
-
-export const sessionControlsRequests = {sessionControls: readRequest, sessionControlsSet: setRequest};

@@ -1,4 +1,4 @@
-import {request} from './ipc';
+import {requestsFor} from './request';
 import {assertTerminalCommand} from './projectTerminal';
 
 export const REMOTE_SHELL_POLL_MS = 200;
@@ -111,6 +111,8 @@ export function parseRemoteShellRead(json: string): RemoteShellRead {
   }
   return {...shellStatus(value), output: text(value.output, 'remote shell output', MAX_OUTPUT), cursor: value.cursor, truncated: value.truncated};
 }
+
+const request = requestsFor<RemoteShellApi>();
 
 export const remoteShellRequests = {
   remoteShellState: request('remoteShellState', 0, (): [] => []),

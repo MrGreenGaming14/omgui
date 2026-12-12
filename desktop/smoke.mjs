@@ -48,6 +48,7 @@ const sessionSummaryOnly = process.argv.includes('--session-summary-only');
 const usageOnly = process.argv.includes('--usage-only');
 const notesCloseOnly = process.argv.includes('--notes-close-only');
 const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
+const hostLimitsOnly = process.argv.includes('--host-limits-only');
 const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
@@ -167,6 +168,16 @@ async function launch() {
     if (layoutTemplatesOnly) {
       return await childRun('Desktop layout templates smoke', electron,
         ['--disable-background-networking', script, '--layout-templates-only'], electronEnv, 20_000);
+    }
+    if (hostLimitsOnly) {
+      await mkdir(appData(env));
+      await writeFile(join(appData(env), 'config.toml'), 'version = 1\n[remote_hosts.build]\nhost = "build.invalid"\n');
+      // Only OpenSSH's offline configuration lookup is needed; no connection is made.
+      await symlink('/usr/bin/ssh', join(env.PATH, 'ssh'));
+      await childRun('Desktop remote host limits smoke', electron,
+        ['--disable-background-networking', script, '--host-limits-only'], electronEnv, 20_000, {processGroup: true});
+      console.log('Desktop remote host limits smoke passed');
+      return;
     }
     if (sandboxProvidersOnly) {
       await childRun('Desktop Sandbox providers smoke', electron,
@@ -2035,6 +2046,69 @@ async function exercise(window, BrowserWindow, consent) {
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
+async function exerciseHostLimits(window, dialog) {
+  const {webContents: contents} = window;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1280, 800);
+  window.focus();
+  contents.focus();
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Tools', 'menu');
+  mouseClick(contents, await expectPage(contents, 'Remote hosts', ({point}) =>
+    point(document.querySelector('[role="radio"][data-value="hosts"]'))));
+  await clickButton(contents, 'Limits');
+  mouseClick(contents, await expectPage(contents, 'an allowed path input', ({point}) =>
+    point(document.querySelector('input[aria-label="Allowed path"]'))));
+  await contents.insertText('/srv/app');
+  await clickButton(contents, 'Add path');
+  await expectPage(contents, 'the pending path', ({button}) => Boolean(button('Remove /srv/app')));
+
+  const config = join(appData(), 'config.toml');
+  const before = await readFile(config, 'utf8');
+  const original = dialog.showMessageBox;
+  let approve = false;
+  dialog.showMessageBox = async (_parent, options) => {
+    assert.equal(options.title, 'Save host limits?');
+    assert.match(options.detail, /Allowed paths: \/srv\/app$/);
+    return {response: options.buttons.indexOf(approve ? 'Save limits' : 'Cancel'), checkboxChecked: false};
+  };
+  try {
+    await clickButton(contents, 'Save limits');
+    await expectPage(contents, 'cancellation retains the draft', ({button}) =>
+      document.body.innerText.includes('Limits were not changed.') && Boolean(button('Remove /srv/app')));
+    assert.equal(await readFile(config, 'utf8'), before);
+    approve = true;
+    await clickButton(contents, 'Save limits');
+    await expectPage(contents, 'a successful save without a warning', ({button}) =>
+      !button('Save limits') && document.body.innerText.includes('asks first · /srv/app') &&
+      [...document.querySelectorAll('[role="status"]')].some(node => node.innerText === 'Saved build.'));
+    assert.match(await readFile(config, 'utf8'), /\/srv\/app/);
+    await screenshot(contents, 'host-limits');
+  } finally {
+    dialog.showMessageBox = original;
+  }
+
+  // Removing access needs no confirmation. A failed lookup after saving is a warning, not a refusal.
+  await rm(join(process.env.OMGUI_SMOKE_ROOT, 'bin', 'ssh'));
+  await clickButton(contents, 'Limits');
+  await clickButton(contents, 'Remove /srv/app');
+  await clickButton(contents, 'Save limits');
+  await expectPage(contents, 'the committed edit and SSH warning', ({button}) =>
+    !button('Save limits') && document.body.innerText.includes('Saved build. Some Remote hosts') &&
+    document.body.innerText.includes('asks first · no paths'));
+  assert.doesNotMatch(await readFile(config, 'utf8'), /\/srv\/app/);
+
+  // An invalid external edit must leave both the file and the open draft intact.
+  await clickButton(contents, 'Limits');
+  const invalid = 'version = [';
+  await writeFile(config, invalid);
+  await clickButton(contents, 'Save limits');
+  await expectPage(contents, 'a failed save with the editor still open', ({button}) =>
+    Boolean(button('Save limits') && document.querySelector('.tools-form + [role="alert"], .tools-card [role="alert"]')));
+  assert.equal(await readFile(config, 'utf8'), invalid);
+}
+
 async function exerciseSandboxProviders(window, dialog) {
   const {webContents: contents} = window;
   await once(contents, 'did-finish-load');
@@ -2118,7 +2192,7 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
+      hostLimitsOnly || sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
@@ -2136,6 +2210,7 @@ function runInElectron() {
       }
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (layoutTemplatesOnly) return exerciseLayoutTemplates(window);
+      if (hostLimitsOnly) return exerciseHostLimits(window, dialog);
       if (sandboxProvidersOnly) return exerciseSandboxProviders(window, dialog);
       if (sidebarOnly) return exerciseSidebar(window);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);

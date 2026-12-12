@@ -1,3 +1,4 @@
+import {hostPathError} from '../shared/tools';
 import type {
   Availability, Capability, PeerRow, PluginAction, PluginActionKind, PluginDetails, PluginHarness, PluginRow, ProviderStatus,
   RemoteHostRow, SandboxRun, ServerRow, ToolGroup, ToolRow,
@@ -71,12 +72,11 @@ export function hostSummary(host: RemoteHostRow): string {
   return `${flags.join(' · ')} · ${host.allowedPaths.length ? host.allowedPaths.join(', ') : 'no paths'}`;
 }
 
-/** Adds a path to a host's limits the way the app does: absolute or home-relative, and once. */
 export function addAllowedPath(paths: readonly string[], input: string): {paths: string[]} | {error: string} {
   const path = input.trim();
   if (!path) return {error: 'required'};
-  if (!path.startsWith('/') && !path.startsWith('~')) return {error: "path must start with '/' or '~'"};
-  if (paths.includes(path)) return {error: 'path is already allowed'};
+  const error = hostPathError(paths, path);
+  if (error) return {error};
   return {paths: [...paths, path]};
 }
 

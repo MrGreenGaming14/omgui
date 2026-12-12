@@ -1,4 +1,5 @@
-import {parseSessionId, request, type Request} from './ipc';
+import {parseSessionId} from './ipc';
+import {requestsFor} from './request';
 
 /** How long the tile waits on the host for a change before asking again. */
 export const SURFACES_WAIT_MS = 25_000;
@@ -267,13 +268,7 @@ export function parseSurfaceInput(value: unknown): SurfaceInput {
   }
 }
 
-function surfaceRequest<Args extends unknown[]>(
-  method: keyof SurfacesApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return request(method, arity, parse);
-}
+const surfaceRequest = requestsFor<SurfacesApi>();
 
 export const surfacesRequests = {
   surfacesSnapshot: surfaceRequest('surfacesSnapshot', 3, ([session, revision, wait]): [string | null, string | null, number] =>

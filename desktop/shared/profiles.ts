@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 export type ProfilePlace = 'topbar' | 'composer' | 'tile';
 export type ProfileOrigin = 'local' | 'imported';
@@ -180,19 +180,7 @@ function fitsUtf8(value: string, maxBytes: number): boolean {
     !/[^\x00-\x7f]/.test(value) || utf8.encode(value).length <= maxBytes);
 }
 
-function request<Args extends unknown[]>(
-  method: keyof ProfilesApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<ProfilesApi>();
 
 function record(value: unknown, message: string): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {

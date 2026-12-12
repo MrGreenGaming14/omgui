@@ -1,4 +1,5 @@
-import {parseSessionId, type Request} from './ipc';
+import {parseSessionId} from './ipc';
+import {requestsFor} from './request';
 
 const phases = ['connecting', 'listening', 'working', 'speaking', 'muted', 'error', 'stopping', 'ended'] as const;
 export type VoicePhase = typeof phases[number];
@@ -31,16 +32,7 @@ export interface VoiceApi {
   voiceStop(session: string, token: string): Promise<VoiceStatus | null>;
 }
 
-function request<Args extends unknown[]>(method: keyof VoiceApi, count: number,
-  parse: (args: readonly unknown[]) => Args): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== count) throw new TypeError(`${method} expects ${count} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<VoiceApi>();
 
 function scope([session, token]: readonly unknown[]): [session: string, token: string] {
   if (typeof token !== 'string' || token.length !== 32 || /[^0-9a-f]/.test(token)) {

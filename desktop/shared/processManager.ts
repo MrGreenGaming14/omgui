@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 export const PROCESS_MANAGER_REFRESH_MS = 2_000;
 const MAX_GROUP_ID = '18446744073709551615';
@@ -98,19 +98,7 @@ export interface ProcessManagerApi {
   processManagerConfirmStop(groupId: string, ticket: string): Promise<void>;
 }
 
-function request<Args extends unknown[]>(
-  method: keyof ProcessManagerApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<ProcessManagerApi>();
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;

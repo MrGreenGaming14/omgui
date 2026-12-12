@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mock, test} from 'node:test';
 import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
-import type {Request} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import type {ProfileButton} from '../shared/profiles';
 import {registerProfiles, shownShellCommand, type ButtonPlanOptions, type ProfileDialogs, type ProfilesNative} from './profiles';
 

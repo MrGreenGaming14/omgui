@@ -1,4 +1,6 @@
-import {parseSessionId, request} from './ipc';
+import {parseSessionId} from './ipc';
+import type {JamApi} from './jam';
+import {requestsFor} from './request';
 
 export type JamLibraryRequest =
   | {kind: 'list'}
@@ -25,6 +27,8 @@ function parseLibrary(value: unknown): JamLibraryRequest {
   if (kind === 'run') return {kind, name: configName(name), source};
   throw new TypeError('Unknown Jam library request');
 }
+
+const request = requestsFor<JamApi>();
 
 export const jamLibraryRequest = request<[string, JamLibraryRequest]>('jamLibrary', 2,
   ([session, action]) => [parseSessionId(session), parseLibrary(action)]);

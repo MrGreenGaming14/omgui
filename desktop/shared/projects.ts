@@ -1,4 +1,5 @@
-import {parseSessionId, type Request} from './ipc';
+import {parseSessionId} from './ipc';
+import {requestsFor} from './request';
 import {parseNoteProject} from './notes';
 
 export const MAX_PROJECT_INSTRUCTIONS_BYTES = 256 * 1024;
@@ -84,19 +85,7 @@ function fitsUtf8(value: string, maxBytes: number): boolean {
     !/[^\x00-\x7f]/.test(value) || utf8.encode(value).length <= maxBytes);
 }
 
-function request<Args extends unknown[]>(
-  method: keyof ProjectsApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<ProjectsApi>();
 
 function record(value: unknown, message: string): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {

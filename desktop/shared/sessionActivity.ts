@@ -1,5 +1,6 @@
 import type {FullOutputRef, Transcript} from './api';
-import {parseFullOutputRef, parseSessionId, parseTranscript, type Request} from './ipc';
+import {parseFullOutputRef, parseSessionId, parseTranscript} from './ipc';
+import {requestsFor} from './request';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
 
@@ -192,19 +193,7 @@ export interface SessionActivityApi {
   harnessesResetExecutable(id: string): Promise<HarnessesOverview>;
 }
 
-function request<Args extends unknown[]>(
-  method: keyof SessionActivityApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<SessionActivityApi>();
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;

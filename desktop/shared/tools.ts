@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 /** How often the Tools and Sandbox tiles refetch while they are visible. */
 export const TOOLS_REFRESH_MS = 3_000;
@@ -53,6 +53,7 @@ export interface FormResult {errors?: Record<string, string>; notice?: string | 
 export interface ServerForm {name: string; http: boolean; command: string; url: string}
 export interface HostForm {alias: string; hostname: string; user: string; port: string}
 export interface HostLimits {readOnly: boolean; commands: boolean; autoApprove: boolean; allowedPaths: string[]}
+export type HostLimitsResult = {status: 'canceled'} | {status: 'saved'; notice: string | null};
 export interface ImportRow {index: number; app: string; file: string; name: string; exists: boolean}
 export interface ImportScan {scan: number; entries: ImportRow[]; errors: string[]}
 export interface ImportResult {index: number; outcome: 'imported' | 'duplicate' | 'unsupported'; detail: string}
@@ -161,7 +162,7 @@ export interface ToolsApi {
   toolsAddHost(form: HostForm): Promise<FormResult>;
   toolsImportSshHosts(): Promise<string | null>;
   toolsRemoveHost(alias: string): Promise<void>;
-  toolsSaveLimits(alias: string, limits: HostLimits): Promise<string | null>;
+  toolsSaveLimits(alias: string, limits: HostLimits): Promise<HostLimitsResult>;
   toolsAudit(alias: string): Promise<AuditRow[]>;
   /** Live SSH host-key questions. Listing them never answers one. */
   toolsHostPrompts(): Promise<HostPrompt[]>;
@@ -184,12 +185,7 @@ export interface ToolsApi {
   sandboxRunApply(run: number): Promise<SandboxRunDetail | null>;
 }
 
-function request<Args extends unknown[]>(name: keyof ToolsApi, arity: number, parse: (args: readonly unknown[]) => Args): Request<Args> {
-  return {channel: `omgui:${name}`, parse(args) {
-    if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
-    return parse(args);
-  }};
-}
+const request = requestsFor<ToolsApi>();
 
 function record(value: unknown, label: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError(`Invalid ${label}`);
@@ -280,16 +276,37 @@ export function parseHostForm(value: unknown): HostForm {
   };
 }
 
+const MAX_HOST_PATHS = 64;
+const utf8 = new TextEncoder();
+
+/** Give the editor and the confirmation boundary the same feedback before a save. */
+export function hostPathError(paths: readonly string[], path: string): string | undefined {
+  if (paths.length >= MAX_HOST_PATHS) return `At most ${MAX_HOST_PATHS} paths are allowed.`;
+  if (path.length > 1024 || (/[^\x00-\x7f]/.test(path) && utf8.encode(path).length > 1024)) {
+    return 'Allowed paths cannot exceed 1024 bytes.';
+  }
+  if (!path.startsWith('/') || /\/\.\.(?:\/|$)/.test(path)) return 'Use an absolute path without “..” segments.';
+  if (path.trim() !== path || CONTROL.test(path) || LONE_SURROGATE.test(path)) return 'Invalid allowed path';
+  if (paths.includes(path)) return 'path is already allowed';
+}
+
 export function parseHostLimits(value: unknown): HostLimits {
   const limits = record(value, 'host limits');
   exactKeys(limits, ['readOnly', 'commands', 'autoApprove', 'allowedPaths'], 'host limits');
   const {allowedPaths} = limits;
-  if (!Array.isArray(allowedPaths) || allowedPaths.length > 64) throw new TypeError('Too many allowed paths');
+  if (!Array.isArray(allowedPaths) || allowedPaths.length > MAX_HOST_PATHS) throw new TypeError('Invalid allowed paths');
+  const paths: string[] = [];
+  for (const path of allowedPaths) {
+    if (typeof path !== 'string') throw new TypeError('Invalid allowed path');
+    const error = hostPathError(paths, path);
+    if (error) throw new TypeError(error);
+    paths.push(path);
+  }
   return {
     readOnly: bool(limits.readOnly, 'read only'),
     commands: bool(limits.commands, 'commands'),
     autoApprove: bool(limits.autoApprove, 'auto approve'),
-    allowedPaths: allowedPaths.map(path => string(path, 'allowed path', 1024)),
+    allowedPaths: paths,
   };
 }
 

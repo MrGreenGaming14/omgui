@@ -2,7 +2,8 @@ import type { IpcRenderer, IpcRendererEvent } from 'electron';
 import type { OmguiApi } from '../shared/api';
 import { DETACHED_GESTURE_ACTIONS } from '../shared/detachedGesture';
 import { features, type FeatureApi } from '../shared/features';
-import {isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL, type Request, type SessionChangesMessage} from '../shared/ipc';
+import {isNotesCloseId, NOTES_CLOSE_CHANNEL, RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL, type SessionChangesMessage} from '../shared/ipc';
+import type {Request} from '../shared/request';
 
 /** Peer and remote shell actions that share data, run remote commands, or leave the app. */
 const gesturePeerActions: Record<string, string> = {

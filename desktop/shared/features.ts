@@ -17,7 +17,7 @@ import {voiceRequests, type VoiceApi} from './voice';
 import {themeRequests, type ThemeApi} from './theme';
 import {domainScreensRequests, type DomainScreensApi} from './domainScreens';
 import {toolsRequests, type ToolsApi} from './tools';
-import type {Request} from './ipc';
+import type {Request} from './request';
 
 export type FeatureApi = AccountsApi & JamApi & PeersApi & PreferencesApi & ProfilesApi & ProcessManagerApi & ProjectsApi & ProjectToolsApi & RemoteShellApi & SessionActivityApi & SessionControlsApi & SessionsApi & SurfacesApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi & DomainScreensApi & ToolsApi;
 

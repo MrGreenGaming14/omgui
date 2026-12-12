@@ -1,4 +1,5 @@
-import {parseSessionId, type Request} from './ipc';
+import {parseSessionId} from './ipc';
+import {requestsFor} from './request';
 
 export interface ModelCatalog {
   models: {selector: string; name: string; provider: string}[];
@@ -161,9 +162,8 @@ function workflowChange(value: unknown): WorkflowChange {
   return {kind, previousRole: nullable(previousRole, role => text(role, 128)), workflow: {role: text(role, 128), models: list(models), rules: parsed}};
 }
 
-function request<A extends unknown[]>(name: keyof DomainScreensApi, arity: number, parse: (args: readonly unknown[]) => A): Request<A> {
-  return {channel: `omgui:${name}`, parse: args => args.length === arity ? parse(args) : invalid()};
-}
+const request = requestsFor<DomainScreensApi>();
+
 export const domainScreensRequests = {
   modelsCatalog: request('modelsCatalog', 0, (): [] => []),
   modelsSettings: request('modelsSettings', 0, (): [] => []),

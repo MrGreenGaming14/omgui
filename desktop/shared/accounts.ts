@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 export const ACCOUNTS_MAX_WAIT_MS = 30_000;
 export const ACCOUNTS_POLL_WAIT_MS = 15_000;
@@ -83,19 +83,7 @@ export interface AccountsApi {
   accountsSignOut(key: AccountProviderKey, ticket: string): Promise<AccountSignOutResult>;
 }
 
-function request<Args extends unknown[]>(
-  method: keyof AccountsApi,
-  arity: number,
-  parse: (args: readonly unknown[]) => Args,
-): Request<Args> {
-  return {
-    channel: `omgui:${method}`,
-    parse(args) {
-      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
-      return parse(args);
-    },
-  };
-}
+const request = requestsFor<AccountsApi>();
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;

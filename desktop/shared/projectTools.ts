@@ -1,7 +1,8 @@
 import type {ProjectDiff} from './projectDiff';
 import {isProjectFilePath, isProjectFileSearchQuery, type ProjectDirectoryResult, type ProjectFileResult, type ProjectFileSearchResult} from './projectFiles';
 import {assertTerminalCommand, type TerminalSnapshot} from './projectTerminal';
-import {parseSessionId, request} from './ipc';
+import {parseSessionId} from './ipc';
+import {requestsFor} from './request';
 
 export interface ProjectToolsApi {
   listProjectFiles(session: string, segments: string[]): Promise<ProjectDirectoryResult>;
@@ -26,6 +27,8 @@ function terminalTarget([session, handle]: readonly unknown[]): [string, string]
   }
   return [parseSessionId(session), handle];
 }
+
+const request = requestsFor<ProjectToolsApi>();
 
 export const projectToolsRequests = {
   listProjectFiles: request('listProjectFiles', 2, fileTarget),
