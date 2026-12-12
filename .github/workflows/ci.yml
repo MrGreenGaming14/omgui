@@ -24,7 +24,7 @@ jobs:
       electron: ${{ steps.scope.outputs.electron }}
       native: ${{ steps.scope.outputs.native }}
       theme: ${{ steps.scope.outputs.theme }}
-      integrations: ${{ steps.scope.outputs.integrations }}
+      rust_plan: ${{ steps.scope.outputs.rust_plan }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -88,7 +88,7 @@ jobs:
     with:
       rust: ${{ needs.setup.outputs.rust == 'true' }}
       go: ${{ needs.setup.outputs.go == 'true' }}
-      integrations: ${{ needs.setup.outputs.integrations }}
+      rust_plan: ${{ needs.setup.outputs.rust_plan }}
 
   electron:
     name: Electron (${{ matrix.os }})
@@ -103,6 +103,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       NATIVE_TESTS: ${{ fromJSON(needs.setup.outputs.native)[matrix.platform] }}
+      # Without backend CI, Linux still audits every target, even for a Windows-only selection.
+      CHECK_ADDON: >-
+        ${{ matrix.platform == 'linux' && needs.setup.outputs.rust != 'true' &&
+            (fromJSON(needs.setup.outputs.native).linux != 'none' || fromJSON(needs.setup.outputs.native).windows != 'none') }}
     defaults:
       run:
         working-directory: desktop
@@ -111,22 +115,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
-        if: env.NATIVE_TESTS != 'none'
-        with:
-          cache-key: electron-addon-ci
-          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+        if: env.NATIVE_TESTS != 'none' || env.CHECK_ADDON == 'true'
       - uses: actions/setup-node@v4
         id: node
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - name: Check standalone native addon dependencies
-        if: env.NATIVE_TESTS != 'none'
-        working-directory: .
-        run: python scripts/ci-rust.py addon --check-only
       - run: npm ci
       - name: Validate native test inputs
         if: runner.os == 'Linux'
@@ -165,6 +160,17 @@ jobs:
         with:
           key: ${{ steps.addon-key.outputs.key }}
           path: desktop/native/omgui_app.node
+      - uses: ./.github/actions/rust/cache
+        if: env.NATIVE_TESTS != 'none' && steps.addon.outputs.cache-hit != 'true'
+        with:
+          cache-key: electron-addon-ci
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - name: Check standalone native addon dependencies for all targets
+        if: env.CHECK_ADDON == 'true'
+        working-directory: .
+        run: python3 scripts/ci-rust.py addon --check-only
       - if: env.NATIVE_TESTS != 'none' && steps.addon.outputs.cache-hit != 'true'
         run: npm run build:native -- --profile ci
       - name: Run native integration tests
@@ -179,7 +185,7 @@ jobs:
           fi
       - run: npm run build
       - name: Save tested native addon
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
+        if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.addon-key.outputs.key }}
