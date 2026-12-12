@@ -202,6 +202,8 @@ export type DeliveryOutcome =
 export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
 
 export interface OmguiApi extends FeatureApi {
+  /** Only exposed when running from a source checkout. */
+  readonly fastRefresh?: {enabled: boolean; toggle(): Promise<void>};
   listSessions(): Promise<SessionRow[]>;
   /** A null update means the feed is temporarily unavailable. */
   watchSessionChanges(listener: (changes: SessionChanges | null) => void): () => void;

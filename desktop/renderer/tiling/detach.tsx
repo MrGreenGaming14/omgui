@@ -32,6 +32,18 @@ function prepareDocument(child: Document, title: string) {
     link.disabled = source.disabled;
     child.head.append(link);
   }
+  // Vite injects nonce-bearing style elements instead of bundled links.
+  const devStyles = process.env.NODE_ENV === 'development' ? new MutationObserver(syncStyles) : null;
+  function syncStyles() {
+    for (const style of child.head.querySelectorAll('style[data-vite-dev-id]')) style.remove();
+    for (const style of document.head.querySelectorAll('style[data-vite-dev-id]')) {
+      child.head.append(style.cloneNode(true));
+    }
+  }
+  if (devStyles) {
+    syncStyles();
+    devStyles.observe(document.head, {childList: true, subtree: true});
+  }
   const source = document.documentElement;
   const target = child.documentElement;
   const chatProperties = ['--omgui-chat-width', '--omgui-chat-text-scale'];
@@ -54,7 +66,7 @@ function prepareDocument(child: Document, title: string) {
   root.id = 'root';
   child.body.append(root);
   const detachTheme = attachTheme(target);
-  return {root, dispose() { observer.disconnect(); detachTheme(); }};
+  return {root, dispose() { observer.disconnect(); devStyles?.disconnect(); detachTheme(); }};
 }
 
 export function useDetachedTiles(onRestore: (tile: Tile) => void) {

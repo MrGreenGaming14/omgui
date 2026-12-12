@@ -29,6 +29,8 @@ const MAX_TILE_NODE_DEPTH = 128;
 
 export const MAX_LAYOUT_BYTES = 65_536;
 export const RENDERER_URL_ARG = '--omgui-renderer-url=';
+export const SOURCE_RENDERER_ARG = '--omgui-source-renderer';
+export const SOURCE_RENDERER_CHANNEL = 'omgui:sourceRenderer';
 export const SESSION_CHANGES_CHANNEL = 'omgui:sessionChanges';
 export const NOTES_CLOSE_CHANNEL = 'omgui:notesCloseRequested';
 
@@ -331,6 +333,7 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
 }
 
 export const requests = {
+  toggleFastRefresh: request<[]>('toggleFastRefresh', 0, () => []),
   listSessions: request<[]>('listSessions', 0, () => []),
   sessionChangesSnapshot: request<[]>('sessionChangesSnapshot', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),

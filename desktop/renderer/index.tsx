@@ -1,7 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {createRoot} from 'react-dom/client';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/fonts.css';
@@ -11,7 +10,6 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
-import {ToastViewport} from '@astryxdesign/core/Toast';
 import {PlusIcon} from './SidebarIcons';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
@@ -65,7 +63,7 @@ import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
 import './theme.css';
-import {activeThemeId, attachTheme, editTheme, refreshTheme} from './liveTheme';
+import {activeThemeId, editTheme, refreshTheme} from './liveTheme';
 
 type SessionKey = string | null;
 type SendFeedback = {message: string; failed?: boolean};
@@ -120,7 +118,7 @@ function explain(message: string, error: unknown) {
 
 type WorkspacePage = {name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: ChatRulesContext; accounts?: boolean};
 
-function Workspace() {
+export function Workspace() {
   const compact = useCompact();
   const busyMessageMode = useDesktopPreferences();
   const notesCloseRequest = useRef<((id: number) => void) | null>(null);
@@ -1145,6 +1143,3 @@ function Workspace() {
     </div>
   );
 }
-
-attachTheme(document.documentElement);
-createRoot(document.getElementById('root')!).render(<ToastViewport position="bottomEnd"><Workspace /></ToastViewport>);

@@ -22,7 +22,7 @@ await Promise.all([
   }),
   build({
     ...common,
-    entryPoints: {index: 'renderer/index.tsx'},
+    entryPoints: {index: 'renderer/bootstrap.tsx'},
     outdir: 'dist/renderer',
     platform: 'browser',
     format: 'iife',
