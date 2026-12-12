@@ -665,8 +665,12 @@ function InteropControls({value, busy, save}: {
               description={harness.interopInject === null ? 'This harness does not accept app session tools.' : undefined}
               isDisabled={disabled || harness.interopInject === null} size="sm" labelPosition="start" labelSpacing="spread" width="100%"
               onChange={checked => void save({kind: 'interopHarness', harness: harness.id, injection: true, value: checked})} />
+            {harness.interopCallerMode !== null && <Switch label={`Use ${harness.label} permissions for delegation`}
+              description={`When off, delegation is read-only. When on, ${harness.label} can start other sessions with up to Full access, allowing them to edit files and run commands without asking.`}
+              value={harness.interopCallerMode} isDisabled={disabled} size="sm" labelPosition="start" labelSpacing="spread" width="100%"
+              onChange={checked => void save({kind: 'interopCallerMode', harness: harness.id, value: checked})} />}
             <Switch label={`Allow ${harness.label} as a delegation target`} value={harness.interopTarget === true}
-              description={harness.interopTarget === null ? 'This harness cannot enforce delegated access.' : undefined}
+              description={harness.interopTarget === null ? 'Unavailable: enforcement of delegated access has not been verified.' : undefined}
               isDisabled={disabled || harness.interopTarget === null} size="sm" labelPosition="start" labelSpacing="spread" width="100%"
               onChange={checked => void save({kind: 'interopHarness', harness: harness.id, injection: false, value: checked})} />
           </>}

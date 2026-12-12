@@ -277,7 +277,7 @@ def runtime_requirements(tests, packages, targets):
         'netd': packages is None or 'omgui-p2p' in packages or any(
             'netd/' in tests[key].get('inputs', ()) for key in targets),
         'stub': any('omgui-sandbox-stub' in tests[key].get('helpers', ()) for key in targets),
-        'omp': packages is None or bool(packages & {'omgui-app', 'omgui-mcp', 'omgui-harness'}),
+        'omp': 'omgui-mcp:mcp' in targets,
         'remote_video': packages is None or 'omgui-surfaces' in packages,
         'integrations': bool(targets),
     }

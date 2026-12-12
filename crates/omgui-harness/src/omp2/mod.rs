@@ -61,7 +61,6 @@ pub static DIALECT: Dialect<Omp2Mapper> = Dialect {
     export: None,
     probe: Probe::Session,
     delegation_access: &[],
-    interop_restriction: None,
     launch_review: |_| Ok(Vec::new()),
 };
 

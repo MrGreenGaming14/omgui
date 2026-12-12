@@ -169,9 +169,12 @@ async function launch() {
         await writeFile(join(env.PATH, harness),
           `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} ${harness} "$@"\n`, {mode: 0o700});
       }
+      const codex = fileURLToPath(new URL('./smoke-codex.mjs', import.meta.url));
+      await writeFile(join(env.PATH, 'codex'),
+        `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(codex)} "$@"\n`, {mode: 0o700});
       try {
-        await childRun('Desktop delegated session smoke', electron,
-          ['--disable-background-networking', script, '--interop-only'], electronEnv, 18_000);
+        await childRun('Desktop interop and permission controls smoke', electron,
+          ['--disable-background-networking', script, '--interop-only'], electronEnv, 25_000, {processGroup: true});
       } catch (error) {
         const events = await readFile(join(root, 'interop-events'), 'utf8').catch(cause => {
           if (cause.code !== 'ENOENT') throw cause;
@@ -180,7 +183,7 @@ async function launch() {
         if (events) console.error(`Interop fixture events:\n${events.trimEnd()}`);
         throw error;
       }
-      console.log('Desktop interop smoke passed: real LOA launch through loopback, streaming child tab, cancellation, and history filtering');
+      console.log('Desktop interop smoke passed: LOA launch, streaming, cancellation, history, caller opt-ins, and Codex presets');
       return;
     }
     if (notesCloseOnly) {
@@ -2680,7 +2683,7 @@ function runInElectron() {
         window.setContentSize(1280, 800);
         window.focus();
         window.webContents.focus();
-        return exerciseInterop(window, tileUI);
+        return exerciseInterop(window, tileUI, dialog);
       }
       if (projectToolKeysOnly || jamOnly) {
         const {webContents: contents} = window;

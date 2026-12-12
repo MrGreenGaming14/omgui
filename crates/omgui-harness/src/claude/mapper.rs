@@ -239,6 +239,7 @@ pub struct Mapper {
     ledger: TurnLedger<Key>,
     title_revision: u64,
     permission_revision: u64,
+    pub(super) caller: permission::CallerPermission,
     confirmed_init: bool,
     confirmed_permission: bool,
     launch_preference: Option<(String, String)>,
@@ -457,6 +458,7 @@ impl Mapper {
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_preference: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
+            caller: Default::default(),
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), app_capabilities: Default::default(), restore_plan: false, endpoint: None, version_warning: false, context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -930,6 +932,8 @@ impl Mapper {
 
     fn save_permission(&mut self, mode: &str) -> Result<()> {
         let Some((selection, configured)) = self.launch_preference.as_ref() else { return Ok(()) };
+        // A premature native exit must not unlock a later resume or fork either.
+        let mode = if self.caller.mode() == Some("plan") { "plan" } else { mode };
         if self.session.launch_permission.as_ref().is_none_or(|p| !p.persisted || &p.selection != selection || &p.configured != configured || p.mode != mode) {
             self.w().set(self.ledger.session, permission::LAUNCH_PERMISSION, V::List(vec![selection.as_str().into(), configured.as_str().into(), mode.into()]))?;
             self.session.launch_permission = Some(LaunchPermission { selection: selection.clone(), configured: configured.clone(), mode: mode.into(), persisted: true });
@@ -1010,6 +1014,10 @@ impl Mapper {
     pub fn acknowledge_permission(&mut self, revision: u64, mode: &str) -> Result<bool> {
         if self.permission_revision == revision {
             self.record_permission_mode(mode)?;
+        } else if let Some(current) = self.effective_approval_mode() {
+            // A newer event already wrote the projection, but an acknowledged
+            // host switch may just have released the saved Plan restriction.
+            self.save_permission(&current)?;
         }
         Ok(self.session.permission_mode.as_deref() == Some(mode))
     }
@@ -1212,9 +1220,12 @@ impl Mapper {
             return Ok(());
         }
         if matches!(subtype, "init" | "status")
-            && let Some(mode) = raw["permissionMode"].as_str().filter(|mode| super::PERMISSION_MODES.contains(mode))
+            && let Some(report) = raw.get("permissionMode").or_else(|| raw.get("current_permission_mode"))
         {
-            self.record_permission_mode(mode)?;
+            self.caller.observe(report.as_str());
+            if let Some(mode) = report.as_str().filter(|mode| super::PERMISSION_MODES.contains(mode)) {
+                self.record_permission_mode(mode)?;
+            }
             self.permission_revision += 1;
         }
         let task = raw["task_id"].as_str();
@@ -2000,7 +2011,10 @@ impl Mapper {
         let error = |e: String| Ok(Some(Output::Write(control_response(request_id, Err(e)))));
         match request["subtype"].as_str().unwrap_or_default() {
             _ if request.is_null() => error("missing request".to_owned()),
-            "can_use_tool" => self.on_can_use_tool(request_id, request),
+            "can_use_tool" => {
+                let foreground = raw["parent_tool_use_id"].is_null() && request["parent_tool_use_id"].is_null() && request["agent_id"].is_null();
+                self.on_can_use_tool(request_id, request, foreground)
+            }
             "mcp_message" => {
                 let server = request["server_name"].as_str().unwrap_or_default().to_owned();
                 Ok(Some(Output::Mcp { request_id: request_id.to_owned(), server, message: request["message"].clone() }))
@@ -2009,7 +2023,7 @@ impl Mapper {
         }
     }
 
-    fn on_can_use_tool(&mut self, request_id: &str, request: &Value) -> Result<Option<Output>> {
+    fn on_can_use_tool(&mut self, request_id: &str, request: &Value, foreground: bool) -> Result<Option<Output>> {
         if self.turn().is_some_and(|turn| self.stop_pending(turn)) {
             let deny = json!({"behavior": "deny", "message": "The turn was interrupted."});
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
@@ -2065,6 +2079,9 @@ impl Mapper {
         let mut decisions = Vec::with_capacity(asks.len());
         for (attrs, text) in asks {
             let decision = self.w().insert(call.unwrap_or(turn), E::Decision, attrs, text)?;
+            if kind == DecisionKind::Plan && foreground && !request_id.is_empty() {
+                self.caller.request_exit(decision);
+            }
             self.ledger.wait(decision);
             decisions.push((decision, None));
         }
@@ -2117,9 +2134,10 @@ impl Mapper {
         if pending.kind == DecisionKind::Plan {
             if response["behavior"] == "allow" {
                 // Claude can report the mode it restored before the user answers.
-                if self.effective_approval_mode().is_none_or(|mode| mode == "plan") {
-                    self.record_permission_mode("default")?;
-                }
+                let restored = self.effective_approval_mode();
+                let restored = restored.as_deref().filter(|mode| *mode != "plan").unwrap_or("default");
+                self.caller.approve_exit(decision, restored);
+                self.record_permission_mode(restored)?;
             } else {
                 self.restore_plan = true;
             }
