@@ -15,6 +15,7 @@
     "test:unit": "node --import tsx --test \"{host,shared,renderer}/**/*.test.{ts,tsx}\"",
     "test:native": "node --test native/test.mjs \"native/*.test.mjs\"",
     "build": "node build.mjs && npx --no -- astryx doctor --built dist/renderer",
+    "dev": "node dev.mjs",
     "start": "electron .",
     "smoke": "node smoke.mjs"
   },
@@ -33,9 +34,11 @@
     "@types/node": "22.15.30",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
     "electron": "45.7.0",
     "esbuild": "0.28.2",
     "tsx": "4.23.15",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vite": "8.4.2"
   }
 }

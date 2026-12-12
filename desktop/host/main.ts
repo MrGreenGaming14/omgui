@@ -96,8 +96,10 @@ function isRendererAsset(rawURL: string, rendererDir: string): boolean {
   }
 }
 
-function restrictNavigation(contents: WebContents): void {
-  contents.on("will-frame-navigate", (event) => event.preventDefault());
+function restrictNavigation(contents: WebContents, reloadURL?: string): void {
+  contents.on("will-frame-navigate", event => {
+    if (!event.isMainFrame || event.url !== reloadURL) event.preventDefault();
+  });
   contents.on("will-redirect", (event) => event.preventDefault());
   contents.on("will-attach-webview", (event) => event.preventDefault());
 }
@@ -162,7 +164,10 @@ async function start(): Promise<void> {
   // binary's own resource is used instead.
   const windowIcon = process.platform === "win32" ? join(__dirname, "assets", "omp.ico") : undefined;
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
-  const expectedURL = entryURL.href;
+  // Both bundles bake in this value. A production launch cannot opt into a dev server.
+  const devOrigin = process.env.OMGUI_DEV_ORIGIN;
+  const expectedURL = devOrigin ? `${devOrigin}/dev.html` : entryURL.href;
+  const devSocket = devOrigin ? `ws://${new URL(devOrigin).host}/` : "";
   const dataDir = resolveDataDir();
   const layoutPath = join(dataDir, "electron-layout.json");
   let saved = Promise.resolve();
@@ -268,7 +273,10 @@ async function start(): Promise<void> {
     const allowed = resourceType === "mainFrame"
       ? url === expectedURL && (webContentsId === undefined || isMainWindow)
       : (isMainWindow ? resourceType !== "subFrame" : resourceType === "stylesheet" || resourceType === "font") &&
-        isRendererAsset(url, rendererDir);
+        (devOrigin
+          ? url.startsWith(`${devOrigin}/`) ||
+            (resourceType === "webSocket" && url.startsWith(devSocket))
+          : isRendererAsset(url, rendererDir));
     callback({ cancel: !allowed });
   });
 
@@ -609,7 +617,7 @@ async function start(): Promise<void> {
       mainWindow = undefined;
     });
     const contents = window.webContents;
-    restrictNavigation(contents);
+    restrictNavigation(contents, devOrigin ? expectedURL : undefined);
     contents.on("render-process-gone", resetNotesClose);
     contents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) resetNotesClose();
