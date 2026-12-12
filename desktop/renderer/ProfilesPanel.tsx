@@ -22,11 +22,12 @@ interface ProfilesPanelProps {
   applyLayout: (layout: ProfileLayout) => void;
   currentLayout: () => ProfileLayout | undefined;
   openTile: (tile: Tile) => void;
+  openTemplates: (name: string) => void;
   toggleLayoutLock: () => void;
 }
 
 /** The Rust Profiles tile: list, switch, copy, rename, delete, import and export profiles. */
-export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout, openTile, toggleLayoutLock}: ProfilesPanelProps) {
+export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
   const {snapshot, error: loadError, loading} = useProfiles();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -195,6 +196,7 @@ export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout,
                   onChange={setNewName} onEnter={() => create(snapshot.activeSlug, false, newName)} />
                 <Button label="New from current" size="sm" variant="primary" isDisabled={busy}
                   onClick={() => create(snapshot.activeSlug, false, newName)} />
+                <Button label="Layout templates" size="sm" isDisabled={busy || !active} onClick={() => openTemplates(newName)} />
               </HStack>
             </VStack>
           </Card>

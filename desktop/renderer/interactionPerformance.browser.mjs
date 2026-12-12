@@ -134,6 +134,24 @@ if (process.versions.electron) {
       })()`), `${kind} emphasizes only the last line`);
     }
 
+    await run(`document.documentElement.dataset.omguiReduceMotion = 'false'; showCalls(0, 'running'); settle()`);
+    const frames = await run(`(() => {
+      const status = $('#preview .transcript-activity-status');
+      const [animation] = status.getAnimations({subtree: true});
+      animation.pause();
+      return [0.15, 0.5, 0.85].map(phase => {
+        animation.currentTime = phase * animation.effect.getTiming().duration;
+        return [getComputedStyle(status, '::after').clipPath, status.getBoundingClientRect().width];
+      });
+    })()`);
+    assert.equal(new Set(frames.map(([clip]) => clip)).size, 3, 'a silent call cycles through three dot counts');
+    assert.equal(new Set(frames.map(([, width]) => width)).size, 1, 'the status keeps its width across frames');
+    for (const status of ['pending', 'awaiting-approval', 'denied', 'cancelled', 'error', 'done']) {
+      await run(`showCalls(0, '${status}'); settle()`);
+      assert.equal(await run(`$('#preview').getAnimations({subtree: true}).some(a => a instanceof CSSAnimation)`),
+        false, `${status} calls do not signal execution`);
+    }
+    await run(`document.documentElement.dataset.omguiReduceMotion = 'true'`);
     await run(`showCalls(20); settle()`);
     assert.ok(await run('atEnd(call(0)) && atEnd(call(1))'), 'search and read output open at the live tail');
     assert.equal(await run('call(0).textContent'), reveal.output + '\n',

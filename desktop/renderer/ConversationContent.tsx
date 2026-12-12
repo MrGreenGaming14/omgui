@@ -323,8 +323,7 @@ function formatDuration(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function useActivityDuration({status, durationMs, preview}: TranscriptActivity, working: boolean, commandFooter: boolean) {
-  const active = working && (status === 'running' || status === 'streaming');
+function useActivityDuration({status, durationMs, preview}: TranscriptActivity, active: boolean, commandFooter: boolean) {
   const startedAt = active && durationMs === null ? preview?.startedAt : undefined;
   const [clock, setClock] = useState<{startedAt: number; ms: number}>();
   useEffect(() => {
@@ -354,15 +353,16 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
   const id = useId();
   const [manualExpansion, setManualExpansion] = useState<boolean>();
   const expanded = manualExpansion ?? autoExpandPreview;
-  const live = working && (status === 'pending' || status === 'running' || status === 'streaming');
+  const active = working && kind !== 'thought' && (status === 'running' || status === 'streaming');
+  const live = active || (working && status === 'pending');
   const statusText = status === 'awaiting-approval' ? 'Awaiting approval'
     : status === 'denied' ? 'Denied — not run'
-    : status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
+    : status === 'running' || (status === 'streaming' && kind !== 'thought') ? status
     : status === 'error' ? 'failed'
     : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
     ? status : null;
   const commandFooter = expanded && preview?.kind === 'command';
-  const duration = useActivityDuration(activity, working, commandFooter);
+  const duration = useActivityDuration(activity, active, commandFooter);
   const headerDuration = !commandFooter && duration;
   const filePreview = expanded && preview?.path && preview.kind !== 'command' ? preview : undefined;
   const counts = filePreview && filePreviewLineCounts(filePreview, status);
@@ -374,7 +374,8 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
       aria-expanded={expanded} aria-controls={id} onClick={() => setManualExpansion(!expanded)}
       icon={<Icon icon={activityIcons[kind]} color={status === 'error' ? 'error' : 'secondary'} size="sm" />}
       endContent={<HStack as="span" gap={2} vAlign="center">
-        {statusText && <Text type="supporting" color="secondary" className="transcript-activity-status">{statusText}</Text>}
+        {statusText && <Text type="supporting" color="secondary" className="transcript-activity-status"
+          data-active={active || undefined}>{statusText}</Text>}
         {headerDuration && <Text type="supporting" color="secondary" className="transcript-activity-duration"
           hasTabularNumbers>{headerDuration}</Text>}
         <Icon icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />
