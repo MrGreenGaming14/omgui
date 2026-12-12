@@ -439,7 +439,7 @@ struct WorkflowInput { role: String, models: Vec<String>, rules: WorkflowRules }
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum WorkflowChange { Save { previous_role: Option<String>, workflow: WorkflowInput }, Delete { role: String } }
 
-fn file_revision(files: [&omgui_util::fs::Snapshot; 2]) -> String {
+pub(crate) fn file_revision<const N: usize>(files: [&omgui_util::fs::Snapshot; N]) -> String {
     let mut hash = Sha256::new();
     // Switching omp can select byte-identical files while a confirmation is open.
     for file in files {

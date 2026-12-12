@@ -18,7 +18,7 @@ export interface RuleEdit {key: DocumentKey; revision: string | null; text: stri
 export interface PreferencesProject {token: string; label: string}
 export interface Selectors {candidates: string[]; fallbacks: string[]}
 export type ModelRole = ({role: string} & Selectors) | {role: string; error: string};
-export interface RoleInventory {target: string; roles: ModelRole[]}
+export interface RoleInventory {target: string; revision: string; roles: ModelRole[]}
 export interface ModelRoleEdit {target: string; role: string; before: Selectors; after: Selectors}
 
 export type BusySendMode = 'queue' | 'steer';
@@ -83,7 +83,7 @@ export interface PreferencesApi {
   preferencesDocuments(project: string | null, tab: DocumentTab): Promise<DocumentRow[]>;
   preferencesReadDocument(project: string | null, key: DocumentKey): Promise<PreferencesDocument>;
   preferencesEditRule(project: string | null, edit: RuleEdit): Promise<PreferencesDocument | null>;
-  preferencesModelRoles(): Promise<RoleInventory>;
+  preferencesModelRoles(revision: string | null): Promise<RoleInventory | null>;
   preferencesEditModelRole(edit: ModelRoleEdit): Promise<void>;
   preferencesTools(): Promise<ConfiguredTools>;
   preferencesSettings(): Promise<PreferencesSettings>;
@@ -128,13 +128,17 @@ function documentKey(value: unknown): DocumentKey {
   return {kind, scope, name};
 }
 
+function revisionOf(value: unknown, kind: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length !== 64 || /[^\da-f]/.test(value)) throw new TypeError(`Invalid ${kind} revision`);
+  return value;
+}
+
 function parseRuleEdit(value: unknown): RuleEdit {
-  const {key, revision, text} = record(value);
+  const {key, revision: rawRevision, text} = record(value);
   const parsed = documentKey(key);
   if (parsed.kind !== 'instructions' && parsed.kind !== 'rules') throw new TypeError('Only rules may be edited');
-  if (revision !== null && (typeof revision !== 'string' || revision.length !== 64 || /[^\da-f]/.test(revision))) {
-    throw new TypeError('Invalid rule revision');
-  }
+  const revision = revisionOf(rawRevision, 'rule');
   if (text !== null && (typeof text !== 'string' || text.includes('\0') || text.length > MAX_RULE_BYTES || utf8.encode(text).length > MAX_RULE_BYTES)) {
     throw new TypeError('Rule text must be at most 256 KiB and contain no NUL');
   }
@@ -238,7 +242,7 @@ export const preferencesRequests = {
   preferencesDocuments: request('preferencesDocuments', 2, ([project, kind]): [string | null, DocumentTab] => [token(project), tab(kind)]),
   preferencesReadDocument: request('preferencesReadDocument', 2, ([project, key]): [string | null, DocumentKey] => [token(project), documentKey(key)]),
   preferencesEditRule: request('preferencesEditRule', 2, ([project, edit]): [string | null, RuleEdit] => [token(project), parseRuleEdit(edit)]),
-  preferencesModelRoles: request('preferencesModelRoles', 0, (): [] => []),
+  preferencesModelRoles: request('preferencesModelRoles', 1, ([revision]): [string | null] => [revisionOf(revision, 'model role')]),
   preferencesEditModelRole: request('preferencesEditModelRole', 1, ([edit]): [ModelRoleEdit] => [modelRoleEdit(edit)]),
   preferencesTools: request('preferencesTools', 0, (): [] => []),
   preferencesSettings: request('preferencesSettings', 0, (): [] => []),

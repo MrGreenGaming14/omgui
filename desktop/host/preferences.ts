@@ -9,7 +9,7 @@ export interface PreferencesNative {
   preferencesDocuments(dataDir: string, project: string | null, tab: string): Promise<string>;
   preferencesReadDocument(dataDir: string, project: string | null, key: string): Promise<string>;
   preferencesEditRule(dataDir: string, project: string | null, edit: string): Promise<string>;
-  preferencesModelRoles(dataDir: string): Promise<string>;
+  preferencesModelRoles(dataDir: string, revision: string | null): Promise<string>;
   preferencesEditModelRole(dataDir: string, edit: string): Promise<void>;
   preferencesTools(dataDir: string): Promise<string>;
   preferencesSettings(dataDir: string): Promise<string>;
@@ -73,7 +73,8 @@ export function registerPreferences(handle: DesktopHandle, native: PreferencesNa
     }
     return nativeJson<PreferencesDocument>(await native.preferencesEditRule(dataDir, projectPath(window, project), JSON.stringify(edit)));
   });
-  handle(requests.preferencesModelRoles, async () => nativeJson<RoleInventory>(await native.preferencesModelRoles(dataDir)));
+  handle(requests.preferencesModelRoles, async (_window, revision) =>
+    nativeJson<RoleInventory | null>(await native.preferencesModelRoles(dataDir, revision)));
   handle(requests.preferencesEditModelRole, (_window, change) => native.preferencesEditModelRole(dataDir, JSON.stringify(change)));
   handle(requests.preferencesTools, async () => nativeJson<ConfiguredTools>(await native.preferencesTools(dataDir)));
   handle(requests.preferencesSettings, async () => nativeJson<PreferencesSettings>(await native.preferencesSettings(dataDir)));

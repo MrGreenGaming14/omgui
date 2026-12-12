@@ -432,6 +432,10 @@ if (process.versions.electron) {
     await run(`modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
     await run(`window.roleForm = () => modelButton('Save model role').form;
       until(() => roleForm().textContent.includes('Invalid retry selector'))`);
+    const beforeProvider = await run('roleHits');
+    await run(`window.modelStamp = 'provider'; tickModels(); settle()`);
+    assert.equal(await run('roleHits'), beforeProvider + 1);
+    assert.match(await run('roleForm().textContent'), /Invalid retry selector/);
     await run(`window.role = {candidates:[], fallbacks:['test/a']}; modelButton('Refresh').click();
       until(() => roleForm().querySelectorAll('textarea')[1]?.value === 'test/a')`);
     await run(`edit(() => type(roleForm().querySelector('textarea'), 'test/draft'));
@@ -448,6 +452,25 @@ if (process.versions.electron) {
     assert.match(await run(`$('#configs').textContent`), /Invalid retry selector/);
     assert.match(await run('roleForm().textContent'), /Invalid retry selector/, 'undo restores the diagnostic even at the original settings revision');
     assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
+    assert.equal(await run(`roleForm().querySelector('textarea').value`), 'test/draft');
+    await run(`modelsFor('first'); window.role = {candidates:[], fallbacks:['test/late']}; settle()`);
+    await run(`window.slowRole = Promise.withResolvers(); modelsFor('first', 'omp', true); until(() => slowRole.started)`);
+    models.hide();
+    await run(`until(() => child.document.hidden)`);
+    const beforeUndo = await run('roleHits');
+    await run(`window.role = {error:'Invalid retry selector'}; window.modelStamp = 'restored'; tickModels(); settle()`);
+    assert.equal(await run('roleHits'), beforeUndo);
+    models.show();
+    await run(`until(() => !child.document.hidden).then(() => { tickModels(); return settle(); })`);
+    await run(`slowRole.resolve(); window.slowRole = null; settle()`);
+    assert.equal(await run('roleHits'), beforeUndo + 1);
+    assert.match(await run(`$('#configs').textContent`), /Invalid retry selector/, 'a validated hit supplies the reopened view');
+    assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
+    assert.equal(await run(`roleForm().querySelector('textarea').value`), 'test/draft');
+    await run(`window.failRole = true; window.modelStamp = 'failed'; tickModels(); until(() => modelButton('Retry'))`);
+    assert.match(await run('child.document.body.textContent'), /role read failed/);
+    await run(`window.failRole = false; window.modelStamp = 'retry'; tickModels(); until(() => !modelButton('Retry'))`);
+    assert.match(await run('roleForm().textContent'), /Invalid retry selector/);
     assert.equal(await run(`roleForm().querySelector('textarea').value`), 'test/draft');
     await run(`window.role = {candidates:[], fallbacks:['test/b']}; window.modelStamp = 'corrected'; tickModels();
       until(() => !roleForm().querySelector('[role=alert]'))`);
@@ -778,6 +801,7 @@ if (process.versions.electron) {
         window.modelButton = label => [...child.document.querySelectorAll('button')].find(button => button.textContent.trim() === label);
         window.modelInput = () => modelButton('Save Codex defaults')?.form.querySelector('input');
         window.roleReads = 0;
+        window.roleHits = 0;
         window.role = {candidates:['test/small'], fallbacks:['test/old']};
         window.roles = (...visible) => edit(() => preview.render(['tile', 'dialog'].map(id =>
           <Activity key={id} mode={visible.includes(id) ? 'visible' : 'hidden'}>
@@ -831,11 +855,14 @@ if (process.versions.electron) {
             }
             return {agents:[{name:session, enabled:true}, {name:session, enabled:false}, {name:'off', enabled:false}]};
           },
-          async preferencesModelRoles() {
+          async preferencesModelRoles(known) {
             window.roleReads++;
+            if (window.failRole) throw Error('role read failed');
             const result = {target:window.roleTarget ?? 'first', roles:[{role:'default', ...window.role}]};
             if (window.customRole) result.roles.push(window.customRole);
+            result.revision = JSON.stringify(result);
             if (window.slowRole && !slowRole.started) { slowRole.started = true; await slowRole.promise; }
+            if (known === result.revision) { window.roleHits++; return null; }
             return result;
           },
           async preferencesEditModelRole({target, role, before, after}) {

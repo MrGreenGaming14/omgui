@@ -21,7 +21,7 @@ import './preferences.css';
 
 const utf8 = new TextEncoder();
 const settingsFeed = remoteFeed(() => window.omgui.preferencesSettings(), 'focus');
-const rolesFeed = remoteFeed(() => window.omgui.preferencesModelRoles());
+const rolesFeed = remoteFeed(() => window.omgui.preferencesModelRoles(null));
 let chosenProject: PreferencesProject | null = null;
 
 function applyPreferences(settings: PreferencesSettings) {
@@ -249,7 +249,7 @@ function newRoleDraft(target: string) {
 }
 
 export function ModelRoles({settings}: {settings?: ModelSettings}) {
-  const [value, setValue] = useState<RoleInventory>();
+  const [value, setValue] = useState<RoleInventory | null>();
   const [error, setError] = useState<string>();
   useEffect(() => rolesFeed.subscribe(setValue, setError), []);
   // A read shared on mount may predate a new settings snapshot, even at equal revisions.
@@ -257,9 +257,11 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
   useEffect(() => {
     if (settings !== lastSettings.current) {
       lastSettings.current = settings;
-      void rolesFeed.refresh();
+      // Publish even a validated hit: a joining Configs view may have no inventory yet.
+      if (value) void rolesFeed.read(async () => await window.omgui.preferencesModelRoles(value.revision) ?? value);
+      else void rolesFeed.refresh();
     }
-  }, [settings]);
+  }, [settings, value]);
   const [role, setRole] = useState('default');
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<{target: string; before: Selectors; candidates: string; fallbacks: string}>();

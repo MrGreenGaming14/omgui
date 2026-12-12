@@ -151,7 +151,7 @@ test('Preferences edits roles and fallbacks even when Models discovery is unavai
   const path = join(agentDir, 'config.yml');
   const before = {candidates: ['test/small'], fallbacks: ['test/other']};
   const after = {candidates: ['test/large:low'], fallbacks: ['test/other', 'test/small']};
-  const read = async () => JSON.parse(await native.preferencesModelRoles(data));
+  const read = async (known = null) => JSON.parse(await native.preferencesModelRoles(data, known));
   const row = inventory => inventory.roles.find(row => row.role === 'default');
   await writeFile(path, 'modelRoles:\n  default: test/small\nretry:\n  fallbackChains:\n    default: [test/other]\n');
   await writeFile(join(dir, 'accepted.json'), JSON.stringify({
@@ -171,19 +171,22 @@ test('Preferences edits roles and fallbacks even when Models discovery is unavai
   assert.equal(receipt.customProviders[0].id, 'local');
   assert.deepEqual(receipt.models, []);
   assert.equal(await readFile(path, 'utf8'), saved);
-  assert.deepEqual(row(await read()), {role: 'default', ...after});
+  const current = await read(initial.revision);
+  assert.deepEqual(row(current), {role: 'default', ...after});
+  assert.equal(await read(current.revision), null);
 });
 
 test('a malformed retry policy blocks only its own role and never supplies an empty Save baseline', unsupported, async t => {
   const {data, dir, agentDir} = await fixture(t);
   const config = join(agentDir, 'config.yml');
-  const read = async () => JSON.parse(await native.preferencesModelRoles(data));
+  const read = async (known = null) => JSON.parse(await native.preferencesModelRoles(data, known));
   const primary = 'modelRoles:\n  default: test/small\n';
   await writeFile(config, primary);
   const {target, roles: builtins} = await read();
   const policies = 'retry:\n  fallbackChains:\n    RESEARCH: ["has space"]\n    legacy.v1: "has space"\n    OTHER: [test/b, test/a]\n';
   await writeFile(config, primary + policies);
-  const {roles: rows} = await read();
+  const {roles: rows, revision} = await read();
+  assert.equal(await read(revision), null);
   assert.deepEqual(rows.filter(row => builtins.some(b => b.role === row.role)), builtins);
   assert.deepEqual(rows.find(row => row.role === 'OTHER'), {role: 'OTHER', candidates: [], fallbacks: ['test/b', 'test/a']});
   for (const role of ['RESEARCH', 'legacy.v1']) {
@@ -199,7 +202,7 @@ test('a malformed retry policy blocks only its own role and never supplies an em
   await edit('default', ['test/small']);
   assert.equal(await readFile(config, 'utf8'), primary.replace('test/small', 'test/large') + policies);
   await writeFile(config, 'modelRoles: [');
-  await assert.rejects(read(), /Read omp config/);
+  await assert.rejects(read(revision), /Read omp config/);
 });
 
 test('only a complete retry at the original config target can be replaced', unsupported, async t => {
@@ -212,16 +215,21 @@ test('only a complete retry at the original config target can be replaced', unsu
   const after = {...before, fallbacks: ['test/b']};
   const policy = chain => `modelRoles:\n  default: test/small\nretry:\n  fallbackChains:\n    RESEARCH: ${chain}\n`;
   const original = policy('[test/a]');
-  const read = async () => JSON.parse(await native.preferencesModelRoles(data));
+  const read = async (known = null) => JSON.parse(await native.preferencesModelRoles(data, known));
   const edit = target => native.preferencesEditModelRole(data, JSON.stringify({target, role, before, after}));
   const accepted = JSON.stringify({'retry.fallbackChains': {value: {RESEARCH: after.fallbacks}}});
   await writeFile(join(dir, 'accepted.json'), accepted);
   await writeFile(join(other.dir, 'accepted.json'), accepted);
   await writeFile(file, original);
-  const {target} = await read();
+  await utimes(file, 1700000000, 1700000000);
+  const {target, revision} = await read();
+  assert.equal(await read(revision), null);
+  await writeFile(file, policy('[test/c]'));
+  await utimes(file, 1700000000, 1700000000);
+  assert.deepEqual((await read(revision)).roles.find(row => row.role === role).fallbacks, ['test/c']);
   for (const chain of ['[test/a, 7]', '[false, test/a]', '7', 'null']) {
     await writeFile(file, policy(chain));
-    const {roles} = await read();
+    const {roles} = await read(revision);
     assert.match(roles.find(row => row.role === role).error, /Read model fallback chain/);
     assert.deepEqual(roles.find(row => row.role === 'default').candidates, ['test/small']);
     await assert.rejects(edit(target), /Read model fallback chain/);
@@ -237,7 +245,7 @@ test('only a complete retry at the original config target can be replaced', unsu
   await writeFile(file, original);
   await writeFile(second, original);
   await writeFile(join(data, 'config.toml'), await readFile(join(other.data, 'config.toml')));
-  const fresh = await read();
+  const fresh = await read(revision);
   assert.notEqual(fresh.target, target);
   assert.deepEqual(fresh.roles.find(row => row.role === role), {role, ...before});
   await assert.rejects(edit(target), /changed on disk/);
@@ -255,8 +263,8 @@ test('Preferences retains the editable fallback after clearing a primary or dele
   const role = 'RESEARCH';
   const assigned = {candidates: ['test/small'], fallbacks: ['test/other']};
   const retryOnly = {...assigned, candidates: []};
-  const read = async () => JSON.parse(await native.preferencesModelRoles(data)).roles.filter(row => row.role === role);
-  const {target} = JSON.parse(await native.preferencesModelRoles(data));
+  const read = async () => JSON.parse(await native.preferencesModelRoles(data, null)).roles.filter(row => row.role === role);
+  const {target} = JSON.parse(await native.preferencesModelRoles(data, null));
   const edit = (before, after) => native.preferencesEditModelRole(data, JSON.stringify({target, role, before, after}));
   const accept = overrides => writeFile(join(dir, 'accepted.json'), JSON.stringify({
     modelRoles: {value: {default: 'test/small', ...overrides}},

@@ -10,6 +10,7 @@ export interface RemoteFeed<T> {
   readonly observed: boolean;
   readonly version: number;
   refresh(): Promise<void>;
+  read(request: () => Promise<T>): Promise<void>;
   commit(started: number, value: T): void | Promise<void>;
   subscribe(accept: View<T>['accept'], report?: View<T>['report'], loading?: View<T>['loading']): () => void;
 }
@@ -36,14 +37,16 @@ export function remoteFeed<T>(load: () => Promise<T>, cadence?: number | 'focus'
     settle();
   }
 
-  async function refresh() {
+  function refresh() { return read(load); }
+
+  async function read(fetch: () => Promise<T>) {
     if (!views.size) return;
     window.clearTimeout(timer);
     const request = ++version;
     reading = true;
     for (const view of views) view.loading?.(true);
     try {
-      const value = await load();
+      const value = await fetch();
       if (request !== version) return;
       publish(value);
     } catch (cause) {
@@ -54,7 +57,7 @@ export function remoteFeed<T>(load: () => Promise<T>, cadence?: number | 'focus'
   }
 
   return {
-    refresh,
+    refresh, read,
     get observed() { return views.size > 0; },
     get version() { return version; },
     // A returned projection supersedes a pending poll. If another reply could

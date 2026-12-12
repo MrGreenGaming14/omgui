@@ -26,6 +26,14 @@ test('rule edits reject oversized UTF-8 text and invalid delete revisions', () =
   assert.deepEqual(requests.preferencesEditRule.parse([project, deletion]), [project, deletion]);
 });
 
+test('role observations accept only a digest or an unconditional read', () => {
+  const parse = requests.preferencesModelRoles.parse;
+  assert.deepEqual(parse([null]), [null]);
+  for (const revision of ['config.yml', 'a'.repeat(63), 'x'.repeat(64)]) {
+    assert.throws(() => parse([revision]), /model role revision/);
+  }
+});
+
 test('role edits require the opaque config target and cannot supply a path instead', () => {
   const selectors = {candidates: [], fallbacks: ['test/a']};
   const edit = {role: 'RESEARCH', before: selectors, after: {...selectors, fallbacks: ['test/b']}};
