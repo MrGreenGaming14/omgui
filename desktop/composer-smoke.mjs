@@ -162,6 +162,43 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
       (suffix ? row.textContent.includes(label) : row.getAttribute('aria-label') === label)), label, suffix);
   const frames = async () => (await readFile(log(), 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 
+  async function compactToolbar(draft = false) {
+    await expectPage(contents, 'chat controls above the box and model controls inside it', ({button, main, sessionPicker, ready}, draft) => {
+      const composer = main.querySelector('.conversation-composer');
+      const fields = composer.querySelector('.session-controls-fields');
+      const mode = sessionPicker('Chat mode');
+      const voice = button('Live voice', main);
+      if (!mode || sessionPicker('Model role') || (!draft && (!voice || voice.innerText.trim()))) return false;
+      const top = [mode, sessionPicker('Permissions'), button('Rules', main), button('Command palette', main)];
+      const bottom = [sessionPicker('Model') ?? fields.querySelector('button')];
+      if (voice) bottom.push(voice);
+      if (ready(mode)) bottom.push(sessionPicker('Effort'));
+      const bounds = composer.getBoundingClientRect();
+      const inRow = (items, above) => {
+        const first = items[0]?.getBoundingClientRect();
+        if (!first) return false;
+        const middle = (first.top + first.bottom) / 2;
+        return items.every(item => {
+          if (!item) return false;
+          const box = item.getBoundingClientRect();
+          return (above ? box.bottom <= bounds.top : composer.contains(item)) &&
+            box.top < middle && middle < box.bottom &&
+            [...item.querySelectorAll('*')].every(child => !child.clientWidth || child.scrollWidth <= child.clientWidth + 1);
+        });
+      };
+      return !composer.querySelector('.session-controls-message')?.innerText.trim() &&
+        fields.scrollWidth <= fields.clientWidth && inRow(top, true) && inRow(bottom, false);
+    }, draft);
+  }
+
+  if (process.argv.includes('--composer-restart')) {
+    await expectPage(contents, 'the saved chat with inactive mode controls', ({hasMessage, ready, sessionPicker, visible}, text) =>
+      hasMessage(text) && visible(sessionPicker('Chat mode')) && !ready(sessionPicker('Chat mode')), reply);
+    await compactToolbar();
+    await capture('composer-reopened');
+    return;
+  }
+
   await expectPage(contents, 'the fresh omp composer', ({harness, ready}) => ready(harness) && /omp/i.test(harness.innerText));
   await control('Model', 'Fixture Reasoner');
   await chooseControl('Effort', 'Medium');
@@ -188,7 +225,12 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
     ready(composer) && main.querySelector('.session-context-project')?.textContent === 'Orchard');
   await control('Model', 'Fixture Reasoner');
   await control('Effort', 'High');
-  await chooseControl('Model role', 'plan');
+  await enterComposer('/role plan');
+  pressKey(contents, 'Tab');
+  await draftIs('/role plan ');
+  pressKey(contents, 'Enter');
+  await draftIs('');
+  await control('Effort', 'Medium');
   await control('Chat mode', 'Normal');
   await chooseControl('Effort', 'High');
   await chooseControl('Chat mode', 'Plan');
@@ -202,11 +244,16 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
   pressKey(contents, 'Escape');
   await expectPage(contents, 'the Rules dialog closed and the project composer visible', ({composer, visible}) =>
     visible(composer) && !document.querySelector('dialog[open][aria-label="Configs"]'));
+  await expectPage(contents, 'a compact effort value without a role picker', ({sessionPicker}) =>
+    !sessionPicker('Model role') && sessionPicker('Effort')?.innerText.trim() === 'High');
+  await compactToolbar(true);
   await capture('composer-project');
   await clickButton(contents, 'Start session', 'main');
   await expectPage(contents, 'the live chat before its first prompt', ({button, main, ready}) =>
     !button('Start session', main) && ready(main.querySelector('[aria-label="Session controls"]')));
   await control('Effort', 'High');
+  await compactToolbar();
+  await capture('composer-live');
   const launches = (await frames()).filter(frame => frame.type === 'launch');
   assert.equal(launches.length, 1, 'Only the requested chat should launch in rpc-ui mode');
   const [launch] = launches;
@@ -272,7 +319,6 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
   pressKey(contents, 'Tab');
   await draftIs('/role smol ');
   pressKey(contents, 'Enter');
-  await control('Model role', 'smol');
   await control('Model', 'Fixture Plain');
   const role = (await chatFrames()).findLast(frame => frame.type === 'set_model');
   assert.equal(role?.role, 'smol');

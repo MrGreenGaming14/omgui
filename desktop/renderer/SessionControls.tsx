@@ -7,7 +7,8 @@ import {Popover} from '@astryxdesign/core/Popover';
 import {Selector, SelectorOption} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SVGProps} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SVGProps} from 'react';
+import {createPortal} from 'react-dom';
 import type {SessionChatMode, SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
 import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
 import {buildModelControlPlan} from './modelIdentity';
@@ -78,13 +79,11 @@ function ControlGlyph({children, ...props}: SVGProps<SVGSVGElement>) {
     strokeLinecap="round" strokeLinejoin="round" {...props}>{children}</svg>;
 }
 
-// Git fork glyph: lucide-static v0.468.0 (ISC).
-function RoleGlyph(props: SVGProps<SVGSVGElement>) {
+function EffortGlyph(props: SVGProps<SVGSVGElement>) {
   return <ControlGlyph {...props}>
-    <circle cx="12" cy="18" r="3" />
-    <circle cx="6" cy="6" r="3" />
-    <circle cx="18" cy="6" r="3" />
-    <path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9M12 12v3" />
+    <path d="M4 19a10 10 0 1 1 16 0H4Z" />
+    <path d="m12 14 5-6" />
+    <circle cx="12" cy="14" r="1" />
   </ControlGlyph>;
 }
 
@@ -94,24 +93,21 @@ function PermissionGlyph(props: SVGProps<SVGSVGElement>) {
   </ControlGlyph>;
 }
 
-type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'hasSearch' | 'renderOption' | 'renderValue'> & {
+type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue'> & {
   value: string;
   onChange: (value: string) => void;
 };
 
-function ControlPicker({label, icon, inheritedLabel, renderValue, named, ...props}: PickerProps & {
+function ControlPicker({label, icon, inheritedLabel, renderValue, ...props}: PickerProps & {
   label: string;
   icon?: ComponentProps<typeof Selector>['startIcon'];
-  named?: boolean;
   inheritedLabel?: string;
 }) {
   return <Selector {...props} label={label} isLabelHidden size="sm" variant="ghost" placement="above"
     containerClassName="session-control-picker" controlClassName="session-control-trigger" startIcon={icon}
     renderValue={props.value === emptyChoice && inheritedLabel
       ? () => <Text as="span" type="inherit" className="session-control-value" maxLines={1}>{inheritedLabel}</Text>
-      : named ? option => <Text as="span" type="inherit" className="session-control-value" maxLines={1}>
-        {label}: {option.label ?? option.value}
-      </Text> : renderValue} />;
+      : renderValue} />;
 }
 
 function ModelEntry({label, model, icon, isOmp, disabled, onSet, onReset}: {
@@ -175,7 +171,6 @@ export interface ComposerControlAccess {
   role: string | null;
   effort: string | null;
   efforts: readonly string[];
-  effortUnavailable: string | null;
   disabled: boolean;
   select: (kind: ControlKind, value: string, modelEffort?: string) => Promise<boolean>;
 }
@@ -188,6 +183,7 @@ interface ControlsProps {
   onControlAccess?: (access: ComposerControlAccess | undefined) => void;
   onModelReady: (ready: boolean) => void;
   chooseProjectModel?: () => void;
+  settingsHost: HTMLElement;
   voiceTrigger?: ReactNode;
 }
 
@@ -197,7 +193,7 @@ export function SessionControls(props: ControlsProps) {
   return <Controls key={JSON.stringify([session, harness, session ? null : project])} {...props} />;
 }
 
-function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, voiceTrigger}: ControlsProps) {
+function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, settingsHost, voiceTrigger}: ControlsProps) {
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState('');
@@ -296,14 +292,8 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const mode = (isDraft ? draft?.mode : state?.mode) ?? state?.mode ?? 'normal';
   const planUnavailable = state?.planUnavailable ?? (isDraft && state?.planRequiresAsk &&
     (draft?.permission ?? state.permission) !== 'always-ask' ? 'Choose Ask first access to use Plan mode' : null);
-  const supportedEfforts = effectiveModel ? state?.models.find(row => row.id === effectiveModel)?.efforts ?? noEfforts : noEfforts;
-  const effortUnavailable = !state ? null
-    : !state.effortSupported ? 'This harness does not offer effort selection.'
-    : (!isDraft && !state.bound) || (isDraft && state.harness !== 'omp') ? 'Start or resume the session to change effort.'
-    : !effectiveModel ? 'Choose a model to see its effort levels.'
-    : !supportedEfforts.length ? 'The selected model does not report adjustable effort levels.'
-    : null;
-  const efforts = effortUnavailable ? noEfforts : supportedEfforts;
+  const efforts = state?.effortSupported && effectiveModel && (isDraft ? state.harness === 'omp' : state.bound)
+    ? state.models.find(row => row.id === effectiveModel)?.efforts ?? noEfforts : noEfforts;
   const shownEffort = isDraft ? draft?.effort ?? (role ? roleModel?.effort : effectiveModel === state?.model ? state?.effort : undefined) : state?.effort;
   const effort = shownEffort && efforts.includes(shownEffort) ? shownEffort : null;
   const disabled = changing || loading;
@@ -363,8 +353,8 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   }, [session, harness, project, disabled, efforts, effectiveModel, planUnavailable, mode, state, applySelection]);
 
   const controlAccess = useMemo((): ComposerControlAccess | undefined => state && ({
-    session, project, state, model: effectiveModel, role, effort, efforts, effortUnavailable, disabled, select: change,
-  }), [session, project, state, effectiveModel, role, effort, efforts, effortUnavailable, disabled, change]);
+    session, project, state, model: effectiveModel, role, effort, efforts, disabled, select: change,
+  }), [session, project, state, effectiveModel, role, effort, efforts, disabled, change]);
   useLayoutEffect(() => { onControlAccess?.(controlAccess); }, [controlAccess, onControlAccess]);
   useLayoutEffect(() => () => { onControlAccess?.(undefined); }, [onControlAccess]);
   const hasReset = Boolean(session && state?.modelPending);
@@ -379,7 +369,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     }));
     return {plan, options};
   }, [state, draft, isDraft, needsModel, hasReset]);
-  const roleDescription = 'Chooses a model and effort. Does not restrict tools; use Chat mode to plan.';
   const permissionList = useMemo(() => {
     if (!state) return;
     const permission = isDraft ? draft?.permission : state.permission;
@@ -392,10 +381,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   }, [state, draft?.permission, isDraft]);
 
   const resetModel = session && state?.modelPending ? () => void applySelection(session, {kind: 'resetModel'}) : undefined;
-  const roles = state ? state.roles.map(name => ({value: name, label: name, description: roleDescription})) : [];
-  if (state && role && !state.roles.includes(role)) roles.unshift({value: role, label: role, description: roleDescription});
-  if (state) roles.unshift({value: emptyChoice, label: 'No role', description: 'Choose the model directly.'});
-  const showRole = Boolean(state && (roles.length > 1 || state.harness === 'omp'));
   const showModel = Boolean(state && modelControls && (modelControls.plan.hasModels || state.modelUnavailable || resetModel));
   const showPermissions = Boolean(state && (state.delegatedAccess || state.permissions.length > 0));
 
@@ -406,7 +391,8 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         onSet={value => void change('model', value)} onReset={resetModel} />
     ) : showModel ? (
       <ControlPicker key="model" label="Model" icon={modelMark(modelControls.plan.activeBrand)} hasSearch={modelControls.plan.hasSearch}
-        value={model ?? emptyChoice} options={modelControls.options} inheritedLabel={modelControls.plan.inheritedModel}
+        value={model ?? emptyChoice} options={modelControls.options}
+        inheritedLabel={isDraft && role ? modelControls.plan.manualLabel : modelControls.plan.inheritedModel}
         isDisabled={disabled || (!modelControls.plan.hasModels && !resetModel)}
         renderOption={option => <SelectorOption icon={option.icon}
           label={modelControls.plan.displayLabels.get(option.value) ?? option.label ?? option.value}
@@ -418,16 +404,8 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     ) : null
   ) : null;
 
-  const roleControl = state && showRole ? (
-    <ControlPicker key="role" label="Model role" named icon={RoleGlyph} value={role ?? emptyChoice} options={roles}
-      isDisabled={disabled || roles.length < 2} onChange={value => {
-        if (isDraft || (value && value !== emptyChoice)) void change('role', value ?? undefined);
-        else if (model) void change('model', model);
-      }} />
-  ) : null;
-
   const modeControl = state && (
-    <ControlPicker key="mode" label="Chat mode" named value={mode}
+    <ControlPicker key="mode" label="Chat mode" value={mode}
       options={[
         {value: 'normal', label: 'Normal', description: 'Use the selected tool permissions.'},
         ...(!planUnavailable || mode === 'plan' ? [{value: 'plan', label: 'Plan', description: state.planRequiresAsk
@@ -435,12 +413,13 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
           : 'Use the harness’s planning mode before making changes.'}] : []),
       ]}
       isDisabled={disabled || Boolean(planUnavailable && (mode !== 'plan' || !state.bound || state.delegatedAccess))}
+      disabledMessage={planUnavailable ?? undefined}
       onChange={value => void change('mode', value)} />
   );
   const effortOptions = efforts.map(value => ({value, label: effortLabel(value)}));
   if (!effort) effortOptions.unshift({value: emptyChoice, label: 'Default'});
-  const effortControl = state && !effortUnavailable && (
-    <ControlPicker key="effort" label="Effort" named value={effort ?? emptyChoice} options={effortOptions}
+  const effortControl = efforts.length > 0 && (
+    <ControlPicker key="effort" label="Effort" icon={EffortGlyph} value={effort ?? emptyChoice} options={effortOptions}
       isDisabled={disabled} onChange={value => void change('effort', value)} />
   );
 
@@ -459,15 +438,15 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
 
   return (
     <VStack gap={1} className="session-controls" role="group" aria-label="Session controls" aria-busy={disabled}>
+      {state && createPortal(
+        <HStack gap={1} vAlign="center" wrap="wrap" className="session-controls-fields" aria-busy={disabled}>
+          {modeControl}
+          {permissionsControl}
+        </HStack>, settingsHost)}
       <HStack key="fields" gap={1} vAlign="center" className="session-controls-fields">
         {modelControl}
-        {roleControl}
-        {modeControl}
         {effortControl}
-        <HStack key="permissions-voice" gap={1} vAlign="center" wrap="nowrap" className="session-control-permissions-voice">
-          {permissionsControl}
-          <Fragment key="voice">{voiceTrigger}</Fragment>
-        </HStack>
+        {voiceTrigger}
       </HStack>
       {readError && !state && (
         <VStack key="read-error" gap={2} hAlign="start" className="session-controls-error">
@@ -478,8 +457,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       )}
       <VStack key="message" role="status" gap={1} className="session-controls-message">
         {actionMessage && <Text type="supporting" data-error={actionMessage.error}>{actionMessage.text}</Text>}
-        {state?.effortSupported && effortUnavailable && <Text type="supporting">Effort: {effortUnavailable}</Text>}
-        {planUnavailable && <Text type="supporting">Plan mode: {planUnavailable}.</Text>}
       </VStack>
       {state && modelControls && needsModel && (
         <HStack key="needs-model" gap={1} wrap="wrap" className="session-controls-needs-model">
