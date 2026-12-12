@@ -339,9 +339,17 @@ async fn start_with_close(app: &Application, adapter: ScriptedAdapter, config: S
 }
 
 #[tokio::test]
-async fn cancelled_first_poll_recovers_only_preexisting_done_before_ordered_plan_reviews() {
+async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_it() {
     use omgui_core::{Draft, Role};
-    for preexisting in [false, true] {
+    use TurnStatus::{Done, Running};
+    // First completion encoding, pre-bind seed, post-bind status filler, competing completion.
+    for (initial, preexisting, filler, second) in [
+        (Running, true, 0, false),
+        (Running, false, 0, true),
+        (Done, false, 0, false),
+        (Done, false, 0, true),
+        (Done, false, 4096, true),
+    ] {
         let (data, app) = application();
         let id = "seed";
         let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
@@ -350,21 +358,25 @@ async fn cancelled_first_poll_recovers_only_preexisting_done_before_ordered_plan
         let dom = writer.with_dom(Dom::clone);
         omgui_session::plan::begin(&dom, writer.as_ref()).unwrap();
         let root = dom.root().unwrap().id;
-        let complete = |text| {
-            let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+        let complete = |text, status| {
+            let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
             writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
-            writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+            if status == Running { writer.commit(Draft::set(turn, attr::STATUS, Done)).unwrap(); }
         };
-        if preexisting { complete("first"); }
+        if preexisting { complete("first", initial); }
         let mut feed = app.subscribe();
         app.bind(id, Arc::from(running)).unwrap();
-        let close = app.request_close(id).unwrap();
-        tokio::task::yield_now().await;
-        drop(close);
-        if !preexisting {
-            complete("first");
-            complete("second");
+        if initial == Running {
+            let close = app.request_close(id).unwrap();
+            tokio::task::yield_now().await;
+            drop(close);
         }
+        if filler > 0 {
+            let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap().node;
+            for _ in 0..filler { writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
+        }
+        if !preexisting { complete("first", initial); }
+        if second { complete("second", Running); }
         let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
         assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "first");
         approve_plan(&app, id, review).await;

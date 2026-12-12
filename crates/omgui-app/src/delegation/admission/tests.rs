@@ -487,18 +487,19 @@ async fn task_budget_defers_programs_until_their_smaller_reservation_fits() {
     task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
     let root = app.open_jam("parent").unwrap();
     app.set_jam_permissions(&root, "full");
-    let source = "[[node]]\nid = 'gate'\nrun = 'touch ran'\noutcomes = ['pass', 'fail']\n";
+    let source = "[[node]]\nid = 'gate'\nrun = 'echo $JAM_NODE >> ran'\noutcomes = ['pass', 'fail']\n";
     let id = app.apply_jam_graph(&root, None, source, false, Some(&[])).unwrap();
     let output = dir.path().join("ran");
     assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
     assert_eq!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.as_deref(), Some("host capacity"));
     assert!(!output.exists());
-    let edited = source.replace("touch ran", "touch replacement");
+    let edited = source.replace("echo $JAM_NODE >> ran", "touch replacement");
     app.apply_jam_graph(&root, Some(&id), &edited, false, Some(&[])).unwrap();
     assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
 
     task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
-    until(|| output.exists().then_some(())).await;
+    until(|| (app.jam_run(&root, &id).unwrap().nodes[0].state == omgui_jam::run::NodeState::Done).then_some(())).await;
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "gate\n");
     assert!(!dir.path().join("replacement").exists());
     assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
     app.shutdown().await.unwrap();
@@ -507,6 +508,12 @@ async fn task_budget_defers_programs_until_their_smaller_reservation_fits() {
 #[cfg(unix)]
 #[tokio::test]
 async fn deferred_program_that_cannot_start_holds_its_run() {
+    check_deferred_fault(false, "missing-jam-program").await;
+    check_deferred_fault(true, "no working directory").await;
+}
+
+#[cfg(unix)]
+async fn check_deferred_fault(missing_directory: bool, detail: &str) {
     use omgui_jam::run::{FaultKind, NodeState, RunStatus};
 
     let dir = tempfile::tempdir().unwrap();
@@ -520,6 +527,11 @@ async fn deferred_program_that_cannot_start_holds_its_run() {
     let queued = app.jam_run(&root, &id).unwrap();
     assert_eq!(queued.nodes[0].waiting.as_deref(), Some("host capacity"));
     assert!(queued.incidents.is_empty());
+    if missing_directory {
+        let writer = app.library().live("parent").unwrap().writer;
+        let session = writer.with_dom(|dom| dom.root().unwrap().id);
+        writer.commit(Draft::set(session, attr::CWD, "")).unwrap();
+    }
 
     task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
     let run = until(|| {
@@ -530,7 +542,7 @@ async fn deferred_program_that_cannot_start_holds_its_run() {
     assert_eq!(run.nodes[0].state, NodeState::Faulted);
     assert!(run.nodes[0].waiting.is_none());
     assert_eq!(run.incidents[0].kind, FaultKind::ProgramDidNotStart);
-    assert!(run.incidents[0].detail.contains("missing-jam-program"));
+    assert!(run.incidents[0].detail.contains(detail));
     assert!(run.incidents[0].resolution.is_none());
     app.shutdown().await.unwrap();
 }

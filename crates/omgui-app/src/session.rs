@@ -1156,35 +1156,54 @@ struct Revision {
     seq: u64,
     decisions: bool,
     removed: bool,
-    reviews: Vec<NodeId>,
+    reviews: Vec<Review>,
     replay: Option<(u64, u64)>,
+}
+
+// Only status transitions trigger the advisor. A turn inserted complete can
+// supply a Plan without a later transition, including in the replay tail.
+enum Review {
+    Plan(NodeId),
+    Status(NodeId),
+}
+
+impl Review {
+    fn inserted(patch: &Patch) -> Option<Self> {
+        match &patch.op {
+            Op::Insert { kind: ElementKind::Decision, .. } => Some(Self::Plan(patch.node)),
+            Op::Insert { kind: ElementKind::Turn, attrs, .. }
+                if attrs.get(attr::STATUS)?.as_str() == Some(TurnStatus::Done.as_str()) => Some(Self::Plan(patch.node)),
+            _ => None,
+        }
+    }
 }
 
 impl Revision {
     fn apply(&mut self, dom: &Dom, patch: &Patch) {
         self.seq = patch.seq;
         let review = match &patch.op {
-            Op::Insert { kind: ElementKind::Decision, .. } => {
-                self.decisions = true;
-                true
+            Op::Insert { kind, .. } => {
+                self.decisions |= *kind == ElementKind::Decision;
+                Review::inserted(patch)
             }
             Op::Set { name, .. } => {
                 let kind = dom.get(patch.node).map(|node| node.kind);
                 self.decisions |= kind == Some(ElementKind::Decision)
                     || kind == Some(ElementKind::Session) && name == attr::DELEGATED_ACCESS;
-                name == attr::STATUS && matches!(kind, Some(ElementKind::Turn | ElementKind::Decision))
+                (name == attr::STATUS && matches!(kind, Some(ElementKind::Turn | ElementKind::Decision)))
+                    .then_some(Review::Status(patch.node))
             }
             Op::Remove => {
                 self.removed = true;
-                false
+                None
             }
-            _ => false,
+            _ => None,
         };
-        if !review { return; }
+        let Some(review) = review else { return; };
         // Only Plan and advisor triggers need ordering. Never drop one on lag:
         // the durable journal owns the tail beyond this bounded prefix.
         if self.reviews.len() < 4096 {
-            self.reviews.push(patch.node);
+            self.reviews.push(review);
         } else {
             self.replay.get_or_insert((patch.seq, patch.seq)).1 = patch.seq;
         }
@@ -1225,8 +1244,8 @@ impl BindingObserver {
                 if !self.current(&app).await { return; }
                 app.rescan_decisions(&self.id, &self.decisions);
             }
-            for node in batch.reviews {
-                self.review(&app, node).await;
+            for review in batch.reviews {
+                self.review(&app, review).await;
             }
             if let Some((from, through)) = batch.replay
                 && let Err(error) = self.replay(&app, from, through).await
@@ -1271,10 +1290,11 @@ impl BindingObserver {
         }
     }
 
-    async fn review(&self, app: &Application, node: NodeId) {
+    async fn review(&self, app: &Application, review: Review) {
+        let (Review::Plan(node) | Review::Status(node)) = review;
         if !self.current(app).await { return; }
         observe_plan(app, &self.id, &self.running, &self.writer, node).await;
-        if self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
+        if matches!(review, Review::Status(_)) && self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
             && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
         {
             app.observe_advisor(&self.id, &self.running, &self.writer, node);
@@ -1287,11 +1307,11 @@ impl BindingObserver {
         let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
         for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
             let patch = patch?;
-            if matches!(patch.op, Op::Insert { kind: ElementKind::Decision, .. })
-                || matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS)
-            {
-                self.review(app, patch.node).await;
-            }
+            let review = match &patch.op {
+                Op::Set { name, .. } if name == attr::STATUS => Some(Review::Status(patch.node)),
+                _ => Review::inserted(&patch),
+            };
+            if let Some(review) = review { self.review(app, review).await; }
         }
         Ok(())
     }

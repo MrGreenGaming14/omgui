@@ -144,7 +144,7 @@ pub(super) fn start(app: &mut Runtime, key: &Key, exec: Exec) -> Effects {
     match authorized(app, key, &exec) {
         Ok((invocation, by)) => admit(app, key, exec, invocation, by),
         Err(Unauthorized::Approval(invocation)) => hold(app, key, &exec.path, &invocation),
-        Err(Unauthorized::Directory(error)) => spawn(app, key, exec, Err(error)),
+        Err(Unauthorized::Directory(error)) => spawn(app, key, exec.path, exec.main, Err(error)),
     }
 }
 
@@ -169,10 +169,11 @@ fn admit(app: &mut Runtime, key: &Key, exec: Exec, invocation: ResolvedInvocatio
         return Effects::none(); // The run driver wakes the shared queue after applying its actions.
     }
     app.state.admission.launched_direct();
-    dispatch(app, key, exec, invocation, by)
+    let program = Program { invocation, label: exec.label, env: exec.env, timeout_ms: exec.timeout_ms };
+    dispatch(app, key, exec.path, exec.main, program, by)
 }
 
-pub(crate) fn launch_queued(app: &mut Runtime, key: &Key, path: &str) -> Attempt {
+pub(crate) fn launch_queued(app: &mut Runtime, key: &Key, path: &mut String) -> Attempt {
     let Some(run) = runner::run(app, key) else { return Attempt::Done(Effects::none()); };
     let Some(exec) = run.running_exec(path) else { return Attempt::Done(Effects::none()); };
     if run.status == RunStatus::Paused { return Attempt::Retry(Effects::none()); }
@@ -182,13 +183,14 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: &Key, path: &str) -> Attempt
             Attempt::Retry(Effects::none())
         }
         Ok((invocation, by)) => {
-            let exec = exec.clone();
-            Attempt::Launched(dispatch(app, key, exec, invocation, by))
+            let program = Program { invocation, label: exec.label.clone(), env: exec.env.clone(), timeout_ms: exec.timeout_ms };
+            let main = exec.main.clone();
+            Attempt::Launched(dispatch(app, key, std::mem::take(path), main, program, by))
         }
         Err(Unauthorized::Approval(invocation)) => Attempt::Done(hold(app, key, path, &invocation)),
         Err(Unauthorized::Directory(error)) => {
-            let exec = exec.clone();
-            Attempt::Done(spawn(app, key, exec, Err(error)))
+            let main = exec.main.clone();
+            Attempt::Done(spawn(app, key, std::mem::take(path), main, Err(error)))
         }
     }
 }
@@ -206,22 +208,29 @@ fn hold(app: &mut Runtime, key: &Key, path: &str, invocation: &ResolvedInvocatio
     task
 }
 
-fn dispatch(app: &mut Runtime, key: &Key, exec: Exec, invocation: ResolvedInvocation, by: &str) -> Effects {
-    let status = runner::advance(app, key, |run| {
-        run.program_dispatched(&exec.path, &invocation);
-        run.program_approved(&exec.path, by);
-        Vec::new()
-    });
-    Effects::batch([status, spawn(app, key, exec, Ok(invocation))])
+struct Program {
+    invocation: ResolvedInvocation,
+    label: String,
+    env: Vec<(String, String)>,
+    timeout_ms: u64,
 }
 
-fn spawn(app: &mut Runtime, key: &Key, exec: Exec, invocation: Result<ResolvedInvocation, String>) -> Effects {
+fn dispatch(app: &mut Runtime, key: &Key, path: String, main: String, program: Program, by: &str) -> Effects {
+    let status = runner::advance(app, key, |run| {
+        run.program_dispatched(&path, &program.invocation);
+        run.program_approved(&path, by);
+        Vec::new()
+    });
+    Effects::batch([status, spawn(app, key, path, main, Ok(program))])
+}
+
+fn spawn(app: &mut Runtime, key: &Key, path: String, main: String, program: Result<Program, String>) -> Effects {
     let programs = &mut app.state.jam.exec;
     programs.generation += 1;
-    let launch = Launch { address: (key.clone(), exec.path), generation: programs.generation };
+    let launch = Launch { address: (key.clone(), path), generation: programs.generation };
     let (cancel, stopped) = oneshot::channel();
     programs.running.insert(launch.address.clone(), Running {
-        generation: launch.generation, cancel, main: exec.main, status: None,
+        generation: launch.generation, cancel, main, status: None,
     });
     let (status, statuses) = watch::channel(None);
     let progress = launch.clone();
@@ -237,8 +246,8 @@ fn spawn(app: &mut Runtime, key: &Key, exec: Exec, invocation: Result<ResolvedIn
             biased;
             _ = stopped => return,
             result = async {
-                match invocation {
-                    Ok(invocation) => process(&invocation, &exec.label, &exec.env, exec.timeout_ms, &status).await,
+                match program {
+                    Ok(Program { invocation, label, env, timeout_ms }) => process(&invocation, &label, &env, timeout_ms, &status).await,
                     Err(err) => ProcessResult::fault(err),
                 }
             } => result,

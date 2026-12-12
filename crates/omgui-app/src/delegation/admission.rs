@@ -171,8 +171,8 @@ pub(crate) fn drive(app: &mut Runtime) -> Effects {
         let reading = app.state.admission.read();
         let queue = &mut app.state.admission;
         if index >= queue.entries.len() || queue.blocked(reading) { break; }
-        let entry = queue.entries.remove(index).unwrap();
-        let attempt = match &entry {
+        let mut entry = queue.entries.remove(index).unwrap();
+        let attempt = match &mut entry {
             Entry::Delegate { id, parent, call, args } => super::resume_delegate(app, id, parent, *call, args),
             Entry::Review(id) => launch_review::resume(app, id),
             Entry::Agent { key, path } => jam::runner::launch_queued(app, key, path),
