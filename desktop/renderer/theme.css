@@ -186,7 +186,7 @@
 [data-omgui-theme] [data-image-color='5'] { --prompt-image-color: var(--omgui-color-chip-5, var(--color-text-pink)); }
 
 /* The profile's explicit reading width has priority over a theme's default. */
-[data-omgui-theme] :is(.composer-area, .pane-session-title) {
+[data-omgui-theme] .pane-session-title {
   inline-size: min(100%, var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
 }
 [data-omgui-theme] .astryx-dialog .session-sidebar { inline-size: min(100%, var(--omgui-layout-nav-width, 100%)); }
