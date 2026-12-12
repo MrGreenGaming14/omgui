@@ -548,7 +548,7 @@ impl Application {
         let prompts = PromptQueue::default();
         let observer = BindingObserver {
             id: id.to_owned(), running: running.clone(), writer: writer.clone(),
-            decisions: decisions.clone(), changed: prompts.changed.clone(),
+            decisions: decisions.clone(), changed: prompts.changed.clone(), submitted: false,
         };
         let task = tokio::spawn(observer.run(Arc::downgrade(&self.0), seq, completed, revisions, ready));
         let exit_observer = {
@@ -1163,7 +1163,10 @@ struct Revision {
 #[derive(Default)]
 struct Replay {
     controls: Option<(u64, u64)>,
-    // One position per ready turn, not per edit. Review reads the live text.
+    // A denial can suspend observation and change which text is live. Keep
+    // the first opportunity per turn on each side of a decision, not per edit.
+    last_decision: u64,
+    earlier: Vec<(NodeId, u64)>,
     ready: HashMap<NodeId, u64>,
 }
 
@@ -1216,7 +1219,12 @@ impl Revision {
         } else {
             let tail = self.replay.get_or_insert_with(Replay::default);
             if let Review::Plan(turn) | Review::Status(turn) = review {
-                tail.ready.entry(turn).or_insert(self.seq);
+                let first = tail.ready.entry(turn).or_insert(self.seq);
+                if *first < tail.last_decision {
+                    tail.earlier.push((turn, std::mem::replace(first, self.seq)));
+                }
+            } else if matches!(review, Review::Decision(_)) {
+                tail.last_decision = self.seq;
             }
             if !matches!(review, Review::Plan(_)) {
                 tail.controls.get_or_insert((self.seq, self.seq)).1 = self.seq;
@@ -1240,10 +1248,12 @@ struct BindingObserver {
     writer: Arc<SessionWriter>,
     decisions: Arc<DecisionWatch>,
     changed: Arc<Notify>,
+    // A replacement step would be newer than every turn in this batch.
+    submitted: bool,
 }
 
 impl BindingObserver {
-    async fn run(self, inner: Weak<crate::Inner>, seq: u64, completed: Option<NodeId>,
+    async fn run(mut self, inner: Weak<crate::Inner>, seq: u64, completed: Option<NodeId>,
         mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>)
     {
         if ready.await.is_err() { return; }
@@ -1259,6 +1269,7 @@ impl BindingObserver {
                 if !self.current(&app).await { return; }
                 app.rescan_decisions(&self.id, &self.decisions);
             }
+            self.submitted = false;
             for review in batch.reviews {
                 self.review(&app, review).await;
             }
@@ -1293,7 +1304,7 @@ impl BindingObserver {
         self.changed.notify_one();
     }
 
-    async fn reconcile_plan(&self, app: &Application, completed: Option<NodeId>) {
+    async fn reconcile_plan(&mut self, app: &Application, completed: Option<NodeId>) {
         let Some(reg) = app.registered(self.running.harness()) else { return; };
         let approvals = self.writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return Vec::new(); }
@@ -1307,7 +1318,12 @@ impl BindingObserver {
         }
     }
 
-    async fn review(&self, app: &Application, review: Review) {
+    async fn review(&mut self, app: &Application, review: Review) {
+        let review = match review {
+            Review::Plan(_) if self.submitted => return,
+            Review::Status(node) if self.submitted => Review::Advisor(node),
+            other => other,
+        };
         let (Review::Plan(node) | Review::Decision(node) | Review::Status(node) | Review::Advisor(node)) = review;
         if !self.current(app).await { return; }
         if !matches!(review, Review::Advisor(_)) { observe_plan(app, self, node).await; }
@@ -1319,18 +1335,23 @@ impl BindingObserver {
         }
     }
 
-    async fn replay(&self, app: &Application, Replay { controls, ready }: Replay) -> Result<()> {
+    async fn replay(&mut self, app: &Application, Replay { controls, ready, earlier, .. }: Replay) -> Result<()> {
         // Only decision and advisor triggers need the journal. Merge the writer's
         // first-ready positions outside its lock, Plan before advisor on a tie.
-        let mut turns: Vec<_> = ready.into_iter().collect();
-        turns.sort_unstable_by_key(|&(_, seq)| seq);
+        let mut turns = earlier;
+        if self.submitted {
+            turns.clear();
+        } else {
+            turns.extend(ready);
+            turns.sort_unstable_by_key(|&(_, seq)| seq);
+        }
         let mut turns = turns.into_iter().peekable();
         if let Some((from, through)) = controls {
             // A close reservation can start during the last prefix answer.
             let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
             for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
                 let patch = patch?;
-                while let Some((turn, _)) = turns.next_if(|&(_, seq)| seq <= patch.seq) {
+                while !self.submitted && let Some((turn, _)) = turns.next_if(|&(_, seq)| seq <= patch.seq) {
                     self.review(app, Review::Plan(turn)).await;
                 }
                 let review = match &patch.op {
@@ -1346,13 +1367,14 @@ impl BindingObserver {
             }
         }
         for (turn, _) in turns {
+            if self.submitted { break; }
             self.review(app, Review::Plan(turn)).await;
         }
         Ok(())
     }
 }
 
-async fn observe_plan(app: &Application, observer: &BindingObserver, event: NodeId) {
+async fn observe_plan(app: &Application, observer: &mut BindingObserver, event: NodeId) {
     let BindingObserver { id, running, writer, .. } = observer;
     let Some(reg) = app.registered(running.harness()) else { return; };
     let (denial, done) = writer.with_dom(|dom| {
@@ -1380,8 +1402,11 @@ async fn observe_plan(app: &Application, observer: &BindingObserver, event: Node
             if event <= step { return None; }
             Some((root, step, plan::plan_text(dom, event)?.to_owned()))
         });
-        if let Some((root, step, text)) = review && let Err(error) = plan::submit(writer.as_ref(), root, step, &text) {
-            app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg });
+        if let Some((root, step, text)) = review {
+            match plan::submit(writer.as_ref(), root, step, &text) {
+                Ok(_) => observer.submitted = true,
+                Err(error) => app.publish(AppEvent::Problem { session: id.to_owned(), message: error.msg }),
+            }
         }
     }
 }

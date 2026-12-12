@@ -529,6 +529,78 @@ async fn removing_the_trigger_message_keeps_the_ready_turn_in_order() {
 }
 
 #[tokio::test]
+async fn plan_readiness_follows_each_patch_of_an_atomic_batch() {
+    use omgui_core::{Draft, Role};
+    use TurnStatus::{Done, Running};
+    for batch in [false, true] {
+        for append in [false, true] {
+            let (data, app) = application();
+            let id = "batch";
+            let mut feed = app.subscribe();
+            app.start("scripted", plan_config(&data, id, Some(SessionMode::Plan))).await.unwrap();
+            let writer = app.library().live(id).unwrap().writer;
+            let root = writer.with_dom(|dom| dom.root().unwrap().id);
+            let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+            let message = |parent, text| Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text);
+            let (drafts, expected) = if append {
+                let m = writer.commit(message(turn(Done), "")).unwrap().node;
+                (vec![Draft::append(m, "x"), Draft::append(m, "y")], "xy")
+            } else {
+                let (a, b) = (turn(Running), turn(Running));
+                (vec![message(a, "A"), message(b, "B"), Draft::set(b, attr::STATUS, Done), Draft::set(a, attr::STATUS, Done)], "B")
+            };
+            let through = writer.seq();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
+            }).await.unwrap();
+            if batch {
+                writer.commit_batch_if_revision(through, drafts).unwrap();
+            } else {
+                for draft in drafts { writer.commit(draft).unwrap(); }
+            }
+            let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+            assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, expected);
+            app.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_paused_denial_preserves_the_next_ready_position_of_an_unsubmitted_turn() {
+    use omgui_core::{Draft, Role};
+    use TurnStatus::{Cancelled, Done};
+    for before in [0, 4095, 4096] {
+        let (data, app) = application();
+        let id = "retry";
+        let mut feed = app.subscribe();
+        let (_, close) = start_with_close(&app, ScriptedAdapter::new("scripted"), plan_config(&data, id, Some(SessionMode::Plan))).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+        }).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+        let message = |text| writer.commit(Draft::insert(turn(Done), ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        let filler = turn(Cancelled);
+        for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
+        let m = message("A1");
+        let attrs = [(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+            (attr::OPTIONS, Value::List(vec![answer::DENY.into()])), (attr::REQUEST_ID, "deny".into())];
+        writer.commit(Draft::insert(filler, ElementKind::Decision, attrs, "blocked")).unwrap();
+        writer.commit(Draft::set_text(m, "A2")).unwrap();
+        message("B");
+        writer.commit(Draft::set_text(m, "")).unwrap();
+        if before == 4095 { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
+        let close = tokio::time::timeout(Duration::from_secs(2), close).await.unwrap().unwrap();
+        writer.commit(Draft::set_text(m, "A3")).unwrap();
+        drop(close);
+        let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+        assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A3");
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;

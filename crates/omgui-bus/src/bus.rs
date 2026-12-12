@@ -141,10 +141,20 @@ impl SessionWriter {
             .collect::<Result<Vec<_>>>()?;
         if patches.is_empty() { return Ok(()); }
         inner.persist.append_batch(&patches).context("journal batch write")?;
+        inner.persist.applied(&dom);
+        // Observers need the DOM at each patch, but nothing may escape before
+        // the atomic append succeeds. Advance the old DOM only for watched
+        // intermediate revisions; the validated DOM supplies the final one.
+        let mut patches = patches.into_iter();
+        let last = patches.next_back().expect("nonempty batch");
+        for patch in patches {
+            if !inner.observers.is_empty() {
+                inner.dom.apply(&patch).expect("batch validated against this revision");
+            }
+            inner.publish(patch);
+        }
         inner.dom = dom;
-        let Inner { persist, dom, .. } = &mut *inner;
-        persist.applied(dom);
-        for patch in patches { inner.publish(patch); }
+        inner.publish(last);
         Ok(())
     }
 

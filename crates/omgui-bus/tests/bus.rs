@@ -205,7 +205,10 @@ async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches
     let (_dir, store, _) = store(0, &[]);
     let writer = journal_writer(Arc::new(store.open("s").unwrap()));
     for i in 0..3 { writer.commit(draft(i)).unwrap(); }
-    let (seed, mut changes) = writer.watch(Dom::seq, |seqs: &mut Vec<u64>, _, patch| seqs.push(patch.seq));
+    let (seed, mut changes) = writer.watch(Dom::seq, |seqs: &mut Vec<u64>, dom, patch| {
+        assert_eq!(dom.seq(), patch.seq);
+        seqs.push(patch.seq);
+    });
     let (mut replica, mut peer) = writer.subscribe(Policy::every_patch(4));
     assert_eq!(seed, replica.seq());
     writer.commit_batch_if_revision(seed, [draft(3), draft(4)]).unwrap();
