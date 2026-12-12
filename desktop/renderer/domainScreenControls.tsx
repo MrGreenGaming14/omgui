@@ -19,15 +19,17 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
   useEffect(() => {
     let active = true;
     let reading = false;
+    // A stamp can skip polling, never the first visible load or an explicit Reload.
+    let checkStamp = false;
     // The portal can move between documents even while a request is in flight.
     const visible = () => !poll || poll.current?.ownerDocument.hidden === false;
-    async function read(background: boolean) {
+    async function read() {
       if (reading || !visible()) return;
       reading = true;
       const started = generation.current;
       const isCurrent = () => active && started === generation.current && visible();
       try {
-        if (background && stamp && (revision.current === await stamp() || !isCurrent())) return;
+        if (checkStamp && stamp && (revision.current === await stamp() || !isCurrent())) return;
         const request = load(isCurrent);
         if (!request) return; // Another reader is still busy; leave the current value and error alone.
         const next = await request;
@@ -35,13 +37,13 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
         if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
         setState({load, value: next});
       } catch (cause) {
-        if (isCurrent()) {
-          setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
-        }
+        if (!isCurrent()) return;
+        setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
       } finally { reading = false; }
+      checkStamp = true;
     }
-    void read(false);
-    const timer = poll ? setInterval(() => void read(true), POLL_MS) : undefined;
+    void read();
+    const timer = poll ? setInterval(read, POLL_MS) : undefined;
     return () => { active = false; clearInterval(timer); };
   }, [load, poll, refresh, stamp]);
   return {

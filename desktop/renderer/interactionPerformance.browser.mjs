@@ -372,6 +372,53 @@ if (process.versions.electron) {
     assert.equal(await run(`child.document.querySelector('textarea').value`), 'local prompt');
     await run(`document.body.append(child.document.querySelector('#preview')); child.close()`);
     await run(`remoteButton('Reload definition').click(); until(() => $('#preview textarea').value === 'external')`);
+
+    await run(`window.child = open('about:blank'); child.opener = null; until(() => !child.document.hidden)`);
+    const models = BrowserWindow.getAllWindows().find(other => other !== window && other.isVisible());
+    await run(`modelClock(); modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
+    const hideReload = async () => {
+      await run(`window.held = Promise.withResolvers(); modelButton('Reload model settings').click(); until(() => held.started)`);
+      models.hide();
+      await run(`until(() => child.document.hidden)`);
+    };
+    await hideReload();
+    const reads = await run('modelReads');
+    await run(`window.disk = 'B'; held.resolve(); window.held = null; settle()`);
+    await run('tickModels(); settle()');
+    assert.deepEqual(await run('modelReads'), reads, 'no hidden full reads or stamps');
+    assert.equal(await run('modelInput().value'), 'A', 'no hidden publication');
+    models.show();
+    await run(`until(() => !child.document.hidden)`);
+    await run(`tickModels(); until(() => modelInput().value === 'B')`);
+    await run(`edit(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(modelInput(), 'dirty');
+      modelInput().dispatchEvent(new Event('input', {bubbles:true}));
+    }); until(() => modelButton('Discard changes'))`);
+    await hideReload();
+    await run(`held.reject(Error('hidden rejection')); window.held = null; window.failRead = true; settle()`);
+    assert.doesNotMatch(await run('child.document.body.textContent'), /rejection|unavailable/);
+    models.show();
+    await run(`until(() => !child.document.hidden)`);
+    await run(`tickModels(); until(() => modelButton('Retry'))`);
+    assert.match(await run('child.document.body.textContent'), /settings unavailable/);
+    await run(`window.failRead = false; window.disk = 'C'; modelButton('Retry').click(); until(() => !modelButton('Retry'))`);
+    assert.equal(await run('modelInput().value'), 'dirty');
+    await run(`modelButton('Save Codex defaults').click(); until(() => window.savedModel)`);
+    assert.deepEqual(await run('[savedModel.beforeModel, savedModel.model]'), ['B', 'dirty']);
+
+    await run(`window.pendingSelection = Promise.withResolvers(); modelButton('Catalog').click(); until(() => pendingSelection.started)`);
+    models.hide();
+    await run(`until(() => child.document.hidden)`);
+    const selections = await run('editorReads.selection');
+    await run(`modelsFor(null); modelsFor('second'); tickModels(); settle()`);
+    assert.equal(await run('editorReads.selection'), selections, 'no selection read in a hidden context');
+    models.show();
+    await run(`until(() => !child.document.hidden)`);
+    await run(`tickModels(); until(() => child.document.body.textContent.includes('Current selection: second'))`);
+    await run(`pendingSelection.resolve({model:'obsolete'}); settle()`);
+    assert.match(await run('child.document.body.textContent'), /Current selection: second/);
+    await run(`modelsFor('other', 'codex'); settle()`);
+    assert.doesNotMatch(await run('child.document.body.textContent'), /Current selection:/);
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -392,7 +439,7 @@ if (process.versions.electron) {
         import '@astryxdesign/core/astryx.css';
         import '@astryxdesign/theme-neutral/theme.css';
         import {createRoot} from 'react-dom/client';
-        import {flushSync} from 'react-dom';
+        import {createPortal, flushSync} from 'react-dom';
         import {Activity} from 'react';
         import {PeersTile} from './renderer/PeersPanel';
         import {RemoteShellPanel} from './renderer/RemoteShellPanel';
@@ -509,14 +556,48 @@ if (process.versions.electron) {
               if (document.hidden) nextCatalog.resolve();
               return {models:[], roles:[]};
             },
-            async sessionControls() {
+            async sessionControls(session) {
               editorReads.selection++;
+              if (window.pendingSelection && session === 'first') {
+                pendingSelection.started = true;
+                return pendingSelection.promise;
+              }
               if (document.hidden) nextSelection.resolve();
-              return {model:'small'};
+              return {model:session};
+            },
+            async modelsSettingsStamp() { modelReads.stamp++; return 'same'; },
+            async modelsSettings() {
+              modelReads.full++;
+              if (window.held) { held.started = true; await held.promise; }
+              if (window.failRead) throw Error('settings unavailable');
+              return {revision:'same', providers:[], customProviders:[], models:[], overrides:[],
+                harnesses:[{harness:'codex', name:'Codex', model:disk, effort:'', efforts:[]}]};
+            },
+            async modelsEdit(_, change) {
+              window.savedModel = change;
+              throw Error('Changed on disk');
             },
           });
           edit(() => preview.render(<><AgentDefinitionsScreen session={null}/><ModelsScreen session="active" harness="omp"/></>));
         };
+        window.modelClock = () => {
+          const {setInterval, clearInterval} = window;
+          const polls = new Map();
+          let id = 0;
+          window.setInterval = (read, ms, ...args) => {
+            if (ms !== 1500) return setInterval(read, ms, ...args);
+            polls.set(--id, read);
+            return id;
+          };
+          window.clearInterval = key => polls.delete(key) || clearInterval(key);
+          window.tickModels = () => { for (const read of polls.values()) read(); };
+        };
+        window.modelReads = {full:0, stamp:0};
+        window.disk = 'A';
+        window.modelsFor = (session, harness = 'omp') => edit(() => preview.render(
+          createPortal(<ModelsScreen session={session} harness={harness} isDetached/>, child.document.body)));
+        window.modelButton = label => [...child.document.querySelectorAll('button')].find(button => button.textContent.trim() === label);
+        window.modelInput = () => modelButton('Save Codex defaults')?.form.querySelector('input');
         window.roleReads = 0;
         window.role = {candidates:['test/small'], fallbacks:['test/old']};
         window.roles = (...visible) => edit(() => preview.render(['tile', 'dialog'].map(id =>

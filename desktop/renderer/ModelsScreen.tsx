@@ -11,11 +11,20 @@ const loadCatalog = () => window.omgui.modelsCatalog();
 const loadSettings = () => window.omgui.modelsSettings();
 const settingsStamp = () => window.omgui.modelsSettingsStamp();
 
+function CurrentSelection({session, screen, error, notice}: {
+  session: string; screen: PollTarget; error?: string; notice?: string;
+}) {
+  const read = useCallback(() => window.omgui.sessionControls(session, 'omp', false), [session]);
+  const active = useDomainResource(read, screen);
+  return <>
+    {active.value && <Text type="supporting">Current selection: {active.value.role ? `@${active.value.role}` : active.value.model ?? 'omp default'}</Text>}
+    <Feedback error={error ?? active.error} notice={notice} />
+  </>;
+}
+
 function Catalog(target: SessionTarget & {screen: PollTarget}) {
   const resource = useDomainResource(loadCatalog, target.screen);
   const session = target.harness === 'omp' ? target.session : null;
-  const readCurrent = useCallback(() => session ? window.omgui.sessionControls(session, 'omp', false) : undefined, [session]);
-  const active = useDomainResource(readCurrent, session ? target.screen : undefined);
   const apply = useApplyModel(target);
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
@@ -29,8 +38,8 @@ function Catalog(target: SessionTarget & {screen: PollTarget}) {
       <Button label="Refresh catalog" variant="ghost" size="sm" onClick={resource.reload} />
     </VStack>
     {!apply.enabled && <Text type="supporting">Select an omp session or choose omp for a new session to use a model from this catalog.</Text>}
-    {active.value && <Text type="supporting">Current selection: {active.value.role ? `@${active.value.role}` : active.value.model ?? 'omp default'}</Text>}
-    <Feedback error={apply.error ?? active.error} notice={apply.notice} />
+    {session ? <CurrentSelection key={session} session={session} screen={target.screen} error={apply.error} notice={apply.notice} />
+      : <Feedback error={apply.error} notice={apply.notice} />}
     <ResourceStatus error={resource.error} reload={resource.reload} loading={!resource.value} />
     {resource.value && (models.length || roles.length ? <ul className="preferences-list" aria-label="Available models and roles">
       {roles.map(role => <li key={`@${role.role}`}>
