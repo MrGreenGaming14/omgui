@@ -46,6 +46,22 @@ def workspace():
         ['cargo', 'metadata', '--format-version=1', '--locked', '--no-deps'], encoding='utf-8'))
 
 
+def build_dependencies(packages, start):
+    """Local normal and build dependencies, including optional and non-host targets."""
+    chains = {start: packages[start]['name']}
+    pending = [start]
+    while pending:
+        directory = pending.pop()
+        for dep in packages[directory]['dependencies']:
+            if dep['kind'] == 'dev' or not dep.get('path'):
+                continue
+            child = Path(dep['path'])
+            if child not in chains:
+                chains[child] = f"{dep['name']} → {chains[directory]}"
+                pending.append(child)
+    return chains
+
+
 def check_targets(expected, actual):
     if missing := actual - expected:
         raise ValueError(f'Unregistered integration targets: {sorted(missing)}. Update {REGISTRY.name}')
@@ -106,7 +122,7 @@ def affected_packages(changed, consumers, dev_consumers):
 
 
 def select(tests, metadata, paths, skipped=None):
-    """Return one reason per affected target. None for paths means run everything."""
+    """Return integration reasons and test packages. None means the whole workspace."""
     root = Path(metadata['workspace_root'])
     packages = {Path(pkg['manifest_path']).parent: pkg['name'] for pkg in metadata['packages']}
     sources = {}
@@ -134,28 +150,37 @@ def select(tests, metadata, paths, skipped=None):
             raise ValueError(f'{key}: unknown runtime helpers {sorted(unknown)}')
 
     if unmapped:
-        return dict.fromkeys(tests, f'unmapped Cargo dependency: {unmapped}')
+        return dict.fromkeys(tests, f'unmapped Cargo dependency: {unmapped}'), None
     if paths is None:
-        return dict.fromkeys(tests, 'full run')
+        return dict.fromkeys(tests, 'full run'), None
 
     selected = {key: entry['always'] for key, entry in tests.items() if 'always' in entry}
     changed = {}
+    units = set()
     scoped = defaultdict(set)
     for path in paths:
         inputs = set(readers(tests, path))
         inputs.update(key for key, source in sources.items() if source == path)
         for key in inputs:
             selected[key] = path
+        # These paths are read across crate boundaries without a Cargo edge.
+        if path == 'crates/omgui-bus/tests/fixtures/journal/s/journal.loaj':
+            units.add('omgui-app-node')
+        if path == 'crates/omgui-harness/fixtures/opencode/native.json':
+            units.add('omgui-p2p')
+        if path.startswith('experiments/astryx-workspace/'):
+            changed['omgui-surfaces'] = 'omgui-surfaces'
         if not path.startswith('crates/'):
             continue
         directory = (root / path).parent
         while directory != root and directory not in packages:
             directory = directory.parent
         if directory not in packages or Path(path).name in ('Cargo.toml', 'Cargo.lock', 'build.rs'):
-            return dict.fromkeys(tests, f'build or unowned input: {path}')
+            return dict.fromkeys(tests, f'build or unowned input: {path}'), None
         owner = packages[directory]
         relative = (root / path).relative_to(directory).as_posix()
         if relative.startswith(('tests/', 'fixtures/')):
+            units.add(owner)
             if not inputs:
                 # Unclassified support files can be shared by any target in this crate.
                 for key in tests:
@@ -169,6 +194,7 @@ def select(tests, metadata, paths, skipped=None):
     # Keep unscoped roots separate: a reviewed file must never narrow another
     # changed dependency, even when both paths reach the same package.
     affected = affected_packages(changed, consumers, dev_consumers)
+    units.update(affected)
     for key, entry in tests.items():
         owner = key.split(':')[0]
         if owner in affected:
@@ -183,6 +209,8 @@ def select(tests, metadata, paths, skipped=None):
         reason = f'{package}: {", ".join(sorted(groups))}'
         roots = {package: reason}
         impacted = affected_packages(roots, consumers, dev_consumers)
+        # Behavior reviews narrow integrations, never unit coverage.
+        units.update(impacted)
         for key, entry in tests.items():
             if key in selected:
                 continue
@@ -203,20 +231,53 @@ def select(tests, metadata, paths, skipped=None):
     for key in tests:
         if key.split(':')[1] in names:
             selected.setdefault(key, 'shared Cargo target name')
-    return selected
+    # One nextest invocation builds --lib, --bins and the selected --test names.
+    units.update(key.split(':')[0] for key in selected)
+    return selected, units
 
 
-def build_targets(tests, plan, suite):
-    """Only an explicit, validated list may narrow the default full build."""
+def build_plan(tests, plan, metadata):
+    """Reject a partial or stale plan as a whole, including its helper decisions."""
     if plan and plan != 'full':
         try:
-            ids = json.loads(plan)
+            data = json.loads(plan)
         except json.JSONDecodeError:
-            ids = None
-        if isinstance(ids, list) and all(isinstance(key, str) and key in tests for key in ids):
-            tests = ids
-        else:
-            print('Invalid integration selection; building all targets', file=sys.stderr)
-    if suite == 'remote-video':
-        return {key for key in tests if key.startswith('omgui-surfaces:')}
-    return set(tests)
+            data = None
+        if isinstance(data, dict):
+            packages, targets = data.get('packages'), data.get('targets')
+            known = {pkg['name'] for pkg in metadata['packages']}
+            if (isinstance(packages, list) and packages and isinstance(targets, list)
+                    and all(isinstance(p, str) and p in known for p in packages)
+                    and all(isinstance(t, str) and t in tests and t.split(':')[0] in packages for t in targets)):
+                return set(packages), set(targets)
+        print('Invalid Rust selection; building the whole workspace', file=sys.stderr)
+    return None, set(tests)
+
+
+def windows_targets(targets, metadata):
+    """Only skip an explicit whole-crate gate, never a cfg on individual cases."""
+    excluded = set()
+    for pkg in metadata['packages']:
+        for target in pkg['targets']:
+            key = f"{pkg['name']}:{target['name']}"
+            if 'test' not in target['kind'] or key not in targets:
+                continue
+            with Path(target['src_path']).open(encoding='utf-8') as source:
+                first = next((line.strip() for line in source if line.strip() and not line.startswith('//!')), '')
+            if first in ('#![cfg(unix)]', '#![cfg(target_os = "linux")]'):
+                excluded.add(key)
+    # Cargo --test selects every binary of that name in the selected packages.
+    enabled = {key.split(':')[1] for key in targets - excluded}
+    return {key for key in targets if key.split(':')[1] in enabled}
+
+
+def runtime_requirements(tests, packages, targets):
+    # The P2P library itself starts two peers in a unit test.
+    return {
+        'netd': packages is None or 'omgui-p2p' in packages or any(
+            'netd/' in tests[key].get('inputs', ()) for key in targets),
+        'stub': any('omgui-sandbox-stub' in tests[key].get('helpers', ()) for key in targets),
+        'omp': packages is None or bool(packages & {'omgui-app', 'omgui-mcp', 'omgui-harness'}),
+        'remote_video': packages is None or 'omgui-surfaces' in packages,
+        'integrations': bool(targets),
+    }

@@ -21,7 +21,7 @@
   },
   {
     "id": "omgui-app:jam_board",
-    "covers": "Board membership, private discussions, notices, persistence and delegated approvals.",
+    "covers": "Board membership, private discussions, notices, persistence, delegated approvals and history visibility during failed launches.",
     "inputs": ["crates/omgui-app/tests/common/mod.rs"]
   },
   {
@@ -143,7 +143,7 @@
   {
     "id": "omgui-p2p:two_nodes",
     "covers": "Two-peer sharing, grant enforcement, session control, forks and folder access.",
-    "inputs": ["crates/omgui-p2p/tests/support/peers.rs"],
+    "inputs": ["crates/omgui-p2p/tests/support/peers.rs", "netd/"],
     "requires": "Loopback networking; Unix-specific symlink checks."
   },
   {

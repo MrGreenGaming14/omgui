@@ -42,7 +42,7 @@ import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import {useSessionFeed} from './sessionChanges';
 import type {QueuedAction} from './sessionOperations';
-import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus, Elapsed} from './ComposerStatus';
 import {ComposerIcon} from './ComposerIcons';
@@ -151,10 +151,16 @@ function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Tra
   );
 }
 
-const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working}:
-  Transcript['messages'][number] & {
-    sessionId: string; autoExpandPreview: boolean; working: boolean;
-  }) {
+type SourceMessageProps = Transcript['messages'][number] & {
+  sessionId: string; autoExpandPreview: boolean; working: boolean;
+};
+
+function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
+  return <VStack as="section" gap={0} tabIndex={-1} aria-label="Session Activity source"
+    data-activity-chat-anchor={anchor} className="transcript-activity-source">{children}</VStack>;
+}
+
+const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working}: SourceMessageProps) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -231,15 +237,18 @@ const VoiceHistoryBlock = memo(function VoiceHistoryBlock({block}: {block: Voice
   </>;
 });
 
-function ActivityHistory({messages, start, end, label, sessionId, working}: {
+function ActivityHistory({messages, start, end, label, sessionId, working, target}: {
   messages: Transcript['messages']; start: number; end: number; label: string; sessionId: string; working: boolean;
+  target?: ActivityChatJump;
 }) {
   const [open, setOpen] = useState(false);
+  useLayoutEffect(() => { if (target) setOpen(true); }, [target]);
   const rows = [];
   if (open) for (let i = start; i < end; i++) {
     const message = messages[i];
-    rows.push(<Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
-      working={working && message.role === 'tool'} />);
+    const row = <Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
+      working={working && message.role === 'tool'} />;
+    rows.push(target?.anchor === message.id ? <ChatSource key={message.id} anchor={message.id}>{row}</ChatSource> : row);
   }
   return <VStack gap={1} className="transcript-activity">
     <Button label={label} variant="ghost" size="sm" className="transcript-activity-trigger"
@@ -334,8 +343,14 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
   );
 }
 
+export interface ActivityChatJump {
+  sessionId: string;
+  anchor: string;
+}
+
 interface ConversationOptions extends QueuedControls {
   id: string | null;
+  activityChatJump?: ActivityChatJump;
   title: string;
   project?: string | null;
   openRules: () => void;
@@ -859,14 +874,60 @@ function isNearBottom(scroller: HTMLElement) {
 
 const messagePageSize = 32;
 type ReadingPosition = {first: number; top: number};
+type PrependMode = 'page' | 'fill' | 'all' | 'home';
+type PrependAnchor = 'top' | 'bottom' | {bottomOffset: number; row: Element | null; top: number};
+type RestoreInput = {mode: Exclude<PrependMode, 'fill'>} | {pixels: number};
+
+function isNearHistoryEdge(scroller: HTMLElement) {
+  return scroller.scrollTop <= scroller.clientHeight / 2;
+}
+
+function visibleRow(scroller: HTMLElement, button: HTMLButtonElement | null) {
+  const first = button?.nextElementSibling ?? null;
+  if (!first || !button?.parentElement) return null;
+  const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+  if (first.getBoundingClientRect().bottom > viewportTop) return first;
+  // Find the visible anchor without walking all the rendered rows when
+  // Find reveals the remaining history from well below the boundary.
+  const rows = button.parentElement.children;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo < hi) {
+    const middle = (lo + hi) >>> 1;
+    if (rows[middle].getBoundingClientRect().bottom > viewportTop) hi = middle;
+    else lo = middle + 1;
+  }
+  return rows[lo];
+}
+
+function afterScrollFrame(scroller: HTMLElement, run: () => void, afterGrowth = false) {
+  const view = scroller.ownerDocument.defaultView!;
+  const observer = new view.ResizeObserver(() => {
+    if (!scroller.clientHeight) return;
+    observer.disconnect();
+    run();
+  });
+  // Astryx can jump in its mount rAF or its content ResizeObserver.
+  // Write after both, so Astryx sees the upward move before its next spring tick.
+  let frame = view.requestAnimationFrame(() => {
+    if (afterGrowth) frame = view.requestAnimationFrame(() => observer.observe(scroller));
+    else observer.observe(scroller);
+  });
+  return () => {
+    view.cancelAnimationFrame(frame);
+    observer.disconnect();
+  };
+}
 
 function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean,
-  positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined) {
+  positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined,
+  jump?: ActivityChatJump, jumpIndex = -1) {
   const ref = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const restoringRef = useRef(false);
   const lastTopRef = useRef(0);
+  const viewportHeight = useRef(0);
   const composerAttachedRef = useRef<{id: string | null; ready: boolean; hasComposer: boolean} | null>(null);
   // Conversation is keyed by session. Start at the latest page on first
   // delivery, then keep that boundary stable as the live turn grows.
@@ -876,14 +937,55 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   if (count && start !== first) setStart(first);
   const firstRef = useRef(first);
   const earlier = useRef<HTMLButtonElement>(null);
-  const bottomOffset = useRef<number | 'top' | undefined>(undefined);
+  const anchorRef = useRef<PrependAnchor | undefined>(undefined);
+  const afterRestore = useRef<RestoreInput | undefined>(undefined);
 
-  const prepend = useCallback((mode: 'page' | 'all' | 'home') => {
+  const prepend = useCallback((mode: PrependMode) => {
     const scroller = ref.current;
-    if (!scroller || !firstRef.current) return;
-    bottomOffset.current = mode === 'home' ? 'top' : scroller.scrollHeight - scroller.scrollTop;
-    setStart(mode === 'page' ? Math.max(0, firstRef.current - messagePageSize) : 0);
+    if (!scroller?.clientHeight) return;
+    if (restoringRef.current) {
+      if (mode !== 'fill' && (mode !== 'page' || !afterRestore.current || 'pixels' in afterRestore.current)) {
+        afterRestore.current = {mode};
+      }
+      return;
+    }
+    const onePage = mode === 'page' || mode === 'fill';
+    if (!firstRef.current || (onePage && anchorRef.current !== undefined)) return;
+    if (mode === 'home') {
+      anchorRef.current = 'top';
+    } else if (mode === 'fill') {
+      anchorRef.current = 'bottom';
+    } else {
+      const row = visibleRow(scroller, earlier.current);
+      anchorRef.current = {bottomOffset: scroller.scrollHeight - scroller.scrollTop, row, top: row?.getBoundingClientRect().top ?? 0};
+    }
+    setStart(onePage ? Math.max(0, firstRef.current - messagePageSize) : 0);
   }, []);
+  const fillHistory = useCallback(() => {
+    if (!firstRef.current) return;
+    const scroller = ref.current;
+    if (scroller?.clientHeight && followingRef.current && !restoringRef.current &&
+        scroller.scrollHeight - scroller.clientHeight <= followThreshold &&
+        scroller.ownerDocument.activeElement !== earlier.current) prepend('fill');
+  }, [prepend]);
+  const queueUp = useCallback((pixels: number) => {
+    const requested = afterRestore.current;
+    if (!requested) afterRestore.current = {pixels};
+    else if ('pixels' in requested) requested.pixels += pixels;
+  }, []);
+  const upwardInput = useCallback((pixels: number) => {
+    const scroller = ref.current;
+    if (!scroller?.clientHeight) return false;
+    if (restoringRef.current) {
+      queueUp(pixels);
+      return true;
+    }
+    // Let native scrolling operate normally except at the boundary where it
+    // cannot generate a scroll event.
+    if (!firstRef.current || scroller.scrollTop >= 1) return false;
+    prepend('page');
+    return true;
+  }, [prepend, queueUp]);
   const revealHistory = useCallback(() => prepend('all'), [prepend]);
   const showEarlier = useCallback(() => {
     transcript.current?.focus({preventScroll: true});
@@ -897,25 +999,84 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     }
   }, []);
   const onTranscriptKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    if (!firstRef.current || event.key !== 'Home' || event.shiftKey || event.altKey || event.metaKey ||
+    if ((!firstRef.current && !restoringRef.current) || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey ||
         (event.target !== event.currentTarget && event.target !== earlier.current)) return;
-    event.preventDefault();
-    event.currentTarget.focus({preventScroll: true});
-    prepend('home');
-  }, [prepend]);
+    if (event.key === 'Home') {
+      event.preventDefault();
+      event.currentTarget.focus({preventScroll: true});
+      prepend('home');
+    } else if (!event.ctrlKey && (event.key === 'PageUp' || event.key === 'ArrowUp')) {
+      if (event.target === earlier.current) event.currentTarget.focus({preventScroll: true});
+      const pixels = event.key === 'PageUp' ? (ref.current?.clientHeight ?? 0) * 0.875 : 40;
+      if (upwardInput(pixels)) event.preventDefault();
+    }
+  }, [prepend, upwardInput]);
 
   useLayoutEffect(() => {
     firstRef.current = first;
     const scroller = ref.current;
-    const offset = bottomOffset.current;
-    if (!scroller || offset === undefined) return;
-    bottomOffset.current = undefined;
-    // Keep the same line in view even when browser scroll anchoring is off.
-    scroller.scrollTop = offset === 'top' ? 0 : scroller.scrollHeight - offset;
-    if (offset === 'top') followingRef.current = false;
-    lastTopRef.current = scroller.scrollTop;
-    if (id && !followingRef.current) positions.set(id, {first, top: scroller.scrollTop});
-  }, [first, id, positions]);
+    const anchor = anchorRef.current;
+    if (!scroller || anchor === undefined) return;
+    anchorRef.current = undefined;
+    const rememberAnchor = () => {
+      lastTopRef.current = scroller.scrollTop;
+      if (id && !followingRef.current) positions.set(id, {first, top: scroller.scrollTop});
+    };
+    if (anchor === 'top') {
+      const goHome = () => {
+        scroller.scrollTop = 0;
+        followingRef.current = false;
+        rememberAnchor();
+      };
+      const waitForGrowth = followingRef.current && scroller.scrollTop === 0;
+      goHome();
+      if (waitForGrowth) {
+        // With no upward movement yet, Astryx can still be following. Give
+        // growth from this commit time to produce a real scroll to interrupt.
+        return afterScrollFrame(scroller, goHome, true);
+      }
+    } else {
+      // Anchor to a surviving row rather than to growth at the other end
+      // of the transcript (a streaming reply can resize in the same commit).
+      if (anchor === 'bottom') scroller.scrollTop = scroller.scrollHeight;
+      else if (anchor.row?.isConnected) {
+        const shift = anchor.row.getBoundingClientRect().top - anchor.top;
+        scroller.scrollTop += shift;
+      } else scroller.scrollTop = scroller.scrollHeight - anchor.bottomOffset;
+      rememberAnchor();
+    }
+    if (anchor === 'bottom' && first) {
+      // A flexed message list can stay the same height after a short page
+      // is added. Recheck after the commit even without a resize notification.
+      const view = scroller.ownerDocument.defaultView!;
+      const frame = view.requestAnimationFrame(fillHistory);
+      return () => view.cancelAnimationFrame(frame);
+    }
+  }, [first, id, positions, fillHistory]);
+
+  const completedJump = useRef<ActivityChatJump>(undefined);
+  useLayoutEffect(() => {
+    const scroller = ref.current;
+    if (!ready || !id || !scroller || !jump || jumpIndex < 0 || completedJump.current === jump) return;
+    if (first > jumpIndex) {
+      setStart(jumpIndex);
+      return;
+    }
+    // Let ChatLayout finish its mount/fill restore before positioning the requested row.
+    return afterScrollFrame(scroller, () => {
+      const target = transcript.current?.querySelector<HTMLElement>(
+        `[data-activity-chat-anchor="${CSS.escape(jump.anchor)}"]`);
+      if (!target) return;
+      completedJump.current = jump;
+      restoringRef.current = false;
+      afterRestore.current = undefined;
+      followingRef.current = false;
+      target.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+      target.focus({preventScroll: true});
+      lastTopRef.current = scroller.scrollTop;
+      positions.set(id, {first, top: scroller.scrollTop});
+    }, true);
+  }, [id, ready, first, jump, jumpIndex, positions]);
 
   useEffect(() => {
     const scroller = ref.current;
@@ -923,64 +1084,141 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     const saved = positions.get(id);
     lastTopRef.current = scroller.scrollTop;
     followingRef.current = saved === undefined;
-    restoringRef.current = saved !== undefined;
-    let restore: ResizeObserver | undefined;
-    let restoreFrame: number | undefined;
+    restoringRef.current = true;
     const view = scroller.ownerDocument.defaultView!;
+    let stopRestore: (() => void) | undefined;
+    let focusingEarlier = false;
+    let touch: {x: number; y: number} | undefined;
+    let queuedGesture = false;
+    const preserveButtonFocus = (event: FocusEvent) => {
+      // Blink can deliver the focus-induced scroll after the next rAF.
+      focusingEarlier = event.target === earlier.current;
+    };
+    const clearButtonFocusScroll = () => { focusingEarlier = false; };
     const remember = () => {
-      if (restoringRef.current || !scroller.clientHeight) return;
-      const {scrollTop} = scroller;
-      if (isNearBottom(scroller)) {
+      const {clientHeight, scrollTop} = scroller;
+      if (!clientHeight) return;
+      const movement = scrollTop - lastTopRef.current;
+      if (!movement) return;
+      const bottom = scroller.scrollHeight - clientHeight;
+      // Blink can clamp the offset when the pane grows, then deliver scroll
+      // after the draft has already reflowed and opened a new gap below it.
+      const clamped = followingRef.current && viewportHeight.current > 0 && clientHeight > viewportHeight.current &&
+        lastTopRef.current > bottom;
+      lastTopRef.current = scrollTop;
+      if (clamped) return;
+      const remaining = bottom - scrollTop;
+      const movedTowardHistory = movement < 0 && !focusingEarlier && remaining >= 1;
+      clearButtonFocusScroll();
+      if (restoringRef.current) {
+        if (movedTowardHistory && !queuedGesture) queueUp(-movement);
+        return;
+      }
+      const towardHistory = firstRef.current > 0 && movedTowardHistory && isNearHistoryEdge(scroller);
+      if (remaining <= followThreshold && !towardHistory) {
         positions.delete(id);
         followingRef.current = true;
-      } else if (scrollTop < lastTopRef.current || positions.has(id)) {
+      } else if (movement < 0 || !followingRef.current) {
         // Don't save intermediate positions while Astryx is following new content.
         positions.set(id, {first: firstRef.current, top: scrollTop});
         followingRef.current = false;
-        // Tabbing onto the paging control also scrolls it into view. Don't
-        // remove it from under the keyboard user before they activate it.
-        if (scrollTop < lastTopRef.current && scrollTop < scroller.clientHeight / 2 &&
-            scroller.ownerDocument.activeElement !== earlier.current) prepend('page');
+        if (towardHistory) prepend('page');
       }
-      lastTopRef.current = scrollTop;
+    };
+    const overHistory = (event: Event) =>
+      !(event.target as Element).closest('.composer-area, dialog, .transcript-activity-preview');
+    const requestUp = (pixels: number) => {
+      clearButtonFocusScroll();
+      if (restoringRef.current) queuedGesture = true;
+      upwardInput(pixels);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (!firstRef.current && !restoringRef.current) return;
+      const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+      if (!event.ctrlKey && event.deltaY < 0 &&
+          -event.deltaY >= Math.abs(event.deltaX) && overHistory(event)) requestUp(-event.deltaY * unit);
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      touch = undefined;
+      if ((firstRef.current || restoringRef.current) && event.touches.length === 1 && overHistory(event)) {
+        const point = event.touches[0];
+        touch = {x: point.clientX, y: point.clientY};
+      }
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (!touch || event.touches.length !== 1) return;
+      const {clientX: x, clientY: y} = event.touches[0];
+      if (y - touch.y > Math.abs(x - touch.x)) requestUp(y - touch.y);
+      touch.x = x;
+      touch.y = y;
     };
     const jumpToLatest = (event: MouseEvent) => {
       if (!(event.target as Element).closest('.astryx-chat-layout-scroll-button button')) return;
       // A switch during Astryx's jump animation should still return to latest.
-      restore?.disconnect();
-      restore = undefined;
-      if (restoreFrame !== undefined) view.cancelAnimationFrame(restoreFrame);
+      stopRestore?.();
+      stopRestore = undefined;
       restoringRef.current = false;
+      afterRestore.current = undefined;
       positions.delete(id);
       followingRef.current = true;
       lastTopRef.current = scroller.scrollTop;
     };
-    if (saved !== undefined) {
-      // A cached chat can mount during a frame. ChatLayout's initial jump
-      // then runs *after* the first resize; restore after both writes.
-      restore = new ResizeObserver(() => {
-        if (!scroller.clientHeight) return;
-        restore?.disconnect();
-        restore = undefined;
-        restoreFrame = view.requestAnimationFrame(() => {
-          scroller.scrollTo({top: saved.top, behavior: 'instant'});
-          lastTopRef.current = scroller.scrollTop;
-          restoringRef.current = false;
-          remember();
-        });
-      });
-      restore.observe(scroller);
-    }
+    stopRestore = afterScrollFrame(scroller, () => {
+      if (!restoringRef.current) return;
+      const requested = afterRestore.current;
+      afterRestore.current = undefined;
+      const up = requested && 'pixels' in requested ? requested.pixels : 0;
+      const home = requested && 'mode' in requested && requested.mode === 'home';
+      if (saved || up || home) {
+        const top = home ? 0 : (saved?.top ?? scroller.scrollHeight - scroller.clientHeight) - up;
+        scroller.scrollTo({top, behavior: 'instant'});
+      }
+      lastTopRef.current = scroller.scrollTop;
+      restoringRef.current = false;
+      if (saved || ((up || home) && !isNearBottom(scroller))) {
+        followingRef.current = false;
+        positions.set(id, {first: firstRef.current, top: scroller.scrollTop});
+      }
+      if (requested) {
+        if ('mode' in requested) prepend(requested.mode);
+        else if (isNearHistoryEdge(scroller)) prepend('page');
+      } else {
+        fillHistory();
+      }
+    });
     scroller.addEventListener('scroll', remember, {passive: true});
+    scroller.addEventListener('focusin', preserveButtonFocus);
+    scroller.addEventListener('focusout', clearButtonFocusScroll);
+    scroller.addEventListener('pointerdown', clearButtonFocusScroll, {passive: true});
+    scroller.addEventListener('wheel', onWheel, {passive: true});
+    scroller.addEventListener('touchstart', onTouchStart, {passive: true});
+    scroller.addEventListener('touchmove', onTouchMove, {passive: true});
     scroller.addEventListener('click', jumpToLatest, true);
     return () => {
-      restore?.disconnect();
-      if (restoreFrame !== undefined) view.cancelAnimationFrame(restoreFrame);
+      stopRestore?.();
       restoringRef.current = false;
+      afterRestore.current = undefined;
       scroller.removeEventListener('scroll', remember);
+      scroller.removeEventListener('focusin', preserveButtonFocus);
+      scroller.removeEventListener('focusout', clearButtonFocusScroll);
+      scroller.removeEventListener('pointerdown', clearButtonFocusScroll);
+      scroller.removeEventListener('wheel', onWheel);
+      scroller.removeEventListener('touchstart', onTouchStart);
+      scroller.removeEventListener('touchmove', onTouchMove);
       scroller.removeEventListener('click', jumpToLatest, true);
     };
-  }, [id, ready, positions, prepend]);
+  }, [id, ready, positions, prepend, upwardInput, queueUp, fillHistory]);
+
+  const hasEarlier = first > 0;
+  useEffect(() => {
+    const scroller = ref.current;
+    const list = transcript.current;
+    if (!ready || !hasEarlier || !scroller || !list) return;
+    const observer = new ResizeObserver(fillHistory);
+    observer.observe(scroller);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [ready, hasEarlier, fillHistory]);
 
   useEffect(() => {
     const previousAttachment = composerAttachedRef.current;
@@ -995,27 +1233,47 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       lastTopRef.current = scroller.scrollTop;
       positions.delete(id);
     }
-    let previousHeight: number | undefined;
-    const observer = new ResizeObserver(entries => {
-      const viewport = scroller.clientHeight;
-      if (!viewport || !composer.isConnected) return;
-      const entry = entries[entries.length - 1];
-      const height = entry?.borderBoxSize?.[0]?.blockSize ?? composer.getBoundingClientRect().height;
-      const priorHeight = previousHeight;
-      previousHeight = height;
-      if (priorHeight === undefined || height <= priorHeight) return;
-      if (restoringRef.current || !followingRef.current) return;
-      // A send can grow both the transcript and the composer in one frame.
-      // If the gap exceeds the composer's growth, ChatLayout is already
-      // following the messages. Jumping ahead makes its next frame scroll back.
-      const bottom = scroller.scrollHeight - viewport;
-      if (bottom - scroller.scrollTop > Math.ceil(height - priorHeight)) return;
-      scroller.scrollTo({top: bottom, behavior: 'instant'});
-      lastTopRef.current = scroller.scrollTop;
-      positions.delete(id);
+    const view = scroller.ownerDocument.defaultView!;
+    viewportHeight.current = scroller.clientHeight;
+    let previousComposerHeight = composer.getBoundingClientRect().height;
+    let frame = 0;
+    const observer = new view.ResizeObserver(() => {
+      const height = scroller.clientHeight;
+      const composerHeight = composer.getBoundingClientRect().height;
+      const resized = height !== viewportHeight.current;
+      viewportHeight.current = height;
+      const growth = composerHeight - previousComposerHeight;
+      previousComposerHeight = composerHeight;
+      if (!height || (!resized && growth <= 0) || restoringRef.current || !followingRef.current) return;
+
+      // A send can grow both the transcript and the composer. Let ChatLayout
+      // follow the new messages rather than jumping ahead of its animation.
+      const start = scroller.scrollTop;
+      const bottom = scroller.scrollHeight - height;
+      const gap = bottom - start;
+      if (gap <= 0 || (!resized && gap > Math.ceil(growth))) return;
+
+      // Reflow can also start ChatLayout's spring, even for a small gap.
+      // Its first tick may be scheduled after ours in the same resize pass.
+      // Only fill a stationary gap, never overtake the spring or a reader.
+      view.cancelAnimationFrame(frame);
+      frame = view.requestAnimationFrame(() => {
+        frame = view.requestAnimationFrame(() => {
+          if (restoringRef.current || !followingRef.current || scroller.scrollTop !== start) return;
+          if (scroller.scrollHeight - scroller.clientHeight !== bottom) return;
+          scroller.scrollTo({top: bottom, behavior: 'instant'});
+          lastTopRef.current = scroller.scrollTop;
+          positions.delete(id);
+        });
+      });
     });
-    observer.observe(composer);
-    return () => observer.disconnect();
+    observer.observe(composer, {box: 'border-box'});
+    observer.observe(scroller);
+    return () => {
+      observer.disconnect();
+      view.cancelAnimationFrame(frame);
+      viewportHeight.current = 0;
+    };
   }, [id, ready, hasComposer, positions]);
 
   return {scroll: ref, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown};
@@ -1087,7 +1345,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
 
 type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' |
-    'topbarControls' | 'openChildSession'> & QueuedControls;
+    'topbarControls' | 'openChildSession' | 'activityChatJump'> & QueuedControls;
   read: TranscriptRead;
   messages?: Transcript['messages'];
   shown: boolean;
@@ -1111,6 +1369,10 @@ function Conversation({options, read, messages, shown, detached, positions, need
     [activity.snapshot]);
   const [childTab, setChildTab] = useState('parent');
   const selectedChild = children?.find(child => child.childSessionId === childTab);
+  const jump = options.activityChatJump?.sessionId === id ? options.activityChatJump : undefined;
+  useLayoutEffect(() => { if (jump) setChildTab('parent'); }, [jump]);
+  const jumpIndex = useMemo(() => jump && messages ? messages.findIndex(row => row.id === jump.anchor) : -1,
+    [jump, messages]);
   const parentVisible = shown && !selectedChild;
   const getVoiceHistory = useCallback(() => voiceTranscript.getSnapshot(id), [id, voiceTranscript]);
   const voiceHistory = useSyncExternalStore(voiceTranscript.subscribe, getVoiceHistory);
@@ -1131,7 +1393,8 @@ function Conversation({options, read, messages, shown, detached, positions, need
   const hasMessages = Boolean(messages?.length || (transcriptReady && voiceHistory.length));
   const streamingVoice = transcriptReady && voiceHistory.some(block => !block.ended && block.turns.some(turn => !turn.isFinal));
   const {scroll, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
-    useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)), Boolean(composer), positions, messages);
+    useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)), Boolean(composer), positions,
+      messages, jump, jumpIndex);
   const find = useConversationFind(parentVisible && Boolean(id && hasMessages), detached, transcript, scroll, revealHistory);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
@@ -1165,22 +1428,24 @@ function Conversation({options, read, messages, shown, detached, positions, need
       const history = activityHistory(messages, index, latest);
       if (history) {
         rows.push(<ActivityHistory key={`history:${message.id}`} messages={messages} sessionId={id}
-          start={index} {...history} working={working} />);
+          start={index} {...history} working={working} target={index <= jumpIndex && jumpIndex < history.end ? jump : undefined} />);
         appendVoice(index, history.end - 1);
         index = history.end - 1;
         continue;
       }
-      rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
-        autoExpandPreview={index === latest} working={working && message.role === 'tool'} />);
+      const key = `${index === latest ? 'latest' : 'row'}:${message.id}`;
+      const row = <Message key={key} sessionId={id} {...message}
+        autoExpandPreview={index === latest || isLatestNotice(messages, index)} working={working && message.role === 'tool'} />;
+      rows.push(index === jumpIndex ? <ChatSource key={key} anchor={message.id}>{row}</ChatSource> : row);
       appendVoice(index);
     }
     return rows;
-  }, [id, first, messages, working, queued, withdrawQueued, transcriptReady, voiceHistory]);
+  }, [id, first, messages, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
       <LayoutHeader hasDivider padding={0} className="chat-header">
-        <HStack gap={3} vAlign="center" className="chat-header-row">
+        <HStack gap={3} vAlign="center" className="chat-header-row" data-existing-session={Boolean(id)}>
           {compactNav}
           <StackItem size="fill" className="chat-details">
             <SessionContext id={id} title={<Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>}
@@ -1196,6 +1461,8 @@ function Conversation({options, read, messages, shown, detached, positions, need
           {compactNew}
         </HStack>
         {find.panel}
+        {jump && jumpIndex === -1 && transcriptReady && !read.revalidating && parentVisible &&
+          <Text role="status" type="supporting" color="secondary">That activity source is no longer available in Chat.</Text>}
         {Boolean(children?.length) && <HStack paddingInline={2}>
           <TabList aria-label="Delegated sessions" size="sm" overflow="scroll" value={selectedChild?.childSessionId ?? 'parent'}
             onChange={setChildTab}>

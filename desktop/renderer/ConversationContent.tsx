@@ -2,6 +2,7 @@
 
 import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
@@ -19,6 +20,7 @@ import {ProjectFileLink} from './ProjectFileLink';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
+import {jamNoticeLabel} from './transcriptModel';
 
 const SessionContext = createContext<string | undefined>(undefined);
 const FootnoteScopeContext = createContext('');
@@ -409,12 +411,17 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
   if (role === 'assistant') return <AssistantMarkdown text={text} sessionId={sessionId} />;
-  if (role === 'irc') return (
-    <VStack as="section" aria-label="IRC message" className="transcript-irc" gap={1} padding={3}>
-      <Text type="code" weight="semibold" color="secondary">IRC message</Text>
-      <Text as="p" type="code" style={plainStyle} data-transcript-message="">{text}</Text>
-    </VStack>
-  );
+  if (role === 'irc' || role === 'jam') {
+    const label = role === 'irc' ? 'IRC message' : jamNoticeLabel(text);
+    return (
+      <VStack as="section" aria-label={label} className="transcript-irc" data-notice={role} gap={1} padding={3}>
+        <Collapsible key={autoExpandPreview ? 'latest' : 'history'} defaultIsOpen={autoExpandPreview} chevronPosition="start"
+          trigger={<Text type="code" weight="semibold" color="secondary">{label}</Text>}>
+          <Text as="p" type="code" style={plainStyle} data-transcript-message="">{text}</Text>
+        </Collapsible>
+      </VStack>
+    );
+  }
   if (activity) return <ActivityRow activity={activity} text={text} sessionId={sessionId}
     autoExpandPreview={autoExpandPreview} working={working} />;
   return <Text as="p" display="block" style={plainStyle} data-transcript-message="">{text}</Text>;

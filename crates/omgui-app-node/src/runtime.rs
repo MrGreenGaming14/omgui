@@ -160,6 +160,25 @@ impl Lease {
     }
 }
 
+/// Read from an already loaded workspace without creating a slot or opening history.
+pub(crate) async fn with_loaded_app<T: Send + 'static>(
+    data_dir: String,
+    read: impl FnOnce(&Application) -> Result<T> + Send + 'static,
+) -> Result<Option<T>> {
+    let slot = blocking(move || {
+        let path = workspace_path(Path::new(&data_dir))?;
+        Ok(WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path).cloned())
+    }).await?;
+    let Some(slot) = slot else { return Ok(None); };
+    let state = slot.read_owned().await;
+    let Some(app) = state.app.get().cloned() else { return Ok(None); };
+    blocking(move || {
+        // Keep the read lease until projection is complete, as with other workspace reads.
+        let _state = state;
+        read(&app).map(Some)
+    }).await
+}
+
 /// Stop new desktop operations from admitting a harness launch until activation finishes.
 pub(crate) async fn exclusive<T, F: Future<Output = Result<T>>>(
     data_dir: String,
@@ -204,13 +223,17 @@ async fn workspace(data_dir: String) -> Result<(PathBuf, Slot)> {
 }
 
 fn workspace_at(path: &Path) -> Result<(PathBuf, Slot)> {
-    if !path.is_absolute() {
-        return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
-    }
-    let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
+    let path = workspace_path(path)?;
     let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let slot = workspaces.entry(path.clone()).or_default().clone();
     Ok((path, slot))
+}
+
+fn workspace_path(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
+    }
+    canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))
 }
 
 // Resolve aliases without creating a fresh data directory just to read history.

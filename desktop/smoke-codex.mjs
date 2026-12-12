@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {localImageReply, localImageTurn} from './image-smoke.mjs';
+import {chatHistoryReply, compactChat, liveChat} from './chat-smoke-fixture.mjs';
 
 export const orchard = {
   prompt: 'Plan the orchard pilot',
@@ -44,6 +45,14 @@ export const backgroundTurn = {
   reply: 'I have started counting the stops.',
   finished: 'The survey is complete.',
   release: 'finish-background-survey',
+};
+export const backgroundQuestion = {
+  id: 'background-color-question',
+  title: 'Color',
+  text: 'Which color should I use?',
+  release: 'ask-background-color',
+  releaseProgress: 'show-background-progress',
+  progress: 'The route count is ready.',
 };
 export const steeringTurn = {
   prompt: 'Inspect the orchard watering plan',
@@ -180,6 +189,17 @@ async function serve() {
           finish('completed');
         } else if (text === localImageTurn.prompt) {
           finish('completed', localImageReply(process.cwd()));
+        } else if (text === orchard.prompt && process.env.OMGUI_SMOKE_THEMES === '1') {
+          notify('turn/plan/updated', {turnId: active.id, plan: [
+            {step: 'Survey the east beds', status: 'completed'},
+            {step: 'Lay the drip lines', status: 'inProgress'},
+            {step: 'Plant the first rows', status: 'pending'},
+            {step: 'Record weekly water use', status: 'pending'},
+            {step: 'Review the harvest', status: 'pending'},
+          ]});
+          const weeks = Array.from({length: 24}, (_, i) =>
+            `Week ${i + 1}: Walk every bed at dawn, note the soil moisture and shade, and compare the drip line flow with the previous week.`);
+          finish('completed', `${orchard.reply}\n\n${weeks.join(' ')}`);
         } else if (text === streamingTurn.prompt) {
           for (const [index, chunk] of streamingTurn.chunks.entries()) {
             await checkpoint(`stream-${index}`);
@@ -256,13 +276,30 @@ async function serve() {
           void inspectWateringPlan();
         } else if (text === backgroundTurn.prompt) {
           delta(backgroundTurn.reply);
-          const release = join(root, backgroundTurn.release);
-          for (let attempt = 0; !existsSync(release); attempt++) {
-            assert.ok(attempt < 300, 'Background survey was never released');
-            await delay(25);
-          }
-          delta(`\n\n${backgroundTurn.finished}`);
-          finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
+          await checkpoint(backgroundQuestion.release);
+          emit({id: backgroundQuestion.id, method: 'item/tool/requestUserInput', params: {
+            threadId, turnId: active.id, itemId: backgroundQuestion.id,
+            questions: [{id: 'color', header: backgroundQuestion.title, question: backgroundQuestion.text, options: []}],
+          }});
+          await checkpoint(backgroundQuestion.releaseProgress);
+          // Add a new transcript item while the same question is pending.
+          notify('item/completed', {turnId: active.id, item: {
+            id: 'survey-progress', type: 'agentMessage', text: backgroundQuestion.progress,
+          }});
+        } else if (text === liveChat.prompt) {
+          delta(liveChat.first);
+          await checkpoint(liveChat.release);
+          delta(liveChat.growth);
+          await checkpoint(liveChat.finish);
+          finish('completed', liveChat.first + liveChat.growth);
+        } else if (text === compactChat.prompt) {
+          delta(compactChat.reply);
+          finish('completed', compactChat.reply);
+        } else if (text.startsWith('Archive sample ')) {
+          const reply = chatHistoryReply(text);
+          assert.ok(reply, `Invalid chat history sample: ${text}`);
+          delta(reply);
+          finish('completed', reply);
         } else {
           const entry = [orchard, station, standaloneProjectSmoke, repairedProjectSmoke, interruptTurn, seedInterruptTurn]
             .find(candidate => candidate.prompt === text);
@@ -290,6 +327,14 @@ async function serve() {
         break;
       }
       case undefined:
+        if (id === backgroundQuestion.id) {
+          assert.equal(active?.prompt, backgroundTurn.prompt);
+          assert.deepEqual(frame.result, {answers: {color: {answers: []}}});
+          await checkpoint(backgroundTurn.release);
+          delta(`\n\n${backgroundTurn.finished}`);
+          finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
+          break;
+        }
         if (id === approvalQuestion.id) {
           assert.equal(active?.prompt, keyboardApprovals[1].prompt);
           assert.ok(active.approvalAnswered);

@@ -12,10 +12,12 @@ import {
   parseSessionTreeSnapshot,
   sessionActivityRequests,
 } from '../shared/sessionActivity';
+import {parseTimelineUpdate} from '../shared/sessionTimeline';
 import type {DesktopHandle} from './feature-host';
 
 export interface SessionActivityNative {
   sessionActivity(dataDir: string, sessionId: string): Promise<string>;
+  sessionTimeline(dataDir: string, sessionId: string, revision: string | null): Promise<string>;
   sessionAgentTranscript(dataDir: string, sessionId: string, nodeId: string): Promise<string>;
   sessionAgentTranscriptPreview(dataDir: string, sessionId: string, nodeId: string): Promise<string>;
   sessionAgentDetach(dataDir: string, sessionId: string, nodeId: string): Promise<string>;
@@ -39,6 +41,8 @@ export function registerSessionActivity(
 ): void {
   handle(sessionActivityRequests.sessionActivity, async (_window, sessionId) =>
     parseSessionActivitySnapshot(await native.sessionActivity(dataDir, sessionId)));
+  handle(sessionActivityRequests.sessionTimeline, async (_window, sessionId, revision) =>
+    parseTimelineUpdate(await native.sessionTimeline(dataDir, sessionId, revision)));
 
   handle(sessionActivityRequests.sessionAgentTranscript, async (_window, sessionId, nodeId) =>
     parseAgentTranscriptPayload(await native.sessionAgentTranscript(dataDir, sessionId, String(nodeId))));

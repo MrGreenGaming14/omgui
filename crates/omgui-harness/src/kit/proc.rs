@@ -9,6 +9,20 @@ use tokio::sync::oneshot;
 #[cfg(windows)]
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 
+#[cfg(target_os = "linux")]
+#[path = "oomd.rs"]
+mod oomd;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitCause {
+    Other,
+    AppShutdown,
+    StreamCleanup,
+    UnknownKill,
+    KernelOomInGroup,
+    SystemdOomd,
+}
+
 const STDERR_LINES: usize = 64;
 
 pub struct Piped {
@@ -34,7 +48,11 @@ pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
     retry_busy(|| cmd.spawn())
 }
 
-pub fn spawn_piped(mut cmd: Command) -> Result<Piped, RpcError> {
+pub fn spawn_piped(cmd: Command) -> Result<Piped, RpcError> {
+    spawn_filtered(cmd, |_| true)
+}
+
+pub(super) fn spawn_filtered(mut cmd: Command, keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static) -> Result<Piped, RpcError> {
     let program = cmd.as_std().get_program().to_string_lossy().into_owned();
     let error = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => RpcError::NotFound(program.clone()),
@@ -46,6 +64,8 @@ pub fn spawn_piped(mut cmd: Command) -> Result<Piped, RpcError> {
         cmd.process_group(pgid);
         Some(guardian)
     };
+    #[cfg(target_os = "linux")]
+    let launched = oomd::now();
     #[cfg(not(windows))]
     let inner = spawn(&mut cmd).map_err(error)?;
     #[cfg(windows)]
@@ -56,6 +76,9 @@ pub fn spawn_piped(mut cmd: Command) -> Result<Piped, RpcError> {
         retry_busy(|| cmd.spawn()).map_err(error)?
     };
     let mut child = RpcChild {
+        #[cfg(target_os = "linux")]
+        workload: inner.id().and_then(|pid| oomd::Workload::capture(pid, launched)),
+        stop: None,
         inner,
         #[cfg(unix)]
         guardian,
@@ -67,7 +90,7 @@ pub fn spawn_piped(mut cmd: Command) -> Result<Piped, RpcError> {
     let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
         return Err(RpcError::Protocol("child pipes were not created".to_owned()));
     };
-    Ok(Piped { child, stdin, stdout, stderr: StderrTail::spawn(stderr, STDERR_LINES) })
+    Ok(Piped { child, stdin, stdout, stderr: StderrTail::spawn_filtered(stderr, STDERR_LINES, keep_stderr) })
 }
 
 pub struct RpcChild {
@@ -77,6 +100,9 @@ pub struct RpcChild {
     inner: Box<dyn ChildWrapper>,
     #[cfg(unix)]
     guardian: Option<Child>,
+    stop: Option<ExitCause>,
+    #[cfg(target_os = "linux")]
+    workload: Option<oomd::Workload>,
 }
 
 impl RpcChild {
@@ -84,8 +110,13 @@ impl RpcChild {
         #[cfg(unix)]
         if let Some(guardian) = &mut self.guardian {
             let status = self.inner.wait().await?;
+            #[cfg(target_os = "linux")]
+            if std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGKILL)
+                && let Some(workload) = &mut self.workload {
+                workload.killed();
+            }
             // wait closes guardian stdin, terminating descendants even if they hold stdout.
-            guardian.wait().await?;
+            let _ = guardian.wait().await;
             return Ok(status);
         }
         #[cfg(windows)]
@@ -99,9 +130,34 @@ impl RpcChild {
     }
 
     pub fn stop(&mut self) {
+        self.stop_for(ExitCause::AppShutdown);
+    }
+
+    pub(super) fn stop_for(&mut self, cause: ExitCause) {
+        // A shutdown can race an already dead child or the final frame drain.
+        // Reaping a completed exit must not turn it into an app-requested kill.
+        #[cfg(windows)]
+        let status = self.inner.inner_mut().try_wait();
+        #[cfg(not(windows))]
+        let status = self.inner.try_wait();
+        if matches!(status, Ok(Some(_))) { return; }
+        self.stop.get_or_insert(cause);
         #[cfg(unix)]
         if let Some(guardian) = &mut self.guardian { drop(guardian.stdin.take()); }
         let _ = self.inner.start_kill();
+    }
+
+    pub(super) async fn cause(self, status: Option<ExitStatus>, closing: bool) -> ExitCause {
+        if self.stop == Some(ExitCause::AppShutdown) { return ExitCause::AppShutdown; }
+        #[cfg(unix)]
+        if status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)) == Some(libc::SIGKILL) {
+            #[cfg(target_os = "linux")]
+            if let Some(workload) = self.workload {
+                return workload.cause(self.stop).await;
+            }
+            return self.stop.unwrap_or(ExitCause::UnknownKill);
+        }
+        self.stop.unwrap_or_else(|| if closing && status.is_some() { ExitCause::AppShutdown } else { ExitCause::Other })
     }
 }
 

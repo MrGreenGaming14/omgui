@@ -3,6 +3,7 @@ import {parseFullOutputRef, parseTranscript, parseTranscriptMessages} from './ip
 import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 import {int, isInt, isPlainRecord, nonBlankInput, nullableString} from './validation';
+import {isTimelineRevision, type TimelineUpdate} from './sessionTimeline';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
 
@@ -178,6 +179,7 @@ export interface HarnessesOverview {
 
 export interface SessionActivityApi {
   sessionActivity(sessionId: string): Promise<SessionActivitySnapshot>;
+  sessionTimeline(sessionId: string, revision: string | null): Promise<TimelineUpdate>;
   sessionAgentTranscript(sessionId: string, nodeId: number): Promise<AgentTranscriptPayload>;
   sessionAgentTranscriptPreview(sessionId: string, nodeId: number): Promise<Transcript['messages']>;
   sessionAgentDetach(sessionId: string, nodeId: number): Promise<string>;
@@ -231,6 +233,10 @@ export const sessionActivityRequests = {
   sessionAgentTranscriptPreview: request('sessionAgentTranscriptPreview', 2, sessionNode),
   sessionAgentDetach: request('sessionAgentDetach', 2, sessionNode),
   sessionJobStop: request('sessionJobStop', 2, sessionNode),
+  sessionTimeline: request('sessionTimeline', 2, ([id, revision]): [string, string | null] => {
+    if (revision !== null && !isTimelineRevision(revision)) throw new TypeError('Invalid Session Activity revision');
+    return [parseSessionId(id), revision];
+  }),
   sessionTree: request('sessionTree', 1, ([id]): [string] => [parseSessionId(id)]),
   sessionTreeFork: request('sessionTreeFork', 2, sessionNode),
   sessionTreeRewind: request('sessionTreeRewind', 2, sessionNode),

@@ -1,7 +1,7 @@
 // Tile IDs are persisted and cross IPC. Labels, icons and actions belong to the renderer.
 export const BUILTIN_TILES = [
   'sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'process-manager', 'surfaces', 'diff',
-  'jam', 'jam.board', 'jam.graph', 'agents', 'jobs', 'session', 'btw', 'harnesses', 'tools', 'usage', 'screen.updates',
+  'jam', 'jam.board', 'jam.graph', 'agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'usage', 'screen.updates',
   'appearance', 'sandbox', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows',
   'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell', 'blank',
 ] as const;

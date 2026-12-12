@@ -18,6 +18,14 @@ const sessionId = '0123456789abcdef0123456789abcdef';
 
 test('sessionActivityRequests validates channels, arity, IDs, questions, and executable paths', () => {
   assert.deepEqual(sessionActivityRequests.sessionActivity.parse([sessionId]), [sessionId]);
+  assert.deepEqual(sessionActivityRequests.sessionTimeline.parse([sessionId, null]), [sessionId, null]);
+  assert.deepEqual(sessionActivityRequests.sessionTimeline.parse([sessionId, '0']), [sessionId, '0']);
+  assert.deepEqual(sessionActivityRequests.sessionTimeline.parse([sessionId, '18446744073709551615']),
+    [sessionId, '18446744073709551615']);
+  for (const revision of ['01', '18446744073709551616', -1, 0, undefined]) {
+    assert.throws(() => sessionActivityRequests.sessionTimeline.parse([sessionId, revision]));
+  }
+  assert.throws(() => sessionActivityRequests.sessionTimeline.parse(['../../journal', null]));
   assert.deepEqual(sessionActivityRequests.sessionAgentTranscript.parse([sessionId, 7]), [sessionId, 7]);
   assert.deepEqual(sessionActivityRequests.sessionAgentDetach.parse([sessionId, 2]), [sessionId, 2]);
   assert.deepEqual(sessionActivityRequests.sessionJobStop.parse([sessionId, 3]), [sessionId, 3]);

@@ -920,11 +920,10 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
     return () => { leaveRef.current = null; };
   }, [leaveRef, leave, page]);
 
-  useEffect(() => {
-    if (contentRef.current) {
-      contentRef.current.scrollTop = 0;
-      contentRef.current.scrollLeft = 0;
-    }
+  // Every tab shares this one scroller; start each tab at its top before the browser paints the
+  // new content at the previous tab's offset (tab changes can also commit after an async Apply).
+  useLayoutEffect(() => {
+    contentRef.current?.scrollTo({top: 0, left: 0, behavior: 'instant'});
   }, [page, activeTab]);
 
   const selectSettings = (tab: SettingsTab) => {

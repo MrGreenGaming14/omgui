@@ -9,7 +9,7 @@ export interface SessionChangesNative {
 export function startSessionChanges(
   native: SessionChangesNative,
   dataDir: string,
-  publish: (message: SessionChangesMessage) => void,
+  publish: (message: SessionChangesMessage) => void | Promise<void>,
 ) {
   const stop = new AbortController();
   let cursor: string | null = null;
@@ -17,7 +17,7 @@ export function startSessionChanges(
   let revision = 0;
 
   function emit(changes: SessionChanges | null) {
-    publish({revision: ++revision, changes});
+    return publish({revision: ++revision, changes});
   }
 
   async function watch() {
@@ -31,7 +31,7 @@ export function startSessionChanges(
         if (!unavailable) {
           unavailable = true;
           console.warn('Unable to watch desktop session changes:', error);
-          emit(null);
+          await emit(null);
         }
         try {
           await timers.setTimeout(1_000, undefined, {ref: false, signal: stop.signal});
@@ -48,7 +48,7 @@ export function startSessionChanges(
       }
       cursor = changes.cursor;
       unavailable = false;
-      if (changes.resync || changes.changed.length || changes.removed.length) emit(changes);
+      if (changes.resync || changes.changed.length || changes.removed.length) await emit(changes);
     }
   }
 

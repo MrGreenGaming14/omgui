@@ -1767,7 +1767,8 @@ pub(crate) fn message_model(message: &Json) -> Option<String> {
 
 pub(crate) fn usage(message: &Json) -> Option<Vec<(&'static str, Value)>> {
     let usage = message.get("usage")?.as_object()?;
-    let counts = [(attr::INPUT_TOKENS, "input"), (attr::OUTPUT_TOKENS, "output"), (attr::CACHE_READ_TOKENS, "cacheRead"), (attr::CACHE_WRITE_TOKENS, "cacheWrite")];
+    let counts = [(attr::INPUT_TOKENS, "input"), (attr::OUTPUT_TOKENS, "output"), (attr::CACHE_READ_TOKENS, "cacheRead"),
+        (attr::CACHE_WRITE_TOKENS, "cacheWrite"), (attr::TOTAL_TOKENS, "totalTokens")];
     let mut attrs: Vec<(&str, Value)> = counts.into_iter().filter_map(|(name, key)| Some((name, usage.get(key)?.as_i64()?.into()))).collect();
     attrs.extend(usage.get("cost").and_then(|cost| cost.get("total")).and_then(Json::as_f64).map(|cost| (attr::COST, cost.into())));
     attrs.extend(message_model(message).map(|model| (attr::MODEL, model.into())));

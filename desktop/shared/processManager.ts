@@ -117,16 +117,30 @@ function parseProtection(value: unknown): WorkloadProtection {
   throw new TypeError('Invalid workload protection kind');
 }
 
+function optionalCounter(value: unknown, label: string) {
+  return value === null ? null : counter(value, label);
+}
+
+const psiScope = oneOf('omgui', 'current_cgroup', 'host');
 const pressureFields = {
   available: flag,
   state: oneOf('normal', 'watch', 'hold'),
   enforce: flag,
   sampleSeq: counter,
-  sampledAtUnixMs: (value: unknown, label: string) => value === null ? null : counter(value, label),
+  sampledAtUnixMs: optionalCounter,
   hostHeadroomPct: optionalPercent,
   cgroupHeadroomPct: optionalPercent,
+  psiScope: (value: unknown, label: string) => value === null ? null : psiScope(value, label),
   memorySomeAvg10Pct: optionalPercent,
   memoryFullAvg10Pct: optionalPercent,
+  // Byte readings and events come from the managed workload cgroup, not the PSI fallback scope.
+  memoryCurrentBytes: optionalCounter,
+  memoryHighBytes: optionalCounter,
+  swapCurrentBytes: optionalCounter,
+  swapMaxBytes: optionalCounter,
+  memoryHighEvents: optionalCounter,
+  memoryHighDelta: optionalCounter,
+  oomKillCount: optionalCounter,
   lastReason: (value: unknown, label: string) => value === null ? null : pressureReason(value, label),
 };
 
@@ -134,6 +148,7 @@ const pressureReason = oneOf(
   'sustained_memory_stalls',
   'low_memory_headroom',
   'sustained_memory_pressure',
+  'sustained_workload_reclaim',
   'oom_kill',
   'recovered',
   'scope_changed',
@@ -175,11 +190,22 @@ const groupFields = {
   usage: (value: unknown, label: string) => project(usageFields, value, label),
 };
 
+const admissionFields = {
+  delegates: counter,
+  launchReviews: counter,
+  jamAgents: counter,
+  jamPrograms: counter,
+  recovering: flag,
+  shadowWouldDefer: counter,
+};
+
 const snapshotFields = {
   sampledMs: counter,
   sampledAtUnixMs: counter,
   protection: parseProtection,
   pressure: (value: unknown) => project(pressureFields, value, 'workload pressure'),
+  admission: (value: unknown) => value === null ? null : project(admissionFields, value, 'launch admission'),
+  largestGroupId: (value: unknown) => value === null ? null : parseWorkloadGroupId(value),
   total: (value: unknown) => project(usageFields, value, 'workload total usage'),
   groups(value: unknown) {
     if (!Array.isArray(value) || value.length > MAX_GROUPS) throw new TypeError('Invalid workload snapshot');
@@ -194,7 +220,12 @@ const ticketFields = {
 };
 
 export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
-  return project(snapshotFields, JSON.parse(json), 'workload snapshot');
+  const snapshot = project(snapshotFields, JSON.parse(json), 'workload snapshot');
+  const {largestGroupId, groups} = snapshot;
+  if (largestGroupId !== null && !groups.some(group => group.id === largestGroupId && group.usage.tasks > 0)) {
+    throw new TypeError('Invalid largest active workload');
+  }
+  return snapshot;
 }
 
 export function parseWorkloadStopTicket(json: string): WorkloadStopTicket {

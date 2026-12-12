@@ -4,6 +4,7 @@ use std::sync::Arc;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::session_activity::{attr_of, job_kind, job_label, transcript_ref};
+use omgui_contracts_base::activity_timeline::TimelineUpdate;
 use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
 use omgui_core::{Dom, JobKind, MemorySink, NodeId, attr};
 use omgui_harness::registry::{HARNESSES, Harness, HarnessEnv, find};
@@ -301,6 +302,32 @@ async fn agent_transcript(data_dir: String, session_id: String, node_id: String)
     Ok((title, dom))
 }
 
+#[derive(Serialize)]
+struct TimelineResponse {
+    #[serde(flatten)]
+    update: TimelineUpdate,
+    live: bool,
+}
+
+#[napi]
+pub(crate) async fn session_timeline(data_dir: String, session_id: String, revision: Option<String>) -> Result<String> {
+    validate_session_id(&session_id)?;
+    let after = revision.as_deref().map(|value| match value {
+        "0" => Ok(0),
+        other => parse_node_id(other),
+    }).transpose()?;
+    Lease::acquire(data_dir).await?.history(move |app| {
+        let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
+        // Same local-journal boundary as Chat. Never dispatch to a grant or child stream.
+        let update = app.library().activity_timeline(&session_id, after)
+            .map_err(|error| operation_error("Read session activity timeline", error))?;
+        let live = app.binding(&session_id).is_some_and(|binding|
+            binding.state() != omgui_contracts_harness::SessionState::Closed);
+        serde_json::to_string(&TimelineResponse { update, live })
+            .map_err(|error| operation_error("Serialize session activity timeline", error))
+    }).await
+}
+
 #[napi]
 pub(crate) async fn session_agent_transcript(
     data_dir: String,
@@ -574,6 +601,95 @@ pub(crate) async fn harnesses_set_executable(
 mod tests {
     use super::*;
     use omgui_core::{Draft, ElementKind};
+
+    #[tokio::test]
+    async fn session_timeline_rejects_grant_only_session_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_str().unwrap().to_owned();
+        let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
+        let journal = app.library().create("shared").unwrap();
+        let w = omgui_core::DomWriter::new(&*journal.writer).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, "shared".into()), (attr::HARNESS, "omp".into()),
+            (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
+        ], "").unwrap();
+        w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();
+        let peer = omgui_app::remote::key("peer-a", "shared");
+        let err = session_timeline(data_dir.clone(), peer.to_string(), None).await.unwrap_err();
+        assert_eq!(err.status, Status::InvalidArg);
+        let response = session_timeline(data_dir.clone(), "shared".into(), None).await.unwrap();
+        let response: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["rows"][0]["kind"], "turn");
+        assert_eq!(response["harness"], "omp");
+        app.library().close("shared").unwrap();
+        crate::runtime::shutdown(data_dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_timeline_live_deltas_reopen_fork_and_rewind() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_str().unwrap().to_owned();
+        let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
+        let journal = app.library().create("source").unwrap();
+        let w = omgui_core::DomWriter::new(&*journal.writer).at(10);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, "source".into()), (attr::HARNESS, "codex".into()),
+            (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, "running")], "").unwrap();
+        let call = w.insert(turn, ElementKind::Call, [(attr::TOOL, "shell")], "").unwrap();
+        let user = w.insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "inspect").unwrap();
+        let fork_at = journal.writer.seq();
+        let read = |id: &'static str, after: Option<u64>| {
+            let data_dir = data_dir.clone();
+            async move {
+                let response = session_timeline(data_dir, id.into(), after.map(|n| n.to_string())).await.unwrap();
+                serde_json::from_str::<Value>(&response).unwrap()
+            }
+        };
+        let baseline = read("source", None).await;
+        assert_eq!(baseline["rows"][0]["chat"], user.to_string());
+
+        let answer = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant")], "answer").unwrap();
+        w.append(answer, " continued").unwrap();
+        w.set(call, attr::STATUS, "error").unwrap();
+        let changed = read("source", Some(fork_at)).await;
+        assert_eq!(changed["reset"], false);
+        assert_eq!(changed["rows"][0]["id"], call.to_string());
+        assert_eq!(changed["rows"][0]["status"], "error");
+        assert_eq!(changed["rows"][1]["id"], answer.to_string());
+        assert_eq!(changed["rows"].as_array().unwrap().len(), 2);
+        let before_stream = journal.writer.seq();
+        let current = read("source", Some(before_stream)).await;
+        assert_eq!(current["reset"], false);
+        assert_eq!(current["rows"], serde_json::json!([]));
+
+        journal.writer.commit_batch_if_revision(before_stream, (0..513).map(|_| Draft::append(answer, "x"))).unwrap();
+        assert_eq!(read("source", Some(before_stream)).await["reset"], true);
+        assert_eq!(read("source", Some(u64::MAX)).await["reset"], true);
+        let active = read("source", None).await;
+        app.library().close("source").unwrap();
+        let reopened = read("source", None).await;
+        assert_eq!(reopened["rows"], active["rows"]);
+        assert_eq!(reopened["revision"], active["revision"]);
+
+        app.library().fork("source", fork_at, "fork").unwrap();
+        assert_eq!(read("fork", None).await["rows"], baseline["rows"]);
+        let source = app.library().open("source").unwrap();
+        let before_rewind = source.writer.seq();
+        source.writer.commit_batch_if_revision(before_rewind, [
+            Draft::remove(turn),
+            Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "running")], ""),
+        ]).unwrap();
+        let replacement = read("source", Some(before_rewind)).await;
+        assert_eq!(replacement["reset"], true);
+        assert_eq!(replacement["rows"].as_array().unwrap().len(), 1);
+        assert_ne!(replacement["rows"][0]["id"], turn.to_string());
+        assert_eq!(read("fork", None).await["rows"], baseline["rows"]);
+        app.library().close("source").unwrap();
+        app.library().close("fork").unwrap();
+        crate::runtime::shutdown(data_dir).await.unwrap();
+    }
 
     #[test]
     fn parse_node_id_accepts_positive_u64_and_rejects_malformed() {

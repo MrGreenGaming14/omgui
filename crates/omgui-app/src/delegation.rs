@@ -336,7 +336,7 @@ pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
             }
         }).read_only();
         let send = requests.clone();
-        let workload = ToolSpec::typed("workload_status", "Read current memory pressure and the background launch queue, including launches shadow mode would have deferred.", move |ctx, _: NoArgs| {
+        let workload = ToolSpec::typed("workload_status", "Read current memory pressure, the largest workload's memory charge and the background launch queue.", move |ctx, _: NoArgs| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Workload).await {
                 Some(Reply::Workload(Ok(value))) => response(value),
@@ -528,6 +528,31 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
         }
         return Effects::none();
     }
+    if matches!(request.operation, Operation::Workload) {
+        if let Err(code) = caller_access(app, &request.session, config.as_ref()) {
+            request.reply(Reply::Workload(Err(code)));
+            return Effects::none();
+        }
+        if !request.has_listener() { return Effects::none(); }
+        let pressure = app.state.admission.read();
+        let mut status = json!({"pressure": pressure, "admission": app.state.admission.status(pressure)});
+        if let Some(resources) = &app.state.interop.resources {
+            status["resources"] = resources.status();
+        }
+        return Effects::job(move |_| async move {
+            let snapshot = tokio::task::spawn_blocking(omgui_util::workload::snapshot).await;
+            // No session titles, commands or paths from other groups are disclosed here.
+            status["largest_workload"] = snapshot.ok().and_then(|snapshot| {
+                let group = snapshot.largest_workload()?;
+                Some(json!({
+                    "group_id": group.id.to_string(),
+                    "charged_bytes": group.usage.memory,
+                    "total_charged_bytes": snapshot.total.memory,
+                }))
+            }).unwrap_or(Json::Null);
+            request.reply(Reply::Workload(Ok(status)));
+        });
+    }
     if matches!(&request.operation, Operation::Delegate(_) | Operation::Subagent(_)) && !request.has_listener() { return Effects::none(); }
     let probe = config.as_ref().filter(|_| probe_targets).and_then(|config| match &request.operation {
         Operation::Delegate(args) if config.interop.target(&args.harness) && app.needs_target_probe(&args.harness) => Some(Some(args.harness.clone())),
@@ -581,13 +606,6 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Effects::none()))
             }
-            Operation::Workload => {
-                let mut status = app.state.admission.status();
-                if let Some(resources) = &app.state.interop.resources {
-                    status["resources"] = resources.status();
-                }
-                Ok((Reply::Workload(Ok(status)), Effects::none()))
-            }
             Operation::Delegate(args) => start(app, &request.session, args, "delegate", policy, access),
             Operation::Subagent(args) => {
                 let harness = subagent_harness(app, &request.session)?;
@@ -597,7 +615,7 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
             Operation::Observe(id) => observe(app, &request.session, id).map(|value| (Reply::Observe(Ok(value)), Effects::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
-            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
+            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
         }
     })();
     match result {
@@ -614,12 +632,11 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
                 Operation::Info => Reply::Info(Err(code)),
                 Operation::Delegate(_) | Operation::Subagent(_) => Reply::Delegate(Err(code)),
                 Operation::Capabilities => Reply::Capabilities(json!({"code":code})),
-                Operation::Workload => Reply::Workload(Err(code)),
                 Operation::Status(_) => Reply::Status(Err(code)),
                 Operation::Observe(_) => Reply::Observe(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
-                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
+                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) | Operation::Workload => unreachable!(),
             });
             Effects::none()
         }
@@ -1177,10 +1194,13 @@ fn start_child(app: &Runtime, isolation: &Isolation, existing: Option<Checkout>,
             if !same_launch_review(&found, &approved) {
                 return Err("launch_review_changed".into());
             }
-            let id = config.session_id.clone();
-            let writer = library.create(&id).map_err(|error| error.to_string())?.writer;
-            let harness = adapter.start(config, Arc::clone(&writer) as Arc<dyn PatchSink>).await.map_err(|error| error.to_string())?;
-            if let Err(error) = record_lineage(&writer, &parent, call, &title, access) {
+            // Adapters can write an untitled root long before their handshake finishes.
+            // Keep it out of live and on-disk history until the child has its lineage.
+            let creation = library.stage(&config.session_id).map_err(|error| error.to_string())?;
+            let harness = adapter.start(config, creation.writer.clone()).await.map_err(|error| error.to_string())?;
+            let publish = record_lineage(&creation.writer, &parent, call, &title, access)
+                .and_then(|()| library.publish(creation).map_err(|error| error.to_string()));
+            if let Err(error) = publish {
                 let _ = harness.shutdown().await;
                 return Err(error);
             }

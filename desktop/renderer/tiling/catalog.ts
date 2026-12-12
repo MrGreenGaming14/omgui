@@ -31,6 +31,7 @@ export const TILE_CATALOG = {
   agents: {title: 'Live Agents', icon: 'viewColumns', lifecycle: 'own'},
   jobs: {title: 'Background Jobs', icon: 'clock', lifecycle: 'own'},
   session: {title: 'Session tree', icon: 'arrowsUpDown', lifecycle: 'own'},
+  'session-activity': {title: 'Session Activity', icon: 'clock', lifecycle: 'own'},
   btw: {title: 'Side questions', icon: 'chat', lifecycle: 'own'},
   harnesses: {title: 'Harnesses', icon: 'wrench', lifecycle: 'own'},
   tools: {title: 'Tools', icon: 'wrench', lifecycle: 'pause'},

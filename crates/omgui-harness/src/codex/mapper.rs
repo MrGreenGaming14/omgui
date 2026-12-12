@@ -1,6 +1,7 @@
 use super::{HARNESS, canonical, str_at};
 use crate::kit::rpc::id_key;
 use crate::kit::{EndEvent, TurnLedger, insert_root};
+use omgui_contracts_base::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::schema::TEXT;
 use omgui_core::{
@@ -13,6 +14,14 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
 
 type Attrs = Vec<(&'static str, Value)>;
+
+const TOKEN_COUNTERS: [(&str, &str); 5] = [
+    ("inputTokens", attr::INPUT_TOKENS),
+    ("outputTokens", attr::OUTPUT_TOKENS),
+    ("cachedInputTokens", attr::CACHE_READ_TOKENS),
+    ("cacheWriteInputTokens", attr::CACHE_WRITE_TOKENS),
+    ("totalTokens", attr::TOTAL_TOKENS),
+];
 
 pub enum Reply {
     Result { id: Json, result: Json },
@@ -106,7 +115,7 @@ pub struct Mapper {
     prompted: bool,
     retry: Option<NodeId>,
     items: HashMap<String, Item>,
-    usage: Option<[i64; 4]>,
+    usage: Option<[Option<i64>; TOKEN_COUNTERS.len()]>,
     todos: Vec<NodeId>,
     jobs: HashMap<String, NodeId>,
     decisions: HashMap<NodeId, (Json, Pending)>,
@@ -565,11 +574,17 @@ impl Mapper {
     }
 
     fn token_usage(&mut self, params: &Json) {
-        let (Some(last), Some(_)) = (params.pointer("/tokenUsage/last"), self.ledger.turn()) else { return };
-        let usage = self.usage.get_or_insert([0; 4]);
-        for (total, key) in usage.iter_mut().zip(["inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteInputTokens"]) {
-            *total += last.get(key).and_then(Json::as_i64).unwrap_or(0);
+        let (Some(last), Some(_)) = (params.pointer("/tokenUsage/last").and_then(Json::as_object), self.ledger.turn()) else { return };
+        if let (Some(id), Some(current)) = (str_at(params, "turnId"), &self.turn_id)
+            && id != current
+        {
+            return;
         }
+        let sample = TOKEN_COUNTERS.map(|(key, _)| last.get(key).and_then(Json::as_i64).filter(|&n| n >= 0));
+        if sample.iter().all(Option::is_none) { return; }
+        self.usage = Some(self.usage.map_or(sample, |previous| {
+            std::array::from_fn(|i| previous[i].zip(sample[i]).and_then(|(a, b)| a.checked_add(b)))
+        }));
     }
 
     fn turn_completed(&mut self, turn: &Json, w: &DomWriter) -> Result<()> {
@@ -594,8 +609,10 @@ impl Mapper {
     fn end_turn(&mut self, status: TurnStatus, w: &DomWriter) -> Result<()> {
         let Some(turn) = self.ledger.turn().map(|t| t.node) else { return Ok(()) };
         self.clear_retry(w)?;
-        if let Some([input, output, read, write]) = self.usage.take() {
-            let tokens = [(attr::INPUT_TOKENS, input), (attr::OUTPUT_TOKENS, output), (attr::CACHE_READ_TOKENS, read), (attr::CACHE_WRITE_TOKENS, write)];
+        if let Some(usage) = self.usage.take() {
+            let tokens = TOKEN_COUNTERS.into_iter().zip(usage)
+                .filter_map(|((_, name), value)| Some((name, Value::Int(value?))))
+                .chain([(USAGE_MODE, UsageMode::Cumulative.as_str().into())]);
             w.insert(turn, E::Usage, tokens, "")?;
         }
         let (mut children, mut decisions) = (Vec::new(), Vec::new());
