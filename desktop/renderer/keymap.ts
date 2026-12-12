@@ -275,7 +275,17 @@ function asShortcutTarget(target: ShortcutEvent['target']): ShortcutTarget | nul
 }
 
 function openDialogIn(doc: ShortcutDocument, ignoredDialog: ShortcutDialog | null | undefined): boolean {
-  if (doc.querySelector?.(openPopoverSelector)) return true;
+  // Astryx keeps an empty zero-sized layer-root popover open for the whole session, so an open
+  // popover only counts when it is rendered. A candidate without layout information (a test
+  // double) still counts as open.
+  const popovers = doc.querySelectorAll?.(openPopoverSelector);
+  if (popovers) {
+    for (let i = 0; i < popovers.length; i++) {
+      if ((popovers[i]!.getClientRects?.().length ?? 1) > 0) return true;
+    }
+  } else if (doc.querySelector?.(openPopoverSelector)) {
+    return true;
+  }
   // A candidate without layout information (a test double) counts as open.
   const dialogs = doc.querySelectorAll?.(documentDialogSelector);
   if (!dialogs) return false;
