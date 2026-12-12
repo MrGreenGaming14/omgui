@@ -74,6 +74,8 @@ pub fn snapshot() -> Snapshot { platform::snapshot() }
 
 pub fn task_budget() -> Option<TaskBudget> { platform::task_budget() }
 
+pub mod broker;
+
 #[path = "workload/pressure.rs"]
 mod pressure;
 

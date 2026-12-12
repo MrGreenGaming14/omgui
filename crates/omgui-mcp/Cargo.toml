@@ -33,16 +33,19 @@ rmcp = { version = "3.11", default-features = false, features = [
 serde.workspace = true
 serde_json.workspace = true
 shlex = "2"
+tempfile.workspace = true
 tokio.workspace = true
 toml = "1"
 tokio-util = "0.7"
 tracing.workspace = true
 url = "2"
 
+[target.'cfg(windows)'.dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
+
 [dev-dependencies]
 libtest-mimic = "0.8"
 omgui-harness = { workspace = true, features = ["omp", "testing"] }
-tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }

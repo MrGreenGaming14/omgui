@@ -333,6 +333,19 @@ impl Application {
             && self.config().load().is_ok_and(|config| config.interop.inject(harness))
     }
 
+    /// Only an admitted launch may replace a route. A prepared config can be
+    /// discarded, rejected as a duplicate, or used for a native compaction.
+    pub(crate) fn stage_lsp(&self, harness: &str, config: &mut SessionConfig) -> Option<Arc<super::Route>> {
+        config.lsp_broker = None;
+        if config.app_plan { return None; }
+        let mut state = self.0.orchestration.state.locked();
+        let interop = &mut state.interop;
+        let resources = interop.resources.as_mut()?;
+        let ctx = interop.callers.get(&config.session_id)?;
+        if ctx.harness.as_deref() != Some(harness) { return None; }
+        resources.register(self, config, ctx)
+    }
+
     pub fn register_interop_caller(&self, config: &mut SessionConfig, harness: &str, capabilities: &Capabilities, parent: Option<String>) {
         if self.interop_injects(harness) {
             self.0.orchestration.state.locked().interop.register(config, harness, capabilities, parent);
@@ -560,6 +573,7 @@ impl Application {
     pub fn shutdown_orchestration(&self) {
         self.with_orchestration(|runtime| {
             runtime.state.admission.stopped = true;
+            if let Some(resources) = &mut runtime.state.interop.resources { resources.shutdown(); }
             jam::shutdown(runtime);
             // Parent closure settles delegated jobs and their waiters. Jam's saved runs resume next boot.
             runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));

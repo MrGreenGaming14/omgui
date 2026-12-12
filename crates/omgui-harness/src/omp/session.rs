@@ -125,6 +125,8 @@ impl OmpAdapterConfig {
             // A plan launch selects its own read roster after the help probe; never widen it with
             // the ordinary default tool set.
             opts.args.push(tools_arg(&enabled_builtins(&session.disabled_tools)));
+            // Removing the visible tool alone still permits automatic diagnostics.
+            if tool_disabled(&session.disabled_tools, "lsp") { opts.args.push("--no-lsp".into()); }
         }
         if let Some(effort) = &session.effort {
             opts.args.push(format!("--thinking={effort}").into());
@@ -140,9 +142,17 @@ impl OmpAdapterConfig {
 
     fn spawn_options_with_mcp(&self, session: &SessionConfig, resume: Option<&str>) -> Result<(SpawnOptions, Option<PluginDir>)> {
         let mut options = self.spawn_options(session, resume)?;
-        if session.mcp_servers.is_empty() { return Ok((options, None)); }
+        let route = session.lsp_broker.as_ref().filter(|_| !session.app_plan && !session.sandbox_only && session.delegated_access.is_none());
+        if route.is_none() {
+            super::lsp_broker::clear_route(&mut options);
+            if session.mcp_servers.is_empty() { return Ok((options, None)); }
+        }
         let plugin = PluginDir::create(&self.state_dir, &session.mcp_servers)?;
-        options.args.extend(["--plugin-dir".into(), plugin.path().as_os_str().to_os_string()]);
+        if let Some(route) = route {
+            super::configure_lsp_broker(route, &session.cwd, plugin.path(), &mut options)?;
+        } else {
+            options.args.extend(["--plugin-dir".into(), plugin.path().as_os_str().to_os_string()]);
+        }
         if session.mcp_servers.iter().any(|server| server.name == "loa") {
             // OMGUI binds a delegation to the exact running tool call and its typed input. OMP's
             // command and eval presentations journal only the outer bash/eval call (#852).
@@ -479,8 +489,8 @@ fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
 /// `OMP_MCP_TIMEOUT_MS` environment variable overrides every per-server timeout when it is set.
 const MCP_TIMEOUT_MS: u64 = 1_560_000;
 
-/// A per-launch omp plugin directory (`--plugin-dir`) holding the session's MCP servers. `set_host_tools`
-/// registers tools in the root RPC session only, so native `task` subagents reach these MCP tools through
+/// A per-launch omp plugin directory (`--plugin-dir`) holding the session's MCP servers and LSP route.
+/// `set_host_tools` registers tools in the root RPC session only, so native `task` subagents reach these MCP tools through
 /// omp's proxies. Dropping it removes the bearer token from disk with the session or a failed launch.
 ///
 /// omp names a plugin's MCP tools `mcp__<plugin>_<server>_<tool>` and hashes names over 64 characters, so the
@@ -489,7 +499,7 @@ struct PluginDir { root: PathBuf }
 
 impl PluginDir {
     fn create(state_dir: &Path, servers: &[McpServerSpec]) -> Result<Self> {
-        let parent = state_dir.join("mcp");
+        let parent = std::path::absolute(state_dir)?.join("mcp");
         let mut builder = std::fs::DirBuilder::new();
         // Windows: the app's per-user state directory inherits a user-only ACL, so the token stays private.
         #[cfg(unix)]
@@ -507,6 +517,7 @@ impl PluginDir {
         };
         // Own the directory before writing the token, so a failed write still removes it.
         let dir = Self { root };
+        if servers.is_empty() { return Ok(dir); }
         let mut entries = serde_json::Map::new();
         for server in servers {
             let transport = match &server.transport {

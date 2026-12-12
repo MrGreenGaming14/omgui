@@ -137,6 +137,17 @@ fn both_task_and_subagent_disable_native_task() {
 }
 
 #[test]
+fn disabled_lsp_excludes_automatic_diagnostics_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = OmpAdapterConfig::new("owner", dir.path());
+    let session = SessionConfig { disabled_tools: vec!["lsp".into()], ..Default::default() };
+    let options = config.spawn_options(&session, None).unwrap();
+    let tools = options.args.iter().find_map(|arg| arg.to_str()?.strip_prefix("--tools=")).unwrap();
+    assert!(options.args.iter().any(|arg| arg == "--no-lsp"));
+    assert!(!tools.split(',').any(|name| name == "lsp"));
+}
+
+#[test]
 fn omp_launch_discards_approval_modes_from_other_adapters() {
     let dir = tempfile::tempdir().unwrap();
     let session = SessionConfig { approval_mode: Some("acceptEdits".into()), ..Default::default() };
@@ -251,6 +262,112 @@ fn omp_routes_host_delegate_to_native_tasks_by_default_only_outside_capped_acces
         session.delegated_access = Some(access);
         assert_eq!(prompt(&session), "Keep the operator's instructions.");
     }
+}
+
+#[test]
+fn broker_routes_native_rust_only_and_keeps_credentials_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = OmpAdapterConfig::new("owner", dir.path());
+    let route = omgui_contracts_harness::LspBroker {
+        command: std::env::current_exe().unwrap(), endpoint: "127.0.0.1:12345".parse().unwrap(), token: "private-lsp-credential".into(),
+    };
+    let mut session = SessionConfig {
+        cwd: dir.path().to_owned(), lsp_broker: Some(route.clone()), approval_mode: Some("always-ask".into()),
+        ..Default::default()
+    };
+    let (opts, plugin) = config.spawn_options_with_mcp(&session, None).unwrap();
+    let plugin = plugin.unwrap();
+    let root = plugin.path().to_owned();
+    let env = |name: &str| &opts.env.iter().find(|(key, _)| key == name).unwrap().1;
+    assert_eq!(env("OMGUI_LSP_ENDPOINT"), "127.0.0.1:12345");
+    assert_eq!(env("PI_DISABLE_LSPMUX"), "1");
+    let token = Path::new(env("OMGUI_LSP_TOKEN_FILE"));
+    assert_eq!(token.parent(), Some(root.as_path()));
+    assert_eq!(std::fs::read_to_string(token).unwrap(), route.token);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(token).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert!(!format!("{session:?} {:?} {:?}", opts.args, opts.env).contains(&route.token));
+    assert!(!opts.args.iter().any(|arg| arg == "--append-system-prompt" || arg == "--no-lsp"));
+    assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"));
+    let lsp: Json = serde_json::from_slice(&std::fs::read(root.join(".lsp.json")).unwrap()).unwrap();
+    let bridge = Path::new(lsp["servers"]["rust-analyzer"]["command"].as_str().unwrap());
+    assert!(bridge.is_absolute() && bridge.is_file());
+    #[cfg(unix)]
+    {
+        assert_eq!(bridge, root.join("rust-analyzer"));
+        assert_eq!(std::fs::read_link(bridge).unwrap(), route.command);
+    }
+    assert_eq!(lsp, json!({"servers":{"rust-analyzer":{"command":bridge,"args":["lsp-bridge"]}}}));
+    let policy: Json = serde_json::from_str(overlays(&opts.args).last().unwrap()).unwrap();
+    assert_eq!(policy["lsp"]["shared"], false);
+    assert_eq!(policy["task"]["workerThreads"], 0);
+    assert!(policy.get("tools").is_none());
+    drop(plugin);
+    assert!(!root.exists());
+
+    session.mcp_servers.push(McpServerSpec { name: "loa".into(), transport: McpTransport::Http {
+        url: "http://127.0.0.1:9/loa".into(), headers: Default::default(),
+    }});
+    let (opts, plugin) = config.spawn_options_with_mcp(&session, None).unwrap();
+    let plugin = plugin.unwrap();
+    assert_eq!(opts.args.iter().filter(|arg| *arg == "--plugin-dir").count(), 1);
+    assert!(plugin.path().join(".mcp.json").is_file() && plugin.path().join(".lsp.json").is_file());
+}
+
+#[test]
+fn broker_never_leaks_into_delegated_sandbox_or_unrouted_omp() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = OmpAdapterConfig::new("owner", dir.path());
+    let mut session = SessionConfig {
+        cwd: dir.path().to_owned(), lsp_broker: Some(omgui_contracts_harness::LspBroker {
+            command: std::env::current_exe().unwrap(), endpoint: "127.0.0.1:12345".parse().unwrap(), token: "secret".into(),
+        }),
+        env: [("OMGUI_LSP_TOKEN_FILE".into(), "inherited".into())].into(), ..Default::default()
+    };
+    let check = |session: &SessionConfig| {
+        let (options, plugin) = config.spawn_options_with_mcp(session, None).unwrap();
+        assert!(plugin.is_none());
+        assert!(!options.env.iter().any(|(key, _)| key.to_string_lossy().starts_with("OMGUI_LSP_")));
+        assert!(options.env_remove.iter().any(|key| key == "OMGUI_LSP_TOKEN_FILE"));
+    };
+    for access in [AccessLevel::Full, AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Edits] {
+        session.delegated_access = Some(access);
+        check(&session);
+    }
+    session.delegated_access = None;
+    session.sandbox_only = true;
+    check(&session);
+    session.sandbox_only = false;
+    session.app_plan = true;
+    check(&session);
+    session.app_plan = false;
+    session.lsp_broker = None;
+    check(&session);
+}
+
+#[test]
+fn broker_configuration_fails_closed_before_writing_a_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut route = omgui_contracts_harness::LspBroker {
+        command: std::env::current_exe().unwrap(), endpoint: "127.0.0.1:0".parse().unwrap(), token: "secret".into(),
+    };
+    let reject = |route: &omgui_contracts_harness::LspBroker| {
+        let mut opts = SpawnOptions::new("omp");
+        let error = crate::omp::configure_lsp_broker(route, dir.path(), dir.path(), &mut opts).unwrap_err();
+        assert!(opts.env.is_empty() && opts.args.is_empty() && dir.path().read_dir().unwrap().next().is_none());
+        error
+    };
+    assert_eq!(reject(&route).msg, "OMGUI shared LSP endpoint is unavailable");
+    route.endpoint = "192.0.2.1:12345".parse().unwrap();
+    assert_eq!(reject(&route).code, Errc::InvalidArgument);
+    route.endpoint = "[::1]:12345".parse().unwrap();
+    route.command = "omgui-bridge".into();
+    assert_eq!(reject(&route).code, Errc::InvalidArgument);
+    route.command = dir.path().join("missing");
+    assert_eq!(reject(&route).code, Errc::NotFound);
 }
 
 #[test]
