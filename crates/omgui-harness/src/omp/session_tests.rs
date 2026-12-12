@@ -552,3 +552,102 @@ async fn native_worker_requires_a_valid_private_handshake_without_disabling_stdi
         assert!(omp.received_on_jam_lane().is_empty());
     }
 }
+
+#[cfg(all(feature = "testing", unix))]
+#[tokio::test]
+async fn app_plan_rejects_unsafe_or_unverified_roster() {
+    use crate::testing::FakeProcess;
+
+    const HELP: &str = r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --no-extensions    Disable extension discovery
+  --no-lsp    Disable language servers
+  --no-skills    Disable skills
+  --no-prewalk    Disable prewalk
+  --no-rules    Disable rules
+  --no-context-files    Disable context files
+  --no-title    Disable session titles
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+"#;
+    let script = |state: &str| {
+        let mut script = crate::testing::handshake_v2();
+        for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
+            script.push_str(&format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{{}}}}\n"));
+        }
+        script.push_str(&format!("< get_state get_state\n> {{\"type\":\"response\",\"id\":\"{{{{get_state}}}}\",\"command\":\"get_state\",\"success\":true,\"data\":{state}}}\n"));
+        script.push_str("< live_stop live_stop\n> {\"type\":\"response\",\"id\":\"{{live_stop}}\",\"command\":\"live_stop\",\"success\":false,\"error\":\"Unknown command: live_stop\"}\n");
+        script
+    };
+    let launch = |dir: &std::path::Path, help: &str, state: &str| {
+        let fake = FakeProcess::install(dir, &script(state)).unwrap();
+        let program = dir.join("omp");
+        let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
+        let body = format!(r#"#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' '19.5.0' ;;
+    --help) printf '%s\n' '{}' ;;
+    *) exec bash '{}' "$@" ;;
+esac
+"#, help, child.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
+        omgui_util::exec::write_executable(&program, body).unwrap();
+        let adapter = OmpAdapter::new(OmpAdapterConfig { executable: program, ..OmpAdapterConfig::new("owner", dir.join("state")) });
+        (adapter, fake)
+    };
+    let plan = |dir: &std::path::Path| SessionConfig {
+        session_id: "plan".into(), cwd: dir.to_owned(), app_plan: true,
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    };
+
+    // Without verified --no-tools isolation a read-only launch can't be proven.
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, _) = launch(dir.path(), "  --no-tools    Run the named tools.", r#"{"sessionId":"native-1","isStreaming":false}"#);
+    let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
+    assert_eq!(error.code, Errc::Unsupported);
+    assert!(error.msg.contains("verified read-only plan session"), "{}", error.msg);
+
+    // A missing or wider startup roster fails closed before any prompt is sent.
+    for (state, code, needle) in [
+        (r#"{"sessionId":"native-1","isStreaming":false}"#, Errc::Unsupported, "read-only roster"),
+        (r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"bash"}]}"#, Errc::PermissionDenied, "bash"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (adapter, fake) = launch(dir.path(), HELP, state);
+        let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
+        assert_eq!(error.code, code, "{}", error.msg);
+        assert!(error.msg.contains(needle), "{}", error.msg);
+        assert!(!fake.args().is_empty(), "the roster is checked on the running process");
+    }
+
+    // A malformed entry is an unverifiable roster, not a passing one.
+    let dir = tempfile::tempdir().unwrap();
+    let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"description":"missing name"}]}"#;
+    let (adapter, _) = launch(dir.path(), HELP, state);
+    let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
+    assert_eq!(error.code, Errc::PermissionDenied, "{}", error.msg);
+    assert!(error.msg.contains("unnamed tool"), "{}", error.msg);
+
+    // Only the verified read built-ins survive, and approvals always ask.
+    let dir = tempfile::tempdir().unwrap();
+    let state = json!({"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"glob"}]}).to_string();
+    let (adapter, fake) = launch(dir.path(), HELP, &state);
+    let mut config = plan(dir.path());
+    config.disabled_tools = vec!["grep".into()];
+    let session = adapter.start(config, Arc::new(MemorySink::new())).await.unwrap();
+    let args = fake.args();
+    for flag in SANDBOX_FLAGS { assert!(args.iter().any(|arg| arg == flag), "missing {flag}: {args:?}"); }
+    assert!(args.iter().any(|arg| arg == "--tools=read,glob"), "{args:?}");
+    assert!(args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "a plan launch never loads MCP plugins: {args:?}");
+    session.shutdown().await.unwrap();
+
+    // Without exact built-in selection the verified fallback is zero native tools.
+    let dir = tempfile::tempdir().unwrap();
+    let zero_help = HELP.replace("Allow only the built-in tools named in --tools; load no MCP,", "load no MCP,");
+    let (adapter, fake) = launch(dir.path(), &zero_help, r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[]}"#);
+    let session = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.unwrap();
+    let args = fake.args();
+    assert!(args.iter().any(|arg| arg == "--no-tools"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg.starts_with("--tools=")), "zero tools are the fallback: {args:?}");
+    session.shutdown().await.unwrap();
+}

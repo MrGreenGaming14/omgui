@@ -1,6 +1,6 @@
 use super::no_session;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, PatchSink, Role, SessionMode, TodoState, Value, answer, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, PatchSink, Role, SessionMode, TodoState, Value, answer, attr};
 use omgui_util::error::{Errc, Result, fail};
 
 pub const PLAN_STEP: &str = "[Plan mode] Tools that change files or run commands are blocked until the user \
@@ -8,6 +8,11 @@ approves a plan. Investigate with read-only tools only, then answer with a conci
 user to review. Do not make any changes yet.";
 
 const DENY_REASON: &str = "Plan mode is read-only: write a plan for the user to review instead.";
+
+/// Marks a Todo as a plan step the app created, not a harness todo list entry.
+const STEP_ORIGIN: &str = "plan";
+const BEGIN_STEP: &str = "Write and review a plan";
+const REVISE_STEP: &str = "Revise the plan";
 
 pub fn wrap_prompt(text: &str) -> String {
     format!("{text}\n\n{PLAN_STEP}")
@@ -24,11 +29,47 @@ pub fn verdict(decision: &Node) -> Option<Answer> {
 pub fn begin(dom: &Dom, sink: &dyn PatchSink) -> Result<NodeId> {
     let root = dom.root().ok_or_else(no_session)?.id;
     sink.commit(Draft::set(root, attr::MODE, SessionMode::Plan))?;
-    insert_step(sink, root, "Write and review a plan")
+    ensure_step(dom, sink)
+}
+
+/// Keep exactly one open plan step. Idempotent, so a resumed session that already has one
+/// doesn't grow a second card source.
+pub fn ensure_step(dom: &Dom, sink: &dyn PatchSink) -> Result<NodeId> {
+    if let Some(step) = open_step(dom) { return Ok(step); }
+    let root = dom.root().ok_or_else(no_session)?.id;
+    insert_step(sink, root, BEGIN_STEP)
 }
 
 fn insert_step(sink: &dyn PatchSink, root: NodeId, text: &str) -> Result<NodeId> {
-    Ok(sink.commit(Draft::insert(root, ElementKind::Todo, [(attr::STATE, Value::from(TodoState::InProgress))], text))?.node)
+    let attrs = [(attr::STATE, Value::from(TodoState::InProgress)), (attr::ORIGIN, Value::from(STEP_ORIGIN))];
+    Ok(sink.commit(Draft::insert(root, ElementKind::Todo, attrs, text))?.node)
+}
+
+/// Whether a Todo is a plan step this app owns. Journals written before the origin marker are
+/// recognized by their fixed step texts.
+fn app_step(node: &Node) -> bool {
+    match node.str_attr(attr::ORIGIN) {
+        Some(origin) => origin == STEP_ORIGIN,
+        None => matches!(node.text.as_str(), BEGIN_STEP | REVISE_STEP),
+    }
+}
+
+/// Leave Plan mode and cancel only the reviews and steps this app raised.
+pub fn end(dom: &Dom, sink: &dyn PatchSink) -> Result<()> {
+    let root = dom.root().ok_or_else(no_session)?.id;
+    sink.commit(Draft::set(root, attr::MODE, SessionMode::Normal))?;
+    let reviews: Vec<NodeId> = dom.children_of_kind(root, ElementKind::Decision)
+        .filter(|node| node.is_waiting_decision() && is_app_plan(dom, node.id)).map(|node| node.id).collect();
+    for review in reviews {
+        sink.commit(Draft::set(review, attr::STATUS, DecisionStatus::Cancelled))?;
+    }
+    let steps: Vec<NodeId> = dom.children_of_kind(root, ElementKind::Todo)
+        .filter(|node| app_step(node) && node.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str()))
+        .map(|node| node.id).collect();
+    for step in steps {
+        sink.commit(Draft::set(step, attr::STATE, TodoState::Cancelled))?;
+    }
+    Ok(())
 }
 
 pub fn submit(sink: &dyn PatchSink, session: NodeId, step: NodeId, plan: &str) -> Result<NodeId> {
@@ -39,8 +80,11 @@ pub fn submit(sink: &dyn PatchSink, session: NodeId, step: NodeId, plan: &str) -
 
 pub fn is_app_plan(dom: &Dom, decision: NodeId) -> bool {
     let Some(node) = dom.get(decision) else { return false };
+    // A free-text editor request is also journaled as a plan decision, but it carries an
+    // explicit (usually empty) option list; app reviews never do.
     node.kind == ElementKind::Decision
         && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.as_str())
+        && node.attr(attr::OPTIONS).is_none()
         && dom.root().is_some_and(|root| root.children.contains(&decision))
 }
 
@@ -56,9 +100,9 @@ pub fn plan_text(dom: &Dom, turn: NodeId) -> Option<&str> {
 pub fn open_step(dom: &Dom) -> Option<NodeId> {
     let root = dom.root()?;
     dom.children_of_kind(root.id, ElementKind::Todo)
-        .filter(|t| t.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str()))
+        .filter(|todo| app_step(todo) && todo.str_attr(attr::STATE) == Some(TodoState::InProgress.as_str()))
         .last()
-        .map(|t| t.id)
+        .map(|todo| todo.id)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +130,7 @@ pub async fn answer_plan(session: &dyn HarnessSession, dom: &Dom, sink: &dyn Pat
     DomWriter::new(sink).answer(decision, vec![Value::from(value)], by, reason)?;
     let plan = match verdict {
         Verdict::Reject(feedback) => {
-            let step = insert_step(sink, root, "Revise the plan")?;
+            let step = insert_step(sink, root, REVISE_STEP)?;
             let prompt = wrap_prompt(&format!("The user rejected the plan. Feedback: {feedback}\nRevise the plan."));
             return Ok(Outcome::Revise { prompt, step });
         }
