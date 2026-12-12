@@ -128,7 +128,7 @@ impl Application {
             let Prompt::Approval(request) = &entry.prompt else { continue };
             if cards.contains_key(&entry.id) { continue; }
             let session = &request.session_id;
-            if let Some((binding, writer)) = self.host_prompt_origin(session) {
+            if let Some((binding, writer)) = self.binding_and_writer(session) {
                 match raise(&writer, &entry) {
                     Ok(decision) => {
                         cards.insert(entry.id, Card { session: session.clone(), binding: Arc::downgrade(&binding), writer: Arc::downgrade(&writer), decision });
