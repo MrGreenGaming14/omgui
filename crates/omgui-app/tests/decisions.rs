@@ -70,6 +70,8 @@ fn policy_answers_fit_each_kind() {
     assert_eq!(values(&plan, &policy(DecisionKind::Plan, answer::REJECT), false).unwrap(), [answer::REJECT]);
     assert_eq!(values(&plan, &policy(DecisionKind::Plan, answer::EDIT), false), None, "nobody can edit a plan unattended");
     let form = Decision { kind: DecisionKind::Form, fields: Some(r#"{"properties":{"n":{"type":"integer","default":2},"s":{"type":"string"}}}"#.into()), timeout_ms: None, ..approval() };
+    assert_eq!(values(&plan, &policy(DecisionKind::Plan, answer::APPROVE), true), None);
+    assert_eq!(values(&plan, &policy(DecisionKind::Plan, answer::REJECT), true).unwrap(), [answer::REJECT]);
     assert_eq!(values(&form, &policy(DecisionKind::Form, r#"{"s":"x"}"#), false).unwrap(), [r#"{"n":2,"s":"x"}"#], "overrides merge into the form's defaults");
 }
 

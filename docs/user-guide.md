@@ -247,7 +247,11 @@ In **Settings → Interop**, turn app session tools on or off for supported harn
 
 Use **Delegation limits** to cap nesting depth, live delegated children per parent and live work across the app. A zero limit blocks new work subject to that limit. These settings do not cap ordinary native omp `task` workers. An app delegation made from an omp worker still counts against its owning session. Jam graph work shares the global live limit.
 
-Targets must be available and able to enforce the granted access. A compatible omp can be a target. Claude Code and Codex callers currently delegate at most Read-only; neither harness is a delegation target yet. The OpenCode server adapter cannot isolate app session tools by session. Antigravity interop, both session tools and targeting, is unavailable for personal or unverified sign-in. Ordinary Antigravity sessions remain available.
+Targets must be available and able to enforce the granted access. A compatible omp can be a target. Claude Code and Codex are not available as targets until their access levels are verified. The OpenCode server adapter cannot isolate app session tools by session. Antigravity interop, both session tools and targeting, is unavailable for personal or unverified sign-in. Ordinary Antigravity sessions remain available.
+
+Claude Code and Codex delegate at most Read-only by default. **Use Claude Code permissions for delegation** and **Use Codex permissions for delegation** are separate opt-ins: each lets the harness delegate up to the mode or preset you selected, as confirmed by the active session. Full access can let children edit files and run commands without asking. The switch does not enable tool injection or make the harness a target.
+
+For Codex, choose **Read only**, **Ask**, **Auto** (the default), or **Full access** under **Permissions** before starting a session. **Full access** requires confirmation and removes the sandbox. To change a running Codex session's preset, close it, select the new preset, then resume. A one-time command approval does not change the preset or grant broader delegation access.
 
 ## Tools and MCP
 

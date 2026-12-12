@@ -10,12 +10,16 @@ use omgui_util::error::{Errc, Error, Result, fail};
 use crate::Application;
 
 impl Application {
-    pub async fn fork(&self, id: &str, turn: Option<NodeId>, config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
+    pub async fn fork(&self, id: &str, turn: Option<NodeId>, mut config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
         let source = match turn {
             Some(turn) => self.library().through_turn(id, turn)?,
             None => Arc::unwrap_or_clone(self.snapshot(id)?),
         };
         let harness = source.root().and_then(|root| root.str_attr(attr::HARNESS)).ok_or_else(no_harness)?;
+        if harness == "codex" {
+            // The native fork must use the session's saved user selection, not a new global default.
+            crate::session_controls::saved_launch_approval(&mut config, &source);
+        }
         let mut config = self.session_config(harness, config, None);
         self.prepare_native_interop(harness, &mut config).await?;
         self.add_project_context(&mut config).await;

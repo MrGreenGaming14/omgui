@@ -259,8 +259,8 @@ impl Application {
         // The registry lock is not held across the probe: the adapter is an owned clone.
         if config.delegated_access.is_none() && inject { adapter.ensure_capabilities().await; }
         let caps = adapter.capabilities();
-        if config.delegated_access.is_none() && inject && adapter.interop_restriction().is_none()
-            && (caps.mcp_servers || harness == "omp" && caps.has(Feature::McpPluginDirs))
+        if inject && adapter.interop_restriction().is_none()
+            && (caps.mcp_servers || config.delegated_access.is_none() && harness == "omp" && caps.has(Feature::McpPluginDirs))
         {
             self.ensure_interop_host().await?;
         }

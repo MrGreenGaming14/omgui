@@ -60,6 +60,81 @@ fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json:
     call
 }
 
+
+#[tokio::test]
+async fn native_callers_require_opt_in_and_cannot_grant_more_than_their_mode() {
+    use AccessLevel::*;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let tools = Capabilities::builder().host_tools().build();
+    let target = ScriptedAdapter::new("omp").with_delegation_access(&AccessLevel::ALL);
+    app.register_adapter(Arc::new(target.clone()), &["always-ask"]);
+    for (harness, modes) in [
+        ("claude-code", &[("plan", ReadOnly), ("default", Ask), ("dontAsk", Ask), ("acceptEdits", Edits),
+            ("auto", Edits), ("bypassPermissions", Full), ("unknown", ReadOnly)][..]),
+        ("codex", &[("read-only", ReadOnly), ("ask", Ask), ("auto", Edits), ("full", Full), ("unknown", ReadOnly)][..]),
+    ] {
+        app.register_adapter(Arc::new(ScriptedAdapter::new(harness).capabilities(tools.clone())), &[]);
+        for &(mode, expected) in modes {
+            let id = format!("{harness}-{mode}");
+            let args = |level: AccessLevel| json!({"harness":"omp", "task":"Review the orchard", "access":level.as_str()});
+            app.config().edit(|config| config.interop.follow_caller_mode(harness, false)).unwrap();
+            app.start(harness, SessionConfig { session_id: id.clone(), cwd: dir.path().into(),
+                approval_mode: Some(mode.into()), ..Default::default() }).await.unwrap();
+            let Some(Reply::Info(Ok(info))) = app.interop(&id, Operation::Info).await else { panic!("no caller info") };
+            assert_eq!(info["caller_access"], "read-only");
+
+            app.config().edit(|config| config.interop.follow_caller_mode(harness, true)).unwrap();
+            let Some(Reply::Capabilities(caps)) = app.interop(&id, Operation::Capabilities).await else { panic!("no capabilities") };
+            assert_eq!(caps["caller_access"], expected.as_str());
+            assert_eq!(caps["targets"][0]["access"], json!(AccessLevel::ALL.iter()
+                .filter(|&&access| access <= expected).map(|access| access.as_str()).collect::<Vec<_>>()));
+
+            if let Some(&above) = AccessLevel::ALL.iter().find(|&&level| level > expected) {
+                assert!(matches!(app.delegate(&id, serde_json::from_value(args(above)).unwrap()).await,
+                    Err("access_escalation_denied")), "{harness} {mode} granted more than {expected:?}");
+            }
+            running_call(&app, &id, "delegate", &args(expected));
+            let (worker, mut updates, _) = app.delegate(&id, serde_json::from_value(args(expected)).unwrap()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap();
+            let child = app.snapshot(&worker).unwrap();
+            assert_eq!(child.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some(expected.as_str()));
+            assert_eq!(target.seen().configs.last().unwrap().delegated_access, Some(expected));
+        }
+    }
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_caller_lineage_and_plan_override_the_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    for (harness, mode) in [("claude-code", "bypassPermissions"), ("codex", "full")] {
+        let fixture = ScriptedAdapter::new(harness).capabilities(Capabilities::builder().host_tools().build());
+        app.register_adapter(Arc::new(fixture), &[]);
+        app.config().edit(|config| config.interop.follow_caller_mode(harness, true)).unwrap();
+        app.start(harness, SessionConfig { session_id: harness.into(), cwd: dir.path().into(),
+            approval_mode: Some(mode.into()), ..Default::default() }).await.unwrap();
+        let writer = app.library().live(harness).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let access = async |expected: &str| {
+            let Some(Reply::Info(Ok(info))) = app.interop(harness, Operation::Info).await else { panic!("no caller info") };
+            assert_eq!(info["caller_access"], expected);
+        };
+        access("full").await;
+        writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, "edits")).unwrap();
+        access("read-only").await;
+        writer.commit(Draft::set(root, attr::PARENT_SESSION, "parent")).unwrap();
+        access("read-only").await;
+        writer.commit(Draft::set(root, attr::PARENT_CALL, 1_i64)).unwrap();
+        app.config().edit(|config| config.interop.follow_caller_mode(harness, false)).unwrap();
+        access("edits").await;
+        writer.commit(Draft::set(root, attr::MODE, "plan")).unwrap();
+        access("read-only").await;
+    }
+    app.shutdown().await.unwrap();
+}
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_delegation_target_is_probed_again_on_the_next_request() {

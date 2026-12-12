@@ -29,6 +29,12 @@ static EDITS: Mutex<()> = Mutex::new(());
 #[derive(Clone, Copy)]
 struct HarnessSupport { native_rules: bool, inject: bool, target: bool, restriction: Option<&'static str> }
 
+impl HarnessSupport {
+    fn caller_mode(self, harness: &str) -> bool {
+        self.inject && matches!(harness, "claude-code" | "codex")
+    }
+}
+
 fn harness_support(adapter: &dyn Adapter) -> HarnessSupport {
     let caps = adapter.capabilities();
     let restriction = adapter.interop_restriction();
@@ -342,6 +348,7 @@ struct HarnessSetting {
     label: &'static str,
     app_rules: Option<bool>,
     interop_inject: Option<bool>,
+    interop_caller_mode: Option<bool>,
     interop_target: Option<bool>,
     interop_restriction: Option<&'static str>,
 }
@@ -383,6 +390,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
             id: h.id, label: h.label,
             app_rules: (!support.native_rules).then(|| config.interop.hook(h.id, SessionHook::Rules)),
             interop_inject: support.inject.then(|| config.interop.allows(h.id, true)),
+            interop_caller_mode: support.caller_mode(h.id).then(|| config.interop.follows_caller_mode(h.id)),
             interop_target: support.target.then(|| config.interop.allows(h.id, false)),
             interop_restriction: support.restriction,
         }
@@ -436,6 +444,7 @@ enum Setting {
     BusyMessageMode { value: BusySendMode },
     InteropEnabled { value: bool },
     InteropHarness { harness: String, injection: bool, value: bool },
+    InteropCallerMode { harness: String, value: bool },
     InteropLimits { value: Limits<String> },
     AppRules { harness: String, value: bool },
 }
@@ -553,6 +562,16 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
                 let policy = config.interop.harness.get(&harness);
                 let flag = policy.and_then(|policy| if injection { policy.inject } else { policy.target });
                 edit(&["interop", "harness", &harness, field], flag.map(value))?;
+            }
+        }
+        Setting::InteropCallerMode { harness, value: enabled } => {
+            let support = HARNESS_SUPPORT.get(harness.as_str()).ok_or_else(|| Error::from_reason("Unknown harness"))?;
+            if !support.caller_mode(&harness) {
+                return Err(Error::from_reason(support.restriction.unwrap_or("This harness does not support caller mode settings.")));
+            }
+            if config.interop.follows_caller_mode(&harness) != enabled {
+                config.interop.follow_caller_mode(&harness, enabled);
+                edit(&["interop", "harness", &harness, "caller_access"], enabled.then(|| value("mode")))?;
             }
         }
         Setting::InteropLimits { value: limits } => {

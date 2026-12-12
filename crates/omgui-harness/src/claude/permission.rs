@@ -1,7 +1,101 @@
+use omgui_contracts_base::delegation::mode_access;
 use omgui_contracts_harness::SessionConfig;
-use omgui_core::{Dom, SessionMode, attr};
+use omgui_core::{Dom, NodeId, SessionMode, attr};
 
-use super::PERMISSION_MODES;
+use super::{HARNESS, PERMISSION_MODES};
+
+fn known(mode: &str) -> Option<&'static str> {
+    PERMISSION_MODES.iter().copied().find(|candidate| *candidate == mode)
+}
+
+// Claude can announce the mode restored by ExitPlanMode before OMGUI even
+// receives the approval request. Keep Plan latched independently of that report.
+#[derive(Clone, Copy, Default)]
+struct Ceiling {
+    normal: Option<&'static str>,
+    plan: bool,
+}
+
+impl Ceiling {
+    fn lower(&mut self, reported: Option<&str>) {
+        if reported == Some("plan") {
+            self.plan = true;
+        } else if mode_access(HARNESS, reported) < mode_access(HARNESS, self.normal) {
+            self.normal = reported.and_then(known);
+        }
+    }
+}
+
+/// Process-local authority. Neither the public mode nor the journal's effective
+/// Claude mode is evidence that the user selected a more permissive policy.
+#[derive(Default)]
+pub(super) struct CallerPermission {
+    current: Ceiling,
+    switching: Ceiling,
+    disabled: Option<&'static str>,
+    exit: Option<NodeId>,
+}
+
+impl CallerPermission {
+    pub fn launch(&mut self, config: &SessionConfig, requested: Option<&str>) {
+        let normal = match config.approval_mode.as_deref() {
+            Some("plan") => Some("default"),
+            mode => mode.and_then(known),
+        };
+        self.current = Ceiling { normal, plan: requested == Some("plan") };
+    }
+
+    pub fn mode(&self) -> Option<&'static str> {
+        if self.current.plan { Some("plan") } else { self.current.normal }
+    }
+
+    pub fn observe(&mut self, mode: Option<&str>) {
+        self.current.lower(mode);
+        // A native downgrade can race either side of a set_permission_mode reply.
+        self.switching.lower(mode);
+    }
+
+    pub fn begin_switch(&mut self, requested: &str) {
+        self.switching = if requested == "plan" {
+            Ceiling { plan: true, ..self.current }
+        } else {
+            Ceiling { normal: known(requested), plan: false }
+        };
+    }
+
+    pub fn acknowledge_switch(&mut self, fallback: &str, applied: Option<&str>) {
+        self.current = self.switching;
+        self.exit = None;
+        self.current.lower(Some(fallback));
+        self.current.lower(applied);
+        self.enforce_policy();
+    }
+
+    pub fn disable(&mut self, mode: &str) {
+        self.disabled = known(mode);
+        self.enforce_policy();
+    }
+
+    fn enforce_policy(&mut self) {
+        // Keep a confirmed lower mode; a contradictory report isn't a grant.
+        if !self.current.plan && self.current.normal == self.disabled {
+            self.current.normal = None;
+        }
+    }
+
+    pub fn request_exit(&mut self, decision: NodeId) {
+        if self.current.plan { self.exit = Some(decision); }
+    }
+
+    pub fn approve_exit(&mut self, decision: NodeId, restored: &str) {
+        if self.exit == Some(decision) {
+            self.exit = None;
+            self.current.plan = false;
+            self.current.lower(Some(restored));
+            self.enforce_policy();
+        }
+    }
+}
 
 // Store the effective mode and the host preference that produced it in one journal patch.
 pub(super) const LAUNCH_PERMISSION: &str = "x-omgui-host-claude-launch-permission";

@@ -1,11 +1,12 @@
 pub mod account;
 mod mapper;
+mod permission;
 pub mod rollout;
 
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, MessageStatus, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
@@ -23,6 +24,7 @@ use tokio::sync::watch;
 
 pub const HARNESS: &str = "codex";
 pub const EXECUTABLE: &str = "codex";
+pub use permission::APPROVAL_MODES;
 const FRAMES: JsonRpc2 = JsonRpc2 { header: false };
 
 fn str_at<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
@@ -34,6 +36,10 @@ fn canonical(mut value: Json) -> String {
     value.to_string()
 }
 
+/// Approval presets apply when opening a thread (start, resume or fork).
+/// There is no in-place preset switch: retire the idle binding and resume it
+/// with the new `SessionConfig::approval_mode`. `set_mode` changes chat mode
+/// only, and answering an escalation never changes the caller's authority.
 #[derive(Clone, Debug)]
 pub struct CodexAdapter {
     executable: PathBuf,
@@ -60,6 +66,11 @@ fn native_thread(dom: &Dom) -> Result<&str> {
 impl Adapter for CodexAdapter {
     fn harness(&self) -> &'static str {
         HARNESS
+    }
+
+    // No native access level has been qualified on both Windows and Linux yet.
+    fn launch_review(&self, cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
+        crate::launch_review::review(cwd, &[".codex/config.toml", ".codex/hooks.json"])
     }
 
     async fn availability(&self) -> omgui_contracts_harness::Availability {
@@ -119,6 +130,7 @@ impl Adapter for CodexAdapter {
 
 struct Shared {
     mapper: Mutex<Option<Mapper>>,
+    approval: Mutex<permission::Approval>,
     sink: Arc<dyn PatchSink>,
     writer: OnceLock<Writer<JsonRpc2>>,
     state: watch::Sender<SessionState>,
@@ -185,7 +197,19 @@ impl Inbound for Shared {
         }
     }
 
+    // Process the open reply in wire order: a settings change can arrive
+    // before the task awaiting the response has attached its mapper.
+    async fn on_response(&self, id: &str, result: &std::result::Result<Json, RpcError>) {
+        if let Ok(result) = result {
+            self.approval.locked().opened(id, result);
+        }
+    }
+
     async fn on_notification(&self, method: &str, params: Json) {
+        if method == "thread/settings/updated" {
+            self.approval.locked().updated(&params);
+            return;
+        }
         match self.mapped(|m, w| m.handle(None, method, &params, w)) {
             Err(error) if error.code != Errc::Closed => tracing::warn!(%error, "codex: couldn't record an event"),
             _ => {}
@@ -209,7 +233,7 @@ struct TurnSettings {
 struct CodexSession {
     shared: Arc<Shared>,
     rpc: StdioRpc<JsonRpc2>,
-    thread_id: String,
+    thread_id: Arc<str>,
     settings: Mutex<TurnSettings>,
 }
 
@@ -269,8 +293,14 @@ fn listed_model(entry: &Json) -> Option<HarnessModel> {
     Some(HarnessModel { id, name, provider: "openai".to_owned(), efforts })
 }
 
-fn open_request(config: &SessionConfig, open: &Open<'_>) -> (&'static str, Json) {
-    let mut params = json!({ "cwd": config.cwd.to_string_lossy() });
+fn open_request(config: &SessionConfig, open: &Open<'_>, preset: &permission::Preset) -> (&'static str, Json) {
+    let mut params = json!({
+        "cwd": config.cwd.to_string_lossy(),
+        "approvalPolicy": preset.policy,
+        "sandbox": preset.sandbox,
+        // Do not route escalation requests to an automatic reviewer.
+        "approvalsReviewer": "user",
+    });
     if let Some(model) = &config.model {
         params["model"] = model.as_str().into();
     }
@@ -279,8 +309,6 @@ fn open_request(config: &SessionConfig, open: &Open<'_>) -> (&'static str, Json)
     }
     let (method, thread_id, last_turn_id) = match *open {
         Open::Start => {
-            params["approvalPolicy"] = "on-request".into();
-            params["sandbox"] = "workspace-write".into();
             if !config.host_tools.is_empty() {
                 let tools = config.host_tools.iter().map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "inputSchema": t.input_schema }));
                 params["dynamicTools"] = Json::Array(tools.collect());
@@ -306,6 +334,10 @@ impl CodexSession {
         open: Open<'_>,
         attach: impl FnOnce(&str, Option<&str>, &DomWriter) -> Result<Mapper>,
     ) -> Result<Self> {
+        if config.delegated_access.is_some() {
+            return fail(Errc::Unsupported, "target_access_unsupported: no Codex CLI version is qualified for delegated launches");
+        }
+        let selected = permission::requested(config.approval_mode.as_deref());
         // Codex has no verified launch that runs a sandbox worker without host tools or settings.
         refuse_sandbox_launch("Codex", &config)?;
         let boot = async move {
@@ -313,27 +345,34 @@ impl CodexSession {
             command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
             track_tokio(&mut command, Owner::Session(config.session_id.clone()))
                 .map_err(|error| startup_error("Codex", "spawn", RpcError::Io(error)))?;
-            let (method, params) = open_request(&config, &open);
+            let (method, params) = open_request(&config, &open, selected.unwrap_or(&permission::AUTO));
             let (state, session_id) = (watch::Sender::new(SessionState::Idle), config.session_id.clone());
-            let shared = Arc::new(Shared { mapper: Mutex::new(None), sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into() });
+            let shared = Arc::new(Shared {
+                mapper: Mutex::new(None), approval: Mutex::new(permission::Approval::new(selected)),
+                sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into(),
+            });
             let rpc = StdioRpc::spawn(command, FRAMES, shared.clone()).map_err(|error| startup_error("Codex", "spawn", error))?;
             let _ = shared.writer.set(rpc.writer());
-            let settings = Mutex::new(TurnSettings { model: None, effort: config.effort, mode: config.mode });
-            let mut session = Self { shared, rpc, thread_id: String::new(), settings };
             let client = json!({
                 "clientInfo": { "name": "omgui", "title": "Oh My GUI", "version": env!("CARGO_PKG_VERSION") },
                 "capabilities": { "experimentalApi": true },
             });
-            session.request_raw("initialize", client).await.map_err(|error| startup_error("Codex", "initialize", error))?;
-            session.rpc.notify("initialized", Json::Null).map_err(|error| startup_error("Codex", "initialized", error))?;
-            let opened = session.request_raw(method, params).await.map_err(|error| startup_error("Codex", method, error))?;
-            let Some(thread) = opened.pointer("/thread/id").and_then(Json::as_str) else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
-            session.thread_id = thread.to_owned();
-            let mapper = attach(thread, opened.get("model").and_then(Json::as_str), &DomWriter::new(&*session.shared.sink))?;
-            session.settings.locked().model = mapper.model().map(str::to_owned);
-            session.shared.state.send_replace(mapper.state());
-            *session.shared.mapper.locked() = Some(mapper);
-            Ok(session)
+            rpc.request_as(rpc.next_id().into(), "initialize", client).await.map_err(|error| startup_error("Codex", "initialize", error))?;
+            rpc.notify("initialized", Json::Null).map_err(|error| startup_error("Codex", "initialized", error))?;
+            let id = rpc.next_id();
+            shared.approval.locked().open_id = Some(id.to_string());
+            let opened = rpc.request_as(id.into(), method, params).await.map_err(|error| startup_error("Codex", method, error))?;
+            let Some(thread_id) = shared.approval.locked().thread_id.clone() else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
+            match open {
+                Open::Resume { thread_id: old } if old != thread_id.as_ref() => return fail(Errc::Protocol, "thread/resume returned a different thread"),
+                Open::Fork { thread_id: old, .. } if old == thread_id.as_ref() => return fail(Errc::Protocol, "thread/fork returned the original thread"),
+                _ => {}
+            }
+            let mapper = attach(&thread_id, str_at(&opened, "model"), &DomWriter::new(&*shared.sink))?;
+            let settings = Mutex::new(TurnSettings { model: mapper.model().map(str::to_owned), effort: config.effort, mode: config.mode });
+            shared.state.send_replace(mapper.state());
+            *shared.mapper.locked() = Some(mapper);
+            Ok(Self { shared, rpc, thread_id, settings })
         };
         match tokio::time::timeout(STARTUP_TIMEOUT, boot).await {
             Ok(result) => result,
@@ -353,7 +392,7 @@ impl CodexSession {
     }
 
     fn turn_params(&self, prompt: &Prompt) -> Json {
-        let mut params = json!({ "threadId": self.thread_id, "input": turn_input(prompt) });
+        let mut params = json!({ "threadId": self.thread_id.as_ref(), "input": turn_input(prompt) });
         let settings = self.settings.locked();
         if let Some(model) = &settings.model {
             params["model"] = model.as_str().into();
@@ -399,7 +438,7 @@ impl HarnessSession for CodexSession {
             // acknowledgment. Retain its original text and editor attachments.
             let attrs = [(attr::ROLE, Role::User.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::BY, prompt.by.as_str())];
             let node = w.commit(prompt.journal_message(turn, attrs)?)?;
-            let params = json!({ "threadId": self.thread_id, "expectedTurnId": expected, "input": input });
+            let params = json!({ "threadId": self.thread_id.as_ref(), "expectedTurnId": expected, "input": input });
             let reply = match self.rpc.begin_request_as(self.rpc.next_id().into(), "turn/steer", params) {
                 Ok(reply) => reply,
                 Err(error) => {
@@ -431,7 +470,7 @@ impl HarnessSession for CodexSession {
 
     async fn interrupt(&self) -> Result<()> {
         let Some(turn_id) = self.shared.mapped(|m, _| Ok(m.turn_id().map(str::to_owned)))? else { return Ok(()) };
-        self.request("turn/interrupt", json!({ "threadId": self.thread_id, "turnId": turn_id })).await.map(drop)
+        self.request("turn/interrupt", json!({ "threadId": self.thread_id.as_ref(), "turnId": turn_id })).await.map(drop)
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
@@ -477,7 +516,15 @@ impl HarnessSession for CodexSession {
         if instructions.is_some() {
             return Err(unsupported(HARNESS, "compaction instructions"));
         }
-        self.request("thread/compact/start", json!({ "threadId": self.thread_id })).await.map(drop)
+        self.request("thread/compact/start", json!({ "threadId": self.thread_id.as_ref() })).await.map(drop)
+    }
+
+    fn effective_approval_mode(&self) -> Option<String> {
+        self.shared.approval.locked().effective.map(str::to_owned)
+    }
+
+    fn delegation_approval_mode(&self) -> Option<String> {
+        self.shared.approval.locked().caller.map(str::to_owned)
     }
 
     fn harness(&self) -> &'static str {

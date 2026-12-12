@@ -315,9 +315,13 @@ impl Default for InteropSettings {
     } }
 }
 
-/// Harnesses that stay out of interop until the user turns them on: delegating to
-/// Antigravity runs the official `agy` on the user's own Antigravity plan.
-const OPT_IN: &[&str] = &["antigravity"];
+fn interop_enabled_by_default(harness: &str, injection: bool) -> bool {
+    match harness {
+        "antigravity" => false,
+        "claude-code" | "codex" => injection,
+        _ => true,
+    }
+}
 
 impl InteropSettings {
     fn is_default(&self) -> bool { self == &Self::default() }
@@ -361,14 +365,14 @@ impl InteropSettings {
     /// The per-harness setting for injection or targeting, ignoring the global switch.
     pub fn allows(&self, harness: &str, injection: bool) -> bool {
         let set = self.harness.get(harness).and_then(|policy| if injection { policy.inject } else { policy.target });
-        set.unwrap_or(!OPT_IN.contains(&harness))
+        set.unwrap_or_else(|| interop_enabled_by_default(harness, injection))
     }
 
     /// Stores a per-harness choice, keeping only values that differ from the harness default.
     pub fn allow(&mut self, harness: &str, injection: bool, enabled: bool) {
         let policy = self.harness.entry(harness.to_owned()).or_default();
         let slot = if injection { &mut policy.inject } else { &mut policy.target };
-        *slot = (enabled == OPT_IN.contains(&harness)).then_some(enabled);
+        *slot = (enabled != interop_enabled_by_default(harness, injection)).then_some(enabled);
         if *policy == InteropHarness::default() { self.harness.remove(harness); }
     }
 }

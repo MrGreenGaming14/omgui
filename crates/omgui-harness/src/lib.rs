@@ -1,5 +1,7 @@
 pub mod account_support;
 pub mod kit;
+#[cfg(any(feature = "acp", feature = "claude", feature = "codex"))]
+mod launch_review;
 pub mod native;
 #[cfg(any(feature = "claude", feature = "codex", feature = "omp"))]
 pub mod plugins;
