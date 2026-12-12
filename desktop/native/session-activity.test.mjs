@@ -36,6 +36,9 @@ test('Session Activity projects imported journal records and does not cross the 
     await assert.rejects(native.sessionTimeline(otherProfile, omp.id, null));
     await assert.rejects(native.sessionTimeline(profile, '../profile', null), /Invalid local session id/);
 
+    const reported = await importActivity('omp/native/18.22.2.jsonl', 'omp');
+    assert.equal(reported.snapshot.rows.find(row => row.kind === 'model' && row.usage)?.usage.total, 4535);
+
     const claude = await importActivity('claude/native/11111111-2222-4333-8444-555555555555.jsonl', 'claude-code');
     const codex = await importActivity('codex/rollout-basic.jsonl', 'codex');
     for (const [{id, snapshot}, text] of [[claude, /Invented summary/], [codex, /counted seed packets/]]) {

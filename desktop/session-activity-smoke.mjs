@@ -333,6 +333,13 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   });
   await expectPage(contents, 'live job context in the Activity tile', observe, 'context', 42, contextWindow);
   await snapshot('live');
+  window.setContentSize(880, 800);
+  await expectPage(contents, 'the Activity tile fits a narrow workspace pane', ({visible}) => {
+    const panel = document.querySelector('[data-session-activity]');
+    return innerWidth === 880 && visible(panel) && panel.scrollWidth <= panel.clientWidth + 1 &&
+      visible(panel.querySelector('[data-activity-timeline]'));
+  });
+  window.setContentSize(1280, 800);
 
   await selectRow(decision);
   await clickButton(contents, 'Open pending decisions', {pane: activity});
