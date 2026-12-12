@@ -181,6 +181,17 @@ async function serve() {
           finish('completed');
         } else if (text === localImageTurn.prompt) {
           finish('completed', localImageReply(process.cwd()));
+        } else if (text === orchard.prompt && process.env.OMGUI_SMOKE_THEMES === '1') {
+          notify('turn/plan/updated', {turnId: active.id, plan: [
+            {step: 'Survey the east beds', status: 'completed'},
+            {step: 'Lay the drip lines', status: 'inProgress'},
+            {step: 'Plant the first rows', status: 'pending'},
+            {step: 'Record weekly water use', status: 'pending'},
+            {step: 'Review the harvest', status: 'pending'},
+          ]});
+          const weeks = Array.from({length: 24}, (_, i) =>
+            `Week ${i + 1}: Walk every bed at dawn, note the soil moisture and shade, and compare the drip line flow with the previous week.`);
+          finish('completed', `${orchard.reply}\n\n${weeks.join(' ')}`);
         } else if (text === streamingTurn.prompt) {
           for (const [index, chunk] of streamingTurn.chunks.entries()) {
             await checkpoint(`stream-${index}`);
