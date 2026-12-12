@@ -132,3 +132,32 @@ fn validate_svg(svg: &str) -> Result<(), PreviewError> {
         _ => Err(PreviewError::Failed),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render_mermaid_preview;
+
+    #[tokio::test]
+    async fn flowchart_preview_renders_labels_and_rejects_oversized_or_empty_graphs() {
+        let source = "flowchart LR\n  A[Review] --> B[Publish]";
+        let preview = render_mermaid_preview(source.into()).await;
+        assert_eq!(preview.status, "ready");
+        let svg = preview.svg.unwrap();
+        let document = Document::parse(&svg).unwrap();
+        assert!(document.root_element().has_tag_name(("http://www.w3.org/2000/svg", "svg")));
+        for label in ["Review", "Publish"] {
+            assert!(document.descendants().any(|node| node.is_text() && node.text() == Some(label)));
+        }
+
+        for (source, status) in [
+            ("flowchart LR".to_owned(), "invalid"),
+            (format!("{source}\n{}", "x".repeat(MAX_LINE_BYTES + 1)), "too-large"),
+            (format!("flowchart LR\n{}B --> C", "A & ".repeat(MAX_GROUP_SEPARATORS + 1)), "too-large"),
+        ] {
+            let preview = render_mermaid_preview(source).await;
+            assert_eq!(preview.status, status);
+            assert!(preview.svg.is_none());
+        }
+    }
+}

@@ -507,30 +507,26 @@ mod tests {
 
     #[tokio::test]
     async fn observes_store_changes_without_an_application() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = Arc::new(Feed::new());
-        let first = read(&feed, None).await;
-        let (_sender, receiver) = oneshot::channel();
-        let root = dir.path().join("sessions");
-        let observer = tokio::spawn(observe(root.clone(), Arc::clone(&feed), receiver));
-        let wait = |batch: Value| {
-            let feed = Arc::clone(&feed);
-            async move {
-                let reply = feed.watch(batch["cursor"].as_str(), Duration::from_secs(4)).await.unwrap();
-                serde_json::from_str::<Value>(&reply).unwrap()
-            }
-        };
-        let baseline = wait(first).await;
-        assert_eq!(baseline["resync"], true);
-        assert!(!root.exists(), "a history observer must not create a session store");
+        use crate::runtime::test_host::{response, with_workspace};
 
-        let store = Store::new(root, Default::default()).unwrap();
-        drop(store.create("external").unwrap());
-        let added = wait(baseline).await;
-        assert_eq!(added["changed"], json!(["external"]));
+        with_workspace(async |dir| {
+            let root = Path::new(dir).join("sessions");
+            let first = response(watch_session_changes(dir.into(), None, 0).await);
+            let wait = async |batch: &Value| {
+                let cursor = batch["cursor"].as_str().unwrap();
+                response(watch_session_changes(dir.into(), Some(cursor.into()), 4_000).await)
+            };
+            let baseline = wait(&first).await;
+            assert_eq!(baseline["resync"], true);
+            assert!(!root.exists(), "a history observer must not create a session store");
 
-        store.delete("external").unwrap();
-        assert_eq!(wait(added).await["removed"], json!(["external"]));
-        observer.abort();
+            let store = Store::new(root, Default::default()).unwrap();
+            drop(store.create("external").unwrap());
+            let added = wait(&baseline).await;
+            assert_eq!(added["changed"], json!(["external"]));
+
+            store.delete("external").unwrap();
+            assert_eq!(wait(&added).await["removed"], json!(["external"]));
+        }).await;
     }
 }

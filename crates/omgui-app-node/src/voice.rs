@@ -406,7 +406,38 @@ fn collect(events: &mut broadcast::Receiver<AudioEvent>, status: &Mutex<VoiceSta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_host::{install_local, with_workspace};
     use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn an_unavailable_session_ends_without_audio_and_only_its_token_can_read_the_failure() {
+        with_workspace(async |dir| {
+            install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let session = "missing";
+            let token = "0123456789abcdef0123456789abcdef";
+            assert!(!voice_available(dir.into(), session.into()).await.unwrap());
+            let invalid = voice_start(dir.into(), session.into(), token[..31].into(), None).await.unwrap_err();
+            assert_eq!(invalid.status, Status::InvalidArg);
+            voice_start(dir.into(), session.into(), token.into(), None).await.unwrap();
+            let capture = capture_for(Path::new(dir), session, token).unwrap();
+            let mut control = capture.control.subscribe();
+            let finished = control.wait_for(|state| *state == Control::Finished);
+            drop(tokio::time::timeout(Duration::from_secs(3), finished).await.unwrap().unwrap());
+
+            assert!(voice_status(dir.into(), session.into(), "0".repeat(32)).await.unwrap().is_none());
+            assert!(voice_stop(dir.into(), "other".into(), token.into()).await.unwrap().is_none());
+            let raw = voice_status(dir.into(), session.into(), token.into()).await.unwrap().unwrap();
+            let status: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(status["phase"], "ended");
+            assert_eq!(status["started"], false);
+            assert!(status["error"].as_str().unwrap().contains("unavailable"));
+            let error = voice_mute(dir.into(), session.into(), token.into(), true).await.unwrap_err();
+            assert!(error.reason.contains("not connected"));
+            let raw = voice_stop(dir.into(), session.into(), token.into()).await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["error"], status["error"]);
+            CAPTURE.locked().take();
+        }).await;
+    }
 
     fn feed(status: &mut VoiceStatus, frames: &[&str]) {
         for raw in frames {

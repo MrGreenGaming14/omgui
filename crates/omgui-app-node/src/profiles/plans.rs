@@ -257,7 +257,10 @@ mod tests {
         };
         let plans = ButtonPlans::default();
         let (id, plan) = plans.insert(expired()).unwrap();
+        let stop = plan.cancel_receiver();
         assert!(error(plans.get(&id)).contains("expired"));
+        assert!(*stop.borrow(), "an expired approval must stop an in-flight action");
+        assert!(error(plans.get(&id)).contains("no longer waiting"));
         assert!(error(plan.claim(0)).contains("expired"));
         let plans = ButtonPlans::default();
         plans.insert(expired()).unwrap();
