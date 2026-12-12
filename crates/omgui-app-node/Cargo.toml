@@ -67,3 +67,4 @@ napi-build = "2"
 
 [dev-dependencies]
 async-trait.workspace = true
+omgui-harness = { workspace = true, features = ["testing"] }

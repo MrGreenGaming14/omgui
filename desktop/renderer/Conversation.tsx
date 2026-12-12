@@ -997,14 +997,20 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     }
     let previousHeight: number | undefined;
     const observer = new ResizeObserver(entries => {
-      if (!scroller.clientHeight || !composer.isConnected) return;
+      const viewport = scroller.clientHeight;
+      if (!viewport || !composer.isConnected) return;
       const entry = entries[entries.length - 1];
       const height = entry?.borderBoxSize?.[0]?.blockSize ?? composer.getBoundingClientRect().height;
       const priorHeight = previousHeight;
       previousHeight = height;
       if (priorHeight === undefined || height <= priorHeight) return;
       if (restoringRef.current || !followingRef.current) return;
-      scroller.scrollTo({top: scroller.scrollHeight, behavior: 'instant'});
+      // A send can grow both the transcript and the composer in one frame.
+      // If the gap exceeds the composer's growth, ChatLayout is already
+      // following the messages. Jumping ahead makes its next frame scroll back.
+      const bottom = scroller.scrollHeight - viewport;
+      if (bottom - scroller.scrollTop > Math.ceil(height - priorHeight)) return;
+      scroller.scrollTo({top: bottom, behavior: 'instant'});
       lastTopRef.current = scroller.scrollTop;
       positions.delete(id);
     });

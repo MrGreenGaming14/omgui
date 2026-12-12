@@ -692,6 +692,7 @@ pub(crate) async fn process_manager_confirm_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_host::with_workspace;
     use omgui_core::{DomWriter, MemorySink, Value as Attr};
     use omgui_util::workload::{
         PressureReadings, PressureScope, PressureSignals, PressureThresholds, PressureTransition,
@@ -758,6 +759,54 @@ mod tests {
         for bad in ["", "short", "0123456789ABCDEF0123456789ABCDEF", "g".repeat(32).as_str()] {
             assert!(validate_stop_ticket(bad).is_err(), "accepted {bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn process_controls_require_valid_groups_and_a_live_workspace() {
+        with_workspace(async |dir| {
+            let interrupt = process_manager_interrupt(dir.into(), "1".into()).await.unwrap_err();
+            assert!(interrupt.reason.contains("No active workspace sessions"));
+            for error in [
+                process_manager_pause(dir.into(), "01".into()).await.unwrap_err(),
+                process_manager_resume(dir.into(), "0".into()).await.unwrap_err(),
+                process_manager_request_stop(dir.into(), "18446744073709551616".into()).await.unwrap_err(),
+            ] {
+                assert_eq!(error.status, Status::InvalidArg);
+                assert!(error.reason.contains("group ID"));
+            }
+
+            // A late poll must fail before starting host pressure sampling.
+            crate::shutdown(dir.into()).await.unwrap();
+            let error = process_manager_snapshot(dir.into()).await.unwrap_err();
+            assert!(error.reason.contains("workspace has shut down"));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_stop_confirmation_invalidates_only_the_requested_group() {
+        with_workspace(async |dir| {
+            let ticket = |group_id| StopTicket {
+                group_id,
+                owner: Owner::Job("index".into()),
+                order: next_ticket_order(),
+                issued: Instant::now(),
+            };
+            let first = "a".repeat(32);
+            let second = "b".repeat(32);
+            let path = PathBuf::from(dir);
+            let group = u64::MAX;
+            STOP_TICKETS.locked().insert(path.clone(), HashMap::from([
+                (first.clone(), ticket(group - 1)),
+                (second.clone(), ticket(group)),
+            ]));
+            let mismatch = process_manager_confirm_stop(dir.into(), group.to_string(), first.clone()).await;
+            let replay = process_manager_confirm_stop(dir.into(), group.to_string(), second).await;
+            let remaining = STOP_TICKETS.locked().remove(&path).unwrap();
+            for result in [mismatch, replay] {
+                assert!(result.unwrap_err().reason.contains("confirmation expired"));
+            }
+            assert!(remaining.contains_key(&first));
+        }).await;
     }
 
     #[test]

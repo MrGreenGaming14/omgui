@@ -1,6 +1,42 @@
 use super::*;
+use crate::runtime::test_host::{response, with_workspace};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+#[tokio::test]
+async fn stale_desktop_actions_cannot_stage_install_or_request_a_restart() {
+    with_workspace(async |dir| {
+        let view = response(updates_overview(dir.into()).await);
+        let app = view["products"].as_array().unwrap().iter().find(|product| product["id"] == APP).unwrap();
+        assert_eq!(app["current"], BUILD);
+        assert!(app["action"].is_null());
+        let expected = "999.0.0";
+        let download = updates_download(dir.into(), APP.into(), expected.into()).await.unwrap_err();
+        let install = updates_install_app(dir.into(), expected.into()).await.unwrap_err();
+        for error in [download, install] {
+            assert!(error.reason.contains(if ELECTRON_RELEASE_SUPPORTED { "no longer available" } else { "available only" }));
+        }
+        let error = updates_install(dir.into(), APP.into(), expected.into()).await.unwrap_err();
+        assert!(error.reason.contains("desktop restart flow"));
+        let error = updates_install(dir.into(), "unknown".into(), expected.into()).await.unwrap_err();
+        assert_eq!(error.reason, "Unknown update product");
+        assert!(updates_app_handoff(dir.into()).await.unwrap().is_none());
+        assert!(!Path::new(dir).join(STORE).join("versions").exists());
+    }).await;
+}
+
+#[tokio::test]
+async fn corrupted_settings_stop_discovery_and_are_not_overwritten_by_a_channel_change() {
+    with_workspace(async |dir| {
+        let store = ConfigStore::in_dir(Path::new(dir));
+        std::fs::write(store.path(), "[updater").unwrap();
+        let error = updates_check(dir.into()).await.unwrap_err();
+        assert!(error.reason.contains("Load update settings"));
+        let error = updates_set_channel(dir.into(), "nightly".into()).await.unwrap_err();
+        assert!(error.reason.contains("Save app update channel"));
+        assert_eq!(std::fs::read_to_string(store.path()).unwrap(), "[updater");
+    }).await;
+}
 
 #[tokio::test]
 async fn checking_a_published_release_discovers_the_app_offer_without_installing_it() {

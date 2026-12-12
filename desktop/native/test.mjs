@@ -167,6 +167,12 @@ test('harness retry honors executable edits and resets after the runtime is load
   assert.equal(frames.find(frame => frame.method === 'turn/start')?.params.input[0].text, orchard.prompt);
 });
 
+test('caption styling rejects a truncated native handle before calling Windows', {
+  skip: process.platform !== 'win32',
+}, () => {
+  assert.throws(() => binding.themeWindowCaption(Buffer.alloc(1), null, null, null, true), /Invalid native window handle/);
+});
+
 test('invalid send and start arguments are rejected before opening the workspace', async t => {
   const dataDir = await temporaryDataDir(t);
   for (const id of ['', '../s', 'a/b', 'a\\b', 'a'.repeat(129)]) {

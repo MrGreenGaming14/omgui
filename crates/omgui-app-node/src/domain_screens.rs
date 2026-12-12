@@ -437,3 +437,77 @@ pub(crate) async fn workflow_edit(data_dir: String, revision: String, input: Str
     let (items, snapshot) = backend.load_workflows().await.map_err(|err| operation_error("Read saved workflows", err))?;
     workflow_json(items, &snapshot)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{accounts::with_model_files, runtime::test_host::response};
+
+    #[tokio::test]
+    async fn model_settings_detect_external_changes_and_preserve_unreadable_files() {
+        with_model_files(async |dir| {
+            let before = models_settings_stamp(dir.into()).await.unwrap();
+            let config = Path::new(dir).join("config.yml");
+            fs::write(&config, [0xff]).unwrap();
+            let revision = models_settings_stamp(dir.into()).await.unwrap();
+            assert_ne!(before, revision);
+            assert!(models_catalog(dir.into()).await.unwrap_err().reason.starts_with("Read model catalog:"));
+            assert!(models_settings(dir.into()).await.unwrap_err().reason.starts_with("Read model settings:"));
+            let edit = json!({"kind": "provider", "id": "vendor", "enabled": false});
+            let error = models_edit(dir.into(), revision, edit.to_string()).await.unwrap_err();
+            assert!(error.reason.starts_with("Read model settings:"));
+            assert_eq!(fs::read(config).unwrap(), [0xff]);
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn disabling_an_agent_invalidates_the_previous_selection() {
+        with_model_files(async |dir| {
+            let agents = Path::new(dir).join("agents");
+            fs::create_dir(&agents).unwrap();
+            let text = "---\nname: reviewer\ndescription: Review patches\n---\nCheck the diff.\n";
+            fs::write(agents.join("reviewer.md"), text).unwrap();
+            let listing = response(agent_definitions(dir.into(), None).await);
+            let agent = &listing["agents"][0];
+            assert_eq!(agent["enabled"], true);
+            let base = json!({"id": agent["id"], "revision": agent["revision"]});
+            let disable = json!({"kind": "enabled", "base": base, "enabled": false});
+            let updated = response(agent_definition_edit(dir.into(), None, disable.to_string()).await);
+            let disabled = &updated["listing"]["agents"][0];
+            assert_eq!(disabled["enabled"], false);
+            assert_eq!(updated["selected"], disabled["id"]);
+            assert_ne!(updated["selected"], base["id"]);
+            let delete = json!({"kind": "delete", "base": base});
+            let error = agent_definition_edit(dir.into(), None, delete.to_string()).await.unwrap_err();
+            assert!(error.reason.contains("Changed on disk"));
+            assert_eq!(fs::read_to_string(agents.join("reviewer.md.disabled")).unwrap(), text);
+
+            fs::write(Path::new(dir).join("config.toml"), "[").unwrap();
+            let error = agent_definition_choices(dir.into(), Some(dir.into())).await.unwrap_err();
+            assert!(error.reason.starts_with("Read app config:"));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn workflow_rules_save_preserves_model_assignments_and_rejects_stale_deletion() {
+        with_model_files(async |dir| {
+            let config = Path::new(dir).join("config.yml");
+            let contents = "modelRoles:\n  DEEP: vendor/model:high\n";
+            fs::write(&config, contents).unwrap();
+            let initial = response(workflow_definitions(dir.into()).await);
+            let revision = initial["revision"].as_str().unwrap();
+            let mut workflow = initial["workflows"][0].clone();
+            assert_eq!(workflow["models"], json!(["vendor/model:high"]));
+            let text = "## Deep Mode\nWhen the active model role is `DEEP`, review the diff.\n";
+            workflow["rules"] = json!({"kind": "handWritten", "text": text});
+            let save = json!({"kind": "save", "previousRole": "DEEP", "workflow": workflow});
+            let saved = response(workflow_edit(dir.into(), revision.into(), save.to_string()).await);
+            assert_ne!(saved["revision"], revision);
+            let delete = json!({"kind": "delete", "role": "DEEP"});
+            let error = workflow_edit(dir.into(), revision.into(), delete.to_string()).await.unwrap_err();
+            assert!(error.reason.contains("Changed on disk"));
+            assert_eq!(fs::read_to_string(config).unwrap(), contents);
+            assert_eq!(fs::read_to_string(Path::new(dir).join("RULES.md")).unwrap(), text);
+        }).await;
+    }
+}

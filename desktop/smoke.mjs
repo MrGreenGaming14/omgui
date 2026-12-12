@@ -274,7 +274,7 @@ esac
 `, {mode: 0o700});
     }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
-      [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
+      [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : []), ...(streamingOnly ? ['--streaming-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
       const native = require('./native/omgui_app.node');
       const data = appData(env);
@@ -472,8 +472,12 @@ async function seed() {
     const orchardId = await native.startSession(data, 'codex', join(root, 'orchard'));
     const stationId = await native.startSession(data, 'codex', join(root, 'station'));
     assert.ok(orchardId && stationId && orchardId !== stationId);
-    await native.send(data, orchardId, orchard.prompt);
-    await expectReply(orchardId, orchard.reply, false);
+    // The streaming smoke needs history above the viewport before sending.
+    const turns = streamingOnly ? 7 : 1;
+    for (let i = 0; i < turns; i++) {
+      await native.send(data, orchardId, orchard.prompt);
+      await expectReply(orchardId, orchard.reply, false);
+    }
     if (localImagesOnly) {
       const images = await seedLocalImages(join(root, 'orchard'));
       await native.send(data, orchardId, localImageTurn.prompt);
@@ -1675,7 +1679,29 @@ async function exerciseStreaming(window, reads) {
   contents.focus();
   window.setContentSize(1280, 800);
   await selectSession(contents, orchard, station);
+  const atBottom = ({transcript}, after = 0) => {
+    const chat = transcript.closest('.chat-layout');
+    return chat.scrollTop > after && chat.scrollHeight - chat.clientHeight - chat.scrollTop < 1 && chat.scrollTop;
+  };
+  await expectPage(contents, 'a scrollable transcript following the latest message', atBottom);
   await typeMessage(contents, streamingTurn.prompt);
+  await evaluate(contents, ({transcript}) => {
+    const chat = transcript.closest('.chat-layout');
+    let previous = chat.scrollTop;
+    let reversal = 0;
+    const sample = () => {
+      const {scrollHeight, clientHeight, scrollTop} = chat;
+      // Shrinking the pending bubble can clamp scrollTop to a smaller bottom.
+      // Only count backwards motion that exposes a gap below the viewport.
+      reversal = Math.max(reversal, Math.min(previous, scrollHeight - clientHeight) - scrollTop);
+      previous = scrollTop;
+    };
+    chat.addEventListener('scroll', sample);
+    window.finishSendTrace = () => {
+      chat.removeEventListener('scroll', sample);
+      return reversal;
+    };
+  });
   pressKey(contents, 'Enter');
   const advance = step => writeFile(join(process.env.OMGUI_SMOKE_ROOT, `stream-${step}`), '');
   const expectReply = (text, working) => expectPage(contents, `exact ${working ? 'partial' : 'final'} reply: ${text}`,
@@ -1684,6 +1710,7 @@ async function exerciseStreaming(window, reads) {
       return rows.at(-1)?.innerText.trim() === text && (working ? ready(button('Interrupt')) : !button('Interrupt'));
     }, text, working);
   await expectReply(streamingTurn.prompt, true);
+  await expectPage(contents, 'the sent message at the bottom', atBottom);
   assert.ok(reads() > 0, 'The real transcript IPC must establish the initial view');
   const timings = [];
   let prefix = '';
@@ -1700,7 +1727,29 @@ async function exerciseStreaming(window, reads) {
   }
   await advance('finish');
   await expectReply(prefix, false);
-  console.log(`Streaming passed: gate-to-visible ${timings.join(', ')} ms; no append-only refetches; final reply exact.`);
+  const latest = await expectPage(contents, 'the streamed reply at the bottom', atBottom);
+  const reversal = await evaluate(contents, () => window.finishSendTrace());
+  assert.ok(reversal <= 1, `Sending scrolled back ${reversal}px before following the reply`);
+
+  await typeMessage(contents, 'A long draft\n'.repeat(12));
+  await expectPage(contents, 'composer growth keeps the last message above the draft', atBottom, latest);
+  pressKey(contents, 'a', ['control']);
+  await typeMessage(contents, orchard.prompt);
+  await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expectPage(contents, 'the latest message before scrolling up', atBottom);
+  const point = await evaluate(contents, ({transcript}) => {
+    const {x, y, width, height} = transcript.closest('.chat-layout').getBoundingClientRect();
+    return {x: Math.round(x + width / 2), y: Math.round(y + height / 3)};
+  });
+  contents.sendInputEvent({type: 'mouseWheel', ...point, deltaX: 0, deltaY: Math.ceil(latest * 2)});
+  await expectPage(contents, 'scrolling back to the first message',
+    ({transcript}) => transcript.closest('.chat-layout').scrollTop === 0);
+  pressKey(contents, 'Enter');
+  await expectReply(orchard.reply, false);
+  assert.equal(await evaluate(contents, ({transcript}) => transcript.closest('.chat-layout').scrollTop),
+    0, 'Sending while reading history keeps the reading position');
+  console.log(`Streaming passed: gate-to-visible ${timings.join(', ')} ms; no append-only refetches; final reply exact; ` +
+    `send reversal ${reversal}px; reading position preserved.`);
 }
 
 async function exerciseFeedback(window) {

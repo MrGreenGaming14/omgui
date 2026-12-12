@@ -87,3 +87,36 @@ pub fn link_diff_project_file(fd: i32, target: String) -> Result<bool> {
         Err(Error::from_reason("Project diff is only supported on Linux."))
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::{fs, os::fd::AsRawFd, os::unix::fs::symlink};
+
+    #[test]
+    fn diff_root_distinguishes_missing_paths_from_redirects_and_closed_handles() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        fs::create_dir(&checkout).unwrap();
+        symlink(&base, checkout.join(".git")).unwrap();
+        let mut root = open_diff_project_root(checkout.to_str().unwrap().into()).unwrap();
+        assert_eq!(root.open(vec!["missing".into()], false).unwrap(), None);
+        assert!(root.open(vec![".git".into()], true).unwrap_err().reason.contains("without redirects"));
+        root.close();
+        assert!(root.open(vec!["missing".into()], false).unwrap_err().reason.contains("closed"));
+    }
+
+    #[test]
+    fn snapshot_links_the_open_file_even_after_a_worktree_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("index");
+        let snapshot = temp.path().join("snapshot");
+        fs::write(&path, "original").unwrap();
+        let file = fs::File::open(&path).unwrap();
+        fs::rename(&path, temp.path().join("old")).unwrap();
+        fs::write(&path, "replacement").unwrap();
+        assert!(link_diff_project_file(file.as_raw_fd(), snapshot.to_str().unwrap().into()).unwrap());
+        assert_eq!(fs::read_to_string(snapshot).unwrap(), "original");
+    }
+}

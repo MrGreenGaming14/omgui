@@ -291,6 +291,50 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\
         \0\0\0\x0dIDAT\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99\x3d\x1d\0\0\0\0IEND\xae\x42\x60\x82";
 
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn image_requests_follow_the_recorded_local_session_and_recheck_the_file() {
+        use crate::runtime::test_host::{install_local, with_workspace};
+        use omgui_core::PatchSink;
+        use std::fs;
+
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let project = Path::new(dir).join("project");
+            fs::create_dir(&project).unwrap();
+            fs::write(Path::new(dir).join("outside.png"), PNG).unwrap();
+            let image = project.join("orbit.png");
+            fs::write(&image, PNG).unwrap();
+            for (id, node) in [("mine", app.node()), ("remote", "other-owner")] {
+                let session = app.library().create(id).unwrap();
+                session.writer.commit_at(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+                    (attr::ID, omgui_core::Value::from(id)), (attr::NODE, node.into()),
+                    (attr::HARNESS, "codex".into()), (attr::CREATED, 1i64.into()),
+                    (attr::CWD, project.to_str().unwrap().into()),
+                ], ""), 1).unwrap();
+                app.library().close(id).unwrap();
+            }
+
+            for (id, target, status) in [
+                ("remote", "orbit.png", "disallowed"),
+                ("mine", "../outside.png", "disallowed"),
+                ("mine", "missing.png", "missing"),
+                ("mine", "orbit.svg", "unsupported"),
+            ] {
+                assert_eq!(probe_session_image(dir.into(), id.into(), target.into()).await.unwrap(), status);
+                assert!(read_session_image(dir.into(), id.into(), target.into()).await.unwrap().is_none());
+            }
+            assert_eq!(probe_session_image(dir.into(), "mine".into(), "orbit.png".into()).await.unwrap(), "ready");
+            let pixels = read_session_image(dir.into(), "mine".into(), "orbit.png".into()).await.unwrap().unwrap();
+            assert_eq!((pixels.format.as_str(), pixels.width, pixels.height), ("PNG", 1, 1));
+            assert_eq!(pixels.bytes.as_ref(), PNG);
+
+            // A previously ready image can be replaced between the metadata and pixel requests.
+            fs::write(image, b"not an image").unwrap();
+            assert!(read_session_image(dir.into(), "mine".into(), "orbit.png".into()).await.unwrap().is_none());
+        }).await;
+    }
+
     #[cfg(windows)]
     #[test]
     fn drive_absolute_images_use_the_recorded_root_for_probe_and_read() {

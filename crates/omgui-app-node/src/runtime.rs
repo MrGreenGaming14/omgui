@@ -16,6 +16,9 @@ use crate::remote_shell;
 use crate::updates;
 use crate::user_tile_store::Catalog;
 
+#[cfg(test)]
+pub(crate) mod test_host;
+
 #[derive(Default)]
 struct State {
     app: OnceCell<Application>,

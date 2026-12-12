@@ -8,6 +8,9 @@ on:
       go:
         type: boolean
         required: true
+      integrations:
+        type: string
+        default: full
 
 jobs:
   go:
@@ -39,6 +42,8 @@ jobs:
   rust:
     if: inputs.rust
     name: Rust backend (${{ matrix.os }})
+    env:
+      CI_INTEGRATION_TARGETS: ${{ github.event_name == 'pull_request' && inputs.integrations || 'full' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -57,6 +62,9 @@ jobs:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - name: Check integration selection and registrations
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s scripts -p test_ci_integrations.py
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           tool: cargo-nextest@0.9.152
@@ -92,14 +100,24 @@ jobs:
           echo "$sum  $dir/$bin" | sha256sum --check
           chmod +x "$dir/$bin"
           echo "$dir" >> "$GITHUB_PATH"
-      - name: Run backend unit, binary and integration tests
-        run: python scripts/ci-rust.py backend
+      - name: Compile backend unit, binary and integration tests
+        id: compile
+        run: python scripts/ci-rust.py backend --compile-to "$RUNNER_TEMP/backend.json"
+      - name: Run backend unit and binary tests
+        run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'not kind(test)'
+      - name: Run backend integration tests
+        if: "!cancelled() && steps.compile.outcome == 'success'"
+        # A selection can contain only ignored or platform-gated cases.
+        run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'kind(test)' --no-tests warn
       - name: Run backend doctests
         if: runner.os == 'Linux'
         run: python scripts/ci-rust.py doctests
-      - name: Test backend with the default-off remote-video feature
+      - name: Compile remote-video tests
         if: runner.os == 'Linux'
-        run: python scripts/ci-rust.py remote-video
+        run: python scripts/ci-rust.py remote-video --compile-to "$RUNNER_TEMP/remote-video.json"
+      - name: Run remote-video tests
+        if: runner.os == 'Linux'
+        run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/remote-video.json" --no-fail-fast
       - name: Report Rust compiler cache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         run: bash scripts/sccache-stats.sh

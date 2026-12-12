@@ -1,0 +1,109 @@
+{
+  "omgui-harness": {
+    "files": {
+      "claude": [
+        "claude/activity.rs", "claude/apps.rs", "claude/attachments.rs", "claude/driver.rs",
+        "claude/mapper.rs", "claude/mapper/tasks.rs", "claude/native.rs", "claude/permission.rs",
+        "claude/resume.rs", "claude/task_output.rs", "claude/version.rs", "claude/workflow.rs"
+      ],
+      "codex": ["codex/mapper.rs", "codex/rollout.rs"],
+      "omp-session": [
+        "omp/audio.rs", "omp/jam.rs", "omp/jam-launcher.ts", "omp/lsp_broker.rs",
+        "omp/lsp-route.ts", "omp/session.rs"
+      ],
+      "omp2": ["omp2/mapper.rs", "omp2/wire.rs"],
+      "opencode": ["opencode/native.rs"],
+      "stdio": ["kit/rpc.rs", "kit/jsonrpc.rs"]
+    },
+    "reviews": [
+      {
+        "targets": ["omgui-app:decisions", "omgui-app:host_prompts", "omgui-app:jam_access", "omgui-app:jam_actions", "omgui-app:jam_board", "omgui-app:jam_programs", "omgui-app:jam_runner"],
+        "uses": [],
+        "why": "These fixtures register scripted or in-process adapters, not CLI drivers. ScriptedAdapter, the registry, launch policy and shared mapper paths are not narrowed."
+      },
+      {
+        "targets": ["omgui-app:orchestration"],
+        "uses": ["omp-session", "stdio", "opencode"],
+        "why": "Real OMP and registry-built OpenCode and Antigravity adapters are exercised; the Claude worker is scripted."
+      },
+      {
+        "targets": ["omgui-app:sessions", "omgui-harness:codex_adapter"],
+        "uses": ["codex", "stdio"],
+        "why": "Both start the real Codex adapter against a fake process."
+      },
+      {
+        "targets": ["omgui-app:session_controls", "omgui-mcp:mcp", "omgui-harness:rpc"],
+        "uses": ["stdio", "omp-session"],
+        "why": "OMP role probes, bridge and wire tests use OMP RPC rather than other provider drivers."
+      },
+      {
+        "targets": ["omgui-app:live_broker_lsp", "omgui-app:live_native_jam", "omgui-app:live_pressure_delegates", "omgui-harness:omp"],
+        "uses": ["omp-session", "stdio"],
+        "why": "These exercise the OMP session driver or its broker launch configuration."
+      },
+      {
+        "targets": ["omgui-harness:acp", "omgui-harness:antigravity"],
+        "uses": ["stdio"],
+        "why": "Both use the common stdio engine with the ACP dialect and Antigravity policies."
+      },
+      {
+        "targets": ["omgui-harness:claude_driver"],
+        "uses": ["claude", "stdio"],
+        "why": "Exercises the Claude driver over stdio."
+      },
+      {
+        "targets": ["omgui-harness:omp2"],
+        "uses": ["omp2", "stdio"],
+        "why": "The OMP2 wire protocol runs on the shared stdio engine, not the OMP session adapter."
+      },
+      {
+        "targets": ["omgui-harness:opencode"],
+        "uses": ["opencode"],
+        "why": "OpenCode uses an HTTP loopback server."
+      },
+      {
+        "targets": ["omgui-harness:native"],
+        "uses": ["claude", "codex", "opencode", "omp-session"],
+        "why": "Discovery and transcript conversion span several providers, including an OMP session constant."
+      },
+      {
+        "targets": ["omgui-updater:updater"],
+        "uses": ["claude", "omp-session", "stdio"],
+        "why": "Activation exercises Claude process teardown and the updater uses OMP probes."
+      },
+      {
+        "targets": ["omgui-p2p:two_nodes"],
+        "uses": ["opencode"],
+        "why": "Peer fixtures have only the OpenCode harness dependency."
+      },
+      {
+        "targets": ["omgui-remote:remote", "omgui-surfaces:hub", "omgui-surfaces:pptx_reference"],
+        "uses": [],
+        "why": "These exercise SSH, document rendering and MCP endpoints, not the OMP process bridge or provider drivers."
+      }
+    ]
+  },
+  "omgui-app": {
+    "files": {
+      "jam-actions": ["jam/actions.rs"],
+      "jam-snapshots": ["jam/snapshot.rs"]
+    },
+    "reviews": [
+      {
+        "targets": ["omgui-app:jam_actions", "omgui-app:jam_board", "omgui-app:jam_programs"],
+        "uses": ["jam-actions", "jam-snapshots"],
+        "why": "Human actions use snapshot resolution and review tokens; these targets exercise both."
+      },
+      {
+        "targets": ["omgui-app:jam_runner", "omgui-app:orchestration"],
+        "uses": ["jam-snapshots"],
+        "why": "These read session snapshots but control runs via orchestration rather than the human action API."
+      },
+      {
+        "targets": ["omgui-app:decisions", "omgui-app:host_prompts", "omgui-app:jam_access", "omgui-app:live_broker_lsp", "omgui-app:live_native_jam", "omgui-app:live_pressure_delegates", "omgui-app:session_controls", "omgui-app:sessions"],
+        "uses": [],
+        "why": "These do not issue human Jam actions or query the session Jam snapshot and review APIs. Shared board and runner changes still run all app consumers."
+      }
+    ]
+  }
+}
