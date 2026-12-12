@@ -38,6 +38,7 @@ mod tools;
 mod session_tools;
 mod sandbox;
 mod workloads;
+mod rust_sharing;
 mod peers;
 mod remote_shell;
 

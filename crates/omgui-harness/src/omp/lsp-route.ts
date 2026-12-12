@@ -39,6 +39,7 @@ function guard<K, V>(cache: Map<K, V>, check: (value: V) => void) {
 
 let installed = false;
 export default function route(pi: ExtensionAPI) {
+	registerLaunchAdmission(pi, true);
 	if (!installed) {
 		if (cfgLspShared.get(settings) || cfgTaskWorkerThreads.get(settings) !== 0) {
 			throw new Error("OMGUI shared LSP: OMP did not apply the private server launch settings");

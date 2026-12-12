@@ -3,6 +3,8 @@ import type {Request} from './ipc';
 export const PROCESS_MANAGER_REFRESH_MS = 2_000;
 const MAX_GROUP_ID = '18446744073709551615';
 const MAX_GROUPS = 256;
+const MAX_MEMORY_SAMPLES = 32;
+const MAX_TRUSTED_WORKSPACES = 256;
 const MAX_TEXT_LENGTH = 4_096;
 
 export type WorkloadProtection =
@@ -95,6 +97,18 @@ interface LaunchAdmission {
   shadowWouldDefer: number;
 }
 
+export interface WorkloadMemorySample {
+  groupId: string;
+  sampledAtUnixMs: number;
+  /** Concurrent process RSS by class at the group's highest observed sample. */
+  peakBytes: number;
+  analyzerBytes: number;
+  compilerBytes: number;
+  agentBytes: number;
+  otherBytes: number;
+  exited: boolean;
+}
+
 export interface WorkloadSnapshot {
   sampledMs: number;
   sampledAtUnixMs: number;
@@ -104,6 +118,7 @@ export interface WorkloadSnapshot {
   largestGroupId: string | null;
   total: WorkloadUsage;
   groups: WorkloadGroup[];
+  recentMemory?: WorkloadMemorySample[];
 }
 
 export interface WorkloadStopTicket {
@@ -112,8 +127,22 @@ export interface WorkloadStopTicket {
   label: string;
 }
 
+export interface RustSharingStatus {
+  state: 'off' | 'ready' | 'active' | 'unavailable';
+  reason: string;
+  executable: string | null;
+  workspaces: string[];
+  servers: number;
+  consumers: number;
+  /** Determined by the Electron host, not the renderer or a translated status message. */
+  environmentOverride: boolean;
+}
+
 export interface ProcessManagerApi {
   processManagerSnapshot(): Promise<WorkloadSnapshot>;
+  processManagerRustStatus(): Promise<RustSharingStatus>;
+  processManagerRustTrust(): Promise<void>;
+  processManagerRustRevoke(workspaceIndex: number): Promise<void>;
   processManagerInterrupt(groupId: string): Promise<void>;
   processManagerPause(groupId: string): Promise<void>;
   processManagerResume(groupId: string): Promise<void>;
@@ -179,6 +208,12 @@ export function parseStopTicket(value: unknown): string {
 
 export const processManagerRequests = {
   processManagerSnapshot: request('processManagerSnapshot', 0, (): [] => []),
+  processManagerRustStatus: request('processManagerRustStatus', 0, (): [] => []),
+  processManagerRustTrust: request('processManagerRustTrust', 0, (): [] => []),
+  processManagerRustRevoke: request('processManagerRustRevoke', 1, ([index]): [number] => {
+    if (!isNonNegativeInt(index) || index >= MAX_TRUSTED_WORKSPACES) throw new TypeError('Invalid trusted workspace index');
+    return [index];
+  }),
   processManagerInterrupt: request('processManagerInterrupt', 1, ([groupId]): [string] => [
     parseWorkloadGroupId(groupId),
   ]),
@@ -196,6 +231,28 @@ export const processManagerRequests = {
     parseStopTicket(ticket),
   ]),
 };
+
+export function parseRustSharingStatus(json: string, environmentOverride: boolean): RustSharingStatus {
+  const parsed: unknown = JSON.parse(json);
+  if (!isPlainRecord(parsed)) throw new TypeError('Invalid Rust sharing status');
+  const {state, reason, executable, workspaces, servers, consumers} = parsed;
+  if (
+    (state !== 'off' && state !== 'ready' && state !== 'active' && state !== 'unavailable') ||
+    !Array.isArray(workspaces) || workspaces.length > MAX_TRUSTED_WORKSPACES ||
+    !isNonNegativeInt(servers) || !isNonNegativeInt(consumers)
+  ) {
+    throw new TypeError('Invalid Rust sharing status');
+  }
+  return {
+    state,
+    reason: parseBoundedText(reason, 'Rust sharing reason'),
+    executable: executable === null ? null : parseBoundedText(executable, 'Rust analyzer path'),
+    workspaces: workspaces.map(path => parseBoundedText(path, 'trusted workspace')),
+    servers,
+    consumers,
+    environmentOverride,
+  };
+}
 
 function parseUsage(value: unknown, label: string): WorkloadUsage {
   if (!isPlainRecord(value)) throw new TypeError(`Invalid ${label}`);
@@ -397,15 +454,35 @@ function parseAdmission(value: unknown): LaunchAdmission | null {
   return {delegates, launchReviews, jamAgents, jamPrograms, recovering, shadowWouldDefer};
 }
 
+function parseMemorySample(value: unknown): WorkloadMemorySample {
+  if (!isPlainRecord(value)) throw new TypeError('Invalid workload memory sample');
+  const {sampledAtUnixMs, peakBytes, analyzerBytes, compilerBytes, agentBytes, otherBytes, exited} = value;
+  if (
+    !isNonNegativeInt(sampledAtUnixMs) || sampledAtUnixMs > 8_640_000_000_000_000 ||
+    !isNonNegativeInt(peakBytes) || !Number.isSafeInteger(peakBytes) ||
+    !isNonNegativeInt(analyzerBytes) || !isNonNegativeInt(compilerBytes) ||
+    !isNonNegativeInt(agentBytes) || !isNonNegativeInt(otherBytes) ||
+    peakBytes !== analyzerBytes + compilerBytes + agentBytes + otherBytes ||
+    typeof exited !== 'boolean'
+  ) {
+    throw new TypeError('Invalid workload memory sample');
+  }
+  return {
+    groupId: parseWorkloadGroupId(value.groupId),
+    sampledAtUnixMs, peakBytes, analyzerBytes, compilerBytes, agentBytes, otherBytes, exited,
+  };
+}
+
 export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
   const parsed: unknown = JSON.parse(json);
   if (!isPlainRecord(parsed)) throw new TypeError('Invalid workload snapshot');
-  const {sampledMs, sampledAtUnixMs, protection, pressure, total, groups} = parsed;
+  const {sampledMs, sampledAtUnixMs, protection, pressure, total, groups, recentMemory} = parsed;
   if (
     !isNonNegativeInt(sampledMs) ||
     !isNonNegativeInt(sampledAtUnixMs) ||
     !Array.isArray(groups) ||
-    groups.length > MAX_GROUPS
+    groups.length > MAX_GROUPS ||
+    (recentMemory !== undefined && (!Array.isArray(recentMemory) || recentMemory.length > MAX_MEMORY_SAMPLES))
   ) {
     throw new TypeError('Invalid workload snapshot');
   }
@@ -423,6 +500,7 @@ export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
     largestGroupId,
     total: parseUsage(total, 'workload total usage'),
     groups: parsedGroups,
+    ...(recentMemory !== undefined && {recentMemory: recentMemory.map(parseMemorySample)}),
   };
 }
 

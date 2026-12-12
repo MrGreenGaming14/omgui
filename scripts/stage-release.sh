@@ -44,7 +44,7 @@ verify="$staging/verify"
 mkdir "$payload" "$verify"
 
 # Build the native addon and the standalone Rust helpers packaged beside Electron.
-npm --prefix desktop run build:native -- --profile "$profile" -p omgui-sandbox-stub -p omgui-mcp
+npm --prefix desktop run build:native -- --profile "$profile" -p omgui-sandbox-stub
 npm --prefix desktop run build
 helpers=(omgui-sandbox-stub omgui-bridge)
 for helper in "${helpers[@]}"; do

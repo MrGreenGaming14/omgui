@@ -97,6 +97,9 @@ export function createOmguiBridge(
       if (name === 'accountsSignOut' && !hasUserActivation()) {
         return Promise.reject(new Error('Signing out requires a user gesture.'));
       }
+      if ((name === 'processManagerRustTrust' || name === 'processManagerRustRevoke') && !hasGesture(name)) {
+        return Promise.reject(new Error('Changing Rust sharing trust requires a user gesture.'));
+      }
       if ((name === 'processManagerInterrupt' || name === 'processManagerPause' ||
           name === 'processManagerResume' || name === 'processManagerRequestStop' ||
           name === 'processManagerConfirmStop') && !hasUserActivation()) {

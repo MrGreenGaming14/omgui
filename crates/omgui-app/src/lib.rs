@@ -94,7 +94,7 @@ impl Application {
 
     pub fn with_peer_slot(library: Arc<Library>, data: PathBuf, node: String, peer: omgui_p2p::NodeSlot) -> Self {
         Self(Arc::new(Inner {
-            orchestration: Default::default(),
+            orchestration: delegation::Orchestration::new(&data),
             decisions: Default::default(),
             remote: remote::RemoteSessions::new(peer),
             host_prompts: Default::default(),
