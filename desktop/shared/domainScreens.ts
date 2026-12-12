@@ -7,11 +7,18 @@ export interface ModelCatalog {
 }
 export type ModelField = string | number | boolean;
 export interface ModelOverride {selector: string; fields: Record<string, ModelField>}
-export interface CustomProvider {id: string; baseUrl: string; api: string; models: string[]}
+interface ProviderEndpoint {id: string; baseUrl: string; api: string; models: string[]}
+export interface CustomProvider extends ProviderEndpoint {
+  auth: 'none' | 'apiKey' | 'oauth';
+  /** null means an existing private credential; never send its contents to the renderer. */
+  apiKeyEnv: string | null;
+}
+type ProviderEdit = ProviderEndpoint & {auth: CustomProvider['auth'] | 'keep'; apiKeyEnv: string};
 export interface HarnessDefault {harness: string; name: string; configPath: string; model: string; effort: string; efforts: string[]}
 export interface ModelSettings {
   revision: string;
   stamp: string;
+  catalogError: string | null;
   models: {selector: string; enabled: boolean}[];
   providers: {id: string; name: string; enabled: boolean}[];
   overrides: ModelOverride[];
@@ -24,7 +31,7 @@ export type ModelSettingsChange =
   | {kind: 'model' | 'provider'; id: string; enabled: boolean}
   | {kind: 'override'; value: ModelOverride}
   | {kind: 'removeOverride' | 'removeCustomProvider'; id: string}
-  | {kind: 'customProvider'; value: CustomProvider}
+  | {kind: 'customProvider'; value: ProviderEdit}
   | {kind: 'harness'; id: string; beforeModel: string; beforeEffort: string; model: string; effort: string};
 
 export interface AgentDraft {
@@ -51,6 +58,7 @@ export type WorkflowChange = {kind: 'save'; previousRole: string | null; workflo
 
 export interface DomainScreensApi {
   modelsCatalog(): Promise<ModelCatalog>;
+  modelsRefresh(): Promise<void>;
   modelsSettings(): Promise<ModelSettings>;
   modelsSettingsStamp(): Promise<string>;
   modelsEdit(revision: string, change: ModelSettingsChange): Promise<ModelSettings | null>;
@@ -109,8 +117,12 @@ function modelChange(value: unknown): ModelSettingsChange {
       }))}};
     }
     case 'customProvider': {
-      const {id, baseUrl, api, models} = record(record(value, 'kind', 'value').value, 'id', 'baseUrl', 'api', 'models');
-      return {kind, value: {id: text(id, 128), baseUrl: text(baseUrl, 2048), api: text(api, 64), models: list(models)}};
+      const {id, baseUrl, api, models, auth, apiKeyEnv} = record(record(value, 'kind', 'value').value, 'id', 'baseUrl', 'api', 'models', 'auth', 'apiKeyEnv');
+      if (auth !== 'none' && auth !== 'apiKey' && auth !== 'oauth' && auth !== 'keep') throw new TypeError('Invalid provider authentication mode');
+      if (typeof apiKeyEnv !== 'string' || (auth === 'apiKey' ? !/^[A-Z_][A-Z0-9_]*$/.test(apiKeyEnv) : apiKeyEnv !== '')) {
+        throw new TypeError('API key: enter only an environment variable name such as LOCAL_API_KEY, and only for API key authentication.');
+      }
+      return {kind, value: {id: text(id, 128), baseUrl: text(baseUrl, 2048), api: text(api, 64), models: list(models), auth, apiKeyEnv: text(apiKeyEnv)}};
     }
     case 'harness': {
       const {id, beforeModel, beforeEffort, model, effort} = record(value, 'kind', 'id', 'beforeModel', 'beforeEffort', 'model', 'effort');
@@ -169,6 +181,7 @@ const request = requestsFor<DomainScreensApi>();
 
 export const domainScreensRequests = {
   modelsCatalog: request('modelsCatalog', 0, (): [] => []),
+  modelsRefresh: request('modelsRefresh', 0, (): [] => []),
   modelsSettings: request('modelsSettings', 0, (): [] => []),
   modelsSettingsStamp: request('modelsSettingsStamp', 0, (): [] => []),
   modelsEdit: request('modelsEdit', 2, ([revision, change]): [string, ModelSettingsChange] => [digest(revision), modelChange(change)]),

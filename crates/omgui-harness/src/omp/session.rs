@@ -744,6 +744,11 @@ impl OmpAdapter {
             }
         } else { None };
         self.config.add_goal_default(&config, &mut options).await?;
+        // Never load extensions in restricted, delegated or sandbox launches.
+        if !config.app_plan && !config.sandbox_only && config.delegated_access.is_none() {
+            let extension = write_state_file(&self.config.state_dir, "model-refresh.ts", include_str!("model-refresh.ts"))?;
+            options.args.extend(["--extension".into(), std::path::absolute(extension)?.into_os_string()]);
+        }
         #[cfg(unix)]
         if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
             config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty() {

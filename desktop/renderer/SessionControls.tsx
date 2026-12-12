@@ -12,13 +12,16 @@ import {createPortal} from 'react-dom';
 import type {SessionChatMode, SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
 import {ComposerIcon} from './ComposerIcons';
 import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
+import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
+import {createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
 import {sessionStateChanged, useSessionFeed} from './sessionChanges';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
 const resetChoice = '\0reset-model';
+const watchCatalog = createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp());
 const draftChoices = new Map<string, SessionLaunchChoices>();
 const draftListeners = new Set<() => void>();
 const subscribe = (callback: () => void) => {
@@ -191,6 +194,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState('');
+  const [watchError, setWatchError] = useState('');
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
   const [changing, setChanging] = useState(false);
   const [confirmFull, setConfirmFull] = useState(false);
@@ -198,9 +202,12 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const mutating = useRef(false);
   const epoch = useRef(0);
   const refreshControls = useRef<(catalog: boolean) => Promise<void>>(undefined);
+  const lastRead = useRef<SessionControlState>(undefined);
+  const isOmp = (harness ?? state?.harness) === 'omp';
+  const waiting = loading && (!isOmp || !state);
   const missingDefault = !session && missingOmpDefault(harness, state?.modelUnavailable);
   const needsModel = missingDefault && !hasOmpModelChoice(draft);
-  const ready = !loading && !needsModel;
+  const ready = !waiting && !needsModel;
   useLayoutEffect(() => {
     if (session || harness !== 'omp') return;
     onModelReady(ready);
@@ -210,24 +217,26 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   useEffect(() => {
     let disposed = false;
     let activeRequest = false;
-    let current: SessionControlState | undefined;
-    let catalogBound: boolean | undefined;
+    let catalogBound = lastRead.current?.bound;
     let pending: boolean | undefined;
 
     async function read(catalog: boolean) {
-      if (disposed || mutating.current) return;
-      if (activeRequest) {
+      if (disposed || (!catalog && !activeRequest && !lastRead.current)) return;
+      if (activeRequest || mutating.current) {
         pending ||= catalog;
         return;
       }
-      catalog ||= !current;
+      // An edit during a selection must survive even a lightweight (effort
+      // or mode) refresh when the mutation finishes.
+      catalog ||= pending || !lastRead.current;
+      pending = undefined;
       activeRequest = true;
       const started = epoch.current;
       if (catalog) setLoading(true);
       try {
-        const next = await window.omgui.sessionControls(session, harness, catalog, session ? null : project);
-        if (disposed || started !== epoch.current) return;
-        const previous = current;
+        let next = await window.omgui.sessionControls(session, harness, catalog, session ? null : project);
+        if (disposed || started !== epoch.current || pending) return;
+        const previous = lastRead.current;
         if (catalog) catalogBound = next.bound;
         else if (catalogBound !== next.bound || (previous && next.bound && previous.model !== next.model &&
             !previous.models.some(model => model.id === next.model))) pending = true;
@@ -235,24 +244,36 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
             previous.effort === next.effort && previous.mode === next.mode && previous.planUnavailable === next.planUnavailable &&
             previous.permission === next.permission && previous.delegatedAccess === next.delegatedAccess &&
             previous.modelPending === next.modelPending && previous.permissionOnResume === next.permissionOnResume) return;
-        const value = !catalog && previous ? {...next, models: previous.models, roles: previous.roles, roleModels: previous.roleModels,
-          modelUnavailable: previous.modelUnavailable, rolesUnavailable: previous.rolesUnavailable} : next;
-        current = value;
+        // These messages also reach the composer's slash-command suggestions.
+        if (catalog && next.harness === 'omp' && (next.modelUnavailable || next.rolesUnavailable)) {
+          next = {...next,
+            modelUnavailable: next.modelUnavailable && modelErrorText(next.modelUnavailable),
+            rolesUnavailable: next.rolesUnavailable && modelErrorText(next.rolesUnavailable)};
+        }
+        const value = mergeSessionCatalog(previous, next, catalog, !session);
+        lastRead.current = value;
         setState(value);
-        setReadError('');
+        if (catalog) {
+          setReadError(next.harness === 'omp' ? next.modelUnavailable || next.rolesUnavailable || '' : '');
+        }
       } catch (error) {
-        if (!disposed && started === epoch.current && catalog) setReadError(errorText(error));
+        if (!disposed && started === epoch.current && catalog && !pending) {
+          setReadError(isOmp ? modelErrorText(error) : errorText(error));
+        }
       } finally {
         activeRequest = false;
         if (!disposed && catalog) setLoading(false);
-        const queued = pending;
-        pending = undefined;
-        if (queued !== undefined) void read(queued);
+        if (catalog && started !== epoch.current) pending = true;
+        if (pending !== undefined && !mutating.current) void read(pending);
       }
     }
     const refresh = () => void read(!session);
     refreshControls.current = read;
-    void read(true);
+    const unwatchCatalog = isOmp ? watchCatalog(settingsHost.ownerDocument, error => {
+      setWatchError(error);
+      void read(true);
+    }) : undefined;
+    if (!isOmp) void read(true);
     const unwatch = session ? feed.subscribe(changes => {
       if (sessionStateChanged(changes, session)) refresh();
     }) : undefined;
@@ -260,10 +281,11 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     return () => {
       disposed = true;
       unwatch?.();
+      unwatchCatalog?.();
       if (!session) window.removeEventListener('focus', refresh);
       refreshControls.current = undefined;
     };
-  }, [feed, session, harness, project, workspaceRevision]);
+  }, [feed, session, harness, project, workspaceRevision, isOmp, settingsHost]);
 
   const isDraft = session === null;
   const lockedPreset = !isDraft && state?.harness === 'codex' && state.bound;
@@ -278,7 +300,9 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     ? state.models.find(row => row.id === effectiveModel)?.efforts ?? noEfforts : noEfforts;
   const shownEffort = isDraft ? draft?.effort ?? (role ? roleModel?.effort : effectiveModel === state?.model ? state?.effort : undefined) : state?.effort;
   const effort = shownEffort && efforts.includes(shownEffort) ? shownEffort : null;
-  const disabled = changing || loading;
+  const disabled = changing || waiting;
+  const controlsError = readError && isOmp && state
+    ? `Could not refresh model choices. ${readError}` : (!state && readError) || watchError;
 
   const applySelection = useCallback(async (id: string, selection: SessionControlSelection) => {
     if (mutating.current) return false;
@@ -291,14 +315,14 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       if (warning) setActionMessage({text: warning, error: false});
       return true;
     } catch (error) {
-      setActionMessage({text: errorText(error), error: true});
+      setActionMessage({text: isOmp ? modelErrorText(error) : errorText(error), error: true});
       return false;
     } finally {
       mutating.current = false;
       setChanging(false);
       void refreshControls.current?.(selection.kind !== 'effort' && selection.kind !== 'mode');
     }
-  }, []);
+  }, [isOmp]);
 
   const commitChange = useCallback(async (kind: ControlKind, value = emptyChoice, modelEffort?: string) => {
     if (disabled) return false;
@@ -475,9 +499,9 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         {modelControl}
         {effortControl}
       </HStack>
-      {readError && !state && (
+      {controlsError && (
         <VStack key="read-error" gap={2} hAlign="start" className="session-controls-error">
-          <Text role="status" type="supporting" wordBreak="break-word">{readError}</Text>
+          <Text role="status" type="supporting" wordBreak="break-word">{controlsError}</Text>
           <Button label="Retry session controls" size="sm" variant="ghost" isLoading={loading}
             onClick={() => { void refreshControls.current?.(true); }} />
         </VStack>

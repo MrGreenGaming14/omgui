@@ -101,6 +101,15 @@ export function hexToken(value: unknown, label: string): string {
   return value;
 }
 
+export function utf8Length(text: string) {
+  let bytes = 0;
+  for (const char of text) {
+    const point = char.codePointAt(0)!;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
 const utf8 = new TextEncoder();
 
 export function fitsUtf8(value: string, maxBytes: number): boolean {

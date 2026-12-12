@@ -509,6 +509,7 @@ if (process.versions.electron) {
     assert.equal(await run('roleHits'), hits + 1);
     assert.equal(await run(`$('#configs').querySelectorAll('textarea')[1].value`), 'test/b');
     await run(`modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
+    await run(`modelInput().closest('details').querySelector('summary').click(); settle()`);
     const hideReload = async () => {
       await run(`window.held = Promise.withResolvers(); modelButton('Reload model settings').click(); until(() => held.started)`);
       models.hide();
@@ -561,6 +562,37 @@ if (process.versions.electron) {
       assert.equal(await run(`!!modelButton('Retry')`), false);
       await run(`window.failRead = false`);
     }
+
+    await run(`modelButton('Providers').click(); until(() => child.document.body.textContent.includes('Custom providers'))`);
+    await run(`modelButton('Add provider').click(); until(() => modelButton('Save provider'))`);
+    assert.equal(await run(`!!modelButton('Save model role') || !!modelButton('Save Codex defaults')`), false);
+    await run(`edit(() => type(modelButton('Save provider').form.querySelector('input'), 'lab'));
+      edit(() => type(modelButton('Save provider').form.querySelector('textarea'), 'team/model, second'));
+      until(() => child.document.body.textContent.includes('lab/team/model'))`);
+    assert.equal(await run(`modelButton('Save provider').form.querySelector('select').value`), 'openai-completions');
+    await run(`edit(() => {
+      const form = modelButton('Save provider').form;
+      const auth = form.querySelectorAll('select')[1];
+      auth.value = 'apiKey';
+      auth.dispatchEvent(new Event('change', {bubbles:true}));
+    }); until(() => child.document.querySelector('input[placeholder="LOCAL_API_KEY"]'))`);
+    await run(`edit(() => {
+      const input = child.document.querySelector('input[placeholder="LOCAL_API_KEY"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'LAB_KEY');
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+    }); window.modelStamp = 'broken'; window.failRead = true; tickModels(); until(() => modelButton('Retry'))`);
+    assert.match(await run('child.document.body.textContent'), /settings unavailable/);
+    await run(`window.failRead = false; window.modelStamp = 'repaired'; tickModels(); until(() => !modelButton('Retry'))`);
+    assert.equal(await run(`child.document.querySelector('input[placeholder="LOCAL_API_KEY"]').value`), 'LAB_KEY');
+    await run(`modelButton('Cancel').click(); until(() => modelButton('Catalog'))`);
+    await run(`modelButton('Catalog').click(); until(() => child.document.querySelector('input[type=search]'))`);
+    await run(`edit(() => type(child.document.querySelector('input[type=search]'), 'unmatched'));
+      until(() => modelButton('Clear search'))`);
+    await run(`modelButton('Add provider').click(); until(() => modelButton('Save provider'))`);
+    await run(`modelButton('Cancel').click(); until(() => modelButton('Clear search'))`);
+    assert.equal(await run(`child.document.querySelector('input[type=search]').value`), 'unmatched');
+    await run(`modelButton('Clear search').click(); until(() => modelButton('Use example:model'))`);
+    await run(`modelButton('Providers').click(); until(() => child.document.body.textContent.includes('Custom providers'))`);
 
     await run(`window.pendingSelection = Promise.withResolvers(); modelButton('Catalog').click(); until(() => pendingSelection.started)`);
     models.hide();
@@ -652,6 +684,7 @@ if (process.versions.electron) {
     await run(`window.failCatalog = false; modelButton('Refresh catalog').click(); until(() => modelButton('Use @B'))`);
     await run(`heldA.resolve(); settle()`);
     assert.equal(await run('editorReads.catalog'), beforeCatalog + 5, 'B and both explicit refreshes each require fresh discovery');
+    assert.equal(await run('manualRefreshes'), 2, 'each explicit refresh requests a new registry');
     assert.deepEqual(await run(`Array.from(child.document.querySelectorAll('input[list]'), input => [input.value, input.list.options[0].value])`),
       [['dirty selector', '@A'], ['', '@B']], 'late suggestions cannot replace the draft or cross the folder boundary');
     assert.equal(await run(`!!modelButton('Use @B') && !modelButton('Use @A')`), true);
@@ -847,7 +880,7 @@ if (process.versions.electron) {
           window.nextSelection = Promise.withResolvers();
           window.revision = 'original';
           window.modelStamp = 'same';
-          const settings = model => ({stamp:modelStamp, revision:'file-revision', providers:[], customProviders:[], models:[], overrides:[],
+          const settings = model => ({stamp:modelStamp, revision:'file-revision', providers:[], customProviders:[], models:[], overrides:[], apis:['openai-completions'],
             harnesses:[{harness:'codex', name:'Codex', model, effort:'', efforts:[]}]});
           Object.assign(window.omgui, {
             async preferencesChooseProject() { return {label:'Same folder', token:window.folder}; },
@@ -869,6 +902,7 @@ if (process.versions.electron) {
             async agentDefinitionDraft(_, ref) {
               return {name:'scout', description:'Search', model:[], thinking:'', tools:[], spawns:[], body:ref.revision};
             },
+            async modelsRefresh() { window.manualRefreshes = (window.manualRefreshes ?? 0) + 1; },
             async modelsCatalog() {
               editorReads.catalog++;
               if (document.hidden) nextCatalog.resolve();
@@ -935,7 +969,8 @@ if (process.versions.electron) {
           {createPortal(<ModelsScreen session={session} harness={harness} isDetached/>, child.document.body)}
           {configs && <section id="configs"><ModelRoles/></section>}
         </>));
-        window.modelButton = label => [...child.document.querySelectorAll('button')].find(button => button.textContent.trim() === label);
+        window.modelButton = label => [...child.document.querySelectorAll('button')].find(button =>
+          button.textContent.trim() === label || button.getAttribute('aria-label') === label);
         window.modelInput = () => modelButton('Save Codex defaults')?.form.querySelector('input');
         window.roleReads = 0;
         window.roleHits = 0;

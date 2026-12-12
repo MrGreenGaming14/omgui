@@ -35,9 +35,14 @@ if (first === 'models' && second === 'ls') { console.log('[]'); process.exit(0);
 const emit = value => console.log(JSON.stringify(value));
 emit({type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1, 2], maxFrameBytes: 1048576});
 const model = {provider: 'test', id: 'small', name: 'Example small'};
+// Like OMP, this RPC process reads custom models only at startup.
+const fs = require('node:fs');
+const file = ${JSON.stringify(join(agentDir, 'models.yml'))};
+const rows = fs.existsSync(file) ? [...fs.readFileSync(file, 'utf8').matchAll(/- id: ([\\w/.-]+)/g)]
+  .map(([, id]) => ({provider: 'local', id, name: id})) : [];
 const answers = {
   negotiate_protocol: {protocolVersion: 2},
-  get_available_models: {models: [model]},
+  get_available_models: {models: [model, ...rows]},
   get_login_providers: {providers: [{id: 'test', name: 'Example Provider', available: true, authenticated: true}]},
   get_model_picker: {rows: [{...model, thinking: ['low', 'high']}]},
   get_state: {sessionId: 'fixture', sessionFile: '/tmp/fixture.jsonl', model, isStreaming: false, dumpTools: []},
@@ -69,11 +74,85 @@ test('catalog resolves roles and model overrides or new endpoints preserve provi
   assert.deepEqual(saved.overrides.find(row => row.selector === 'test/small')?.fields, {contextWindow: 32768, reasoning: false});
   assert.match(await readFile(path, 'utf8'), /apiKey: fixture-private-value/);
   const provider = JSON.parse(await native.modelsEdit(data, saved.revision, JSON.stringify({
-    kind: 'customProvider', value: {id: 'test', baseUrl: 'https://example.com', api: '', models: []},
+    kind: 'customProvider', value: {id: 'test', baseUrl: 'https://example.com', api: '', models: [], auth: 'keep', apiKeyEnv: ''},
   })));
   assert.equal(provider.customProviders.find(row => row.id === 'test')?.baseUrl, 'https://example.com');
+  assert.equal(provider.customProviders.find(row => row.id === 'test')?.apiKeyEnv, null);
+  assert.doesNotMatch(JSON.stringify(provider), /fixture-private-value/);
   assert.match(await readFile(path, 'utf8'), /apiKey: fixture-private-value/);
   assert.match(await readFile(path, 'utf8'), /auth: oauth/);
+});
+
+test('provider saves, external updates and manual refresh replace the running catalog', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const file = join(agentDir, 'models.yml');
+  const selectors = async () => JSON.parse(await native.modelsCatalog(data)).models.map(m => m.selector).sort();
+  assert.deepEqual(await selectors(), ['test/small']);
+  const {revision} = JSON.parse(await native.modelsSettings(data));
+  const value = {id: 'local', baseUrl: 'http://localhost:1234/v1', api: 'openai-completions', models: ['alpha'], auth: 'none', apiKeyEnv: ''};
+  const saved = JSON.parse(await native.modelsEdit(data, revision, JSON.stringify({kind: 'customProvider', value})));
+  assert.ok(saved.models.some(m => m.selector === 'local/alpha' && m.enabled));
+  assert.deepEqual(await selectors(), ['local/alpha', 'test/small']);
+  const original = await readFile(file, 'utf8');
+  await writeFile(file, 'providers:\n  local:\n    baseUrl:http://localhost\n    apiKey: private-fixture\n');
+  await assert.rejects(selectors(), error => /models.yml.*line/.test(error.message) && !error.message.includes('private-fixture'));
+  await writeFile(file, original.replace('alpha', 'bravo'));
+  await utimes(file, 1700000000, 1700000000);
+  assert.deepEqual(await selectors(), ['local/bravo', 'test/small']);
+  await writeFile(file, original);
+  await utimes(file, 1700000000, 1700000000);
+  await native.modelsRefresh(data);
+  assert.deepEqual(await selectors(), ['local/alpha', 'test/small']);
+  await rm(file);
+  assert.deepEqual(await selectors(), ['test/small']);
+});
+
+test('custom models persist authentication and reject credentials instead of echoing or saving them', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const path = join(agentDir, 'models.yml');
+  const read = async () => JSON.parse(await native.modelsSettings(data));
+  const endpoint = {id: 'local', baseUrl: 'http://localhost:1234/v1', api: 'openai-completions', models: ['team/model']};
+  const save = async (revision, auth, apiKeyEnv, value = endpoint) =>
+    JSON.parse(await native.modelsEdit(data, revision, JSON.stringify({kind: 'customProvider', value: {...value, auth, apiKeyEnv}})));
+  const local = await save((await read()).revision, 'none', '');
+  assert.deepEqual(local.customProviders, [{...endpoint, auth: 'none', apiKeyEnv: ''}]);
+  assert.match(await readFile(path, 'utf8'), /auth: none/);
+  const keyed = await save(local.revision, 'apiKey', 'LOCAL_API_KEY');
+  assert.deepEqual((await read()).customProviders, [{...endpoint, auth: 'apiKey', apiKeyEnv: 'LOCAL_API_KEY'}]);
+  const edited = await save(keyed.revision, 'keep', '', {...endpoint, models: ['team/model', 'other']});
+  const original = await readFile(path, 'utf8');
+  assert.match(original, /apiKey: LOCAL_API_KEY/);
+  for (const [auth, key] of [['apiKey', ''], ['apiKey', 'sk-fixture-secret'], ['apiKey', '!fixture-secret'], ['none', 'LOCAL_API_KEY'], ['fixture-secret', '']]) {
+    await assert.rejects(save(edited.revision, auth, key), error => {
+      assert.match(error.message, /API key/);
+      assert.doesNotMatch(error.message, /fixture-secret/);
+      return true;
+    });
+  }
+  assert.equal(await readFile(path, 'utf8'), original);
+  await save(edited.revision, 'oauth', '');
+  assert.deepEqual((await read()).customProviders, [{...endpoint, auth: 'oauth', apiKeyEnv: ''}]);
+  assert.doesNotMatch(await readFile(path, 'utf8'), /apiKey:/);
+});
+
+test('an endpoint edit keeps hidden literal and command credentials private and intact', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const path = join(agentDir, 'models.yml');
+  const credentials = ['fixture-secret', '!read fixture-secret'];
+  await writeFile(path, 'providers:\n' + credentials.map((key, i) =>
+    `  local${i}:\n    baseUrl: http://localhost:1234/v1\n    apiKey: "${key}"\n    models:\n      - id: small\n`).join(''));
+  let saved = await native.modelsSettings(data);
+  for (const provider of JSON.parse(saved).customProviders) {
+    assert.doesNotMatch(saved, /fixture-secret/);
+    assert.equal(provider.apiKeyEnv, null);
+    saved = await native.modelsEdit(data, JSON.parse(saved).revision, JSON.stringify({
+      kind: 'customProvider', value: {...provider, api: 'openai-completions', auth: 'keep', apiKeyEnv: ''},
+    }));
+  }
+  assert.doesNotMatch(saved, /fixture-secret/);
+  const contents = await readFile(path, 'utf8');
+  for (const key of credentials) assert.ok(contents.includes(`apiKey: "${key}"`));
+  assert.equal(contents.match(/api: openai-completions/g)?.length, 2);
 });
 
 test('Remove provider requires the displayed files even when the polling stamp matches', unsupported, async t => {
@@ -139,7 +218,8 @@ test('Models checks documents before discovery and only loads available models o
   const saved = JSON.parse(results.find(r => r.status === 'fulfilled').value);
   assert.deepEqual(saved.customProviders, []);
   assert.equal(await readFile(config, 'utf8'), roles);
-  assert.equal(await readFile(requests, 'utf8'), 'get_available_models\n');
+  const discovery = (await readFile(requests, 'utf8')).split('\n').filter(command => command.startsWith('get_'));
+  assert.deepEqual(discovery, ['get_available_models']);
   assert.deepEqual(saved, await read());
   await assert.rejects(native.modelsEdit(data, saved.revision, JSON.stringify({
     kind: 'model', id: 'test/small', enabled: false,
@@ -166,7 +246,7 @@ test('Preferences edits roles and fallbacks even when Models discovery is unavai
   const saved = await readFile(path, 'utf8');
   const {revision, models} = JSON.parse(await native.modelsSettings(data));
   assert.deepEqual(models, []);
-  const input = {kind: 'customProvider', value: {id: 'local', baseUrl: 'https://example.org', api: '', models: []}};
+  const input = {kind: 'customProvider', value: {id: 'local', baseUrl: 'https://example.org', api: '', models: [], auth: 'none', apiKeyEnv: ''}};
   const receipt = JSON.parse(await native.modelsEdit(data, revision, JSON.stringify(input)));
   assert.equal(receipt.customProviders[0].id, 'local');
   assert.deepEqual(receipt.models, []);

@@ -9,7 +9,7 @@ use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_models::service::{Backend, SettingsDocuments, SettingsLoad};
 use omgui_settings::models::{
     agents::{self, AgentDefinition, AgentFile, AgentSource, ModelSpec, Overwrite},
-    models_yml::APIS,
+    models_yml::{APIS, ApiKeySetting, AuthMode},
     selector::{Selector, THINKING_LEVELS},
     settings::{CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OverrideField, OVERRIDE_FIELDS, Section},
     workflows::{self, ManagedFields, RuleBlock, RoutingNote, Rules, Workflow},
@@ -60,6 +60,12 @@ pub(crate) async fn models_catalog(data_dir: String) -> Result<String> {
     encode(json!({"models": models, "roles": roles}))
 }
 
+#[napi]
+pub(crate) async fn models_refresh(data_dir: String) -> Result<()> {
+    let lease = Lease::acquire(data_dir).await?;
+    models_backend(&lease).await?.prepare_catalog(true).await.map_err(|err| operation_error("Refresh model catalog", err))
+}
+
 fn model_fields(field: &FieldValue) -> Value {
     match field {
         FieldValue::Text(value) => json!(value), FieldValue::Int(value) => json!(value),
@@ -80,20 +86,30 @@ fn settings_json(load: SettingsLoad) -> Result<String> {
     let providers = settings.providers.iter().map(|provider| json!({"id": provider.id, "name": provider.name, "enabled": provider.enabled})).collect::<Vec<_>>();
     let overrides = settings.overrides.iter().map(|item| json!({"selector": item.selector,
         "fields": item.fields.iter().map(|field| (field.key.as_str(), model_fields(&field.value))).collect::<BTreeMap<_, _>>() })).collect::<Vec<_>>();
-    let custom = settings.custom_providers.iter().map(|item| json!({"id": item.id, "baseUrl": item.base_url,
-        "api": item.api, "models": item.models})).collect::<Vec<_>>();
+    let custom = settings.custom_providers.iter().map(|item| {
+        let key = match &item.api_key {
+            Some(ApiKeySetting::EnvVar(name)) => Some(name.as_str()),
+            Some(ApiKeySetting::Command | ApiKeySetting::Literal) => None,
+            None => Some(""),
+        };
+        json!({"id": item.id, "baseUrl": item.base_url, "api": item.api, "models": item.models,
+            "auth": item.auth, "apiKeyEnv": key})
+    }).collect::<Vec<_>>();
     let harnesses = settings.harnesses.iter().map(|item| json!({"harness": item.harness, "name": item.name,
         "configPath": item.config_path, "model": item.model, "effort": item.effort, "efforts": item.efforts})).collect::<Vec<_>>();
     let fields = OVERRIDE_FIELDS.iter().map(|(key, kind)| json!({"key": key, "kind": match kind {
         FieldKind::Text => "text", FieldKind::Count => "count", FieldKind::Flag => "flag",
     }})).collect::<Vec<_>>();
-    encode(json!({"revision": revision, "stamp": stamp, "models": models, "providers": providers, "overrides": overrides,
+    encode(json!({"revision": revision, "stamp": stamp, "catalogError": load.catalog_error, "models": models, "providers": providers, "overrides": overrides,
         "customProviders": custom, "harnesses": harnesses, "apis": APIS, "overrideFields": fields}))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProviderInput { id: String, base_url: String, api: String, models: Vec<String> }
+struct ProviderInput {
+    id: String, base_url: String, api: String, models: Vec<String>,
+    auth: String, api_key_env: String,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OverrideInput { selector: String, fields: BTreeMap<String, Value> }
@@ -133,15 +149,21 @@ fn apply_model_change(settings: &mut ModelSettings, change: ModelChange) -> Resu
         }
         ModelChange::RemoveOverride { id } => settings.overrides.retain(|item| item.selector != id),
         ModelChange::CustomProvider { value } => {
-            let index = settings.custom_providers.iter().position(|item| item.id == value.id);
-            let item = match index {
-                Some(index) => &mut settings.custom_providers[index],
-                None => {
-                    settings.custom_providers.push(CustomProvider { id: value.id, ..Default::default() });
-                    settings.custom_providers.last_mut().expect("just inserted provider")
+            let current = settings.custom_providers.iter_mut().find(|item| item.id == value.id);
+            if value.auth != "apiKey" && !value.api_key_env.is_empty() {
+                return Err(Error::from_reason("API key variable requires API key authentication"));
+            }
+            let mut item = CustomProvider { id: value.id, base_url: value.base_url, api: value.api, models: value.models, ..Default::default() };
+            if value.auth == "keep" {
+                let current = current.ok_or_else(stale)?;
+                (current.base_url, current.api, current.models) = (item.base_url, item.api, item.models);
+            } else {
+                item.auth = AuthMode::parse(&value.auth).ok_or_else(|| Error::from_reason("Choose None, API key or OAuth for authentication"))?;
+                if item.auth == AuthMode::ApiKey {
+                    item.api_key = Some(ApiKeySetting::EnvVar(value.api_key_env));
                 }
-            };
-            (item.base_url, item.api, item.models) = (value.base_url, value.api, value.models);
+                if let Some(current) = current { *current = item; } else { settings.custom_providers.push(item); }
+            }
         }
         ModelChange::RemoveCustomProvider { id } => settings.custom_providers.retain(|item| item.id != id),
         ModelChange::Harness { id, before_model, before_effort, model, effort } => {
@@ -550,6 +572,10 @@ mod tests {
             let error = models_edit(dir.into(), revision, edit.to_string()).await.unwrap_err();
             assert!(error.reason.starts_with("Read model settings:"));
             assert_eq!(fs::read(config).unwrap(), [0xff]);
+            let models = Path::new(dir).join("models.yml");
+            fs::write(&models, "providers: [").unwrap();
+            assert!(models_refresh(dir.into()).await.unwrap_err().reason.contains("models.yml"));
+            assert_eq!(fs::read_to_string(models).unwrap(), "providers: [");
         }).await;
     }
 

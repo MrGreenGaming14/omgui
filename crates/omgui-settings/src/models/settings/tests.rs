@@ -35,7 +35,8 @@ fn reads_every_section() {
     assert_eq!(providers, [("openai", "", true), ("anthropic", "Anthropic", true), ("ollama", "", false)]);
     let fields = vec![field("name", FieldValue::Text("Claude X (team)".into())), field("contextWindow", FieldValue::Int(200_000))];
     assert_eq!(s.overrides, [ModelOverride { selector: "anthropic/claude-x".into(), fields }]);
-    let gw = CustomProvider { id: "gw".into(), base_url: "https://gw.example.com/v1".into(), api: "openai-completions".into(), models: vec!["m1".into()], ..Default::default() };
+    let gw = CustomProvider { id: "gw".into(), base_url: "https://gw.example.com/v1".into(), api: "openai-completions".into(),
+        api_key: Some(ApiKeySetting::Command), models: vec!["m1".into()], ..Default::default() };
     assert_eq!(s.custom_providers, [gw]);
 }
 
@@ -67,7 +68,8 @@ fn saves_touch_only_changed_keys_and_read_back() {
             |s| {
                 s.custom_providers[0].base_url = "https://gw2.example.com/v1".into();
                 s.custom_providers[0].models.push("m2".into());
-                s.custom_providers.push(CustomProvider { id: "local".into(), base_url: "http://127.0.0.1:8080/v1".into(), api_key_env: "LOCAL_KEY".into(), models: vec!["qwen".into()], ..Default::default() });
+                s.custom_providers.push(CustomProvider { id: "local".into(), base_url: "http://127.0.0.1:8080/v1".into(),
+                    api_key: Some(ApiKeySetting::EnvVar("LOCAL_KEY".into())), models: vec!["qwen".into()], ..Default::default() });
             },
             yml,
             &["baseUrl: https://gw2.example.com/v1\n", "apiKey: \"!op read op://dev/gw\"", "X-Team: core", "name: Model One\n      - id: m2\n", "  local:\n    baseUrl: http://127.0.0.1:8080/v1\n    apiKey: LOCAL_KEY\n"],
@@ -94,7 +96,7 @@ fn refused_values_name_their_location() {
     let cases: [(Edit, &str); 3] = [
         (|s| s.models.iter_mut().for_each(|t| t.enabled = false), "Enabled models"),
         (|s| s.overrides[0].fields.push(field("temperature", FieldValue::Float(0.2))), "Model overrides › anthropic/claude-x"),
-        (|s| s.custom_providers[0].api_key_env = "sk-pasted-secret".into(), "Custom providers › gw"),
+        (|s| s.custom_providers[0].api_key = Some(ApiKeySetting::EnvVar("sk-pasted-secret".into())), "Custom providers › gw"),
     ];
     for (edit, location) in cases {
         let (_dir, mut config, mut models, before) = load();
@@ -103,6 +105,30 @@ fn refused_values_name_their_location() {
         let errors = apply_settings(&mut config, &mut models, &before, &after).unwrap_err();
         assert_eq!(errors.iter().map(|e| e.location.as_str()).collect::<Vec<_>>(), [location]);
     }
+}
+
+#[test]
+fn custom_model_auth_transitions_preserve_model_metadata_and_refuse_missing_keys() {
+    let (_dir, mut config, mut models, mut before) = load();
+    for (auth, key) in [
+        (AuthMode::None, None),
+        (AuthMode::ApiKey, Some(ApiKeySetting::EnvVar("LOCAL_API_KEY".into()))),
+        (AuthMode::OAuth, None),
+    ] {
+        let mut after = before.clone();
+        after.custom_providers[0].auth = auth;
+        after.custom_providers[0].api_key = key;
+        apply_settings(&mut config, &mut models, &before, &after).unwrap();
+        assert_eq!(read(&config, &models), after);
+        assert!(models.text().contains("name: Model One"));
+        assert!(!models.text().contains("!op"));
+        before = after;
+    }
+    let mut missing = before.clone();
+    missing.custom_providers[0].auth = AuthMode::ApiKey;
+    let errors = apply_settings(&mut config, &mut models, &before, &missing).unwrap_err();
+    assert!(errors[0].message.contains("environment variable"));
+    assert_eq!(read(&config, &models), before);
 }
 
 #[test]

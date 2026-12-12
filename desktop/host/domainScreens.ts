@@ -5,6 +5,7 @@ import type {DesktopHandle} from './feature-host';
 export interface DomainScreensNative {
   sessionProjectRoot(dataDir: string, session: string, protectData?: boolean): Promise<string>;
   modelsCatalog(dataDir: string): Promise<string>;
+  modelsRefresh(dataDir: string): Promise<void>;
   modelsSettings(dataDir: string): Promise<string>;
   modelsSettingsStamp(dataDir: string): Promise<string>;
   modelsEdit(dataDir: string, revision: string, change: string): Promise<string>;
@@ -41,6 +42,7 @@ export function registerDomainScreens(handle: DesktopHandle, native: DomainScree
   }
 
   handle(requests.modelsCatalog, async () => JSON.parse(await native.modelsCatalog(dataDir)));
+  handle(requests.modelsRefresh, () => native.modelsRefresh(dataDir));
   handle(requests.modelsSettings, async () => JSON.parse(await native.modelsSettings(dataDir)));
   handle(requests.modelsSettingsStamp, () => native.modelsSettingsStamp(dataDir));
   handle(requests.modelsEdit, async (window, revision, change) => {
