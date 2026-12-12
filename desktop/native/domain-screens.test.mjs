@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {promisify} from 'node:util';
 
 const native = createRequire(import.meta.url)('./omgui_app.node');
 const unsupported = {skip: process.platform === 'win32'};
@@ -82,23 +84,261 @@ test('editing a disabled project agent preserves its unknown front matter and re
     draft: {name: 'scout', description: 'Find sources', model: ['@default', 'test/small'], thinking: 'low', tools: [], spawns: [], body: 'New prompt.\n'}};
   const saved = JSON.parse(await native.agentDefinitionEdit(data, project, JSON.stringify(input)));
   assert.equal(saved.listing.agents.find(row => row.id === saved.selected).enabled, false);
+  assert.deepEqual(saved.draft, input.draft);
+  assert.equal('body' in saved.listing.agents[0], false);
   assert.match(await readFile(path, 'utf8'), /futureField: keep-me[\s\S]*New prompt\./);
   await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(input)), /Changed on disk/);
   await assert.rejects(readFile(join(agents, 'scout.md')), {code: 'ENOENT'});
+});
+
+test('template details and saves require the chosen file and prompt revision, not its namesake', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const local = join(project, '.omp', 'agents', 'scout.md.disabled');
+  const user = join(agentDir, 'agents', 'scout.md');
+  await mkdir(join(project, '.omp', 'agents'), {recursive: true});
+  const text = body => `---\nname: scout\ndescription: Research\n---\n${body}\n`;
+  await writeFile(user, text('User'));
+  await writeFile(local, text('First'));
+  const list = async () => JSON.parse(await native.agentDefinitions(data, project)).agents;
+  const ref = ({id, revision}) => ({id, revision});
+  const rows = await list();
+  assert.ok(rows.every(row => !('body' in row)));
+  const template = ref(rows.find(row => row.scope === 'project'));
+  const read = target => native.agentDefinitionDraft(data, project, JSON.stringify(target)).then(JSON.parse);
+  const [draft, other] = await Promise.all([read(template), read(ref(rows.find(row => row.scope === 'user')))]);
+  assert.equal(draft.body, 'First\n');
+  assert.equal(other.body, 'User\n');
+  await assert.rejects(native.agentDefinitionDraft(data, null, JSON.stringify(template)), /Changed on disk/);
+  await writeFile(local, text('Later'));
+  const copy = {kind: 'save', base: null, replace: null, template, draft: {...draft, name: 'copy'}};
+  await Promise.all([assert.rejects(read(template), /Changed on disk/),
+    assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(copy)), /Changed on disk/)]);
+  await assert.rejects(readFile(join(agentDir, 'agents', 'copy.md')), {code: 'ENOENT'});
+  const updated = ref((await list()).find(row => row.id === template.id));
+  assert.equal((await read(updated)).body, 'Later\n');
+  const saved = JSON.parse(await native.agentDefinitionEdit(data, project, JSON.stringify({...copy, template: updated,
+    draft: {...copy.draft, body: 'Later\n'}})));
+  assert.equal(saved.draft.body, 'Later\n');
+  assert.equal(saved.listing.agents.some(row => 'body' in row), false);
+  const replace = {kind: 'save', base: null, template: null, replace: updated, draft};
+  await writeFile(local, text('External'));
+  await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(replace)), /Changed on disk/);
+  assert.equal(await readFile(local, 'utf8'), text('External'));
+  await writeFile(local, text('Later'));
+  await rename(local, `${local}.bak`);
+  await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(replace)), /Changed on disk/);
+  assert.equal(await readFile(user, 'utf8'), text('User'));
+  await symlink(`${local}.bak`, local);
+  await assert.rejects(read(updated), /Changed on disk/);
+});
+
+test('draft lookup keeps listing problems separate from selected file errors', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const agents = join(project, '.omp', 'agents');
+  const user = join(agentDir, 'agents', 'selected.md');
+  await mkdir(agents, {recursive: true});
+  await writeFile(join(agents, 'broken.md'), 'broken');
+  await writeFile(user, '---\nname: scout\n---\nOriginal');
+  const list = async () => JSON.parse(await native.agentDefinitions(data, project));
+  const {agents: [{id, revision}], problems} = await list();
+  const read = () => native.agentDefinitionDraft(data, project, JSON.stringify({id, revision})).then(JSON.parse);
+  assert.match(problems[0], /broken\.md.*first line/);
+  assert.equal((await read()).body, 'Original');
+  await writeFile(user, 'broken');
+  await assert.rejects(read(), /Parse agent definition:.*first line/);
+  await writeFile(user, Buffer.from([0xff]));
+  await assert.rejects(read(), /Read agent definition:.*UTF-8/);
+  if (process.getuid() === 0) return;
+  // A readable but unsearchable directory yields entries whose metadata fails.
+  await chmod(agents, 0o400);
+  try {
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, 'broken');
+    await assert.rejects(read(), /Changed on disk/);
+    // Even when no sibling could be listed, denied metadata still matters.
+    await chmod(agents, 0o700);
+    await rm(join(agents, 'broken.md'));
+    await mkdir(join(agents, 'ignored.md'));
+    await symlink(user, join(agents, 'ignored.md.disabled'));
+    await assert.rejects(read(), /Parse agent definition:.*first line/);
+    await writeFile(user, Buffer.from([0xff]));
+    await chmod(agents, 0o400);
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, 'broken');
+    await assert.rejects(read(), /Changed on disk/);
+    await chmod(agents, 0);
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, Buffer.from([0xff]));
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, '---\nname: scout\n---\nOriginal');
+    const [draft, listing] = await Promise.all([read(), list()]);
+    assert.equal(draft.body, 'Original');
+    assert.ok(listing.problems[0].startsWith(`${agents}: `));
+  } finally {
+    await chmod(agents, 0o700);
+  }
+});
+
+test('workflow routing validates both roots without returning prompt bodies or editor revisions', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const agents = join(project, '.omp', 'agents');
+  await mkdir(agents, {recursive: true});
+  const user = join(agentDir, 'agents', 'user.md');
+  const local = join(agents, 'local.md');
+  const definition = name => `---\nname: ${name}\n---\nPrivate prompt.\n`;
+  await writeFile(user, definition('scout'));
+  await writeFile(local, definition('scout'));
+  const read = async stamp => JSON.parse(await native.workflowAgents(data, project, stamp));
+  const first = await read(null);
+  assert.deepEqual(first.agents, Array(2).fill({name: 'scout', enabled: true}));
+  assert.equal(await read(first.stamp), null);
+  await rename(local, `${local}.disabled`);
+  const disabled = await read(first.stamp);
+  assert.deepEqual(disabled.agents.map(row => row.enabled).sort(), [false, true]);
+  await writeFile(user, definition('renamed'));
+  const changed = await read(disabled.stamp);
+  assert.deepEqual(changed.agents, [{name: 'renamed', enabled: true}, {name: 'scout', enabled: false}]);
+  assert.deepEqual(JSON.parse(await native.workflowAgents(data, null, changed.stamp)).agents, [changed.agents[0]]);
+  await writeFile(user, 'broken');
+  assert.deepEqual(await read(changed.stamp), {agents: [changed.agents[1]], stamp: null});
+});
+
+test('disabling the only enabled namesake invalidates routing, not workflow rules or editor grants', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const local = join(project, '.omp', 'agents', 'scout.md');
+  const user = join(agentDir, 'agents', 'scout.md.disabled');
+  await mkdir(join(project, '.omp', 'agents'), {recursive: true});
+  const body = '---\nname: scout\n---\nPrivate prompt.\n';
+  await writeFile(user, body);
+  await writeFile(local, body);
+  const rules = {kind: 'managed', name: 'Research', description: 'Research sources', allowed: ['scout'], disallowed: [],
+    notes: '', routing: [{agent: 'scout', note: 'Find sources.'}], steps: [], blocks: []};
+  const before = JSON.parse(await native.workflowDefinitions(data, null));
+  await native.workflowEdit(data, before.revision, JSON.stringify({kind: 'save', previousRole: 'RESEARCH',
+    workflow: {role: 'RESEARCH', models: ['test/small'], rules}}));
+  const first = JSON.parse(await native.workflowAgents(data, project, null));
+  assert.deepEqual(first.agents.map(row => row.enabled).sort(), [false, true]);
+  await writeFile(local, Buffer.concat([Buffer.from(body), Buffer.from([0xff])]));
+  const [invalid, editor, unchanged] = await Promise.all([native.workflowAgents(data, project, first.stamp),
+    native.agentDefinitions(data, project), native.workflowDefinitions(data, null)]);
+  assert.deepEqual(JSON.parse(invalid), {agents: [{name: 'scout', enabled: false}], stamp: null});
+  assert.equal(JSON.parse(editor).problems.length, 1);
+  assert.deepEqual(JSON.parse(unchanged).workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
+  await writeFile(local, body);
+  const repaired = JSON.parse(await native.workflowAgents(data, project, null));
+  assert.deepEqual(repaired.agents, first.agents);
+  assert.ok(repaired.stamp);
+  await rename(local, `${local}.disabled`);
+  const [session, global, saved] = await Promise.all([native.workflowAgents(data, project, repaired.stamp),
+    native.workflowAgents(data, null, repaired.stamp), native.workflowDefinitions(data, null)]);
+  const disabled = JSON.parse(session);
+  assert.deepEqual(disabled.agents, Array(2).fill({name: 'scout', enabled: false}));
+  assert.deepEqual(JSON.parse(global).agents, [disabled.agents[0]]);
+  assert.deepEqual(JSON.parse(saved).workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
+  const forged = {kind: 'delete', base: {id: 'scout', revision: disabled.stamp}};
+  await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(forged)), /Changed on disk/);
+  assert.equal(await readFile(user, 'utf8'), body);
+  assert.equal(await readFile(`${local}.disabled`, 'utf8'), body);
+});
+
+test('switching omp to identical workflow files invalidates the draft and pending Delete', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const other = await fixture(t);
+  const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
+  const rules = '## Research Mode\nWhen the active model role is `RESEARCH`, investigate.\n';
+  const config = await readFile(join(agentDir, 'config.yml'), 'utf8');
+  for (const dir of [agentDir, other.agentDir]) await writeFile(join(dir, 'RULES.md'), rules);
+  const before = await read(null);
+  const workflow = before.workflows.find(row => row.role === 'RESEARCH');
+  const save = {kind: 'save', previousRole: workflow.role, workflow: {...workflow, models: ['test/large']}};
+  const remove = {kind: 'delete', role: workflow.role};
+
+  await writeFile(join(data, 'config.toml'), await readFile(join(other.data, 'config.toml')));
+  const current = await read(before.revision);
+  assert.deepEqual(current.workflows, before.workflows);
+  assert.notEqual(current.revision, before.revision);
+  assert.equal(await read(current.revision), null);
+  await Promise.all([save, remove].map(change =>
+    assert.rejects(native.workflowEdit(data, before.revision, JSON.stringify(change)), /Changed on disk/)));
+  for (const dir of [agentDir, other.agentDir]) {
+    assert.equal(await readFile(join(dir, 'config.yml'), 'utf8'), config);
+    assert.equal(await readFile(join(dir, 'RULES.md'), 'utf8'), rules);
+  }
+
+  const path = join(other.agentDir, 'RULES.md');
+  await rm(path);
+  const absent = await read(current.revision);
+  await writeFile(path, '');
+  assert.notEqual((await read(absent.revision)).revision, absent.revision);
+});
+
+test('a config change and undo during workflow load cannot pin the wrong selectors for a notes edit', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const config = join(agentDir, 'config.yml');
+  const original = await readFile(config, 'utf8');
+  await writeFile(join(agentDir, 'RULES.md'), `<!-- omp-gui:workflow RESEARCH -->
+## Research Mode
+
+When the active model role is \`RESEARCH\`, operate in Research Mode.
+
+Original notes.
+<!-- /omp-gui:workflow -->
+`);
+  // Replace each pipe before EOF so successive opens see A, B, then the original file A.
+  const run = promisify(execFile);
+  await rename(config, join(agentDir, 'original'));
+  await run('mkfifo', ['config.yml', 'next'], {cwd: agentDir});
+  const writer = run('sh', ['-ec', `
+    { mv next config.yml; printf '%s' "$1"; } >config.yml
+    { mv original config.yml; printf '%s' "$2"; } >config.yml
+  `, 'sh', original, original.replace('RESEARCH: test/small', 'RESEARCH: test/large')], {cwd: agentDir, timeout: 10000});
+  const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
+  await Promise.all([writer, assert.rejects(read(null), /Read workflows:.*config\.yml changed on disk/)]);
+
+  const recovered = await read(null);
+  assert.equal(await read(recovered.revision), null);
+  assert.deepEqual(recovered, await read(null));
+  const workflow = recovered.workflows.find(row => row.role === 'RESEARCH');
+  assert.deepEqual(workflow.models, ['test/small']);
+  workflow.rules.notes = 'Updated notes.';
+  const edit = {kind: 'save', previousRole: workflow.role, workflow};
+  const saved = JSON.parse(await native.workflowEdit(data, recovered.revision, JSON.stringify(edit)));
+  assert.deepEqual(saved.workflows.find(row => row.role === 'RESEARCH'), workflow);
+  assert.equal(await readFile(config, 'utf8'), original);
 });
 
 test('saving managed workflow routing round-trips rules without overwriting unrelated edits', unsupported, async t => {
   const {data, agentDir} = await fixture(t);
   const path = join(agentDir, 'RULES.md');
   await writeFile(path, '# Rules\n\nExisting instructions.\n');
-  const before = JSON.parse(await native.workflowDefinitions(data));
+  const before = JSON.parse(await native.workflowDefinitions(data, null));
   const rules = {kind: 'managed', name: 'Research', description: 'Research sources', allowed: ['scout'], disallowed: ['writer'],
     notes: 'Keep citations.', routing: [{agent: 'scout', note: 'Find sources.'}], steps: ['Look up sources.', 'Summarize.'],
     blocks: [{heading: 'Naming', text: 'Use canonical names.'}]};
   const edit = {kind: 'save', previousRole: 'RESEARCH', workflow: {role: 'RESEARCH', models: ['test/small'], rules}};
   await native.workflowEdit(data, before.revision, JSON.stringify(edit));
-  const after = JSON.parse(await native.workflowDefinitions(data));
+  const after = JSON.parse(await native.workflowDefinitions(data, before.revision));
   assert.deepEqual(after.workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
   assert.match(await readFile(path, 'utf8'), /^# Rules\n\nExisting instructions\./);
   await assert.rejects(native.workflowEdit(data, before.revision, JSON.stringify(edit)), /Changed on disk/);
+  const poll = async () => JSON.parse(await native.workflowDefinitions(data, after.revision));
+  const [hit, fresh] = await Promise.all([poll(), native.workflowDefinitions(data, null)]);
+  assert.equal(hit, null);
+  assert.deepEqual(JSON.parse(fresh), after);
+  const markdown = await readFile(path, 'utf8');
+  await writeFile(path, Buffer.from([0xff]));
+  await assert.rejects(poll(), /Read workflows/);
+  await writeFile(path, markdown.replace('Existing', 'External'));
+  assert.notEqual((await poll()).revision, after.revision);
+  await writeFile(path, markdown);
+  assert.equal(await poll(), null);
+  const config = join(agentDir, 'config.yml');
+  await writeFile(config, (await readFile(config, 'utf8')).replace('default: test/small', 'default: test/large'));
+  const changed = await poll();
+  assert.deepEqual(changed.workflows.find(row => row.role === 'default').models, ['test/large']);
+  await assert.rejects(native.workflowEdit(data, after.revision, JSON.stringify(edit)), /Changed on disk/);
 });

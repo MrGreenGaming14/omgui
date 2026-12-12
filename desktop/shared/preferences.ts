@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 export const MAX_RULE_BYTES = 256 * 1024;
 export const CHAT_LINE_LENGTH_MIN = 20;
@@ -91,12 +91,7 @@ export interface PreferencesApi {
 
 const utf8 = new TextEncoder();
 
-function request<Args extends unknown[]>(name: keyof PreferencesApi, arity: number, parse: (args: readonly unknown[]) => Args): Request<Args> {
-  return {channel: `omgui:${name}`, parse(args) {
-    if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
-    return parse(args);
-  }};
-}
+const request = requestsFor<PreferencesApi>();
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid preferences argument');

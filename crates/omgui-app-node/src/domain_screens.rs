@@ -208,21 +208,24 @@ enum AgentChange {
 }
 
 fn agent_id(path: &Path) -> String { digest(path.as_os_str().as_encoded_bytes()) }
-fn agent_ref(file: &AgentFile) -> AgentRef { AgentRef { id: agent_id(&file.path), revision: digest(file.definition.to_text()) } }
-fn agents_json(dir: &Path, project: Option<&Path>) -> Result<Value> {
+fn agent_revision(def: &AgentDefinition) -> String { digest(def.to_text()) }
+fn agent_draft(def: &AgentDefinition) -> Value {
+    json!({"name": def.name(), "description": def.description(), "model": def.model().as_ref().map_or(&[][..], ModelSpec::entries),
+        "thinking": def.thinking_level().unwrap_or_default(), "tools": def.tools().unwrap_or_default(),
+        "spawns": def.spawns().unwrap_or_default(), "body": def.body()})
+}
+
+fn agents_json(dir: &Path, project: Option<&Path>, selected: Option<&Path>) -> Result<(Value, Option<Value>)> {
     agent_dir_check(dir, project)?;
     let (files, broken) = agents::list(dir, project);
+    let mut draft = None;
     let listed = files.iter().map(|file| {
-        let def = &file.definition;
-        let reference = agent_ref(file);
-        json!({ "id": reference.id, "revision": reference.revision,
-            "scope": if file.source == AgentSource::User { "user" } else { "project" }, "enabled": file.enabled,
-            "name": def.name(), "description": def.description(), "model": def.model().map_or_else(Vec::new, |model| model.entries().to_vec()),
-            "thinking": def.thinking_level().unwrap_or_default(), "tools": def.tools().unwrap_or_default(),
-            "spawns": def.spawns().unwrap_or_default(), "body": def.body() })
+        if Some(file.path.as_path()) == selected { draft = Some(agent_draft(&file.definition)); }
+        json!({ "id": agent_id(&file.path), "revision": agent_revision(&file.definition), "name": file.definition.name(),
+            "scope": if file.source == AgentSource::User { "user" } else { "project" }, "enabled": file.enabled })
     }).collect::<Vec<_>>();
     let problems = broken.iter().map(|(path, error)| format!("{}: {error}", path.display())).collect::<Vec<_>>();
-    Ok(json!({"agents": listed, "problems": problems}))
+    Ok((json!({"agents": listed, "problems": problems}), draft))
 }
 
 async fn agent_tools(lease: &Lease, project: Option<&Path>) -> Result<(Vec<String>, Option<String>)> {
@@ -246,7 +249,69 @@ async fn agent_tools(lease: &Lease, project: Option<&Path>) -> Result<(Vec<Strin
 pub(crate) async fn agent_definitions(data_dir: String, project: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let dir = models_backend(&lease).await?.files().await.map_err(|err| operation_error("Locate omp agents", err))?.agent_dir;
-    blocking(move || encode(agents_json(&dir, project.as_deref().map(Path::new))?)).await
+    blocking(move || encode(agents_json(&dir, project.as_deref().map(Path::new), None)?.0)).await
+}
+
+#[napi]
+pub(crate) async fn agent_definition_draft(data_dir: String, project: Option<String>, input: String) -> Result<String> {
+    let reference: AgentRef = decode(&input)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let dir = models_backend(&lease).await?.files().await.map_err(|err| operation_error("Locate omp agents", err))?.agent_dir;
+    blocking(move || {
+        let project = project.as_deref().map(Path::new);
+        agent_dir_check(&dir, project)?;
+        let (path, complete) = agents::find_path(&dir, project, |path| agent_id(path) == reference.id).ok_or_else(stale)?;
+        require_entry(&path, false)?;
+        let definition = fs::read_to_string(&path)
+            .map_err(|err| operation_error("Read agent definition", err))
+            .and_then(|text| agents::parse(&text).map_err(|err| operation_error("Parse agent definition", err)))
+            .map_err(|err| {
+                // In an incomplete listing an unreadable selection was absent, hence stale.
+                if complete() { err } else { stale() }
+            })?;
+        if agent_revision(&definition) != reference.revision { return Err(stale()); }
+        encode(agent_draft(&definition))
+    }).await
+}
+
+// A short-lived re-entry hint, never an edit revision.
+fn routing_stamp(discovery: &agents::Discovery) -> Option<String> {
+    let mut hash = Sha256::new();
+    for (path, meta) in discovery.metadata()? {
+        let path = path.as_os_str().as_encoded_bytes();
+        hash.update(path.len().to_le_bytes());
+        hash.update(path);
+        hash.update(meta.len().to_le_bytes());
+        hash.update(meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_le_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            hash.update(meta.ino().to_le_bytes());
+            hash.update(meta.ctime().to_le_bytes());
+            hash.update(meta.ctime_nsec().to_le_bytes());
+        }
+    }
+    Some(hex_digest(hash.finalize()))
+}
+
+#[napi]
+pub(crate) async fn workflow_agents(data_dir: String, project: Option<String>, previous: Option<String>) -> Result<String> {
+    let lease = Lease::acquire(data_dir).await?;
+    let dir = models_backend(&lease).await?.files().await.map_err(|err| operation_error("Locate omp agents", err))?.agent_dir;
+    blocking(move || {
+        let project = project.as_deref().map(Path::new);
+        agent_dir_check(&dir, project)?;
+        let discovery = agents::discover(&dir, project);
+        let stamp = routing_stamp(&discovery);
+        if stamp.is_some() && stamp == previous { return encode(Value::Null); }
+        let (files, broken) = discovery.load();
+        #[derive(Serialize)]
+        struct Row<'a> { name: &'a str, enabled: bool }
+        #[derive(Serialize)]
+        struct Routing<'a> { stamp: Option<String>, agents: Vec<Row<'a>> }
+        let agents = files.iter().map(|file| Row { name: &file.name, enabled: file.enabled }).collect();
+        encode(Routing { stamp: if broken.is_empty() { stamp } else { None }, agents })
+    }).await
 }
 
 #[napi]
@@ -263,7 +328,7 @@ fn edit_agent(dir: &Path, project: Option<&Path>, change: AgentChange, tools: &[
     let find = |reference: &AgentRef| -> Result<&AgentFile> {
         let file = files.iter().find(|file| agent_id(&file.path) == reference.id).ok_or_else(stale)?;
         require_entry(&file.path, false)?;
-        if agent_ref(file).revision != reference.revision { return Err(stale()); }
+        if agent_revision(&file.definition) != reference.revision { return Err(stale()); }
         Ok(file)
     };
     let err = |err| operation_error("Edit agent definition", err);
@@ -325,7 +390,8 @@ fn edit_agent(dir: &Path, project: Option<&Path>, change: AgentChange, tools: &[
             Some(path)
         }
     };
-    encode(json!({"listing": agents_json(dir, project)?, "selected": selected.as_deref().map(agent_id)}))
+    let (listing, draft) = agents_json(dir, project, selected.as_deref())?;
+    encode(json!({"listing": listing, "selected": selected.as_deref().map(agent_id), "draft": draft}))
 }
 
 #[napi]
@@ -363,7 +429,12 @@ enum WorkflowChange { Save { previous_role: Option<String>, workflow: WorkflowIn
 
 fn workflow_revision(snapshot: &WorkflowSnapshot) -> String {
     let mut hash = Sha256::new();
-    for content in snapshot.contents() {
+    // Switching omp can select byte-identical files while a confirmation is open.
+    for file in snapshot.files() {
+        let path = file.path().as_os_str().as_encoded_bytes();
+        hash.update(path.len().to_le_bytes());
+        hash.update(path);
+        let content = file.contents();
         hash.update([u8::from(content.is_some())]);
         let content = content.unwrap_or_default();
         hash.update(content.len().to_le_bytes());
@@ -372,7 +443,9 @@ fn workflow_revision(snapshot: &WorkflowSnapshot) -> String {
     hex_digest(hash.finalize())
 }
 
-fn workflow_json(items: Vec<Workflow>, snapshot: &WorkflowSnapshot) -> Result<String> {
+fn workflow_json(items: Vec<Workflow>, snapshot: &WorkflowSnapshot, known: Option<String>) -> Result<String> {
+    let revision = workflow_revision(snapshot);
+    if known.as_ref() == Some(&revision) { return encode(Value::Null); }
     let workflows = items.into_iter().map(|workflow| WorkflowInput {
         role: workflow.role,
         models: workflow.models.iter().map(ToString::to_string).collect(),
@@ -387,7 +460,7 @@ fn workflow_json(items: Vec<Workflow>, snapshot: &WorkflowSnapshot) -> Result<St
             Rules::None => WorkflowRules::None,
         },
     }).collect::<Vec<_>>();
-    encode(json!({"workflows": workflows, "revision": workflow_revision(snapshot)}))
+    encode(json!({"workflows": workflows, "revision": revision}))
 }
 
 fn workflow_input(input: WorkflowInput, previous: Option<&str>) -> Result<Workflow> {
@@ -409,11 +482,11 @@ fn workflow_input(input: WorkflowInput, previous: Option<&str>) -> Result<Workfl
 }
 
 #[napi]
-pub(crate) async fn workflow_definitions(data_dir: String) -> Result<String> {
+pub(crate) async fn workflow_definitions(data_dir: String, known: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let backend = models_backend(&lease).await?;
     let (items, snapshot) = backend.load_workflows().await.map_err(|err| operation_error("Read workflows", err))?;
-    workflow_json(items, &snapshot)
+    workflow_json(items, &snapshot, known)
 }
 
 #[napi]
@@ -435,7 +508,7 @@ pub(crate) async fn workflow_edit(data_dir: String, revision: String, input: Str
         WorkflowChange::Delete { role } => backend.delete_workflow(&role, &snapshot).await,
     }.map_err(|err| operation_error("Save workflows", err))?;
     let (items, snapshot) = backend.load_workflows().await.map_err(|err| operation_error("Read saved workflows", err))?;
-    workflow_json(items, &snapshot)
+    workflow_json(items, &snapshot, None)
 }
 
 #[cfg(test)]
@@ -494,7 +567,7 @@ mod tests {
             let config = Path::new(dir).join("config.yml");
             let contents = "modelRoles:\n  DEEP: vendor/model:high\n";
             fs::write(&config, contents).unwrap();
-            let initial = response(workflow_definitions(dir.into()).await);
+            let initial = response(workflow_definitions(dir.into(), None).await);
             let revision = initial["revision"].as_str().unwrap();
             let mut workflow = initial["workflows"][0].clone();
             assert_eq!(workflow["models"], json!(["vendor/model:high"]));

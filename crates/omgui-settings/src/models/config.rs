@@ -40,6 +40,17 @@ impl OmpConfig {
         Ok(Self { doc, snapshot, touched: Vec::new() })
     }
 
+    pub(super) fn from_snapshot(snapshot: &Snapshot) -> Result<Self> {
+        let doc = YamlDocument::parse(snapshot.text()?, &snapshot.path().display().to_string())?;
+        Ok(Self { doc, snapshot: snapshot.clone(), touched: Vec::new() })
+    }
+
+    pub(super) fn load_roles_snapshot(path: &Path) -> Result<(Vec<RoleAssignment>, Snapshot)> {
+        let config = Self::load(path)?;
+        config.snapshot.ensure_current()?;
+        Ok((config.model_roles()?, config.snapshot))
+    }
+
     pub fn text(&self) -> &str { self.doc.text() }
 
     pub fn save(&mut self) -> Result<()> {
