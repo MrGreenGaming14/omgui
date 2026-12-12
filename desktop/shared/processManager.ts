@@ -26,6 +26,7 @@ export type PressureReason =
   | 'sustained_memory_stalls'
   | 'low_memory_headroom'
   | 'sustained_memory_pressure'
+  | 'sustained_workload_reclaim'
   | 'oom_kill'
   | 'recovered'
   | 'scope_changed';
@@ -38,14 +39,25 @@ export interface WorkloadPressure {
   sampledAtUnixMs: number | null;
   hostHeadroomPct: number | null;
   cgroupHeadroomPct: number | null;
+  psiScope: 'omgui' | 'current_cgroup' | 'host' | null;
   memorySomeAvg10Pct: number | null;
   memoryFullAvg10Pct: number | null;
+  // Byte readings and events come from the managed workload cgroup, not the PSI fallback scope.
+  memoryCurrentBytes: number | null;
+  memoryHighBytes: number | null;
+  swapCurrentBytes: number | null;
+  swapMaxBytes: number | null;
+  memoryHighEvents: number | null;
+  memoryHighDelta: number | null;
+  oomKillCount: number | null;
   lastReason: PressureReason | null;
 }
 
 export interface WorkloadUsage {
   tasks: number;
+  /** Cgroup memory charge, including cache. */
   memory: number;
+  /** Anonymous resident memory (memory.stat:anon), not total RSS. */
   resident: number;
   cpuUsec: number;
   taskLimitHits: number;
@@ -74,11 +86,22 @@ export interface WorkloadGroup {
   usage: WorkloadUsage;
 }
 
+interface LaunchAdmission {
+  delegates: number;
+  launchReviews: number;
+  jamAgents: number;
+  jamPrograms: number;
+  recovering: boolean;
+  shadowWouldDefer: number;
+}
+
 export interface WorkloadSnapshot {
   sampledMs: number;
   sampledAtUnixMs: number;
   protection: WorkloadProtection;
   pressure: WorkloadPressure;
+  admission: LaunchAdmission | null;
+  largestGroupId: string | null;
   total: WorkloadUsage;
   groups: WorkloadGroup[];
 }
@@ -221,10 +244,16 @@ function isPressureReason(value: unknown): value is PressureReason {
     value === 'sustained_memory_stalls' ||
     value === 'low_memory_headroom' ||
     value === 'sustained_memory_pressure' ||
+    value === 'sustained_workload_reclaim' ||
     value === 'oom_kill' ||
     value === 'recovered' ||
     value === 'scope_changed'
   );
+}
+
+function parseReading(value: unknown): number | null {
+  if (value === null || isNonNegativeInt(value)) return value;
+  throw new TypeError('Invalid workload pressure reading');
 }
 
 function parsePressure(value: unknown): WorkloadPressure {
@@ -237,6 +266,7 @@ function parsePressure(value: unknown): WorkloadPressure {
     sampledAtUnixMs,
     hostHeadroomPct,
     cgroupHeadroomPct,
+    psiScope,
     memorySomeAvg10Pct,
     memoryFullAvg10Pct,
     lastReason,
@@ -249,6 +279,7 @@ function parsePressure(value: unknown): WorkloadPressure {
     (sampledAtUnixMs !== null && !isNonNegativeInt(sampledAtUnixMs)) ||
     !isOptionalPercent(hostHeadroomPct) ||
     !isOptionalPercent(cgroupHeadroomPct) ||
+    (psiScope !== null && psiScope !== 'omgui' && psiScope !== 'current_cgroup' && psiScope !== 'host') ||
     !isOptionalPercent(memorySomeAvg10Pct) ||
     !isOptionalPercent(memoryFullAvg10Pct) ||
     (lastReason !== null && !isPressureReason(lastReason))
@@ -263,8 +294,16 @@ function parsePressure(value: unknown): WorkloadPressure {
     sampledAtUnixMs,
     hostHeadroomPct,
     cgroupHeadroomPct,
+    psiScope,
     memorySomeAvg10Pct,
     memoryFullAvg10Pct,
+    memoryCurrentBytes: parseReading(value.memoryCurrentBytes),
+    memoryHighBytes: parseReading(value.memoryHighBytes),
+    swapCurrentBytes: parseReading(value.swapCurrentBytes),
+    swapMaxBytes: parseReading(value.swapMaxBytes),
+    memoryHighEvents: parseReading(value.memoryHighEvents),
+    memoryHighDelta: parseReading(value.memoryHighDelta),
+    oomKillCount: parseReading(value.oomKillCount),
     lastReason,
   };
 }
@@ -341,6 +380,23 @@ function parseGroup(value: unknown, index: number): WorkloadGroup {
   };
 }
 
+function parseAdmission(value: unknown): LaunchAdmission | null {
+  if (value === null) return null;
+  if (!isPlainRecord(value)) throw new TypeError('Invalid launch admission');
+  const {delegates, launchReviews, jamAgents, jamPrograms, recovering, shadowWouldDefer} = value;
+  if (
+    !isNonNegativeInt(delegates) ||
+    !isNonNegativeInt(launchReviews) ||
+    !isNonNegativeInt(jamAgents) ||
+    !isNonNegativeInt(jamPrograms) ||
+    typeof recovering !== 'boolean' ||
+    !isNonNegativeInt(shadowWouldDefer)
+  ) {
+    throw new TypeError('Invalid launch admission');
+  }
+  return {delegates, launchReviews, jamAgents, jamPrograms, recovering, shadowWouldDefer};
+}
+
 export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
   const parsed: unknown = JSON.parse(json);
   if (!isPlainRecord(parsed)) throw new TypeError('Invalid workload snapshot');
@@ -353,13 +409,20 @@ export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
   ) {
     throw new TypeError('Invalid workload snapshot');
   }
+  const parsedGroups = groups.map(parseGroup);
+  const largestGroupId = parsed.largestGroupId === null ? null : parseWorkloadGroupId(parsed.largestGroupId);
+  if (largestGroupId !== null && !parsedGroups.some(group => group.id === largestGroupId && group.usage.tasks > 0)) {
+    throw new TypeError('Invalid largest active workload');
+  }
   return {
     sampledMs,
     sampledAtUnixMs,
     protection: parseProtection(protection),
     pressure: parsePressure(pressure),
+    admission: parseAdmission(parsed.admission),
+    largestGroupId,
     total: parseUsage(total, 'workload total usage'),
-    groups: groups.map(parseGroup),
+    groups: parsedGroups,
   };
 }
 

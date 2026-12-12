@@ -119,6 +119,24 @@ env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
 
 Keep the original desktop's data and project out of the test copy. Close the copy before removing its scratch directory. On Windows the launch guard is also scoped to the data directory; use a separate desktop or VM when sending automated mouse and keyboard input.
 
+### Measure a small Linux workload fixture
+
+With cgroup v2 and systemd user delegation, run the two cases sequentially. Set `toolchain` to the directory containing the actual `rust-analyzer`, `rustc`, and Cargo binaries, not rustup shims (the service has an empty home):
+
+```sh
+toolchain=/usr/bin  # Or: toolchain=$(dirname "$(rustup which rust-analyzer)")
+for layout in same distinct; do
+  systemd-run --user --pipe --wait --quiet --collect --service-type=exec \
+    --unit=omgui-pressure-measure -p 'Delegate=memory pids' \
+    -p MemoryHigh=320M -p MemoryMax=384M -p MemorySwapMax=32M \
+    -p TasksMax=96 -p CPUQuota=100% -p RuntimeMaxSec=35s \
+    /usr/bin/env -i PATH="$toolchain:/usr/bin:/bin" /usr/bin/python3 -I \
+    "$PWD/scripts/runtime-pressure-measure.py" "$layout" || break
+done
+```
+
+Two real LSP clients open the same generated 128-function Rust tree or one generated tree each. The fixture verifies document symbols, disconnects and reconnects one client, and samples aggregate and per-client cgroup charges, PSI, swap, memory events and analyzer/descendant RSS. No user project, credentials, registry downloads, build scripts or macros are needed. The script refuses to start outside its capped transient unit. This measures direct analyzer connections, not OMP server reuse or an oomd incident. Do not add pressure to the host to exercise admission or attribution; use the deterministic fixtures.
+
 ## Project license and third-party notices
 
 The checkout has no repository-wide license file, and [GitHub repository metadata](https://api.github.com/repos/MrGreenGaming14/omp-gui) lists `license: null`. The [Lucide notice](../desktop/renderer/LICENSE-lucide), [OMP notice](../desktop/assets/LICENSE-omp), [Figtree notice](../desktop/native/fixtures/figtree.LICENSE.txt) and [LobeHub notice](../desktop/renderer/LICENSE-LobeHub) cover third-party material; they are not a license for the project as a whole. Public visibility and release downloads don't establish permission to reuse, modify, or redistribute the project. Preserve third-party notices and ask the project owner to clarify licensing before relying on any permission not expressly granted.

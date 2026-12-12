@@ -58,6 +58,12 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
+    /// The active group with the largest cgroup memory charge, not an RSS sum.
+    pub fn largest_workload(&self) -> Option<&Group> {
+        self.groups.iter().filter(|group| group.usage.tasks > 0 && group.usage.memory > 0)
+            .max_by_key(|group| (group.usage.memory, std::cmp::Reverse(group.id)))
+    }
+
     fn unavailable(reason: impl Into<String>) -> Self {
         Self { protection: Protection::Unavailable(reason.into()), total: Usage::default(), groups: Vec::new() }
     }
@@ -88,7 +94,7 @@ pub fn control(id: u64, action: Control) -> io::Result<()> { platform::control(i
 
 pub use platform::Enrollment;
 #[cfg(target_os = "linux")]
-pub use platform::join_terminal;
+pub use platform::{join_terminal, tracked_child};
 
 pub fn enroll(owner: Owner) -> io::Result<Option<Enrollment>> { platform::enroll(owner) }
 
