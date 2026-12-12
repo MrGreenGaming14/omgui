@@ -413,8 +413,108 @@ async fn set_project_session_included(data_dir: String, session_id: String, incl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::{list_project_pins, set_project_pinned};
+    use crate::runtime::test_host::{install_local, response, with_workspace};
+    use crate::sidebar_sessions::seed_project_history;
     use omgui_projects::model::DigestContent;
     use omgui_settings::app::JamOverrides;
+    use omgui_trust::{Action, GrantSpec, NodeIdentity, Scope};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn organizing_a_history_project_preserves_settings_and_detaches_chats_on_delete() {
+        with_workspace(async |dir| {
+            seed_project_history(dir, "Orchard").await;
+            let project = "Orchard";
+            let summary = response(list_projects(dir.into()).await);
+            assert_eq!(summary[0]["name"], project);
+            assert_eq!(summary[0]["sessions"], 1);
+            assert!(set_project_session_included(dir.into(), "s".into(), false).await.unwrap());
+            assert!(!set_project_session_included(dir.into(), "s".into(), false).await.unwrap());
+            let history = response(project_overview(dir.into(), project.into()).await);
+            assert_eq!(history["sessions"][0]["id"], "s");
+            assert_eq!(history["sessions"][0]["excluded"], true);
+            assert!(set_project_session_included(dir.into(), "s".into(), true).await.unwrap());
+
+            let folder = tempfile::tempdir_in(dir).unwrap();
+            let saved = set_project_folder(dir.into(), project.into(), folder.path().to_str().unwrap().into()).await.unwrap();
+            let edit = json!({
+                "instructions": "Run the parser tests.\n",
+                "pinned": [{"path": " src/lib.rs ", "note": " Entry point "}, {"path": "src/lib.rs"}],
+                "digestModel": " @smol "
+            });
+            let updated = response(save_project_settings(dir.into(), project.into(), edit.to_string()).await);
+            assert_eq!(updated["cwd"], saved);
+            assert_eq!(updated["pinned"], json!([{"path": "src/lib.rs", "note": "Entry point"}]));
+            set_project_pinned(dir.into(), project.into(), true).await.unwrap();
+            rename_project(dir.into(), project.into(), "  Garden ".into()).await.unwrap();
+            assert_eq!(list_project_pins(dir.into()).await.unwrap(), ["Garden"]);
+            assert_eq!(project_overview(dir.into(), project.into()).await.unwrap_err().reason, "Project not found");
+            let renamed = response(project_overview(dir.into(), "Garden".into()).await);
+            assert_eq!(renamed["instructions"], "Run the parser tests.");
+            assert_eq!(renamed["digestModel"], "@smol");
+            assert_eq!(renamed["sessions"][0]["excluded"], false);
+            assert_eq!(response(crate::list_sessions(dir.into()).await)[0]["project"], "Garden");
+
+            delete_project(dir.into(), "Garden".into()).await.unwrap();
+            assert_eq!(response(list_projects(dir.into()).await), json!([]));
+            assert!(list_project_pins(dir.into()).await.unwrap().is_empty());
+            let sessions = response(crate::list_sessions(dir.into()).await);
+            assert_eq!(sessions[0]["id"], "s");
+            assert!(sessions[0]["project"].is_null());
+            assert!(folder.path().is_dir());
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn folder_repair_only_replaces_the_missing_folder_the_user_reviewed() {
+        with_workspace(async |dir| {
+            install_local(dir, &NodeIdentity::generate().unwrap()).await;
+            let original = tempfile::tempdir_in(dir).unwrap();
+            let replacement = tempfile::tempdir_in(dir).unwrap();
+            let path = original.path().to_str().unwrap();
+            let name = create_project(dir.into(), "  Orchard ".into(), path.into(), "Keep tests green.  ".into()).await.unwrap();
+            let duplicate = create_project(dir.into(), "Orchard".into(), path.into(), String::new()).await.unwrap_err();
+            assert!(duplicate.reason.contains("already exists"));
+            let initial = response(project_overview(dir.into(), name.clone()).await);
+            assert_eq!(initial["name"], "Orchard");
+            let saved = initial["cwd"].as_str().unwrap();
+            let repair = |expected| repair_project_folder(dir.into(), name.clone(), expected, replacement.path().to_str().unwrap().into());
+            assert!(repair(Some(saved.into())).await.unwrap_err().reason.contains("available again"));
+            original.close().unwrap();
+            assert!(repair(None).await.unwrap_err().reason.contains("folder changed"));
+            let fixed = repair(Some(saved.into())).await.unwrap();
+            assert_eq!(Path::new(&fixed), omgui_util::fs::canonicalize(replacement.path()).unwrap());
+            let current = response(project_overview(dir.into(), name).await);
+            assert_eq!(current["cwd"], fixed);
+            assert_eq!(current["instructions"], "Keep tests green.");
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn renewable_peer_grants_protect_project_names_until_revoked() {
+        with_workspace(async |dir| {
+            let owner = NodeIdentity::generate().unwrap();
+            install_local(dir, &owner).await;
+            let folder = tempfile::tempdir_in(dir).unwrap();
+            let project = create_project(dir.into(), "Shared".into(), folder.path().to_str().unwrap().into(), String::new()).await.unwrap();
+            let grants = GrantStore::open(&Path::new(dir).join("grants.db")).unwrap();
+            let peer = NodeIdentity::generate().unwrap();
+            let spec = GrantSpec {
+                scopes: vec![Scope::new(Resource::Project { id: project.clone() }, [Action::View]).unwrap()],
+                ttl_ms: 60_000, until_ms: None, reshare: false,
+            };
+            // The individual token has expired, but its holder can renew it.
+            let now = omgui_util::time::now_ms();
+            let grant = grants.issue(&owner, peer.public_key(), spec, now - 120_000).unwrap();
+            let rename = || rename_project(dir.into(), project.clone(), "Private".into());
+            assert!(rename().await.unwrap_err().reason.contains("Revoke peer grants"));
+            assert!(delete_project(dir.into(), project.clone()).await.unwrap_err().reason.contains("Revoke peer grants"));
+            grants.revoke(&owner.public_key(), &grant.id, now).unwrap();
+            rename().await.unwrap();
+            assert_eq!(response(list_projects(dir.into()).await)[0]["name"], "Private");
+        }).await;
+    }
 
     #[test]
     fn maps_project_summary_fields_and_digest_states() {

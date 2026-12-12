@@ -147,7 +147,7 @@ impl Projection {
             Op::Append { text } if allowed && old_visible => Draft::append(self.ids[&source_patch.node], text),
             Op::Remove if old_visible => {
                 let node = self.ids[&source_patch.node];
-                removed_ids.iter().for_each(|id| drop(self.ids.remove(id)));
+                for id in &removed_ids { self.ids.remove(id); }
                 Draft::Remove { node }
             }
             _ => return Ok(patches),

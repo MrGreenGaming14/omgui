@@ -337,6 +337,54 @@ async fn remote_shell_answer_host_key(data_dir: String, prompt: String, trust: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_host::{install_local, response, with_workspace};
+
+    #[tokio::test]
+    async fn a_reattached_tile_can_finish_reading_and_dismiss_an_exited_shell() {
+        with_workspace(async |dir| {
+            install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            // Retained output needs no live SSH transport. IDs must survive a JS round trip.
+            let id = (1_u64 << 53) + 1;
+            let mut output = Output::new();
+            output.push("first\nlast é\n".as_bytes());
+            output.state = State::Exited(Some(17));
+            let entry = Entry {
+                host: "build".into(), output: Mutex::new(output),
+                writer: AsyncMutex::new(None), task: Mutex::new(None),
+            };
+            let lease = Lease::acquire(dir.into()).await.unwrap();
+            lease.remote_shells().shells.locked().open.insert(id, Arc::new(entry));
+            drop(lease);
+
+            let state = response(remote_shell_state(dir.into()).await);
+            let shell = &state["shells"][0];
+            assert_eq!(shell["host"], "build");
+            assert_eq!(shell["state"], "exited");
+            assert!(shell["message"].as_str().unwrap().contains("code 17"));
+            assert_eq!(shell["id"], id.to_string());
+            let id = shell["id"].as_str().unwrap();
+            let page = response(remote_shell_read(dir.into(), id.into(), 6).await);
+            assert_eq!(page["output"], "last é\n");
+            assert_eq!(page["cursor"], 14);
+            assert_eq!(page["truncated"], false);
+            assert_eq!(remote_shell_read(dir.into(), id.into(), -1).await.unwrap_err().status, Status::InvalidArg);
+            let error = remote_shell_write(dir.into(), id.into(), "input\r".into()).await.unwrap_err();
+            assert!(error.reason.contains("isn't connected"));
+            let error = remote_shell_write(dir.into(), id.into(), "é".repeat(MAX_INPUT / 2 + 1)).await.unwrap_err();
+            assert_eq!(error.status, Status::InvalidArg);
+
+            remote_shell_close(dir.into(), id.into()).await.unwrap();
+            assert_eq!(response(remote_shell_state(dir.into()).await)["shells"], json!([]));
+            assert!(remote_shell_read(dir.into(), id.into(), 0).await.unwrap_err().reason.contains("closed"));
+            let error = remote_shell_answer_host_key(dir.into(), "1".into(), true).await.unwrap_err();
+            assert!(error.reason.contains("no longer waiting"));
+
+            // A late reconnect must not initialize the SSH service after teardown.
+            crate::shutdown(dir.into()).await.unwrap();
+            let error = remote_shell_open(dir.into(), "build".into()).await.unwrap_err();
+            assert!(error.reason.contains("shut down"));
+        }).await;
+    }
 
     #[test]
     fn scrollback_is_bounded_and_reports_dropped_output() {

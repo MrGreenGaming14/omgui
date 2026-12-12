@@ -2,10 +2,13 @@
 """Select and check the headless Rust packages before running CI builds."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
+
+import ci_integrations as integrations
 
 
 # Include build and dev dependencies, even those enabled only on other platforms.
@@ -29,8 +32,12 @@ def check_dependencies(selection):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=("backend", "doctests", "remote-video", "addon"))
-    parser.add_argument("--check-only", action="store_true", help="check dependencies without building")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
+    mode.add_argument("--compile-to", type=Path, help="build tests and write nextest binary metadata for later execution")
     args = parser.parse_args()
+    if args.compile_to and args.suite not in ("backend", "remote-video"):
+        parser.error("--compile-to requires a nextest suite")
     os.chdir(Path(__file__).resolve().parents[1])
 
     if args.suite == "addon":
@@ -48,13 +55,31 @@ def main():
         suffix = ".exe" if os.name == "nt" else ""
         target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
         os.environ["OMGUI_SANDBOX_STUB"] = str((target_dir / "ci" / f"omgui-sandbox-stub{suffix}").resolve())
+        if args.compile_to and "GITHUB_ENV" in os.environ:
+            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+                print("OMGUI_SANDBOX_STUB=" + os.environ["OMGUI_SANDBOX_STUB"], file=env)
     if args.suite == "doctests":
         subprocess.run(("cargo", "test", "--locked", "--profile", "ci", "--doc", *selection), check=True)
+        return
+
+    tests = integrations.inventory()
+    targets = integrations.build_targets(tests, os.getenv("CI_INTEGRATION_TARGETS"), args.suite)
+    names = sorted({key.split(":")[1] for key in targets})
+    if targets == integrations.build_targets(tests, "full", args.suite):
+        names = ["*"]
+    build = ["--locked", "--cargo-profile", "ci", "--lib", "--bins", *selection]
+    for name in names:
+        build.extend(("--test", name))
+    if args.compile_to:
+        # Same runner and target directory: reuse the binaries without packing an archive.
+        with args.compile_to.open("wb") as metadata:
+            subprocess.run(("cargo", "nextest", "list", "--list-type", "binaries-only",
+                            "--message-format", "json", *build), stdout=metadata, check=True)
+        binaries = json.loads(args.compile_to.read_bytes())["rust-binaries"]
+        actual = {key.replace("::", ":", 1) for key, binary in binaries.items() if binary["kind"] == "test"}
+        integrations.check_targets(targets, actual)
     else:
-        subprocess.run((
-            "cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--no-fail-fast",
-            "--lib", "--bins", "--test", "*", *selection,
-        ), check=True)
+        subprocess.run(("cargo", "nextest", "run", "--no-fail-fast", *build), check=True)
 
 
 if __name__ == "__main__":

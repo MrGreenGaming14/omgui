@@ -1,6 +1,8 @@
 use super::*;
+use crate::runtime::test_host::{response, with_workspace};
 use omgui_surfaces::docs::Fonts;
 use omgui_surfaces::pixels::RgbaImage;
+use serde_json::{Value, json};
 
 fn frame(width: u32, height: u32, region: Rect, encoding: Encoding, data: Vec<u8>) -> Frame {
     Frame { seq: 1, captured_us: 0, input_seq: 0, width, height, region, encoding, keyframe: true, data: Bytes::from(data) }
@@ -195,55 +197,110 @@ fn html_files_open_as_file_urls() {
 fn test_hub(dir: &Path) -> Arc<SurfaceHub> {
     let mut config = HubConfig::discover(dir);
     (config.fonts, config.browser) = (Fonts::none(), None);
+    config.virtual_display = Err("No virtual display".into());
     SurfaceHub::new(config)
+}
+
+// Keep the hub free of browser and MCP backends, and drive file checks explicitly.
+fn tile_workspace(dir: &str) -> Arc<Surfaces> {
+    let path = Path::new(dir);
+    let surfaces = Surfaces::new(test_hub(path), path.to_owned(), None);
+    assert!(WORKSPACES.locked().entry(path.to_owned()).or_default().set(surfaces.clone()).is_ok());
+    surfaces
+}
+
+async fn tile_snapshot(dir: &str, session: Option<String>) -> Value {
+    response(surfaces_snapshot(dir.into(), session, None, None).await.map(Option::unwrap))
+}
+
+#[tokio::test]
+async fn unavailable_browser_and_invalid_desktop_requests_leave_the_tile_unchanged() {
+    with_workspace(async |dir| {
+        tile_workspace(dir);
+        let before = tile_snapshot(dir, None).await;
+        assert!(before["browser"].is_null());
+        assert_eq!(before["capture"], "screencast");
+        let capture = surfaces_set_capture(dir.into(), "virtualDisplay".into()).await.unwrap_err();
+        assert!(capture.reason.contains(before["virtualDisplayUnavailable"].as_str().unwrap()));
+        let address = surfaces_open_url(dir.into(), None, "file:///private".into()).await.unwrap_err();
+        assert_eq!(address.status, Status::InvalidArg);
+        let browser = surfaces_open_url(dir.into(), None, "https://example.invalid".into()).await.unwrap_err();
+        assert!(browser.reason.contains("no Chrome or Chromium"));
+        let desktop = surfaces_connect(dir.into(), None, "missing port".into(), None).await.unwrap_err();
+        assert_eq!(desktop.status, Status::InvalidArg);
+        assert!(desktop.reason.contains("host:port"));
+        assert_eq!(tile_snapshot(dir, None).await, before);
+    }).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    let image = dir.path().join("picture.png");
-    std::fs::write(&image, RgbaImage::filled(3, 2, [10, 20, 30, 255]).to_png().unwrap()).unwrap();
-    let surfaces = Surfaces::new(test_hub(dir.path()), dir.path().to_owned(), None);
+    with_workspace(async |dir| {
+        let surfaces = tile_workspace(dir);
+        let image = Path::new(dir).join("picture.png");
+        std::fs::write(&image, RgbaImage::filled(3, 2, [10, 20, 30, 255]).to_png().unwrap()).unwrap();
+        let owner = Some("a".to_owned());
+        let other = Some("b".to_owned());
+        let entry = response(surfaces_open_file(dir.into(), owner.clone(), image.to_str().unwrap().into()).await);
+        let uri = entry["uri"].as_str().unwrap();
+        assert_eq!(entry["mode"], "document");
+        assert_eq!(entry["shared"], false);
+        assert_eq!(response(surfaces_open_available(dir.into(), owner.clone(), uri.into()).await), entry);
 
-    let opened = surfaces.hub.open_document(&image, Some("a".into())).await.unwrap();
-    let uri = opened.info.uri.clone();
-    surfaces.files.locked().insert(uri.clone(), File { path: image.clone(), stamp: stamp(&image), version: 0, problem: None });
+        let mine = tile_snapshot(dir, owner.clone()).await;
+        assert_eq!(mine["open"], json!([entry]));
+        let revision = Some(mine["revision"].as_str().unwrap().to_owned());
+        assert!(surfaces_snapshot(dir.into(), owner.clone(), revision.clone(), None).await.unwrap().is_none());
+        assert_eq!(tile_snapshot(dir, other.clone()).await["open"], json!([]));
+        assert!(surfaces_open_available(dir.into(), other.clone(), uri.into()).await.is_err());
+        assert!(surfaces_release(dir.into(), other.clone(), uri.into()).await.is_err());
+        assert!(surfaces_close(dir.into(), other.clone(), uri.into()).await.is_err());
+        assert!(surfaces_document(dir.into(), None, uri.into()).await.is_err());
+        let opened = surfaces.hub.opened(&uri.parse().unwrap()).unwrap();
+        assert!(surfaces.opened_entry(opened.clone(), other.as_deref()).is_err());
+        assert!(surfaces.opened_entry(opened, None).is_err());
 
-    let mine: serde_json::Value = serde_json::from_str(&surfaces.snapshot(1, Some("a")).await.unwrap()).unwrap();
-    assert_eq!(mine["revision"], "1");
-    assert_eq!(mine["open"][0]["uri"], uri.as_str());
-    assert_eq!(mine["open"][0]["mode"], "document");
-    assert_eq!(mine["open"][0]["shared"], false);
-    let theirs: serde_json::Value = serde_json::from_str(&surfaces.snapshot(1, Some("b")).await.unwrap()).unwrap();
-    assert_eq!(theirs["open"], serde_json::json!([]), "another session's surface is not listed");
-    assert!(surfaces.visible(&uri, Some("b")).is_err());
-    assert!(surfaces.visible(&uri, None).is_err());
-    assert!(surfaces.pixel(&uri, Some("a")).is_err(), "a document has no live picture or input");
-    // Opening the same file again must not hand another session the surface this one owns.
-    assert!(surfaces.opened_entry(opened.clone(), Some("b")).is_err());
-    assert!(surfaces.opened_entry(opened.clone(), None).is_err());
-    let entry: serde_json::Value = serde_json::from_str(&surfaces.opened_entry(opened, Some("a")).unwrap()).unwrap();
-    assert_eq!(entry["uri"], uri.as_str());
+        // Documents provide pages, not a live picture or an input target.
+        let frame = surfaces_frame(dir.into(), owner.clone(), uri.into(), None, None).await;
+        assert!(matches!(frame, Err(error) if error.reason.contains("no live picture")));
+        let input = r#"{"kind":"text","text":"edit"}"#;
+        let error = surfaces_input(dir.into(), owner.clone(), uri.into(), input.into()).await.unwrap_err();
+        assert!(error.reason.contains("no live picture"));
+        let doc = response(surfaces_document(dir.into(), owner.clone(), uri.into()).await);
+        assert_eq!(doc, json!({"version":0, "format":"png", "pages":[{"width":3.0, "height":2.0, "links":[]}]}));
+        assert_eq!(surfaces_link_url(dir.into(), owner.clone(), uri.into(), 0, 0, 0).await.unwrap(), None);
+        let missing = surfaces_page(dir.into(), owner.clone(), uri.into(), 0, 1, 1.0).await;
+        assert!(matches!(missing, Err(error) if error.status == Status::InvalidArg));
+        let page = surfaces_page(dir.into(), owner.clone(), uri.into(), 0, 0, 1.0).await.unwrap();
+        let pixels = image::load_from_memory(&page).unwrap().into_rgba8();
+        assert_eq!(pixels.get_pixel(0, 0).0, [10, 20, 30, 255]);
 
-    let document = surfaces.document(&uri, Some("a")).unwrap();
-    let paper = surfaces.paper(&document).await.unwrap();
-    assert_eq!(paper.pages.page_count(), 1);
-    let page = paper.pages.render_page(0, 1.0, &Fonts::none()).unwrap();
-    assert_eq!(page.pixel(0, 0), Some([10, 20, 30, 255]));
+        // An incomplete write reports a problem but leaves the last good document usable.
+        std::fs::write(&image, b"partial").unwrap();
+        surfaces.check_files().await;
+        let failed = tile_snapshot(dir, owner.clone()).await;
+        assert_eq!(failed["open"][0]["version"], 0);
+        assert!(failed["open"][0]["problem"].as_str().unwrap().contains("Reloading"));
+        assert_eq!(response(surfaces_document(dir.into(), owner.clone(), uri.into()).await), doc);
 
-    // A changed file reloads and bumps the document's version; renders of the old version are refused.
-    let mut revision = surfaces.revision.subscribe();
-    revision.borrow_and_update();
-    std::fs::write(&image, RgbaImage::filled(5, 2, [200, 0, 0, 255]).to_png().unwrap()).unwrap();
-    surfaces.files.locked().get_mut(&uri).unwrap().stamp = None;
-    surfaces.check_files().await;
-    assert!(revision.has_changed().unwrap());
-    assert_eq!(surfaces.version(&uri), 1);
-    assert!(surfaces.current_paper(&document, 0).await.is_err());
-    let paper = surfaces.current_paper(&document, 1).await.unwrap();
-    assert_eq!(paper.pages.page_size(0).unwrap().pixels(1.0), (5, 2));
+        // A complete replacement must refresh both the layout and the picture.
+        std::fs::write(&image, RgbaImage::filled(5, 2, [200, 0, 0, 255]).to_png().unwrap()).unwrap();
+        surfaces.check_files().await;
+        let changed = response(surfaces_snapshot(dir.into(), owner.clone(), revision, None).await.map(Option::unwrap));
+        assert_eq!(changed["open"][0]["version"], 1);
+        assert!(changed["open"][0]["problem"].is_null());
+        let stale = surfaces_page(dir.into(), owner.clone(), uri.into(), 0, 0, 1.0).await;
+        assert!(matches!(stale, Err(error) if error.reason.contains("changed on disk")));
+        let doc = response(surfaces_document(dir.into(), owner.clone(), uri.into()).await);
+        assert_eq!(doc["version"], 1);
+        assert_eq!(doc["pages"][0]["width"], 5.0);
+        let page = surfaces_page(dir.into(), owner.clone(), uri.into(), 1, 0, 2.0).await.unwrap();
+        let pixels = image::load_from_memory(&page).unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), (10, 4));
+        assert_eq!(pixels.get_pixel(0, 0).0, [200, 0, 0, 255]);
 
-    surfaces.hub.close(&uri).await.unwrap();
-    surfaces.prune();
-    assert!(surfaces.files.locked().is_empty() && surfaces.papers.locked().is_empty());
+        surfaces_close(dir.into(), owner.clone(), uri.into()).await.unwrap();
+        assert_eq!(tile_snapshot(dir, owner).await["open"], json!([]));
+        assert!(surfaces.files.locked().is_empty() && surfaces.papers.locked().is_empty());
+    }).await;
 }

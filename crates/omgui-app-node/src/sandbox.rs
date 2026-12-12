@@ -674,6 +674,7 @@ pub(crate) async fn sandbox_run_apply(data_dir: String, run: u32) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_host::{install_local, response, with_workspace};
     use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
     use omgui_contracts_harness::{Answer, Prompt, SessionState};
     use omgui_core::{Dom, Draft, ElementKind, NodeId, PatchSink, Value};
@@ -774,17 +775,45 @@ mod tests {
         assert_eq!(rows.first().map(|row| row.run), Some(MAX_RUNS as u64 + 10));
     }
 
-    #[test]
-    fn a_snapshot_has_no_patch_and_detail_loads_it() {
-        let board = Board::default();
-        board.record(started(7, PathBuf::from("/work")));
-        board.record(finished(7, Some("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")));
-        let row = &board.rows()[0];
-        assert_eq!((row.state, row.pending, row.files, row.added, row.removed), ("finished", true, 1, 1, 1));
-        let detail = board.detail(7).unwrap();
-        assert!(detail.patch.as_deref().unwrap().contains("+new"));
-        assert_eq!(detail.files[0].path, "a.txt");
-        assert_eq!(detail.final_message.as_deref(), Some("done"));
+    #[tokio::test]
+    async fn the_tile_reviews_a_patch_on_demand_and_keeps_it_after_a_refused_apply() {
+        with_workspace(async |dir| {
+            install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let lease = Lease::acquire(dir.into()).await.unwrap();
+            // Reuse a completed availability check instead of probing the machine.
+            lease.tools().set_sandbox_statuses(load(&lease).unwrap(), Vec::new());
+            let runs = board(lease.data_dir());
+            runs.record(started(7, lease.data_dir().join("removed-checkout")));
+            runs.record(finished(7, Some("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")));
+
+            let view = response(sandbox_snapshot(dir.into(), false).await);
+            let row = &view["runs"][0];
+            assert_eq!(row["run"], 7);
+            assert_eq!(row["state"], "finished");
+            assert_eq!(row["pending"], true);
+            assert_eq!(row["files"], 1);
+            assert_eq!(row["added"], 1);
+            assert_eq!(row["removed"], 1);
+            assert!(row.get("patch").is_none() && row.get("finalMessage").is_none());
+
+            let error = sandbox_run_apply(dir.into(), 7).await.unwrap_err();
+            assert!(error.reason.contains("workspace is gone"));
+            let detail = response(sandbox_run_detail(dir.into(), 7).await);
+            assert_eq!(detail["pending"], true);
+            assert_eq!(detail["applied"], false);
+            assert!(detail["patch"].as_str().unwrap().contains("+new"));
+            assert_eq!(detail["files"][0]["path"], "a.txt");
+            assert_eq!(detail["finalMessage"], "done");
+
+            let mut edit = view["settings"].clone();
+            edit["dockerImage"] = "new-image".into();
+            edit["vmDisk"] = "relative/disk".into();
+            let error = sandbox_save(dir.into(), edit.to_string()).await.unwrap_err();
+            assert_eq!(error.status, Status::InvalidArg);
+            assert!(error.reason.contains("absolute"));
+            assert_eq!(view["settings"]["dockerImage"], load(&lease).unwrap().docker_image);
+            BOARDS.locked().remove(lease.data_dir());
+        }).await;
     }
 
     #[test]

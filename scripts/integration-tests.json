@@ -1,0 +1,226 @@
+[
+  {
+    "id": "omgui-app:decisions",
+    "covers": "Unattended decision policies, timeouts and settlement across binding changes."
+  },
+  {
+    "id": "omgui-app:host_prompts",
+    "covers": "SSH approval routing, session ownership and unattended denial."
+  },
+  {
+    "id": "omgui-app:jam_access",
+    "covers": "Jam worker authority, launch directories, worktree isolation and project definitions.",
+    "inputs": ["crates/omgui-app/tests/common/mod.rs"],
+    "requires": "Git with worktrees; Unix-specific path checks."
+  },
+  {
+    "id": "omgui-app:jam_actions",
+    "covers": "Human board actions, run controls, saved layouts and reruns from archived graphs.",
+    "inputs": ["crates/omgui-app/tests/common/mod.rs"],
+    "requires": "Bundled program rerun uses sh on Unix only."
+  },
+  {
+    "id": "omgui-app:jam_board",
+    "covers": "Board membership, private discussions, notices, persistence and delegated approvals.",
+    "inputs": ["crates/omgui-app/tests/common/mod.rs"]
+  },
+  {
+    "id": "omgui-app:jam_programs",
+    "covers": "Program node approval, command identity, branching, cancellation and process cleanup.",
+    "inputs": ["crates/omgui-app/tests/common/mod.rs"],
+    "requires": "Unix only; sh, ps and standard shell utilities."
+  },
+  {
+    "id": "omgui-app:jam_runner",
+    "covers": "Graph execution, fan-out, outcomes, incidents, pause, cancellation and restart recovery.",
+    "inputs": ["crates/omgui-app/tests/common/mod.rs"]
+  },
+  {
+    "id": "omgui-app:live_broker_lsp",
+    "covers": "Real OMP language server sharing, navigation and crash recovery across worktrees.",
+    "requires": "Ignored; Linux, Git, Cargo, rust-analyzer and OMP on PATH; OMGUI_LSP_BRIDGE must point to the absolute omgui-bridge executable."
+  },
+  {
+    "id": "omgui-app:live_native_jam",
+    "covers": "Real OMP worker identity and fan-out under native and session execution.",
+    "requires": "Ignored; Linux, absolute OMGUI_JAM_OMP, authenticated OMGUI_BENCH_MODEL and OMGUI_JAM_EXECUTION=native, session or auto; makes real model calls."
+  },
+  {
+    "id": "omgui-app:live_pressure_delegates",
+    "covers": "Concurrent delegated OMP tool calls under enforced workload pressure limits.",
+    "requires": "Ignored; Linux systemd user delegation, OMP, bash, python3, OMGUI_PRESSURE_MODE=enforce and authenticated OMGUI_BENCH_MODEL; makes ten real model calls."
+  },
+  {
+    "id": "omgui-app:orchestration",
+    "covers": "Delegation, caller-scoped MCP tools, worker lifecycle and Jam projections.",
+    "inputs": ["crates/omgui-app/tests/common/mod.rs"],
+    "requires": "Unix process cases use sh and ps; native worker case uses Bash on Linux x86_64 or aarch64."
+  },
+  {
+    "id": "omgui-app:session_controls",
+    "covers": "Session launch choices, permission gates, model, effort and role changes.",
+    "requires": "OMP role case uses sh on Unix only."
+  },
+  {
+    "id": "omgui-app:sessions",
+    "covers": "Session history, approvals, queueing, steering, plans and harness rebinding.",
+    "requires": "Bash for the scripted harness."
+  },
+  {
+    "id": "omgui-bus:bus",
+    "covers": "Journal compatibility, corruption recovery, forks, checkpointing and ordered publication.",
+    "inputs": ["crates/omgui-bus/tests/fixtures/"],
+    "requires": "Manual checkpoint fault measurement is ignored."
+  },
+  {
+    "id": "omgui-harness:acp",
+    "covers": "ACP turns, file access, permissions and model and effort negotiation.",
+    "requires": "acp and testing features; Bash."
+  },
+  {
+    "id": "omgui-harness:antigravity",
+    "covers": "Antigravity version and account checks, delegation policy, launch review and tool approvals.",
+    "requires": "acp and testing features; Bash and platform-specific Unix or Windows fixtures."
+  },
+  {
+    "id": "omgui-harness:claude_driver",
+    "covers": "Claude control frames, approvals, MCP, steering, subagents and transcript recovery.",
+    "inputs": ["crates/omgui-harness/fixtures/claude/"],
+    "requires": "claude feature; shell fixture via sh or Git Bash; some Unix-only checks."
+  },
+  {
+    "id": "omgui-harness:codex_adapter",
+    "covers": "Codex process startup, overrides, turns, thread resume and startup failure handling.",
+    "inputs": ["crates/omgui-harness/fixtures/codex/driver.script"],
+    "requires": "codex and testing features; Bash; silent startup timeout case is Unix only."
+  },
+  {
+    "id": "omgui-harness:native",
+    "covers": "Native session discovery, format identification and transcript round trips.",
+    "inputs": [
+      "crates/omgui-harness/fixtures/claude/native/",
+      "crates/omgui-harness/fixtures/codex/rollout-basic.jsonl",
+      "crates/omgui-harness/fixtures/opencode/native.json"
+    ],
+    "requires": "claude, codex, opencode and testing features."
+  },
+  {
+    "id": "omgui-harness:omp",
+    "covers": "OMP event mapping, native history, launch options, delegated policy and session behavior.",
+    "inputs": ["crates/omgui-harness/fixtures/omp/native/"],
+    "requires": "omp and testing features; Bash; some Unix-only launch and process checks."
+  },
+  {
+    "id": "omgui-harness:omp2",
+    "covers": "OMP2 DOM subscription, streamed turns, approvals and replay timing.",
+    "requires": "omp2 and testing features; Bash."
+  },
+  {
+    "id": "omgui-harness:opencode",
+    "covers": "OpenCode prompts, answers and aborts against a loopback server.",
+    "requires": "opencode feature."
+  },
+  {
+    "id": "omgui-harness:rpc",
+    "covers": "OMP RPC handshake, request correlation, chunk reassembly, UI events and host tools.",
+    "requires": "omp and testing features; Bash."
+  },
+  {
+    "id": "omgui-jam:graph_names",
+    "covers": "Graph reference name validation before lookup."
+  },
+  {
+    "id": "omgui-mcp:mcp",
+    "covers": "MCP stdio lifecycle, registry imports, filtering, host routing and the OMP tools bridge.",
+    "requires": "Custom libtest-mimic harness (harness = false); Bash for scripted OMP; Windows-only descendant cleanup."
+  },
+  {
+    "id": "omgui-net:ipc",
+    "covers": "Daemon IPC authentication, protocol behavior and cleanup on disconnect or parent death.",
+    "inputs": ["netd/"],
+    "requires": "OMGUI_NETD built with omgui_netd_test or Go to build it; Unix and Windows process checks."
+  },
+  {
+    "id": "omgui-p2p:two_nodes",
+    "covers": "Two-peer sharing, grant enforcement, session control, forks and folder access.",
+    "inputs": ["crates/omgui-p2p/tests/support/peers.rs"],
+    "requires": "Loopback networking; Unix-specific symlink checks."
+  },
+  {
+    "id": "omgui-remote:remote",
+    "covers": "SSH host verification, proxy jumps, SFTP, execution limits, approvals and session access.",
+    "inputs": ["crates/omgui-remote/tests/support/mod.rs", "netd/"],
+    "requires": "OpenSSH ssh -G and omgui-netd built with omgui_netd_test via OMGUI_NETD, beside the executable or on PATH."
+  },
+  {
+    "id": "omgui-sandbox:sandbox",
+    "covers": "Sandbox worker execution, workspace isolation, patch return, admission and teardown.",
+    "helpers": ["omgui-sandbox-stub"],
+    "requires": "Git, Unix or Windows shell, and OMGUI_SANDBOX_STUB or Cargo to build the stub."
+  },
+  {
+    "id": "omgui-session:features",
+    "covers": "Session persistence, forks, import and export, plans, compaction, rules and rewind."
+  },
+  {
+    "id": "omgui-settings:config",
+    "covers": "Typed configuration loading, migrations, validation, preservation and incremental saves.",
+    "inputs": ["crates/omgui-settings/tests/fixtures/"]
+  },
+  {
+    "id": "omgui-settings:profile_archive",
+    "covers": "Portable profile archives, assets, collision handling, entry safety and size limits.",
+    "requires": "Platform-specific Unix and Windows filesystem checks."
+  },
+  {
+    "id": "omgui-settings:profiles",
+    "covers": "Profile lifecycle, validation, asset copies, change stamps and recovery.",
+    "requires": "Symlink copy case is Unix only."
+  },
+  {
+    "id": "omgui-surfaces:hub",
+    "covers": "Document and VM surfaces, MCP endpoints, network viewers and session ownership.",
+    "requires": "Loopback networking; remote-video feature enables encoded video checks; virtual display rejection is non-Linux only."
+  },
+  {
+    "id": "omgui-surfaces:pptx_reference",
+    "covers": "PPTX corpus rendering, damaged slides, visual tolerances and large-deck first-slide latency.",
+    "inputs": ["crates/omgui-surfaces/tests/fixtures/pptx/"],
+    "requires": "Optional soffice on PATH for reference comparisons; optional PPTX_LARGE deck for timing."
+  },
+  {
+    "id": "omgui-theme:recipes",
+    "covers": "Component recipe layering, interaction states, contrast and geometry validation."
+  },
+  {
+    "id": "omgui-theme:service",
+    "covers": "Independent theme hosts and standalone edits without overwriting source profiles."
+  },
+  {
+    "id": "omgui-theme:theme_files",
+    "covers": "Built-in and user themes, overrides, typography, assets, path safety and documented keys.",
+    "inputs": ["docs/themes.md"]
+  },
+  {
+    "id": "omgui-tile-api:conformance",
+    "covers": "Versioned Rhai tile compilation, state transitions, views, events and subscriptions.",
+    "inputs": ["crates/omgui-tile-api/tests/fixtures/"]
+  },
+  {
+    "id": "omgui-tile-api:schema",
+    "covers": "Released API schema snapshots and unknown version handling.",
+    "inputs": ["crates/omgui-tile-api/schema/"],
+    "requires": "Leave TILE_API_BLESS unset to compare rather than rewrite snapshots."
+  },
+  {
+    "id": "omgui-updater:updater",
+    "covers": "Update attestation, staging, activation, rollback, launcher handoff and process coordination.",
+    "inputs": ["crates/omgui-updater/tests/fixtures/uv-provenance.sigstore.json"],
+    "requires": "Shell fixtures; Electron handoff on x86_64 Linux or Windows; Claude cleanup case on Linux only."
+  },
+  {
+    "id": "omgui-util:linux_workload",
+    "covers": "Live cgroup task admission, memory contention, stalls and recovery.",
+    "requires": "All ignored; run separately on Linux with a systemd user session and python3; PID storm requires OMGUI_WORKLOAD_PIDS_MAX=32."
+  }
+]

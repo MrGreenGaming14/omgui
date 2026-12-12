@@ -857,3 +857,84 @@ pub(crate) async fn preferences_edit_model_role(data_dir: String, input: String)
         config.save().map_err(|e| operation_error("Save omp config", e))
     }).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::test_host::{response, with_workspace};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn project_rules_keep_line_endings_and_reject_stale_deletion() {
+        with_workspace(async |dir| {
+            let project = canonicalize(dir).unwrap();
+            let folder = || Some(project.to_str().unwrap().to_owned());
+            let error = preferences_documents(dir.into(), Some("relative".into()), "rules".into()).await.unwrap_err();
+            assert!(error.reason.contains("project folder must be absolute"));
+
+            let key = json!({"kind": "rules", "scope": "project", "name": "review.md"});
+            let create = json!({"key": key, "text": "First\r\n"});
+            let created = response(preferences_edit_rule(dir.into(), folder(), create.to_string()).await);
+            let edit = json!({"key": key, "revision": created["revision"], "text": "Second\nLine\n"});
+            let saved = response(preferences_edit_rule(dir.into(), folder(), edit.to_string()).await);
+            assert_ne!(created["revision"], saved["revision"]);
+            let delete = json!({"key": key, "revision": created["revision"]});
+            let error = preferences_edit_rule(dir.into(), folder(), delete.to_string()).await.unwrap_err();
+            assert!(error.reason.contains("changed on disk"));
+            let read = response(preferences_read_document(dir.into(), folder(), key.to_string()).await);
+            assert_eq!(read["text"], "Second\r\nLine\r\n");
+            assert_eq!(read["revision"], saved["revision"]);
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn settings_preserve_tool_configuration_without_exposing_launch_details() {
+        with_workspace(async |dir| {
+            let config = Path::new(dir).join("config.toml");
+            let contents = format!("version = {CURRENT_VERSION}\n[mcp_servers.review]\ncommand = 'local-tool'\nargs = ['private']\nenabled = false\n");
+            fs::write(&config, contents).unwrap();
+            let change = |value| json!({"kind": "chatLineLength", "value": value}).to_string();
+            let edited = response(preferences_edit_setting(dir.into(), change(240)).await);
+            assert_eq!(edited["chatLineLength"], 240);
+            let error = preferences_edit_setting(dir.into(), change(241)).await.unwrap_err();
+            assert!(error.reason.contains("between 20 and 240"));
+            assert_eq!(response(preferences_settings(dir.into()).await)["chatLineLength"], 240);
+            let tools = response(preferences_tools(dir.into()).await);
+            assert_eq!(tools, json!({"servers": [{"name": "review", "enabled": false}], "remoteHosts": []}));
+            assert!(fs::read_to_string(config).unwrap().contains("args = ['private']"));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn project_and_session_pins_are_independent_even_with_the_same_name() {
+        with_workspace(async |dir| {
+            let root = Path::new(dir);
+            let folder = root.join("review");
+            fs::create_dir(&folder).unwrap();
+            let store = omgui_projects::FileSettingsStore::in_data_dir(root);
+            let name = store.register_folder(&folder, &BTreeSet::new()).unwrap();
+            set_project_pinned(dir.into(), name.clone(), true).await.unwrap();
+            set_session_pinned(dir.into(), name.clone(), true).await.unwrap();
+            set_session_pinned(dir.into(), name.clone(), false).await.unwrap();
+            assert!(list_session_pins(dir.into()).await.unwrap().is_empty());
+            assert_eq!(list_project_pins(dir.into()).await.unwrap(), [name.clone()]);
+            set_session_pinned(dir.into(), name.clone(), true).await.unwrap();
+            set_project_pinned(dir.into(), name.clone(), false).await.unwrap();
+            assert!(list_project_pins(dir.into()).await.unwrap().is_empty());
+            assert_eq!(list_session_pins(dir.into()).await.unwrap(), [name]);
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn model_role_edits_validate_names_before_locating_omp() {
+        with_workspace(async |dir| {
+            fs::write(Path::new(dir).join("config.toml"), "[").unwrap();
+            let selectors = json!({"candidates": [], "fallbacks": []});
+            let input = json!({"role": "../role", "before": selectors, "after": selectors});
+            let error = preferences_edit_model_role(dir.into(), input.to_string()).await.unwrap_err();
+            assert!(error.reason.starts_with("Validate model role:"));
+            let error = preferences_model_roles(dir.into()).await.unwrap_err();
+            assert!(error.reason.starts_with("Read app config:"));
+        }).await;
+    }
+}

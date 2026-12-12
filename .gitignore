@@ -4,3 +4,4 @@
 /desktop/node_modules/
 /desktop/dist/
 /desktop/native/*.node
+/scripts/__pycache__/
