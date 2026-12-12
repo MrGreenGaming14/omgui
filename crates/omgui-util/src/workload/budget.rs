@@ -39,7 +39,7 @@ impl Room {
             if let Some(limit) = ["memory.max", "memory.high"].into_iter().filter_map(|file| number(dir, file).ok()).min()
                 && let Ok(used) = number(dir, "memory.current")
             {
-                self.constrain(limit, used);
+                self.constrain(limit, working_set(dir, used));
             }
         }
     }
@@ -61,6 +61,13 @@ impl Room {
         let high = current.saturating_add(self.free).min(ceiling.saturating_sub(cushion));
         (high, high.saturating_add(cushion).min(ceiling))
     }
+}
+
+// Don't permanently hold launches just because a build left cold file cache
+// behind. This credit applies only to cgroup charge, never to MemAvailable.
+fn working_set(root: &Path, current: u64) -> u64 {
+    let inactive = fs::read_to_string(root.join("memory.stat")).map_or(0, |stat| field(&stat, "inactive_file"));
+    current.saturating_sub(inactive)
 }
 
 impl Manager {
@@ -88,12 +95,17 @@ impl Manager {
             }
             *previous = (high, max);
         }
-        room.free = target.min(high).min(max).saturating_sub(current);
+        let limit = target.min(high).min(max);
+        let used = if limit.saturating_sub(current) < room.analyzer() { working_set(&self.root, current) } else { current };
+        room.free = room.free.min(limit.saturating_sub(used));
         Ok(())
     }
 
     fn room(&self, groups: &mut Groups, enforce: bool) -> io::Result<Room> {
         let mut room = Room::host()?;
+        // The desktop itself may have been launched in a smaller user scope
+        // than the delegated sibling. Size cold indexes for the smaller budget.
+        room.total = room.total.min(self.limits.memory_max / 7 * 8);
         if let Some(parent) = self.root.parent() { room.ancestors(parent); }
         let current = number(&self.root, "memory.current")?;
         self.adapt(groups, &mut room, current, enforce)?;
@@ -247,6 +259,13 @@ mod tests {
         manager.adapt(&mut groups, &mut ample, 8 * gb, true).unwrap();
         assert_eq!(manager.live_limits().memory_max, 9 * gb);
         assert!(ample.require(ample.analyzer()).is_err());
+        fs::write(root.join("memory.stat"), format!("inactive_file {}\n", 3 * gb)).unwrap();
+        let mut cached = Room::new(32 * gb, 16 * gb);
+        manager.adapt(&mut groups, &mut cached, 9 * gb, true).unwrap();
+        assert_eq!(cached.free, 3 * gb);
+        let mut busy = Room::new(32 * gb, 3 * gb);
+        manager.adapt(&mut groups, &mut busy, 9 * gb, true).unwrap();
+        assert_eq!(busy.free, 0, "file cache must not bypass the host reserve");
     }
 
     #[test]

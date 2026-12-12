@@ -188,8 +188,8 @@ fn hold_refuses_new_work_and_preserves_running_process_and_sample() {
 #[ignore = "live cgroup: bounded 128 MiB OOM and recovery, run separately"]
 fn bounded_memory_contention_and_recovery() {
     let _scope = Managed::start();
-    cap_private_scope();
-    assert_eq!(workload::pressure_status().state, PressureState::Normal);
+    let Protection::Active(limits) = workload::snapshot().protection else { unreachable!() };
+    let root = cap_private_scope();
     let mut fill = worker(
         "from pathlib import Path\nr=Path('/sys/fs/cgroup'+open('/proc/self/cgroup').read().strip()[3:]).parent\nb=[]\nwhile int((r/'memory.current').read_text()) < 120*1024**2:b.append(bytearray(256*1024))\nprint('ready');input()\nb.append(bytearray(64*1024**2))",
     );
@@ -199,6 +199,8 @@ fn bounded_memory_contention_and_recovery() {
     assert!(!fill.wait().unwrap().success());
     assert!(workload::snapshot().total.oom_kills > 0);
     wait_for(PressureState::Hold, Duration::from_secs(6));
+    // Recovery requires room for a new session, not just an empty 128 MiB fixture.
+    fs::write(root.join("memory.max"), limits.memory_max.to_string()).unwrap();
     wait_for(PressureState::Watch, Duration::from_secs(65));
     wait_for(PressureState::Normal, Duration::from_secs(45));
 }

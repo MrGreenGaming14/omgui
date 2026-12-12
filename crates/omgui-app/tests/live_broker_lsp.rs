@@ -287,9 +287,6 @@ async fn exited(pid: u32) {
 }
 
 async fn exercise(d: &Path) {
-    // Account for the actual daemon leaves rather than the test runner's parent cgroup.
-    let protection = omgui_util::workload::init();
-    println!("fixture workload protection: {protection:?}");
     let (root, other) = worktrees(d).await;
     let store = Store::new(d.join("journals"), JournalOptions::default()).unwrap();
     let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(Local)));
@@ -334,7 +331,6 @@ async fn exercise(d: &Path) {
     drop(agents);
     join_all(owned.into_iter().map(exited)).await;
     assert_eq!(launches().len(), 3, "shutdown spawned an analyzer");
-    omgui_util::workload::shutdown();
 }
 
 async fn crash_and_recover(root: &Path, agents: &[Agent]) {

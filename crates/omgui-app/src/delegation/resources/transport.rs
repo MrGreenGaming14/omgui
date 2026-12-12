@@ -54,7 +54,7 @@ async fn connect(mut stream: TcpStream, token: &str, client: &Client, service: &
         let key = service.key(client, init["params"].take())?;
         let lease = service.acquire(key, || { client.authorize()?; admit() }).await?;
         client.authorize()?;
-        Ok(lease)
+        Ok::<_, Error>(lease)
     };
     let lease = tokio::select! {
         // No messages are legal before initialize returns. Don't leave an
