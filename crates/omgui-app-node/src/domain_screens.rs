@@ -208,21 +208,24 @@ enum AgentChange {
 }
 
 fn agent_id(path: &Path) -> String { digest(path.as_os_str().as_encoded_bytes()) }
-fn agent_ref(file: &AgentFile) -> AgentRef { AgentRef { id: agent_id(&file.path), revision: digest(file.definition.to_text()) } }
-fn agents_json(dir: &Path, project: Option<&Path>) -> Result<Value> {
+fn agent_revision(def: &AgentDefinition) -> String { digest(def.to_text()) }
+fn agent_draft(def: &AgentDefinition) -> Value {
+    json!({"name": def.name(), "description": def.description(), "model": def.model().as_ref().map_or(&[][..], ModelSpec::entries),
+        "thinking": def.thinking_level().unwrap_or_default(), "tools": def.tools().unwrap_or_default(),
+        "spawns": def.spawns().unwrap_or_default(), "body": def.body()})
+}
+
+fn agents_json(dir: &Path, project: Option<&Path>, selected: Option<&Path>) -> Result<(Value, Option<Value>)> {
     agent_dir_check(dir, project)?;
     let (files, broken) = agents::list(dir, project);
+    let mut draft = None;
     let listed = files.iter().map(|file| {
-        let def = &file.definition;
-        let reference = agent_ref(file);
-        json!({ "id": reference.id, "revision": reference.revision,
-            "scope": if file.source == AgentSource::User { "user" } else { "project" }, "enabled": file.enabled,
-            "name": def.name(), "description": def.description(), "model": def.model().map_or_else(Vec::new, |model| model.entries().to_vec()),
-            "thinking": def.thinking_level().unwrap_or_default(), "tools": def.tools().unwrap_or_default(),
-            "spawns": def.spawns().unwrap_or_default(), "body": def.body() })
+        if Some(file.path.as_path()) == selected { draft = Some(agent_draft(&file.definition)); }
+        json!({ "id": agent_id(&file.path), "revision": agent_revision(&file.definition), "name": file.definition.name(),
+            "scope": if file.source == AgentSource::User { "user" } else { "project" }, "enabled": file.enabled })
     }).collect::<Vec<_>>();
     let problems = broken.iter().map(|(path, error)| format!("{}: {error}", path.display())).collect::<Vec<_>>();
-    Ok(json!({"agents": listed, "problems": problems}))
+    Ok((json!({"agents": listed, "problems": problems}), draft))
 }
 
 async fn agent_tools(lease: &Lease, project: Option<&Path>) -> Result<(Vec<String>, Option<String>)> {
@@ -246,7 +249,30 @@ async fn agent_tools(lease: &Lease, project: Option<&Path>) -> Result<(Vec<Strin
 pub(crate) async fn agent_definitions(data_dir: String, project: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let dir = models_backend(&lease).await?.files().await.map_err(|err| operation_error("Locate omp agents", err))?.agent_dir;
-    blocking(move || encode(agents_json(&dir, project.as_deref().map(Path::new))?)).await
+    blocking(move || encode(agents_json(&dir, project.as_deref().map(Path::new), None)?.0)).await
+}
+
+#[napi]
+pub(crate) async fn agent_definition_draft(data_dir: String, project: Option<String>, input: String) -> Result<String> {
+    let reference: AgentRef = decode(&input)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let dir = models_backend(&lease).await?.files().await.map_err(|err| operation_error("Locate omp agents", err))?.agent_dir;
+    blocking(move || {
+        let project = project.as_deref().map(Path::new);
+        agent_dir_check(&dir, project)?;
+        let discovery = agents::discover(&dir, project);
+        let definition = if let Some(mut entries) = discovery.metadata() {
+            let (path, _) = entries.find(|(path, _)| agent_id(path) == reference.id).ok_or_else(stale)?;
+            require_entry(path, false)?;
+            let text = fs::read_to_string(path).map_err(|err| operation_error("Read agent definition", err))?;
+            agents::parse(&text).map_err(|err| operation_error("Parse agent definition", err))?
+        } else {
+            // An unreadable sibling directory must not hide a valid selection.
+            agents::list(&dir, project).0.into_iter().find(|file| agent_id(&file.path) == reference.id).ok_or_else(stale)?.definition
+        };
+        if agent_revision(&definition) != reference.revision { return Err(stale()); }
+        encode(agent_draft(&definition))
+    }).await
 }
 
 // A short-lived re-entry hint, never an edit revision.
@@ -303,7 +329,7 @@ fn edit_agent(dir: &Path, project: Option<&Path>, change: AgentChange, tools: &[
     let find = |reference: &AgentRef| -> Result<&AgentFile> {
         let file = files.iter().find(|file| agent_id(&file.path) == reference.id).ok_or_else(stale)?;
         require_entry(&file.path, false)?;
-        if agent_ref(file).revision != reference.revision { return Err(stale()); }
+        if agent_revision(&file.definition) != reference.revision { return Err(stale()); }
         Ok(file)
     };
     let err = |err| operation_error("Edit agent definition", err);
@@ -365,7 +391,8 @@ fn edit_agent(dir: &Path, project: Option<&Path>, change: AgentChange, tools: &[
             Some(path)
         }
     };
-    encode(json!({"listing": agents_json(dir, project)?, "selected": selected.as_deref().map(agent_id)}))
+    let (listing, draft) = agents_json(dir, project, selected.as_deref())?;
+    encode(json!({"listing": listing, "selected": selected.as_deref().map(agent_id), "draft": draft}))
 }
 
 #[napi]

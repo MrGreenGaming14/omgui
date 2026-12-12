@@ -9,6 +9,7 @@ export interface DomainScreensNative {
   modelsSettingsStamp(dataDir: string): Promise<string>;
   modelsEdit(dataDir: string, revision: string, change: string): Promise<string>;
   agentDefinitions(dataDir: string, project: string | null): Promise<string>;
+  agentDefinitionDraft(dataDir: string, project: string | null, agent: string): Promise<string>;
   agentDefinitionChoices(dataDir: string, project: string | null): Promise<string>;
   agentDefinitionEdit(dataDir: string, project: string | null, change: string): Promise<string>;
   workflowAgents(dataDir: string, project: string | null, stamp: string | null): Promise<string>;
@@ -48,6 +49,8 @@ export function registerDomainScreens(handle: DesktopHandle, native: DomainScree
     return JSON.parse(await native.modelsEdit(dataDir, revision, JSON.stringify(change)));
   });
   handle(requests.agentDefinitions, async (window, target) => JSON.parse(await native.agentDefinitions(dataDir, await project(window, target))));
+  handle(requests.agentDefinitionDraft, async (window, target, agent) =>
+    JSON.parse(await native.agentDefinitionDraft(dataDir, await project(window, target), JSON.stringify(agent))));
   handle(requests.agentDefinitionChoices, async (window, target) => JSON.parse(await native.agentDefinitionChoices(dataDir, await project(window, target))));
   handle(requests.agentDefinitionEdit, async (window, target, change) => {
     const folder = await project(window, target);

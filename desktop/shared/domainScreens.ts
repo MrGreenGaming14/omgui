@@ -30,7 +30,7 @@ export interface AgentDraft {
   name: string; description: string; model: string[]; thinking: string; tools: string[]; spawns: string[]; body: string;
 }
 export interface AgentRef {id: string; revision: string}
-export interface AgentDefinition extends AgentDraft, AgentRef {scope: 'user' | 'project'; enabled: boolean}
+export interface AgentDefinition extends AgentRef {name: string; scope: 'user' | 'project'; enabled: boolean}
 export interface AgentDefinitions {agents: AgentDefinition[]; problems: string[]}
 export interface AgentChoices {tools: string[]; thinking: string[]; toolNotice: string | null}
 export interface AgentTarget {session: string | null; projectToken: string | null}
@@ -54,8 +54,9 @@ export interface DomainScreensApi {
   modelsSettingsStamp(): Promise<string>;
   modelsEdit(revision: string, change: ModelSettingsChange): Promise<ModelSettings | null>;
   agentDefinitions(target: AgentTarget): Promise<AgentDefinitions>;
+  agentDefinitionDraft(target: AgentTarget, agent: AgentRef): Promise<AgentDraft>;
   agentDefinitionChoices(target: AgentTarget): Promise<AgentChoices>;
-  agentDefinitionEdit(target: AgentTarget, change: AgentChange): Promise<{listing: AgentDefinitions; selected: string | null} | null>;
+  agentDefinitionEdit(target: AgentTarget, change: AgentChange): Promise<{listing: AgentDefinitions; selected: string | null; draft: AgentDraft | null} | null>;
   workflowAgents(session: string | null, stamp: string | null): Promise<{stamp: string | null; agents: Pick<AgentDefinition, 'name' | 'enabled'>[]} | null>;
   workflowDefinitions(): Promise<Workflows>;
   workflowEdit(revision: string, change: WorkflowChange): Promise<Workflows | null>;
@@ -171,6 +172,7 @@ export const domainScreensRequests = {
   modelsSettingsStamp: request('modelsSettingsStamp', 0, (): [] => []),
   modelsEdit: request('modelsEdit', 2, ([revision, change]): [string, ModelSettingsChange] => [digest(revision), modelChange(change)]),
   agentDefinitions: request('agentDefinitions', 1, ([value]): [AgentTarget] => [target(value)]),
+  agentDefinitionDraft: request('agentDefinitionDraft', 2, ([value, agent]): [AgentTarget, AgentRef] => [target(value), ref(agent)]),
   agentDefinitionChoices: request('agentDefinitionChoices', 1, ([value]): [AgentTarget] => [target(value)]),
   agentDefinitionEdit: request('agentDefinitionEdit', 2, ([value, change]): [AgentTarget, AgentChange] => [target(value), agentChange(change)]),
   workflowAgents: request('workflowAgents', 2, ([session, stamp]): [string | null, string | null] =>

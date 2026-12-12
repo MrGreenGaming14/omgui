@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -82,9 +82,46 @@ test('editing a disabled project agent preserves its unknown front matter and re
     draft: {name: 'scout', description: 'Find sources', model: ['@default', 'test/small'], thinking: 'low', tools: [], spawns: [], body: 'New prompt.\n'}};
   const saved = JSON.parse(await native.agentDefinitionEdit(data, project, JSON.stringify(input)));
   assert.equal(saved.listing.agents.find(row => row.id === saved.selected).enabled, false);
+  assert.deepEqual(saved.draft, input.draft);
+  assert.equal('body' in saved.listing.agents[0], false);
   assert.match(await readFile(path, 'utf8'), /futureField: keep-me[\s\S]*New prompt\./);
   await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(input)), /Changed on disk/);
   await assert.rejects(readFile(join(agents, 'scout.md')), {code: 'ENOENT'});
+});
+
+test('template details and saves require the chosen file and prompt revision, not its namesake', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const local = join(project, '.omp', 'agents', 'scout.md.disabled');
+  const user = join(agentDir, 'agents', 'scout.md');
+  await mkdir(join(project, '.omp', 'agents'), {recursive: true});
+  const text = body => `---\nname: scout\ndescription: Research\n---\n${body}\n`;
+  await writeFile(user, text('User'));
+  await writeFile(local, text('First'));
+  const list = async () => JSON.parse(await native.agentDefinitions(data, project)).agents;
+  const ref = ({id, revision}) => ({id, revision});
+  const rows = await list();
+  assert.ok(rows.every(row => !('body' in row)));
+  const template = ref(rows.find(row => row.scope === 'project'));
+  const read = target => native.agentDefinitionDraft(data, project, JSON.stringify(target)).then(JSON.parse);
+  const [draft, other] = await Promise.all([read(template), read(ref(rows.find(row => row.scope === 'user')))]);
+  assert.equal(draft.body, 'First\n');
+  assert.equal(other.body, 'User\n');
+  await assert.rejects(native.agentDefinitionDraft(data, null, JSON.stringify(template)), /Changed on disk/);
+  await writeFile(local, text('Later'));
+  const copy = {kind: 'save', base: null, replace: null, template, draft: {...draft, name: 'copy'}};
+  await Promise.all([assert.rejects(read(template), /Changed on disk/),
+    assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(copy)), /Changed on disk/)]);
+  await assert.rejects(readFile(join(agentDir, 'agents', 'copy.md')), {code: 'ENOENT'});
+  const updated = ref((await list()).find(row => row.id === template.id));
+  assert.equal((await read(updated)).body, 'Later\n');
+  const saved = JSON.parse(await native.agentDefinitionEdit(data, project, JSON.stringify({...copy, template: updated,
+    draft: {...copy.draft, body: 'Later\n'}})));
+  assert.equal(saved.draft.body, 'Later\n');
+  assert.equal(saved.listing.agents.some(row => 'body' in row), false);
+  await rename(local, `${local}.bak`);
+  await symlink(`${local}.bak`, local);
+  await assert.rejects(read(updated), /Changed on disk/);
 });
 
 test('workflow routing validates both roots without returning prompt bodies or editor revisions', unsupported, async t => {
