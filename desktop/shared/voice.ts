@@ -41,9 +41,9 @@ function scope([session, token]: readonly unknown[]): [session: string, token: s
 }
 
 export const voiceRequests = {
-  voiceAvailable: request<[string]>('voiceAvailable', 1, ([session]) => [parseSessionId(session)]),
+  voiceAvailable: request('voiceAvailable', 1, ([session]) => [parseSessionId(session)]),
   voiceStart: {
-    channel: 'omgui:voiceStart',
+    channel: 'omgui:voiceStart' as const,
     parse(args: readonly unknown[]): [string, string, string?] {
       if (args.length === 2) return scope(args);
       const offer = args[2];
@@ -54,7 +54,7 @@ export const voiceRequests = {
     },
   },
   voiceStatus: request('voiceStatus', 2, scope),
-  voiceMute: request<[string, string, boolean]>('voiceMute', 3, args => {
+  voiceMute: request('voiceMute', 3, args => {
     const muted = args[2];
     if (typeof muted !== 'boolean') throw new TypeError('Invalid live voice mute state');
     return [...scope(args), muted];

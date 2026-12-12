@@ -57,7 +57,7 @@ function parseEdit([action]: readonly unknown[]): [ThemeEdit] {
 const request = requestsFor<ThemeApi>();
 
 export const themeRequests = {
-  themeRead: {channel: 'omgui:themeRead', parse(args: readonly unknown[]): [boolean, string?] {
+  themeRead: {channel: 'omgui:themeRead' as const, parse(args: readonly unknown[]): [boolean, string?] {
     const [dark, revision] = args;
     if (args.length < 1 || args.length > 2 || typeof dark !== 'boolean' ||
       !(revision === undefined || (typeof revision === 'string' && revision.length <= 256))) throw new TypeError('Invalid theme read');

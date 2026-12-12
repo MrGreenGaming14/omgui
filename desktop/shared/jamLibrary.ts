@@ -30,5 +30,5 @@ function parseLibrary(value: unknown): JamLibraryRequest {
 
 const request = requestsFor<JamApi>();
 
-export const jamLibraryRequest = request<[string, JamLibraryRequest]>('jamLibrary', 2,
+export const jamLibraryRequest = request('jamLibrary', 2,
   ([session, action]) => [parseSessionId(session), parseLibrary(action)]);

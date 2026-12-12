@@ -170,17 +170,17 @@ const request = requestsFor<JamApi>();
 
 export const jamRequests = {
   jamLibrary: jamLibraryRequest,
-  jamReviews: request<[string, string | null, number]>('jamReviews', 3, ([sessionId, revision, waitMs]) => {
+  jamReviews: request('jamReviews', 3, ([sessionId, revision, waitMs]) => {
     if (revision !== null && (typeof revision !== 'string' || !/^$|^[A-Za-z0-9_.-]{1,128}:[0-9]{1,20}$/.test(revision))) {
       throw new TypeError('Invalid Jam program revision');
     }
     return [parseSessionId(sessionId), revision, waitTime(waitMs)];
   }),
-  jamSnapshot: request<[string, string | null, string | null, number]>('jamSnapshot', 4, ([sessionId, revision, detail, waitMs]) => {
+  jamSnapshot: request('jamSnapshot', 4, ([sessionId, revision, detail, waitMs]) => {
     if (revision !== null && (typeof revision !== 'string' || !/^$|^[A-Za-z0-9_.-]{1,128}:[0-9]{1,20}:[0-9]{1,20}$/.test(revision))) {
       throw new TypeError('Invalid Jam revision');
     }
     return [parseSessionId(sessionId), revision, detail === null ? null : parseSessionId(detail), waitTime(waitMs)];
   }),
-  jamAction: request<[string, JamAction]>('jamAction', 2, ([sessionId, action]) => [parseSessionId(sessionId), parseAction(action)]),
+  jamAction: request('jamAction', 2, ([sessionId, action]) => [parseSessionId(sessionId), parseAction(action)]),
 };

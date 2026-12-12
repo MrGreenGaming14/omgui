@@ -25,4 +25,4 @@ export const features = {
   ...accountsRequests, ...preferencesRequests, ...profilesRequests, ...processManagerRequests, ...projectsRequests, ...sessionActivityRequests, ...sessionControlsRequests,
   ...sessionsRequests, ...surfacesRequests, ...updatesRequests, ...usageRequests, ...voiceRequests, ...projectToolsRequests, ...jamRequests,
   ...themeRequests, ...peersRequests, ...remoteShellRequests, ...domainScreensRequests, ...toolsRequests,
-} satisfies {[K in keyof FeatureApi]: Request<Parameters<FeatureApi[K]>>};
+} satisfies {[K in keyof FeatureApi]: Request<Parameters<FeatureApi[K]>, K>};

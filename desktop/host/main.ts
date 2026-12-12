@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type {LayoutState, Tile} from '../shared/layout';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
-import type {Request} from '../shared/request';
+import type {DesktopHandle} from './feature-host';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
   bridgeRequests, parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
@@ -337,15 +337,12 @@ async function start(): Promise<void> {
     return window;
   }
 
-  function handle<Args extends unknown[]>(
-    request: Request<Args>,
-    run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
-  ): void {
+  const handle: DesktopHandle = (request, run) => {
     ipcMain.handle(request.channel, (event, ...args: unknown[]) => {
       const window = requireMainWindow(event);
       return run(window, ...request.parse(args));
     });
-  }
+  };
   if (source) {
     handle(bridgeRequests.toggleFastRefresh, async window => {
       if (switching) throw new Error('Fast Refresh is already switching.');
@@ -420,7 +417,7 @@ async function start(): Promise<void> {
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
   handle(requests.probeSessionImage, async (_window, id, destination) =>
-    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed'));
+    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed' as const));
   handle(requests.readSessionImage, async (_window, id, destination) =>
     (await native.readSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => null)) ?? null);
 
@@ -472,9 +469,9 @@ async function start(): Promise<void> {
   handle(requests.renderMermaidPreview, (_window, source) => native.renderMermaidPreview(source));
   handle(requests.copyFullOutput, async (_window, id, callId) => {
     const text = await native.readFullOutput(dataDir, id, callId);
-    if (text == null) return {status: 'unavailable'};
+    if (text == null) return {status: 'unavailable'} as const;
     await clipboard.writeText(text);
-    return {status: 'copied'};
+    return {status: 'copied'} as const;
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   // Share only an in-flight probe; later calls must see settings and executable changes.

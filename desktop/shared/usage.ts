@@ -73,17 +73,17 @@ export interface UsageApi {
 const request = requestsFor<UsageApi>();
 
 export const usageRequests = {
-  usageReport: request<[UsageMode, boolean]>('usageReport', 2, ([mode, refresh]) => {
+  usageReport: request('usageReport', 2, ([mode, refresh]) => {
     if ((mode !== 'history' && mode !== 'live') || typeof refresh !== 'boolean') {
       throw new TypeError('Invalid usage request');
     }
     return [mode, refresh];
   }),
-  usageRedeemReset: request<[string]>('usageRedeemReset', 1, ([target]) => {
+  usageRedeemReset: request('usageRedeemReset', 1, ([target]) => {
     if (typeof target !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(target)) {
       throw new TypeError('Invalid usage reset ticket');
     }
     return [target];
   }),
-  sessionUsage: request<[string]>('sessionUsage', 1, ([id]) => [parseSessionId(id)]),
+  sessionUsage: request('sessionUsage', 1, ([id]) => [parseSessionId(id)]),
 };

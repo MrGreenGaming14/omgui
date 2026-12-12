@@ -82,7 +82,7 @@ export function parseSessionLaunchChoices(value: unknown): SessionLaunchChoices 
 }
 
 const readRequest = {
-  channel: 'omgui:sessionControls',
+  channel: 'omgui:sessionControls' as const,
   parse(args: readonly unknown[]): [string | null, string | null, boolean, string | null] {
     const [session, harness, catalog, project = null] = args;
     if (args.length < 3 || args.length > 4 || typeof catalog !== 'boolean' ||
@@ -98,7 +98,7 @@ const request = requestsFor<SessionControlsApi>();
 
 export const sessionControlsRequests = {
   sessionControls: readRequest,
-  sessionControlsSet: request<[string, SessionControlSelection]>('sessionControlsSet', 2, ([session, selection]) => {
+  sessionControlsSet: request('sessionControlsSet', 2, ([session, selection]) => {
     if (!plainRecord(selection) || !Object.hasOwn(selection, 'kind')) {
       throw new TypeError('Invalid session control selection');
     }

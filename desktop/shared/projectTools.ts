@@ -37,15 +37,15 @@ export const projectToolsRequests = {
     if (!target[1].length) throw new TypeError('Choose a project file');
     return target;
   }),
-  searchProjectFiles: request<[string, string]>('searchProjectFiles', 2, ([session, query]) => {
+  searchProjectFiles: request('searchProjectFiles', 2, ([session, query]) => {
     if (!isProjectFileSearchQuery(query)) throw new TypeError('Invalid project file search query');
     return [parseSessionId(session), query];
   }),
-  projectDiff: request<[string]>('projectDiff', 1, ([id]) => [parseSessionId(id)]),
+  projectDiff: request('projectDiff', 1, ([id]) => [parseSessionId(id)]),
   terminalStart: request('terminalStart', 2, terminalTarget),
   terminalRead: request('terminalRead', 2, terminalTarget),
   terminalStop: request('terminalStop', 2, terminalTarget),
-  terminalSubmit: request<[string, string, string]>('terminalSubmit', 3, args => {
+  terminalSubmit: request('terminalSubmit', 3, args => {
     const command = args[2];
     assertTerminalCommand(command);
     return [...terminalTarget(args), command];
