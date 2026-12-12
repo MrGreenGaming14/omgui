@@ -725,7 +725,10 @@ function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, st
       {recovery}
       {voice}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
-      <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls">
+      <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls" className="composer-toolbar">
+        {startedAt !== undefined && <HStack gap={0} className="composer-activity">
+          <Spinner size="md" aria-label="Working" />
+        </HStack>}
         <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
         <HStack gap={1} vAlign="center" className="composer-tools">
           {voiceLabel && stop}

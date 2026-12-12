@@ -48,7 +48,7 @@ export function ComposerStatus({phase, transcript, canInterrupt}: {
       {phase && (
         <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="composer-status" data-phase={phase} data-activity={activity?.kind}>
           <HStack gap={2} vAlign="center" wrap="wrap" className="composer-status-primary">
-            {phase !== 'waiting' && <Spinner size="sm" aria-hidden="true" />}
+            {phase !== 'waiting' && phase !== 'working' && <Spinner size="sm" aria-hidden="true" />}
             <Text type="supporting" weight="semibold" className={phase === 'working' ? 'composer-working-label' : undefined}
               color={phase === 'waiting' ? 'secondary' : 'primary'} wordBreak="break-word" aria-hidden="true">
               {label}

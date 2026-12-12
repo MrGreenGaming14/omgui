@@ -89,6 +89,21 @@
 
 .session-controls-message [data-error='true'] { color: var(--color-text-error); }
 
+.composer-toolbar {
+  position: relative;
+  padding-inline: min(10%, calc(2 * var(--spacing-6)));
+}
+
+.composer-activity {
+  position: absolute;
+  inset-inline-start: min(3%, var(--spacing-4));
+  pointer-events: none;
+}
+
+.composer-activity svg :is(circle, path) {
+  stroke-width: 1.5;
+}
+
 .composer-tools {
   flex: none;
   margin-inline-start: auto;
