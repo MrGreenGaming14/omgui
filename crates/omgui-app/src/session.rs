@@ -1160,42 +1160,20 @@ struct Revision {
     replay: Option<Replay>,
 }
 
+#[derive(Default)]
 struct Replay {
-    from: u64,
-    through: u64,
-    ready: Option<(u64, u64)>,
+    controls: Option<(u64, u64)>,
+    // One position per ready turn, not per edit. Review reads the live text.
+    ready: HashMap<NodeId, u64>,
 }
 
 // Only status transitions trigger the advisor. A turn inserted Done has no
 // children yet; its first eligible message, not the empty insert, is the edge.
 enum Review {
     Plan(NodeId),
+    Decision(NodeId),
     Status(NodeId),
     Advisor(NodeId),
-}
-
-fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
-    dom.get(turn).is_some_and(|n| n.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))
-        && dom.root().is_some_and(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str()))
-        && dom.children(turn).any(|message| plan::message_text(message).is_some())
-}
-
-fn completed_message(dom: &Dom, patch: &Patch) -> Option<NodeId> {
-    match &patch.op {
-        Op::Insert { kind: ElementKind::Message, .. } | Op::Append { .. } => {}
-        Op::Set { name, .. } if matches!(name.as_str(), omgui_core::schema::TEXT | attr::ROLE | attr::KIND) => {}
-        _ => return None,
-    }
-    if dom.root()?.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }
-    let message = dom.get(patch.node)?;
-    let turn = dom.get(message.parent)?;
-    if turn.kind != ElementKind::Turn || turn.str_attr(attr::STATUS) != Some(TurnStatus::Done.as_str()) { return None; }
-    if let Op::Append { text } = &patch.op
-        && (text.trim().is_empty() || message.text.trim_start().len() > text.len())
-    {
-        return None;
-    }
-    plan::message_text(message).map(|_| turn.id)
 }
 
 impl Revision {
@@ -1204,15 +1182,15 @@ impl Revision {
         let review = match &patch.op {
             Op::Insert { kind: ElementKind::Decision, .. } => {
                 self.decisions = true;
-                Some(Review::Plan(patch.node))
+                Some(Review::Decision(patch.node))
             }
             Op::Set { name, .. } => {
                 let kind = dom.get(patch.node).map(|node| node.kind);
                 self.decisions |= kind == Some(ElementKind::Decision)
                     || kind == Some(ElementKind::Session) && name == attr::DELEGATED_ACCESS;
                 match kind {
-                    Some(ElementKind::Decision) if name == attr::STATUS => Some(Review::Plan(patch.node)),
-                    Some(ElementKind::Turn) if name == attr::STATUS => Some(if ready_turn(dom, patch.node) {
+                    Some(ElementKind::Decision) if name == attr::STATUS => Some(Review::Decision(patch.node)),
+                    Some(ElementKind::Turn) if name == attr::STATUS => Some(if plan::ready_turn(dom, patch.node) {
                         Review::Status(patch.node)
                     } else {
                         Review::Advisor(patch.node)
@@ -1222,20 +1200,27 @@ impl Revision {
             }
             Op::Remove => {
                 self.removed = true;
+                if let Some(tail) = &mut self.replay { tail.ready.remove(&patch.node); }
                 None
             }
             _ => None,
         };
-        let ready = matches!(review, None | Some(Review::Status(_)));
-        let Some(review) = review.or_else(|| completed_message(dom, patch).map(Review::Plan)) else { return; };
-        // Only Plan and advisor triggers need ordering. Never drop one on lag:
-        // the durable journal owns the tail beyond this bounded prefix.
+        if let Some(review) = review.or_else(|| plan::completed_message(dom, patch).map(Review::Plan)) {
+            self.push(review);
+        }
+    }
+
+    fn push(&mut self, review: Review) {
         if self.reviews.len() < 4096 {
             self.reviews.push(review);
         } else {
-            let tail = self.replay.get_or_insert(Replay { from: patch.seq, through: patch.seq, ready: None });
-            tail.through = patch.seq;
-            if ready { tail.ready.get_or_insert((patch.seq, patch.seq)).1 = patch.seq; }
+            let tail = self.replay.get_or_insert_with(Replay::default);
+            if let Review::Plan(turn) | Review::Status(turn) = review {
+                tail.ready.entry(turn).or_insert(self.seq);
+            }
+            if !matches!(review, Review::Plan(_)) {
+                tail.controls.get_or_insert((self.seq, self.seq)).1 = self.seq;
+            }
         }
     }
 }
@@ -1246,7 +1231,7 @@ fn completed_plan_turn(dom: &Dom) -> Option<NodeId> {
     let root = dom.root()?;
     if root.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }
     let turn = root.children.iter().rev().filter_map(|id| dom.get(*id)).find(|n| n.kind == ElementKind::Turn)?;
-    ready_turn(dom, turn.id).then_some(turn.id)
+    plan::ready_turn(dom, turn.id).then_some(turn.id)
 }
 
 struct BindingObserver {
@@ -1314,61 +1299,54 @@ impl BindingObserver {
             if !app_plan_active(&reg, dom) { return Vec::new(); }
             dom.iter().filter(|node| node.is_waiting_approval()).map(|node| node.id).collect()
         });
-        for node in approvals.into_iter().chain(completed) {
-            self.review(app, Review::Plan(node)).await;
+        for node in approvals {
+            self.review(app, Review::Decision(node)).await;
+        }
+        if let Some(turn) = completed {
+            self.review(app, Review::Plan(turn)).await;
         }
     }
 
     async fn review(&self, app: &Application, review: Review) {
-        let (Review::Plan(node) | Review::Status(node) | Review::Advisor(node)) = review;
+        let (Review::Plan(node) | Review::Decision(node) | Review::Status(node) | Review::Advisor(node)) = review;
         if !self.current(app).await { return; }
         if !matches!(review, Review::Advisor(_)) { observe_plan(app, self, node).await; }
-        if !matches!(review, Review::Plan(_)) && self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
+        if matches!(review, Review::Advisor(_) | Review::Status(_))
+            && self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
             && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))
         {
             app.observe_advisor(&self.id, &self.running, &self.writer, node);
         }
     }
 
-    async fn replay(&self, app: &Application, Replay { from, through, ready }: Replay) -> Result<()> {
-        // A reservation can start during the last prefix answer. The journal
-        // remains readable; review waits for this installation before dispatch.
-        let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
-        // The endpoints are known ready turns. Only reconstruct intervening
-        // state if the first didn't consume the step (e.g. its turn was removed).
-        // A now-Done turn could still have been Running at an intervening insert.
-        let mut history = None;
-        for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
-            let patch = patch?;
-            if let Some((first, last)) = ready && (patch.seq == first || patch.seq == last) {
-                history = None;
-                if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS) {
-                    self.review(app, Review::Status(patch.node)).await;
-                } else if let Some(turn) = self.writer.with_dom(|dom| dom.get(patch.node).map(|n| n.parent)) {
+    async fn replay(&self, app: &Application, Replay { controls, ready }: Replay) -> Result<()> {
+        // Only decision and advisor triggers need the journal. Merge the writer's
+        // first-ready positions outside its lock, Plan before advisor on a tie.
+        let mut turns: Vec<_> = ready.into_iter().collect();
+        turns.sort_unstable_by_key(|&(_, seq)| seq);
+        let mut turns = turns.into_iter().peekable();
+        if let Some((from, through)) = controls {
+            // A close reservation can start during the last prefix answer.
+            let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
+            for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
+                let patch = patch?;
+                while let Some((turn, _)) = turns.next_if(|&(_, seq)| seq <= patch.seq) {
                     self.review(app, Review::Plan(turn)).await;
                 }
-                if patch.seq == first && first + 1 < last && self.writer.with_dom(plan::open_step).is_some() {
-                    history = Some(live.journal.load_at(first)?);
-                }
-                continue;
-            }
-            if let Some(dom) = &mut history {
-                dom.apply(&patch)?;
-                if let Some(turn) = completed_message(dom, &patch) {
-                    self.review(app, Review::Plan(turn)).await;
-                }
-            }
-            let review = match &patch.op {
-                Op::Set { name, .. } if name == attr::STATUS => self.writer.with_dom(|dom| match dom.get(patch.node)?.kind {
-                    ElementKind::Decision => Some(Review::Plan(patch.node)),
-                    ElementKind::Turn if history.as_ref().is_some_and(|past| ready_turn(past, patch.node)) => Some(Review::Status(patch.node)),
-                    ElementKind::Turn => Some(Review::Advisor(patch.node)),
+                let review = match &patch.op {
+                    Op::Set { name, .. } if name == attr::STATUS => self.writer.with_dom(|dom| match dom.get(patch.node)?.kind {
+                        ElementKind::Decision => Some(Review::Decision(patch.node)),
+                        ElementKind::Turn => Some(Review::Advisor(patch.node)),
+                        _ => None,
+                    }),
+                    Op::Insert { kind: ElementKind::Decision, .. } => Some(Review::Decision(patch.node)),
                     _ => None,
-                }),
-                Op::Insert { kind: ElementKind::Decision, .. } => Some(Review::Plan(patch.node)),
-                _ => None,
-            };
-            if let Some(review) = review { self.review(app, review).await; }
+                };
+                if let Some(review) = review { self.review(app, review).await; }
+            }
+        }
+        for (turn, _) in turns {
+            self.review(app, Review::Plan(turn)).await;
         }
         Ok(())
     }

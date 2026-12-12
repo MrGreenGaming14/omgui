@@ -1,6 +1,6 @@
 use super::no_session;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, PatchSink, Role, SessionMode, TodoState, Value, answer, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, Op, Patch, PatchSink, Role, SessionMode, TodoState, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Result, fail};
 
 pub const PLAN_STEP: &str = "[Plan mode] Tools that change files or run commands are blocked until the user \
@@ -88,7 +88,7 @@ pub fn is_app_plan(dom: &Dom, decision: NodeId) -> bool {
         && dom.root().is_some_and(|root| root.children.contains(&decision))
 }
 
-pub fn message_text(message: &Node) -> Option<&str> {
+fn message_text(message: &Node) -> Option<&str> {
     if message.kind != ElementKind::Message || message.str_attr(attr::ROLE) != Some(Role::Assistant.as_str())
         || message.str_attr(attr::KIND).is_some_and(|k| k != MessageKind::Text.as_str())
     {
@@ -100,6 +100,32 @@ pub fn message_text(message: &Node) -> Option<&str> {
 
 pub fn plan_text(dom: &Dom, turn: NodeId) -> Option<&str> {
     dom.children(turn).filter_map(message_text).last()
+}
+
+pub fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
+    dom.get(turn).is_some_and(|n| n.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()))
+        && dom.root().is_some_and(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str()))
+        && dom.children(turn).any(|message| message_text(message).is_some())
+}
+
+/// A turn may already be Done when its first usable text arrives. Capture the
+/// turn at publication: the message itself can disappear before review.
+pub fn completed_message(dom: &Dom, patch: &Patch) -> Option<NodeId> {
+    match &patch.op {
+        Op::Insert { kind: ElementKind::Message, .. } | Op::Append { .. } => {}
+        Op::Set { name, .. } if matches!(name.as_str(), omgui_core::schema::TEXT | attr::ROLE | attr::KIND) => {}
+        _ => return None,
+    }
+    if dom.root()?.str_attr(attr::MODE) != Some(SessionMode::Plan.as_str()) { return None; }
+    let message = dom.get(patch.node)?;
+    let turn = dom.get(message.parent)?;
+    if turn.kind != ElementKind::Turn || turn.str_attr(attr::STATUS) != Some(TurnStatus::Done.as_str()) { return None; }
+    if let Op::Append { text } = &patch.op
+        && (text.trim().is_empty() || message.text.trim_start().len() > text.len())
+    {
+        return None;
+    }
+    message_text(message).map(|_| turn.id)
 }
 
 pub fn open_step(dom: &Dom) -> Option<NodeId> {

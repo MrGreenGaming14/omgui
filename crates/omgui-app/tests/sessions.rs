@@ -494,6 +494,41 @@ async fn first_ready_message_wins_even_when_an_older_done_turn_gets_text_later()
 }
 
 #[tokio::test]
+async fn removing_the_trigger_message_keeps_the_ready_turn_in_order() {
+    use omgui_core::{Draft, Role};
+    use TurnStatus::{Cancelled, Done, Running};
+    for before in [0, 4095, 4096] {
+        let (data, app) = application();
+        let id = "survivor";
+        let mut feed = app.subscribe();
+        app.start("scripted", plan_config(&data, id, Some(SessionMode::Plan))).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+        }).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        let filler = turn(Cancelled);
+        for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
+        let b = turn(Running);
+        message(b, "B");
+        let a = turn(Done);
+        let trigger = message(a, " ");
+        writer.commit(Draft::append(trigger, "A1")).unwrap();
+        writer.commit(Draft::set(b, attr::STATUS, Done)).unwrap();
+        message(a, "A2");
+        writer.commit(Draft::remove(trigger)).unwrap();
+        if before == 4095 { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
+        let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+        assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A2");
+        approve_plan(&app, id, review).await;
+        assert_eq!(app.snapshot(id).unwrap().iter().filter(|n| n.is_user_message() && n.text.ends_with("\n\nA2")).count(), 1);
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;
