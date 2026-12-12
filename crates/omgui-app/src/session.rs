@@ -546,7 +546,10 @@ impl Application {
         let ((seq, delegated, completed), revisions) = writer.watch(|dom| {
             let root = dom.root();
             let delegated = root.is_some_and(|node| node.attr(attr::DELEGATED_ACCESS).is_some());
-            let step = root.filter(|node| node.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())).and_then(|_| plan::open_step(dom));
+            // A newer legacy step can disappear before review. Only turns
+            // predating every open step are safe to discard at the binding cut.
+            let step = root.filter(|node| node.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str()))
+                .and_then(|root| dom.children(root.id).filter(|node| plan::is_open_step(node)).map(|node| node.id).min());
             let completed = completed_plan_turn(dom).filter(|turn| step.is_none_or(|step| *turn > step));
             ((dom.seq(), delegated, completed), step)
         }, Change::project, Revision::apply);

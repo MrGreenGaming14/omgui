@@ -567,6 +567,62 @@ async fn plan_readiness_follows_each_patch_of_an_atomic_batch() {
 }
 
 #[tokio::test]
+async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan() {
+    use omgui_core::{Draft, Role};
+    for late in [false, true] {
+        for fillers in [0, 4096] {
+            for change in ["unchanged", "failed", "finished", "removed"] {
+                let (data, app) = application();
+                let id = "legacy";
+                let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
+                let writer = app.library().create(id).unwrap().writer;
+                let running: Arc<dyn HarnessSession> = Arc::from(ScriptedAdapter::new("scripted").start(config, writer.clone()).await.unwrap());
+                let dom = writer.with_dom(Dom::clone);
+                let root = dom.root().unwrap().id;
+                omgui_session::plan::begin(&dom, writer.as_ref()).unwrap();
+                let turn = |text| {
+                    let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+                    writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
+                    turn
+                };
+                let filler = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap().node;
+                let mut feed = app.subscribe();
+                if !late { app.bind(id, running.clone()).unwrap(); }
+                let b = turn("B");
+                let legacy = writer.commit(Draft::insert(root, ElementKind::Todo, [(attr::STATE, "in_progress")], "Revise the plan")).unwrap().node;
+                let c = turn("C");
+                if late { app.bind(id, running).unwrap(); }
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == writer.seq()) {}
+                }).await.unwrap();
+                for _ in 0..fillers { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
+                let mut edits = vec![Draft::set(b, attr::STATUS, TurnStatus::Done)];
+                match change {
+                    "failed" => {
+                        let result = writer.commit_batch_if_revision(writer.seq(), [Draft::remove(legacy), Draft::remove(legacy)]);
+                        assert_eq!(result.unwrap_err().code, Errc::NotFound);
+                    }
+                    "finished" => edits.push(Draft::set(legacy, attr::STATE, "done")),
+                    "removed" => edits.push(Draft::remove(legacy)),
+                    _ => {}
+                }
+                edits.push(Draft::set(c, attr::STATUS, TurnStatus::Done));
+                writer.commit_batch_if_revision(writer.seq(), edits).unwrap();
+                let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+                let expected = if matches!(change, "finished" | "removed") { "B" } else { "C" };
+                assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, expected, "{late} {fillers} {change}");
+                approve_plan(&app, id, review).await;
+                let sent = app.snapshot(id).unwrap();
+                let prompts = sent.iter().filter(|n| n.is_user_message()).map(|n| n.text.as_str()).collect::<Vec<_>>();
+                assert_eq!(prompts.len(), 1);
+                assert!(prompts[0].ends_with(&format!("\n\n{expected}")));
+                app.shutdown().await.unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
     use omgui_core::{Draft, Role};
     for (close, burst) in [(false, 4097), (true, 4097), (true, 0)] {
