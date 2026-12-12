@@ -34,8 +34,6 @@ def classify(paths, tests):
             jobs.update(('go', 'rust'))
         if path.startswith('netd/') or path in {'go.work', 'go.work.sum'}:
             jobs.add('go')
-        if electron.required(path):
-            jobs.add('electron')
         if (path.startswith(('crates/', 'experiments/astryx-workspace/')) or global_input(path)
                 or any(integrations.readers(tests, path))):
             jobs.add('rust')
@@ -56,9 +54,20 @@ def changed_paths(base, head):
 def scope(paths, tests, event, ref, mode, skipped=None):
     jobs = classify(paths, tests) if paths is not None else ALL.copy()
     if ref == 'refs/heads/main' or event == 'workflow_dispatch' or mode == 'full':
-        jobs.update(('rust', 'electron'))
+        jobs.add('rust')
+    metadata = None
+    if 'rust' in jobs:
+        try:
+            metadata = integrations.workspace()
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+            # Unknown dependency edges must not suppress either integration suite.
+            return jobs | {'electron'}, 'full', dict.fromkeys(tests, 'Cargo metadata unavailable'), \
+                electron.NativePlan('Cargo metadata unavailable')
+    native = electron.select(paths, metadata, event, ref, mode)
+    if native:
+        jobs.add('electron')
     if 'rust' not in jobs:
-        return jobs, 'full', {}
+        return jobs, 'full', {}, native
 
     narrow = event == 'pull_request' and ref != 'refs/heads/main' and mode in ('select', 'shadow')
     reason = None
@@ -68,23 +77,27 @@ def scope(paths, tests, event, ref, mode, skipped=None):
         reason = 'diff unavailable'
     elif any(global_input(path) for path in paths):
         reason = 'shared build or CI configuration'
-    try:
-        metadata = integrations.workspace()
-    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
-        # The compile step independently checks the full nextest binary list.
-        return jobs, 'full', dict.fromkeys(tests, 'Cargo metadata unavailable')
     selected = integrations.select(tests, metadata, None if reason else paths, skipped)
     if reason:
-        return jobs, 'full', dict.fromkeys(tests, reason)
+        return jobs, 'full', dict.fromkeys(tests, reason), native
     plan = 'full' if mode == 'shadow' or len(selected) == len(tests) else json.dumps(sorted(selected))
-    return jobs, plan, selected
+    return jobs, plan, selected, native
 
 
-def native_plan(paths, event, ref, mode):
-    if event != 'pull_request' or ref == 'refs/heads/main' or mode not in ('select', 'shadow'):
-        return 'full', 'full'
-    selected = electron.select(paths)
-    return ('full' if mode == 'shadow' else selected), selected
+def summary_text(reason):
+    return html.escape(reason).replace('|', '&#124;').replace('\n', ' ').replace('\r', ' ')
+
+
+def native_summary(native, mode):
+    label = 'Electron native integrations' + (' (shadow: running all)' if mode == 'shadow' else '')
+    lines = [f'### {label}', '', '| Test | Linux | Windows |', '|---|---|---|']
+    for name in sorted(electron.INPUTS):
+        cells = []
+        for platform in electron.PLATFORMS:
+            decision, reason = native.decision(platform, name)
+            cells.append(f'{decision}: {summary_text(reason)}')
+        lines.append(f'| `{name}` | {" | ".join(cells)} |')
+    return lines + ['']
 
 
 def main():
@@ -99,17 +112,14 @@ def main():
     event = 'pull_request' if args.pr else os.getenv('GITHUB_EVENT_NAME', 'local')
     skipped = {}
     ref = os.getenv('GITHUB_REF')
-    jobs, plan, selected = scope(paths, tests, event, ref, mode, skipped)
+    jobs, plan, selected, native = scope(paths, tests, event, ref, mode, skipped)
     for job in sorted(ALL):
         print(f'{job}={str(job in jobs).lower()}')
     print('integrations=' + plan)
     lines = []
-    if 'electron' in jobs:
-        native, preview = native_plan(paths, event, ref, mode)
-        print('native=' + native)
-        lines.extend([f'### Electron native integrations: {native}', ''])
-        if preview != native:
-            lines.extend([f'Shadow selection: {preview}', ''])
+    if native:
+        print('native=' + json.dumps({os_name: native.command(os_name, mode) for os_name in electron.PLATFORMS}))
+        lines.extend(native_summary(native, mode))
     if 'rust' in jobs:
         label = 'Shadow (running all)' if mode == 'shadow' else 'Backend'
         lines.extend([f'### {label} integrations: {len(selected)}/{len(tests)} targets selected', '',
@@ -119,8 +129,7 @@ def main():
             reason = selected.get(key, 'No changed dependency or input')
             if key not in selected and key in skipped:
                 reason = 'Reviewed as independent of ' + '; '.join(skipped[key])
-            text = html.escape(reason).replace('|', '&#124;').replace('\n', ' ').replace('\r', ' ')
-            lines.append(f'| `{key}` | {decision} | {text} |')
+            lines.append(f'| `{key}` | {decision} | {summary_text(reason)} |')
     if lines:
         if summary := os.getenv('GITHUB_STEP_SUMMARY'):
             with open(summary, 'a', encoding='utf-8', errors='replace') as file:

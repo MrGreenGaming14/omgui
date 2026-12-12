@@ -97,10 +97,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        include:
+          - {os: ubuntu-24.04, platform: linux}
+          - {os: windows-latest, platform: windows}
     runs-on: ${{ matrix.os }}
     env:
-      NATIVE_TESTS: ${{ needs.setup.outputs.native }}
+      NATIVE_TESTS: ${{ fromJSON(needs.setup.outputs.native)[matrix.platform] }}
       OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
     defaults:
       run:
@@ -127,6 +129,11 @@ jobs:
         working-directory: .
         run: python scripts/ci-rust.py addon --check-only
       - run: npm ci
+      - name: Validate native test inputs
+        if: runner.os == 'Linux'
+        working-directory: .
+        shell: bash
+        run: python3 scripts/ci_electron.py | node desktop/check-native-inputs.mjs
       - run: npm run typecheck
       - run: npm run test:unit
       - name: Fingerprint the CI native addon
