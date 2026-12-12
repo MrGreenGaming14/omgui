@@ -31,16 +31,18 @@ export function completionInsertion(text: string, token: CompletionToken, value:
   return text[token.end] && /\s/u.test(text[token.end]) ? value : `${value} `;
 }
 
-export function commandSuggestions(commands: readonly ComposerCommand[], query: string): ComposerSuggestion[] {
+export function commandSuggestions(commands: readonly ComposerCommand[], query: string, ompSession: boolean): ComposerSuggestion[] {
   const needle = query.toLowerCase();
   const seen = new Set<string>();
   const rows: ComposerSuggestion[] = [];
-  if (unavailableOmpSessionCommand(`/${needle}`)) return rows;
+  // `/resume` and `/branch` are omp session controls the desktop composer cannot
+  // dispatch; other harnesses treat them as ordinary prompt text.
+  if (ompSession && unavailableOmpSessionCommand(`/${needle}`)) return rows;
   for (const {name, aliases, description} of commands) {
     if (name.startsWith('/') || !commandName.test(name) || seen.has(name)) continue;
     if (!name.toLowerCase().startsWith(needle) && !aliases?.some(alias => alias.toLowerCase().startsWith(needle))) continue;
     const label = `/${name}`;
-    if (unavailableOmpSessionCommand(label)) continue;
+    if (ompSession && unavailableOmpSessionCommand(label)) continue;
     seen.add(name);
     rows.push({key: name, label, description});
   }

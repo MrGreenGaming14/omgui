@@ -447,16 +447,20 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const composingCompletion = useRef(false);
   const canMention = !!id && !!project && !isNonlocal;
   const active = completion?.session === id && !isNonlocal ? completion.token : null;
-  const slashQuery = active?.kind === 'commands' && harness === 'omp' ? active.query : undefined;
+  // Any harness whose transcript advertises commands offers slash suggestions;
+  // omp keeps them even before its first inventory arrives.
+  const slashCommands = harness === 'omp' || commands !== undefined;
+  const slashQuery = active?.kind === 'commands' && slashCommands ? active.query : undefined;
   const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
-  const commandRows = useMemo(() => commands && slashQuery !== undefined ? commandSuggestions(commands, slashQuery) : [], [commands, slashQuery]);
+  const commandRows = useMemo(() => commands && slashQuery !== undefined
+    ? commandSuggestions(commands, slashQuery, harness === 'omp') : [], [commands, slashQuery, harness]);
   const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
   function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
     if (!id || isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
     const {value, selectionStart: start, selectionEnd: end} = input;
     const mention = canMention ? mentionCompletion(value, start, end) : null;
     if (mention) return {...mention, kind: 'files'};
-    const slash = harness === 'omp' ? slashCompletion(value, start, end) : null;
+    const slash = slashCommands ? slashCompletion(value, start, end) : null;
     return slash && {...slash, kind: 'commands'};
   }
   function readCompletion(input: HTMLTextAreaElement) {
