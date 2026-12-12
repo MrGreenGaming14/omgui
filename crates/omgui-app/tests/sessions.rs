@@ -208,6 +208,10 @@ async fn a_direct_binding_publishes_before_registration_and_wakes_its_queue_afte
     let mut feed = app.subscribe();
     let seed = writer.seq();
     app.bind(id, Arc::from(running)).unwrap();
+    let close = app.request_close(id).unwrap();
+    tokio::task::yield_now().await; // first observer poll, before any patches
+    assert!(app.binding(id).is_none());
+    drop(close);
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     let turn = writer.commit(omgui_core::Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap();
     assert_eq!(feed.recv().await.unwrap(), AppEvent::Bound { session: id.into() });
@@ -224,6 +228,37 @@ async fn a_direct_binding_publishes_before_registration_and_wakes_its_queue_afte
     writer.commit(omgui_core::Draft::set(turn.node, attr::STATUS, TurnStatus::Done)).unwrap();
     assert_eq!(tokio::time::timeout(Duration::from_secs(2), receipt).await.unwrap().unwrap().unwrap(), QueuedDelivery::Sent);
     assert_eq!(adapter.seen().prompts, ["after"]);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_retired_observer_cannot_publish_over_a_replacement_on_the_same_writer() {
+    use omgui_core::Draft;
+    let (data, app) = application();
+    let id = "rebound";
+    let config = SessionConfig { session_id: id.into(), cwd: data.path().into(), ..Default::default() };
+    let first = app.start("scripted", config.clone()).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+    tokio::task::yield_now().await;
+    let close = app.request_close(id).unwrap();
+    writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+    tokio::task::yield_now().await;
+    let retiring = app.retire(id, &first).unwrap();
+    drop(close);
+    // Keep the old task alive until its deferred review has had a chance to run.
+    let seed = writer.commit(Draft::set(root, attr::MODEL, "new")).unwrap().seq;
+    let next = ScriptedAdapter::new("scripted").resume(config, &writer.with_dom(Dom::clone), writer.clone()).await.unwrap();
+    let mut feed = app.subscribe();
+    app.bind(id, Arc::from(next)).unwrap();
+    assert_eq!(feed.recv().await.unwrap(), AppEvent::Bound { session: id.into() });
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.unwrap().unwrap(),
+        AppEvent::Journal { session: id.into(), seq: seed });
+    let removed = writer.commit(Draft::remove(turn)).unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.unwrap().unwrap(),
+        AppEvent::Journal { session: id.into(), seq: removed.seq });
+    retiring.await.unwrap();
     app.shutdown().await.unwrap();
 }
 
@@ -278,6 +313,9 @@ async fn stalled_observation_keeps_the_first_plan_and_advisor_reviews_across_the
     for _ in 0..4096 { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Running)).unwrap(); }
     writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap();
     let after = complete("after overflow");
+    let close = app.request_close(id).unwrap();
+    tokio::task::yield_now().await;
+    drop(close);
     for (turn, note) in [(before, "before"), (after, "after")] {
         journal_node(&app, id, &mut feed, |n| n.parent == turn && n.str_attr(attr::BY) == Some("advisor") && n.text == note).await;
     }

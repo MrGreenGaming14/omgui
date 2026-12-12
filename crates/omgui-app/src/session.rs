@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use futures::FutureExt as _;
@@ -51,6 +52,7 @@ struct SlotState {
     starting_btw: Option<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>,
     disconnect: Option<String>,
     closing: bool,
+    resume_observer: Option<Waker>,
 }
 
 struct Bound {
@@ -139,6 +141,7 @@ impl Drop for CloseSession {
         let mut state = self.slot.state.locked();
         drop(self.journal.take());
         state.closing = false;
+        if let Some(observer) = state.resume_observer.take() { observer.wake(); }
         if Arc::strong_count(&self.slot) == 2 && state.bound.is_none() && state.retiring.is_none() && state.disconnect.is_none() {
             sessions.slots.remove(&self.id);
         }
@@ -1145,6 +1148,7 @@ fn persist_ceiling(app: &Application, id: &str, writer: &Arc<SessionWriter>, cei
 struct Revision {
     seq: u64,
     decisions: bool,
+    removed: bool,
     reviews: Vec<NodeId>,
     replay: Option<(u64, u64)>,
 }
@@ -1164,7 +1168,7 @@ impl Revision {
                 name == attr::STATUS && matches!(kind, Some(ElementKind::Turn | ElementKind::Decision))
             }
             Op::Remove => {
-                self.decisions = true;
+                self.removed = true;
                 false
             }
             _ => false,
@@ -1192,14 +1196,17 @@ impl BindingObserver {
     async fn run(self, inner: Weak<crate::Inner>, seq: u64, mut revisions: Changes<Revision>, ready: tokio::sync::oneshot::Receiver<()>) {
         if ready.await.is_err() { return; }
         let Some(app) = inner.upgrade().map(Application) else { return; };
-        if !self.current(&app) { return; }
+        if !self.current(&app).await { return; }
         app.rescan_decisions(&self.id, &self.decisions);
         self.publish(&app, seq);
         self.reconcile_plan(&app).await;
         drop(app);
         while let Some(batch) = revisions.recv().await {
             let Some(app) = inner.upgrade().map(Application) else { return; };
-            if batch.decisions { app.rescan_decisions(&self.id, &self.decisions); }
+            if batch.decisions || batch.removed && app.has_watched_decisions(&self.id, &self.decisions) {
+                if !self.current(&app).await { return; }
+                app.rescan_decisions(&self.id, &self.decisions);
+            }
             for node in batch.reviews {
                 self.review(&app, node).await;
             }
@@ -1209,13 +1216,24 @@ impl BindingObserver {
                 app.publish(AppEvent::Problem { session: self.id.clone(), message: format!("Can't recover session reviews: {error}") });
                 self.reconcile_plan(&app).await;
             }
-            if !self.current(&app) { return; }
+            if !self.current(&app).await { return; }
             self.publish(&app, batch.seq);
         }
     }
 
-    fn current(&self, app: &Application) -> bool {
-        app.binding(&self.id).is_some_and(|binding| Arc::ptr_eq(&binding, &self.running))
+    // A close reservation pauses the sole observer, not its subscription. Check the
+    // installation again on wake: retirement can reuse both the name and journal.
+    async fn current(&self, app: &Application) -> bool {
+        std::future::poll_fn(|cx| {
+            let Some(slot) = app.existing_slot(&self.id) else { return Poll::Ready(false); };
+            let mut state = slot.state.locked();
+            if !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.decisions, &self.decisions)) {
+                return Poll::Ready(false);
+            }
+            if !state.closing { return Poll::Ready(self.running.state() != SessionState::Closed); }
+            state.resume_observer = Some(cx.waker().clone());
+            Poll::Pending
+        }).await
     }
 
     fn publish(&self, app: &Application, seq: u64) {
@@ -1236,7 +1254,7 @@ impl BindingObserver {
     }
 
     async fn review(&self, app: &Application, node: NodeId) {
-        if !self.current(app) { return; }
+        if !self.current(app).await { return; }
         observe_plan(app, &self.id, &self.running, &self.writer, node).await;
         if self.writer.with_dom(|dom| dom.get(node).is_some_and(|node| node.kind == ElementKind::Turn
             && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())))

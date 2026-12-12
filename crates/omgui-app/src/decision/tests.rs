@@ -93,6 +93,16 @@ async fn removing_a_decision_after_a_text_burst_disarms_its_timeout() {
         while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq == removed.seq) {}
     }).await.unwrap();
     assert!(armed_token(&test.app, id).is_none());
+
+    // With an empty watch, removal must not eclipse an insertion in the same batch.
+    let next = writer.commit(Draft::insert(turn, omgui_core::ElementKind::Decision, [
+        (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, Value::from(DecisionStatus::Waiting)),
+    ], "next")).unwrap().node;
+    let removed = writer.commit(Draft::remove(msg)).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq == removed.seq) {}
+    }).await.unwrap();
+    assert!(armed_token(&test.app, next).is_some());
     test.app.shutdown().await.unwrap();
 }
 

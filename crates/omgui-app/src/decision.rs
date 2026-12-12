@@ -291,6 +291,10 @@ impl Application {
         origin
     }
 
+    pub(crate) fn has_watched_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) -> bool {
+        self.0.decisions.state.locked().watch(id, origin).is_some_and(|watch| !watch.entries.is_empty())
+    }
+
     /// Reconcile waiting decisions and their delegation ceiling from the current binding.
     pub(crate) fn rescan_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) {
         let Some(writer) = origin.writer.upgrade() else { return };
