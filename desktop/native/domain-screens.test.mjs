@@ -502,7 +502,10 @@ test('roles stay independent of a rules outage and workflows recover the missed 
   const roles = revision => native.preferencesModelRoles(data, revision).then(JSON.parse);
   const flows = revision => native.workflowDefinitions(data, revision).then(JSON.parse);
   const [inventory, listing] = await Promise.all([roles(null), flows(null)]);
+  await writeFile(config, Buffer.from([0xff]));
+  await assert.rejects(flows(listing.revision), /Read workflows:.*config\.yml:.*utf-8/i);
   await writeFile(rules, '<!-- omp-gui:workflow RESEARCH -->\n');
+  await assert.rejects(flows(null), /Read workflows:.*workflow start marker has no end marker/);
   await writeFile(config, 'modelRoles:\n  RESEARCH: test/large\n');
   const [updated] = await Promise.all([roles(inventory.revision),
     assert.rejects(flows(listing.revision), /Read workflows:.*workflow start marker has no end marker/)]);
@@ -511,6 +514,8 @@ test('roles stay independent of a rules outage and workflows recover the missed 
   const [hit, recovered] = await Promise.all([roles(updated.revision), flows(listing.revision)]);
   assert.equal(hit, null);
   assert.deepEqual(recovered.workflows, [{role: 'RESEARCH', models: ['test/large'], rules: {kind: 'none'}}]);
+  assert.deepEqual(await flows(null), recovered);
+  assert.equal(await flows(recovered.revision), null);
   await writeFile(rules, '# External change\n');
   assert.equal(await roles(updated.revision), null);
   assert.notEqual((await flows(recovered.revision)).revision, recovered.revision);

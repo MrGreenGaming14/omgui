@@ -496,13 +496,15 @@ pub(crate) async fn workflow_definitions(data_dir: String, known: Option<String>
     let lease = Lease::acquire(data_dir).await?;
     let backend = models_backend(&lease).await?;
     let files = backend.files().await.map_err(|err| operation_error("Read workflows", err))?;
-    let mut revision = String::new();
+    let mut probed_revision = None;
     let listing = workflows::WorkflowFiles::new(&files).load_if(|snapshot| {
-        revision = file_revision(snapshot.files());
-        known.as_ref() != Some(&revision)
+        // A full read only needs a revision once the listing succeeds.
+        if known.is_none() { return true; }
+        probed_revision = Some(file_revision(snapshot.files()));
+        probed_revision != known
     }).map_err(|err| operation_error("Read workflows", err))?;
     match listing {
-        Some((items, _)) => workflow_json(items, revision),
+        Some((items, snapshot)) => workflow_json(items, probed_revision.unwrap_or_else(|| file_revision(snapshot.files()))),
         None => encode(Value::Null),
     }
 }
