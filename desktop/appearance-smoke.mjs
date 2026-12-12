@@ -4,21 +4,23 @@ const draft = 'A draft to keep while changing how I read and write';
 
 // Measure painted text, not the settings payload. Use the existing reply and
 // editor even while the modal is open; neither should need a remount to scale.
-function chatPaint(_page, reply, scale) {
+function chatPaint({visible}, reply, scale, narrowerThan) {
   const transcript = document.querySelector('[role="log"][aria-label="Transcript"]');
   const paragraph = [...(transcript?.querySelectorAll('.astryx-markdown [role="paragraph"].astryx-markdown-paragraph') ?? [])]
     .find(node => node.textContent === reply);
   const composer = document.querySelector('textarea[aria-label="Message"]');
-  if (!paragraph || !composer) return null;
+  if (!visible(paragraph) || !visible(composer)) return null;
   const inputSize = parseFloat(getComputedStyle(composer).fontSize);
   if (scale && inputSize !== scale * parseFloat(getComputedStyle(composer.closest('.workspace')).fontSize)) return null;
+  const column = transcript.getBoundingClientRect().width;
+  if (narrowerThan != null && column >= narrowerThan) return null;
   const range = document.createRange();
   range.selectNodeContents(paragraph);
   return {
     replySize: parseFloat(getComputedStyle(paragraph).fontSize),
     inputSize,
     lines: new Set([...range.getClientRects()].map(rect => rect.top)).size,
-    column: transcript.getBoundingClientRect().width,
+    column,
     inputWidth: composer.getBoundingClientRect().width,
     draft: composer.value,
   };
@@ -56,7 +58,9 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
     ({settingsField}, theme) => settingsField('Theme')?.innerText.trim() === theme, theme);
   const closed = () => expectPage(contents, 'Settings closed in the original conversation',
     ({settings, headingIs, hasMessage}, title, reply) => !settings && headingIs(title) && hasMessage(reply), chat.prompt, chat.reply);
-  const paint = scale => expectPage(contents, 'measurable reply and message editor at the expected scale', chatPaint, chat.reply, scale);
+  const paint = (scale, narrowerThan) => expectPage(contents, narrowerThan == null
+    ? 'measurable reply and message editor at the expected scale'
+    : `the reading column to narrow below ${narrowerThan}px`, chatPaint, chat.reply, scale, narrowerThan);
   const expectDraft = async () => assert.equal((await paint()).draft, draft, 'The unsent draft must stay in the same conversation');
   const editLength = async value => {
     mouseClick(contents, await expectPage(contents, 'the line length editor', ({point, settingsField}) => point(settingsField('Chat line length'))));
@@ -69,13 +73,16 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
     return (field?.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
       .some(id => /unapplied/i.test(document.getElementById(id)?.textContent));
   });
-  const prompt = canApply => expectPage(contents, 'the unapplied line length prompt with three choices', ({button, ready, visible}, canApply) => {
-    const dialog = [...document.querySelectorAll('dialog[open]')]
-      .find(item => item.getAttribute('aria-label') !== 'Settings' && /line length/i.test(item.innerText));
-    const apply = button('Apply', dialog ?? null);
-    return visible(dialog) && visible(apply) && ready(apply) === canApply &&
-      ready(button('Discard', dialog)) && ready(button('Continue editing', dialog));
-  }, canApply);
+  const prompt = (canApply, keyboard = false) => expectPage(contents,
+    `the unapplied line length prompt with three choices${keyboard ? ' and keyboard focus' : ''}`,
+    ({button, ready, visible}, canApply, keyboard) => {
+      const dialog = document.querySelector('dialog:modal[aria-label="Apply chat line length?"]');
+      if (!visible(dialog) || !/line length/i.test(dialog.innerText)) return false;
+      const apply = button('Apply', dialog);
+      return visible(apply) && ready(apply) === canApply &&
+        ready(button('Discard', dialog)) && ready(button('Continue editing', dialog)) &&
+        (!keyboard || (document.hasFocus() && dialog.contains(document.activeElement)));
+    }, canApply, keyboard);
   const noPrompt = () => expectPage(contents, 'only the original Settings dialog is open', ({settings}) =>
     settings && document.querySelectorAll('dialog[open]').length === 1);
   const close = () => clickButton(contents, 'Close', 'settings');
@@ -171,7 +178,7 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   await expectField('Reduce motion', 'true');
   await editLength('19');
   await clickButton(contents, 'General', 'settings');
-  await prompt(false);
+  await prompt(false, true);
   pressKey(contents, 'Escape');
   await noPrompt();
   await expectField('Chat line length', '19');
@@ -181,7 +188,7 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   await clickButton(contents, 'Apply');
   await closed();
   await expectDraft();
-  const applied = await paint();
+  const applied = await paint(2, beforeWidth.column);
   assert.ok(applied.column < beforeWidth.column, 'Applying 32 must narrow the reading column');
   assert.equal(applied.replySize, beforeWidth.replySize, 'Applying width must not change typography');
 

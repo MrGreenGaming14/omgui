@@ -124,7 +124,10 @@ export function useSessionSnapshot<T>(
       const recovering = disconnected;
       disconnected = false;
       const {changed, removed, resync} = changes;
-      if (recovering || resync || changed.includes(id) || removed.includes(id)
+      // Lineage and jobs cannot change in an append-only assistant text batch.
+      const selectedChanged = changed.includes(id)
+        && (scope !== 'selected' || !changes.deltas?.some(delta => delta.session === id));
+      if (recovering || resync || selectedChanged || removed.includes(id)
           || (scope === 'all' && (changed.length > 0 || removed.length > 0))
           || (typeof scope === 'function' && scope(running ? undefined : snapshot, changed, removed))) {
         requestFromFeed();

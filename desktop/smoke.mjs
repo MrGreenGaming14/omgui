@@ -672,6 +672,15 @@ async function exerciseSidebar(window) {
   window.setContentSize(1440, 900);
   window.focus();
   contents.focus();
+  await waitFor(() => window.isFocused() && contents.isFocused(),
+    () => 'The sidebar smoke window never received native input focus');
+
+  // Load completion precedes the workbench's initial session and focus commit.
+  await expectPage(contents, 'the loaded desktop workspace with keyboard focus',
+    ({composer, nav, ready, tabFor, visible}) => innerWidth === 1440 && innerHeight === 900 &&
+      document.hasFocus() && ready(nav?.querySelector('input[aria-label="Search sessions"]')) &&
+      visible(tabFor('sidebar')) && !!nav?.querySelector('button[aria-current="true"]') &&
+      visible(composer) && document.activeElement === composer);
 
   const afterPaint = () => evaluate(contents, () =>
     new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
@@ -684,12 +693,12 @@ async function exerciseSidebar(window) {
   const activeSession = (title, focusComposer = false) => expectPage(contents, `the ${title} chat selected`,
     ({button, composer, headingIs, nav}, title, focusComposer) =>
       headingIs(title) && button(title, nav)?.getAttribute('aria-current') === 'true' &&
-      (!focusComposer || document.activeElement === composer), title, focusComposer);
+      (!focusComposer || document.hasFocus() && document.activeElement === composer), title, focusComposer);
   const searchFocused = (value, compact, selected = false) => expectPage(contents,
     selected ? 'the search shortcut to focus the field and select the entire query' : 'search focus with the original query',
     ({dialog, nav}, value, compact, selected) => {
       const search = nav?.querySelector('input[type="search"][aria-label="Search sessions"]');
-      return search && document.activeElement === search && (!compact || dialog?.contains(search)) &&
+      return search && document.hasFocus() && document.activeElement === search && (!compact || dialog?.contains(search)) &&
         search.value === value && (!selected || search.selectionStart === 0 && search.selectionEnd === value.length);
     }, value, compact, selected);
   const openSearch = (value, compact = false) => {
@@ -708,25 +717,48 @@ async function exerciseSidebar(window) {
       return !!tooltip && stillUnselected && Number(getComputedStyle(tooltip).opacity) > 0 &&
         !tooltip.getAnimations({subtree: true}).some(animation => animation.pending || animation.playState === 'running');
     }, title, beforeSelection);
+  const parkPointer = async (title, scope) => {
+    const corner = {x: 4, y: 4};
+    contents.sendInputEvent({type: 'mouseMove', ...corner});
+    await expectPage(contents, 'the pointer off the disclosure row', (page, title, scope, {x, y}) =>
+      document.elementFromPoint(x, y)?.matches(':hover') && !page.button(title, page[scope])?.matches(':hover'),
+    title, scope, corner);
+  };
   const checkDisclosure = async (title, scope, kind) => {
-    await expectPage(contents, `a one-line ellipsis on the long ${kind} row`, (page, title, scope) => {
-      const row = page.button(title, page[scope]);
-      return [...(row?.querySelectorAll('*') ?? [])].some(label => {
-        if (label.textContent.trim() !== title || label.clientWidth <= 0 || label.scrollWidth <= label.clientWidth) return false;
-        const style = getComputedStyle(label);
-        return style.textOverflow === 'ellipsis' && ['clip', 'hidden'].includes(style.overflowX) &&
-          style.whiteSpace === 'nowrap';
-      });
-    }, title, scope);
-    const hover = await expectPage(contents, `a reachable ${kind} row`, (page, title, scope) =>
-      page.point(page.button(title, page[scope])), title, scope);
+    await parkPointer(title, scope);
+    const hover = await expectPage(contents, `a reachable one-line ellipsis on the long ${kind} row`,
+      async (page, title, scope) => {
+        const row = page.button(title, page[scope]);
+        if (!page.ready(row)) return null;
+        const label = [...row.querySelectorAll('*')].findLast(label => {
+          if (label.textContent.trim() !== title || label.clientWidth <= 0 || label.scrollWidth <= label.clientWidth) return false;
+          const style = getComputedStyle(label);
+          return style.textOverflow === 'ellipsis' && ['clip', 'hidden'].includes(style.overflowX) &&
+            style.whiteSpace === 'nowrap';
+        });
+        const point = page.point(label);
+        if (!point) return null;
+        // Hit-test the clipped text itself, after layout/ResizeObserver delivery
+        // and after any scrolling from bringing the label into view.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return label.clientWidth > 0 && label.scrollWidth > label.clientWidth &&
+          label.contains(document.elementFromPoint(point.x, point.y)) && point;
+      }, title, scope);
     contents.sendInputEvent({type: 'mouseMove', ...hover});
+    await expectPage(contents, `pointer hover on the ${kind} row`, (page, title, scope, {x, y}) => {
+      const hit = document.elementFromPoint(x, y);
+      return page.button(title, page[scope])?.contains(hit) && hit.matches(':hover');
+    }, title, scope, hover);
     await tooltipShown(title, kind);
     await captureSidebar(`sidebar-${kind}-hover`);
-    contents.sendInputEvent({type: 'mouseMove', x: 4, y: 4});
+    await parkPointer(title, scope);
     await expectPage(contents, `the ${kind} tooltip to dismiss before keyboard focus`, (_page, title) =>
       ![...document.querySelectorAll('[role="tooltip"]:popover-open')].some(tip => tip.textContent.trim() === title), title);
     await focusButtonByKeyboard(contents, title, scope);
+    await expectPage(contents, `visible keyboard focus on the ${kind} row`, (page, title, scope) => {
+      const row = page.button(title, page[scope]);
+      return document.hasFocus() && document.activeElement === row && row.matches(':focus-visible');
+    }, title, scope);
     await tooltipShown(title, kind);
     await captureSidebar(`sidebar-${kind}-focus`);
   };
@@ -737,7 +769,7 @@ async function exerciseSidebar(window) {
   await contents.insertText('division');
   await searchFocused('division', false);
   await clickButton(contents, sidebarFirst, 'nav');
-  await activeSession(sidebarFirst);
+  await activeSession(sidebarFirst, true);
   await expectPage(contents, 'the long title in Recents without a status', ({button, nav}, title) => {
     const row = button(title, nav?.querySelector('[aria-label="Recents"]'));
     return !!row && !row.getAttribute('aria-description');
@@ -806,12 +838,15 @@ async function exerciseSidebar(window) {
   await clickButton(contents, 'Close sessions', 'dialog');
   await expectPage(contents, 'the compact Sessions dialog to close', ({dialog}) => !dialog);
   window.setContentSize(1440, 900);
+  await expectPage(contents, 'the restored desktop sidebar', ({button, dialog, nav, tabFor, visible}, title) =>
+    innerWidth === 1440 && innerHeight === 900 && !dialog && visible(tabFor('sidebar')) && !!button(title, nav), sidebarFirst);
   await activeSession(sidebarFirst);
 
   await clickButton(contents, 'Add tile', {pane: 'chat'});
   await clickButton(contents, 'Files', 'menu');
-  await expectPage(contents, 'the Files tile for the selected local project', ({tabFor, visible}) =>
-    tabFor('files')?.getAttribute('aria-selected') === 'true' && visible(document.querySelector('[aria-label="Project files"]')));
+  await expectPage(contents, 'the Files tile for the selected local project', ({menu, tabFor, visible}) =>
+    !menu && tabFor('files')?.getAttribute('aria-selected') === 'true' &&
+      visible(document.querySelector('[aria-label="Project files"]')));
   await checkDisclosure(sidebarFilename, undefined, 'file');
   pressKey(contents, 'Enter');
   await expectPage(contents, 'the long-named file opened only on Enter', ({visible}, text) => {

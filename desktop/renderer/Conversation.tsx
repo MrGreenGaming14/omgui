@@ -1,4 +1,4 @@
-import {createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
+import {createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatSystemMessage} from '@astryxdesign/core/Chat';
@@ -256,6 +256,7 @@ interface NewSession {
   start: (sendDraft: boolean) => void;
   openProjects: () => void;
   workspace?: ProjectWorkspace | null;
+  workspaceRevision?: number;
 }
 
 const harnessNames: Record<string, string> = {
@@ -784,6 +785,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
             <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} mention={canMention ? startMention : undefined} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               project={project ?? null} onControlAccess={publishControls}
+              workspaceRevision={id ? undefined : newSession.workspaceRevision}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               voiceTrigger={voiceTrigger} />
             {options.composerControls}
@@ -829,6 +831,7 @@ type ReadingPosition = {first: number; top: number};
 function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean,
   positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined) {
   const ref = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const restoringRef = useRef(false);
   const lastTopRef = useRef(0);
@@ -850,6 +853,24 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     setStart(mode === 'page' ? Math.max(0, firstRef.current - messagePageSize) : 0);
   }, []);
   const revealHistory = useCallback(() => prepend('all'), [prepend]);
+  const showEarlier = useCallback(() => {
+    transcript.current?.focus({preventScroll: true});
+    prepend('page');
+  }, [prepend]);
+  const onTranscriptClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    const doc = event.currentTarget.ownerDocument;
+    if (doc.activeElement === doc.body && doc.getSelection()?.isCollapsed &&
+        !(event.target as Element).closest('.composer-area, button, a, input, textarea, dialog')) {
+      transcript.current?.focus({preventScroll: true});
+    }
+  }, []);
+  const onTranscriptKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!firstRef.current || event.key !== 'Home' || event.shiftKey || event.altKey || event.metaKey ||
+        (event.target !== event.currentTarget && event.target !== earlier.current)) return;
+    event.preventDefault();
+    event.currentTarget.focus({preventScroll: true});
+    prepend('home');
+  }, [prepend]);
 
   useLayoutEffect(() => {
     firstRef.current = first;
@@ -959,7 +980,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     return () => observer.disconnect();
   }, [id, ready, hasComposer, positions]);
 
-  return {scroll: ref, first, earlier, prepend, revealHistory};
+  return {scroll: ref, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown};
 }
 
 type DelegatedChild = AgentItem & {childSessionId: string};
@@ -978,8 +999,8 @@ function DelegatedTranscript({parentId, agent, changes, positions, refresh, open
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string>();
   const messages = data?.messages;
-  const {scroll, first, earlier, prepend} = useTranscriptScroll(id, Boolean(messages?.length), false, positions, messages);
-  const transcript = useRef<HTMLDivElement>(null);
+  const {scroll, transcript, first, earlier, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
+    useTranscriptScroll(id, Boolean(messages?.length), false, positions, messages);
   const model = data?.model ?? agent.summary?.model;
   const harness = agent.harness && (harnessNames[agent.harness] ?? agent.harness);
 
@@ -1010,16 +1031,13 @@ function DelegatedTranscript({parentId, agent, changes, positions, refresh, open
         isDisabled={stopping} onClick={() => void stop()} />}
     </HStack>
     {stopError && <Text type="supporting" role="alert">{stopError}</Text>}
-    <ChatLayout ref={scroll} className="chat-layout" density="balanced" composer={null}>
+    <ChatLayout ref={scroll} className="chat-layout" density="balanced" composer={null} onClick={onTranscriptClick}>
       <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Delegated transcript"
-        isStreaming={data?.working === true && !agent.waitingForInput}>
+        isStreaming={data?.working === true && !agent.waitingForInput} onKeyDown={onTranscriptKeyDown}>
         {!data && agent.running ? <Spinner label="Waiting for child transcript…" /> : error && !agent.output ? <ReadError message={error} retry={retry} /> : null}
         {!messages?.length && agent.output && <Text as="p">{agent.output}</Text>}
         {data && !messages?.length && <Text role="status" color="secondary">No transcript messages yet.</Text>}
-        {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={() => {
-          transcript.current?.focus({preventScroll: true});
-          prepend('page');
-        }} />}
+        {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
         {messages?.slice(first).map((message, index) =>
           <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
             working={data?.working === true && Boolean(message.activity?.preview)} />)}
@@ -1075,9 +1093,8 @@ function Conversation({options, read, messages, shown, detached, changes, positi
   const transcriptReady = data !== undefined;
   const hasMessages = Boolean(messages?.length || (transcriptReady && voiceHistory.length));
   const streamingVoice = transcriptReady && voiceHistory.some(block => !block.ended && block.turns.some(turn => !turn.isFinal));
-  const {scroll, first, earlier, prepend, revealHistory} = useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)),
-    Boolean(composer), positions, messages);
-  const transcript = useRef<HTMLDivElement>(null);
+  const {scroll, transcript, first, earlier, revealHistory, showEarlier, onTranscriptClick, onTranscriptKeyDown} =
+    useTranscriptScroll(id, parentVisible && (hasMessages || Boolean(decisions)), Boolean(composer), positions, messages);
   const find = useConversationFind(parentVisible && Boolean(id && hasMessages), detached, transcript, scroll, revealHistory);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
@@ -1157,13 +1174,7 @@ function Conversation({options, read, messages, shown, detached, changes, positi
         <ChatLayout
           ref={scroll}
           className="chat-layout"
-          onClick={event => {
-            const doc = event.currentTarget.ownerDocument;
-            if (doc.activeElement === doc.body && doc.getSelection()?.isCollapsed &&
-                !(event.target as Element).closest('.composer-area, button, a, input, textarea, dialog')) {
-              transcript.current?.focus({preventScroll: true});
-            }
-          }}
+          onClick={onTranscriptClick}
           density="balanced"
           emptyState={emptyState}
           composer={composer}
@@ -1171,18 +1182,9 @@ function Conversation({options, read, messages, shown, detached, changes, positi
           {hasMessages || decisions || readFailed ? (
             <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript"
               isStreaming={streamingVoice || (working && !needsInput)}
-              onKeyDown={event => {
-                if (!first || event.key !== 'Home' || event.shiftKey || event.altKey || event.metaKey ||
-                    (event.target !== event.currentTarget && event.target !== earlier.current)) return;
-                event.preventDefault();
-                event.currentTarget.focus({preventScroll: true});
-                prepend('home');
-              }}>
+              onKeyDown={onTranscriptKeyDown}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
-              {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={() => {
-                transcript.current?.focus({preventScroll: true});
-                prepend('page');
-              }} />}
+              {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
               {messageRows}
               {decisions}
               {id && shown && <JamProgramReviews sessionId={id} />}

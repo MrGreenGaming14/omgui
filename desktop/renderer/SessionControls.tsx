@@ -184,6 +184,7 @@ interface ControlsProps {
   session: string | null;
   harness: string | null;
   project?: string | null;
+  workspaceRevision?: number;
   onControlAccess?: (access: ComposerControlAccess | undefined) => void;
   onModelReady: (ready: boolean) => void;
   chooseProjectModel?: () => void;
@@ -196,7 +197,7 @@ export function SessionControls(props: ControlsProps) {
   return <Controls key={JSON.stringify([session, harness, session ? null : project])} {...props} />;
 }
 
-function Controls({session, harness, project = null, onControlAccess, onModelReady, chooseProjectModel, voiceTrigger}: ControlsProps) {
+function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, voiceTrigger}: ControlsProps) {
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState('');
@@ -285,7 +286,7 @@ function Controls({session, harness, project = null, onControlAccess, onModelRea
       window.removeEventListener('focus', refresh);
       refreshControls.current = undefined;
     };
-  }, [session, harness, project]);
+  }, [session, harness, project, workspaceRevision]);
 
   const isDraft = session === null;
   const model = isDraft ? draft?.model : state?.model;

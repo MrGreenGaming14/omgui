@@ -940,6 +940,7 @@ function Workspace() {
       harness, harnesses, loadFailed, starting, chooseHarness, retryHarnesses, start,
       openProjects: () => setProjectsOpen(true),
       workspace: draftWorkspace && draftWorkspace.project === newProject ? draftWorkspace.folder ?? null : undefined,
+      workspaceRevision: newProject ? projectsRevision : undefined,
     },
     busyMessageMode,
     send: sendCurrent,

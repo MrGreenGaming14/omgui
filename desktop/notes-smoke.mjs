@@ -97,6 +97,10 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
     window.close();
     await expectPrompt(); // The sharing preference alone is a dirty draft.
     assert.equal(await isSharedOnDisk(), false);
+    // The modal can appear before the close-request acknowledgement enables its actions.
+    await expectPage(contents, 'the close prompt ready for Escape', ({notesCloseDialog, button, ready}) =>
+      notesCloseDialog?.matches(':modal') && ready(button('Keep editing', notesCloseDialog)) &&
+      document.hasFocus() && notesCloseDialog.contains(document.activeElement));
     pressKey(contents, 'Escape');
     await expectPage(contents, 'Escape kept the sharing-only draft open', ({notesCloseDialog, visible}) => !visible(notesCloseDialog));
     await waitNote(contents, saved, true);
