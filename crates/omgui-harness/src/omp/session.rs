@@ -494,7 +494,7 @@ const MCP_TIMEOUT_MS: u64 = 1_560_000;
 /// omp's proxies. Dropping it removes the bearer token from disk with the session or a failed launch.
 ///
 /// omp names a plugin's MCP tools `mcp__<plugin>_<server>_<tool>` and hashes names over 64 characters, so the
-/// directory name stays short: `omgui-<8 hex>` (see `omgui_ui_tools::tools::interop::interop_tool`).
+/// directory name stays short: `omgui-<8 hex>`.
 struct PluginDir { root: PathBuf }
 
 impl PluginDir {

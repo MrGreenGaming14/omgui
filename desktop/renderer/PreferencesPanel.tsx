@@ -699,6 +699,40 @@ function InteropControls({value, busy, save}: {
   </>;
 }
 
+function WindowSettings() {
+  const [enabled, setEnabled] = useState<boolean>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    void window.omgui.backgroundMode().then(setEnabled, cause => setError(String(cause)));
+  }, []);
+  async function change(next: boolean) {
+    setSaving(true);
+    setError(undefined);
+    try {
+      await window.omgui.setBackgroundMode(next);
+      setEnabled(next);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <VStack as="section" gap={3} className="preferences-group">
+    <Heading level={3}>Window</Heading>
+    <Switch label="Keep running in the background when I close the window"
+      description="Keep agents and jobs running after the last window closes. Launch the app again to reopen it, or use the tray menu if available."
+      value={enabled ?? false} isDisabled={enabled === undefined || saving} size="sm"
+      labelPosition="start" labelSpacing="spread" width="100%" onChange={next => void change(next)} />
+    <VStack className="preferences-setting-row">
+      <Text as="p" type="supporting">Quit stops all work and closes every window.</Text>
+      <Button size="sm" label="Quit app" isDisabled={saving}
+        onClick={() => void window.omgui.quitApp().catch(cause => setError(String(cause)))} />
+    </VStack>
+    <Notice error={error} />
+  </VStack>;
+}
+
 function FastRefreshSettings({busy}: {busy: boolean}) {
   const refresh = window.omgui.fastRefresh;
   const [switching, setSwitching] = useState(false);
@@ -748,11 +782,12 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
     <Heading level={2}>{tab}</Heading>
     <Text as="p" type="supporting">
       {tab === 'General'
-        ? 'Default harness and message delivery behavior.'
+        ? 'Window behavior, default harness and message delivery.'
         : 'Cross-harness delegation and app-managed rules.'}
     </Text>
     <VStack gap={3} width="100%" className="preferences-groups" aria-busy={busy}>
       {tab === 'General' ? <>
+        <WindowSettings />
         <VStack as="section" gap={3} className="preferences-group">
           <Heading level={3}>Sessions</Heading>
           <VStack className="preferences-setting-row">

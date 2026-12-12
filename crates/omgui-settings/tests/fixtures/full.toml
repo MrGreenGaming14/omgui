@@ -61,7 +61,7 @@ commands = true
 auto_approve = false
 
 [projects.omgui]
-instructions = "Use iced."
+instructions = "Use TypeScript."
 pinned_files = ["docs/design/README.md"]
 digest_role = "fast"
 token_budget = 12000

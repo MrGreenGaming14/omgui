@@ -94,7 +94,7 @@ export function wheelDelta(event: {deltaX: number; deltaY: number; deltaMode: nu
 }
 
 /**
- * The input for a key event, as the Rust tile sends it: a printable key without a
+ * The input for a key event: a printable key without a
  * shortcut modifier types its text, everything else is a key press or release.
  * `held` tracks the pressed keys, so a release is sent only for a key whose press was.
  */

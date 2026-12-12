@@ -94,7 +94,7 @@
 [data-image-color='5'] { --prompt-image-color: var(--color-text-pink); }
 
 .composer-keyword > b {
-  /* Match the Rust shimmer's 14 color stops without changing glyph advances. */
+  /* Use 14 shimmer color stops without changing glyph advances. */
   --composer-ink-stop: calc(round(down, mod(var(--composer-ink-offset) + var(--composer-keyword-phase), 1) * 14, 1) / 14);
   --composer-ink: hsl(
     calc(var(--composer-ink-hue) + var(--composer-ink-stop) * var(--composer-ink-hue-range))
@@ -127,7 +127,6 @@
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .composer-keyword-field:focus-within .composer-keyword-mirror:has(.composer-keyword) {
-    /* Rust's default shimmer cycle and phase count. */
     animation: composer-keyword-shimmer 1800ms steps(56) infinite;
   }
 }

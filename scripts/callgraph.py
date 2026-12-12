@@ -6,7 +6,7 @@
 
 The index comes from `rust-analyzer scip <root>`. Edges are references to functions inside a
 function's enclosing range, plus trait-method -> impl-method dispatch edges. Roots are every
-`main` in a binary target plus impls of external traits (Drop, serde, iced Widget, ...), which
+`main` in a binary target plus impls of external traits (Drop, serde, ...), which
 are called from outside the workspace. Test code is excluded. Facts are what a refactor may
 rename around but must not lose: external API symbols reached, and identifier-like string
 literals inside reachable functions (tool names, wire keys, CLI flags, config keys, ALPNs).

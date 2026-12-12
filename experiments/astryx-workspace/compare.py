@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("native", type=Path, help="OMGUI_WORKSPACE_CAPTURE_DIR from tests::visual::workspace::populated_workspace_goldens")
+parser.add_argument("native", type=Path, help="Reference captures named {light,dark}-{wide,narrow}.png")
 parser.add_argument("astryx", type=Path, help="Output directory from run.sh")
 args = parser.parse_args()
 for mode in ("light", "dark"):
@@ -20,6 +20,6 @@ for mode in ("light", "dark"):
             sheet.paste(native, (0, 32))
             sheet.paste(astryx, (width + 8, 32))
             draw = ImageDraw.Draw(sheet)
-            draw.text((12, 8), "Native Iced", fill="white")
+            draw.text((12, 8), "Reference", fill="white")
             draw.text((width + 20, 8), "Astryx - offscreen Chromium", fill="white")
             sheet.save(args.astryx / f"compare-{suffix}")

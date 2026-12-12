@@ -4,7 +4,6 @@ import {Text} from '@astryxdesign/core/Text';
 import {imageColor, imageNumber, imageTokenSource} from './promptDraft';
 import './composerKeywords.css';
 
-// Hue and lightness endpoints from the Rust composer highlighter.
 const keywordColors = {
   ultrathink: [0, 330],
   chillax: [180, 235, 62, 45],

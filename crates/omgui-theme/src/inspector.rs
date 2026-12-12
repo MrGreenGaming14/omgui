@@ -1,5 +1,5 @@
 //! Read-only inspection of one resolved style recipe. Layer replay is only used by the inspector.
-use super::{AlphaRole, ColorRole, Interaction, Paint, RadiusRole, StyleKey, StyleSpec, StyleState, TokenSet, UserTheme, Variant, builtin_tokens, hex_string, theme_chain};
+use super::{AlphaRole, ColorRole, Interaction, Paint, RadiusRole, StyleKey, StyleSpec, StyleState, ThemeCatalog, TokenSet, UserTheme, Variant, builtin_tokens, hex_string};
 use omgui_settings::app::Appearance;
 use std::fmt;
 
@@ -9,9 +9,9 @@ pub struct Field {
     pub source: String,
 }
 
-/// Inspect an active recipe without installing tokens or affecting normal theme resolution.
-pub fn inspect(set: &TokenSet, appearance: &Appearance, key: StyleKey, state: Interaction) -> Vec<Field> {
-    inspect_layers(set, &theme_chain(appearance.theme.as_str()), &appearance.overrides, key, state)
+/// Inspect a recipe using the same catalog that resolved the appearance.
+pub fn inspect(catalog: &ThemeCatalog, set: &TokenSet, appearance: &Appearance, key: StyleKey, state: Interaction) -> Vec<Field> {
+    inspect_layers(set, &catalog.theme_chain(appearance.theme.as_str()), &appearance.overrides, key, state)
 }
 
 #[derive(Clone, Copy)]
@@ -119,7 +119,7 @@ impl<'a> Dependencies<'a> {
     }
 }
 
-fn inspect_layers(set: &TokenSet, chain: &[UserTheme], overrides: &toml::Table, key: StyleKey, state: Interaction) -> Vec<Field> {
+fn inspect_layers(set: &TokenSet, chain: &[&UserTheme], overrides: &toml::Table, key: StyleKey, state: Interaction) -> Vec<Field> {
     let mut slots: Vec<_> = set.interaction_slots(key, state).map(|(key, state)| Slot { key, state, sources: [None; FIELDS.len()] }).collect();
     let builtin = Layer::Builtin(set.variant);
     let mut deps = Dependencies {

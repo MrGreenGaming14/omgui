@@ -21,7 +21,7 @@ Issue bodies historically named a tab like "Tai > GUI". The table below maps eac
 
 ## Historical design assumptions
 
-These assumptions were recorded during the design phase; they are historical and may not match the current codebase.
+These design assumptions are preserved for context from `a0bd80b3`. The current desktop uses Electron and React over headless Rust services; see [Architecture](../ARCHITECTURE.md).
 
 - Rust only. No TypeScript anywhere in this repo
 - UI is iced 0.14 (chosen over GPUI after building a mockup in each)

@@ -399,7 +399,7 @@ const modifierNames: Readonly<Record<string, KeyModifier>> = {
   ctrl: 'ctrl', shift: 'shift', alt: 'alt', cmd: 'meta', super: 'meta', logo: 'meta', primary: 'primary',
 };
 
-/** Parses a profile button shortcut such as `ctrl+shift+r` with the Rust app's key names. */
+/** Parses a profile button shortcut such as `ctrl+shift+r`. */
 export function parseShortcut(text: string): KeyChord | null {
   const parts = text.split('+').map(part => part.trim());
   const last = parts.pop();

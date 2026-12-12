@@ -2,7 +2,7 @@ import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
 import {createDetachedGestureGate} from './detachedGesture';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
@@ -211,6 +211,9 @@ async function start(): Promise<void> {
   }
   const dataDir = resolveDataDir();
   const layoutPath = join(dataDir, "electron-layout.json");
+  const backgroundFlag = join(dataDir, "electron-keep-running");
+  let background = existsSync(backgroundFlag);
+  let tray: Tray | undefined;
   let saved = Promise.resolve();
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
@@ -286,6 +289,7 @@ async function start(): Promise<void> {
 
   function beginQuit(): void {
     quitState = "stopping";
+    tray?.destroy();
     stopRefresh();
     sessionChanges.stop();
     void (async () => {
@@ -408,7 +412,7 @@ async function start(): Promise<void> {
     writeClipboard: text => clipboard.writeText(text),
   });
   registerRemoteShell(handle, native, dataDir);
-  // Start the peer node at launch, as the native app does, so peers can reach
+  // Start the peer node at launch so peers can reach
   // what this node shares before anyone opens a Peers tile.
   void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
 
@@ -515,6 +519,27 @@ async function start(): Promise<void> {
   });
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
   handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
+  handle(requests.backgroundMode, async () => {
+    await saved;
+    return background;
+  });
+  handle(requests.setBackgroundMode, (_window, enabled) => {
+    // Serialize the opt-in marker with layout saves so Quit waits for both.
+    const write = saved.then(async () => {
+      if (background === enabled) return;
+      if (enabled) {
+        await mkdir(dataDir, {recursive: true, mode: 0o700});
+        await (await open(backgroundFlag, 'wx', 0o600)).close();
+      } else {
+        await rm(backgroundFlag, {force: true});
+      }
+      background = enabled;
+      updateTray();
+    });
+    saved = write.catch(() => {});
+    return write;
+  });
+  handle(requests.quitApp, async () => app.quit());
   handle(requests.loadLayout, async () => {
     await saved;
     return loadLayout(layoutPath);
@@ -677,8 +702,18 @@ async function start(): Promise<void> {
     profiles.watchWindow(window);
     bindWindowTheme(window, false);
     bindProjectTools(window);
+    let dismissed = false;
+    window.on("show", () => { dismissed = false; });
     window.on("close", event => {
       if (quitState === "stopped" || closingApproved) return;
+      // Detached tiles are portals: destroying their opener also destroys them.
+      // Hiding keeps the same renderer, drafts and pending decisions alive.
+      if (quitState === "running" && (background || detached.size > 0)) {
+        event.preventDefault();
+        dismissed = true;
+        window.hide();
+        return;
+      }
       if (quitState === "stopping" || notesClose.request('close', id => sendNotesClose(window, id))) {
         event.preventDefault();
       }
@@ -779,6 +814,7 @@ async function start(): Promise<void> {
           child.on("closed", () => {
             detached.delete(tile);
             if (userTile && --detachedUserTiles === 0 && !contents.isDestroyed()) contents.setBackgroundThrottling(true);
+            if (dismissed && !background && !detached.size && quitState === "running") window.close();
           });
           return childContents;
         },
@@ -787,15 +823,36 @@ async function start(): Promise<void> {
     await window.loadURL(expectedURL);
   }
 
-  app.on("second-instance", () => {
+  function reopen() {
     if (quitState !== "running") return;
     if (!mainWindow) { void openWindow().catch(failStartup); return; }
     if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
     mainWindow.focus();
-  });
-  app.on("activate", () => {
-    if (!mainWindow && quitState === "running") void openWindow().catch(failStartup);
-  });
+  }
+  function updateTray() {
+    if (!background || quitState !== "running") {
+      tray?.destroy();
+      tray = undefined;
+      return;
+    }
+    try {
+      tray = new Tray(windowIcon ?? join(__dirname, "assets", "tray.png"));
+      tray.setToolTip("Oh My GUI");
+      tray.setContextMenu(Menu.buildFromTemplate([
+        {label: "Open Oh My GUI", click: reopen},
+        {label: "Quit", click: () => app.quit()},
+      ]));
+      tray.on("click", reopen);
+    } catch (error) {
+      tray?.destroy();
+      tray = undefined;
+      console.warn("Tray unavailable; launch Oh My GUI again to reopen it.", error);
+    }
+  }
+  app.on("second-instance", reopen);
+  app.on("activate", reopen);
+  updateTray();
   if (source && process.argv.includes('--omgui-fast-refresh')) await startRefresh();
   await openWindow();
 }

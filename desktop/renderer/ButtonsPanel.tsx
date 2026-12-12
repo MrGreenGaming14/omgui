@@ -42,8 +42,8 @@ interface ButtonDraft {
   bars: string[];
 }
 
-// Icon names the Rust app's button editor offers (`omgui_ui_kit::icons::Icon::NAMES`).
-const RUST_ICON_NAMES = [
+// Icon names supported by the profile button editor.
+const PROFILE_ICON_NAMES = [
   'arrow-up', 'bot', 'brain', 'check', 'chevron-down', 'chevron-left', 'chevron-right', 'chevron-up', 'circle-dot', 'cpu',
   'external-link', 'file-text', 'files', 'folder', 'gauge', 'git-compare', 'git-fork', 'globe', 'image', 'loader-circle',
   'mic', 'mic-off', 'monitor', 'paperclip', 'panel-right', 'panel-right-close', 'pin', 'plus', 'search', 'shield',
@@ -53,7 +53,7 @@ const RUST_ICON_NAMES = [
   'panels', 'layout',
 ];
 const NO_ICON = '';
-const iconOptions = [{value: NO_ICON, label: 'No icon'}, ...RUST_ICON_NAMES.map(name => ({value: name, label: name}))];
+const iconOptions = [{value: NO_ICON, label: 'No icon'}, ...PROFILE_ICON_NAMES.map(name => ({value: name, label: name}))];
 const placeOptions = (['topbar', 'composer', 'tile'] as const).map(value => ({value, label: BAR_PLACE_LABELS[value]}));
 
 function isPlace(value: string): value is ProfilePlace {
@@ -79,7 +79,7 @@ function createDraft(button: ProfileButton | null, bars: readonly ProfileBar[]):
   };
 }
 
-/** Mirrors the Rust editor's checks before the host validates the button again. */
+/** Check input before the host validates the button again. */
 function draftError(draft: ButtonDraft): string | undefined {
   if (!draft.label.trim()) return 'Enter a label.';
   if (!isValidControlId(draft.id.trim())) return 'Use only lowercase letters, digits and hyphens in the ID.';
@@ -94,7 +94,7 @@ interface ButtonsPanelProps {
   run: (button: ProfileButton) => void;
 }
 
-/** The Rust Buttons tile: runs the active profile's bars and edits its buttons and bars. */
+/** Runs the active profile's bars and edits its buttons and bars. */
 export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
   const {snapshot, error: loadError, loading} = useProfiles();
   const [busy, setBusy] = useState(false);

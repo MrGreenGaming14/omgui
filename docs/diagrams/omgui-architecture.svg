@@ -1,35 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1490" height="1150" viewBox="0 0 1490 1150" font-family="Helvetica, Arial, sans-serif">
 <defs><marker id="mui" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7e57c2"/></marker><marker id="hui" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1,1 L11,6 L1,11 z" fill="#fff" stroke="#7e57c2" stroke-width="1.3"/></marker><marker id="mctl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c26a00"/></marker><marker id="hctl" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1,1 L11,6 L1,11 z" fill="#fff" stroke="#c26a00" stroke-width="1.3"/></marker><marker id="mdata" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f8a70"/></marker><marker id="hdata" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1,1 L11,6 L1,11 z" fill="#fff" stroke="#1f8a70" stroke-width="1.3"/></marker><marker id="mport" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b6fb6"/></marker><marker id="hport" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1,1 L11,6 L1,11 z" fill="#fff" stroke="#3b6fb6" stroke-width="1.3"/></marker><marker id="mext" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4d8a2f"/></marker><marker id="hext" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1,1 L11,6 L1,11 z" fill="#fff" stroke="#4d8a2f" stroke-width="1.3"/></marker></defs>
 <rect width="1490" height="1150" fill="#fff"/>
-<text x="635" y="30" text-anchor="middle" font-size="19" font-weight="bold" fill="#1d1d1f">omgui — target architecture</text>
+<text x="635" y="30" text-anchor="middle" font-size="19" font-weight="bold" fill="#1d1d1f">omgui — desktop architecture</text>
 <rect x="535" y="46" width="200" height="40" rx="6" fill="#d9ecd0" stroke="#5a8f3c" stroke-width="1"/>
 <text x="635.0" y="70.0" text-anchor="middle" font-size="14" font-weight="bold" fill="#1d1d1f">User</text>
 <rect x="30" y="104" width="1210" height="1030" rx="6" fill="#fff" stroke="#3b6fb6" stroke-width="1.4"/>
 <rect x="30" y="104" width="1210" height="30" rx="6" fill="#dfeafb" stroke="#3b6fb6" stroke-width="1.4"/>
-<text x="45" y="124" font-size="14" font-weight="bold">omgui desktop app — omgui crate (composition root)</text>
+<text x="45" y="124" font-size="14" font-weight="bold">Electron desktop and headless Rust services</text>
 <rect x="55" y="148" width="1160" height="140" rx="4" fill="#fff" stroke="#9673a6" stroke-width="1.2"/>
 <rect x="55" y="148" width="1160" height="28" rx="4" fill="#ede4f5" stroke="#9673a6" stroke-width="1.2"/>
-<text x="67" y="167.0" font-size="13" font-weight="bold" fill="#1d1d1f">Presentation — display only  ·  omgui-ui-*</text>
+<text x="67" y="167.0" font-size="13" font-weight="bold" fill="#1d1d1f">React renderer  ·  desktop/renderer</text>
 <rect x="75" y="186" width="362" height="46" rx="6" fill="#ede4f5" stroke="#9673a6" stroke-width="1"/>
-<text x="256.0" y="205.0" text-anchor="middle" font-size="12.5" font-weight="normal" fill="#1d1d1f">Settings &amp; Configs screens</text>
-<text x="256.0" y="221.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">omgui-ui-settings</text>
+<text x="256.0" y="205.0" text-anchor="middle" font-size="12.5" font-weight="normal" fill="#1d1d1f">Settings &amp; Configs</text>
+<text x="256.0" y="221.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">Appearance · profiles · accounts</text>
 <rect x="457" y="186" width="362" height="46" rx="6" fill="#ede4f5" stroke="#9673a6" stroke-width="1"/>
 <text x="638.0" y="205.0" text-anchor="middle" font-size="12.5" font-weight="normal" fill="#1d1d1f">Session view &amp; composer</text>
-<text x="638.0" y="221.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">omgui-ui-session · omgui-ui-panel</text>
+<text x="638.0" y="221.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">Transcript · decisions · drafts</text>
 <rect x="839" y="186" width="362" height="46" rx="6" fill="#ede4f5" stroke="#9673a6" stroke-width="1"/>
-<text x="1020.0" y="205.0" text-anchor="middle" font-size="12.5" font-weight="normal" fill="#1d1d1f">Shell · terminal · surfaces</text>
-<text x="1020.0" y="221.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">omgui-ui-shell · ui-terminal · ui-surface</text>
+<text x="1020.0" y="205.0" text-anchor="middle" font-size="12.5" font-weight="normal" fill="#1d1d1f">Workspace</text>
+<text x="1020.0" y="221.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">Tiles · terminal · surfaces</text>
 <rect x="75" y="244" width="1126" height="32" rx="6" fill="#ede4f5" stroke="#9673a6" stroke-width="1"/>
-<text x="638.0" y="264.0" text-anchor="middle" font-size="12" font-weight="normal" fill="#1d1d1f">UI kit — widgets · style · theme  (omgui-ui-kit)</text>
+<text x="638.0" y="264.0" text-anchor="middle" font-size="12" font-weight="normal" fill="#1d1d1f">Theme tokens and recipes from omgui-theme · shared desktop types in desktop/shared</text>
 <rect x="55" y="306" width="1160" height="46" rx="6" fill="#dfeafb" stroke="#3b6fb6" stroke-width="1.8"/>
-<text x="635.0" y="325.0" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#1d1d1f">View API — omgui-view  ·  stable, versioned contract</text>
-<text x="635.0" y="341.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">view models · Intent enums · transcript reads the session DOM · media via decoder ports</text>
+<text x="635.0" y="325.0" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#1d1d1f">Preload bridge and Electron host · desktop/host</text>
+<text x="635.0" y="341.0" text-anchor="middle" font-size="11.0" font-weight="normal" fill="#555">IPC · window management · native calls through omgui-app-node</text>
 <rect x="590" y="376" width="300" height="612" rx="4" fill="#fff" stroke="#6b7c93" stroke-width="1.2"/>
 <rect x="590" y="376" width="300" height="28" rx="4" fill="#e8edf3" stroke="#6b7c93" stroke-width="1.2"/>
-<text x="602" y="395.0" font-size="13" font-weight="bold" fill="#1d1d1f">Feature controllers · omgui/areas</text>
+<text x="602" y="395.0" font-size="13" font-weight="bold" fill="#1d1d1f">Native bridge · omgui-app-node</text>
 <rect x="605" y="414" width="270" height="54" rx="6" fill="#e8edf3" stroke="#6b7c93" stroke-width="1"/>
-<text x="740.0" y="437.0" text-anchor="middle" font-size="12" font-weight="normal" fill="#1d1d1f">Ctx — shared context</text>
-<text x="740.0" y="453.0" text-anchor="middle" font-size="10.5" font-weight="normal" fill="#555">runtime · services · requests · Area trait</text>
+<text x="740.0" y="437.0" text-anchor="middle" font-size="12" font-weight="normal" fill="#1d1d1f">Node-API</text>
+<text x="740.0" y="453.0" text-anchor="middle" font-size="10.5" font-weight="normal" fill="#555">Commands · snapshots · events</text>
 <rect x="605" y="482" width="270" height="32" rx="6" fill="#e8edf3" stroke="#6b7c93" stroke-width="1"/>
 <text x="740.0" y="502.0" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#1d1d1f">surfaces</text>
 <text x="868" y="502.0" text-anchor="end" font-size="9.5" fill="#6b7c93">+ mcp</text>
@@ -59,7 +59,6 @@
 <rect x="605" y="922" width="270" height="32" rx="6" fill="#e8edf3" stroke="#6b7c93" stroke-width="1"/>
 <text x="740.0" y="942.0" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#1d1d1f">decisions</text>
 <text x="868" y="942.0" text-anchor="end" font-size="9.5" fill="#6b7c93">+ plan check</text>
-<text x="740" y="982" text-anchor="middle" font-size="10" fill="#6b7c93">each area: own folder + one AREAS entry — expected to change</text>
 <rect x="55" y="376" width="505" height="200" rx="4" fill="#fff" stroke="#2d8a6a" stroke-width="1.2"/>
 <rect x="55" y="376" width="505" height="28" rx="4" fill="#d6f1e8" stroke="#2d8a6a" stroke-width="1.2"/>
 <text x="67" y="395.0" font-size="13" font-weight="bold" fill="#1d1d1f">Central settings  ·  omgui-settings</text>
@@ -162,22 +161,22 @@
 <rect x="1195.55" y="802.0" width="72.9" height="15" rx="3" fill="#fff"/><text x="1232" y="813.0" text-anchor="middle" font-size="9" fill="#4d8a2f" font-weight="bold">stdio / RPC</text>
 <rect x="55" y="818" width="505" height="200" rx="4" fill="#fff" stroke="#d38b1f" stroke-width="1.2"/>
 <rect x="55" y="818" width="505" height="28" rx="4" fill="#fde7cf" stroke="#d38b1f" stroke-width="1.2"/>
-<text x="67" y="837.0" font-size="13" font-weight="bold" fill="#1d1d1f">Headless runtime  ·  no Iced</text>
+<text x="67" y="837.0" font-size="13" font-weight="bold" fill="#1d1d1f">Headless runtime  ·  omgui-app</text>
 <rect x="75" y="856" width="200" height="46" rx="6" fill="#fde7cf" stroke="#d38b1f" stroke-width="1"/>
-<text x="175.0" y="875.0" text-anchor="middle" font-size="12" font-weight="normal" fill="#1d1d1f">Session library</text>
-<text x="175.0" y="891.0" text-anchor="middle" font-size="10.5" font-weight="normal" fill="#555">+ live writer (omgui-session · omgui-bus)</text>
+<text x="175.0" y="875.0" text-anchor="middle" font-size="12" font-weight="normal" fill="#1d1d1f">Session library and writer</text>
+<text x="175.0" y="891.0" text-anchor="middle" font-size="10.5" font-weight="normal" fill="#555">omgui-session · omgui-bus</text>
 <rect x="75" y="916" width="200" height="32" rx="6" fill="#fde7cf" stroke="#d38b1f" stroke-width="1"/>
 <text x="175.0" y="936.0" text-anchor="middle" font-size="11.5" font-weight="normal" fill="#1d1d1f">Live feeds</text>
 <ellipse cx="420" cy="900" rx="125" ry="40" fill="#f8cecc" stroke="#b85450" stroke-width="1.4"/>
 <text x="420" y="896" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1d1d1f">Session lifecycle</text>
-<text x="420" y="912" text-anchor="middle" font-size="11.5" font-weight="normal" fill="#1d1d1f">omgui-runtime state machine</text>
+<text x="420" y="912" text-anchor="middle" font-size="11.5" font-weight="normal" fill="#1d1d1f">omgui-app</text>
 <path d="M295,890 L277,890" fill="none" stroke="#1f8a70" stroke-width="1.4"  marker-end="url(#mdata)"/>
 <path d="M175,902 L175,914" fill="none" stroke="#1f8a70" stroke-width="1.4"  marker-end="url(#mdata)"/>
 <path d="M275,932 L320,932 L335,920" fill="none" stroke="#1f8a70" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#mdata)"/>
 <path d="M603,905 L547,905" fill="none" stroke="#c26a00" stroke-width="1.4"  marker-end="url(#mctl)"/>
 <rect x="550.35" y="907" width="49.300000000000004" height="15" rx="3" fill="#fff"/><text x="575" y="918" text-anchor="middle" font-size="9" fill="#c26a00" font-weight="bold">Command</text>
 <path d="M530,878 L603,878" fill="none" stroke="#c26a00" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#mctl)"/>
-<rect x="541.5" y="861" width="67.0" height="15" rx="3" fill="#fff"/><text x="575" y="872" text-anchor="middle" font-size="9" fill="#c26a00" font-weight="bold">Transition</text>
+<rect x="553.3" y="861" width="43.400000000000006" height="15" rx="3" fill="#fff"/><text x="575" y="872" text-anchor="middle" font-size="9" fill="#c26a00" font-weight="bold">Events</text>
 <path d="M640,954 L640,962 L455,962 L455,941" fill="none" stroke="#c26a00" stroke-width="1.4"  marker-end="url(#mctl)"/>
 <rect x="502.9" y="951" width="114.2" height="15" rx="3" fill="#fff"/><text x="560" y="962" text-anchor="middle" font-size="9.5" fill="#c26a00" font-weight="bold">answer via session</text>
 <path d="M505,928 L505,1000 L1000,1000 L1000,956" fill="none" stroke="#c26a00" stroke-width="1.4"  marker-end="url(#mctl)"/>
@@ -203,13 +202,13 @@
 <path d="M55,209 L20,209 L20,66 L533,66" fill="none" stroke="#7e57c2" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#mui)"/>
 <g transform="translate(20,140) rotate(-90)"><rect x="-25.650000000000002" y="-8" width="51.300000000000004" height="15" rx="3" fill="#fff"/><text x="0" y="4" text-anchor="middle" font-size="11" font-weight="bold" fill="#7e57c2">renders</text></g>
 <path d="M400,306 L400,290" fill="none" stroke="#7e57c2" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#mui)"/>
-<rect x="303.55" y="288" width="72.9" height="15" rx="3" fill="#fff"/><text x="340" y="299" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">view models</text>
+<rect x="309.45" y="288" width="61.1" height="15" rx="3" fill="#fff"/><text x="340" y="299" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">snapshots</text>
 <path d="M870,290 L870,304" fill="none" stroke="#7e57c2" stroke-width="1.4"  marker-end="url(#mui)"/>
-<rect x="895.35" y="288" width="49.300000000000004" height="15" rx="3" fill="#fff"/><text x="920" y="299" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">intents</text>
+<rect x="895.35" y="288" width="49.300000000000004" height="15" rx="3" fill="#fff"/><text x="920" y="299" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">actions</text>
 <path d="M700,374 L700,354" fill="none" stroke="#7e57c2" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#mui)"/>
-<rect x="597.65" y="355" width="84.7" height="15" rx="3" fill="#fff"/><text x="640" y="366" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">project views</text>
+<rect x="615.35" y="355" width="49.300000000000004" height="15" rx="3" fill="#fff"/><text x="640" y="366" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">results</text>
 <path d="M780,354 L780,374" fill="none" stroke="#7e57c2" stroke-width="1.4"  marker-end="url(#mui)"/>
-<rect x="798.55" y="355" width="72.9" height="15" rx="3" fill="#fff"/><text x="835" y="366" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">map intents</text>
+<rect x="795.6" y="355" width="78.80000000000001" height="15" rx="3" fill="#fff"/><text x="835" y="366" text-anchor="middle" font-size="11" fill="#7e57c2" font-weight="bold">native calls</text>
 <rect x="1262" y="148" width="200" height="98" rx="6" fill="#fff" stroke="#ccc"/>
 <text x="1272" y="164" font-size="11" font-weight="bold" fill="#333">Arrows</text>
 <line x1="1272" y1="178" x2="1302" y2="178" stroke="#7e57c2" stroke-width="2"/><text x="1310" y="182" font-size="10.5" fill="#333">UI flow</text>

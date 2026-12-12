@@ -16,12 +16,8 @@ const cli: Record<string, {label: string; program: string}> = {
 
 export function harnessRecovery(choices: readonly HarnessChoice[]): Map<string, Recovery> {
   const rows = new Map<string, Recovery>();
-  for (const {id, unavailableReason} of choices) {
-    if (unavailableReason === null) continue;
-    // The native desktop has an executable editor; Electron's settings don't.
-    const reason = unavailableReason
-      .replace(/ Install (?:it|Claude Code) or select its executable in Harness settings\.$/, '')
-      .replace(/ or select a newer executable in Harness settings\.$/, '.');
+  for (const {id, unavailableReason: reason} of choices) {
+    if (reason === null) continue;
     const tool = Object.hasOwn(cli, id) ? cli[id] : undefined;
     if (tool) {
       rows.set(id, {label: tool.label, reason, executableKey: id,

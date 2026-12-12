@@ -25,7 +25,7 @@ function findPane(node: Tree, id: string): Pane | undefined {
   return findPane(node.first, id) ?? findPane(node.second, id);
 }
 
-/** The active tab of every visible pane, deduplicated like the Rust layout reports. */
+/** The active tab of every visible pane, without duplicates. */
 export function shownTileIds(layout: LayoutState | undefined): string[] {
   if (!layout) return [];
   if (layout.maximized !== null) {

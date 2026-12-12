@@ -118,7 +118,7 @@ function CompactMeters({peaks, stale = false}: {peaks: UsagePeaks; stale?: boole
   </HStack>;
 }
 
-// Same Lucide glyph (ISC) as the Rust sidebar.
+// Lucide glyph (ISC).
 function GaugeIcon(props: SVGProps<SVGSVGElement>) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" {...props}>
     <path d="m12 14 4-4M3.34 19a10 10 0 1 1 17.32 0" />

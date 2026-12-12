@@ -1,5 +1,5 @@
 use crate::contrast::{Rgb, luminance, over, ratio};
-use iced::Color;
+use crate::model::Color;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use std::io::Cursor;
 use std::path::Path;

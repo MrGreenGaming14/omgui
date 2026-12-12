@@ -16,6 +16,18 @@ test('exposes desktop privileges only to the expected top-level renderer documen
   }
 });
 
+test('background mode and Quit require user activation and reject unexpected arguments', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => {});
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => active);
+  await assert.rejects(api.setBackgroundMode(true), /user gesture/);
+  await assert.rejects(api.quitApp(), /user gesture/);
+  active = true;
+  await assert.rejects(Reflect.apply(api.setBackgroundMode, undefined, ['false']), /Invalid background mode/);
+  await assert.rejects(Reflect.apply(api.quitApp, undefined, [true]), /expects 0 arguments/);
+  assert.equal(invoke.mock.callCount(), 0);
+});
+
 test('Fast Refresh requires a gesture and never accepts a renderer-supplied server or path', async () => {
   const invoke = mock.fn(async () => {});
   let active = false;

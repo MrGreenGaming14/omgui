@@ -1,6 +1,8 @@
 
 # Refactor plan for omp-gui: target architecture and execution plan
 
+> **Historical plan, preserved at `a0bd80b3`.** The paths, constraints, commands and budgets below describe an earlier Rust GUI refactor, not the current build. For the Electron renderer, host and headless Rust services, follow [Architecture](ARCHITECTURE.md).
+
 ## Summary
 
 I measured the workspace with `find crates -name '*.rs' | xargs cat | wc -l`. It is **162,183 lines across 52 crates**, and every count in this plan uses that same method.

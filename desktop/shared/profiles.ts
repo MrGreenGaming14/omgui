@@ -276,7 +276,7 @@ function parseAxis(value: unknown): 'row' | 'column' {
   throw new TypeError('Invalid layout axis');
 }
 
-// The Rust app may store ratios dragged past the Electron limits, so finite ratios are clamped.
+// Stored ratios can exceed the drag limits, so finite ratios are clamped.
 function parseRatio(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value >= 1) {
     throw new TypeError('Invalid layout ratio');
