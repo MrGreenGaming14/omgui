@@ -1,4 +1,4 @@
-import type {Request} from './ipc';
+import {requestsFor} from './request';
 
 export const MAX_RULE_BYTES = 256 * 1024;
 export const CHAT_LINE_LENGTH_MIN = 20;
@@ -17,8 +17,9 @@ export interface PreferencesDocument {text: string; revision: string | null}
 export interface RuleEdit {key: DocumentKey; revision: string | null; text: string | null}
 export interface PreferencesProject {token: string; label: string}
 export interface Selectors {candidates: string[]; fallbacks: string[]}
-export interface ModelRole extends Selectors {role: string}
-export interface ModelRoleEdit {role: string; before: Selectors; after: Selectors}
+export type ModelRole = ({role: string} & Selectors) | {role: string; error: string};
+export interface RoleInventory {target: string; revision: string; roles: ModelRole[]}
+export interface ModelRoleEdit {target: string; role: string; before: Selectors; after: Selectors}
 
 export type BusySendMode = 'queue' | 'steer';
 
@@ -82,7 +83,7 @@ export interface PreferencesApi {
   preferencesDocuments(project: string | null, tab: DocumentTab): Promise<DocumentRow[]>;
   preferencesReadDocument(project: string | null, key: DocumentKey): Promise<PreferencesDocument>;
   preferencesEditRule(project: string | null, edit: RuleEdit): Promise<PreferencesDocument | null>;
-  preferencesModelRoles(): Promise<ModelRole[]>;
+  preferencesModelRoles(revision: string | null): Promise<RoleInventory | null>;
   preferencesEditModelRole(edit: ModelRoleEdit): Promise<void>;
   preferencesTools(): Promise<ConfiguredTools>;
   preferencesSettings(): Promise<PreferencesSettings>;
@@ -91,12 +92,7 @@ export interface PreferencesApi {
 
 const utf8 = new TextEncoder();
 
-function request<Args extends unknown[]>(name: keyof PreferencesApi, arity: number, parse: (args: readonly unknown[]) => Args): Request<Args> {
-  return {channel: `omgui:${name}`, parse(args) {
-    if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
-    return parse(args);
-  }};
-}
+const request = requestsFor<PreferencesApi>();
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid preferences argument');
@@ -132,13 +128,17 @@ function documentKey(value: unknown): DocumentKey {
   return {kind, scope, name};
 }
 
+function revisionOf(value: unknown, kind: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length !== 64 || /[^\da-f]/.test(value)) throw new TypeError(`Invalid ${kind} revision`);
+  return value;
+}
+
 function parseRuleEdit(value: unknown): RuleEdit {
-  const {key, revision, text} = record(value);
+  const {key, revision: rawRevision, text} = record(value);
   const parsed = documentKey(key);
   if (parsed.kind !== 'instructions' && parsed.kind !== 'rules') throw new TypeError('Only rules may be edited');
-  if (revision !== null && (typeof revision !== 'string' || revision.length !== 64 || /[^\da-f]/.test(revision))) {
-    throw new TypeError('Invalid rule revision');
-  }
+  const revision = revisionOf(rawRevision, 'rule');
   if (text !== null && (typeof text !== 'string' || text.includes('\0') || text.length > MAX_RULE_BYTES || utf8.encode(text).length > MAX_RULE_BYTES)) {
     throw new TypeError('Rule text must be at most 256 KiB and contain no NUL');
   }
@@ -168,8 +168,9 @@ function selectors(value: unknown): Selectors {
 }
 
 function modelRoleEdit(value: unknown): ModelRoleEdit {
-  const {role, before, after} = record(value);
-  return {role: identifier(role), before: selectors(before), after: selectors(after)};
+  const {target, role, before, after} = record(value);
+  if (typeof target !== 'string' || target.length !== 64 || /[^\da-f]/.test(target)) throw new TypeError('Invalid model role target');
+  return {target, role: identifier(role), before: selectors(before), after: selectors(after)};
 }
 
 function glowColor(value: unknown): value is string {
@@ -241,7 +242,7 @@ export const preferencesRequests = {
   preferencesDocuments: request('preferencesDocuments', 2, ([project, kind]): [string | null, DocumentTab] => [token(project), tab(kind)]),
   preferencesReadDocument: request('preferencesReadDocument', 2, ([project, key]): [string | null, DocumentKey] => [token(project), documentKey(key)]),
   preferencesEditRule: request('preferencesEditRule', 2, ([project, edit]): [string | null, RuleEdit] => [token(project), parseRuleEdit(edit)]),
-  preferencesModelRoles: request('preferencesModelRoles', 0, (): [] => []),
+  preferencesModelRoles: request('preferencesModelRoles', 1, ([revision]): [string | null] => [revisionOf(revision, 'model role')]),
   preferencesEditModelRole: request('preferencesEditModelRole', 1, ([edit]): [ModelRoleEdit] => [modelRoleEdit(edit)]),
   preferencesTools: request('preferencesTools', 0, (): [] => []),
   preferencesSettings: request('preferencesSettings', 0, (): [] => []),
