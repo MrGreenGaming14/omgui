@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -614,18 +615,52 @@ impl SpawnOptions {
     }
 }
 
+// OMP 19.4.4 prints describePendingToolCalls() to stderr before ready. Its
+// unescaped command lines and paths can span lines and imitate the footer.
+// Once recognized, no later stderr from this process can be safely retained.
+fn resume_stderr(events: &mpsc::Sender<Incoming>) -> impl FnMut(&[u8]) -> bool + Send + 'static {
+    let mut notify = Some(events.downgrade());
+    move |line| {
+        if notify.is_none() { return false; }
+        let line = line.trim_ascii();
+        let line = line.strip_prefix(b"\x1b[33m").unwrap_or(line);
+        let Some(rest) = line.strip_prefix(b"Previous session ended while ") else { return true };
+        let count = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if count == 0 || !(rest[count..].starts_with(b" tool call remained pending: ")
+            || rest[count..].starts_with(b" tool calls remained pending: ")) { return true; }
+        if let Some(events) = notify.take().and_then(|events| events.upgrade()) {
+            let notice = Incoming::Event(Event::Notice {
+                level: "warning".into(), source: Some("recovery".into()),
+                message: "OMP reported pending tool calls from the previous session. They may have run without recording results. OMGUI did not resubmit them. Check the transcript and any changes before retrying.".into(),
+            });
+            // Never block stderr behind the startup queue. At most one
+            // recovery notice per process can wait for a reader.
+            if let Err(mpsc::error::TrySendError::Full(notice)) = events.try_send(notice) {
+                tokio::spawn(async move { let _ = events.send(notice).await; });
+            }
+        }
+        false
+    }
+}
+
 struct OmpInbound {
     audio: broadcast::Sender<AudioEvent>,
     events: mpsc::Sender<Incoming>,
     ready: Mutex<Option<oneshot::Sender<Ready>>>,
     tools: Vec<ToolSpec>,
     ctx: CallCtx,
+    resume_hold: Option<Arc<AtomicBool>>,
     #[cfg(unix)]
     launcher_exited: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 #[async_trait]
 impl Inbound for OmpInbound {
+    fn reject_request(&self, method: &str) -> Option<RpcError> {
+        (method == "host_tool_call" && self.resume_hold.as_ref().is_some_and(|hold| hold.load(Ordering::Acquire)))
+            .then(|| RpcError::Protocol("OMGUI will not run a host tool while reopening a session. Check the prior result before starting new work.".into()))
+    }
+
     async fn on_request(&self, method: &str, mut params: Value) -> Result<Value> {
         if method != "host_tool_call" {
             return Err(RpcError::Protocol("this host serves no URI schemes".to_owned()));
@@ -685,6 +720,7 @@ struct Inner {
     rpc: StdioRpc<OmpFrames>,
     ready: Ready,
     audio: broadcast::Sender<AudioEvent>,
+    resume_hold: Option<Arc<AtomicBool>>,
     #[cfg(unix)]
     launcher: Option<super::jam::Launcher>,
 }
@@ -731,18 +767,30 @@ impl RpcClient {
             }
             None => (None, None),
         };
+        // --resume opens history. It is not the RPC `resume` command and
+        // does not authorize starting new work or replaying a host call.
+        let resume_hold = (!opts.host_tools.is_empty() && opts.args.iter().any(|arg| arg == "--resume"))
+            .then(|| Arc::new(AtomicBool::new(true)));
+        let keep_stderr = resume_stderr(&events);
         let inbound = OmpInbound {
             audio: audio.clone(), events, ready: Mutex::new(Some(ready_tx)), tools: opts.host_tools, ctx: opts.ctx.clone(),
+            resume_hold: resume_hold.clone(),
             #[cfg(unix)]
             launcher_exited: Mutex::new(launcher_exited),
         };
         let owner = if opts.ctx.session_id.is_empty() { Owner::Job("OMP RPC".into()) } else { Owner::Session(opts.ctx.session_id.clone()) };
         track_tokio(&mut command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
-        let rpc = StdioRpc::spawn_with_classifier(command, OmpFrames::default(), Arc::new(inbound), OmpFrames::classify_with_pending)
+        let rpc = StdioRpc::spawn_with_classifier(command, OmpFrames::default(), Arc::new(inbound), OmpFrames::classify_with_pending, keep_stderr)
             .map_err(|error| fail("spawn", error))?;
-        let ready = match tokio::time::timeout(opts.ready_timeout, ready_rx).await {
+        let ready = match tokio::time::timeout(opts.ready_timeout, async {
+            tokio::select! {
+                biased;
+                Ok(ready) = ready_rx => Ok(ready),
+                error = rpc.closed() => Err(error),
+            }
+        }).await {
             Ok(Ok(ready)) => ready,
-            Ok(Err(_)) => return Err(fail("ready", rpc.closed().await)),
+            Ok(Err(error)) => return Err(fail("ready", error)),
             Err(_) => {
                 rpc.kill();
                 return Err(fail("ready", RpcError::StartTimeout(opts.ready_timeout)));
@@ -759,7 +807,7 @@ impl RpcClient {
             None => None,
         };
         let client = RpcClient { inner: Arc::new(Inner {
-            rpc, ready, audio,
+            rpc, ready, audio, resume_hold,
             #[cfg(unix)]
             launcher,
         }) };
@@ -840,8 +888,20 @@ impl RpcClient {
         format!("{PROMPT_ID_PREFIX}{}", self.inner.rpc.next_id())
     }
 
+    fn begin_work(&self) {
+        if let Some(hold) = &self.inner.resume_hold { hold.store(false, Ordering::Release); }
+    }
+
+    fn allow_turn(&self, command: &Command) {
+        if matches!(command, Command::Prompt { .. } | Command::Steer { .. } | Command::LiveStart { .. }
+            | Command::LiveConnect { .. } | Command::Goal { op: GoalOp::Create { .. } | GoalOp::Resume }) {
+            self.begin_work();
+        }
+    }
+
     pub(super) fn send_prompt_as(&self, id: &str, message: String, images: Vec<ImageContent>, streaming_behavior: Option<&'static str>) -> Result<()> {
         let frame = serde_json::to_value(Command::Prompt { message, images, streaming_behavior })?;
+        self.begin_work();
         self.inner.rpc.send(&rpc::v1_command(Some(&json!(id)), "prompt", frame))
     }
 
@@ -852,6 +912,7 @@ impl RpcClient {
     pub(super) fn begin_request_as(&self, id: String, command: Command) -> Result<impl Future<Output = Result<Value>> + use<>> {
         let frame = serde_json::to_value(&command)?;
         let method = frame["type"].as_str().unwrap_or_default().to_owned();
+        self.allow_turn(&command);
         self.inner.rpc.begin_request_as(Value::String(id), &method, frame)
     }
 
@@ -860,7 +921,9 @@ impl RpcClient {
     }
 
     pub fn send(&self, command: Command) -> Result<()> {
-        self.inner.rpc.send(&serde_json::to_value(&command)?)
+        let frame = serde_json::to_value(&command)?;
+        self.allow_turn(&command);
+        self.inner.rpc.send(&frame)
     }
 
     pub fn respond_ui(&self, response: &UiResponse) -> Result<()> {
