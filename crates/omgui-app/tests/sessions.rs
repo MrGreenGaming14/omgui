@@ -601,6 +601,48 @@ async fn a_paused_denial_preserves_the_next_ready_position_of_an_unsubmitted_tur
 }
 
 #[tokio::test]
+async fn a_plan_retry_after_advisor_selection_precedes_the_next_ready_turn() {
+    use omgui_core::{Draft, Role};
+    use omgui_settings::app::SessionHook;
+    use TurnStatus::{Cancelled, Done, Running};
+    for before in [0, 4095, 4096] {
+        let (data, app) = application();
+        app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
+        let id = "advisor-retry";
+        let mut feed = app.subscribe();
+        app.start("scripted", plan_config(&data, id, Some(SessionMode::Plan))).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+        }).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+        let filler = turn(Cancelled);
+        for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
+        let a = turn(Running);
+        let m = message(a, "A1");
+        // The status review sees a blank message. Restore it synchronously
+        // during advisor selection, before the binding consumes A2's retry.
+        let restore = writer.clone();
+        let once = std::sync::Once::new();
+        app.configure_session_services(data.path().into(), Arc::new(move |_| {
+            once.call_once(|| { restore.commit(Draft::set_text(m, "A3")).unwrap(); });
+            (Arc::new(|_, _| Box::pin(async { Ok("reviewed".into()) })), None)
+        }));
+        writer.commit(Draft::set(a, attr::STATUS, Done)).unwrap();
+        writer.commit(Draft::set_text(m, "A2")).unwrap();
+        message(turn(Done), "B");
+        writer.commit(Draft::set_text(m, "")).unwrap();
+        let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+        assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A3");
+        approve_plan(&app, id, review).await;
+        assert_eq!(app.snapshot(id).unwrap().iter().filter(|n| n.is_user_message() && n.text.ends_with("\n\nA3")).count(), 1);
+        app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;

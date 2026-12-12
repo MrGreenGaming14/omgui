@@ -36,8 +36,14 @@ pub struct SessionWriter {
     inner: Mutex<Inner>,
 }
 
-// None prunes retired observers on rebind even if the journal has been idle.
-type Observer = Box<dyn FnMut(Option<(&Dom, &Patch)>) -> bool + Send>;
+enum Observation<'a> {
+    Prune,
+    Single(&'a Dom, &'a Patch),
+    Stage(&'a Dom, &'a Patch),
+    Finish(&'a [Patch]),
+}
+
+type Observer = Box<dyn FnMut(Observation<'_>) -> bool + Send>;
 
 /// Single-consumer projection. Never expose a watch borrow to code that might
 /// take the writer lock: publication holds that lock while updating the batch.
@@ -97,17 +103,39 @@ impl SessionWriter {
         (inner.dom.clone(), Subscription { queue })
     }
 
-    /// Take a seed and start the next batch at the same revision. Both functions
-    /// run under the writer lock; keep the projection bounded and nonblocking.
-    pub fn watch<S, T: Default + Send + 'static>(&self, seed: fn(&Dom) -> S, apply: fn(&mut T, &Dom, &Patch)) -> (S, Changes<T>) {
+    /// Seed and subscribe at one revision. `project` must be pure: it reads each
+    /// intermediate DOM during validation. Only committed patches reach `apply`.
+    /// All three functions run under the writer lock and must not block.
+    pub fn watch<S, T: Default + Send + 'static, E: Send + 'static>(&self, seed: fn(&Dom) -> S,
+        project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &Patch, Option<E>)) -> (S, Changes<T>)
+    {
         let mut inner = self.inner.locked();
         let (tx, rx) = watch::channel(Mutex::<T>::default());
         if !inner.closed {
-            inner.observers.retain_mut(|observe| observe(None));
-            inner.observers.push(Box::new(move |commit| {
+            inner.observers.retain_mut(|observe| observe(Observation::Prune));
+            let mut staged = Vec::new();
+            inner.observers.push(Box::new(move |observation| {
                 if tx.is_closed() { return false; }
-                if let Some((dom, patch)) = commit {
-                    tx.send_modify(|batch| apply(batch.get_mut().unwrap_or_else(PoisonError::into_inner), dom, patch));
+                match observation {
+                    Observation::Prune => {}
+                    Observation::Single(dom, patch) => {
+                        let event = project(dom, patch);
+                        tx.send_modify(|batch| apply(batch.get_mut().unwrap_or_else(PoisonError::into_inner), patch, event));
+                    }
+                    Observation::Stage(dom, patch) => {
+                        if let Some(event) = project(dom, patch) { staged.push((patch.seq, event)); }
+                    }
+                    Observation::Finish([]) => staged = Vec::new(),
+                    Observation::Finish(patches) => {
+                        let mut events = std::mem::take(&mut staged).into_iter().peekable();
+                        tx.send_modify(|batch| {
+                            let batch = batch.get_mut().unwrap_or_else(PoisonError::into_inner);
+                            for patch in patches {
+                                let event = events.next_if(|(seq, _)| *seq == patch.seq);
+                                apply(batch, patch, event.map(|(_, event)| event));
+                            }
+                        });
+                    }
                 }
                 true
             }));
@@ -136,25 +164,23 @@ impl SessionWriter {
         let mut inner = self.writable()?;
         inner.check_revision(Some(revision))?;
         let mut dom = inner.dom.clone();
-        let patches = drafts.into_iter()
-            .map(|draft| dom.commit(draft, omgui_util::time::now_ms()))
-            .collect::<Result<Vec<_>>>()?;
-        if patches.is_empty() { return Ok(()); }
-        inner.persist.append_batch(&patches).context("journal batch write")?;
-        inner.persist.applied(&dom);
-        // Observers need the DOM at each patch, but nothing may escape before
-        // the atomic append succeeds. Advance the old DOM only for watched
-        // intermediate revisions; the validated DOM supplies the final one.
-        let mut patches = patches.into_iter();
-        let last = patches.next_back().expect("nonempty batch");
-        for patch in patches {
-            if !inner.observers.is_empty() {
-                inner.dom.apply(&patch).expect("batch validated against this revision");
+        let result = drafts.into_iter().map(|draft| {
+            let patch = dom.commit(draft, omgui_util::time::now_ms())?;
+            inner.observers.retain_mut(|observe| observe(Observation::Stage(&dom, &patch)));
+            Ok(patch)
+        }).collect::<Result<Vec<_>>>().and_then(|patches| {
+            if !patches.is_empty() {
+                inner.persist.append_batch(&patches).context("journal batch write")?;
+                inner.persist.applied(&dom);
+                inner.dom = dom;
             }
-            inner.publish(patch);
-        }
-        inner.dom = dom;
-        inner.publish(last);
+            Ok(patches)
+        });
+        // An empty slice discards staged facts without touching pending changes.
+        let committed = result.as_deref().unwrap_or_default();
+        inner.observers.retain_mut(|observe| observe(Observation::Finish(committed)));
+        let patches = result?;
+        for patch in patches { inner.publish(patch); }
         Ok(())
     }
 
@@ -197,6 +223,7 @@ impl Inner {
         self.persist.append(&patch).context("journal write")?;
         self.dom.apply(&patch)?;
         self.persist.applied(&self.dom);
+        self.observers.retain_mut(|observe| observe(Observation::Single(&self.dom, &patch)));
         Ok(self.publish(patch))
     }
 
@@ -204,7 +231,6 @@ impl Inner {
         if !self.projection_neutral.is_some_and(|is_neutral| is_neutral(&patch)) {
             self.projection_revision = patch.seq;
         }
-        self.observers.retain_mut(|observe| observe(Some((&self.dom, &patch))));
         if self.subs.is_empty() { return patch; }
         let shared = Arc::new(patch);
         self.subs.retain(|queue| queue.push(&shared));

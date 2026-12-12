@@ -205,8 +205,8 @@ async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches
     let (_dir, store, _) = store(0, &[]);
     let writer = journal_writer(Arc::new(store.open("s").unwrap()));
     for i in 0..3 { writer.commit(draft(i)).unwrap(); }
-    let (seed, mut changes) = writer.watch(Dom::seq, |seqs: &mut Vec<u64>, dom, patch| {
-        assert_eq!(dom.seq(), patch.seq);
+    let (seed, mut changes) = writer.watch(Dom::seq, |dom, _| Some(dom.seq()), |seqs: &mut Vec<u64>, patch, seq| {
+        assert_eq!(seq, Some(patch.seq));
         seqs.push(patch.seq);
     });
     let (mut replica, mut peer) = writer.subscribe(Policy::every_patch(4));
@@ -223,6 +223,31 @@ async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches
         replica.apply(&patch).unwrap();
     }
     assert_eq!(replica, writer.with_dom(Dom::clone));
+}
+
+#[tokio::test]
+async fn failed_batches_leave_pending_projections_and_peer_history_untouched() {
+    let (_dir, store, _) = store(0, &[]);
+    let journal = Arc::new(store.open("s").unwrap());
+    let writer = journal_writer(journal.clone());
+    for i in 0..3 { writer.commit(draft(i)).unwrap(); }
+    let (_, mut peer) = writer.subscribe(Policy::every_patch(8));
+    let (_, mut changes) = writer.watch(Dom::seq, |dom, _| Some(dom.get(MSG)?.text.clone()),
+        |texts: &mut Vec<String>, _, text| texts.extend(text));
+    writer.commit(Draft::append(MSG, "kept")).unwrap();
+    assert_eq!(writer.commit_batch_if_revision(4, [draft(4), Draft::remove(NodeId(99))]).unwrap_err().code, Errc::NotFound);
+    writer.commit_batch_if_revision(4, [Draft::append(MSG, "!")]).unwrap();
+    assert_eq!(changes.recv().await.unwrap(), ["kept", "kept!"]);
+    journal.close().unwrap();
+    assert_eq!(writer.commit_batch_if_revision(5, [draft(5), draft(6)]).unwrap_err().code, Errc::Closed);
+    assert_eq!(writer.with_dom_and_projection_revision(|dom, seq| (dom.seq(), seq)), (5, 5));
+    assert_eq!(store.read("s").unwrap(), writer.with_dom(Dom::clone));
+    for seq in [4, 5] {
+        assert!(matches!(peer.try_recv(), Some(Event::Patch(p)) if p.seq == seq));
+    }
+    assert!(peer.try_recv().is_none());
+    writer.close();
+    assert!(changes.recv().await.is_none());
 }
 
 #[test]
