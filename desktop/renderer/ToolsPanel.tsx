@@ -64,13 +64,38 @@ function ProviderDetails({details}: {details: ProviderStatus[]}) {
 type RefreshBatch = Map<string, Promise<[ToolsSnapshot, HostPrompt[]]>>;
 const toolsViews = new Set<(batch: RefreshBatch) => Promise<void>>();
 
+// A focus or visibility change supersedes the pending poll.
+function watchTools(load: (quiet: boolean) => Promise<void>, initial = true) {
+  let timer: number | undefined;
+  let generation = 0;
+  async function refresh(quiet: boolean) {
+    const current = ++generation;
+    window.clearTimeout(timer);
+    if (document.hidden) return;
+    await load(quiet);
+    if (current === generation && !document.hidden) schedule();
+  }
+  const schedule = () => { timer = window.setTimeout(() => void refresh(true), TOOLS_REFRESH_MS); };
+  const reload = () => void refresh(false);
+  window.addEventListener('focus', reload);
+  document.addEventListener('visibilitychange', reload);
+  if (initial) reload();
+  else schedule();
+  return () => {
+    generation++;
+    window.clearTimeout(timer);
+    window.removeEventListener('focus', reload);
+    document.removeEventListener('visibilitychange', reload);
+  };
+}
+
 function useToolChange() {
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
 
-  async function change(commit: () => Promise<void | 'unchanged'>) {
+  async function run(operation: () => Promise<void>) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -78,10 +103,7 @@ function useToolChange() {
     setNotice(undefined);
     try {
       // Start IPC in the input event. A declined review or invalid form keeps its draft.
-      if (await commit() === 'unchanged' || !toolsViews.size) return;
-      // Never reuse a read started before this write, even if it is still in flight.
-      const batch: RefreshBatch = new Map();
-      await Promise.all(Array.from(toolsViews, refresh => refresh(batch)));
+      await operation();
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -89,7 +111,15 @@ function useToolChange() {
       setBusy(false);
     }
   }
-  return {busy, error, notice, setError, setNotice, change};
+  function change(commit: () => Promise<void | 'unchanged'>) {
+    return run(async () => {
+      if (await commit() === 'unchanged' || !toolsViews.size) return;
+      // Never reuse a read started before this write, even if it is still in flight.
+      const batch: RefreshBatch = new Map();
+      await Promise.all(Array.from(toolsViews, refresh => refresh(batch)));
+    });
+  }
+  return {busy, error, notice, setError, setNotice, run, change};
 }
 
 /** One tool with its per-project switch; toggling records the choice in the app config. */
@@ -132,8 +162,8 @@ function ServerTools({server, onToggle, busy}: {server: ServerRow; onToggle: (to
  */
 let sandboxState: Load<SandboxSnapshot> = {};
 let sandboxPending: Promise<void> | undefined;
-let sandboxRevision = 0;
 const sandboxListeners = new Set<() => void>();
+let stopSandbox: () => void;
 
 function publishSandbox(next: Load<SandboxSnapshot>) {
   sandboxState = next;
@@ -142,31 +172,26 @@ function publishSandbox(next: Load<SandboxSnapshot>) {
 
 function subscribeSandbox(notify: () => void) {
   sandboxListeners.add(notify);
-  return () => { sandboxListeners.delete(notify); };
+  if (sandboxListeners.size === 1) {
+    // Runs appear as they start and finish; polling the snapshot never re-probes the providers.
+    stopSandbox = watchTools(() => fetchSandbox('poll').catch(() => {}), false);
+  }
+  return () => {
+    sandboxListeners.delete(notify);
+    if (!sandboxListeners.size) stopSandbox();
+  };
 }
 
-function fetchSandbox(recheck: boolean): Promise<void> {
-  if (sandboxPending) return recheck ? sandboxPending.catch(() => undefined).then(() => fetchSandbox(true)) : sandboxPending;
-  const revision = sandboxRevision;
-  const pending = window.omgui.sandboxSnapshot(recheck).then(value => {
-    if (revision === sandboxRevision) publishSandbox({value});
-  }, cause => {
-    if (revision === sandboxRevision) publishSandbox({...sandboxState, error: String(cause)});
+function fetchSandbox(mode: 'poll' | 'reload' | 'recheck'): Promise<void> {
+  if (sandboxPending) {
+    if (mode === 'poll') return sandboxPending;
+    return sandboxPending.catch(() => undefined).then(() => fetchSandbox(mode));
+  }
+  sandboxPending = window.omgui.sandboxSnapshot(mode === 'recheck').then(value => publishSandbox({value}), cause => {
+    publishSandbox({...sandboxState, error: String(cause)});
     throw cause;
-  }).finally(() => {
-    if (sandboxPending === pending) sandboxPending = undefined;
-  });
-  sandboxPending = pending;
-  return pending;
-}
-
-async function saveSandbox(settings: SandboxSettings): Promise<boolean> {
-  const value = await window.omgui.sandboxSave(settings);
-  if (!value) return false;
-  // A poll that began before this save may still resolve with the previous settings.
-  sandboxRevision++;
-  publishSandbox({value});
-  return true;
+  }).finally(() => { sandboxPending = undefined; });
+  return sandboxPending;
 }
 
 function useSandbox(detached: boolean): Load<SandboxSnapshot> {
@@ -178,19 +203,7 @@ function useSandbox(detached: boolean): Load<SandboxSnapshot> {
     // A tile that opens with a snapshot already in the store shows it without another probe;
     // showing or detaching the tile later reloads it, and concurrent mounts share one request.
     if (initial && (sandboxState.value || sandboxState.error)) return;
-    void fetchSandbox(false).catch(() => {});
-  }, [detached]);
-  useEffect(() => {
-    // Runs appear as they start and finish; polling the snapshot never re-probes the providers.
-    const reload = () => { if (!document.hidden) void fetchSandbox(false).catch(() => {}); };
-    const timer = window.setInterval(reload, TOOLS_REFRESH_MS);
-    window.addEventListener('focus', reload);
-    document.addEventListener('visibilitychange', reload);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', reload);
-      document.removeEventListener('visibilitychange', reload);
-    };
+    void fetchSandbox('poll').catch(() => {});
   }, [detached]);
   return snapshot;
 }
@@ -227,21 +240,19 @@ const GUEST_FIELDS = [
 /** Saved sandbox settings and the providers this machine can actually run. */
 export function SandboxPanel({detached = false}: {detached?: boolean}) {
   const snapshot = useSandbox(detached);
-  const [draft, setDraft] = useState<SandboxSettings | undefined>(() => sandboxState.value?.settings);
-  const [dirty, setDirty] = useState(false);
+  const [edit, setEdit] = useState<Pick<SandboxSnapshot, 'settings' | 'revision'>>();
+  const proposal = edit ?? snapshot.value;
+  const draft = proposal?.settings;
   const [host, setHost] = useState('');
   const [pathError, setPathError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const [error, setError] = useState<string>();
+  const {busy, notice, error, setNotice, setError, run} = useToolChange();
   const [selected, setSelected] = useState<number>();
   const [detail, setDetail] = useState<Load<SandboxRunDetail>>({});
   const [applying, setApplying] = useState(false);
 
-  useEffect(() => {
-    if (dirty || !snapshot.value) return;
-    setDraft(snapshot.value.settings);
-  }, [snapshot.value, dirty]);
+  function update(fields: Partial<SandboxSettings>) {
+    if (proposal) setEdit({revision: proposal.revision, settings: {...proposal.settings, ...fields}});
+  }
 
   const selectedState = snapshot.value?.runs.find(run => run.run === selected)?.state;
   // A run pruned from the native board has no result left to show.
@@ -276,7 +287,7 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
       } else {
         setNotice('The sandbox patch was not applied.');
       }
-      await fetchSandbox(false);
+      await fetchSandbox('reload');
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -284,38 +295,27 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
     }
   }
 
-  async function check() {
-    if (busy) return;
-    setBusy(true);
-    setNotice(undefined);
-    setError(undefined);
-    try {
-      await fetchSandbox(true);
+  function check() {
+    void run(async () => {
+      await fetchSandbox('recheck');
       setNotice('Sandbox status checked.');
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
-  async function save() {
-    if (busy || !draft) return;
-    setBusy(true);
-    setNotice(undefined);
-    setError(undefined);
-    try {
-      if (await saveSandbox({...draft, dockerImage: draft.dockerImage.trim()})) {
-        setDirty(false);
-        setNotice('Sandbox settings saved.');
-      } else {
+  function save() {
+    if (!proposal) return;
+    const {settings, revision} = proposal;
+    void run(async () => {
+      if (!await window.omgui.sandboxSave({...settings, dockerImage: settings.dockerImage.trim()}, revision)) {
         setNotice('Sandbox settings were not saved.');
+        return;
       }
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+      setNotice('Sandbox settings saved.');
+      // A poll that began before this save may still resolve with the previous settings.
+      // Recheck after it finishes, keeping the reviewed draft until a fresh read succeeds.
+      await fetchSandbox('recheck');
+      setEdit(undefined);
+    });
   }
 
   function addHost() {
@@ -326,14 +326,13 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
     }
     if (draft.sshHosts.includes(alias)) return setPathError('That host is already listed');
     setPathError(undefined);
-    setDraft({...draft, sshHosts: [...draft.sshHosts, alias]});
-    setDirty(true);
+    update({sshHosts: [...draft.sshHosts, alias]});
     setHost('');
   }
 
   if (!draft) return <Card title="Sandbox">{snapshot.error ? <Alert>{snapshot.error}</Alert> : <Note>Checking which sandboxes this machine can run…</Note>}</Card>;
   return <Card title="Sandbox" actions={<>
-    <Button size="sm" variant="ghost" label="Check again" isDisabled={busy} onClick={() => void check()} />
+    <Button size="sm" variant="ghost" label="Check again" isDisabled={busy} onClick={check} />
   </>}>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     <Text type="supporting" color="secondary">Local, top-level omp sessions in Full access can choose a ready provider with sandbox_task. Start or reconnect the session after changing these settings. Provider checks do not boot guests or mount a checkout.</Text>
@@ -363,26 +362,26 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
     </Stack>}
     <form className="tools-form" onSubmit={event => {
       event.preventDefault();
-      void save();
+      save();
     }}>
       <label>Docker image
         <input value={draft.dockerImage} maxLength={255} autoComplete="off" disabled={busy}
           placeholder={snapshot.value?.defaultImage ?? 'image'}
-          onChange={event => {setDirty(true); setDraft({...draft, dockerImage: event.currentTarget.value});}} />
+          onChange={event => update({dockerImage: event.currentTarget.value})} />
       </label>
       <Switch label="Give the container network access" value={draft.dockerNetwork} isDisabled={busy}
-        onChange={dockerNetwork => {setDirty(true); setDraft({...draft, dockerNetwork});}} />
+        onChange={dockerNetwork => update({dockerNetwork})} />
       <Note>Docker needs a local Linux daemon, a compatible image already on the machine, and the sandbox stub.</Note>
       <Text as="span" type="inherit" color="inherit" className="tools-field-label">Virtual machines</Text>
       <Note>Use trusted guest files and absolute paths. The Linux guest must run the sandbox stub on its first serial port. Firecracker requires KVM; desktop virtual machines run without network access.</Note>
       {GUEST_FIELDS.map(([key, label]) => <TextInput key={key} htmlName={key} label={label} width="100%"
         value={draft[key]} isDisabled={busy} autoComplete="off"
-        onChange={value => {setDirty(true); setDraft(current => current && {...current, [key]: value});}} />)}
+        onChange={value => update({[key]: value})} />)}
       <Text as="span" type="inherit" color="inherit" className="tools-field-label">Saved SSH hosts</Text>
       <Note>These aliases are saved in your configuration. Desktop sessions cannot run sandbox workers over SSH.</Note>
       {draft.sshHosts.length === 0 ? <Note>No SSH hosts saved for sandbox runs.</Note> : <ul className="tools-chips">{draft.sshHosts.map(alias =>
         <li key={alias}><Text as="span" type="inherit" color="inherit">{alias}</Text><Button size="sm" variant="ghost" label={`Remove ${alias}`} isDisabled={busy}
-          onClick={() => {setDirty(true); setDraft({...draft, sshHosts: draft.sshHosts.filter(item => item !== alias)});}} /></li>)}</ul>}
+          onClick={() => update({sshHosts: draft.sshHosts.filter(item => item !== alias)})} /></li>)}</ul>}
       <Stack direction="horizontal" className="tools-inline">
         <input aria-label="SSH host alias" value={host} maxLength={255} autoComplete="off" disabled={busy} placeholder="build"
           onChange={event => setHost(event.currentTarget.value)}
@@ -396,8 +395,10 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
       {pathError && <Alert>{pathError}</Alert>}
       <Stack direction="horizontal" className="tools-actions">
         <Button type="submit" variant="primary" label="Save sandbox settings" isDisabled={busy} />
-        <Button type="button" variant="ghost" label="Discard changes" isDisabled={busy}
-          onClick={() => {setDirty(false); setDraft(snapshot.value?.settings);}} />
+        <Button type="button" variant="ghost" label="Discard changes" isDisabled={busy} onClick={() => void run(async () => {
+          setEdit(undefined);
+          await fetchSandbox('reload');
+        })} />
       </Stack>
       {notice && <p role="status">{notice}</p>}
       {error && <Alert>{error}</Alert>}
@@ -1281,40 +1282,13 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
 
   // The workbench restarts this effect each time it shows the tile; it polls while the tab or detached window is visible.
   useEffect(() => {
-    let disposed = false;
-    let timer: number | undefined;
-
-    const schedule = () => {
-      window.clearTimeout(timer);
-      if (disposed || document.hidden) return;
-      timer = window.setTimeout(() => {
-        if (disposed || document.hidden) return;
-        void load(true).finally(() => {
-          if (!disposed) schedule();
-        });
-      }, TOOLS_REFRESH_MS);
-    };
-
-    const reload = () => {
-      if (disposed || document.hidden) return;
-      window.clearTimeout(timer);
-      void load(false).finally(() => {
-        if (!disposed) schedule();
-      });
-    };
-
     const refresh = (batch: RefreshBatch) => load(true, batch);
     toolsViews.add(refresh);
-    reload();
-    window.addEventListener('focus', reload);
-    document.addEventListener('visibilitychange', reload);
+    const stop = watchTools(load);
     return () => {
-      disposed = true;
+      stop();
       toolsViews.delete(refresh);
       request.current++;
-      window.clearTimeout(timer);
-      window.removeEventListener('focus', reload);
-      document.removeEventListener('visibilitychange', reload);
     };
   }, [detached, load]);
 

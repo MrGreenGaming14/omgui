@@ -29,7 +29,7 @@ export interface ToolsNative {
   toolsPluginCancel(dataDir: string, id: number): Promise<void>;
   toolsPluginRun(dataDir: string, id: number): Promise<string>;
   sandboxSnapshot(dataDir: string, recheck: boolean): Promise<string>;
-  sandboxSave(dataDir: string, settings: string): Promise<string | null>;
+  sandboxSave(dataDir: string, settings: string, revision: string): Promise<void>;
   sandboxRunDetail(dataDir: string, run: number): Promise<string>;
   sandboxRunApply(dataDir: string, run: number): Promise<void>;
 }
@@ -249,10 +249,10 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   });
   handle(requests.toolsOpenAgyMarketplace, () => openExternal(AGY_MARKETPLACE));
   handle(requests.sandboxSnapshot, async (_window, recheck) => json<SandboxSnapshot>(await native.sandboxSnapshot(dataDir, recheck)));
-  handle(requests.sandboxSave, async (window, settings) => {
-    if (!await confirm(window, sandboxConfirmation(settings))) return null;
-    const saved = await native.sandboxSave(dataDir, JSON.stringify(settings));
-    return saved === null || saved === undefined ? null : json<SandboxSnapshot>(saved);
+  handle(requests.sandboxSave, async (window, settings, revision) => {
+    if (!await confirm(window, sandboxConfirmation(settings))) return false;
+    await native.sandboxSave(dataDir, JSON.stringify(settings), revision);
+    return true;
   });
   handle(requests.sandboxRunDetail, async (_window, run) => json<SandboxRunDetail>(await native.sandboxRunDetail(dataDir, run)));
   handle(requests.sandboxRunApply, async (window, run) => {

@@ -146,6 +146,7 @@ export interface SandboxRunDetail {
 }
 export interface SandboxSnapshot {
   settings: SandboxSettings;
+  revision: string;
   defaultImage: string;
   isolationBackend: 'ovnfs' | 'git worktree';
   statuses: ProviderStatus[];
@@ -178,8 +179,8 @@ export interface ToolsApi {
   toolsPluginRun(id: number): Promise<PluginOutcome | null>;
   toolsOpenAgyMarketplace(): Promise<void>;
   sandboxSnapshot(recheck: boolean): Promise<SandboxSnapshot>;
-  /** Resolves to null when the host asks about an expanded permission and the user declines. */
-  sandboxSave(settings: SandboxSettings): Promise<SandboxSnapshot | null>;
+  /** False means the user declined the host's review. A changed starting revision rejects the save. */
+  sandboxSave(settings: SandboxSettings, revision: string): Promise<boolean>;
   /** The selected run's final message, changed files and retained patch. */
   sandboxRunDetail(run: number): Promise<SandboxRunDetail>;
   /** Resolves to null when the user declines the host's review of the retained patch. */
@@ -365,7 +366,10 @@ export const toolsRequests = {
   toolsPluginRun: request('toolsPluginRun', 1, ([id]): [number] => [index(id, 'plugin action')]),
   toolsOpenAgyMarketplace: request('toolsOpenAgyMarketplace', 0, (): [] => []),
   sandboxSnapshot: request('sandboxSnapshot', 1, ([recheck]): [boolean] => [bool(recheck, 'recheck')]),
-  sandboxSave: request('sandboxSave', 1, ([settings]): [SandboxSettings] => [parseSandboxSettings(settings)]),
+  sandboxSave: request('sandboxSave', 2, ([settings, revision]): [SandboxSettings, string] => {
+    if (typeof revision !== 'string' || revision.length !== 64 || /[^0-9a-f]/.test(revision)) throw new TypeError('Invalid sandbox revision');
+    return [parseSandboxSettings(settings), revision];
+  }),
   sandboxRunDetail: request('sandboxRunDetail', 1, ([run]): [number] => [index(run, 'sandbox run')]),
   sandboxRunApply: request('sandboxRunApply', 1, ([run]): [number] => [index(run, 'sandbox run')]),
 };

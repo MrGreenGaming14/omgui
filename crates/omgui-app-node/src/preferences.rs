@@ -244,7 +244,7 @@ fn read_document(path: &Path) -> Io<Document> {
     Ok(Document { revision: Some(digest(&text)), text })
 }
 
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     use std::fmt::Write as _;
     let mut hex = String::with_capacity(64);
     for byte in Sha256::digest(text) {
@@ -598,7 +598,7 @@ fn write_setting(mut snapshot: Snapshot, keys: &[&str], item: Option<Item>) -> R
     write_settings(&mut snapshot, [(keys, item)])
 }
 
-fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIterator<Item = (&'a [&'a str], Option<Item>)>) -> Result<()> {
+pub(crate) fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIterator<Item = (&'a [&'a str], Option<Item>)>) -> Result<()> {
     let mut doc = snapshot.text().map_err(|e| operation_error("Read app config", e))?
         .parse::<DocumentMut>().map_err(|e| operation_error("Read app config", e))?;
     if snapshot.contents().is_none() { doc["version"] = value(i64::from(CURRENT_VERSION)); }
