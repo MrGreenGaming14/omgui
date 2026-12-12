@@ -159,6 +159,7 @@ impl CloseSession {
         self.app.run_close_hooks(&self.id).await;
         let shutdown = if let Some(mut bound) = bound {
             if !delete { bound.prompts.reject_undelivered(&bound.writer); }
+            self.app.settle_closing_decisions(&self.id, &bound.writer, &bound.answer).await;
             self.app.forget_decisions(&self.id, &bound.decisions);
             if interrupt { let _ = tokio::time::timeout(Duration::from_secs(5), bound.running.interrupt()).await; }
             bound.running.shutdown().await
@@ -453,6 +454,7 @@ impl Application {
         self.run_close_hooks(id).await;
         if let Some(mut closed) = closed {
             closed.prompts.reject_undelivered(&closed.writer);
+            self.settle_closing_decisions(id, &closed.writer, &closed.answer).await;
             self.forget_decisions(id, &closed.decisions);
             self.forget_host_prompts(id);
             let _ = closed.running.shutdown().await;
@@ -583,15 +585,21 @@ impl Application {
         if !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.running, running)) { return None; }
         let mut bound = state.bound.take()?;
         state.disconnect = bound.closed_reason();
-        self.forget_decisions(id, &bound.decisions);
+        let decisions = Arc::clone(&bound.decisions);
+        let app = self.clone();
+        let session = id.to_owned();
         let hooks = self.take_close_hooks(id);
+        // Settlement is part of the shared retirement, so a replacement launch, which waits for it,
+        // can neither start before this binding's decisions are settled nor have its own settled.
         let retire = async move {
             futures::future::join_all(hooks.into_iter().map(|hook| hook())).await;
             bound.prompts.reject_undelivered(&bound.writer);
+            app.settle_closing_decisions(&session, &bound.writer, &bound.answer).await;
             bound.running.shutdown().await
         }.boxed().shared();
         state.retiring = Some(retire.clone());
         drop(state);
+        self.forget_decisions(id, &decisions);
         self.forget_host_prompts(id);
         self.publish(AppEvent::Unbound { session: id.to_owned() });
         Some(retire)
@@ -599,8 +607,10 @@ impl Application {
 
     pub(super) async fn unbind_closed(&self, id: &str) {
         self.run_close_hooks(id).await;
-        if let Some(mut bound) = self.existing_slot(id).and_then(|slot| slot.state.locked().bound.take()) {
+        let closed = self.existing_slot(id).and_then(|slot| slot.state.locked().bound.take());
+        if let Some(mut bound) = closed {
             bound.prompts.reject_undelivered(&bound.writer);
+            self.settle_closing_decisions(id, &bound.writer, &bound.answer).await;
             self.forget_decisions(id, &bound.decisions);
             self.forget_host_prompts(id);
             self.publish(AppEvent::Unbound { session: id.to_owned() });
@@ -815,7 +825,7 @@ impl Application {
         let (running, live) = self.running_journal(id, slot)?;
         if !claim.matches_binding(&running, &live.writer) { return fail(Errc::Conflict, "the selected binding was replaced"); }
         let serial = answer_lock(slot, &running)?;
-        let _answer = serial.lock().await;
+        let answer_guard = serial.lock().await;
         if !slot.current(&running) { return fail(Errc::Closed, "the selected binding was retired"); }
         verify_writer(self, id, Some(&live.writer))?;
         let decision = claim.decision();
@@ -852,6 +862,9 @@ impl Application {
                 Some(answer::EDIT) => plan::Verdict::Edit(answer.reason.unwrap_or_default()),
                 _ => plan::Verdict::Reject(answer.reason.unwrap_or_default()),
             };
+            // The exclusive lane still serializes this review. Relaunch waits for retirement,
+            // which needs the answer lock to settle the old binding's harness requests.
+            drop(answer_guard);
             return self.finish_plan(id, slot, &running, &live, decision, &answer.by, verdict).await;
         }
         if let Some(result) = self.answer_delegation_card(id, decision, &answer) {

@@ -17,6 +17,8 @@ pub struct Decision {
     /// The file a file tool's approval is about, read from its linked call's arguments. A harness's
     /// approval text may describe the grant's scope (such as the project folder) instead.
     pub target: Option<String>,
+    /// What a "for this session" grant would remember: `file`, `directory: <label>` or `tool`.
+    pub session_scope: Option<String>,
 }
 
 impl Decision {
@@ -49,6 +51,7 @@ impl Decision {
             tool,
             harness: attr_text(attr::HARNESS).or_else(|| dom.ancestors(node.id).find_map(|n| n.str_attr(attr::HARNESS)).map(str::to_owned)),
             target,
+            session_scope: attr_text(attr::SESSION_SCOPE),
         })
     }
 
@@ -103,7 +106,9 @@ impl Decision {
 const FILE_TOOLS: [&str; 5] = ["read", "write", "edit", "ast_edit", "surface_open_file"];
 
 fn file_target(dom: &Dom, call: &Node, tool: &str) -> Option<String> {
-    if !FILE_TOOLS.contains(&tool) { return None }
+    if !FILE_TOOLS.contains(&tool) {
+        return None;
+    }
     let input = dom.children_of_kind(call.id, ElementKind::Input).last()?;
     let args: serde_json::Value = serde_json::from_str(&input.text).ok()?;
     ["path", "file_path", "file"].into_iter().find_map(|key| args.get(key)?.as_str().map(str::trim).filter(|path| !path.is_empty())).map(str::to_owned)

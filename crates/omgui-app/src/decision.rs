@@ -10,13 +10,14 @@ use std::time::Duration;
 
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, HarnessSession};
-use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, Op, Patch, answer, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, answer, attr};
 use omgui_session::decision::Decision;
 pub use omgui_session::decision::TIMEOUT_BY;
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result};
 use tokio::runtime::Handle;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::AbortHandle;
 
 use crate::Application;
@@ -55,6 +56,15 @@ fn policy_answer(default: &DecisionDefault, decision: &Decision) -> Option<Answe
 }
 
 fn delegated(dom: &Dom) -> bool { dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) }
+
+/// A waiting request raised by the session's harness. Orchestration cards (delegation reviews,
+/// child questions, Jam incidents) and host prompt cards are settled by their owners instead.
+fn harness_request(node: &omgui_core::Node) -> bool {
+    node.is_waiting_decision()
+        && node.str_attr(attr::REQUEST_ID).is_some_and(|request| !request.trim().is_empty())
+        && !crate::host_prompts::is_host_card(node)
+        && !crate::delegation::owns_decision(node)
+}
 
 fn waiting(dom: &Dom, id: NodeId) -> Result<(&omgui_core::Node, Decision)> {
     let node = dom.get(id).filter(|node| node.is_waiting_decision()).ok_or_else(|| Error::new(Errc::Conflict, "the decision is no longer waiting"))?;
@@ -319,6 +329,38 @@ impl Application {
                 }
             }
         });
+    }
+
+    /// Settle a closing binding's waiting decisions before its journal closes, so a card never
+    /// outlives the harness that could answer it. Only this binding's journal is touched, the write
+    /// is serialized with in-flight answers through its answer lock, and decisions orchestration or
+    /// a host prompt owns are left to their owners.
+    pub(crate) async fn settle_closing_decisions(&self, id: &str, writer: &Arc<SessionWriter>, answers: &Arc<AsyncMutex<()>>) {
+        let _serial = answers.lock().await;
+        let (harness, decisions) = writer.with_dom(|dom| {
+            let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or("The harness").to_owned();
+            let decisions = dom.iter().filter(|node| harness_request(node)).map(|node| node.id).collect::<Vec<_>>();
+            (harness, decisions)
+        });
+        let reason = format!("{harness} stopped before this was answered");
+        for decision in decisions {
+            // An answer or the harness itself may have settled it since the scan; only a still
+            // waiting request of this binding is written, and the reason never replaces an answer's.
+            if !writer.with_dom(|dom| dom.get(decision).is_some_and(harness_request)) {
+                continue;
+            }
+            let settled = writer.commit(Draft::set(decision, attr::REASON, reason.as_str()));
+            if let Err(error) = settled {
+                tracing::warn!(%id, decision = decision.0, %error, "could not settle the decision of a closing binding");
+                continue;
+            }
+            if writer.with_dom(|dom| dom.get(decision).is_some_and(harness_request)) {
+                let closed = DomWriter::new(writer.as_ref()).close(decision, DecisionStatus::Cancelled);
+                if let Err(error) = closed {
+                    tracing::warn!(%id, decision = decision.0, %error, "could not close the decision of a closing binding");
+                }
+            }
+        }
     }
 
     /// Stop watching only the binding and journal that actually closed.
