@@ -241,3 +241,88 @@ async fn a_withdrawn_rank_cannot_borrow_a_removed_wake_before_an_advisor() {
         app.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn reinstatement_keeps_rank_but_cannot_pass_an_advisor_or_denial() {
+    let mut failures = Vec::new();
+    for effect in ["advisor", "empty advisor", "denial", "none"] {
+        for parked in [false, true] {
+            let sent = tokio::time::timeout(Duration::from_secs(3), reinstated(effect, parked)).await.unwrap();
+            let expected = if effect == "none" { "A2" } else { "A3" };
+            if sent != expected { failures.push((effect, parked, sent)); }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+async fn reinstated(effect: &str, parked: bool) -> String {
+    use omgui_settings::app::SessionHook;
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([14; 32]), "local".into()).unwrap();
+    let adapter = ScriptedAdapter::new("scripted");
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    let id = "reinstated";
+    let mut feed = app.subscribe();
+    let running = app.start("scripted", SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), mode: Some(SessionMode::Plan),
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    }).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+    let a = turn(if effect == "advisor" { TurnStatus::Running } else { TurnStatus::Done });
+    let through = writer.seq();
+    while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+    let serial = answer_lock(&app.slot(id).unwrap(), &running).unwrap();
+    let first = serial.lock().await;
+    let text = writer.commit(Draft::insert(a, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "A2")).unwrap().node;
+    let advisor = matches!(effect, "advisor" | "empty advisor");
+    if advisor {
+        app.config().edit(|cfg| cfg.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
+        let edit = writer.clone();
+        app.configure_session_services(data.path().into(), Arc::new(move |_| {
+            edit.commit(Draft::set_text(text, "A3")).unwrap();
+            (Arc::new(|_, _| Box::pin(async { Ok("reviewed".into()) })), None)
+        }));
+    }
+    if effect == "advisor" { writer.commit(Draft::set(a, attr::STATUS, TurnStatus::Done)).unwrap(); }
+    if parked { tokio::task::yield_now().await; }
+    writer.commit(Draft::set(a, attr::STATUS, TurnStatus::Cancelled)).unwrap();
+    match effect {
+        "empty advisor" => { writer.commit(Draft::set(turn(TurnStatus::Running), attr::STATUS, TurnStatus::Done)).unwrap(); }
+        "denial" => running.send(Prompt { text: "ask".into(), ..Default::default() }).await.unwrap(),
+        _ => {}
+    }
+    writer.commit(Draft::set(a, attr::STATUS, TurnStatus::Done)).unwrap();
+    if !advisor {
+        tokio::task::yield_now().await;
+        let mut next = Box::pin(serial.lock());
+        assert!(futures::poll!(&mut next).is_pending());
+        drop(first);
+        assert!(futures::poll!(&mut next).is_pending());
+        let _second = next.await;
+        writer.commit(Draft::set_text(text, "A3")).unwrap();
+    } else {
+        drop(first);
+        assert_eq!(serial.try_lock().is_err(), parked);
+    }
+    let card = loop {
+        if let Some(card) = writer.with_dom(|dom| {
+            if dom.iter().any(|n| n.is_waiting_approval()) { return None; }
+            dom.iter().find(|n| n.is_waiting_decision() && plan::is_app_plan(dom, n.id)).map(|n| (n.id, n.text.clone()))
+        }) { break card; }
+        feed.recv().await.unwrap();
+    };
+    if effect == "denial" {
+        writer.with_dom(|dom| assert!(dom.iter().any(|n| n.str_attr(attr::BY) == Some("plan-mode")
+            && n.attr(attr::ANSWER).unwrap().str_items().eq([answer::DENY]))));
+    }
+    app.answer(id, card.0, omgui_contracts_harness::Answer {
+        values: vec![answer::APPROVE.into()], by: "operator".into(), ..Default::default()
+    }).await.unwrap();
+    let prompts = adapter.seen().prompts;
+    assert_eq!(prompts.len(), if effect == "denial" { 2 } else { 1 });
+    assert!(prompts.last().unwrap().ends_with(&format!("\n\n{}", card.1)));
+    app.shutdown().await.unwrap();
+    card.1
+}

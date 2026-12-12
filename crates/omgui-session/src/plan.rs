@@ -68,9 +68,9 @@ fn is_open_step(node: &Node) -> bool {
 type Rank = (u64, Reverse<NodeId>);
 
 pub struct ReviewWait {
-    head: Rank,
     through: u64,
-    yielded: bool,
+    // Before a blank yields, a later head needs its own wait.
+    head: Option<Rank>,
 }
 
 /// The journaled app review is the committed cutoff, independent of any
@@ -86,6 +86,9 @@ pub struct ReviewWindow {
     // FIFO precedence survives withdrawal. Eligibility for a wake before
     // an advisor or denial starts afresh when the turn becomes permitted.
     candidates: BTreeMap<Rank, u64>,
+    // Adjacent Plan wakes coalesce, even if a reader drained midway.
+    // Only an intervening advisor or denial separates their intervals.
+    interval_start: u64,
     // Only dispatch under the answer lock can let a blank head yield.
     yielded: Option<Rank>,
     // A pure fact about this commit, never a cursor into the FIFO.
@@ -101,7 +104,7 @@ impl ReviewWindow {
         let mut window = Self {
             step: None, reconsider: false, last_card,
             ready: BTreeMap::new(), withdrawn: BTreeMap::new(), candidates: BTreeMap::new(),
-            yielded: None, usable: OnceCell::new(),
+            interval_start: 0, yielded: None, usable: OnceCell::new(),
         };
         // A restored snapshot has no completion order. Prefer its latest usable
         // turn, then older survivors, ahead of all subsequent live completions.
@@ -139,8 +142,9 @@ impl ReviewWindow {
                 }
             }
             (old, Some(new)) => {
+                let since = self.interval_start.min(dom.seq());
                 for (&turn, &seq) in self.ready.range((Excluded(new), old.map_or(Unbounded, Excluded))) {
-                    self.candidates.insert((seq, Reverse(turn)), dom.seq());
+                    self.candidates.insert((seq, Reverse(turn)), seq.max(since));
                 }
                 self.reconsider = !self.candidates.is_empty();
             }
@@ -148,32 +152,48 @@ impl ReviewWindow {
         self.step = next;
     }
 
-    fn update_turn(&mut self, dom: &Dom, patch: &Patch) {
-        if self.ready.is_empty() && self.withdrawn.is_empty() { return; }
-        let turn = patch.node;
-        if matches!(patch.op, Op::Remove) {
-            self.withdrawn.remove(&turn);
-            if let Some(seq) = self.ready.remove(&turn) {
-                self.candidates.remove(&(seq, Reverse(turn)));
+    fn update_turn(&mut self, turn: &Node, patch: &Patch) {
+        // Membership is atomic, but an advisor runs after the Done edge.
+        if turn.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()) {
+            if let Some(seq) = self.withdrawn.remove(&turn.id) {
+                self.offer(turn.id, seq, seq.max(self.interval_start));
             }
-        } else if matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS) {
-            if done(dom, turn) {
-                if let Some(seq) = self.withdrawn.remove(&turn) { self.offer(turn, seq, patch.seq); }
-            } else if let Some(seq) = self.ready.remove(&turn) {
-                self.candidates.remove(&(seq, Reverse(turn)));
-                self.withdrawn.insert(turn, seq);
+        } else if let Some(seq) = self.ready.remove(&turn.id) {
+            self.candidates.remove(&(seq, Reverse(turn.id)));
+            self.withdrawn.insert(turn.id, seq);
+        }
+        if matches!(&patch.op, Op::Set { value: Some(Value::Str(status)), .. } if status == TurnStatus::Done.as_str()) {
+            self.interval_start = patch.seq.saturating_add(1);
+        }
+    }
+
+    fn observe_patch(&mut self, dom: &Dom, patch: &Patch) {
+        let status = match &patch.op {
+            Op::Remove => {
+                self.withdrawn.remove(&patch.node);
+                if let Some(seq) = self.ready.remove(&patch.node) {
+                    self.candidates.remove(&(seq, Reverse(patch.node)));
+                }
+                return;
             }
+            Op::Set { name, .. } => name == attr::STATUS,
+            Op::Insert { kind: ElementKind::Decision, .. } => false,
+            _ => return,
+        };
+        let Some(node) = dom.get(patch.node) else { return };
+        if node.kind == ElementKind::Turn && status { self.update_turn(node, patch); }
+        if node.kind != ElementKind::Decision { return; }
+        if (status || matches!(patch.op, Op::Insert { .. })) && node.is_waiting_approval() {
+            self.interval_start = patch.seq.saturating_add(1);
+        }
+        if patch.node > self.last_card && is_app_plan(dom, patch.node) {
+            self.last_card = patch.node;
         }
     }
 
     fn update_membership(&mut self, dom: &Dom, patches: &[Patch]) {
         let previous = self.last_card;
-        for patch in patches {
-            self.update_turn(dom, patch);
-            if patch.node > self.last_card && is_app_plan(dom, patch.node) {
-                self.last_card = patch.node;
-            }
-        }
+        for patch in patches { self.observe_patch(dom, patch); }
         if patches.iter().any(|patch| matches!(&patch.op, Op::Set { name, .. } if name == attr::PLAN_REVIEWED))
             && let Some(recorded) = dom.root().and_then(|root| root.str_attr(attr::PLAN_REVIEWED))
                 .and_then(|id| id.parse::<u64>().ok()).map(NodeId)
@@ -234,6 +254,16 @@ impl ReviewWindow {
             })
         })
     }
+
+    // A wake may finish the blank head's handoff or submit the first usable
+    // proposal. In either case membership must cover the callback boundary.
+    fn due(&self, dom: &Dom, through: u64) -> Option<(Rank, Rank)> {
+        let (&head, &since) = self.candidates.first_key_value()?;
+        if head.0 > through { return None; }
+        let (live, live_since) = self.first_usable(dom)?;
+        if live_since > through && (self.yielded.is_some() || since > through) { return None; }
+        Some((head, live))
+    }
 }
 
 /// Created before the writer escapes the library. The writer lock serializes
@@ -258,33 +288,21 @@ impl ReviewOrder {
         window.includes(turn) && window.ready.contains_key(&turn)
     }
 
-    /// Before a blank head yields, its wait can cover that rank or an
-    /// earlier one exposed while parked. Afterwards the callback boundary
-    /// limits dispatch, not whichever successor had text before the wait.
+    /// Waiting records a FIFO position, never permission to submit.
     pub fn opportunity(&self, dom: &Dom, through: u64) -> Option<ReviewWait> {
         let window = self.0.locked();
-        let (&first, &since) = window.candidates.first_key_value()?;
-        if first.0 > through { return None; }
-        let (_, live_since) = window.first_usable(dom)?;
-        let yielded = window.yielded == Some(first);
-        // An earlier blank can be exposed while an already due successor waits.
-        if live_since > through && (yielded || since > through) { return None; }
-        Some(ReviewWait { head: first, through, yielded })
+        let (head, _) = window.due(dom, through)?;
+        Some(ReviewWait { through, head: window.yielded.is_none().then_some(head) })
     }
 
     pub fn after_wait<'a>(&self, dom: &'a Dom, wait: ReviewWait) -> Option<(NodeId, &'a str)> {
         let mut window = self.0.locked();
-        let (&first, &since) = window.candidates.first_key_value()?;
-        if !wait.yielded && first > wait.head { return None; }
-        let (live @ (_, Reverse(winner)), live_since) = window.first_usable(dom)?;
-        // An expired wake cannot move a newly reinstated turn ahead of an
-        // intervening callback, even if it parked before its removal.
-        if first != wait.head && since > wait.through && live_since > wait.through { return None; }
-        if first < live && window.yielded != Some(first) {
-            window.yielded = Some(first);
+        let (head, live @ (_, Reverse(winner))) = window.due(dom, wait.through)?;
+        if wait.head.is_some_and(|previous| previous < head) { return None; }
+        if head < live && window.yielded.is_none() {
+            window.yielded = Some(head);
             return None;
         }
-        if live.0 > wait.through { return None; }
         Some((window.step?, plan_text(dom, winner)?))
     }
 }
