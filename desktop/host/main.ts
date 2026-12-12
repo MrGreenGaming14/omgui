@@ -2,9 +2,10 @@ import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
 import {createDetachedGestureGate} from './detachedGesture';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { once } from "node:events";
+import { constants, existsSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -15,7 +16,7 @@ import type {MermaidPreview} from '../shared/mermaid';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
-  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
+  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
@@ -96,9 +97,9 @@ function isRendererAsset(rawURL: string, rendererDir: string): boolean {
   }
 }
 
-function restrictNavigation(contents: WebContents, reloadURL?: string): void {
+function restrictNavigation(contents: WebContents, reloadURL?: () => string | undefined): void {
   contents.on("will-frame-navigate", event => {
-    if (!event.isMainFrame || event.url !== reloadURL) event.preventDefault();
+    if (!event.isMainFrame || event.url !== reloadURL?.()) event.preventDefault();
   });
   contents.on("will-redirect", (event) => event.preventDefault());
   contents.on("will-attach-webview", (event) => event.preventDefault());
@@ -164,10 +165,50 @@ async function start(): Promise<void> {
   // binary's own resource is used instead.
   const windowIcon = process.platform === "win32" ? join(__dirname, "assets", "omp.ico") : undefined;
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
-  // Both bundles bake in this value. A production launch cannot opt into a dev server.
-  const devOrigin = process.env.OMGUI_DEV_ORIGIN;
-  const expectedURL = devOrigin ? `${devOrigin}/dev.html` : entryURL.href;
-  const devSocket = devOrigin ? `ws://${new URL(devOrigin).host}/` : "";
+  const devEntry = join(__dirname, '..', 'dev.mjs');
+  const source = !app.isPackaged && process.defaultApp && existsSync(devEntry);
+  let server: Electron.UtilityProcess | undefined;
+  let devHost: string | undefined;
+  let expectedURL = entryURL.href;
+  let switching = false;
+
+  function selectRenderer(port?: number) {
+    devHost = port ? `127.0.0.1:${port}` : undefined;
+    expectedURL = devHost ? `http://${devHost}/dev.html` : entryURL.href;
+  }
+
+  function stopRefresh() {
+    const child = server;
+    server = undefined;
+    selectRenderer();
+    child?.kill();
+  }
+
+  async function startRefresh() {
+    // Only a fixed, checkout-local entry point can start the watcher. Vite is
+    // isolated from the main process and released completely when switched off.
+    const child = utilityProcess.fork(devEntry, [], {serviceName: 'Fast Refresh'});
+    server = child;
+    const stopped = new AbortController();
+    child.once('exit', () => {
+      stopped.abort();
+      if (server !== child) return;
+      server = undefined;
+      if (!devHost) return;
+      selectRenderer();
+      if (quitState === 'running' && mainWindow && !mainWindow.isDestroyed()) {
+        void mainWindow.loadURL(expectedURL).catch(failStartup);
+      }
+    });
+    const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(15_000)]);
+    const [port] = await once(child, 'message', {signal}).catch(cause => {
+      throw new Error('Fast Refresh could not start. Check your desktop dependencies.', {cause});
+    });
+    if (server !== child || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('Invalid Fast Refresh server port.');
+    }
+    selectRenderer(port);
+  }
   const dataDir = resolveDataDir();
   const layoutPath = join(dataDir, "electron-layout.json");
   let saved = Promise.resolve();
@@ -245,6 +286,7 @@ async function start(): Promise<void> {
 
   function beginQuit(): void {
     quitState = "stopping";
+    stopRefresh();
     sessionChanges.stop();
     void (async () => {
       try {
@@ -273,9 +315,9 @@ async function start(): Promise<void> {
     const allowed = resourceType === "mainFrame"
       ? url === expectedURL && (webContentsId === undefined || isMainWindow)
       : (isMainWindow ? resourceType !== "subFrame" : resourceType === "stylesheet" || resourceType === "font") &&
-        (devOrigin
-          ? url.startsWith(`${devOrigin}/`) ||
-            (resourceType === "webSocket" && url.startsWith(devSocket))
+        (devHost
+          ? url.startsWith(`http://${devHost}/`) ||
+            (resourceType === "webSocket" && url.startsWith(`ws://${devHost}/`))
           : isRendererAsset(url, rendererDir));
     callback({ cancel: !allowed });
   });
@@ -298,6 +340,32 @@ async function start(): Promise<void> {
     ipcMain.handle(request.channel, (event, ...args: unknown[]) => {
       const window = requireMainWindow(event);
       return run(window, ...request.parse(args));
+    });
+  }
+  if (source) {
+    handle(requests.toggleFastRefresh, async window => {
+      if (switching) throw new Error('Fast Refresh is already switching.');
+      switching = true;
+      try {
+        const action = devHost ? 'Disable' : 'Enable';
+        const {response} = await dialog.showMessageBox(window, {
+          type: 'question', message: `${action} Fast Refresh?`,
+          detail: 'This reloads the window and discards unsaved drafts and notes. Running tasks continue.',
+          buttons: ['Cancel', `${action} and reload`], defaultId: 0, cancelId: 0,
+        });
+        if (response !== 1 || window.isDestroyed() || quitState !== 'running') return;
+        if (devHost) stopRefresh();
+        else await startRefresh();
+        if (!window.isDestroyed() && quitState === 'running') await window.loadURL(expectedURL);
+      } catch (error) {
+        stopRefresh();
+        if (!window.isDestroyed() && quitState === 'running' && window.webContents.getURL() !== expectedURL) {
+          await window.loadURL(expectedURL);
+        }
+        throw error;
+      } finally {
+        switching = false;
+      }
     });
   }
   registerAccounts(handle, native, dataDir, {
@@ -597,7 +665,7 @@ async function start(): Promise<void> {
       webPreferences: {
         ...rendererWebPreferences,
         preload: join(__dirname, "preload.cjs"),
-        additionalArguments: [`${RENDERER_URL_ARG}${expectedURL}`],
+        additionalArguments: [source ? SOURCE_RENDERER_ARG : `${RENDERER_URL_ARG}${expectedURL}`],
       },
     });
     if (appDetails) window.setAppDetails(appDetails);
@@ -617,7 +685,17 @@ async function start(): Promise<void> {
       mainWindow = undefined;
     });
     const contents = window.webContents;
-    restrictNavigation(contents, devOrigin ? expectedURL : undefined);
+    restrictNavigation(contents, () => devHost ? expectedURL : undefined);
+    if (source) {
+      contents.ipc.on(SOURCE_RENDERER_CHANNEL, event => {
+        try {
+          requireMainWindow(event);
+          event.returnValue = expectedURL;
+        } catch {
+          event.returnValue = null;
+        }
+      });
+    }
     contents.on("render-process-gone", resetNotesClose);
     contents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) resetNotesClose();
@@ -714,6 +792,7 @@ async function start(): Promise<void> {
   app.on("activate", () => {
     if (!mainWindow && quitState === "running") void openWindow().catch(failStartup);
   });
+  if (source && process.argv.includes('--omgui-fast-refresh')) await startRefresh();
   await openWindow();
 }
 

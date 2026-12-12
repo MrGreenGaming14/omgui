@@ -30,7 +30,9 @@ For Rust tests that start companions, point `OMGUI_NETD` at the absolute path to
 
 [CI's backend workflow](../.github/workflows/ci-platform.yml) runs Rust library, binary, and integration tests on Linux and Windows with the unoptimized `ci` profile and lockfile, excluding the legacy Iced app and its UI crates. Linux additionally runs backend doctests and the `omgui-surfaces/remote-video` suite. The [top-level workflow](../.github/workflows/ci.yml) checks the Electron app on both platforms: from `desktop/`, it installs from the lockfile (`npm ci`), typechecks, builds the unoptimized native addon, runs `npm test`, and builds the app. For TypeScript unit tests alone, run `npm run test:unit` from `desktop/`.
 
-For live Electron UI development, run these commands from `desktop/` with Node.js 24:
+Running Electron from a source checkout? Open **Settings → General → Developer → Enable Fast Refresh**. Save drafts and notes first: switching modes reloads the window, but running tasks continue. **Disable Fast Refresh** returns to the last bundled UI and stops the watcher. The setting lasts until you quit. Packaged releases do not include source files or the development server and do not show this control.
+
+To launch directly into live UI development, run these commands from `desktop/` with Node.js 24:
 
 ```sh
 npm ci
@@ -38,7 +40,7 @@ npm run build:native -- --profile ci
 npm run dev
 ```
 
-After setup, only `npm run dev` is needed. It starts a loopback-only Vite server and opens Electron. Save CSS or React components to update the open window. Compatible component edits preserve state; changes outside a refresh boundary can reload the renderer and discard unsaved UI state. Fix a syntax error and save again to clear the error overlay. Quit Electron to stop the server.
+After setup, only `npm run dev` is needed. It builds the bundled UI, opens Electron and starts a loopback-only Vite server. Save CSS or React components to update the open window. Compatible component edits preserve state; changes outside a refresh boundary can reload the renderer and discard unsaved UI state. Fix a syntax error and save again to clear the error overlay.
 
 Restart `npm run dev` after editing main or preload code. For Rust changes, quit, rebuild the native addon, then start development again. `npm run build` and `npm start` still use the bundled renderer without a server.
 

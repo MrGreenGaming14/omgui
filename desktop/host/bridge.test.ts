@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import { mock, test } from 'node:test';
 import { RENDERER_URL_ARG, SESSION_CHANGES_CHANNEL } from '../shared/ipc';
-import { createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
+import { createFastRefreshBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
 
 const rendererURL = 'file:///desktop/dist/renderer/index.html';
 const trustedArgv = [`${RENDERER_URL_ARG}${rendererURL}`];
@@ -14,6 +14,18 @@ test('exposes desktop privileges only to the expected top-level renderer documen
   for (const url of ['about:blank', `${rendererURL}?popup=true`, `${rendererURL}#popup`, 'file:///tmp/index.html']) {
     assert.equal(shouldExposeOmguiBridge(true, url, trustedArgv), false);
   }
+});
+
+test('Fast Refresh requires a gesture and never accepts a renderer-supplied server or path', async () => {
+  const invoke = mock.fn(async () => {});
+  let active = false;
+  const refresh = createFastRefreshBridge({invoke}, false, () => active);
+  await assert.rejects(refresh.toggle(), /user gesture/);
+  active = true;
+  await assert.rejects(Reflect.apply(refresh.toggle, undefined, ['http://localhost:9000']), /expects 0 arguments/);
+  assert.equal(invoke.mock.callCount(), 0);
+  await refresh.toggle();
+  assert.equal(invoke.mock.callCount(), 1);
 });
 
 test('copying retained output requires activation and the original session capability', async () => {

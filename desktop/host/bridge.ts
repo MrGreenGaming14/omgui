@@ -32,6 +32,17 @@ export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string
   return currentURL === rendererURL;
 }
 
+export function createFastRefreshBridge(ipc: Pick<IpcRenderer, 'invoke'>, enabled: boolean, hasUserActivation: () => boolean) {
+  return {
+    enabled,
+    async toggle(...args: unknown[]): Promise<void> {
+      if (!hasUserActivation()) throw new Error('Switching Fast Refresh requires a user gesture.');
+      const request = requests.toggleFastRefresh;
+      await ipc.invoke(request.channel, ...request.parse(args));
+    },
+  };
+}
+
 export function createOmguiBridge(
   ipc: Pick<IpcRenderer, 'invoke' | 'sendSync'>,
   hasUserActivation: () => boolean,

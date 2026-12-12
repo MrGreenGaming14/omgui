@@ -1,12 +1,7 @@
-import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {once} from 'node:events';
-import {mkdtemp, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import react from '@vitejs/plugin-react';
-import electron from 'electron';
 import {createServer} from 'vite';
-import {buildHost} from './build-host.mjs';
 
 const desktop = import.meta.dirname;
 const nonce = randomBytes(24).toString('base64');
@@ -27,17 +22,5 @@ const server = await createServer({
   },
 });
 
-// Keep development entry points out of dist, including when a build runs concurrently.
-const outdir = await mkdtemp(join(desktop, '.dev-'));
-try {
-  await server.listen();
-  const origin = new URL(server.resolvedUrls.local[0]).origin;
-  await buildHost(outdir, origin);
-  const child = spawn(electron, [join(outdir, 'main.cjs')], {stdio: 'inherit'});
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => child.kill(signal));
-  const [code, signal] = await once(child, 'exit');
-  process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 1);
-} finally {
-  await server.close();
-  await rm(outdir, {recursive: true, force: true});
-}
+await server.listen();
+process.parentPort.postMessage(server.httpServer.address().port);

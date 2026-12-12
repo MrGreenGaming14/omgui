@@ -630,6 +630,39 @@ function InteropControls({value, busy, save}: {
   </>;
 }
 
+function FastRefreshSettings({busy}: {busy: boolean}) {
+  const refresh = window.omgui.fastRefresh;
+  const [switching, setSwitching] = useState(false);
+  const [error, setError] = useState<string>();
+  if (!refresh) return null;
+  const toggle = async () => {
+    setSwitching(true);
+    setError(undefined);
+    try {
+      await refresh.toggle();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setSwitching(false);
+    }
+  };
+  return <VStack as="section" gap={3} className="preferences-group">
+    <Heading level={3}>Developer</Heading>
+    <VStack className="preferences-setting-row">
+      <VStack gap={1} className="preferences-setting-copy">
+        <Text as="p" type="label">Fast Refresh is {refresh.enabled ? 'on' : 'off'}</Text>
+        <Text as="p" type="supporting">
+          {refresh.enabled ? 'UI changes appear when you save. Turn off to return to the last bundled UI.'
+            : 'Update the UI when you save CSS or React files in this checkout. Stays on until you quit.'}
+        </Text>
+      </VStack>
+      <Button size="sm" label={refresh.enabled ? 'Disable Fast Refresh' : 'Enable Fast Refresh'}
+        isDisabled={busy} isLoading={switching} onClick={() => void toggle()} />
+    </VStack>
+    <Notice error={error} />
+  </VStack>;
+}
+
 function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts'>}) {
   const {value, error, reload, busy, notice, saveError, save} = useSettingsEditor();
   const defaultHarnessId = useId();
@@ -692,6 +725,7 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
             </VStack>
           </VStack>
         </VStack>
+        <FastRefreshSettings busy={busy} />
       </> : <>
         <InteropControls value={value} busy={busy} save={save} />
         <VStack as="section" gap={3} className="preferences-group">
