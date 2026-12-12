@@ -57,7 +57,7 @@ fn project_transcript(dom: &Dom, include_compactions: bool) -> Value {
         Some(TurnStatus::Error) => "Error",
         _ => root.and_then(|root| root.str_attr(attr::STATUS)).unwrap_or_default().trim(),
     };
-    let messages = dom.iter().filter_map(|node| project_node(dom, &approvals, node, include_compactions)).collect();
+    let messages = project_rows(dom, &approvals, include_compactions);
     let mut view = Map::from_iter([
         ("messages".into(), Value::Array(messages)),
         ("status".into(), Value::String(status.to_owned())),
@@ -270,6 +270,39 @@ fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mu
     }
 }
 
+// A turn keeps its own order, but a job or notice the turn starts is a root
+// sibling appended after it. Merge those into the turn by start time: otherwise
+// every reply and steered prompt of a long turn, such as a Jam lead's, lands
+// above the jobs it started. Rows placed before a turn keep their place.
+fn project_rows(dom: &Dom, approvals: &ApprovalLookup<'_>, include_compactions: bool) -> Vec<Value> {
+    let Some(root) = dom.root() else { return Vec::new() };
+    let mut messages = Vec::new();
+    let (mut turn, mut trailing) = (Vec::new(), Vec::new());
+    // Rows without a start time keep their place in journal order.
+    let mut last = 0;
+    for child in dom.children(root.id) {
+        let is_turn = child.kind == ElementKind::Turn;
+        if is_turn { merge_turn(&mut messages, &mut turn, &mut trailing); }
+        for node in dom.descendants(child.id) {
+            let Some(row) = project_node(dom, approvals, node, include_compactions) else { continue };
+            last = last.max(node.created);
+            let at = if node.created > 0 { node.created } else { last };
+            if is_turn { turn.push((at, row)); } else if turn.is_empty() { messages.push(row); } else { trailing.push((at, row)); }
+        }
+    }
+    merge_turn(&mut messages, &mut turn, &mut trailing);
+    messages
+}
+
+fn merge_turn(messages: &mut Vec<Value>, turn: &mut Vec<(i64, Value)>, trailing: &mut Vec<(i64, Value)>) {
+    let mut trailing = trailing.drain(..).peekable();
+    for (at, row) in turn.drain(..) {
+        while let Some((_, row)) = trailing.next_if(|(started, _)| *started < at) { messages.push(row); }
+        messages.push(row);
+    }
+    messages.extend(trailing.map(|(_, row)| row));
+}
+
 fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node, include_compactions: bool) -> Option<Value> {
     match node.kind {
         ElementKind::Message => project_message(node),
@@ -286,7 +319,8 @@ fn project_message(node: &Node) -> Option<Value> {
     let role = match node.str_attr(attr::ROLE).and_then(Role::parse)? {
         _ if node.is_thinking() => "reasoning",
         Role::System if node.str_attr(attr::BY) == Some("irc") => "irc",
-        Role::User if matches!(node.str_attr(attr::BY), Some("delegate" | "jam")) => Role::System.as_str(),
+        Role::User if node.str_attr(attr::BY) == Some("jam") => "jam",
+        Role::User if node.str_attr(attr::BY) == Some("delegate") => Role::System.as_str(),
         role => role.as_str(),
     };
     let text = node.text.as_str();
@@ -712,10 +746,31 @@ mod tests {
         let text = "[pool Team → Team-1]\n\n[Team#1] Inspect the project";
         let irc = w.insert(root, ElementKind::Message, [(attr::ROLE, "system"), (attr::BY, "irc")], text).unwrap();
         let notice = w.insert(root, ElementKind::Message, [(attr::ROLE, Role::System)], text).unwrap();
+        let pings = "Jam board pings:\n- #main p1 @worker mentioned you: Build finished";
+        let jam = w.insert(root, ElementKind::Message, [(attr::ROLE, "user"), (attr::BY, "jam")], pings).unwrap();
+        let delegate = w.insert(root, ElementKind::Message, [(attr::ROLE, "user"), (attr::BY, "delegate")], "Child finished").unwrap();
         assert_eq!(sink.with_dom(project)["messages"], json!([
             {"id":irc.to_string(), "role":"irc", "text":text},
-            {"id":notice.to_string(), "role":"system", "text":text}
+            {"id":notice.to_string(), "role":"system", "text":text},
+            {"id":jam.to_string(), "role":"jam", "text":pings},
+            {"id":delegate.to_string(), "role":"system", "text":"Child finished"}
         ]));
+    }
+
+    #[test]
+    fn root_jobs_take_their_place_inside_a_long_running_turn() {
+        let sink = MemorySink::new();
+        let at = |ts| DomWriter::new(&sink).at(ts);
+        let root = at(1).insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = at(2).insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        let start = at(3).insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Starting workers").unwrap();
+        let worker = at(4).insert(root, ElementKind::Job, [(attr::KIND, Attr::from("subagent")), (attr::TITLE, "worker".into()), (attr::STATUS, JobStatus::Running.into())], "").unwrap();
+        let question = at(5).insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "Are you there?").unwrap();
+        let reply = at(6).insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Yes").unwrap();
+        let ids: Vec<_> = sink.with_dom(project)["messages"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
+        assert_eq!(ids, [start, worker, question, reply].map(|id| json!(id.to_string())));
     }
 
     #[test]

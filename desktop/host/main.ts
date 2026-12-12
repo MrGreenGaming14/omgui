@@ -2,7 +2,7 @@ import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
 import {createDetachedGestureGate} from './detachedGesture';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
@@ -23,6 +23,7 @@ import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
 import {registerSessionActivity, type SessionActivityNative} from './sessionActivity';
 import {startSessionChanges, type SessionChangesNative} from './sessionChanges';
+import {decisionNotices, systemNotifier, type DecisionNoticesNative} from './notifications';
 import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
@@ -45,7 +46,7 @@ import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -214,6 +215,7 @@ async function start(): Promise<void> {
   const backgroundFlag = join(dataDir, "electron-keep-running");
   let background = existsSync(backgroundFlag);
   let tray: Tray | undefined;
+  let trayHintShown = false;
   let saved = Promise.resolve();
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
@@ -230,6 +232,7 @@ async function start(): Promise<void> {
     "profilesExport", "profilesImport", "profilesActiveFolder", "profilesSaveButton", "profilesDeleteButton", "profilesSaveBar",
     "profilesPrepareButton", "profilesRunButtonShell", "profilesFinishButton",
     "interrupt", "answer",
+    "pendingDecisionNotices",
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
@@ -270,12 +273,35 @@ async function start(): Promise<void> {
     if (notesClose.setReady(false)) restartExecutable = undefined;
   }
   let closingApproved = false;
-  const sessionChanges = startSessionChanges(native, dataDir, message => {
-    if (!mainWindow || mainWindow.isDestroyed() || quitState !== "running") return;
-    const contents = mainWindow.webContents;
-    if (!contents.isDestroyed() && contents.mainFrame?.url === expectedURL) {
-      contents.send(SESSION_CHANGES_CHANNEL, message);
+  let notificationFailed = false;
+  function reportNotificationFailure(error: unknown) {
+    if (notificationFailed) return;
+    notificationFailed = true;
+    console.warn("System notifications are unavailable:", error);
+  }
+  const notify = systemNotifier(({title, body}) => {
+    try {
+      if (!Notification.isSupported()) return;
+      const notification = new Notification({title, body});
+      notification.on("failed", (_event, error) => reportNotificationFailure(error));
+      notification.on("click", reopen);
+      notification.show();
+    } catch (error) {
+      reportNotificationFailure(error);
     }
+  });
+  const updateDecisionNotices = notify && decisionNotices(native, dataDir, () => {
+    if (quitState !== "running" || !mainWindow || mainWindow.isDestroyed()) return false;
+    return (background && !mainWindow.isVisible()) || !BrowserWindow.getFocusedWindow();
+  }, notify, error => console.warn("Unable to read pending decision notifications:", error));
+  const sessionChanges = startSessionChanges(native, dataDir, message => {
+    if (mainWindow && !mainWindow.isDestroyed() && quitState === "running") {
+      const contents = mainWindow.webContents;
+      if (!contents.isDestroyed() && contents.mainFrame?.url === expectedURL) {
+        contents.send(SESSION_CHANGES_CHANNEL, message);
+      }
+    }
+    if (quitState === "running") return updateDecisionNotices?.(message.changes);
   });
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
@@ -714,6 +740,10 @@ async function start(): Promise<void> {
         event.preventDefault();
         dismissed = true;
         window.hide();
+        if (background && tray && notify && !trayHintShown) {
+          trayHintShown = true;
+          notify({title: "OMGUI is still running in the system tray", body: ""});
+        }
         return;
       }
       if (quitState === "stopping" || notesClose.request('close', id => sendNotesClose(window, id))) {

@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundQuestion, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
-import {exerciseAurora, exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
+import {exerciseAurora, exerciseProfileContrast, exerciseTheme, exerciseThemeFallback, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
+import {exerciseApprovalScope, seedApprovalScope} from './approval-scope-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
 import {exerciseAppearance} from './appearance-smoke.mjs';
@@ -37,7 +38,9 @@ const interopOnly = process.argv.includes('--interop-only');
 const steerOnly = process.argv.includes('--steer-only');
 const streamingOnly = process.argv.includes('--streaming-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
+const approvalScopeOnly = process.argv.includes('--approval-scope-only');
 const backgroundOnly = process.argv.includes('--background-only');
+const backgroundSessionTitle = 'general';
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const layoutTemplatesOnly = process.argv.includes('--layout-templates-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
@@ -55,6 +58,8 @@ const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
 const chatOnly = process.argv.includes('--chat-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
+const themeFallbackOnly = process.argv.includes('--theme-fallback-only');
+const settingsScrollOnly = process.argv.includes('--settings-scroll-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -117,7 +122,9 @@ async function launch() {
       XDG_DATA_HOME: join(root, 'data'),
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
+      ...(!backgroundOnly ? {OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'} : {}),
       ...(usageOnly ? {OMGUI_SMOKE_USAGE: '1'} : {}),
+      ...(process.argv.includes('--themes-only') ? {OMGUI_SMOKE_THEMES: '1'} : {}),
       XDG_RUNTIME_DIR: join(root, 'runtime'),
       // Exercise offline usage and update states without contacting release feeds.
       HTTPS_PROXY: 'http://127.0.0.1:1',
@@ -183,7 +190,15 @@ async function launch() {
       return await childRun('Desktop active workspace profile contrast smoke', electron,
         ['--disable-background-networking', script, '--profile-contrast-only'], electronEnv, 15_000);
     }
-    const realOmp = fullOutputOnly && !askFormOnly && !paneSplitMenuOnly &&
+    if (settingsScrollOnly) {
+      // Native Peers opens its stores normally, but must not start a daemon in this UI-only run.
+      await assert.rejects(access(join(dirname(await realpath(electron)), 'omgui-netd')), {code: 'ENOENT'},
+        'Use the unbundled Electron distribution without a sibling omgui-netd');
+      return await childRun('Desktop Settings scroll isolation', electron,
+        ['--disable-background-networking', '--disable-breakpad', script, '--settings-scroll-only'],
+        electronEnv, 20_000, {processGroup: true});
+    }
+    const realOmp = fullOutputOnly && !approvalScopeOnly && !askFormOnly && !paneSplitMenuOnly &&
       !sessionSummaryOnly && !sessionActivityOnly && !composerOnly && process.env.OMGUI_SMOKE_OMP;
     if (realOmp) {
       electronEnv.OMGUI_SMOKE_REAL_OMP = '1';
@@ -195,12 +210,12 @@ async function launch() {
         symlink('/usr/bin/seq', join(env.PATH, 'seq')),
       ]);
     }
-    const harness = (sessionSummaryOnly || sessionActivityOnly || composerOnly || askFormOnly || liveToolsFlag) &&
+    const harness = (approvalScopeOnly || sessionSummaryOnly || sessionActivityOnly || composerOnly || askFormOnly || liveToolsFlag) &&
       !paneSplitMenuOnly ? 'omp' : 'codex';
     const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
       : sessionSummaryOnly ? './session-summary-smoke.mjs'
       : sessionActivityOnly ? './session-activity-smoke.mjs'
-      : composerOnly ? './composer-smoke.mjs'
+      : composerOnly || approvalScopeOnly ? './composer-smoke.mjs'
       : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
     const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
@@ -218,6 +233,31 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (approvalScopeOnly) {
+      const data = appData(env);
+      const agent = join(root, 'omp-agent');
+      electronEnv.PI_CODING_AGENT_DIR = agent;
+      await Promise.all([mkdir(data), mkdir(agent)]);
+      await writeFile(join(agent, 'config.yml'), 'modelRoles:\n  default: example/reasoner:low\n');
+      const config = join(data, 'config.toml');
+      await writeFile(config, 'version = 1\n[network.discovery]\nmdns = false\ntailscale = false\n[interop]\nenabled = false\n' +
+        '[harness]\ndefault = "omp"\n[harness.approval_modes.omp]\nmode = "always-ask"\n');
+      await childRun('Native OMP journal seed', process.execPath, [script, '--seed', '--approval-scope-only'], electronEnv, 12_000);
+      const args = ['--disable-background-networking', script, '--approval-scope-only'];
+      await childRun('Desktop OMP approval scope', electron, args, electronEnv, 20_000, {processGroup: true});
+      // Change the actual persisted default with the app stopped. Unlike the
+      // composer choice, this changes inheriting chats without touching overrides.
+      const saved = await readFile(config, 'utf8');
+      const defaultMode = /(^\[harness\.approval_modes\.omp\]\r?\n(?:(?!\[)[^\n]*\n)*?mode\s*=\s*)"always-ask"/m;
+      assert.match(saved, defaultMode, 'The composer must not change the saved OMP default');
+      await writeFile(config, saved.replace(defaultMode, '$1"write"'));
+      await childRun('Desktop OMP approval scope cold relaunch', electron, [...args, '--approval-scope-relaunch'],
+        electronEnv, 20_000, {processGroup: true});
+      const requests = (await readFile(join(root, 'composer-rpc.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      assert.ok(requests.every(frame => frame.type !== 'prompt'), 'Changing permissions and visiting saved chats must not send a prompt');
+      console.log('Desktop OMP approval scope smoke passed: disclosure before selection, isolated chat override, and inherited default after relaunch');
+      return;
+    }
     if (chatOnly) {
       await childRun('Native chat history seed', process.execPath, [script, '--seed', '--chat-only'], env, 25_000);
       await childRun('Desktop chat smoke', electron,
@@ -293,7 +333,8 @@ esac
 `, {mode: 0o700});
     }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
-      [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : []), ...(streamingOnly ? ['--streaming-only'] : [])], env, 8_000);
+      [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : []), ...(streamingOnly ? ['--streaming-only'] : []),
+        ...(backgroundOnly ? ['--background-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
       const native = require('./native/omgui_app.node');
       const data = appData(env);
@@ -338,6 +379,13 @@ esac
       console.log('Desktop Appearance smoke passed: live text scale and width, guarded exits, draft retention, relaunch and independent reset');
       return;
     }
+    if (themeFallbackOnly) {
+      await childRun('Desktop Appearance theme fallback', electron,
+        ['--disable-background-networking', '--disable-breakpad', script, '--theme-fallback-only'],
+        electronEnv, 20_000, {processGroup: true});
+      assert.deepEqual(await protocolFrames(root), [], 'Theme fallback and reselection must not launch a harness');
+      return;
+    }
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
@@ -354,9 +402,12 @@ esac
       assert.equal(frames.filter(frame => frame.event === 'stdin-closed').length, 1);
       assert.deepEqual(frames.filter(frame => frame.id === keyboardApprovals[0].id).map(frame => frame.result),
         [{decision: 'accept'}], 'Only the explicit Allow once should reach the harness');
-      await childRun('Quit while hidden', electron, [...electronArgs, '--hidden-quit'], electronEnv, 15_000);
+      assert.deepEqual(frames.filter(frame => frame.id === backgroundQuestion.id).map(frame => frame.result),
+        [{answers: {color: {answers: []}}}], 'Only the explicit Skip question should reach the harness');
+      await childRun('Quit while hidden with notifications disabled', electron, [...electronArgs, '--hidden-quit'],
+        {...electronEnv, OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'}, 15_000);
       await childRun('Desktop background restart', electron, [...electronArgs, '--restart'], electronEnv, 15_000);
-      console.log('Desktop background smoke passed: live opt-in, pending approval, relaunch, Quit, persistence and last close');
+      console.log('Desktop background smoke passed: live opt-in, pending approval and question, notification deduplication, relaunch, Quit, persistence and last close');
       return;
     }
     if (workspaceFocusOnly) {
@@ -406,7 +457,7 @@ esac
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
     if (approvalKeysOnly) {
-      console.log('Desktop approval keyboard smoke passed: focus, draft, dialog, denial reason, and concurrent question');
+      console.log('Desktop approval keyboard smoke passed: bounded focus traversal, no implicit replies, explicit approval and denial, independent question and form');
       return;
     }
     if (steerOnly) {
@@ -479,6 +530,14 @@ async function seed() {
   assert.ok(root, 'Seed only through npm run smoke');
   const native = require('./native/omgui_app.node');
   const data = appData();
+  if (approvalScopeOnly) {
+    try {
+      await seedApprovalScope(native, data, root);
+    } finally {
+      await native.shutdown(data);
+    }
+    return;
+  }
   if (chatOnly) {
     try {
       return await seedChat(native, data, root, waitFor);
@@ -504,6 +563,7 @@ async function seed() {
       await native.send(data, orchardId, orchard.prompt);
       await expectReply(orchardId, orchard.reply, false);
     }
+    if (backgroundOnly) await native.renameSession(data, orchardId, backgroundSessionTitle);
     if (localImagesOnly) {
       const images = await seedLocalImages(join(root, 'orchard'));
       await native.send(data, orchardId, localImageTurn.prompt);
@@ -687,17 +747,17 @@ async function typeMessage(contents, text) {
   await expectPage(contents, 'typed text in the composer', ({composer}, value) => composer.value === value, text);
 }
 
-async function selectSession(contents, entry, other, {compact = false, expected = entry.reply} = {}) {
+async function selectSession(contents, entry, other, {compact = false, expected = entry.reply, title = entry.prompt} = {}) {
   if (compact) await clickButton(contents, 'Sessions', 'main');
-  await expectPage(contents, `the ${entry.prompt} sidebar entry`, ({button, dialog, nav, ready, visible}, title, compact) =>
-    nav && (!compact || visible(dialog) && dialog.contains(nav)) && ready(button(title, nav)), entry.prompt, compact);
-  await clickButton(contents, entry.prompt, 'nav');
-  await expectPage(contents, `${entry.prompt} shown with no messages from the other session`,
-    ({button, composer, dialog, hasMessage, headingIs, nav, ready, visible}, title, expected, excluded, compact) =>
-      headingIs(title) && hasMessage(title) && hasMessage(expected) && !hasMessage(excluded) &&
+  await expectPage(contents, `the ${title} sidebar entry`, ({button, dialog, nav, ready, visible}, title, compact) =>
+    nav && (!compact || visible(dialog) && dialog.contains(nav)) && ready(button(title, nav)), title, compact);
+  await clickButton(contents, title, 'nav');
+  await expectPage(contents, `${title} shown with no messages from the other session`,
+    ({button, composer, dialog, hasMessage, headingIs, nav, ready, visible}, title, prompt, expected, excluded, compact) =>
+      headingIs(title) && hasMessage(prompt) && hasMessage(expected) && !hasMessage(excluded) &&
       ready(composer) && document.activeElement === composer &&
       (compact ? !visible(nav) && !visible(dialog) : nav && button(title, nav)?.getAttribute('aria-current') === 'true'),
-    entry.prompt, expected, other.reply, compact);
+    title, entry.prompt, expected, other.reply, compact);
 }
 
 async function viewport(window, width, height, compact) {
@@ -1855,11 +1915,25 @@ async function exerciseFeedback(window) {
     'Recovery must not silently replay an uncertain send or the lost follow-up');
 }
 
-async function exerciseBackground(window, BrowserWindow, complete) {
+async function exerciseBackground(window, BrowserWindow, notices, complete) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   window.setContentSize(1280, 900);
   window.focus();
+  const root = process.env.OMGUI_SMOKE_ROOT;
+  const trayNotice = {title: 'OMGUI is still running in the system tray', body: ''};
+  const questionNotice = {title: 'general has a question', body: 'Color: Which color should I use?'};
+  const payloads = () => notices.map(({title, body}) => ({title, body}));
+  function hide() {
+    window.close();
+    assert.ok(!window.isVisible(), 'Closing with background mode on must hide the workspace');
+  }
+  async function closeToTrayFirstTime() {
+    assert.equal(notices.length, 0, 'No notification before the first close');
+    hide();
+    await waitFor(() => notices.length, () => 'First close did not request a tray notice');
+    assert.deepEqual(payloads(), [trayNotice]);
+  }
   const restart = process.argv.includes('--restart');
   const toggle = enabled => expectPage(contents, `background setting ${enabled}`, ({settings, point, ready}, enabled) => {
     const control = settings?.querySelector('[role="switch"]');
@@ -1867,8 +1941,8 @@ async function exerciseBackground(window, BrowserWindow, complete) {
   }, enabled);
   if (process.argv.includes('--hidden-quit')) {
     await expectPage(contents, 'loaded workspace', ({nav, visible}) => visible(nav));
-    window.close();
-    assert.ok(!window.isVisible());
+    hide();
+    assert.equal(notices.length, 0, 'The opt-out must suppress the first-close tray notice');
     complete();
     require('electron').app.quit();
     return;
@@ -1886,22 +1960,23 @@ async function exerciseBackground(window, BrowserWindow, complete) {
     await expectPage(child.webContents, 'detached sidebar', ({button, ready}) => ready(button('Return to workspace')));
     window.close();
     assert.ok(!window.isVisible() && child.isVisible());
+    assert.equal(notices.length, 0, 'Closing with background mode off must not announce a tray');
     complete();
     child.close();
     return;
   }
-  await selectSession(contents, orchard, station);
+  await selectSession(contents, orchard, station, {title: backgroundSessionTitle});
   const approval = keyboardApprovals[0];
   await typeMessage(contents, approval.prompt);
   pressKey(contents, 'Enter');
   await waitFor(async () => (await protocolFrames()).some(frame => frame.method === 'turn/start'),
     () => 'Missing running turn');
-  window.close();
-  assert.ok(!window.isVisible());
-  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, approval.id), '');
+  await closeToTrayFirstTime();
+  await writeFile(join(root, approval.id), '');
   const pending = () => expectPage(contents, 'one pending decision', ({button, transcript, ready}, command) =>
     transcript.innerText.split(command).length === 2 && ready(button('Deny', transcript)), approval.command);
   await pending();
+  await waitFor(() => notices[1], () => 'Hidden approval did not request a notification');
   await childRun('Second launch', process.execPath, [script, '--second-launch'], process.env, 8000);
   await waitFor(() => window.isVisible(), () => 'Second launch did not restore the workspace');
   await pending();
@@ -1915,16 +1990,49 @@ async function exerciseBackground(window, BrowserWindow, complete) {
   await typeMessage(contents, backgroundTurn.prompt);
   await clickButton(contents, 'Send', 'main');
   await expectPage(contents, 'survey started', ({hasMessage}, reply) => hasMessage(reply), backgroundTurn.reply);
-  window.close();
-  assert.ok(!window.isVisible());
-  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
+  hide();
+  const beforeQuestion = notices.length;
+  assert.equal(beforeQuestion, 2, 'Only the first tray close and the approval should have notified so far');
+  // Timestamp the release and the actual main-process show() call on the same clock.
+  const releasedAt = performance.now();
+  await writeFile(join(root, backgroundQuestion.release), '');
+  const question = await waitFor(() => notices[beforeQuestion],
+    () => 'Hidden Codex question did not request a notification');
+  assert.ok(!window.isVisible(), 'The question must notify before reopening the workspace');
+  const trayPayloads = () => payloads().filter(({title}) => title === trayNotice.title);
+  function assertNotices() {
+    assert.deepEqual(trayPayloads(), [trayNotice], 'Subsequent closes must not repeat the tray notice');
+    assert.deepEqual(payloads().slice(beforeQuestion), [questionNotice], 'Only one exact question notice should be recorded');
+  }
+  assertNotices();
+  await writeFile(join(root, backgroundQuestion.releaseProgress), '');
+  const pendingQuestion = () => expectPage(contents, 'one pending color question after further survey traffic',
+    ({button, hasMessage, ready, transcript}, text, progress) =>
+      hasMessage(progress) && transcript.innerText.split(text).length === 2 && ready(button('Skip question', transcript)),
+    backgroundQuestion.text, backgroundQuestion.progress);
+  await pendingQuestion();
+  await childRun('Reopen pending question', process.execPath, [script, '--second-launch'], process.env, 8000);
+  await waitFor(() => window.isVisible(), () => 'Workspace with a pending question did not reopen');
+  await pendingQuestion();
+  assertNotices();
+  assert.ok(!(await protocolFrames()).some(frame => frame.id === backgroundQuestion.id));
+  await screenshot(contents, 'background-question');
+  await clickButton(contents, 'Skip question', 'transcript');
+  await waitFor(async () => (await protocolFrames()).some(frame => frame.id === backgroundQuestion.id),
+    () => 'Explicit Skip question did not reach Codex');
+  hide();
+  await writeFile(join(root, backgroundTurn.release), '');
   const finished = () => expectPage(contents, 'one survey completion', ({transcript}, reply) =>
     transcript.innerText.split(reply).length === 2, backgroundTurn.finished);
   await finished();
   await childRun('Reopen completed work', process.execPath, [script, '--second-launch'], process.env, 8000);
   await waitFor(() => window.isVisible(), () => 'Survey workspace did not reopen');
   await finished();
+  assertNotices();
   await clickButton(contents, 'Settings', 'nav');
+  const trayCount = trayPayloads().length;
+  console.log(`Desktop background notifications: ${trayCount} tray hint, ${beforeQuestion - trayCount} approval, ` +
+    `${notices.length - beforeQuestion} question; fixture release to intercepted show(): ${(question.at - releasedAt).toFixed(1)} ms`);
   complete();
   await clickButton(contents, 'Quit app', 'settings');
 }
@@ -2134,6 +2242,147 @@ async function exercise(window, BrowserWindow, consent) {
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
+async function exerciseSettingsScroll(window) {
+  const {webContents: contents} = window;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1120, 600);
+  window.focus();
+  contents.focus();
+
+  function measure({visible}, selector, labels, needWheelPoint) {
+    const region = document.querySelector(selector);
+    if (!visible(region) || !region.clientHeight) return false;
+    const style = getComputedStyle(region);
+    if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') return false;
+    const box = region.getBoundingClientRect();
+    const leftEdge = box.left + region.clientLeft;
+    const topEdge = box.top + region.clientTop;
+    const rightEdge = leftEdge + region.clientWidth;
+    const bottomEdge = topEdge + region.clientHeight;
+    let point;
+    if (needWheelPoint) {
+      // Hit the scroller itself in its padding, not a nested field or an overlay.
+      const x = Math.round(leftEdge + parseFloat(style.paddingLeft) / 2);
+      const y = Math.round(topEdge + region.clientHeight / 2);
+      if (document.elementFromPoint(x, y) !== region) return false;
+      point = {x, y};
+    }
+    const elements = region.querySelectorAll('*');
+    const clipped = [];
+    for (const label of labels) {
+      const marker = Array.from(elements).find(element =>
+        !element.childElementCount && element.textContent.trim().startsWith(label));
+      if (!marker) return false;
+      const rect = marker.getBoundingClientRect();
+      if (!visible(marker) || rect.left < leftEdge - 1 || rect.right > rightEdge + 1 ||
+          rect.top < topEdge - 1 || rect.bottom > bottomEdge + 1 ||
+          !marker.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))) clipped.push(label);
+    }
+    // Track DOM identity without changing the renderer's DOM or scroll state.
+    const ids = globalThis.__omguiSmokeScrollerIds ??= {nodes: new WeakMap(), next: 1};
+    if (!ids.nodes.has(region)) ids.nodes.set(region, ids.next++);
+    return {
+      scroller: ids.nodes.get(region), pane: region.closest('[data-pane]')?.dataset.pane ?? null,
+      top: region.scrollTop, left: region.scrollLeft, max: region.scrollHeight - region.clientHeight, clipped, point,
+    };
+  }
+
+  const position = (region, needWheelPoint = false) =>
+    expectPage(contents, `${region[0]} ${needWheelPoint ? 'directly under the wheel point' : 'loaded'}`,
+      measure, ...region, needWheelPoint);
+  const atEdge = ({top, max}, edge) => edge === 'bottom' ? Math.abs(top - max) <= 1 : top === 0;
+  async function wheelToEdge(region, edge = 'bottom') {
+    let before = await position(region, true);
+    assert.ok(before.max >= 80, `${region[0]} needs room to scroll; measured ${JSON.stringify(before)}`);
+    const wheel = async target => {
+      await contents.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type: 'mouseWheel', ...before.point, deltaX: 0, deltaY: target === 'bottom' ? 4000 : -4000,
+      });
+      let actual;
+      return waitFor(async () => {
+        actual = await evaluate(contents, measure, ...region, false);
+        return actual && actual.scroller === before.scroller && actual.top !== before.top && atEdge(actual, target) && actual;
+      }, () => `Expected real wheel input on ${region[0]} to reach ${target}; before ${JSON.stringify(before)}, after ${JSON.stringify(actual)}`);
+    };
+    // Move away from an existing edge so a no-op cannot count as successful scrolling.
+    if (atEdge(before, edge)) {
+      await wheel(edge === 'bottom' ? 'top' : 'bottom');
+      before = await position(region, true);
+    }
+    return wheel(edge);
+  }
+
+  async function record(stage, sample) {
+    console.log(`Settings scroll ${stage} (px): ${JSON.stringify(sample)}`);
+    if (process.env.OMGUI_SCREENSHOT) {
+      await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      await screenshot(contents, `settings-scroll-${stage}`);
+    }
+    return sample;
+  }
+  async function atTop(region, stage) {
+    const sample = await record(stage, await position(region));
+    assert.ok(sample.top === 0 && sample.left === 0 && sample.clipped.length === 0,
+      `${stage}: expected (0, 0) with ${region[1].join(' and ')} visible; measured ${JSON.stringify(sample)}`);
+    return sample;
+  }
+  function sameScroller(sample, previous, stage) {
+    assert.equal(sample.scroller, previous.scroller, `${stage} must reuse the scroller`);
+    assert.equal(sample.pane, previous.pane, `${stage} must stay in the same pane`);
+  }
+
+  const settingsRegion = tab => [`dialog[open][aria-label="Settings"] .preferences-shell > .preferences-content[aria-label="${tab}"]`, [tab]];
+  const appearanceRegion = settingsRegion('Appearance');
+  const interopRegion = settingsRegion('Interop');
+  await clickButton(contents, 'Settings', 'nav');
+  await clickButton(contents, 'Appearance', 'settings');
+  await expectPage(contents, 'Appearance Theme picker loaded', ({settings}) =>
+    Boolean(settings?.querySelector('[aria-label="Appearance"] [role="combobox"]')));
+  const appearance = await record('appearance-bottom', await wheelToEdge(appearanceRegion));
+  await clickButton(contents, 'Interop', 'settings');
+  const interop = await atTop(interopRegion, 'interop-top');
+  sameScroller(interop, appearance, 'Appearance → Interop');
+  await record('interop-bottom', await wheelToEdge(interopRegion));
+  await clickButton(contents, 'Appearance', 'settings');
+  const appearanceReturn = await atTop(appearanceRegion, 'appearance-return-top');
+  sameScroller(appearanceReturn, appearance, 'Interop → Appearance');
+  pressKey(contents, 'Escape');
+  await expectPage(contents, 'closed Settings', ({settings}) => !settings);
+
+  // The legacy Settings sections now live as tiles. Add both to the same pane
+  // so only the selected tile—not the window or pane—changes between samples.
+  const tileRegion = (tile, label, ...markers) =>
+    [`[data-pane][data-active-tile="${tile}"] section[aria-label="${label}"]`, [label, ...markers]];
+  const harnesses = tileRegion('harnesses', 'Harnesses');
+  const peers = tileRegion('peers', 'Peers', 'This node', 'Key:', 'failed: omgui-netd executable not found');
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Harnesses', 'menu');
+  await expectPage(contents, 'loaded Harnesses provider cards', (_page, selector) =>
+    document.querySelector(selector)?.querySelectorAll('.harness-card').length > 1, harnesses[0]);
+  const initialHarnesses = await record('harnesses-bottom', await wheelToEdge(harnesses));
+  await clickButton(contents, 'Add tile', {pane: 'harnesses'});
+  await clickButton(contents, 'Peers', 'menu');
+  await expectPage(contents, 'Harnesses and Peers tabs in the same pane', ({paneFor}) =>
+    Boolean(paneFor('harnesses') && paneFor('harnesses') === paneFor('peers')));
+  const firstPeers = await atTop(peers, 'peers-first-top');
+  assert.equal(firstPeers.pane, initialHarnesses.pane, 'Adding Peers must not switch panes');
+  assert.notEqual(firstPeers.scroller, initialHarnesses.scroller, 'The two tiles must have separate scrollers');
+
+  await clickTab(contents, 'harnesses');
+  const returnedHarnesses = await record('harnesses-return', await position(harnesses));
+  sameScroller(returnedHarnesses, initialHarnesses, 'Harnesses re-entry');
+  if (!atEdge(returnedHarnesses, 'bottom')) await record('harnesses-return-bottom', await wheelToEdge(harnesses));
+  await clickTab(contents, 'peers');
+  const nextPeers = await atTop(peers, 'peers-return-top');
+  sameScroller(nextPeers, firstPeers, 'Peers re-entry');
+
+  // The status can be scrolled out of view, then revealed again with the wheel.
+  await record('peers-user-bottom', await wheelToEdge(peers));
+  const peersTop = await record('peers-user-top', await wheelToEdge(peers, 'top'));
+  assert.deepEqual(peersTop.clipped, [], 'Peers identity clipped after scrolling up');
+}
+
 async function exerciseSandboxProviders(window, dialog) {
   const {webContents: contents} = window;
   await once(contents, 'did-finish-load');
@@ -2218,7 +2467,7 @@ function runInElectron() {
       return handle(channel, listener);
     };
   }
-  if (chatOnly || askFormOnly || liveToolsFlag || sidebarOnly || sessionActivityOnly) {
+  if (chatOnly || approvalScopeOnly || askFormOnly || liveToolsFlag || sidebarOnly || sessionActivityOnly) {
     nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   }
   const fail = error => {
@@ -2229,7 +2478,8 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || sessionActivityOnly || composerOnly || chatOnly ? undefined : interceptSessionConsent(dialog);
+      sandboxProvidersOnly || sessionSummaryOnly || sessionActivityOnly || composerOnly || chatOnly || approvalScopeOnly ||
+      settingsScrollOnly || themeFallbackOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (chatOnly) {
@@ -2240,7 +2490,7 @@ function runInElectron() {
         window.webContents.focus();
         return exerciseChat(window, {...tileUI, traceScrollReversal});
       }
-      if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
+      if (backgroundOnly) return exerciseBackground(window, BrowserWindow, notices, () => { completed = true; });
       if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},
         process.env.OMGUI_SMOKE_NOTES_PHASE, appData(), join(root, 'orchard'), tileUI, () => { completed = true; });
       if (projectWorkspaceOnly) {
@@ -2255,6 +2505,15 @@ function runInElectron() {
       }
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (layoutTemplatesOnly) return exerciseLayoutTemplates(window);
+      if (settingsScrollOnly) {
+        const input = window.webContents.debugger;
+        input.attach('1.3');
+        try {
+          return await exerciseSettingsScroll(window);
+        } finally {
+          input.detach();
+        }
+      }
       if (sandboxProvidersOnly) return exerciseSandboxProviders(window, dialog);
       if (sidebarOnly) return exerciseSidebar(window);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
@@ -2366,7 +2625,7 @@ function runInElectron() {
         return;
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
-      if (appearanceOnly) {
+      if (appearanceOnly || themeFallbackOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');
         assert.equal(contents.getURL(), renderer.href);
@@ -2374,11 +2633,25 @@ function runInElectron() {
         window.focus();
         contents.focus();
         await selectSession(contents, orchard, station);
+        if (themeFallbackOnly) {
+          const draft = 'Keep this unsent draft through theme fallback';
+          await typeMessage(contents, draft);
+          return exerciseThemeFallback(window, appData(), draft, tileUI);
+        }
         return exerciseAppearance(contents, orchard, process.argv.includes('--appearance-relaunch'), tileUI);
       }
       if (steerOnly) return exerciseSteer(window);
       if (streamingOnly) return exerciseStreaming(window, () => transcriptReads);
       if (approvalKeysOnly) return exerciseApprovalKeys(window, {...tileUI, protocolFrames});
+      if (approvalScopeOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseApprovalScope(contents, tileUI, process.argv.includes('--approval-scope-relaunch'));
+      }
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;
@@ -2431,12 +2704,27 @@ function runInElectron() {
       app.whenReady().then(() => app.exit(app.requestSingleInstanceLock() ? 1 : 0));
       return;
     }
+    const notices = [];
+    if (backgroundOnly) {
+      // Replace the Electron boundary before loading main so it never probes support or sends a notification to the OS.
+      const {Notification} = require('electron');
+      assert.ok(Object.hasOwn(Notification.prototype, 'show'), 'Electron Notification.show must be patchable on its prototype');
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function () {
+        notices.push({title: this.title, body: this.body, at: performance.now()});
+      };
+    }
     // Keep the real renderer request filter, and enforce offline Chromium too.
     app.on('session-created', session => session.enableNetworkEmulation({offline: true}));
     let completed = false;
     app.on(notesCloseOnly ? 'will-quit' : 'before-quit', () => {
       if (!completed) fail(new Error('Desktop quit before the smoke completed'));
     });
+    if (backgroundOnly && process.argv.includes('--hidden-quit')) {
+      app.on('will-quit', () => {
+        if (notices.length) fail(new Error('The notification opt-out did not hold through hidden quit'));
+      });
+    }
     app.on('browser-window-created', () => {
       assert.equal(Menu.getApplicationMenu(), null, 'Workspace windows must not acquire the stock Electron menu');
     });
