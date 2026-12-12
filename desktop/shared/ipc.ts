@@ -714,6 +714,24 @@ function parseComposerCommands(value: unknown): readonly ComposerCommand[] {
   });
 }
 
+export function parseTranscriptMessages(messages: unknown): Transcript['messages'] {
+  if (!Array.isArray(messages)) throw new TypeError('Invalid transcript messages');
+  return messages.map((message: unknown, index) => {
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+      throw new TypeError(`Invalid transcript message at index ${index}`);
+    }
+    const { id, role, text, images, files, activity } = message as Record<string, unknown>;
+    if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
+      throw new TypeError(`Invalid transcript message at index ${index}`);
+    }
+    const projected: Transcript['messages'][number] = {id, role, text};
+    if (images !== undefined) projected.images = parseSentImages(images);
+    if (files !== undefined) projected.files = parseSentFiles(files);
+    if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
+    return projected;
+  });
+}
+
 export function parseTranscript(json: string): Transcript {
   const transcript: unknown = JSON.parse(json);
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
@@ -745,20 +763,7 @@ export function parseTranscript(json: string): Transcript {
     ...(typeof cwd === 'string' && cwd ? {cwd} : {}),
     ...(typeof mode === 'string' && mode ? {mode} : {}),
     ...(typeof model === 'string' && model ? {model} : {}),
-    messages: messages.map((message: unknown, index) => {
-      if (typeof message !== 'object' || message === null || Array.isArray(message)) {
-        throw new TypeError(`Invalid transcript message at index ${index}`);
-      }
-      const { id, role, text, images, files, activity } = message as Record<string, unknown>;
-      if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
-        throw new TypeError(`Invalid transcript message at index ${index}`);
-      }
-      const projected: Transcript['messages'][number] = {id, role, text};
-      if (images !== undefined) projected.images = parseSentImages(images);
-      if (files !== undefined) projected.files = parseSentFiles(files);
-      if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
-      return projected;
-    }),
+    messages: parseTranscriptMessages(messages),
     status,
     working,
     ...(activeTurn !== undefined && {activeTurn}),

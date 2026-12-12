@@ -1,5 +1,5 @@
 import type {FullOutputRef, Transcript} from './api';
-import {parseFullOutputRef, parseTranscript} from './ipc';
+import {parseFullOutputRef, parseTranscript, parseTranscriptMessages} from './ipc';
 import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 import {int, isInt, isPlainRecord, nonBlankInput, nullableString} from './validation';
@@ -405,6 +405,10 @@ export function parseAgentTranscriptPayload(json: string): AgentTranscriptPayloa
     title: parsed.title,
     transcript: parseTranscript(JSON.stringify(parsed.transcript)),
   };
+}
+
+export function parseAgentTranscriptPreview(json: string): Transcript['messages'] {
+  return parseTranscriptMessages(JSON.parse(json));
 }
 
 function isTreeRowKind(value: unknown): value is SessionTreeRowKind {
