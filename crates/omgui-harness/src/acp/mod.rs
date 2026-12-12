@@ -13,6 +13,7 @@ use omgui_contracts_harness::{Capabilities, ContextDelivery, DeliveryError, Feat
 use omgui_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 pub(crate) use mapper::AcpMapper;
+pub use mapper::latest_commands;
 use mapper::{X_AGENT, select_option, select_values};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
