@@ -94,10 +94,12 @@
   padding-inline: min(10%, calc(2 * var(--spacing-6)));
 }
 
+.composer-toolbar:has(> .composer-activity) {
+  padding-inline-start: min(3%, var(--spacing-4));
+}
+
 .composer-activity {
-  position: absolute;
-  inset-inline-start: min(3%, var(--spacing-4));
-  pointer-events: none;
+  flex: none;
 }
 
 .composer-activity svg :is(circle, path) {

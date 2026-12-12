@@ -44,7 +44,7 @@ import {useSessionFeed} from './sessionChanges';
 import type {QueuedAction} from './sessionOperations';
 import {activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
-import {ComposerStatus, Elapsed} from './ComposerStatus';
+import {ComposerStatus, Elapsed, WorkingIndicator} from './ComposerStatus';
 import {ComposerIcon} from './ComposerIcons';
 import {useConversationFind} from './ConversationFind';
 import {copyTranscriptMath} from './transcriptMathCopy';
@@ -462,6 +462,7 @@ type ComposerProps = {
   voiceTrigger: ReactNode;
   voiceLabel?: string;
   startedAt?: number;
+  workingIndicator: ReactNode;
   simpleWorking: boolean;
   glow: ReactNode;
   cliReady: boolean;
@@ -479,7 +480,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, startedAt, simpleWorking, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, startedAt, workingIndicator, simpleWorking, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -742,9 +743,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, st
       {voice}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
       <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls" className="composer-toolbar">
-        {startedAt !== undefined && <HStack gap={0} className="composer-activity">
-          <Spinner size="md" aria-label="Working" />
-        </HStack>}
+        {startedAt !== undefined && workingIndicator}
         <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
         <HStack gap={1} vAlign="center" className="composer-tools">
           {voiceLabel && stop}
@@ -1608,6 +1607,8 @@ export function ConversationTilesProvider({options, children}: {options: Convers
         glow={<ComposerGlow state={phase === 'working' || phase === 'waiting' ? phase : undefined} voice={signal} />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
         voiceLabel={voiceLabel} simpleWorking={simpleWorking} startedAt={phase === 'working' ? startedAt : undefined}
+        workingIndicator={<WorkingIndicator store={transcripts}
+          stream={simpleWorking || data?.composerActivity?.kind === 'thinking' ? data?.stream : undefined} />}
         working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
         sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
