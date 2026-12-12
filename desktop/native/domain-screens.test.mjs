@@ -215,14 +215,14 @@ test('disabling the only enabled namesake invalidates routing, not workflow rule
   await writeFile(local, body);
   const rules = {kind: 'managed', name: 'Research', description: 'Research sources', allowed: ['scout'], disallowed: [],
     notes: '', routing: [{agent: 'scout', note: 'Find sources.'}], steps: [], blocks: []};
-  const before = JSON.parse(await native.workflowDefinitions(data));
+  const before = JSON.parse(await native.workflowDefinitions(data, null));
   await native.workflowEdit(data, before.revision, JSON.stringify({kind: 'save', previousRole: 'RESEARCH',
     workflow: {role: 'RESEARCH', models: ['test/small'], rules}}));
   const first = JSON.parse(await native.workflowAgents(data, project, null));
   assert.deepEqual(first.agents.map(row => row.enabled).sort(), [false, true]);
   await writeFile(local, Buffer.concat([Buffer.from(body), Buffer.from([0xff])]));
   const [invalid, editor, unchanged] = await Promise.all([native.workflowAgents(data, project, first.stamp),
-    native.agentDefinitions(data, project), native.workflowDefinitions(data)]);
+    native.agentDefinitions(data, project), native.workflowDefinitions(data, null)]);
   assert.deepEqual(JSON.parse(invalid), {agents: [{name: 'scout', enabled: false}], stamp: null});
   assert.equal(JSON.parse(editor).problems.length, 1);
   assert.deepEqual(JSON.parse(unchanged).workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
@@ -232,7 +232,7 @@ test('disabling the only enabled namesake invalidates routing, not workflow rule
   assert.ok(repaired.stamp);
   await rename(local, `${local}.disabled`);
   const [session, global, saved] = await Promise.all([native.workflowAgents(data, project, repaired.stamp),
-    native.workflowAgents(data, null, repaired.stamp), native.workflowDefinitions(data)]);
+    native.workflowAgents(data, null, repaired.stamp), native.workflowDefinitions(data, null)]);
   const disabled = JSON.parse(session);
   assert.deepEqual(disabled.agents, Array(2).fill({name: 'scout', enabled: false}));
   assert.deepEqual(JSON.parse(global).agents, [disabled.agents[0]]);
@@ -247,14 +247,30 @@ test('saving managed workflow routing round-trips rules without overwriting unre
   const {data, agentDir} = await fixture(t);
   const path = join(agentDir, 'RULES.md');
   await writeFile(path, '# Rules\n\nExisting instructions.\n');
-  const before = JSON.parse(await native.workflowDefinitions(data));
+  const before = JSON.parse(await native.workflowDefinitions(data, null));
   const rules = {kind: 'managed', name: 'Research', description: 'Research sources', allowed: ['scout'], disallowed: ['writer'],
     notes: 'Keep citations.', routing: [{agent: 'scout', note: 'Find sources.'}], steps: ['Look up sources.', 'Summarize.'],
     blocks: [{heading: 'Naming', text: 'Use canonical names.'}]};
   const edit = {kind: 'save', previousRole: 'RESEARCH', workflow: {role: 'RESEARCH', models: ['test/small'], rules}};
   await native.workflowEdit(data, before.revision, JSON.stringify(edit));
-  const after = JSON.parse(await native.workflowDefinitions(data));
+  const after = JSON.parse(await native.workflowDefinitions(data, before.revision));
   assert.deepEqual(after.workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
   assert.match(await readFile(path, 'utf8'), /^# Rules\n\nExisting instructions\./);
   await assert.rejects(native.workflowEdit(data, before.revision, JSON.stringify(edit)), /Changed on disk/);
+  const poll = async () => JSON.parse(await native.workflowDefinitions(data, after.revision));
+  const [hit, fresh] = await Promise.all([poll(), native.workflowDefinitions(data, null)]);
+  assert.equal(hit, null);
+  assert.deepEqual(JSON.parse(fresh), after);
+  const markdown = await readFile(path, 'utf8');
+  await writeFile(path, Buffer.from([0xff]));
+  await assert.rejects(poll(), /Read workflows/);
+  await writeFile(path, markdown.replace('Existing', 'External'));
+  assert.notEqual((await poll()).revision, after.revision);
+  await writeFile(path, markdown);
+  assert.equal(await poll(), null);
+  const config = join(agentDir, 'config.yml');
+  await writeFile(config, (await readFile(config, 'utf8')).replace('default: test/small', 'default: test/large'));
+  const changed = await poll();
+  assert.deepEqual(changed.workflows.find(row => row.role === 'default').models, ['test/large']);
+  await assert.rejects(native.workflowEdit(data, after.revision, JSON.stringify(edit)), /Changed on disk/);
 });

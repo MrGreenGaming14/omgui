@@ -396,7 +396,25 @@ if (process.versions.electron) {
 
     await run(`window.child = open('about:blank'); child.opener = null; until(() => !child.document.hidden)`);
     const models = BrowserWindow.getAllWindows().find(other => other !== window && other.isVisible());
-    await run(`modelClock(); modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
+    await run(`modelClock(); workflows('fresh'); until(() => remoteButton('Edit RAW'))`);
+    await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea')?.value === 'Raw')`);
+    await run(`edit(() => type('#preview textarea', 'local')); window.heldPoll = Promise.withResolvers();
+      window.pendingSave = null; tickModels(); remoteButton('Save workflow').click(); until(() => window.pendingSave)`);
+    await run(`window.workflowDisk = {revision:'saved', workflows:[savedWorkflow]};
+      pendingSave.resolve(workflowDisk); until(() => $('#preview').innerText.includes('Workflow saved.'))`);
+    await run(`heldPoll.resolve({revision:'old', workflows:[]}); window.heldPoll = null; settle()`);
+    await run(`tickModels(); settle()`);
+    assert.equal(await run('window.knownWorkflow'), 'saved', 'a late poll cannot replace the accepted Save baseline');
+    assert.equal(await run(`!!remoteButton('Reload saved workflow')`), false);
+    await run(`window.failWorkflow = true; tickModels(); until(() => remoteButton('Retry'))`);
+    await run(`window.failWorkflow = false; tickModels(); until(() => !remoteButton('Retry'))`);
+    assert.equal(await run('window.knownWorkflow'), null, 'error recovery needs a full reply even at the same revision');
+    await run(`edit(() => type('#preview textarea', 'still dirty')); workflows('elsewhere');
+      window.workflowDisk = {revision:'sibling', workflows:[savedWorkflow, {role:'NEW', models:[], rules:{kind:'none'}}]};
+      tickModels(); until(() => remoteButton('Edit NEW') && remoteButton('Reload saved workflow'))`);
+    assert.equal(await run(`$('#preview textarea').value`), 'still dirty');
+    assert.equal(await run(`remoteButton('Save workflow').matches(':disabled, [aria-disabled=true]')`), true);
+    await run(`modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
     const hideReload = async () => {
       await run(`window.held = Promise.withResolvers(); modelButton('Reload model settings').click(); until(() => held.started)`);
       models.hide();
@@ -717,8 +735,13 @@ if (process.versions.electron) {
             window.pendingSave = Promise.withResolvers();
             return window.pendingSave.promise;
           },
-          async workflowDefinitions() {
+          async workflowDefinitions(known) {
+            window.knownWorkflow = known;
+            if (window.heldPoll) return heldPoll.promise;
+            if (window.failWorkflow) throw Error('workflow read failed');
+            if (window.workflowDisk) return known === workflowDisk.revision ? null : workflowDisk;
             window.workflowPoll?.resolve();
+            if (known === 'base') return null;
             return {revision:'base', workflows:[
               {role:'RAW', models:[], rules:{kind:'external', text:'Raw'}},
               {role:'ROUTE', models:[], rules:{kind:'managed', name:'Route', description:'', allowed:['missing','retire'],

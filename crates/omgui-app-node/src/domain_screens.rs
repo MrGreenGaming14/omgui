@@ -438,7 +438,9 @@ fn workflow_revision(snapshot: &WorkflowSnapshot) -> String {
     hex_digest(hash.finalize())
 }
 
-fn workflow_json(items: Vec<Workflow>, snapshot: &WorkflowSnapshot) -> Result<String> {
+fn workflow_json(items: Vec<Workflow>, snapshot: &WorkflowSnapshot, known: Option<String>) -> Result<String> {
+    let revision = workflow_revision(snapshot);
+    if known.as_ref() == Some(&revision) { return encode(Value::Null); }
     let workflows = items.into_iter().map(|workflow| WorkflowInput {
         role: workflow.role,
         models: workflow.models.iter().map(ToString::to_string).collect(),
@@ -453,7 +455,7 @@ fn workflow_json(items: Vec<Workflow>, snapshot: &WorkflowSnapshot) -> Result<St
             Rules::None => WorkflowRules::None,
         },
     }).collect::<Vec<_>>();
-    encode(json!({"workflows": workflows, "revision": workflow_revision(snapshot)}))
+    encode(json!({"workflows": workflows, "revision": revision}))
 }
 
 fn workflow_input(input: WorkflowInput, previous: Option<&str>) -> Result<Workflow> {
@@ -475,11 +477,11 @@ fn workflow_input(input: WorkflowInput, previous: Option<&str>) -> Result<Workfl
 }
 
 #[napi]
-pub(crate) async fn workflow_definitions(data_dir: String) -> Result<String> {
+pub(crate) async fn workflow_definitions(data_dir: String, known: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let backend = models_backend(&lease).await?;
     let (items, snapshot) = backend.load_workflows().await.map_err(|err| operation_error("Read workflows", err))?;
-    workflow_json(items, &snapshot)
+    workflow_json(items, &snapshot, known)
 }
 
 #[napi]
@@ -501,7 +503,7 @@ pub(crate) async fn workflow_edit(data_dir: String, revision: String, input: Str
         WorkflowChange::Delete { role } => backend.delete_workflow(&role, &snapshot).await,
     }.map_err(|err| operation_error("Save workflows", err))?;
     let (items, snapshot) = backend.load_workflows().await.map_err(|err| operation_error("Read saved workflows", err))?;
-    workflow_json(items, &snapshot)
+    workflow_json(items, &snapshot, None)
 }
 
 #[cfg(test)]
@@ -560,7 +562,7 @@ mod tests {
             let config = Path::new(dir).join("config.yml");
             let contents = "modelRoles:\n  DEEP: vendor/model:high\n";
             fs::write(&config, contents).unwrap();
-            let initial = response(workflow_definitions(dir.into()).await);
+            let initial = response(workflow_definitions(dir.into(), None).await);
             let revision = initial["revision"].as_str().unwrap();
             let mut workflow = initial["workflows"][0].clone();
             assert_eq!(workflow["models"], json!(["vendor/model:high"]));

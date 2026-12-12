@@ -5,7 +5,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ManagedRules, Workflow, WorkflowChange} from '../shared/domainScreens';
 import {Feedback, ModelSelectors, POLL_MS, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
 
-const loadWorkflows = () => window.omgui.workflowDefinitions();
+const loadWorkflows = (_isCurrent: () => boolean, revision: string | null) => window.omgui.workflowDefinitions(revision);
 const loadCatalog = () => window.omgui.modelsCatalog();
 const emptyRules: ManagedRules = {kind: 'managed', name: '', description: '', allowed: [], disallowed: [], notes: '', routing: [], steps: [], blocks: []};
 const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};

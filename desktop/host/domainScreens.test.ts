@@ -91,6 +91,7 @@ test('managed routing is sent along with the saved-file revision and malformed r
     return JSON.stringify({revision: 'c'.repeat(64), workflows: [JSON.parse(input).workflow]});
   }});
   const edit = {kind: 'save', previousRole: null, workflow} as const;
+  await assert.rejects(api.workflowDefinitions('forged'), /Invalid/);
   await assert.rejects(api.workflowEdit('d'.repeat(64), edit), /Changed on disk/);
   const malformed = {...workflow, rules: {...workflow.rules, allowed: 'scout'}} as unknown as Workflow;
   await assert.rejects(api.workflowEdit(revision, {...edit, workflow: malformed}), /Invalid/);

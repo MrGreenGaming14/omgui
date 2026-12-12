@@ -11,19 +11,19 @@ export const POLL_MS = 1_500;
 export type PollTarget = RefObject<HTMLElement | null>;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
-export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise<T> | undefined,
+export function useDomainResource<T>(load: (isCurrent: () => boolean, revision: string | null) => Promise<T | null> | undefined,
   poll?: PollTarget, policy?: Set<() => void> | (() => Promise<string>)) {
   const stamp = typeof policy === 'function' ? policy : undefined;
   const deferred = typeof policy === 'object' ? policy : undefined;
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
-  const revision = useRef<string | undefined>(undefined);
+  const revision = useRef<string | null>(null);
   const setValue = useCallback((next: T) => {
     generation.current++;
-    if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
+    revision.current = next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string' ? next.revision : null;
     setState({load, value: next});
-  }, [load, stamp]);
+  }, [load]);
   useEffect(() => {
     let active = true;
     let reading = false;
@@ -39,14 +39,17 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
       const isCurrent = () => active && started === generation.current && (!!deferred || visible());
       try {
         if (stamp && started !== refreshGeneration && (revision.current === await stamp() || !isCurrent())) return;
-        const request = load(isCurrent);
+        // The first read in each scope or explicit refresh needs a full result.
+        const request = load(isCurrent, started === refreshGeneration ? null : revision.current);
         if (!request) return; // Another reader is still busy; leave the current value and error alone.
         const next = await request;
-        if (!isCurrent()) return;
+        if (!isCurrent() || next === null) return;
         setValue(next);
       } catch (cause) {
         if (!isCurrent()) return;
         generation.current++;
+        // After a failed conditional read, require a full reply to clear the error.
+        if (!stamp) revision.current = null;
         setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
       } finally { reading = false; }
     }
