@@ -348,6 +348,30 @@ if (process.versions.electron) {
     assert.equal(await run(`$('#preview textarea').value`), 'keep my draft');
     assert.deepEqual(await run('savedWorkflow.rules.routing'), [{agent:'missing', note:'Keep this note'}]);
     assert.deepEqual(await run('savedWorkflow.rules.allowed'), ['missing']);
+
+    await run(`editors(); until(() => remoteButton('Edit scout') && $('#preview input[type=search]'))`);
+    await run(`remoteButton('Edit scout').click(); until(() => $('#preview textarea')?.value === 'original')`);
+    await run(`edit(() => type('#preview textarea', 'local prompt'));
+      window.pendingDefinitions = Promise.withResolvers(); remoteButton('Refresh agent list').click();
+      until(() => window.readingDefinitions)`);
+    await run(`window.child = open('about:blank'); child.opener = null; child.document.body.append($('#preview'));
+      until(() => !child.document.hidden)`);
+    const editors = BrowserWindow.getAllWindows().find(other => other !== window);
+    editors.hide();
+    await run(`until(() => child.document.hidden)`);
+    const beforeHide = await run('editorReads');
+    await run(`pendingDefinitions.reject(Error('late error')); window.pendingDefinitions = null;
+      window.revision = 'external'; new Promise(resolve => setTimeout(resolve, 1650))`);
+    assert.deepEqual(await run('editorReads'), beforeHide, 'hidden editors skip listings, catalog and selection');
+    assert.doesNotMatch(await run('child.document.body.textContent'), /late error|changed on disk/);
+    window.hide();
+    editors.show();
+    await run(`Promise.all([nextDefinitions.promise, nextCatalog.promise, nextSelection.promise])`);
+    window.show();
+    await run(`until(() => child.document.body.textContent.includes('changed on disk'))`);
+    assert.equal(await run(`child.document.querySelector('textarea').value`), 'local prompt');
+    await run(`document.body.append(child.document.querySelector('#preview')); child.close()`);
+    await run(`remoteButton('Reload definition').click(); until(() => $('#preview textarea').value === 'external')`);
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -373,7 +397,7 @@ if (process.versions.electron) {
         import {PeersTile} from './renderer/PeersPanel';
         import {RemoteShellPanel} from './renderer/RemoteShellPanel';
         import {ModelRoles} from './renderer/PreferencesPanel';
-        import {WorkflowsScreen} from './renderer/WorkflowsScreen';
+        import {AgentDefinitionsScreen, ModelsScreen, WorkflowsScreen} from './renderer/DomainScreens';
         import {TileWorkbench} from './renderer/tiling/TileWorkbench';
         import {defaultLayout} from './shared/layout';
         import {JamGraph} from './renderer/JamGraph';
@@ -460,6 +484,39 @@ if (process.versions.electron) {
         window.freshListing = Promise.withResolvers();
         window.slowAgents = Promise.withResolvers();
         window.workflows = session => edit(() => preview.render(<WorkflowsScreen session={session} harness="omp"/>));
+        window.editors = () => {
+          window.editorReads = {definitions:0, catalog:0, selection:0};
+          window.nextDefinitions = Promise.withResolvers();
+          window.nextCatalog = Promise.withResolvers();
+          window.nextSelection = Promise.withResolvers();
+          window.revision = 'original';
+          Object.assign(window.omgui, {
+            async agentDefinitions() {
+              editorReads.definitions++;
+              if (window.pendingDefinitions) {
+                window.readingDefinitions = true;
+                return pendingDefinitions.promise;
+              }
+              if (document.hidden) nextDefinitions.resolve();
+              return {agents:[{id:'scout', name:'scout', scope:'user', enabled:true, revision}], problems:[]};
+            },
+            async agentDefinitionChoices() { return {tools:[], thinking:[]}; },
+            async agentDefinitionDraft(_, ref) {
+              return {name:'scout', description:'Search', model:[], thinking:'', tools:[], spawns:[], body:ref.revision};
+            },
+            async modelsCatalog() {
+              editorReads.catalog++;
+              if (document.hidden) nextCatalog.resolve();
+              return {models:[], roles:[]};
+            },
+            async sessionControls() {
+              editorReads.selection++;
+              if (document.hidden) nextSelection.resolve();
+              return {model:'small'};
+            },
+          });
+          edit(() => preview.render(<><AgentDefinitionsScreen session={null}/><ModelsScreen session="active" harness="omp"/></>));
+        };
         window.roleReads = 0;
         window.role = {candidates:['test/small'], fallbacks:['test/old']};
         window.roles = (...visible) => edit(() => preview.render(['tile', 'dialog'].map(id =>

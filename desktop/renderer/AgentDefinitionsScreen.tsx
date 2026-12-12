@@ -1,10 +1,10 @@
-import {useCallback, useId, useState} from 'react';
+import {useCallback, useId, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {AgentChange, AgentDraft, AgentRef} from '../shared/domainScreens';
 import type {PreferencesProject} from '../shared/preferences';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useDomainResource} from './domainScreenControls';
+import {Feedback, ResourceStatus, Screen, splitSelectors, useDomainResource, type PollTarget} from './domainScreenControls';
 
 const blank: AgentDraft = {name: '', description: '', model: [], thinking: '', tools: [], spawns: [], body: ''};
 const loadCatalog = () => window.omgui.modelsCatalog();
@@ -25,6 +25,7 @@ function Checks({legend, choices, values, onChange}: {legend: string; choices: s
 }
 
 export function AgentDefinitionsScreen({session, embedded}: {session: string | null; embedded?: boolean}) {
+  const actions = useRef<HTMLElement>(null);
   const [project, setProject] = useState<PreferencesProject | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string>();
@@ -40,7 +41,7 @@ export function AgentDefinitionsScreen({session, embedded}: {session: string | n
   }
   return <Screen title="Agent Definitions" embedded={embedded}>
     <Text type="supporting">Edit structured omp agent definitions for new sessions. Running sessions keep the definitions they already loaded.</Text>
-    <VStack className="preferences-actions" gap={2}>
+    <VStack ref={actions} className="preferences-actions" gap={2}>
       <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />
       {(project || session && scope === 'session') && <Button label="Show user agents only" size="sm" variant="ghost" isDisabled={picking}
         onClick={() => {setProject(null); setScope('user');}} />}
@@ -50,15 +51,15 @@ export function AgentDefinitionsScreen({session, embedded}: {session: string | n
     {project && <Text as="p" type="supporting">{project.label}</Text>}
     <Feedback error={error} />
     <Definitions key={project ? `folder:${project.token}` : scope === 'session' && session ? `session:${session}` : 'user'}
-      session={project || scope === 'user' ? null : session} projectToken={project?.token ?? null} />
+      actions={actions} session={project || scope === 'user' ? null : session} projectToken={project?.token ?? null} />
   </Screen>;
 }
 
-function Definitions({session, projectToken}: {session: string | null; projectToken: string | null}) {
+function Definitions({actions, session, projectToken}: {actions: PollTarget; session: string | null; projectToken: string | null}) {
   const target = {session, projectToken};
   const load = useCallback(() => window.omgui.agentDefinitions({session, projectToken}), [session, projectToken]);
   const tools = useCallback(() => window.omgui.agentDefinitionChoices({session, projectToken}), [session, projectToken]);
-  const listing = useDomainResource(load, true);
+  const listing = useDomainResource(load, actions);
   const choices = useDomainResource(tools);
   const catalog = useDomainResource(loadCatalog);
   const modelsId = useId();

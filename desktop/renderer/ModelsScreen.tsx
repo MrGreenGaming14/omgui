@@ -1,21 +1,21 @@
-import {useCallback, useId, useState} from 'react';
+import {useCallback, useId, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
 import {ModelRoles} from './PreferencesPanel';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
+import {Feedback, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type PollTarget, type SessionTarget} from './domainScreenControls';
 import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/domainScreens';
 
 const loadCatalog = () => window.omgui.modelsCatalog();
 const loadSettings = () => window.omgui.modelsSettings();
 const settingsStamp = () => window.omgui.modelsSettingsStamp();
 
-function Catalog(target: SessionTarget) {
-  const resource = useDomainResource(loadCatalog, true);
-  const readCurrent = useCallback(() => target.session && target.harness === 'omp'
-    ? window.omgui.sessionControls(target.session, target.harness, false) : Promise.resolve(null), [target.session, target.harness]);
-  const active = useDomainResource(readCurrent, target.session !== null && target.harness === 'omp');
+function Catalog(target: SessionTarget & {screen: PollTarget}) {
+  const resource = useDomainResource(loadCatalog, target.screen);
+  const session = target.harness === 'omp' ? target.session : null;
+  const readCurrent = useCallback(() => session ? window.omgui.sessionControls(session, 'omp', false) : undefined, [session]);
+  const active = useDomainResource(readCurrent, session ? target.screen : undefined);
   const apply = useApplyModel(target);
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
@@ -153,8 +153,8 @@ function HarnessForm({item, busy, change, revision}: {item: HarnessDefault; busy
   </form>;
 }
 
-function Settings() {
-  const resource = useDomainResource(loadSettings, true, settingsStamp);
+function Settings({screen}: {screen: PollTarget}) {
+  const resource = useDomainResource(loadSettings, screen, settingsStamp);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{error?: string; notice?: string}>({});
   const settings = resource.value;
@@ -195,15 +195,16 @@ function Settings() {
 }
 
 export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean}) {
+  const screen = useRef<HTMLElement>(null);
   const [page, setPage] = useState<'Catalog' | 'Model settings' | 'Accounts'>('Catalog');
-  return <Screen title="Models">
+  return <Screen title="Models" ref={screen}>
     <VStack className="preferences-actions" gap={2} role="group" aria-label="Models sections">
       <Button label="Catalog" variant={page === 'Catalog' ? 'secondary' : 'ghost'} aria-pressed={page === 'Catalog'} onClick={() => setPage('Catalog')} size="sm" />
       <Button label="Model settings" variant={page === 'Model settings' ? 'secondary' : 'ghost'} aria-pressed={page === 'Model settings'} onClick={() => setPage('Model settings')} size="sm" />
       <Button label="Accounts…" variant={page === 'Accounts' ? 'secondary' : 'ghost'} aria-pressed={isDetached ? page === 'Accounts' : undefined}
         size="sm" onClick={() => isDetached ? setPage('Accounts') : onOpenAccounts()} />
     </VStack>
-    {page === 'Catalog' ? <Catalog {...{session, harness, project}} /> : page === 'Model settings' ? <Settings />
+    {page === 'Catalog' ? <Catalog {...{session, harness, project, screen}} /> : page === 'Model settings' ? <Settings screen={screen} />
       : <AccountsPanel />}
   </Screen>;
 }

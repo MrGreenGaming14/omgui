@@ -7,10 +7,11 @@ import './preferences.css';
 
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
 export const POLL_MS = 1_500;
+export type PollTarget = RefObject<HTMLElement | null>;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
 export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise<T> | undefined,
-  poll: boolean | RefObject<HTMLElement | null> = false, stamp?: () => Promise<string>) {
+  poll?: PollTarget, stamp?: () => Promise<string>) {
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -18,17 +19,15 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean) => Promise
   useEffect(() => {
     let active = true;
     let reading = false;
+    // The portal can move between documents even while a request is in flight.
+    const visible = () => !poll || poll.current?.ownerDocument.hidden === false;
     async function read(background: boolean) {
-      if (reading) return;
-      // Detaching moves the same DOM subtree between documents without remounting it.
-      if (typeof poll !== 'boolean') {
-        if (poll.current?.ownerDocument.hidden !== false) return;
-      } else if (background && document.hidden) return;
+      if (reading || !visible()) return;
       reading = true;
       const started = generation.current;
-      const isCurrent = () => active && started === generation.current;
+      const isCurrent = () => active && started === generation.current && visible();
       try {
-        if (background && stamp && revision.current === await stamp()) return;
+        if (background && stamp && (revision.current === await stamp() || !isCurrent())) return;
         const request = load(isCurrent);
         if (!request) return; // Another reader is still busy; leave the current value and error alone.
         const next = await request;
