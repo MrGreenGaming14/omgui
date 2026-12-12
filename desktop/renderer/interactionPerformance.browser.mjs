@@ -496,6 +496,14 @@ if (process.versions.electron) {
     assert.match(await run('roleForm().textContent'), /location changed/);
     assert.ok(await run(`modelButton('Save model role').matches(':disabled,[aria-disabled=true]')`));
     await run(`modelButton('Cancel new role').click(); modelsFor('first'); settle()`);
+    const [beforeJoin, hits] = await run('[roleReads, roleHits]');
+    await run(`window.slowRole = Promise.withResolvers(); window.modelStamp = 'joining'; tickModels(); until(() => slowRole.started)`);
+    await run(`modelsFor('first', 'omp', true); modelButton('Catalog').click(); until(() => !modelButton('Save model role'))`);
+    await run(`slowRole.resolve(); window.slowRole = null; until(() => $('#configs textarea'))`);
+    assert.equal(await run('roleReads'), beforeJoin + 1, 'Configs shares the validation even after Models leaves');
+    assert.equal(await run('roleHits'), hits + 1);
+    assert.equal(await run(`$('#configs').querySelectorAll('textarea')[1].value`), 'test/b');
+    await run(`modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
     const hideReload = async () => {
       await run(`window.held = Promise.withResolvers(); modelButton('Reload model settings').click(); until(() => held.started)`);
       models.hide();

@@ -21,7 +21,7 @@ import './preferences.css';
 
 const utf8 = new TextEncoder();
 const settingsFeed = remoteFeed(() => window.omgui.preferencesSettings(), 'focus');
-const rolesFeed = remoteFeed(() => window.omgui.preferencesModelRoles(null));
+const rolesFeed = remoteFeed<RoleInventory | null>(previous => window.omgui.preferencesModelRoles(previous?.revision ?? null));
 let chosenProject: PreferencesProject | null = null;
 
 function applyPreferences(settings: PreferencesSettings) {
@@ -257,9 +257,7 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
   useEffect(() => {
     if (settings !== lastSettings.current) {
       lastSettings.current = settings;
-      // Publish even a validated hit: a joining Configs view may have no inventory yet.
-      if (value) void rolesFeed.read(async () => await window.omgui.preferencesModelRoles(value.revision) ?? value);
-      else void rolesFeed.refresh();
+      void rolesFeed.validate(value ?? null);
     }
   }, [settings, value]);
   const [role, setRole] = useState('default');
