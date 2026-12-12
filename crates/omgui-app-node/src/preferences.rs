@@ -14,6 +14,7 @@ use omgui_settings::{
         CURRENT_VERSION, ColorScheme, ComposerGlowPalette, ComposerGlowSettings, ComposerGlowSource, Config, ConfigStore, SessionHook, valid_chat_text_size},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
+use omgui_util::error::Context;
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -250,10 +251,10 @@ fn read_document(path: &Path) -> Io<Document> {
     Ok(Document { revision: Some(digest(&text)), text })
 }
 
-fn digest(text: &str) -> String {
+pub(crate) fn digest(value: impl AsRef<[u8]>) -> String {
     use std::fmt::Write as _;
     let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(text) {
+    for byte in Sha256::digest(value) {
         write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
     }
     hex
@@ -617,7 +618,7 @@ fn write_setting(mut snapshot: Snapshot, keys: &[&str], item: Option<Item>) -> R
     write_settings(&mut snapshot, [(keys, item)])
 }
 
-fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIterator<Item = (&'a [&'a str], Option<Item>)>) -> Result<()> {
+pub(crate) fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIterator<Item = (&'a [&'a str], Option<Item>)>) -> Result<()> {
     let mut doc = snapshot.text().map_err(|e| operation_error("Read app config", e))?
         .parse::<DocumentMut>().map_err(|e| operation_error("Read app config", e))?;
     if snapshot.contents().is_none() { doc["version"] = value(i64::from(CURRENT_VERSION)); }
@@ -796,11 +797,18 @@ pub(crate) async fn preferences_tools(data_dir: String) -> Result<String> {
 struct Selectors { candidates: Vec<String>, fallbacks: Vec<String> }
 
 #[derive(Serialize)]
-struct Role<'a> { role: &'a str, #[serde(flatten)] selectors: Selectors }
+#[serde(untagged)]
+enum Role<'a> {
+    Editable { role: &'a str, #[serde(flatten)] selectors: Selectors },
+    Invalid { role: &'a str, error: String },
+}
+
+#[derive(Serialize)]
+struct RoleInventory<'a> { target: String, revision: String, roles: Vec<Role<'a>> }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RoleEdit { role: String, before: Selectors, after: Selectors }
+struct RoleEdit { target: String, role: String, before: Selectors, after: Selectors }
 
 pub(crate) fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
     let config = load(&store(lease.data_dir())?)?;
@@ -808,50 +816,54 @@ pub(crate) fn omp_launch(lease: &Lease) -> Result<OmpLaunch> {
     Ok(OmpLaunch { executable: executable.to_path_buf().into(), ..OmpLaunch::default() })
 }
 
-async fn omp_config(launch: &OmpLaunch) -> Result<(PathBuf, OmpConfig)> {
+async fn omp_config<T: Send + 'static>(
+    launch: &OmpLaunch, read: impl FnOnce(Snapshot) -> omgui_util::error::Result<T> + Send + 'static,
+) -> Result<T> {
     let files = launch.resolve().await.map_err(|e| operation_error("Locate omp configs", e))?;
     let path = files.config();
     blocking(move || {
         entry(&path, false).map_err(|e| operation_error("Check omp config", e))?;
-        let config = OmpConfig::load(&path).map_err(|e| operation_error("Read omp config", e))?;
-        Ok((path, config))
+        Snapshot::load(&path).with_context(|| path.display()).and_then(read).map_err(|e| operation_error("Read omp config", e))
     }).await
 }
 
-fn role_candidates(config: &OmpConfig, role: &str, candidates: Vec<Selector>) -> Result<Selectors> {
-    let fallbacks = config.fallback_chain(role).map_err(|e| operation_error("Read model fallback chain", e))?.unwrap_or_default();
-    let render = |selectors: Vec<Selector>| selectors.into_iter().map(|s| s.to_string()).collect();
-    Ok(Selectors { candidates: render(candidates), fallbacks: render(fallbacks) })
+fn role_target(path: &Path) -> String {
+    digest(path.as_os_str().as_encoded_bytes())
+}
+
+fn role_candidates(config: &OmpConfig, role: &str) -> Result<Selectors> {
+    let candidates = config.editable_candidates(role).map_err(|e| operation_error("Read model role", e))?;
+    let fallbacks = config.editable_fallbacks(role).map_err(|e| operation_error("Read model fallback chain", e))?;
+    let render = |selectors: &[Selector]| selectors.iter().map(ToString::to_string).collect();
+    Ok(Selectors { candidates: render(&candidates), fallbacks: render(&fallbacks) })
 }
 
 #[napi]
-pub(crate) async fn preferences_model_roles(data_dir: String) -> Result<String> {
+pub(crate) async fn preferences_model_roles(data_dir: String, known: Option<String>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    let (_, config) = omp_config(&omp_launch(&lease)?).await?;
-    let assigned = config.model_roles().map_err(|e| operation_error("Read model roles", e))?;
-    let mut remaining: BTreeSet<&str> = BUILTIN_ROLES.into_iter().collect();
-    let mut roles = Vec::new();
-    for assignment in &assigned {
-        remaining.remove(assignment.role.as_str());
-        roles.push(Role { role: &assignment.role, selectors: role_candidates(&config, &assignment.role, assignment.candidates.clone())? });
-    }
-    for role in remaining {
-        roles.push(Role { role, selectors: role_candidates(&config, role, Vec::new())? });
-    }
-    roles.sort_unstable_by_key(|role| role.role);
-    encode(roles)
+    let inventory = omp_config(&omp_launch(&lease)?, move |snapshot| {
+        let revision = crate::domain_screens::file_revision([&snapshot]);
+        if known.as_ref() == Some(&revision) { return Ok(None); }
+        Ok(Some((revision, OmpConfig::from_snapshot(snapshot)?)))
+    }).await?;
+    let Some((revision, config)) = inventory else { return encode(serde_json::Value::Null); };
+    let names: BTreeSet<_> = BUILTIN_ROLES.into_iter().chain(config.role_names()).collect();
+    let roles = names.into_iter().map(|role| match role_candidates(&config, role) {
+        Ok(selectors) => Role::Editable { role, selectors },
+        Err(error) => Role::Invalid { role, error: error.reason },
+    }).collect();
+    encode(RoleInventory { target: role_target(config.snapshot().path()), revision, roles })
 }
 
 #[napi]
 pub(crate) async fn preferences_edit_model_role(data_dir: String, input: String) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
-    let RoleEdit { role, before, after } = decode(&input)?;
+    let RoleEdit { target, role, before, after } = decode(&input)?;
     validate_role_name(&role).map_err(|e| operation_error("Validate model role", e))?;
     if role.len() > 64 { return Err(Error::from_reason("Model role must be at most 64 bytes")); }
     let launch = omp_launch(&lease)?;
-    let (path, mut config) = omp_config(&launch).await?;
-    let current = config.model_role(&role).map_err(|e| operation_error("Read model role", e))?;
-    if role_candidates(&config, &role, current.map(|r| r.candidates).unwrap_or_default())? != before {
+    let mut config = omp_config(&launch, OmpConfig::from_snapshot).await?;
+    if role_target(config.snapshot().path()) != target || role_candidates(&config, &role)? != before {
         return Err(Error::from_reason("This model role changed on disk. Refresh it before editing."));
     }
     let parse = |selectors: &[String]| -> Result<Vec<Selector>> {
@@ -872,7 +884,7 @@ pub(crate) async fn preferences_edit_model_role(data_dir: String, input: String)
     config.validate(&OmpSettingsValidator::new(launch.executable)).await.map_err(|e| operation_error("Validate omp config", e))?;
     blocking(move || {
         let _edit = EDITS.lock().expect("preferences edit lock poisoned");
-        entry(&path, false).map_err(|e| operation_error("Check omp config", e))?;
+        entry(config.snapshot().path(), false).map_err(|e| operation_error("Check omp config", e))?;
         config.save().map_err(|e| operation_error("Save omp config", e))
     }).await
 }
@@ -949,10 +961,10 @@ mod tests {
         with_workspace(async |dir| {
             fs::write(Path::new(dir).join("config.toml"), "[").unwrap();
             let selectors = json!({"candidates": [], "fallbacks": []});
-            let input = json!({"role": "../role", "before": selectors, "after": selectors});
+            let input = json!({"target": "a".repeat(64), "role": "../role", "before": selectors, "after": selectors});
             let error = preferences_edit_model_role(dir.into(), input.to_string()).await.unwrap_err();
             assert!(error.reason.starts_with("Validate model role:"));
-            let error = preferences_model_roles(dir.into()).await.unwrap_err();
+            let error = preferences_model_roles(dir.into(), None).await.unwrap_err();
             assert!(error.reason.starts_with("Read app config:"));
         }).await;
     }
