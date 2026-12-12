@@ -217,7 +217,8 @@ function settingEdit(raw: unknown): SettingEdit {
       }
       break;
     case 'interopCallerMode':
-      if ((harness === 'claude-code' || harness === 'codex') && typeof value === 'boolean' && Object.keys(edit).length === 3) {
+      if ((harness === 'antigravity' || harness === 'claude-code' || harness === 'codex') &&
+          typeof value === 'boolean' && Object.keys(edit).length === 3) {
         return {kind, harness, value};
       }
       break;

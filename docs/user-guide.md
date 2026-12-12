@@ -247,7 +247,11 @@ In **Settings → Interop**, turn app session tools on or off for supported harn
 
 Use **Delegation limits** to cap nesting depth, live delegated children per parent and live work across the app. A zero limit blocks new work subject to that limit. These settings do not cap ordinary native omp `task` workers. An app delegation made from an omp worker still counts against its owning session. Jam graph work shares the global live limit.
 
-Targets must be available and able to enforce the granted access. A compatible omp can be a target. Claude Code and Codex are not available as targets until their access levels are verified. The OpenCode server adapter cannot isolate app session tools by session. Antigravity interop, both session tools and targeting, is unavailable for personal or unverified sign-in. Ordinary Antigravity sessions remain available.
+Targets must be available and able to enforce the granted access. A compatible omp can be a target. Claude Code and Codex are not available as targets until their access levels are verified. The OpenCode server adapter cannot isolate app session tools by session.
+
+**Antigravity** uses the official `agy acp` and your CLI sign-in, including personal Google accounts. Three switches start off. **Inject session tools for Antigravity** lets new or reopened sessions delegate read-only work. **Use Antigravity permissions for delegation** lets those sessions grant up to Ask (`default`), Edits (`accept-edits`) or Full (`auto`) when you select a mode. **Allow Antigravity as a delegation target** lets other sessions start Antigravity tasks using your quota. It does not turn on the other two switches.
+
+On `agy` 1.5.25 through 1.5.x, Read-only children run without MCP servers. Outside that verified range, Antigravity refuses Read-only delegation and treats Edits and Full as Ask without app session tools. This prevents a child from passing on permissions it cannot use itself.
 
 Claude Code and Codex delegate at most Read-only by default. **Use Claude Code permissions for delegation** and **Use Codex permissions for delegation** are separate opt-ins: each lets the harness delegate up to the mode or preset you selected, as confirmed by the active session. Full access can let children edit files and run commands without asking. The switch does not enable tool injection or make the harness a target.
 

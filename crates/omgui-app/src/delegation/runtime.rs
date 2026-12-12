@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::{AppEvent, Application, jam};
-use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
+use super::{AccessLevel, Delegate, DelegatedSend, Interop, InteropSettings, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
 use sessions::{Change, Sessions};
 
 #[derive(Clone, Debug)]
@@ -366,9 +366,10 @@ impl Application {
         for name in if delegated { project.disabled_tools.clone().into_iter().collect() } else { omgui_mcp::session_disabled_tools(&project) } {
             if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
         }
-        if delegated {
+        if let Some(access) = config.delegated_access {
             config.delegated_commands = settings.interop.commands(harness);
-            config.delegation_source_cwd = parent.as_deref().and_then(|parent| self.delegation_source_cwd(parent));
+            config.delegation_source_cwd = parent.as_deref().and_then(|parent|
+                self.delegation_source_cwd(parent, access, &settings.interop));
         }
         if !settings.interop.inject(harness) || !(caps.host_tools || caps.mcp_servers)
             || self.adapter(harness).is_none_or(|adapter| adapter.interop_restriction().is_some())
@@ -387,17 +388,32 @@ impl Application {
         }
     }
 
-    pub fn delegation_source_cwd(&self, parent: &str) -> Option<PathBuf> {
+    fn delegation_source_cwd(&self, parent: &str, access: AccessLevel, policy: &InteropSettings) -> Option<PathBuf> {
         let mut current = parent.to_owned();
         let mut seen = HashSet::new();
         while seen.insert(current.clone()) {
             let dom = self.snapshot(&current).ok()?;
             let root = dom.root()?;
-            if root.str_attr(attr::HARNESS) != Some("omp") { return None; }
+            let harness = root.str_attr(attr::HARNESS)?;
             if root.attr(attr::DELEGATED_ACCESS).is_some() || root.attr(attr::PARENT_CALL).is_some() {
-                root.int_attr(attr::PARENT_CALL)?;
+                if root.int_attr(attr::PARENT_CALL)? <= 0 { return None; }
+                match harness {
+                    "omp" => {}
+                    "antigravity" if access != AccessLevel::ReadOnly && policy.inject(harness)
+                        && root.attr(attr::DELEGATED_ACCESS).is_some() => {}
+                    _ => return None,
+                }
                 current = root.str_attr(attr::PARENT_SESSION)?.to_owned();
             } else {
+                if root.attr(attr::PARENT_SESSION).is_some() && root.attr(attr::FORKED_AT).is_none() { return None; }
+                // A writable grant needs the original folder for OMP's policy comparison.
+                // Only an OMP lead can establish provenance for unprompted native reads.
+                match harness {
+                    "omp" => {}
+                    "antigravity" | "claude-code" | "codex" if access != AccessLevel::ReadOnly
+                        && policy.inject(harness) && policy.follows_caller_mode(harness) => {}
+                    _ => return None,
+                }
                 let cwd = PathBuf::from(root.str_attr(attr::CWD)?);
                 return cwd.is_absolute().then_some(cwd);
             }

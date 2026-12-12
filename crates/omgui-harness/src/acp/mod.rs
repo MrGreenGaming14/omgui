@@ -49,7 +49,6 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     export: None,
     probe: Probe::Handshake,
     delegation_access: &[],
-    interop_restriction: None,
     launch_review: |_| Ok(Vec::new()),
 };
 
@@ -127,6 +126,9 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             }
             let info = &init["agentInfo"];
             let verified_policy = agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(info["version"].as_str());
+            // The app records the original grant. A child downgraded to Ask must
+            // not receive a session bearer that can delegate the higher grant.
+            let downgraded = agy && config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !verified_policy;
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
                 if read_only && !verified_policy {
@@ -136,9 +138,9 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                     m.usage_version(info["version"].as_str());
                     Ok(())
                 })?;
-                if config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !verified_policy {
+                if downgraded {
                     let version = info["version"].as_str().unwrap_or_default();
-                    let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask instead; Read-only delegation is unavailable.");
+                    let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask without app session tools; Read-only delegation is unavailable.");
                     e.with(|m, w| m.unverified_notice(w, &notice))?;
                 }
             }
@@ -153,7 +155,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
                 Ok(m.host.root().to_string_lossy().into_owned())
             })?;
-            let servers = if read_only { Vec::new() } else { mcp_servers(config, &agent)? };
+            let servers = if read_only { Vec::new() } else { mcp_servers(config, &agent, !downgraded)? };
             if read_only { antigravity::check_read_only_startup(&config.cwd)?; }
             let mut params = json!({ "cwd": cwd, "mcpServers": servers });
             let (offered, native) = match start.native() {
@@ -439,11 +441,12 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     })
 }
 
-fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
+fn mcp_servers(config: &SessionConfig, agent: &Json, allow_session_tools: bool) -> Result<Vec<Json>> {
     let pairs = |map: &BTreeMap<String, String>| map.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
     let http = agent["mcpCapabilities"]["http"] == true;
     let mut servers = Vec::new();
     for server in &config.mcp_servers {
+        if !allow_session_tools && server.name == "loa" { continue; }
         let entry = match &server.transport {
             McpTransport::Stdio { command, args, env } => json!({ "name": server.name, "command": command, "args": args, "env": pairs(env) }),
             McpTransport::Http { url, headers } if http => json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }),

@@ -75,7 +75,7 @@ test('busy message settings accept only Queue and Steer', () => {
 
 test('caller opt-in requires a supported harness and a boolean, without target or injection fields', () => {
   const parse = requests.preferencesEditSetting.parse;
-  for (const harness of ['claude-code', 'codex']) {
+  for (const harness of ['antigravity', 'claude-code', 'codex']) {
     for (const value of [false, true]) {
       const edit = {kind: 'interopCallerMode', harness, value};
       assert.deepEqual(parse([edit]), [edit]);

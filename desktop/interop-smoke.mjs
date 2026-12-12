@@ -160,7 +160,7 @@ async function omp(args) {
   streaming?.abort();
 }
 
-export async function exerciseInterop(window, {clickButton, expectPage, mouseClick, pressKey, screenshot, typeMessage, waitFor}) {
+export async function exerciseInterop(window, {clickButton, expectPage, mouseClick, pressKey, screenshot, typeMessage, waitFor}, dialog) {
   const contents = window.webContents;
   const selectTab = async label => mouseClick(contents, await expectPage(contents, `the ${label} tab`, ({main, button, point}, label) =>
     point(button(label, main.querySelector('nav[aria-label="Delegated sessions"]'))), label));
@@ -265,6 +265,44 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
     return settings.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
   });
   await screenshot(contents, 'interop-settings');
+  const agyLabels = ['Inject session tools for Antigravity', 'Use Antigravity permissions for delegation', 'Allow Antigravity as a delegation target'];
+  const original = dialog.showMessageBox;
+  const reviews = [];
+  dialog.showMessageBox = async (_window, options) => {
+    assert.equal(options.defaultId, 0);
+    assert.equal(options.cancelId, 0);
+    assert.equal(options.buttons[0], 'Cancel');
+    assert.match(options.detail, /antigravity\.google\/terms/);
+    reviews.push(options.message);
+    return {response: reviews.length === 1 ? 0 : 1, checkboxChecked: false};
+  };
+  try {
+    for (const [index, expected] of [[0, '000'], [0, '100'], [1, '110'], [2, '111']]) {
+      const count = reviews.length;
+      mouseClick(contents, await expectPage(contents, agyLabels[index], ({settings, point}, label) => {
+        const control = [...settings.querySelectorAll('input[role="switch"]')].find(input =>
+          [...input.labels].some(node => node.innerText.includes(label)));
+        if (control && !control.checked && !control.disabled && control.getAttribute('aria-disabled') !== 'true') {
+          return point([...control.labels].find(node => node.innerText.includes(label)));
+        }
+      }, agyLabels[index]));
+      await waitFor(() => reviews.length === count + 1, () => `No review for ${agyLabels[index]}`);
+      await expectPage(contents, `Antigravity opt-ins ${expected}`, async ({settings}, labels, expected) => {
+        const {harnesses} = await window.omgui.preferencesSettings();
+        const row = harnesses.find(row => row.id === 'antigravity');
+        const controls = [...settings.querySelectorAll('input[role="switch"]')];
+        return [row.interopInject, row.interopCallerMode, row.interopTarget].map(Number).join('') === expected &&
+          labels.every((label, i) => controls.some(input => [...input.labels].some(node => node.innerText.includes(label)) &&
+            !input.disabled && input.getAttribute('aria-disabled') !== 'true' && input.checked === (expected[i] === '1'))) &&
+          settings.getAnimations({subtree: true}).every(animation => animation.playState !== 'running');
+      }, agyLabels, expected);
+    }
+    assert.match(reviews[2], /Full access/);
+    assert.match(reviews[3], /quota/);
+    await screenshot(contents, 'antigravity-interop');
+  } finally {
+    dialog.showMessageBox = original;
+  }
   pressKey(contents, 'Escape');
 
   await clickButton(contents, 'New session', 'nav');

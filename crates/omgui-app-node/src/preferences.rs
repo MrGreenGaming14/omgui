@@ -31,7 +31,7 @@ struct HarnessSupport { native_rules: bool, inject: bool, target: bool, restrict
 
 impl HarnessSupport {
     fn caller_mode(self, harness: &str) -> bool {
-        self.inject && matches!(harness, "claude-code" | "codex")
+        self.inject && matches!(harness, "antigravity" | "claude-code" | "codex")
     }
 }
 

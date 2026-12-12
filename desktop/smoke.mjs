@@ -2246,7 +2246,7 @@ function runInElectron() {
         window.setContentSize(1280, 800);
         window.focus();
         window.webContents.focus();
-        return exerciseInterop(window, tileUI);
+        return exerciseInterop(window, tileUI, dialog);
       }
       if (projectToolKeysOnly || jamOnly) {
         const {webContents: contents} = window;
