@@ -7,7 +7,8 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayoutTile} from '../../shared/profiles';
 import {profilesStore, useProfiles} from '../profilesStore';
-import {TILE_CATALOG, type BuiltinTile} from './model';
+import {isBuiltinTile, type BuiltinTile} from '../../shared/layout';
+import {TILE_CATALOG} from './catalog';
 
 const pane = (tile: BuiltinTile): ProfileLayoutTile => ({tabs: [tile], active: 0});
 const templates = [
@@ -37,7 +38,7 @@ function Preview({node, flex = 1}: {node: ProfileLayoutTile; flex?: number}) {
   return <VStack align="center" justify="center" style={{flex, borderRadius: 'var(--radius-inner)',
     background: tile === 'chat' ? 'var(--color-accent-muted)' : 'var(--color-background-body)',
     border: tile === 'blank' ? 'thin dashed var(--color-border-emphasized)' : 'thin solid var(--color-border)'}}>
-    <Text type="supporting" weight="medium">{tile === 'blank' ? 'Choose a tile' : TILE_CATALOG.find(entry => entry.id === tile)?.title}</Text>
+    <Text type="supporting" weight="medium">{tile === 'blank' ? 'Choose a tile' : isBuiltinTile(tile) && TILE_CATALOG[tile].title}</Text>
   </VStack>;
 }
 

@@ -10,7 +10,7 @@ import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { LayoutState, Tile } from "../renderer/tiling/model";
+import type {LayoutState, Tile} from '../shared/layout';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
 import type {Request} from '../shared/request';

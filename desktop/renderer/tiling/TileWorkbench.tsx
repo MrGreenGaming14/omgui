@@ -6,20 +6,19 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {parseUserTileInstance, type UnavailableUserTile, type UserTileDef, type UserTileInstance} from '../../shared/api';
+import type {UnavailableUserTile, UserTileDef} from '../../shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {formatShortcut, KEYMAP, matchShortcut, type LayoutShortcutId, type WorkspaceShortcutId} from '../keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
 import {
-  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, isLayoutEdit, MAX_LAYOUT_TILES,
-  MAX_RATIO, MIN_RATIO, reducer, TILE_CATALOG,
-} from './model';
-import type {BuiltinTile, LayoutAction, LayoutState, Pane, PaneDirection, Split, Tile, TileIcon, Tree} from './model';
+  BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, parseUserTileInstance,
+  type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree, type UserTileInstance,
+} from '../../shared/layout';
+import {TILE_CATALOG, type TileIcon} from './catalog';
+import {adjacentPaneInDirection, isLayoutEdit, reducer, type LayoutAction, type PaneDirection} from './model';
 import './tiling.css';
 
 type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
-const titles = Object.fromEntries(TILE_CATALOG.map(entry => [entry.id, entry.title])) as Record<BuiltinTile, string>;
-const icons = Object.fromEntries(TILE_CATALOG.map(entry => [entry.id, entry.icon])) as Record<BuiltinTile, TileIcon>;
 const paneMinPixels = 50;
 
 type Dispatch = (action: LayoutAction) => void;
@@ -633,12 +632,12 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
   const definitionsById = useMemo(() => new Map(definitions.map(definition => [definition.id, definition])), [definitions]);
   const unavailableById = useMemo(() => new Map(unavailable.map(tile => [tile.id, tile])), [unavailable]);
   const titleFor = useCallback((tile: Tile) => {
-    if (isBuiltinTile(tile)) return titles[tile];
+    if (isBuiltinTile(tile)) return TILE_CATALOG[tile].title;
     const id = instanceIds.get(tile)!;
     return definitionsById.get(id)?.title ?? unavailableById.get(id)?.title ?? id;
   }, [definitionsById, instanceIds, unavailableById]);
   const choiceFor = useCallback((tile: Tile): TileChoice => {
-    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? icons[tile] : 'script', value: tile};
+    return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script', value: tile};
   }, [titleFor]);
   const maximized = allPanes.find(pane => pane.id === layout?.maximized);
   const visible = useMemo(() => {
@@ -1087,7 +1086,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
                 data-tile={tile} aria-controls={panelId(tile)} tabIndex={pane.active === tile ? 0 : -1}
                 draggable={!locked} onDragStart={event => startDrag(event, pane.id, tile)} onDragEnd={finishDrag}
                 onClick={() => dispatch({type: 'select', pane: pane.id, tile})} onKeyDown={event => selectWithKey(event, pane, index)}>
-                <Glyph name={isBuiltinTile(tile) ? icons[tile] : 'script'} />
+                <Glyph name={isBuiltinTile(tile) ? TILE_CATALOG[tile].icon : 'script'} />
                 <span className="tile-tab-title" title={titleFor(tile)}>{titleFor(tile)}</span>
               </button>
               {!locked && <IconButton label={`Close ${titleFor(tile)}`} icon="close" disabled={!canClose} onClick={() => closeTile(tile)} />}

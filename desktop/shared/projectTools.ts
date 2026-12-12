@@ -1,7 +1,7 @@
 import type {ProjectDiff} from './projectDiff';
 import {isProjectFilePath, isProjectFileSearchQuery, type ProjectDirectoryResult, type ProjectFileResult, type ProjectFileSearchResult} from './projectFiles';
 import {assertTerminalCommand, type TerminalSnapshot} from './projectTerminal';
-import {parseSessionId} from './ipc';
+import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 
 export interface ProjectToolsApi {

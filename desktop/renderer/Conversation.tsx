@@ -21,7 +21,7 @@ import type {VoiceTurn} from '../shared/voice';
 import {MessageContent} from './ConversationContent';
 import {DecisionCards} from './DecisionCard';
 import {JamProgramReviews} from './JamProgramReviews';
-import type {Tile} from './tiling/model';
+import type {Tile} from '../shared/layout';
 import {SessionControls, type ComposerControlAccess} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {ComposerGlow} from './ComposerGlow';

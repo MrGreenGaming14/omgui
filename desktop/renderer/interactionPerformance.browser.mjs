@@ -225,7 +225,7 @@ if (process.versions.electron) {
         import {createRoot} from 'react-dom/client';
         import {flushSync} from 'react-dom';
         import {TileWorkbench} from './renderer/tiling/TileWorkbench';
-        import {defaultLayout} from './renderer/tiling/model';
+        import {defaultLayout} from './shared/layout';
         import {JamGraph} from './renderer/JamGraph';
         import {COLUMN_PITCH, ROW_PITCH, layoutJamGraph} from './renderer/jamGraphLayout';
         import {NotesPanel} from './renderer/NotesPanel';

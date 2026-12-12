@@ -1,4 +1,5 @@
-import {parseSessionId, parseTranscript} from './ipc';
+import {parseTranscript} from './ipc';
+import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 import type {Transcript} from './api';
 

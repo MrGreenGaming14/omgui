@@ -2,7 +2,7 @@ import {
   isValidControlId, isValidProfileSlug, type ButtonAction, type PreparedButton, type ProfileButton, type ProfileOrigin,
 } from '../shared/profiles';
 import {builtinShortcutFor, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from './keymap';
-import {resolveTileId, type Tile} from './tiling/model';
+import {resolveTileId, type Tile} from '../shared/layout';
 
 // The step grammar of `omgui_button_script::parse_step`: `<kind>: <text>`, `set: key=value`
 // or a palette command ID.

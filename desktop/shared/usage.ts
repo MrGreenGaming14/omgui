@@ -1,4 +1,4 @@
-import {parseSessionId} from './ipc';
+import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 
 export type UsageMode = 'history' | 'live';

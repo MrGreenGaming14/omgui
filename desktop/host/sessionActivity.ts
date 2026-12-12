@@ -1,7 +1,7 @@
 import type {BrowserWindow} from 'electron';
 import {stat} from 'node:fs/promises';
 import type {Transcript} from '../shared/api';
-import {parseSessionId} from '../shared/ipc';
+import {parseSessionId} from '../shared/sessionId';
 import {
   parseAgentTranscriptPayload,
   parseBtwRecord,

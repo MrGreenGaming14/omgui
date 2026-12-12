@@ -1,4 +1,4 @@
-import {parseSessionId} from './ipc';
+import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 
 /** How long the tile waits on the host for a change before asking again. */

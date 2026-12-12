@@ -1,5 +1,5 @@
 import {jamLibraryRequest, type JamLibraryRequest, type JamLibraryResult} from './jamLibrary';
-import {parseSessionId} from './ipc';
+import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 
 export type JamNodeDefinition =

@@ -1,0 +1,41 @@
+import type {IconName} from '@astryxdesign/core/Icon';
+import type {BuiltinTile} from '../../shared/layout';
+
+export type TileIcon = IconName | 'chat' | 'notes' | 'folder' | 'script';
+
+export const TILE_CATALOG = {
+  sidebar: {title: 'Sidebar', icon: 'viewColumns'},
+  chat: {title: 'Chat', icon: 'chat'},
+  composer: {title: 'Composer', icon: 'arrowUp'},
+  decisions: {title: 'Decisions', icon: 'checkDouble'},
+  notes: {title: 'Notes', icon: 'notes'},
+  files: {title: 'Files', icon: 'folder'},
+  terminal: {title: 'Terminal', icon: 'script'},
+  'process-manager': {title: 'Process Manager', icon: 'arrowsUpDown'},
+  surfaces: {title: 'Surfaces', icon: 'viewColumns'},
+  diff: {title: 'Diff', icon: 'viewColumns'},
+  jam: {title: 'Jam', icon: 'folder'},
+  'jam.board': {title: 'Jam Board', icon: 'chat'},
+  'jam.graph': {title: 'Jam Graph', icon: 'viewColumns'},
+  agents: {title: 'Live Agents', icon: 'viewColumns'},
+  jobs: {title: 'Background Jobs', icon: 'clock'},
+  session: {title: 'Session tree', icon: 'arrowsUpDown'},
+  btw: {title: 'Side questions', icon: 'chat'},
+  harnesses: {title: 'Harnesses', icon: 'wrench'},
+  tools: {title: 'Tools', icon: 'wrench'},
+  usage: {title: 'Usage', icon: 'clock'},
+  'screen.updates': {title: 'Updates', icon: 'arrowUp'},
+  appearance: {title: 'Appearance', icon: 'wrench'},
+  sandbox: {title: 'Sandbox', icon: 'folder'},
+  'screen.sessions': {title: 'Sessions', icon: 'viewColumns'},
+  'screen.projects': {title: 'Projects', icon: 'folder'},
+  'screen.models': {title: 'Models', icon: 'viewColumns'},
+  'screen.agents': {title: 'Agent Definitions', icon: 'notes'},
+  'screen.workflows': {title: 'Workflows', icon: 'arrowsUpDown'},
+  profiles: {title: 'Profiles', icon: 'wrench'},
+  buttons: {title: 'Buttons', icon: 'script'},
+  peers: {title: 'Peers', icon: 'arrowsUpDown'},
+  'screen.peers': {title: 'Peers screen', icon: 'viewColumns'},
+  'remote-shell': {title: 'Remote shell', icon: 'script'},
+  blank: {title: 'Blank', icon: 'viewColumns'},
+} satisfies Record<BuiltinTile, {title: string; icon: TileIcon}>;

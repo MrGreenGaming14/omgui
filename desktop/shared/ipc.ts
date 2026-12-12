@@ -1,17 +1,18 @@
 import type {BusySendMode} from './preferences';
 import {requestsFor} from './request';
 import {
-  isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
+  MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES,
   type ComposerCommand, type FullOutputRef, type HarnessChoice, type OmguiApi, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type TranscriptDelta, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
-import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
+import {isTile, isUserTileDefinitionId, parseLayout, parseUserTileInstance, type LayoutState, type Tile} from './layout';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
 import {
   hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, validatePromptFileName,
 } from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
+import {parseSessionId} from './sessionId';
 import {DETACHED_GESTURE_ACTIONS} from './detachedGesture';
 import {isNoteRevision, parseNoteProject, type NotesCloseAnswer} from './notes';
 import {localImagePath} from './localImage';
@@ -43,15 +44,6 @@ export function isNotesCloseId(id: unknown): id is number {
 export interface SessionChangesMessage {
   revision: number;
   changes: SessionChanges | null;
-}
-
-export function parseSessionId(value: unknown): string {
-  // Match the local journal store's filename-safe session IDs.
-  if (typeof value !== 'string' || value.length === 0 || value.length > 128 ||
-      value.startsWith('.') || /[^A-Za-z0-9_.-]/.test(value)) {
-    throw new TypeError('Invalid session ID');
-  }
-  return value;
 }
 
 function parseSentImageKey(value: unknown): string {

@@ -8,7 +8,7 @@ import type {FeatureApi} from './features';
 import type {InspectedImage, LocalImageStatus} from './localImage';
 import type {NotesCloseAnswer, ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
-import type { Tile } from '../renderer/tiling/model';
+import type {Tile} from './layout';
 
 export interface HarnessChoice {
   id: string;
@@ -142,25 +142,6 @@ export interface Transcript {
 
 export const MAX_USER_TILE_TITLE_BYTES = 128;
 export const MAX_USER_TILE_SOURCE_BYTES = 65_536;
-
-export type UserTileInstance = `user:${string}:${string}`;
-
-export function isUserTileDefinitionId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 64 &&
-    !/[^a-z0-9-]/.test(value) && !/^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])$/.test(value);
-}
-
-export function parseUserTileInstance(value: unknown): { definitionId: string } | null {
-  if (typeof value !== 'string' || value.length > 106 || !value.startsWith('user:')) return null;
-  const separator = value.indexOf(':', 5);
-  if (separator < 0 || value.length - separator !== 37) return null;
-  const definitionId = value.slice(5, separator);
-  if (!isUserTileDefinitionId(definitionId) ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.slice(separator + 1))) {
-    return null;
-  }
-  return { definitionId };
-}
 
 export interface UserTileInput {
   id: string;

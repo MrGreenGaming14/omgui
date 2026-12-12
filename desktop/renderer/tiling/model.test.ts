@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type {ProfileLayout} from '../../shared/profiles';
 import {
-  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, electronLayoutToProfileLayout, isBuiltinTile,
-  isLayoutEdit, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout, profileLayoutForSave, profileLayoutToElectronLayout,
-  profileTabToTile, reducer, TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
-} from './model';
+  BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
+  type LayoutState, type Pane, type Split, type Tile, type Tree,
+} from '../../shared/layout';
+import {TILE_CATALOG} from './catalog';
+import {adjacentPaneInDirection, isLayoutEdit, reducer, type LayoutAction} from './model';
+import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout, profileTabToTile} from './profileLayout';
 
 function pane(tree: Tree): Pane {
   assert.ok(tree.type === 'pane');
@@ -289,17 +291,13 @@ test('persistence rejects structurally invalid layouts and decode falls back for
 
 test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
   assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.deepEqual(BUILTIN_TILES, TILE_CATALOG.map(entry => entry.id));
+  assert.equal(new Set(BUILTIN_TILES).size, BUILTIN_TILES.length);
   for (const requiredId of ['agents', 'jobs', 'session', 'btw', 'harnesses', 'tools', 'sandbox', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
     assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
   }
-  const ids = new Set<string>();
-  for (const entry of TILE_CATALOG) {
-    assert.ok(!ids.has(entry.id), `duplicate catalog id: ${entry.id}`);
-    ids.add(entry.id);
-    assert.ok(isBuiltinTile(entry.id), entry.id);
-    assert.ok(typeof entry.title === 'string' && entry.title.trim().length > 0, `missing title for ${entry.id}`);
-    assert.ok(typeof entry.icon === 'string' && entry.icon.trim().length > 0, `missing icon for ${entry.id}`);
+  for (const id of BUILTIN_TILES) {
+    assert.ok(TILE_CATALOG[id].title.trim(), `missing title for ${id}`);
+    assert.ok(TILE_CATALOG[id].icon.trim(), `missing icon for ${id}`);
   }
   assert.equal(LEGACY_TILE_IDS['screen.decisions'], 'decisions');
   for (const [alias, target] of Object.entries(LEGACY_TILE_IDS)) {

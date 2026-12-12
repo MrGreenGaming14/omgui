@@ -50,7 +50,7 @@ import {RemoteShellPanel} from './RemoteShellPanel';
 import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
 import {LayoutTemplates} from './tiling/LayoutTemplates';
 import type {PickerAction} from './tiling/CommandPicker';
-import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/model';
+import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/profileLayout';
 import type {ProfileButtonContext, ProfileLayout} from '../shared/profiles';
 import {ProfilesPanel} from './ProfilesPanel';
 import {ButtonsPanel} from './ButtonsPanel';

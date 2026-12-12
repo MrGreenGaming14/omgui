@@ -1,4 +1,4 @@
-import {parseSessionId} from './ipc';
+import {parseSessionId} from './sessionId';
 import {parseNoteProject} from './notes';
 import {requestsFor} from './request';
 

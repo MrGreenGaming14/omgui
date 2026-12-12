@@ -1,4 +1,4 @@
-import {parseSessionId} from './ipc';
+import {parseSessionId} from './sessionId';
 import type {JamApi} from './jam';
 import {requestsFor} from './request';
 

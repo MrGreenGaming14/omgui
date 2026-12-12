@@ -12,7 +12,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayout} from '../shared/profiles';
 import {copyProfileName} from './profilesModel';
 import {profilesStore, useProfiles} from './profilesStore';
-import type {Tile} from './tiling/model';
+import type {Tile} from '../shared/layout';
 import './profiles.css';
 
 interface ProfilesPanelProps {

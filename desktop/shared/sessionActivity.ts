@@ -1,5 +1,6 @@
 import type {FullOutputRef, Transcript} from './api';
-import {parseFullOutputRef, parseSessionId, parseTranscript} from './ipc';
+import {parseFullOutputRef, parseTranscript} from './ipc';
+import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
