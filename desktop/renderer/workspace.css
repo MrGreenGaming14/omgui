@@ -636,6 +636,19 @@ body,
   color: var(--color-text-error);
 }
 
+/* Reveal one dot at a time without changing the status width or accessible name. */
+.transcript-activity-status[data-active]::after {
+  content: '…' / '';
+  display: inline-block;
+  animation: tool-ellipsis var(--omgui-motion-cycle, 1800ms) step-end infinite;
+}
+
+@keyframes tool-ellipsis {
+  0% { clip-path: inset(0 66.67% 0 0); }
+  33.33% { clip-path: inset(0 33.33% 0 0); }
+  66.67%, 100% { clip-path: inset(0); }
+}
+
 .transcript-activity-detail {
   min-inline-size: 0;
   margin-inline-start: var(--spacing-8);
