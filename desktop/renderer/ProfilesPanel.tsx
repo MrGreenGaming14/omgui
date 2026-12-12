@@ -16,7 +16,6 @@ import type {Tile} from '../shared/layout';
 import './profiles.css';
 
 interface ProfilesPanelProps {
-  shown: boolean;
   /** Makes `slug` active and applies its layout and appearance. */
   switchProfile: (slug: string) => Promise<void>;
   applyLayout: (layout: ProfileLayout) => void;
@@ -27,7 +26,7 @@ interface ProfilesPanelProps {
 }
 
 /** List, switch, copy, rename, delete, import and export profiles. */
-export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
+export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
   const {snapshot, error: loadError, loading} = useProfiles();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -37,9 +36,10 @@ export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout,
   const [deleting, setDeleting] = useState<string>();
   const [imported, setImported] = useState<string>();
 
+  // The workbench restarts this effect each time it shows the tile.
   useEffect(() => {
-    if (shown) void profilesStore().refresh();
-  }, [shown]);
+    void profilesStore().refresh();
+  }, []);
 
   const mutate = async (work: () => Promise<string | undefined>) => {
     if (busy) return;

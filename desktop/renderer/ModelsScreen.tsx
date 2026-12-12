@@ -11,8 +11,8 @@ const loadCatalog = () => window.omgui.modelsCatalog();
 const loadSettings = () => window.omgui.modelsSettings();
 const settingsStamp = () => window.omgui.modelsSettingsStamp();
 
-function Catalog(target: SessionTarget & {visible: boolean}) {
-  const resource = useDomainResource(loadCatalog, true, undefined, target.visible);
+function Catalog(target: SessionTarget) {
+  const resource = useDomainResource(loadCatalog, true);
   const readCurrent = useCallback(() => target.session && target.harness === 'omp'
     ? window.omgui.sessionControls(target.session, target.harness, false) : Promise.resolve(null), [target.session, target.harness]);
   const active = useDomainResource(readCurrent, target.session !== null && target.harness === 'omp');
@@ -153,8 +153,8 @@ function HarnessForm({item, busy, change, revision}: {item: HarnessDefault; busy
   </form>;
 }
 
-function Settings({visible}: {visible: boolean}) {
-  const resource = useDomainResource(loadSettings, true, settingsStamp, visible);
+function Settings() {
+  const resource = useDomainResource(loadSettings, true, settingsStamp);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{error?: string; notice?: string}>({});
   const settings = resource.value;
@@ -194,7 +194,7 @@ function Settings({visible}: {visible: boolean}) {
   </>;
 }
 
-export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached, visible}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean; visible: boolean}) {
+export function ModelsScreen({session, harness, project, onOpenAccounts, isDetached}: SessionTarget & {onOpenAccounts: () => void; isDetached: boolean}) {
   const [page, setPage] = useState<'Catalog' | 'Model settings' | 'Accounts'>('Catalog');
   return <Screen title="Models">
     <VStack className="preferences-actions" gap={2} role="group" aria-label="Models sections">
@@ -203,7 +203,7 @@ export function ModelsScreen({session, harness, project, onOpenAccounts, isDetac
       <Button label="Accounts…" variant={page === 'Accounts' ? 'secondary' : 'ghost'} aria-pressed={isDetached ? page === 'Accounts' : undefined}
         size="sm" onClick={() => isDetached ? setPage('Accounts') : onOpenAccounts()} />
     </VStack>
-    {page === 'Catalog' ? <Catalog {...{session, harness, project, visible}} /> : page === 'Model settings' ? <Settings visible={visible} />
+    {page === 'Catalog' ? <Catalog {...{session, harness, project}} /> : page === 'Model settings' ? <Settings />
       : <AccountsPanel />}
   </Screen>;
 }

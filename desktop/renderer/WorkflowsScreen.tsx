@@ -88,11 +88,11 @@ function copyWorkflow(workflow: Workflow): Workflow {
   }
 }
 
-export function WorkflowsScreen(target: SessionTarget & {visible: boolean}) {
-  const {session, visible} = target;
-  const definitions = useDomainResource(loadWorkflows, true, undefined, visible);
+export function WorkflowsScreen(target: SessionTarget) {
+  const {session} = target;
+  const definitions = useDomainResource(loadWorkflows, true);
   const loadAgents = useCallback(() => window.omgui.agentDefinitions({session, projectToken: null}), [session]);
-  const agentDefinitions = useDomainResource(loadAgents, true, undefined, visible);
+  const agentDefinitions = useDomainResource(loadAgents, true);
   const catalog = useDomainResource(loadCatalog);
   const selectorsId = useId();
   const apply = useApplyModel(target);

@@ -8,12 +8,10 @@ import './preferences.css';
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
 const POLL_MS = 1_500;
 
-/** Read in the background without replacing the focused form or its draft. */
-export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp?: () => Promise<string>, visible = true) {
+/** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
+export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp?: () => Promise<string>) {
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
   const [refresh, setRefresh] = useState(0);
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
   const generation = useRef(0);
   const revision = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -36,7 +34,7 @@ export function useDomainResource<T>(load: () => Promise<T>, poll = false, stamp
       } finally { reading = false; }
     }
     void read(false);
-    const timer = poll ? setInterval(() => { if (!document.hidden && visibleRef.current) void read(true); }, POLL_MS) : undefined;
+    const timer = poll ? setInterval(() => { if (!document.hidden) void read(true); }, POLL_MS) : undefined;
     return () => { active = false; clearInterval(timer); };
   }, [load, poll, refresh, stamp]);
   return {

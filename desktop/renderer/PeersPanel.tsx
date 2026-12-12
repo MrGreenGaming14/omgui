@@ -49,7 +49,7 @@ function Confirm({text, confirmLabel, onConfirm, onCancel}: {text: string; confi
   </VStack>;
 }
 
-export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; shown: boolean; onSessionForked?: (session: string) => void}) {
+export function PeersTile({screen, onSessionForked}: {screen: boolean; onSessionForked?: (session: string) => void}) {
   const [snapshot, setSnapshot] = useState<PeersSnapshot>();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<Notice>();
@@ -134,7 +134,6 @@ export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; sh
 
   const pollFailed = useRef(false);
   useEffect(() => {
-    if (!shown) return;
     let cancelled = false;
     let timer: number | undefined;
     const tick = async () => {
@@ -160,7 +159,7 @@ export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; sh
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [shown, apply]);
+  }, [apply]);
 
   const node = snapshot?.node;
   // A poll must not overwrite a hostname or SSH draft the user is still editing.
@@ -219,7 +218,7 @@ export function PeersTile({screen, shown, onSessionForked}: {screen: boolean; sh
   if (screen && snapshot && snapshot.screen.kind !== 'panel') {
     return snapshot.screen.kind === 'folder'
       ? <FolderScreen screen={snapshot.screen} busy={busy} error={error} onRun={run} />
-      : <RemoteScreen screen={snapshot.screen} shown={shown} busy={busy} error={error} onPerform={perform}
+      : <RemoteScreen screen={snapshot.screen} busy={busy} error={error} onPerform={perform}
         fork={() => void perform(async () => {
           const result = await window.omgui.peersForkRemoteSession(snapshot.screen.kind === 'remote' ? snapshot.screen.peer : '', snapshot.screen.kind === 'remote' ? snapshot.screen.session : '');
           onSessionForked?.(result.sessionId);
@@ -587,8 +586,8 @@ function FolderScreen({screen, busy, error, onRun}: {
   </VStack>;
 }
 
-function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
-  screen: Extract<PeersScreen, {kind: 'remote'}>; shown: boolean; busy: boolean; error: string | undefined;
+function RemoteScreen({screen, busy, error, onPerform, fork}: {
+  screen: Extract<PeersScreen, {kind: 'remote'}>; busy: boolean; error: string | undefined;
   onPerform: PerformAction; fork: () => void;
 }) {
   const [transcript, setTranscript] = useState<Transcript>();
@@ -607,7 +606,6 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
   }, [screen.id]);
 
   useEffect(() => {
-    if (!shown) return;
     let cancelled = false;
     let timer: number | undefined;
     const tick = async () => {
@@ -621,7 +619,7 @@ function RemoteScreen({screen, shown, busy, error, onPerform, fork}: {
     };
     void tick();
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [shown, screen.id]);
+  }, [screen.id]);
 
   const send = async () => {
     if (!draft.trim()) return;

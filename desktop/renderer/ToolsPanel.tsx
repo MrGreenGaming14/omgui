@@ -136,20 +136,18 @@ async function saveSandbox(settings: SandboxSettings): Promise<boolean> {
   return true;
 }
 
-function useSandbox(shown: boolean, detached: boolean): Load<SandboxSnapshot> {
+function useSandbox(detached: boolean): Load<SandboxSnapshot> {
   const snapshot = useSyncExternalStore(subscribeSandbox, () => sandboxState);
   const first = useRef(true);
   useEffect(() => {
-    if (!shown) return;
     const initial = first.current;
     first.current = false;
     // A tile that opens with a snapshot already in the store shows it without another probe;
     // showing or detaching the tile later reloads it, and concurrent mounts share one request.
     if (initial && (sandboxState.value || sandboxState.error)) return;
     void fetchSandbox(false).catch(() => {});
-  }, [shown, detached]);
+  }, [detached]);
   useEffect(() => {
-    if (!shown) return;
     // Runs appear as they start and finish; polling the snapshot never re-probes the providers.
     const reload = () => { if (!document.hidden) void fetchSandbox(false).catch(() => {}); };
     const timer = window.setInterval(reload, TOOLS_REFRESH_MS);
@@ -160,7 +158,7 @@ function useSandbox(shown: boolean, detached: boolean): Load<SandboxSnapshot> {
       window.removeEventListener('focus', reload);
       document.removeEventListener('visibilitychange', reload);
     };
-  }, [shown, detached]);
+  }, [detached]);
   return snapshot;
 }
 
@@ -194,8 +192,8 @@ const GUEST_FIELDS = [
 ] as const;
 
 /** Saved sandbox settings and the providers this machine can actually run. */
-export function SandboxPanel({shown = true, detached = false}: {shown?: boolean; detached?: boolean}) {
-  const snapshot = useSandbox(shown, detached);
+export function SandboxPanel({detached = false}: {detached?: boolean}) {
+  const snapshot = useSandbox(detached);
   const [draft, setDraft] = useState<SandboxSettings | undefined>(() => sandboxState.value?.settings);
   const [dirty, setDirty] = useState(false);
   const [host, setHost] = useState('');
@@ -374,9 +372,8 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
   </Card>;
 }
 
-function BuiltinSection({groups, query, onToggle, busy, visible, detached}: {
-  groups: ToolsSnapshot['groups']; query: string; onToggle: (tools: ToolId[], enabled: boolean) => void; busy: boolean;
-  visible: boolean; detached: boolean;
+function BuiltinSection({groups, query, onToggle, busy, detached}: {
+  groups: ToolsSnapshot['groups']; query: string; onToggle: (tools: ToolId[], enabled: boolean) => void; busy: boolean; detached: boolean;
 }) {
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const shown = shownGroups(groups, query);
@@ -388,7 +385,7 @@ function BuiltinSection({groups, query, onToggle, busy, visible, detached}: {
         onClick={() => setClosed(current => ({...current, [group.key]: !current[group.key]}))} />
       {!closed[group.key] && <ToolRows tools={group.tools} onToggle={onToggle} busy={busy} />}
     </Card>)}
-    <SandboxPanel shown={visible} detached={detached} />
+    <SandboxPanel detached={detached} />
   </Stack>;
 }
 
@@ -1289,7 +1286,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   </>;
 }
 
-export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; detached?: boolean}) {
+export function ToolsPanel({detached = false}: {detached?: boolean}) {
   const [project, setProject] = useState('');
   const [harness, setHarness] = useState<PluginHarness>('omp');
   const [section, setSection] = useState<ToolsSection>('builtin');
@@ -1319,9 +1316,8 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
     setSnapshot({});
   }, [load]);
 
-  // The tile reloads when it is shown and polls while its tab or detached window is visible.
+  // The workbench restarts this effect each time it shows the tile; it polls while the tab or detached window is visible.
   useEffect(() => {
-    if (!shown) return;
     let disposed = false;
     let timer: number | undefined;
 
@@ -1353,7 +1349,7 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
       window.removeEventListener('focus', reload);
       document.removeEventListener('visibilitychange', reload);
     };
-  }, [shown, detached, load]);
+  }, [detached, load]);
 
   async function work(task: () => Promise<unknown>) {
     if (busy) return;
@@ -1417,7 +1413,7 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     {error && <Alert>{error}</Alert>}
     {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} onAnswered={() => void load(true)} />}
-    {section === 'builtin' && <BuiltinSection groups={value.groups} query={query} visible={shown} detached={detached}
+    {section === 'builtin' && <BuiltinSection groups={value.groups} query={query} detached={detached}
       onToggle={(tools, enabled) => void toggle(tools, enabled)} busy={busy} />}
     {section === 'servers' && <ServersSection servers={value.servers} serversError={value.serversError} project={project} query={query}
       busy={busy} onToggle={(tools, enabled) => void toggle(tools, enabled)} onAction={(name, action) => void serverAction(name, action)}

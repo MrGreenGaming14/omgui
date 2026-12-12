@@ -90,12 +90,11 @@ function draftError(draft: ButtonDraft): string | undefined {
 }
 
 interface ButtonsPanelProps {
-  shown: boolean;
   run: (button: ProfileButton) => void;
 }
 
 /** Runs the active profile's bars and edits its buttons and bars. */
-export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
+export function ButtonsPanel({run}: ButtonsPanelProps) {
   const {snapshot, error: loadError, loading} = useProfiles();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -104,9 +103,10 @@ export function ButtonsPanel({shown, run}: ButtonsPanelProps) {
   const [barId, setBarId] = useState('');
   const [barPlace, setBarPlace] = useState<ProfilePlace>('topbar');
 
+  // The workbench restarts this effect each time it shows the tile.
   useEffect(() => {
-    if (shown) void profilesStore().refresh();
-  }, [shown]);
+    void profilesStore().refresh();
+  }, []);
 
   const active = snapshot?.active ?? null;
   const unassigned = useMemo(() => active ? unassignedButtons(active.bars, active.buttons) : [], [active]);

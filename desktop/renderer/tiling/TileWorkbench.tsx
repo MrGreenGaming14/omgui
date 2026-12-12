@@ -467,8 +467,13 @@ export interface TileWorkbenchCommands {
   readonly snapshot: LayoutSnapshot | undefined;
 }
 
+/** What a built-in tile sees: whether a pane or window shows it, every visible tile, and its own window. */
+export type TileView = {shown: boolean; visible: ReadonlySet<Tile>; detached: boolean};
+/** One renderer per built-in tile; the Blank placeholder belongs to the workbench. */
+export type TileRenderers = {readonly [T in Exclude<BuiltinTile, 'blank'>]: (view: TileView) => ReactNode};
+
 type WorkbenchProps = {
-  renderTile: (tile: BuiltinTile, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
+  tiles: TileRenderers;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
   definitions: readonly UserTileDef[];
   unavailable: readonly UnavailableUserTile[];
@@ -487,31 +492,22 @@ type WorkbenchProps = {
   commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
 
-const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visible, detached, renderTile}: {
-  tile: BuiltinTile; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; renderTile: WorkbenchProps['renderTile'];
+/** Applies the tile's catalog lifecycle while it is hidden. */
+const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visible, detached, tiles}: {
+  tile: Exclude<BuiltinTile, 'blank'>; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; tiles: TileRenderers;
 }) {
   const lastVisible = useRef<ReactNode>(null);
-  // These tiles already stop their work when shown is false, or have effects
-  // that reset local state on reconnect (e.g. the session tree's collapsed rows).
-  const ownVisibility = tile === 'session' || tile === 'agents' || tile === 'jobs' || tile === 'btw' ||
-    tile === 'harnesses' || tile === 'process-manager' || tile === 'terminal';
-  // Restarting Notes' effect reloads over an unsaved note; Sidebar's effect
-  // can steal focus again. Freeze their props instead of restarting effects.
-  const keepEffects = ownVisibility || tile === 'notes' || tile === 'sidebar';
-  // Tell Chat and the standalone control tiles to relinquish shared portal slots.
-  const sharedSlots = tile === 'chat' || tile === 'composer' || tile === 'decisions';
-  const content = shown || ownVisibility || sharedSlots ? renderTile(tile, visible, detached) : lastVisible.current;
+  const {lifecycle} = TILE_CATALOG[tile];
+  const content = shown || lifecycle === 'own' || lifecycle === 'slots' ? tiles[tile]({shown, visible, detached}) : lastVisible.current;
   useLayoutEffect(() => {
     if (shown) lastVisible.current = content;
   }, [shown, content]);
-  // Terminal intentionally unmounts on hide: its cleanup stops the shell.
-  // Other conditional tiles (Jam, Files, Diff, Usage) keep their last tree.
-  return keepEffects ? content : <Activity mode={shown ? 'visible' : 'hidden'}>{content}</Activity>;
+  return lifecycle === 'own' || lifecycle === 'retain' ? content : <Activity mode={shown ? 'visible' : 'hidden'}>{content}</Activity>;
 }, (previous, next) => !previous.shown && !next.shown ||
   previous.shown === next.shown && previous.visible === next.visible &&
-  previous.detached === next.detached && previous.renderTile === next.renderTile);
+  previous.detached === next.detached && previous.tiles === next.tiles);
 
-export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
+export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
   revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, sessionsPicker, runWorkspaceCommand, composerActions,
   openTemplates, commandsRef}: WorkbenchProps) {
   const {snapshot, dispatch, replaceLayout} = useLayout();
@@ -1171,7 +1167,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       tile === 'blank' ? <VStack className="tile-placeholder" align="center" justify="center" gap={2}>
         {locked ? <Text>Unlock the layout to add a tile.</Text>
           : <Button label="Choose a tile" onClick={() => setPicker({kind: 'catalog'})} />}
-      </VStack> : <BuiltinTileContent tile={tile} shown={visible.has(tile)} visible={visible} detached={windows.has(tile)} renderTile={renderTile} />,
+      </VStack> : <BuiltinTileContent tile={tile} shown={visible.has(tile)} visible={visible} detached={windows.has(tile)} tiles={tiles} />,
       mountFor(tile), tile) : null)}
     {Array.from(visible, tile => isBuiltinTile(tile) ? null : createPortal(userBody(tile), mountFor(tile), tile))}
   </section>;

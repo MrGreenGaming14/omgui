@@ -48,7 +48,7 @@ import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
 import {PeersTile} from './PeersPanel';
 import {RemoteShellPanel} from './RemoteShellPanel';
-import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
+import {TileWorkbench, type TileAuthorStart, type TileRenderers, type TileView, type TileWorkbenchCommands} from './tiling/TileWorkbench';
 import {LayoutTemplates} from './tiling/LayoutTemplates';
 import type {PickerAction} from './tiling/CommandPicker';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/profileLayout';
@@ -815,6 +815,96 @@ export function Workspace() {
     projectPins, revision: projectsRevision, onPinProject: pinProject,
     onSelectSession: select, onNewInProject: newInProject, onProjectChanged: projectChanged,
   };
+  const conversation = (tile: 'chat' | 'composer' | 'decisions') =>
+    ({visible, detached}: TileView) => <ConversationTile tile={tile} visible={visible} detached={detached} />;
+  const projectTool = (tile: keyof typeof projectPanels) =>
+    ({detached}: TileView) => <ProjectTool tile={tile} active={active} detached={detached} projectsRevision={projectsRevision} />;
+  const jam = (tile: 'jam' | 'jam.board' | 'jam.graph') => () => <JamPanel tile={tile} sessionId={id} />;
+  // Visibility belongs to the workbench: see each tile's lifecycle in tiling/catalog.ts.
+  const tiles: TileRenderers = {
+    sidebar: () => <Sidebar {...sidebarProps} />,
+    chat: conversation('chat'),
+    composer: conversation('composer'),
+    decisions: conversation('decisions'),
+    notes: () => <NotesPanel project={active?.project ?? null} closeRequest={notesCloseRequest} />,
+    files: projectTool('files'),
+    // Hiding the terminal unmounts it, and its cleanup stops the shell.
+    terminal: view => view.shown && projectTool('terminal')(view),
+    diff: projectTool('diff'),
+    'process-manager': ({shown, detached}) => <ProcessManagerTile isVisible={shown} isDetached={detached} />,
+    surfaces: ({shown, detached}) => <SurfacesTile sessionId={id} isVisible={shown} isDetached={detached} />,
+    usage: () => <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>,
+    'screen.updates': () => <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>,
+    appearance: () => <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>,
+    'screen.models': ({detached}) => <ModelsScreen session={id} isDetached={detached} project={newProject}
+      harness={id ? active?.harness ?? null : harness}
+      onOpenAccounts={() => changePage({name: 'Settings', accounts: true})} />,
+    'screen.agents': () => <AgentDefinitionsScreen session={id} />,
+    'screen.workflows': () => <WorkflowsScreen session={id} project={newProject} harness={id ? active?.harness ?? null : harness} />,
+    'screen.sessions': () => (
+      <SessionsScreen
+        history={history}
+        rows={visibleRows}
+        hasDelegated={hasDelegated}
+        showDelegated={showDelegated}
+        onShowDelegated={setShowDelegated}
+        pins={pins}
+        activeSessionId={id}
+        onSelectSession={select}
+        onNewSession={newSession}
+        onPinSession={pinSession}
+        onSessionChanged={sessionChanged}
+        onRefresh={refreshHistory}
+      />
+    ),
+    'screen.projects': () => <ProjectsScreen {...projectsProps} />,
+    jam: jam('jam'),
+    'jam.board': jam('jam.board'),
+    'jam.graph': jam('jam.graph'),
+    agents: ({shown}) => <LiveAgentsPanel sessionId={id} shown={shown} onSelectSession={select} />,
+    jobs: ({shown}) => <BackgroundJobsPanel sessionId={id} shown={shown} />,
+    session: ({shown}) => (
+      <SessionTreePanel
+        sessionId={id}
+        shown={shown}
+        onSelectSession={select}
+        onForked={sessionForked}
+        onRewound={(rewoundSessionId, result) => {
+          if (result.draft) {
+            if (result.status === 'recovery') {
+              updateDraft(null, {...emptyDraft, text: result.draft});
+              select(null, active?.project ?? undefined);
+            } else {
+              updateDraft(rewoundSessionId, {...emptyDraft, text: result.draft});
+              invalidate(rewoundSessionId);
+              focusEditor();
+            }
+          } else {
+            invalidate(rewoundSessionId);
+          }
+          invalidateHistory();
+        }}
+      />
+    ),
+    btw: ({shown}) => <SideQuestionsPanel sessionId={id} shown={shown} />,
+    harnesses: ({shown}) => <HarnessesPanel shown={shown} />,
+    profiles: () => (
+      <ProfilesPanel
+        switchProfile={switchProfile}
+        applyLayout={applyProfileLayout}
+        currentLayout={currentProfileLayout}
+        openTile={target => workbench.current?.openTile(target)}
+        openTemplates={name => { window.focus(); setTemplateName(name); }}
+        toggleLayoutLock={() => workbench.current?.runLayoutCommand('layout.lock.toggle')}
+      />
+    ),
+    buttons: () => <ButtonsPanel run={runButton} />,
+    peers: () => <PeersTile screen={false} onSessionForked={sessionForked} />,
+    'screen.peers': () => <PeersTile screen onSessionForked={sessionForked} />,
+    'remote-shell': () => <RemoteShellPanel />,
+    tools: ({detached}) => <section className="standalone-tools" aria-label="Tools"><ToolsPanel detached={detached} /></section>,
+    sandbox: ({detached}) => <section className="standalone-sandbox tools-panel" aria-label="Sandbox"><SandboxPanel detached={detached} /></section>,
+  };
   const workbenchView = (
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable}
         initialSessionReady={selectedId !== undefined || history.status === 'error'} commandsRef={workbench}
@@ -824,99 +914,7 @@ export function Workspace() {
         sessionsPicker={projectsOpen || tileAuthor || shortcutsOpen ? undefined : sessionsPicker}
         composerActions={composerActions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
-        renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
-          : tile === 'notes' ? <NotesPanel project={active?.project ?? null} closeRequest={notesCloseRequest} />
-          : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>
-          : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
-          : tile === 'surfaces' ? <SurfacesTile sessionId={id} isVisible={visible.has(tile)} isDetached={detached} />
-          : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
-          : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
-          : tile === 'screen.models' ? <ModelsScreen session={id} isDetached={detached} visible={visible.has(tile)}
-              project={newProject}
-              harness={id ? active?.harness ?? null : harness}
-              onOpenAccounts={() => changePage({name: 'Settings', accounts: true})} />
-          : tile === 'screen.agents' ? <AgentDefinitionsScreen session={id} visible={visible.has(tile)} />
-          : tile === 'screen.workflows' ? <WorkflowsScreen session={id} visible={visible.has(tile)}
-              project={newProject}
-              harness={id ? active?.harness ?? null : harness} />
-          : tile === 'screen.sessions' ? (
-            <SessionsScreen
-              history={history}
-              rows={visibleRows}
-              hasDelegated={hasDelegated}
-              showDelegated={showDelegated}
-              onShowDelegated={setShowDelegated}
-              pins={pins}
-              activeSessionId={id}
-              onSelectSession={select}
-              onNewSession={newSession}
-              onPinSession={pinSession}
-              onSessionChanged={sessionChanged}
-              onRefresh={refreshHistory}
-            />
-          )
-          : tile === 'screen.projects' ? <ProjectsScreen {...projectsProps} />
-          : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
-            ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
-          : tile === 'agents'
-            ? <LiveAgentsPanel sessionId={id} shown={visible.has(tile)} onSelectSession={select} />
-          : tile === 'jobs'
-            ? <BackgroundJobsPanel sessionId={id} shown={visible.has(tile)} />
-          : tile === 'session'
-            ? (
-              <SessionTreePanel
-                sessionId={id}
-                shown={visible.has(tile)}
-                onSelectSession={select}
-                onForked={sessionForked}
-                onRewound={(rewoundSessionId, result) => {
-                  if (result.draft) {
-                    if (result.status === 'recovery') {
-                      updateDraft(null, {...emptyDraft, text: result.draft});
-                      select(null, active?.project ?? undefined);
-                    } else {
-                      updateDraft(rewoundSessionId, {...emptyDraft, text: result.draft});
-                      invalidate(rewoundSessionId);
-                      focusEditor();
-                    }
-                  } else {
-                    invalidate(rewoundSessionId);
-                  }
-                  invalidateHistory();
-                }}
-              />
-            )
-          : tile === 'btw'
-            ? <SideQuestionsPanel sessionId={id} shown={visible.has(tile)} />
-          : tile === 'harnesses'
-            ? <HarnessesPanel shown={visible.has(tile)} />
-          : tile === 'profiles'
-            ? (
-              <ProfilesPanel
-                shown={visible.has(tile)}
-                switchProfile={switchProfile}
-                applyLayout={applyProfileLayout}
-                currentLayout={currentProfileLayout}
-                openTile={target => workbench.current?.openTile(target)}
-                openTemplates={name => { window.focus(); setTemplateName(name); }}
-                toggleLayoutLock={() => workbench.current?.runLayoutCommand('layout.lock.toggle')}
-              />
-            )
-          : tile === 'buttons'
-            ? <ButtonsPanel shown={visible.has(tile)} run={runButton} />
-          : tile === 'peers'
-            ? <PeersTile screen={false} shown={visible.has(tile)} onSessionForked={sessionForked} />
-          : tile === 'screen.peers'
-            ? <PeersTile screen shown={visible.has(tile)} onSessionForked={sessionForked} />
-          : tile === 'remote-shell'
-            ? <RemoteShellPanel shown={visible.has(tile)} />
-          : tile === 'tools'
-            ? <section className="standalone-tools" aria-label="Tools"><ToolsPanel shown={visible.has(tile)} detached={detached} /></section>
-          : tile === 'sandbox'
-            ? <section className="standalone-sandbox tools-panel" aria-label="Sandbox"><SandboxPanel shown={visible.has(tile)} detached={detached} /></section>
-          : tile === 'files' || tile === 'terminal' || tile === 'diff'
-            ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} projectsRevision={projectsRevision} />
-          : <ConversationTile tile={tile} visible={visible} detached={detached} />}
+        tiles={tiles}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
   );

@@ -23,7 +23,7 @@ function append(previous: string, next: string): string {
 }
 
 /** A remote shell is a login shell on a configured host; this tile never starts a local process. */
-export function RemoteShellPanel({shown}: {shown: boolean}) {
+export function RemoteShellPanel() {
   const [overview, setOverview] = useState<RemoteShellOverview>();
   const [shellId, setShellId] = useState<string>();
   const [host, setHost] = useState('');
@@ -48,7 +48,6 @@ export function RemoteShellPanel({shown}: {shown: boolean}) {
   }, []);
 
   useEffect(() => {
-    if (!shown) return;
     let cancelled = false;
     let timer: number | undefined;
     const tick = async () => {
@@ -65,7 +64,7 @@ export function RemoteShellPanel({shown}: {shown: boolean}) {
     };
     void tick();
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [shown]);
+  }, []);
 
   // Reattach to a shell that outlived a renderer reload or a detached tile.
   useEffect(() => {
@@ -87,7 +86,7 @@ export function RemoteShellPanel({shown}: {shown: boolean}) {
   }, [shellId]);
 
   useEffect(() => {
-    if (!shown || !shellId) return;
+    if (!shellId) return;
     let cancelled = false;
     let timer: number | undefined;
     const tick = async () => {
@@ -105,7 +104,7 @@ export function RemoteShellPanel({shown}: {shown: boolean}) {
     };
     void tick();
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [shown, shellId]);
+  }, [shellId]);
 
   const selected = overview?.shells.find(row => row.id === shellId);
   const status = state?.state ?? selected?.state;

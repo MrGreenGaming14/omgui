@@ -26,7 +26,7 @@ function Checks({legend, choices, values, onChange}: {legend: string; choices: s
   </fieldset>;
 }
 
-export function AgentDefinitionsScreen({session, embedded, visible = true}: {session: string | null; embedded?: boolean; visible?: boolean}) {
+export function AgentDefinitionsScreen({session, embedded}: {session: string | null; embedded?: boolean}) {
   const [project, setProject] = useState<PreferencesProject | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string>();
@@ -52,15 +52,15 @@ export function AgentDefinitionsScreen({session, embedded, visible = true}: {ses
     {project && <Text as="p" type="supporting">{project.label}</Text>}
     <Feedback error={error} />
     <Definitions key={project?.token ?? (scope === 'session' ? session ?? 'user' : 'user')}
-      session={project || scope === 'user' ? null : session} projectToken={project?.token ?? null} visible={visible} />
+      session={project || scope === 'user' ? null : session} projectToken={project?.token ?? null} />
   </Screen>;
 }
 
-function Definitions({session, projectToken, visible}: {session: string | null; projectToken: string | null; visible: boolean}) {
+function Definitions({session, projectToken}: {session: string | null; projectToken: string | null}) {
   const target = {session, projectToken};
   const load = useCallback(() => window.omgui.agentDefinitions({session, projectToken}), [session, projectToken]);
   const tools = useCallback(() => window.omgui.agentDefinitionChoices({session, projectToken}), [session, projectToken]);
-  const listing = useDomainResource(load, true, undefined, visible);
+  const listing = useDomainResource(load, true);
   const choices = useDomainResource(tools);
   const catalog = useDomainResource(loadCatalog);
   const modelsId = useId();

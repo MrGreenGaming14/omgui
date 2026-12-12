@@ -294,8 +294,8 @@ if (process.versions.electron) {
         edit(() => workspace.render(<TileWorkbench compact={false} definitions={[]} unavailable={[]} initialSessionReady
           workspaceDialogOpen={false} workspacePage={{current: null}} runWorkspaceCommand={command => actions.push(command)}
           author={{status: 'ready', open() {}, retry() {}}} renderUserTile={() => null}
-          renderTile={(tile, visible) => tile === 'jam.graph' ? visible.has(tile) && <JamGraph run={graph} act={async action => { actions.push(action); }} />
-            : tile === 'notes' ? <NotesPanel project="project" /> : null} />));
+          tiles={new Proxy({'jam.graph': () => <JamGraph run={graph} act={async action => { actions.push(action); }} />,
+            notes: () => <NotesPanel project="project" />}, {get: (tiles, tile) => tiles[tile] ?? (() => null)})} />));
         const preview = createRoot($('#preview'));
         document.documentElement.dataset.omguiReduceMotion = 'false';
         window.showPreview = output => edit(() => preview.render(<ToolPreview kind="command" input="command" output={output} live animateInitially />));
