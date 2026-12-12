@@ -88,6 +88,12 @@
   overflow: auto;
 }
 
+.agent-transcript-preview {
+  min-inline-size: 0;
+  white-space: pre;
+  scrollbar-width: thin;
+}
+
 .activity-wait-banner {
   padding: var(--spacing-2);
   border: thin solid var(--color-text-warning);

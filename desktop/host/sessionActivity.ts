@@ -1,5 +1,6 @@
 import type {BrowserWindow} from 'electron';
 import {stat} from 'node:fs/promises';
+import type {Transcript} from '../shared/api';
 import {parseSessionId} from '../shared/ipc';
 import {
   parseAgentTranscriptPayload,
@@ -29,6 +30,26 @@ export interface SessionActivityNative {
   harnessesSetExecutable(dataDir: string, id: string, executable?: string): Promise<string>;
 }
 
+const PREVIEW_LINES = 5;
+
+// Walk backwards so expanding several cards doesn't split or send entire transcripts over IPC.
+export function agentTranscriptPreview(messages: Transcript['messages']): string {
+  const lines: string[] = [];
+  for (let i = messages.length - 1; i >= 0 && lines.length < PREVIEW_LINES; i--) {
+    const {text, activity} = messages[i];
+    const content = text || activity?.label;
+    if (!content) continue;
+    let end = content.endsWith('\n') ? content.length - 1 : content.length;
+    while (lines.length < PREVIEW_LINES) {
+      const start = end === 0 ? 0 : content.lastIndexOf('\n', end - 1) + 1;
+      lines.push(content.slice(start, content[end - 1] === '\r' ? end - 1 : end));
+      if (!start) break;
+      end = start - 1;
+    }
+  }
+  return lines.reverse().join('\n');
+}
+
 export function registerSessionActivity(
   handle: DesktopHandle,
   native: SessionActivityNative,
@@ -38,8 +59,13 @@ export function registerSessionActivity(
   handle(sessionActivityRequests.sessionActivity, async (_window, sessionId) =>
     parseSessionActivitySnapshot(await native.sessionActivity(dataDir, sessionId)));
 
-  handle(sessionActivityRequests.sessionAgentTranscript, async (_window, sessionId, nodeId) =>
-    parseAgentTranscriptPayload(await native.sessionAgentTranscript(dataDir, sessionId, String(nodeId))));
+  const readTranscript = async (_window: BrowserWindow, sessionId: string, nodeId: number) =>
+    parseAgentTranscriptPayload(await native.sessionAgentTranscript(dataDir, sessionId, String(nodeId)));
+  handle(sessionActivityRequests.sessionAgentTranscript, readTranscript);
+  handle(sessionActivityRequests.sessionAgentTranscriptPreview, async (window, sessionId, nodeId) => {
+    const {transcript} = await readTranscript(window, sessionId, nodeId);
+    return agentTranscriptPreview(transcript.messages);
+  });
 
   handle(sessionActivityRequests.sessionAgentDetach, async (_window, sessionId, nodeId) =>
     parseSessionId(await native.sessionAgentDetach(dataDir, sessionId, String(nodeId))));

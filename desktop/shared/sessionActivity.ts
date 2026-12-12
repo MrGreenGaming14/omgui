@@ -175,6 +175,7 @@ export interface HarnessesOverview {
 export interface SessionActivityApi {
   sessionActivity(sessionId: string): Promise<SessionActivitySnapshot>;
   sessionAgentTranscript(sessionId: string, nodeId: number): Promise<AgentTranscriptPayload>;
+  sessionAgentTranscriptPreview(sessionId: string, nodeId: number): Promise<string>;
   sessionAgentDetach(sessionId: string, nodeId: number): Promise<string>;
   sessionJobStop(sessionId: string, nodeId: number): Promise<void>;
   sessionTree(sessionId: string): Promise<SessionTreeSnapshot>;
@@ -245,6 +246,10 @@ function parseBtwRecordId(value: unknown): string | null {
 export const sessionActivityRequests = {
   sessionActivity: request('sessionActivity', 1, ([id]): [string] => [parseSessionId(id)]),
   sessionAgentTranscript: request('sessionAgentTranscript', 2, ([id, nodeId]): [string, number] => [
+    parseSessionId(id),
+    parseNodeId(nodeId),
+  ]),
+  sessionAgentTranscriptPreview: request('sessionAgentTranscriptPreview', 2, ([id, nodeId]): [string, number] => [
     parseSessionId(id),
     parseNodeId(nodeId),
   ]),
