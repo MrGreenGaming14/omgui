@@ -28,7 +28,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: netd/go.mod
-          cache-dependency-path: netd/go.sum
+          # setup-go saves only on a miss. Don't let an ordinary daemon build
+          # populate this immutable key without the race-instrumented packages.
+          cache-dependency-path: |
+            netd/go.mod
+            netd/go.sum
+            netd/.golangci.yml
       - name: Test omgui-netd with the race detector
         working-directory: netd
         run: go test -race -count=1 -tags omgui_netd_test ./...
@@ -76,6 +81,22 @@ jobs:
       - name: Compile backend unit, binary and integration tests
         id: compile
         run: python scripts/ci-rust.py backend --skip-dependency-check --compile-to "$RUNNER_TEMP/backend.json"
+      - name: Restore the sandbox stub
+        if: steps.compile.outputs.stub == 'true'
+        id: stub
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.OMGUI_SANDBOX_STUB }}
+          key: ${{ steps.compile.outputs.stub_key }}
+      - name: Build the sandbox stub
+        if: steps.compile.outputs.stub == 'true' && steps.stub.outputs.cache-hit != 'true'
+        run: cargo build --locked --profile ci -p omgui-sandbox-stub
+      - name: Cache the sandbox stub
+        if: steps.compile.outputs.stub == 'true' && steps.stub.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.OMGUI_SANDBOX_STUB }}
+          key: ${{ steps.compile.outputs.stub_key }}
       - name: Locate the test-tagged omgui-netd
         if: steps.compile.outputs.netd == 'true'
         run: echo "OMGUI_NETD=$RUNNER_TEMP/omgui-netd${{ runner.os == 'Windows' && '.exe' || '' }}" >> "$GITHUB_ENV"

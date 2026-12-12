@@ -11,6 +11,15 @@ use serde_json::{Map, Value};
 use crate::{sent_files, sent_images};
 
 pub(crate) fn project(dom: &Dom) -> Value {
+    project_transcript(dom, false)
+}
+
+/// Compaction summaries are navigable in local Chat, not a new peer or preview surface.
+pub(crate) fn project_local_chat(dom: &Dom) -> Value {
+    project_transcript(dom, true)
+}
+
+fn project_transcript(dom: &Dom, include_compactions: bool) -> Value {
     let root = dom.root();
     let approvals = collect_approvals(dom);
     let mut latest_turn = None;
@@ -48,7 +57,7 @@ pub(crate) fn project(dom: &Dom) -> Value {
         Some(TurnStatus::Error) => "Error",
         _ => root.and_then(|root| root.str_attr(attr::STATUS)).unwrap_or_default().trim(),
     };
-    let messages = project_rows(dom, &approvals);
+    let messages = project_rows(dom, &approvals, include_compactions);
     let mut view = Map::from_iter([
         ("messages".into(), Value::Array(messages)),
         ("status".into(), Value::String(status.to_owned())),
@@ -265,7 +274,7 @@ fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mu
 // sibling appended after it. Merge those into the turn by start time: otherwise
 // every reply and steered prompt of a long turn, such as a Jam lead's, lands
 // above the jobs it started. Rows placed before a turn keep their place.
-fn project_rows(dom: &Dom, approvals: &ApprovalLookup<'_>) -> Vec<Value> {
+fn project_rows(dom: &Dom, approvals: &ApprovalLookup<'_>, include_compactions: bool) -> Vec<Value> {
     let Some(root) = dom.root() else { return Vec::new() };
     let mut messages = Vec::new();
     let (mut turn, mut trailing) = (Vec::new(), Vec::new());
@@ -275,7 +284,7 @@ fn project_rows(dom: &Dom, approvals: &ApprovalLookup<'_>) -> Vec<Value> {
         let is_turn = child.kind == ElementKind::Turn;
         if is_turn { merge_turn(&mut messages, &mut turn, &mut trailing); }
         for node in dom.descendants(child.id) {
-            let Some(row) = project_node(dom, approvals, node) else { continue };
+            let Some(row) = project_node(dom, approvals, node, include_compactions) else { continue };
             last = last.max(node.created);
             let at = if node.created > 0 { node.created } else { last };
             if is_turn { turn.push((at, row)); } else if turn.is_empty() { messages.push(row); } else { trailing.push((at, row)); }
@@ -294,10 +303,12 @@ fn merge_turn(messages: &mut Vec<Value>, turn: &mut Vec<(i64, Value)>, trailing:
     messages.extend(trailing.map(|(_, row)| row));
 }
 
-fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node) -> Option<Value> {
+fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node, include_compactions: bool) -> Option<Value> {
     match node.kind {
         ElementKind::Message => project_message(node),
         ElementKind::Call => Some(project_call(dom, approvals, node)),
+        ElementKind::Compaction if include_compactions && !node.text.trim().is_empty() =>
+            Some(row(node, "system", format!("Context compacted\n\n{}", node.text))),
         ElementKind::Job if !mirrors_shell_call(dom, node) => Some(project_job(node)),
         ElementKind::Ext => project_notice(node),
         _ => None,
@@ -775,6 +786,28 @@ mod tests {
         w.ext(turn, "codex", "error", "  ").unwrap();
         assert_eq!(sink.with_dom(project)["messages"], json!([
             {"id":failure.to_string(), "role":"system", "text":"Session error: Quota exceeded; try again tomorrow"}
+        ]));
+    }
+
+    #[test]
+    fn activity_chat_anchor_names_each_recorded_compaction_summary() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let first = w.insert(root, ElementKind::Compaction, std::iter::empty::<(&str, Attr)>(), "First summary").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "Continue").unwrap();
+        w.insert(root, ElementKind::Compaction, std::iter::empty::<(&str, Attr)>(), " ").unwrap();
+        let second = w.insert(root, ElementKind::Compaction, std::iter::empty::<(&str, Attr)>(), "Second summary").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"], json!([
+            {"id": message.to_string(), "role": "user", "text": "Continue"},
+        ]));
+        assert_eq!(sink.with_dom(project_local_chat)["messages"], json!([
+            {"id": first.to_string(), "role": "system", "text": "Context compacted\n\nFirst summary"},
+            {"id": message.to_string(), "role": "user", "text": "Continue"},
+            {"id": second.to_string(), "role": "system", "text": "Context compacted\n\nSecond summary"},
         ]));
     }
 

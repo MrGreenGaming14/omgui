@@ -1,6 +1,7 @@
 use super::{HARNESS, canonical, str_at};
 use crate::kit::residual::{join_parts, split_parts};
 use crate::kit::{NativeCodec, NativeSession, native};
+use omgui_contracts_base::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::time::{format_iso_ms, parse_iso_ms};
@@ -355,14 +356,23 @@ impl<'a> Importer<'a> {
     }
 
     fn token_count(&mut self, l: Line) -> Result<bool> {
-        let (Some(usage), Some(turn)) = (l.payload.get("info").and_then(|i| i.get("last_token_usage")), &self.turn) else { return Ok(false) };
+        let last = l.payload.get("info").and_then(|info| info.get("last_token_usage"));
+        let (Some(usage), Some(turn)) = (last.and_then(Json::as_object), &self.turn) else { return Ok(false) };
+        // The rollout window is capacity, not a used/window occupancy reading.
+        // `total_token_usage` is a different, accumulated accounting scope.
         let names = [
             ("input_tokens", attr::INPUT_TOKENS),
             ("output_tokens", attr::OUTPUT_TOKENS),
             ("cached_input_tokens", attr::CACHE_READ_TOKENS),
             ("cache_write_input_tokens", attr::CACHE_WRITE_TOKENS),
+            ("total_tokens", attr::TOTAL_TOKENS),
         ];
-        let attrs = names.iter().filter_map(|(key, name)| Some((*name, usage.get(*key)?.as_i64()?.into()))).collect();
+        let mode = match l.rest.get(OMGUI_KEY).and_then(|value| str_at(value, "usage_mode")) {
+            Some("cumulative") => UsageMode::Cumulative,
+            _ => UsageMode::Step,
+        };
+        let attrs = names.iter().filter_map(|(key, name)| Some((*name, usage.get(*key)?.as_i64()?.into())))
+            .chain([(USAGE_MODE, mode.as_str().into())]).collect();
         self.put(turn.node, E::Usage, attrs, String::new(), l).map(|_| true)
     }
 }
@@ -624,14 +634,66 @@ impl Exporter<'_> {
         let (input, output) = (count(attr::INPUT_TOKENS), count(attr::OUTPUT_TOKENS));
         let mut usage = json!({
             "input_tokens": input, "cached_input_tokens": count(attr::CACHE_READ_TOKENS), "output_tokens": output,
-            "reasoning_output_tokens": 0, "total_tokens": input + output,
+            "reasoning_output_tokens": 0, "total_tokens": node.int_attr(attr::TOTAL_TOKENS).unwrap_or_else(|| input.saturating_add(output)),
         });
         if let (Some(write), Some(obj)) = (node.int_attr(attr::CACHE_WRITE_TOKENS), usage.as_object_mut()) {
             insert(obj, "cache_write_input_tokens", write);
         }
         let info = json!({ "total_token_usage": usage.clone(), "last_token_usage": usage, "model_context_window": null });
-        let line = self.line_of("event_msg", json!({ "type": "token_count", "info": info, "rate_limits": null }));
+        let mut line = self.line_of("event_msg", json!({ "type": "token_count", "info": info, "rate_limits": null }));
+        if node.str_attr(USAGE_MODE) == Some(UsageMode::Cumulative.as_str()) {
+            insert(&mut line, OMGUI_KEY, json!({ "usage_mode": UsageMode::Cumulative.as_str() }));
+        }
         self.push_line(at, line);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codex::mapper::Mapper;
+    use omgui_contracts_base::activity_timeline::{RowKind, snapshot};
+    use omgui_contracts_harness::SessionConfig;
+    use omgui_core::MemorySink;
+
+    #[test]
+    fn codex_activity_usage_distinguishes_imported_last_readings_from_live_turn_aggregate() {
+        let native = r#"
+{"type":"session_meta","payload":{"id":"native-session"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"total_tokens":13,"cached_input_tokens":0},"total_token_usage":{"total_tokens":900},"model_context_window":1000}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2,"total_tokens":3},"total_token_usage":{"total_tokens":903}}}}
+"#;
+        let imported = MemorySink::new();
+        import(native.as_bytes(), &imported, "fixture").unwrap();
+        let read = |dom: &Dom| {
+            let update = snapshot(dom);
+            let turn = update.rows.into_iter().find(|row| row.kind == RowKind::Turn).unwrap();
+            assert_eq!(turn.context, None);
+            turn.usage.unwrap()
+        };
+        let imported_usage = read(&imported.dom());
+        assert_eq!(imported_usage.mode, UsageMode::Step);
+        assert_eq!(imported_usage.input, Some(12));
+        assert_eq!(imported_usage.total, Some(16));
+        assert_eq!(imported_usage.cache_read, None);
+
+        let live = MemorySink::new();
+        let w = DomWriter::new(&live).at(2);
+        let mut mapper = Mapper::start(&SessionConfig { session_id: "live".into(), ..SessionConfig::default() }, "thread", None, &w).unwrap();
+        for (method, params) in [
+            ("turn/started", json!({"turn":{"id":"t"}})),
+            ("thread/tokenUsage/updated", json!({"turnId":"t","tokenUsage":{"last":{"inputTokens":10,"totalTokens":13,"cachedInputTokens":0}}})),
+            ("thread/tokenUsage/updated", json!({"turnId":"t","tokenUsage":{"last":{"inputTokens":2,"totalTokens":3}}})),
+            ("turn/completed", json!({"turn":{"id":"t","status":"completed"}})),
+        ] {
+            mapper.handle(None, method, &params, &w).unwrap();
+        }
+        let live_usage = read(&live.dom());
+        assert_eq!(live_usage.mode, UsageMode::Cumulative);
+        assert_eq!(live_usage.input, imported_usage.input);
+        assert_eq!(live_usage.total, imported_usage.total);
+        assert_eq!(live_usage.cache_read, None);
     }
 }

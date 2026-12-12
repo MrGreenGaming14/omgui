@@ -27,7 +27,7 @@ Use cargo-nextest `0.9.152` to match CI. For a unit test use `-p <crate> --lib`;
 
 For Rust tests that start companions, point `OMGUI_NETD` at the absolute path to a daemon built with `go build -C netd -tags omgui_netd_test -o <test-binary> ./cmd/omgui-netd`, and `OMGUI_SANDBOX_STUB` at the absolute path to the stub built with `cargo build -p omgui-sandbox-stub --profile ci --locked` (`target/ci/omgui-sandbox-stub`, with `.exe` on Windows). Keep these separate from the production archive. For netd changes, use `go test -C netd -race -count=1 -tags omgui_netd_test ./internal/<package>` for the affected package, with `-run` to narrow further as appropriate. CI runs the same race/test-tag combination across netd on both OSes and checks the SSH agent-only rule with the `forbidigo` linter.
 
-[Backend CI](../.github/workflows/ci-platform.yml) compiles the Rust test binaries once per OS with the unoptimized `ci` profile and lockfile. Separate Actions steps run unit/binary tests and integration tests from that same nextest binary list. Compare the integration step's elapsed time, not the sum of parallel case durations, against the compile step. Linux additionally runs affected doctests and, when `omgui-surfaces` is selected, a separate build and run with `remote-video`. Both platforms reuse the test-tagged daemon from `main` when its inputs match. The race-detector checks still run independently.
+[Backend CI](../.github/workflows/ci-platform.yml) compiles the Rust test binaries once per OS with the unoptimized `ci` profile and lockfile. Separate Actions steps run unit/binary tests and integration tests from that same nextest binary list. Compare the integration step's elapsed time, not the sum of parallel case durations, against the compile step. Linux additionally runs affected doctests and, when `omgui-surfaces` is selected, a separate build and run with `remote-video`. Both platforms reuse the sandbox stub and test-tagged daemon from `main` when their inputs match. The race-detector checks still run independently.
 
 [Electron CI](../.github/workflows/ci.yml) runs `npm ci`, `npm run typecheck`, `npm run test:unit` and `npm run build` from `desktop/` on Linux and Windows. The setup summary explains each native test decision per OS. For example, `host/projectDiff.ts` runs `node --test native/project-diff.test.mjs` on Linux only. Renderer-only PRs need no addon on either OS. A cached addon still runs its selected tests but skips the Rust build caches and compilation.
 
@@ -118,6 +118,24 @@ env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
 ```
 
 Keep the original desktop's data and project out of the test copy. Close the copy before removing its scratch directory. On Windows the launch guard is also scoped to the data directory; use a separate desktop or VM when sending automated mouse and keyboard input.
+
+### Measure a small Linux workload fixture
+
+With cgroup v2 and systemd user delegation, run the two cases sequentially. Set `toolchain` to the directory containing the actual `rust-analyzer`, `rustc`, and Cargo binaries, not rustup shims (the service has an empty home):
+
+```sh
+toolchain=/usr/bin  # Or: toolchain=$(dirname "$(rustup which rust-analyzer)")
+for layout in same distinct; do
+  systemd-run --user --pipe --wait --quiet --collect --service-type=exec \
+    --unit=omgui-pressure-measure -p 'Delegate=memory pids' \
+    -p MemoryHigh=320M -p MemoryMax=384M -p MemorySwapMax=32M \
+    -p TasksMax=96 -p CPUQuota=100% -p RuntimeMaxSec=35s \
+    /usr/bin/env -i PATH="$toolchain:/usr/bin:/bin" /usr/bin/python3 -I \
+    "$PWD/scripts/runtime-pressure-measure.py" "$layout" || break
+done
+```
+
+Two real LSP clients open the same generated 128-function Rust tree or one generated tree each. The fixture verifies document symbols, disconnects and reconnects one client, and samples aggregate and per-client cgroup charges, PSI, swap, memory events and analyzer/descendant RSS. No user project, credentials, registry downloads, build scripts or macros are needed. The script refuses to start outside its capped transient unit. This measures direct analyzer connections, not OMP server reuse or an oomd incident. Do not add pressure to the host to exercise admission or attribution; use the deterministic fixtures.
 
 ## Project license and third-party notices
 

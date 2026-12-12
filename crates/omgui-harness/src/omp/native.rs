@@ -626,7 +626,8 @@ impl Writer {
             _ => "stop",
         };
         let (input, output) = (count(attr::INPUT_TOKENS), count(attr::OUTPUT_TOKENS));
-        let usage = json!({"input": input, "output": output, "cacheRead": count(attr::CACHE_READ_TOKENS), "cacheWrite": count(attr::CACHE_WRITE_TOKENS), "totalTokens": input + output,
+        let total = usage.and_then(|usage| usage.int_attr(attr::TOTAL_TOKENS)).unwrap_or_else(|| input.saturating_add(output));
+        let usage = json!({"input": input, "output": output, "cacheRead": count(attr::CACHE_READ_TOKENS), "cacheWrite": count(attr::CACHE_WRITE_TOKENS), "totalTokens": total,
             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": cost}});
         let message = json!({"role": "assistant", "content": content, "api": api, "provider": provider, "model": model, "usage": usage, "stopReason": stop_reason, "timestamp": ts});
         self.emit(first, ts, json!({"type": "message", "message": message}));

@@ -557,8 +557,8 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
   const lastVisible = useRef<ReactNode>(null);
   // These tiles already stop their work when shown is false, or have effects
   // that reset local state on reconnect (e.g. the session tree's collapsed rows).
-  const ownVisibility = tile === 'session' || tile === 'agents' || tile === 'jobs' || tile === 'btw' ||
-    tile === 'harnesses' || tile === 'process-manager' || tile === 'terminal';
+  const ownVisibility = tile === 'session' || tile === 'session-activity' || tile === 'agents' || tile === 'jobs' ||
+    tile === 'btw' || tile === 'harnesses' || tile === 'process-manager' || tile === 'terminal';
   // Restarting Notes' effect reloads over an unsaved note; Sidebar's effect
   // can steal focus again. Freeze their props instead of restarting effects.
   const keepEffects = ownVisibility || tile === 'notes' || tile === 'sidebar';

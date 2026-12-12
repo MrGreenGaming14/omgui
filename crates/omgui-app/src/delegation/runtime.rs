@@ -212,6 +212,12 @@ impl Application {
         if let Err(error) = self.try_orchestration(run) { self.orchestration_notice(error); }
     }
 
+    /// Background launch state without opening or initializing orchestration storage.
+    pub fn launch_admission_status(&self) -> admission::LaunchAdmissionStatus {
+        let state = self.0.orchestration.state.locked();
+        state.admission.status(state.admission.read())
+    }
+
     /// Publish desktop discovery for this exact registration. Headless registrations are probed on demand.
     pub fn set_delegation_target(&self, adapter: &Arc<dyn Adapter>, label: &str, available: bool, executable: Option<PathBuf>) {
         let id = adapter.harness();

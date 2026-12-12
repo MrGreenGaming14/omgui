@@ -103,6 +103,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       NATIVE_TESTS: ${{ fromJSON(needs.setup.outputs.native)[matrix.platform] }}
+      OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
+      ADDON_PROFILE: ci
       # Without backend CI, Linux still audits every target, even for a Windows-only selection.
       CHECK_ADDON: >-
         ${{ matrix.platform == 'linux' && needs.setup.outputs.rust != 'true' &&
@@ -137,22 +139,7 @@ jobs:
         shell: bash
         env:
           NODE_VERSION: ${{ steps.node.outputs.node-version }}
-        run: |
-          set -euo pipefail
-          # Tree IDs cover manifests, sources, build scripts and embedded assets,
-          # without hashing target/ or invalidating on renderer-only changes.
-          shopt -s inherit_errexit
-          inputs=$(
-            {
-              git ls-tree HEAD -- .cargo .gitattributes crates Cargo.toml Cargo.lock rust-toolchain rust-toolchain.toml \
-                .github/actions .github/workflows/ci.yml desktop/native/build.mjs desktop/package.json desktop/package-lock.json
-              rustc -vV
-              cargo -V
-              printf '%s\n' "$NODE_VERSION" "${ImageOS:?}" "${ImageVersion:?}"
-              env | LC_ALL=C sort | sed -nE '/^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_[^=]*|CARGO_PROFILE_[^=]*|CARGO_TARGET_[^=]*|CC|CXX|CFLAGS|CXXFLAGS|LDFLAGS)=/p'
-            } | sha256sum
-          )
-          echo "key=electron-addon-ci-${RUNNER_OS}-${RUNNER_ARCH}-${inputs%% *}" >> "$GITHUB_OUTPUT"
+        run: python scripts/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
       - name: Restore native addon
         if: env.NATIVE_TESTS != 'none'
         id: addon
@@ -172,7 +159,7 @@ jobs:
         working-directory: .
         run: python3 scripts/ci-rust.py addon --check-only
       - if: env.NATIVE_TESTS != 'none' && steps.addon.outputs.cache-hit != 'true'
-        run: npm run build:native -- --profile ci
+        run: node native/build.mjs --profile "${{ env.ADDON_PROFILE }}"
       - name: Run native integration tests
         if: env.NATIVE_TESTS != 'none'
         shell: bash

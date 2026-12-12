@@ -17,6 +17,7 @@ mod services;
 pub mod session_activity;
 mod turn_policy;
 pub use api::{AppEvent, Command, SessionRow, keeps_history};
+pub use delegation::admission::{LaunchAdmissionStatus, LaunchQueueCounts};
 pub use policy::{ACCESS_DEFAULT, effective_access, launch_session, plan_access_block};
 pub use omgui_session::decision::TIMEOUT_BY;
 pub use session::{CloseSession, OpenSession, PromptDelivery, PromptMode, QueuedDelivery, Retirement};
