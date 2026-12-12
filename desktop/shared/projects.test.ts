@@ -47,21 +47,29 @@ test('project request parsers validate names, settings edits, new projects and c
     instructions: '',
   }]), /Invalid project folder selection/);
 
+  const revision = 'a'.repeat(64);
+  const settings = {instructions: '', pinned: [], digestModel: null};
+  assert.throws(() => projectsRequests.saveProjectSettings.parse(['Orchard', settings]), /Invalid project settings/);
+  assert.throws(() => projectsRequests.saveProjectSettings.parse(['Orchard', {...settings, revision: 'bad'}]), /revision/);
   assert.deepEqual(projectsRequests.saveProjectSettings.parse(['Orchard', {
+    revision,
     instructions: 'Rule 1',
     pinned: [{path: ' README.md ', note: ' Start here '}, {path: 'Cargo.toml'}],
     digestModel: '  @smol  ',
   }]), ['Orchard', {
+    revision,
     instructions: 'Rule 1',
     pinned: [{path: 'README.md', note: 'Start here'}, {path: 'Cargo.toml'}],
     digestModel: '@smol',
   }]);
   assert.throws(() => projectsRequests.saveProjectSettings.parse(['Orchard', {
+    revision,
     instructions: 'Rule 1',
     pinned: [{path: '   '}],
     digestModel: null,
   }]), /Invalid pinned file path/);
   assert.throws(() => projectsRequests.saveProjectSettings.parse(['Orchard', {
+    revision,
     instructions: 'Rule 1',
     pinned: [],
     digestModel: '@smol\n',
@@ -87,6 +95,7 @@ test('project response parsers accept valid summaries and overviews and reject m
 
   const overview = parseProjectOverview(JSON.stringify({
     name: 'Orchard',
+    revision: 'a'.repeat(64),
     cwd: '/work/orchard',
     instructions: 'Use Astryx.',
     pinned: [{path: 'AGENTS.md', note: null}, {path: 'README.md', note: 'Overview'}],
@@ -106,11 +115,13 @@ test('project response parsers accept valid summaries and overviews and reject m
     }],
   }));
   assert.equal(overview.name, 'Orchard');
+  assert.throws(() => parseProjectOverview(JSON.stringify({...overview, revision: null})), /revision/);
   assert.deepEqual(overview.pinned, [{path: 'AGENTS.md'}, {path: 'README.md', note: 'Overview'}]);
   assert.equal(overview.sessions[0].digestState, 'fresh');
 
   assert.throws(() => parseProjectOverview(JSON.stringify({
     name: 'Orchard',
+    revision: 'a'.repeat(64),
     cwd: null,
     instructions: '',
     pinned: [],

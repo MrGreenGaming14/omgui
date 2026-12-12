@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useEffect, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -11,6 +11,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ChosenProjectFolder, ProjectOverview, ProjectSettingsEdit, ProjectSummary} from '../shared/projects';
 import {HistoryList, ListHeader, ListNotice, PinButton, useHistoryList} from './HistoryList';
 import {errorMessage} from './sessionActivityModel';
+import {remoteFeed, type RemoteFeed} from './remoteFeed';
 import {ProjectActionDialog, type ProjectAction} from './ProjectActionDialog';
 import {
   addPinnedFile,
@@ -58,45 +59,20 @@ function useProjectTask(setError: (message?: string) => void) {
   return [busy, run] as const;
 }
 
-function useProjectRead<T>(revision: number | null, load: () => Promise<T>, accept: (value: T) => void) {
-  const generation = useRef(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string>();
-  const refresh = useCallback(async () => {
-    const request = ++generation.current;
-    setLoading(true);
-    setError(undefined);
-    try {
-      const value = await load();
-      if (request === generation.current) accept(value);
-    } catch (cause) {
-      if (request === generation.current) setError(errorMessage(cause));
-    } finally {
-      if (request === generation.current) setLoading(false);
-    }
-  }, [accept, load]);
-  useEffect(() => {
-    if (revision === null) return;
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      generation.current++;
-      window.removeEventListener('focus', refresh);
-    };
-  }, [refresh, revision]);
-  const cancel = useCallback(() => {
-    generation.current++;
-    setLoading(false);
-    setError(undefined);
-  }, []);
-  return {loading, error, refresh, cancel};
-}
+const projectList = remoteFeed(() => window.omgui.listProjects(), 'focus');
+
+// A write may finish after Back, or while the project is open in both the tile and dialog.
+const overviews = new Map<string, RemoteFeed<ProjectOverview>>();
 
 export function ProjectsScreen(props: ProjectsScreenProps) {
   const {projectPins, revision, onPinProject, onNewInProject, onProjectChanged} = props;
   const [mode, setMode] = useState<ScreenMode>({kind: 'list'});
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const list = useProjectRead(mode.kind === 'list' ? revision : null, window.omgui.listProjects, setProjects);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (mode.kind === 'list') return projectList.subscribe(setProjects, setError, setLoading);
+  }, [mode.kind, revision]);
   const {query, setQuery, filtered, now} = useHistoryList(projects, projectPins, filterProjects);
   const [action, setAction] = useState<ProjectAction>();
 
@@ -134,7 +110,7 @@ export function ProjectsScreen(props: ProjectsScreenProps) {
 
   return (
     <VStack as="section" aria-label="Projects" className="standalone-projects" gap={3}>
-      <ListHeader title="Projects" count={projects.length} onRefresh={list.refresh} loading={list.loading}>
+      <ListHeader title="Projects" count={projects.length} onRefresh={projectList.refresh} loading={loading}>
         <Button label="New project" size="sm" variant="primary" onClick={() => setMode({kind: 'create'})} />
       </ListHeader>
 
@@ -143,9 +119,9 @@ export function ProjectsScreen(props: ProjectsScreenProps) {
         placeholder="Filter projects by name or folder…"
         query={query}
         setQuery={setQuery}
-        loading={list.loading && projects.length === 0}
-        error={list.error && `Can't list projects: ${list.error}`}
-        onRetry={list.refresh}
+        loading={loading && projects.length === 0}
+        error={error && `Can't list projects: ${error}`}
+        onRetry={projectList.refresh}
       >
         {filtered.map(project => {
           const {name} = project;
@@ -288,10 +264,6 @@ function NewProject({back, onCreated}: {back: () => void; onCreated: (name: stri
   );
 }
 
-// A write may finish after Back, or while the project is open in both the tile and dialog.
-type ProjectUpdate = (name: string, saved?: ProjectOverview, source?: () => void) => Promise<void> | undefined;
-const editors = new Set<ProjectUpdate>();
-
 function ProjectDetail({
   projectName, revision, now, projectPins, onPinProject, onNewInProject, onSelectSession, onProjectChanged, back, setAction, dialog,
 }: ProjectsScreenProps & {
@@ -299,9 +271,9 @@ function ProjectDetail({
 }) {
   // Overview detail state
   const [editor, setEditor] = useState<ProjectEditor>();
-  const load = useCallback(() => window.omgui.projectOverview(projectName), [projectName]);
-  const accept = useCallback((next: ProjectOverview) => setEditor(current => projectEditor(next, current)), []);
-  const {refresh, cancel, loading, error} = useProjectRead(revision, load, accept);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  const refresh = () => overviews.get(projectName)?.refresh();
   const {overview, draft} = editor ?? {};
   const dirty = editor && isProjectSettingsDirty(editor.overview, editor.draft);
   const [newPinPath, setNewPinPath] = useState('');
@@ -312,18 +284,22 @@ function ProjectDetail({
   const [togglingSessionId, setTogglingSessionId] = useState<string | null>(null);
 
   useEffect(() => {
-    const update: ProjectUpdate = (name, saved, source) => {
-      if (name !== projectName) return;
-      if (!saved || source !== refresh) return refresh();
-      cancel();
-      setEditor(projectEditor(saved));
+    const feed = overviews.get(projectName) ?? remoteFeed(() => window.omgui.projectOverview(projectName), 'focus');
+    overviews.set(projectName, feed);
+    const leave = feed.subscribe(next => setEditor(current => projectEditor(next, current)), setError, setLoading);
+    return () => {
+      leave();
+      if (!feed.observed) overviews.delete(projectName);
     };
-    editors.add(update);
-    return () => { editors.delete(update); };
-  }, [projectName, refresh, cancel]);
+  }, [projectName, revision]);
 
   function setDraft(draft: ProjectSettingsEdit) {
-    setEditor(current => current && {...current, draft});
+    setEditor(current => {
+      if (!current) return current;
+      const {overview} = current;
+      return {overview, draft: draft.revision !== overview.revision && !isProjectSettingsDirty(overview, draft)
+        ? {...draft, revision: overview.revision} : draft};
+    });
   }
 
   function handleChangeFolder() {
@@ -334,10 +310,15 @@ function ProjectDetail({
   }
 
   function handleSaveSettings() {
-    if (!draft || !dirty) return;
+    if (!draft || !dirty || conflict) return;
     return saveSettings(async () => {
+      const feed = overviews.get(projectName);
+      const started = feed?.version;
       const updated = await window.omgui.saveProjectSettings(projectName, draft);
-      for (const update of editors) void update(projectName, updated, refresh);
+      setEditor(current => current?.draft === draft && current.overview.revision === draft.revision
+        ? projectEditor(updated) : current);
+      if (feed && started !== undefined && feed === overviews.get(projectName)) void feed.commit(started, updated);
+      else void refresh();
     });
   }
 
@@ -362,7 +343,7 @@ function ProjectDetail({
     setSettingsError(undefined);
     try {
       await window.omgui.setProjectSessionIncluded(sessionId, included);
-      await Promise.all(Array.from(editors, update => update(projectName)));
+      await refresh();
     } catch (error) {
       setSettingsError(`Can't change the session's context toggle: ${errorMessage(error)}`);
     } finally {
@@ -371,13 +352,14 @@ function ProjectDetail({
   }
 
   const sessionsCount = overview?.sessions.length ?? null;
-  const statusText = settingsError
-    ? settingsError
+  const conflict = dirty && draft?.revision !== overview?.revision;
+  const statusText = settingsError ?? (conflict
+    ? 'Settings changed elsewhere. Revert to load the latest version.'
     : savingSettings
       ? 'Saving…'
       : dirty
         ? 'Unsaved changes'
-        : 'All changes saved';
+        : 'All changes saved');
 
   return (
     <VStack as="section" aria-label={`Project ${projectName}`} className="standalone-projects" gap={3}>
@@ -517,7 +499,7 @@ function ProjectDetail({
               </VStack>
 
               <HStack gap={2} align="center" justify="between" wrap="wrap">
-                <ListNotice error={!!settingsError}>{statusText}</ListNotice>
+                <ListNotice error={!!settingsError || !!conflict}>{statusText}</ListNotice>
                 <HStack gap={2}>
                   <Button
                     label="Revert"
@@ -531,7 +513,7 @@ function ProjectDetail({
                     size="sm"
                     variant="primary"
                     isLoading={savingSettings}
-                    isDisabled={!dirty || savingSettings}
+                    isDisabled={!dirty || savingSettings || conflict}
                     onClick={handleSaveSettings}
                   />
                 </HStack>

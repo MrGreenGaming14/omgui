@@ -21,6 +21,7 @@ export interface PinnedProjectFile {
 }
 
 export interface ProjectSettingsEdit {
+  revision: string;
   instructions: string;
   pinned: PinnedProjectFile[];
   digestModel: string | null;
@@ -86,8 +87,14 @@ function parsePinnedProjectFileInput(value: unknown): PinnedProjectFile {
   return trimmedNote ? {path: path.trim(), note: trimmedNote} : {path: path.trim()};
 }
 
+function settingsRevision(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw new TypeError('Invalid project settings revision');
+  return value;
+}
+
 function parseProjectSettingsEdit(value: unknown): ProjectSettingsEdit {
-  const {instructions, pinned, digestModel} = exactRecord(value, ['instructions', 'pinned', 'digestModel'], 'Invalid project settings');
+  const {revision, instructions, pinned, digestModel} = exactRecord(value,
+    ['revision', 'instructions', 'pinned', 'digestModel'], 'Invalid project settings');
   const text = utf8Text(instructions, MAX_PROJECT_INSTRUCTIONS_BYTES, 'project instructions');
   if (!Array.isArray(pinned) || pinned.length > MAX_PINNED_PROJECT_FILES) {
     throw new TypeError('Invalid pinned files list');
@@ -97,6 +104,7 @@ function parseProjectSettingsEdit(value: unknown): ProjectSettingsEdit {
   }
   const trimmedModel = digestModel === null ? null : digestModel.trim() || null;
   return {
+    revision: settingsRevision(revision),
     instructions: text,
     pinned: pinned.map(parsePinnedProjectFileInput),
     digestModel: trimmedModel,
@@ -164,6 +172,7 @@ const summaryFields = {
 const overviewFields = {
   name: parseNoteProject,
   cwd: stringOrNull,
+  revision: settingsRevision,
   instructions: (value: unknown, label: string) => text(value, label, Infinity),
   pinned(value: unknown) {
     if (!Array.isArray(value)) throw new TypeError('Invalid project overview');

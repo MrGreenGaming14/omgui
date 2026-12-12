@@ -253,6 +253,21 @@ if (process.versions.electron) {
     await run(`edit(() => type('#shell textarea', 'next')); write.resolve(); settle()`);
     assert.equal(await run(`$('#shell textarea').value`), 'next', 'even an identical edit on another shell survives');
     assert.deepEqual(await run('commands'), [['1', 'first'], ['1', 'next']]);
+
+    await run(`roles('tile', 'dialog'); until(() => $('#tile textarea') && $('#dialog textarea'))`);
+    assert.equal(await run('roleReads'), 1);
+    await run(`edit(() => type('#tile textarea', 'test/large')); roles('dialog');
+      edit(() => type('#dialog label:last-of-type textarea', 'test/new')); remoteButton('Save model role').click();
+      until(() => $('#dialog [role=status]')?.textContent === 'Model role saved.')`);
+    await run(`roles('tile'); settle()`);
+    assert.equal(await run(`$('#tile textarea').value`), 'test/large');
+    await run(`remoteButton('Save model role').click(); until(() => $('#tile [role=alert]'))`);
+    assert.deepEqual(await run('role.fallbacks'), ['test/new'], 'waking a dirty editor cannot authorize overwriting a sibling save');
+    assert.equal(await run(`$('#tile textarea').value`), 'test/large', 'conflict preserves the local candidate');
+    await run(`remoteButton('Refresh').click(); until(() => $('#tile label:last-of-type textarea').value === 'test/new')`);
+    await run(`edit(() => type('#tile textarea', 'test/large')); remoteButton('Save model role').click();
+      until(() => $('#tile [role=status]')?.textContent === 'Model role saved.')`);
+    assert.deepEqual(await run('role.candidates'), ['test/large']);
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -277,6 +292,7 @@ if (process.versions.electron) {
         import {Activity} from 'react';
         import {PeersTile} from './renderer/PeersPanel';
         import {RemoteShellPanel} from './renderer/RemoteShellPanel';
+        import {ModelRoles} from './renderer/PreferencesPanel';
         import {TileWorkbench} from './renderer/tiling/TileWorkbench';
         import {defaultLayout} from './shared/layout';
         import {JamGraph} from './renderer/JamGraph';
@@ -351,6 +367,12 @@ if (process.versions.electron) {
           tiles={new Proxy({'jam.graph': () => <JamGraph run={graph} act={async action => { actions.push(action); }} />,
             notes: () => <NotesPanel project="project" />}, {get: (tiles, tile) => tiles[tile] ?? (() => null)})} />));
         const preview = createRoot($('#preview'));
+        window.roleReads = 0;
+        window.role = {candidates:['test/small'], fallbacks:['test/old']};
+        window.roles = (...visible) => edit(() => preview.render(['tile', 'dialog'].map(id =>
+          <Activity key={id} mode={visible.includes(id) ? 'visible' : 'hidden'}>
+            <section id={id}><ModelRoles/></section>
+          </Activity>)));
         window.peerReads = 0;
         window.sent = [];
         window.commands = [];
@@ -359,6 +381,14 @@ if (process.versions.electron) {
         window.peerSnapshot = () => ({node:{running:false}, tailscale:{mode:'off', hostname:'', sshRouting:false},
           peers:[], nearby:[], remoteSessions:[], sharedFolders:[], resources:[], grants:[], screen:window.peerScreen});
         Object.assign(window.omgui, {
+          async preferencesModelRoles() {
+            window.roleReads++;
+            return [{role:'default', ...window.role}];
+          },
+          async preferencesEditModelRole({before, after}) {
+            if (JSON.stringify(before) !== JSON.stringify(window.role)) throw Error('Changed on disk');
+            window.role = after;
+          },
           async peersSnapshot() {
             if (++window.peerReads === 1) return window.initialPeers.promise;
             return window.late?.promise ?? window.peerSnapshot();

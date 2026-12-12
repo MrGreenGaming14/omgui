@@ -63,10 +63,10 @@ export function deleteProjectDescription(sessionCount: number | null): string {
 export type ProjectEditor = {overview: ProjectOverview; draft: ProjectSettingsEdit};
 
 export function projectEditor(overview: ProjectOverview, current?: ProjectEditor): ProjectEditor {
-  const {instructions, pinned, digestModel} = overview;
-  const draft = current && isProjectSettingsDirty(current.overview, current.draft)
+  const {revision, instructions, pinned, digestModel} = overview;
+  const draft = current && isProjectSettingsDirty(current.overview, current.draft) && isProjectSettingsDirty(overview, current.draft)
     ? current.draft
-    : {instructions, pinned, digestModel};
+    : {revision, instructions, pinned, digestModel};
   return {overview, draft};
 }
 
