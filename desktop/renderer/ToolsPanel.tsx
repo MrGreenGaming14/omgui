@@ -8,10 +8,10 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
   PLUGIN_HARNESSES, TOOLS_REFRESH_MS,
-  type AuditRow, type Capability, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
+  type AuditRow, type Capability, type FormResult, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
   type PluginAction, type PluginActionKind, type PluginDetails, type PluginHarness, type PluginListing, type PluginOutcome,
   type PluginPreview, type PluginRow, type ProviderStatus, type RemoteHostRow, type SandboxRunDetail, type SandboxSettings,
-  type SandboxSnapshot, type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
+  type SandboxSnapshot, type ServerAction, type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
 } from '../shared/tools';
 import {
   CATALOG_PAGE, COLLAPSE_AT, COMPONENT_KINDS, NO_FILTERS, NO_OMP_MARKETPLACES, PREVIEW, addAllowedPath, actionFor,
@@ -57,6 +57,39 @@ function ProviderDetails({details}: {details: ProviderStatus[]}) {
     <Text as="span" type="inherit" color="inherit" className={toneClass(availabilityTone(detail.availability))}>{detail.label}</Text>
     <Text as="span" type="inherit" color="inherit">{availabilityLabel(detail.availability)} · {detail.detail}</Text>
   </li>)}</ul>;
+}
+
+// A write can outlive its form or project selection. Refresh the current Tools and Configs
+// views, never the project captured by the button that started the write.
+type RefreshBatch = Map<string, Promise<[ToolsSnapshot, HostPrompt[]]>>;
+const toolsViews = new Set<(batch: RefreshBatch) => Promise<void>>();
+
+function useToolChange() {
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+
+  async function change(commit: () => Promise<void | 'unchanged'>) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      // Start IPC in the input event. A declined review or invalid form keeps its draft.
+      if (await commit() === 'unchanged' || !toolsViews.size) return;
+      // Never reuse a read started before this write, even if it is still in flight.
+      const batch: RefreshBatch = new Map();
+      await Promise.all(Array.from(toolsViews, refresh => refresh(batch)));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  return {busy, error, notice, setError, setNotice, change};
 }
 
 /** One tool with its per-project switch; toggling records the choice in the app config. */
@@ -389,40 +422,41 @@ function BuiltinSection({groups, query, onToggle, busy, detached}: {
   </Stack>;
 }
 
-function AddServer({onClose, onAdded}: {onClose: () => void; onAdded: () => void}) {
-  const [form, setForm] = useState<ServerForm>({name: '', http: false, command: '', url: ''});
+function useAddForm<T extends HostForm | ServerForm>(
+  initial: T, add: (form: T) => Promise<FormResult | null>, success: (form: T) => string, onAdded?: () => void,
+) {
+  const [form, setForm] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
+  const {busy, error, notice, setNotice, change} = useToolChange();
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      const result = await window.omgui.toolsAddServer(form);
+    void change(async () => {
+      setErrors({});
+      const result = await add(form);
       if (result === null) {
         setNotice('Server not added.');
-        return;
+        return 'unchanged';
       }
       if (result.errors) {
         setErrors(result.errors);
-        return;
+        return 'unchanged';
       }
-      setErrors({});
-      setNotice(result.notice ?? 'Server added.');
-      onAdded();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+      setNotice(result.notice ?? success(form));
+      onAdded?.();
+    });
   }
 
-  const field = (key: keyof ServerForm, value: string) => setForm(current => ({...current, [key]: value}));
+  function field<K extends keyof T>(key: K, value: T[K]) {
+    setForm(current => ({...current, [key]: value}));
+  }
+  return {form, field, errors, busy, error, notice, submit};
+}
+
+function AddServer({onClose}: {onClose: () => void}) {
+  const {form, field, errors, busy, error, notice, submit} = useAddForm<ServerForm>(
+    {name: '', http: false, command: '', url: ''}, window.omgui.toolsAddServer, () => 'Server added.', onClose,
+  );
   return <Card title="Add MCP server" actions={<Button size="sm" variant="ghost" label="Close" isDisabled={busy} onClick={onClose} />}>
     <form className="tools-form" onSubmit={submit}>
       <label>Name
@@ -430,7 +464,7 @@ function AddServer({onClose, onAdded}: {onClose: () => void; onAdded: () => void
           onChange={event => field('name', event.currentTarget.value)} />
         {errors.name && <Alert>{errors.name}</Alert>}
       </label>
-      <SegmentedControl value={form.http ? 'http' : 'stdio'} onChange={value => setForm(current => ({...current, http: value === 'http'}))}
+      <SegmentedControl value={form.http ? 'http' : 'stdio'} onChange={value => field('http', value === 'http')}
         label="Server transport" size="sm" isDisabled={busy}>
         <SegmentedControlItem value="stdio" label="stdio" />
         <SegmentedControlItem value="http" label="HTTP" />
@@ -455,12 +489,11 @@ function AddServer({onClose, onAdded}: {onClose: () => void; onAdded: () => void
   </Card>;
 }
 
-function ImportPanel({project, onClose, onImported}: {project: string; onClose: () => void; onImported: () => void}) {
+function ImportPanel({project, onClose}: {project: string; onClose: () => void}) {
   const [scan, setScan] = useState<Load<ImportScan>>({});
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [results, setResults] = useState<Record<number, ImportResult>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const {busy, error, change} = useToolChange();
 
   useEffect(() => {
     let active = true;
@@ -474,21 +507,15 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
     return () => { active = false; };
   }, [project]);
 
-  async function submit() {
-    if (busy || !scan.value || picked.size === 0) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const rows = await window.omgui.toolsImportSubmit(scan.value.scan, [...picked]);
+  function submit() {
+    const source = scan.value;
+    if (!source || picked.size === 0) return;
+    void change(async () => {
+      const rows = await window.omgui.toolsImportSubmit(source.scan, [...picked]);
       const next: Record<number, ImportResult> = {};
       for (const row of rows) next[row.index] = row;
       setResults(next);
-      onImported();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   function outcome(entry: ImportRow): ReactNode {
@@ -519,7 +546,7 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
       {scan.value.errors.map(note => <Text key={note} type="supporting" className={toneClass('warn')}>{note}</Text>)}
       <Text type="supporting" color="secondary">Imported servers start disabled. Open MCP servers and press Start on one to confirm before its local program runs.</Text>
       <Stack direction="horizontal" className="tools-actions">
-        <Button variant="primary" label="Import selected" isDisabled={busy || picked.size === 0} onClick={() => void submit()} />
+        <Button variant="primary" label="Import selected" isDisabled={busy || picked.size === 0} onClick={submit} />
         <Button variant="ghost" label="Cancel" isDisabled={busy} onClick={onClose} />
       </Stack>
     </>}
@@ -529,7 +556,7 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
 
 function ServerCard({server, busy, onToggle, onAction}: {
   server: ServerRow; busy: boolean;
-  onToggle: (tools: ToolId[], enabled: boolean) => void; onAction: (name: string, action: 'start' | 'stop' | 'restart' | 'remove') => void;
+  onToggle: (tools: ToolId[], enabled: boolean) => void; onAction: (name: string, action: ServerAction) => void;
 }) {
   const status = serverStatus(server);
   const state = server.tools.every(tool => tool.enabled) ? 'on' : server.tools.some(tool => tool.enabled) ? 'mixed' : 'off';
@@ -554,10 +581,10 @@ function ServerCard({server, busy, onToggle, onAction}: {
   </Card>;
 }
 
-function ServersSection({servers, serversError, project, query, busy, onToggle, onAction, onAdded}: {
+function ServersSection({servers, serversError, project, query, busy, onToggle, onAction}: {
   servers: ServerRow[]; serversError: string | null; project: string; query: string; busy: boolean;
   onToggle: (tools: ToolId[], enabled: boolean) => void;
-  onAction: (name: string, action: 'start' | 'stop' | 'restart' | 'remove') => void; onAdded: () => void;
+  onAction: (name: string, action: ServerAction) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -568,8 +595,8 @@ function ServersSection({servers, serversError, project, query, busy, onToggle, 
       <Button size="sm" variant="secondary" label="Import" onClick={() => {setAdding(false); setImporting(true);}} />
     </Stack>
     {serversError && <Alert>{serversError}</Alert>}
-    {adding && <AddServer onClose={() => setAdding(false)} onAdded={() => {onAdded(); setAdding(false);}} />}
-    {importing && <ImportPanel project={project} onClose={() => setImporting(false)} onImported={onAdded} />}
+    {adding && <AddServer onClose={() => setAdding(false)} />}
+    {importing && <ImportPanel project={project} onClose={() => setImporting(false)} />}
     {shown.length === 0 && !serversError ? <Note>{query.trim() ? 'No server matches the filter' : 'No MCP servers'}</Note>
       : <Stack className="tools-grid" style={{display: 'grid'}}>{shown.map(({server}) => <ServerCard key={server.name} server={server}
         busy={busy} onToggle={onToggle} onAction={onAction} />)}</Stack>}
@@ -578,50 +605,26 @@ function ServersSection({servers, serversError, project, query, busy, onToggle, 
 
 interface HostDraft extends HostLimits {input: string}
 
-function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: string; busy: boolean; onChanged: () => void}) {
+function HostCard({host, query, busy}: {host: RemoteHostRow; query: string; busy: boolean}) {
   const [limits, setLimits] = useState<HostDraft>();
   const [audit, setAudit] = useState<Load<AuditRow[]>>();
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
-  const [working, setWorking] = useState(false);
+  const {busy: working, error, notice, setError, setNotice, change} = useToolChange();
 
   if (!hit(query, host.alias, host.host, host.user)) return null;
 
-  async function save() {
-    if (!limits || working) return;
-    setWorking(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
+  function save() {
+    if (!limits) return;
+    void change(async () => {
       const next = await window.omgui.toolsSaveLimits(host.alias, {
         readOnly: limits.readOnly, commands: limits.commands, autoApprove: limits.autoApprove, allowedPaths: limits.allowedPaths,
       });
       if (next.status === 'canceled') {
         setNotice('Limits were not changed.');
-        return;
+        return 'unchanged';
       }
       setNotice(next.notice ? `Saved ${host.alias}. ${next.notice}` : `Saved ${host.alias}.`);
       setLimits(undefined);
-      onChanged();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  async function remove() {
-    if (working) return;
-    setWorking(true);
-    setError(undefined);
-    try {
-      await window.omgui.toolsRemoveHost(host.alias);
-      onChanged();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   async function loadAudit() {
@@ -641,7 +644,7 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
     <Button size="sm" variant="secondary" label="Limits" isDisabled={busy || working}
       onClick={() => setLimits(limits ? undefined : {readOnly: host.readOnly, commands: host.commands, autoApprove: host.autoApprove, allowedPaths: host.allowedPaths, input: ''})} />
     <Button size="sm" variant="ghost" label="Audit log" isDisabled={busy || working} onClick={() => void loadAudit()} />
-    <Button size="sm" variant="ghost" label="Remove" isDisabled={busy || working} onClick={() => void remove()} />
+    <Button size="sm" variant="ghost" label="Remove" isDisabled={busy || working} onClick={() => void change(() => window.omgui.toolsRemoveHost(host.alias))} />
   </>}>
     <Text type="supporting" color="secondary" className="tools-mono">{hostTarget(host)}</Text>
     <Text type="supporting" color="secondary">{hostSummary(host)}</Text>
@@ -693,33 +696,10 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
   </Card>;
 }
 
-function AddHost({onClose, onAdded}: {onClose: () => void; onAdded: () => void}) {
-  const [form, setForm] = useState<HostForm>({alias: '', hostname: '', user: '', port: ''});
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
-      const result = await window.omgui.toolsAddHost(form);
-      if (result.errors) return setErrors(result.errors);
-      setErrors({});
-      setNotice(result.notice ?? `Added ${form.alias.trim()}.`);
-      onAdded();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const field = (key: keyof HostForm, value: string) => setForm(current => ({...current, [key]: value}));
+function AddHost({onClose}: {onClose: () => void}) {
+  const {form, field, errors, busy, error, notice, submit} = useAddForm<HostForm>(
+    {alias: '', hostname: '', user: '', port: ''}, window.omgui.toolsAddHost, form => `Added ${form.alias.trim()}.`,
+  );
   return <Card title="Add remote host" actions={<Button size="sm" variant="ghost" label="Close" isDisabled={busy} onClick={onClose} />}>
     <form className="tools-form" onSubmit={submit}>
       <label>Alias
@@ -753,60 +733,38 @@ function AddHost({onClose, onAdded}: {onClose: () => void; onAdded: () => void})
   </Card>;
 }
 
-function HostsSection({hosts, query, busy, onChanged}: {hosts: RemoteHostRow[]; query: string; busy: boolean; onChanged: () => void}) {
+function HostsSection({hosts, query, busy}: {hosts: RemoteHostRow[]; query: string; busy: boolean}) {
   const [adding, setAdding] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const [error, setError] = useState<string>();
-  const [working, setWorking] = useState(false);
+  const {busy: working, error, notice, setNotice, change} = useToolChange();
 
-  async function importHosts() {
-    if (working) return;
-    setWorking(true);
-    setError(undefined);
-    setNotice(undefined);
-    try {
+  function importHosts() {
+    void change(async () => {
       const next = await window.omgui.toolsImportSshHosts();
       setNotice(next ?? 'No new hosts in ~/.ssh/config.');
-      onChanged();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(false);
-    }
+    });
   }
 
   const shown = hosts.filter(host => hit(query, host.alias, host.host, host.user));
   return <>
     <Stack direction="horizontal" className="tools-toolbar">
-      <Button size="sm" variant="secondary" label="Import from ssh config" isDisabled={working} onClick={() => void importHosts()} />
+      <Button size="sm" variant="secondary" label="Import from ssh config" isDisabled={working} onClick={importHosts} />
       <Button size="sm" variant="secondary" label="Add host" onClick={() => setAdding(!adding)} />
     </Stack>
-    {adding && <AddHost onClose={() => setAdding(false)} onAdded={onChanged} />}
+    {adding && <AddHost onClose={() => setAdding(false)} />}
     {notice && <p role="status">{notice}</p>}
     {error && <Alert>{error}</Alert>}
     {shown.length === 0 ? <Note>{query.trim() ? 'No remote host matches the filter' : 'No remote hosts'}</Note>
       : <Stack className="tools-grid" style={{display: 'grid'}}>{hosts.map(host => <HostCard key={host.alias} host={host} query={query}
-        busy={busy || working} onChanged={onChanged} />)}</Stack>}
+        busy={busy || working} />)}</Stack>}
   </>;
 }
 
-function HostPrompts({prompts, busy, onAnswered}: {prompts: HostPrompt[]; busy: boolean; onAnswered: () => void}) {
-  const [working, setWorking] = useState<number>();
-  const [error, setError] = useState<string>();
+function HostPrompts({prompts, busy}: {prompts: HostPrompt[]; busy: boolean}) {
+  const {busy: working, error, change} = useToolChange();
 
-  async function answer(prompt: HostPrompt, value: 'Trust' | 'Reject') {
-    if (working !== undefined) return;
-    setWorking(prompt.id);
-    setError(undefined);
-    try {
-      // The host confirms a trust change itself; declining leaves the question waiting.
-      await window.omgui.toolsAnswerHostPrompt(prompt.id, value);
-      onAnswered();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setWorking(undefined);
-    }
+  // The host confirms a trust change itself; declining leaves the question waiting.
+  function answer(prompt: HostPrompt, value: 'Trust' | 'Reject') {
+    void change(() => window.omgui.toolsAnswerHostPrompt(prompt.id, value));
   }
 
   return <>
@@ -817,10 +775,10 @@ function HostPrompts({prompts, busy, onAnswered}: {prompts: HostPrompt[]; busy: 
     <Stack className="tools-grid" style={{display: 'grid'}}>{prompts.map(prompt => <Card key={prompt.id} title={prompt.title}>
       <Text type="supporting" color="secondary" className="tools-code">{prompt.body}</Text>
       <Stack direction="horizontal" className="tools-actions">
-        <Button size="sm" variant="primary" label="Trust key" isDisabled={busy || working !== undefined}
-          onClick={() => void answer(prompt, 'Trust')} />
-        <Button size="sm" variant="ghost" label="Reject" isDisabled={busy || working !== undefined}
-          onClick={() => void answer(prompt, 'Reject')} />
+        <Button size="sm" variant="primary" label="Trust key" isDisabled={busy || working}
+          onClick={() => answer(prompt, 'Trust')} />
+        <Button size="sm" variant="ghost" label="Reject" isDisabled={busy || working}
+          onClick={() => answer(prompt, 'Reject')} />
       </Stack>
     </Card>)}</Stack>
   </>;
@@ -1293,14 +1251,19 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
   const [query, setQuery] = useState('');
   const [snapshot, setSnapshot] = useState<Load<ToolsSnapshot>>({});
   const [prompts, setPrompts] = useState<HostPrompt[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const {busy, error, change} = useToolChange();
   const request = useRef(0);
 
-  const load = useCallback(async (quiet: boolean) => {
+  const load = useCallback(async (quiet: boolean, batch?: RefreshBatch) => {
     const current = ++request.current;
     try {
-      const [next, waiting] = await Promise.all([window.omgui.toolsSnapshot(project, harness), window.omgui.toolsHostPrompts()]);
+      const key = `${harness}:${project}`;
+      let read = batch?.get(key);
+      if (!read) {
+        read = Promise.all([window.omgui.toolsSnapshot(project, harness), window.omgui.toolsHostPrompts()]);
+        batch?.set(key, read);
+      }
+      const [next, waiting] = await read;
       if (current === request.current) {
         setSnapshot({value: next});
         setPrompts(waiting);
@@ -1340,42 +1303,23 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
       });
     };
 
+    const refresh = (batch: RefreshBatch) => load(true, batch);
+    toolsViews.add(refresh);
     reload();
     window.addEventListener('focus', reload);
     document.addEventListener('visibilitychange', reload);
     return () => {
       disposed = true;
+      toolsViews.delete(refresh);
+      request.current++;
       window.clearTimeout(timer);
       window.removeEventListener('focus', reload);
       document.removeEventListener('visibilitychange', reload);
     };
   }, [detached, load]);
 
-  async function work(task: () => Promise<unknown>) {
-    if (busy) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      await task();
-    } catch (cause) {
-      setError(String(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function toggle(tools: ToolId[], enabled: boolean) {
-    await work(async () => {
-      await window.omgui.toolsSetEnabled(project, tools, enabled);
-      await load(true);
-    });
-  }
-
-  async function serverAction(name: string, action: 'start' | 'stop' | 'restart' | 'remove') {
-    await work(async () => {
-      await window.omgui.toolsServerAction(name, action);
-      await load(true);
-    });
+  function toggle(tools: ToolId[], enabled: boolean) {
+    void change(() => window.omgui.toolsSetEnabled(project, tools, enabled));
   }
 
   if (!snapshot.value) return <>
@@ -1383,7 +1327,7 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
     <Text type="supporting">Built in tools, MCP servers and remote hosts the harness may call. Credentials and command arguments aren&apos;t shown here.</Text>
     {snapshot.error ? <Alert>{snapshot.error}</Alert> : <p role="status">Loading…</p>}
     {snapshot.error && <Button size="sm" label="Retry" onClick={() => void load(false)} />}
-    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} onAnswered={() => void load(true)} />}
+    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} />}
   </>;
 
   const value = snapshot.value;
@@ -1412,14 +1356,13 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
     </Stack>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     {error && <Alert>{error}</Alert>}
-    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} onAnswered={() => void load(true)} />}
+    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} />}
     {section === 'builtin' && <BuiltinSection groups={value.groups} query={query} detached={detached}
-      onToggle={(tools, enabled) => void toggle(tools, enabled)} busy={busy} />}
+      onToggle={toggle} busy={busy} />}
     {section === 'servers' && <ServersSection servers={value.servers} serversError={value.serversError} project={project} query={query}
-      busy={busy} onToggle={(tools, enabled) => void toggle(tools, enabled)} onAction={(name, action) => void serverAction(name, action)}
-      onAdded={() => void load(true)} />}
+      busy={busy} onToggle={toggle} onAction={(name, action) => void change(() => window.omgui.toolsServerAction(name, action))} />}
     {section === 'plugins' && <PluginsSection project={project} query={query} />}
-    {section === 'hosts' && <HostsSection hosts={value.hosts} query={query} busy={busy} onChanged={() => void load(true)} />}
+    {section === 'hosts' && <HostsSection hosts={value.hosts} query={query} busy={busy} />}
     {section === 'peers' && <PeersSection snapshot={value} query={query} />}
   </Stack>;
 }
