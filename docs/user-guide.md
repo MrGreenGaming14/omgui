@@ -56,6 +56,14 @@ Use **Add tile → Background Jobs** for shell jobs reported by the active sessi
 
 Chat and Background Jobs preserve basic ANSI colors and emphasis when the harness supplies them. If the harness strips formatting before sending output, both views show plain text.
 
+## Session Activity
+
+In Electron, select a saved or running session and choose **Add tile → Session Activity**. Use the running, failed and pending counts to jump to the next matching record. Select a row to inspect it, or move with the arrow keys or Home/End and select with Enter or Space. Escape closes details from the timeline. **Show in Chat** scrolls to an available source. **Open pending decisions** takes you to the existing decision controls.
+
+The timeline uses one time scale across turns. Bars show recorded intervals, rings mark starts without an end, and dots mark zero duration. Untimed rows have no mark. Overlapping steps can add up to more than elapsed wall time. **Partial** is the known amount; a dash means not reported, not zero. **Session metrics** shows the full breakdown. Context occupancy needs both numbers from one reading. Compaction rows link to a recorded summary or covered turns where available.
+
+Choose **Compare** to select two or three visible local sessions and a baseline. Only comparable recorded readings get a delta. You can open a session's timeline without starting its harness. Session Activity does not open grant-only peer history, collect hidden prompts, monitor external processes, export session content or create a new transcript store. See the [harness coverage audit](design/session-activity.md#harness-coverage-audit).
+
 ## Side questions and Harnesses
 
 Use **Add tile → Side questions** in Electron to ask out-of-band questions and follow-ups against a live `omp` session without interrupting its main turn. You can ask new questions, follow up on existing question cards, or **Cancel** an in-flight question. Unstarted sessions show a prompt to send a first message, and non-`omp` sessions report that side questions require `omp`.
