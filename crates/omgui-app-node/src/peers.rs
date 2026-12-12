@@ -152,7 +152,7 @@ impl Slot {
         inner.started = false;
     }
 
-    /// Start the node once, as the native app does at boot. A failed start is
+    /// Start the node once at boot. A failed start is
     /// reported in the snapshot; Restart tries again.
     async fn ensure_node(&self, lease: &Lease, app: &Application) -> Result<()> {
         let mut inner = self.inner.lock().await;

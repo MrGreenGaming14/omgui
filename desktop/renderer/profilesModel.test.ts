@@ -17,7 +17,7 @@ function bar(id: string, place: ProfileBar['place'], buttons: string[]): Profile
   return {id, place, buttons};
 }
 
-test('control IDs derive from lowercase words like the Rust button editor', () => {
+test('control IDs derive from lowercase words', () => {
   assert.equal(deriveControlId('Print hello!'), 'print-hello');
   assert.equal(deriveControlId('  Deploy -- staging  '), 'deploy-staging');
   assert.equal(deriveControlId('Ünicode 2'), 'nicode-2');

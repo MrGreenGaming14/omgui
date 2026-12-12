@@ -22,6 +22,8 @@ const TASK_TOOL: &str = "task";
 pub const RENAME: &str = "/rename";
 const RENAMED: &str = "Session renamed to ";
 const OTHER: &str = "Other (type your own)";
+/// Why an approval still waiting when omp stops is settled, so its card explains the exit.
+const STOPPED: &str = "omp stopped before this was answered";
 
 fn commands_key(raw: &Json) -> &'static str {
     if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
@@ -269,6 +271,11 @@ impl Mapper {
     pub(super) fn settle(&mut self, w: &DomWriter) -> Result<()> {
         self.pending = None;
         self.queued.clear();
+        // The turn end below cancels these without a reason; a card must still say why it can no
+        // longer be answered. Answered and interrupted requests are no longer open here.
+        for decision in self.open.requests.keys().copied().collect::<Vec<_>>() {
+            w.set(decision, attr::REASON, STOPPED)?;
+        }
         let turn = self.finish(w, TurnStatus::Cancelled);
         self.delivered.clear();
         turn.and(self.cancel_subagents(w))
@@ -1120,9 +1127,13 @@ impl Mapper {
         let turn = self.ensure_turn(w)?;
         let mut default_values: Vec<String> = Vec::new();
         let mut fields_schema: Option<String> = None;
+        let mut session_scope: Option<String> = None;
         let (kind, title, body, options, multi, timeout) = match request {
             UiRequest::Select { title, options, option_details, initial_index, selection_marker, checked_indices, markable_count, timeout, .. } => match Approval::of(options) {
-                Some(approval) => (DecisionKind::Approval, title.lines().next().unwrap_or_default().to_owned(), title.clone(), approval.answers(), false, *timeout),
+                Some(approval) => {
+                    session_scope = approval.scope.as_ref().map(SessionScope::journal);
+                    (DecisionKind::Approval, title.lines().next().unwrap_or_default().to_owned(), title.clone(), approval.answers(), false, *timeout)
+                }
                 None => {
                     if let Some(opt) = initial_index.and_then(|i| options.get(i)) { default_values.push(opt.clone()); }
                     let mut extra: Vec<String> = options.iter().enumerate().filter_map(|(i, opt)| {
@@ -1163,6 +1174,7 @@ impl Mapper {
         } else { None };
         let mut attrs = vec![(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, request.id().into()), (attr::TITLE, title.into()), (attr::OPTIONS, options.into()), (attr::MULTI, multi.into())];
         attrs.extend(call.map(|call| (attr::CALL, call.into())));
+        attrs.extend(session_scope.map(|scope| (attr::SESSION_SCOPE, Value::from(scope))));
         attrs.extend(timeout.map(|t| (attr::TIMEOUT_MS, Value::Int(t as i64))));
         if !default_values.is_empty() {
             attrs.push((attr::DEFAULT, default_values.into()));
@@ -1644,8 +1656,29 @@ fn ask_answers(questions: &[AskQuestion], values: &[String]) -> Option<Vec<AskAn
 struct Approval<'a> {
     once: &'a str,
     session: Option<&'a str>,
+    scope: Option<SessionScope<'a>>,
     deny: &'a str,
     options: &'a [String],
+}
+
+/// What omp's cached-mode session grant covers: the file, the exact target, its folder, or the
+/// tool itself.
+enum SessionScope<'a> {
+    File,
+    Target,
+    Directory(&'a str),
+    Tool,
+}
+
+impl SessionScope<'_> {
+    fn journal(&self) -> String {
+        match self {
+            SessionScope::File => "file".to_owned(),
+            SessionScope::Target => "target".to_owned(),
+            SessionScope::Directory(label) => format!("directory: {label}"),
+            SessionScope::Tool => "tool".to_owned(),
+        }
+    }
 }
 
 impl<'a> Approval<'a> {
@@ -1654,9 +1687,27 @@ impl<'a> Approval<'a> {
         if deny != "Deny" {
             return None;
         }
-        let once = rest.iter().find(|o| *o == "Approve Once").or_else(|| rest.iter().find(|o| *o == "Approve"))?;
-        let session = rest.iter().find(|o| o.starts_with("Approve ") && o.ends_with(" for this session"));
-        Some(Self { once, session: session.map(String::as_str), deny, options })
+        let approve_once = rest.iter().find(|o| *o == "Approve Once");
+        let bare = rest.iter().find(|o| *o == "Approve");
+        // omp uses `Approve Once` for the one-shot answer whenever it offers any grant. Then a bare
+        // `Approve` is the session-scoped target grant (targets that aren't all plain files), never
+        // the one-shot; with no `Approve Once`, the bare label is the one-shot answer itself.
+        let once = approve_once.or(bare)?;
+        let target = if approve_once.is_some() { bare } else { None };
+        // Only the labels omp actually offers are mapped, narrowest first: a file, its exact target
+        // set, a folder, then the session-wide `Approve … for this session`. `Always …` covers every
+        // session, so it is never answered as "for this session"; unknown variants stay unmapped.
+        let file = rest.iter().find(|o| o.as_str() == "Approve File");
+        let directory = rest.iter().find_map(|o| o.as_str().strip_prefix("Approve Directory: ").map(|label| (o, label)));
+        let tool = rest.iter().find(|o| o.starts_with("Approve ") && o.ends_with(" for this session"));
+        let (session, scope) = match (file, target, directory, tool) {
+            (Some(file), ..) => (Some(file.as_str()), Some(SessionScope::File)),
+            (None, Some(target), _, _) => (Some(target.as_str()), Some(SessionScope::Target)),
+            (None, None, Some((directory, label)), _) => (Some(directory.as_str()), Some(SessionScope::Directory(label))),
+            (None, None, None, Some(tool)) => (Some(tool.as_str()), Some(SessionScope::Tool)),
+            (None, None, None, None) => (None, None),
+        };
+        Some(Self { once, session, scope, deny, options })
     }
 
     fn answers(&self) -> Vec<String> {

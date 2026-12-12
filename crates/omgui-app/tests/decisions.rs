@@ -4,7 +4,7 @@ use omgui_app::Application;
 use omgui_app::decision::{Secs, unattended_answer};
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
-use omgui_core::{DecisionKind, DecisionStatus, Dom, Draft, NodeId, answer, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::decision::{Decision, TIMEOUT_BY};
 use omgui_session::library::Library;
@@ -15,7 +15,7 @@ fn approval() -> Decision {
     Decision {
         id: NodeId(1), kind: DecisionKind::Approval, status: DecisionStatus::Waiting, title: Some("Run?".into()), body: "write files".into(), options: vec!["yes".into(), "no".into()],
         multi: false, answer: Vec::new(), by: None, reason: None, fields: None, default: Vec::new(), timeout_ms: Some(1000), created: None, tool: None, harness: Some("omp".into()),
-        target: None,
+        target: None, session_scope: None,
     }
 }
 
@@ -84,6 +84,161 @@ impl Authorize for LocalOnly {
     fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
         fail(Errc::PermissionDenied, "local only")
     }
+}
+
+#[tokio::test]
+async fn a_closing_binding_settles_its_waiting_decision_without_touching_another_binding() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::new(directory.path().join("sessions"), JournalOptions::default()).unwrap();
+    let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly)));
+    let app = Application::new(library, directory.path().to_owned(), "test-node".into());
+    app.register_adapter(Arc::new(ScriptedAdapter::new("omp")), &["always-ask"]);
+    let start = |name: &'static str| {
+        let app = app.clone();
+        let cwd = directory.path().to_owned();
+        async move {
+            app.start("omp", SessionConfig {
+                session_id: name.into(), cwd, approval_mode: Some("always-ask".into()), ..Default::default()
+            }).await.unwrap();
+            app.send(name, Prompt { text: "ask".into(), ..Default::default() }).await.unwrap();
+            let writer = app.library().live(name).unwrap().writer;
+            writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval()).unwrap().id)
+        }
+    };
+    let closing = start("exiting").await;
+    let live = start("staying").await;
+
+    app.close("exiting", false).await.unwrap();
+
+    let dom = app.snapshot("exiting").unwrap();
+    let node = dom.get(closing).unwrap();
+    assert_eq!(node.str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()), "the dead approval is settled, not left waiting");
+    assert_eq!(node.str_attr(attr::REASON), Some("omp stopped before this was answered"));
+    assert!(app.binding("exiting").is_none(), "the snapshot above is of the closed journal");
+    let untouched = app.snapshot("staying").unwrap();
+    assert!(untouched.get(live).unwrap().is_waiting_approval(), "another live binding keeps its waiting decision");
+
+    let reply = || Answer { values: vec![answer::ALLOW_ONCE.into()], ..Default::default() };
+    assert!(app.answer("exiting", closing, reply()).await.is_err(), "a decision whose binding is gone cannot be answered");
+    assert_eq!(app.snapshot("exiting").unwrap().get(closing).unwrap().str_attr(attr::STATUS),
+        Some(DecisionStatus::Cancelled.as_str()), "the failed answer left it settled");
+    app.answer("staying", live, reply()).await.unwrap();
+    app.shutdown().await.unwrap();
+}
+
+fn app_in(directory: &tempfile::TempDir) -> (Application, std::path::PathBuf) {
+    let store = Store::new(directory.path().join("sessions"), JournalOptions::default()).unwrap();
+    let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly)));
+    let app = Application::new(library, directory.path().to_owned(), "test-node".into());
+    app.register_adapter(Arc::new(ScriptedAdapter::new("omp")), &["always-ask"]);
+    (app, directory.path().to_owned())
+}
+
+async fn waiting_approval(app: &Application, name: &str) -> NodeId {
+    app.send(name, Prompt { text: "ask".into(), ..Default::default() }).await.unwrap();
+    let writer = app.library().live(name).unwrap().writer;
+    writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval()).unwrap().id)
+}
+
+fn config(name: &str, cwd: std::path::PathBuf) -> SessionConfig {
+    SessionConfig { session_id: name.into(), cwd, approval_mode: Some("always-ask".into()), ..Default::default() }
+}
+
+#[tokio::test]
+async fn a_replacement_binding_keeps_its_own_waiting_decision() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, cwd) = app_in(&directory);
+    let name = "replaced";
+    let running = app.start("omp", config(name, cwd.clone())).await.unwrap();
+    let original = waiting_approval(&app, name).await;
+
+    // Retire without awaiting it here: the replacement launch must wait for the settlement inside
+    // the retirement, so it can neither start first nor have its own decision cancelled.
+    let retirement = app.retire(name, &running).unwrap();
+    let replacement = app.resume(name, config(name, cwd)).await.unwrap();
+    let replacement_decision = waiting_approval(&app, name).await;
+    retirement.await.unwrap();
+    assert_ne!(original, replacement_decision);
+
+    let dom = app.snapshot(name).unwrap();
+    let settled = dom.get(original).unwrap();
+    assert_eq!(settled.str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()));
+    assert_eq!(settled.str_attr(attr::REASON), Some("omp stopped before this was answered"));
+    let kept = dom.get(replacement_decision).unwrap();
+    assert!(kept.is_waiting_approval(), "the replacement's decision is not the retired binding's");
+    assert_eq!(kept.str_attr(attr::REASON), None);
+    assert!(Arc::ptr_eq(&app.binding(name).unwrap(), &replacement));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn retiring_does_not_overwrite_an_answer_in_flight() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, cwd) = app_in(&directory);
+    let reply = || Answer { values: vec![answer::ALLOW_ONCE.into()], by: "owner".into(), ..Default::default() };
+
+    // An answer already delivered is not a waiting decision, so the retirement must leave it alone.
+    let answered = "answered";
+    let running = app.start("omp", config(answered, cwd.clone())).await.unwrap();
+    let decision = waiting_approval(&app, answered).await;
+    app.answer(answered, decision, reply()).await.unwrap();
+    app.retire(answered, &running).unwrap().await.unwrap();
+    let dom = app.snapshot(answered).unwrap();
+    let node = dom.get(decision).unwrap();
+    assert_eq!(node.str_attr(attr::STATUS), Some(DecisionStatus::Answered.as_str()));
+    assert_eq!(node.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [answer::ALLOW_ONCE]);
+    assert_eq!(node.str_attr(attr::REASON), None, "a cancellation reason never replaces the answer's");
+
+    // An answer racing the retirement either lands whole or not at all; it is never left answered
+    // with a cancellation reason.
+    let raced = "raced";
+    let running = app.start("omp", config(raced, cwd)).await.unwrap();
+    let decision = waiting_approval(&app, raced).await;
+    let (answered, retirement) = tokio::join!(app.answer(raced, decision, reply()), app.retire(raced, &running).unwrap());
+    retirement.unwrap();
+    let dom = app.snapshot(raced).unwrap();
+    let node = dom.get(decision).unwrap();
+    match node.str_attr(attr::STATUS) {
+        Some(status) if status == DecisionStatus::Answered.as_str() => assert_eq!(node.str_attr(attr::REASON), None),
+        status => {
+            assert_eq!(status, Some(DecisionStatus::Cancelled.as_str()), "a failed answer leaves it settled");
+            assert!(answered.is_err());
+        }
+    }
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_a_binding_leaves_orchestration_decisions_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, cwd) = app_in(&directory);
+    let name = "mixed";
+    app.start("omp", config(name, cwd)).await.unwrap();
+    let writer = app.library().live(name).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let card = |request: &str| {
+        let attrs: [(&str, omgui_core::Value); 3] = [
+            (attr::KIND, DecisionKind::Question.into()),
+            (attr::STATUS, DecisionStatus::Waiting.into()),
+            (attr::REQUEST_ID, request.into()),
+        ];
+        writer.commit(Draft::insert(root, ElementKind::Decision, attrs, "body")).unwrap().node
+    };
+    let incident = card("jam-incident:run:1");
+    let delegated = card("loa-question");
+    let host = card("remote:7");
+    let rpc = card("rpc-approval");
+
+    app.close(name, false).await.unwrap();
+
+    let dom = app.snapshot(name).unwrap();
+    for (decision, label) in [(incident, "a Jam incident"), (delegated, "a delegated question"), (host, "a host prompt")] {
+        assert!(dom.get(decision).unwrap().is_waiting_decision(), "{label} belongs to another owner");
+    }
+    let settled = dom.get(rpc).unwrap();
+    assert_eq!(settled.str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()));
+    assert_eq!(settled.str_attr(attr::REASON), Some("omp stopped before this was answered"));
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]

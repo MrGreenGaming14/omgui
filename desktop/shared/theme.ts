@@ -1,11 +1,20 @@
+// One face per distinct resolved style, indexed by interaction mask:
+// selected=1, hover=2, pressed=4, focus=8, disabled=16 (alone or selected).
+export interface ThemeRecipe {
+  states: number[];
+  faces: Record<string, string>[];
+  solidBg?: string;
+}
+
 export interface ThemeSnapshot {
+  schemaVersion: 1;
   revision: string;
   active: string;
   profileName: string | null;
   variant: 'light' | 'dark';
   choices: {id: string; name: string; extends?: string | null}[];
   values: Record<string, string>;
-  recipeSlots?: Record<string, string>;
+  recipes: Record<string, ThemeRecipe>;
   overrides: Record<string, string>;
   sources: Record<string, string>;
   notices: string[];

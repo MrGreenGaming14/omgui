@@ -141,7 +141,7 @@ export function pasteImages(draft: Draft, files: File[], start: number, end: num
     do { number++; } while (used.has(number));
     return {number, file};
   });
-  // Like Rust, separate a token from the preceding word when inserting at a
+  // Separate a token from the preceding word when inserting at a
   // bare caret, and leave a trailing space for the next word.
   const prefix = start === end && start > 0 && !/\s/u.test(draft.text[start - 1]) ? ' ' : '';
   const inserted = `${prefix}${added.map(image => imageToken(image.number)).join(' ')} `;

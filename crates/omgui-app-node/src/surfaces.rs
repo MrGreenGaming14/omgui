@@ -1,5 +1,5 @@
-//! The Surfaces tile: browser pages, documents and VNC desktops hosted by the
-//! same `SurfaceHub` the Rust app uses, bridged to Electron as narrow queries.
+//! The Surfaces tile exposes browser pages, documents and VNC desktops
+//! hosted by `SurfaceHub` to Electron through narrow queries.
 //!
 //! One hub serves each desktop workspace and outlives renderer reloads and
 //! detached windows. Every query is scoped to the session the renderer shows:
@@ -350,7 +350,7 @@ impl Surfaces {
         let dir = data_dir.clone();
         let config = blocking(move || {
             let mut config = HubConfig::discover(&dir.join("surfaces"));
-            // An unreadable config keeps the default capture, as the Rust app does.
+            // An unreadable config keeps the default capture.
             let stored = crate::preferences::browser_capture(&dir).ok();
             if stored == Some(BrowserCapture::VirtualDisplay) && config.virtual_display.is_ok() {
                 config.capture = CaptureMode::VirtualDisplay;

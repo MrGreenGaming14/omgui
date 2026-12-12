@@ -452,8 +452,8 @@ export function Workspace() {
     const layout = workbench.current?.getLayout();
     return layout && electronLayoutToProfileLayout(layout);
   }, []);
-  // Like the Rust app, switching saves an edited outgoing layout first, then applies the new
-  // profile. An untouched layout is not rewritten, so Rust-only windows and unknown tabs survive.
+  // Save an edited outgoing layout before switching. Leave untouched layouts alone
+  // so unsupported windows and unknown tabs survive.
   const switchProfile = useCallback(async (slug: string) => {
     if (profilesStore().getState().snapshot?.activeSlug === slug) return;
     const outgoing = profileLayoutForSave(

@@ -16,7 +16,7 @@ import {UsageSummary} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesButton} from './Updates';
 
-// Same Lucide glyphs (ISC) as the Rust sidebar.
+// Lucide glyphs (ISC).
 function ConfigsIcon(props: SVGProps<SVGSVGElement>) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" {...props}>
     <path d="M21 4h-7m-4 0H3m18 8h-9m-4 0H3m18 8h-5m-4 0H3M14 2v4m-6 4v4m8 4v4" />

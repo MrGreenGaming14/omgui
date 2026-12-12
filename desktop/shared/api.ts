@@ -61,6 +61,13 @@ export interface PendingDecision {
   options: { value: string; label: string }[];
   multi: boolean;
   fields: string | null;
+  /** The exact file a file-tool approval names, when its call is uniquely linked. */
+  target: string | null;
+  /** What "Allow for this session" would remember: `file`, `target`, `directory: <label>` or `tool`. */
+  sessionScope: string | null;
+  /** `cancelled` cards are shown settled and reason-only; they cannot be answered. */
+  status: 'waiting' | 'cancelled';
+  reason: string | null;
 }
 
 export interface SentImage {
@@ -228,6 +235,9 @@ export interface OmguiApi extends FeatureApi {
   withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
+  backgroundMode(): Promise<boolean>;
+  setBackgroundMode(enabled: boolean): Promise<void>;
+  quitApp(): Promise<void>;
   loadLayout(): Promise<unknown>;
   saveLayout(state: unknown): Promise<void>;
   authorizeTileWindow(tile: Tile): string | null;

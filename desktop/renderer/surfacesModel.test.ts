@@ -30,7 +30,7 @@ test('long surface names are shortened in tabs', () => {
   assert.equal([...tabLabel('😀'.repeat(30))].length, 18);
 });
 
-test('browser and capture notes match the Rust tile', () => {
+test('browser and capture notes describe surface behavior', () => {
   const snapshot: SurfacesSnapshot = {
     revision: '1', browser: {label: 'Google Chrome', sandbox: true}, capture: 'screencast',
     virtualDisplayUnavailable: null, capturePending: false, open: [], available: [],

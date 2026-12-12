@@ -82,28 +82,19 @@ if (process.versions.electron) {
     assert.equal(await run(`paint('.tile-tab').borderTopColor`), 'rgb(197, 185, 48)', 'unrelated hover border survives selection');
     await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover', 'active']});
     assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(78, 98, 12)', 'pressed fill wins over selection');
-    await run('glass(false); settle()');
-    assert.match(await run(`paint(${composer}).backdropFilter`), /blur/);
-    assert.match(await run(`paint('.workspace').backgroundImage`), /radial-gradient/);
-    assert.equal(await run(`paint('.astryx-code-block').backdropFilter`), 'none');
-    const transparency = async value => {
-      await debuggerApi.sendCommand('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-transparency', value}]});
-      await run('settle()');
-    };
-    await transparency('reduce');
-    assert.equal(await run(`paint('.workspace').backgroundImage`), 'none');
-    assert.equal(await run(`paint('.tile-viewport').backgroundColor`), 'rgb(16, 16, 16)');
-    assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(33, 43, 53)');
-    assert.equal(await run(`paint(${composer}).backdropFilter`), 'none');
-    await transparency('no-preference');
-    assert.match(await run(`paint(${composer}).backdropFilter`), /blur/);
-    await run('glass(true); settle()');
-    assert.equal(await run(`paint(${composer}).backdropFilter`), 'none');
-    assert.equal(await run(`paint('.workspace').backgroundImage`), 'none');
+    await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover', 'active', 'focus-visible']});
+    assert.equal(await run(`paint('.tile-tab').borderTopColor`), 'rgb(18, 52, 86)', 'focus survives the simultaneous selected press');
+    assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(78, 98, 12)');
+    await run(`document.querySelector('.tile-tab').setAttribute('aria-disabled', 'true')`);
+    assert.equal(await run(`paint('.tile-tab').color`), 'rgb(153, 153, 153)', 'disabled suppresses pressed, hover and focus');
+    assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)', 'disabled preserves selection');
     debuggerApi.detach();
     await run(`document.documentElement.style.setProperty('--omgui-chat-width', '300px')`);
     assert.equal(await run(`paint('.astryx-chat-message-list').width`), '300px', 'explicit profile width wins over theme default');
 
+    await run('rejectGround()');
+    assert.equal(await run(`document.documentElement.hasAttribute('data-omgui-ground')`), false);
+    assert.equal(await run(`paint('.tile-viewport').backgroundColor`), 'rgb(16, 16, 16)', 'invalid image does not leave a transparent tile');
     await run('update()');
     assert.equal(await run(`paint('.updates-count').color`), 'rgb(255, 255, 255)');
     assert.equal(await run(`paint('.updates-count').backgroundColor`), 'rgb(131, 103, 0)');
@@ -112,6 +103,8 @@ if (process.versions.electron) {
     assert.equal(await run(`getComputedStyle(document.documentElement).colorScheme`), 'light');
     assert.equal(await run(`paint('.workspace', '::before').backgroundImage`), 'none');
     assert.equal(await run(`paint('[data-omgui-icon="search"]').maskImage`), 'none');
+    assert.equal(await run(`paint('.tile-viewport').backgroundColor`), 'rgb(16, 16, 16)', 'plain restores solid ground');
+    assert.equal(await run(`document.adoptedStyleSheets.some(sheet => [...sheet.cssRules].some(rule => rule.cssText.includes('invalid.test')))`), false);
     assert.equal(await run(`[...document.fonts].some(font => font.family.includes('Theme Test Font'))`), false);
     await run('restore()');
     await run('settle()');
@@ -180,26 +173,40 @@ if (process.versions.electron) {
           <CodeBlock code="const answer = 1;" language="javascript" />
           <Spinner aria-label="Working" />
         </main>));
-        const snapshot = {revision: 'test', active: 't', variant: 'dark', choices: [], notices: [], overrides: {},
-          sources: {'style.input.field.base.bg': 'Built-in (dark)', 'style.input.field.base.border': 'Built-in (dark)', 'style.input.field.focused.border': 'Profile override'},
+        const recipe = (...faces) => ({faces, states: Array(18).fill(0)});
+        const tab = recipe({}, {bg: '#474747'}, {bg: '#474747', border: '#c5b930'},
+          {bg: '#4e620c', border: '#c5b930'}, {bg: '#4e620c', border: '#123456'}, {bg: '#474747', fg: '#999999'});
+        tab.states[1] = 1;
+        tab.states[3] = 2;
+        tab.states[7] = 3;
+        tab.states[15] = 4;
+        tab.states[17] = 5;
+        const field = {bg: '#222222', border: '#464646', padding_x: '13'};
+        const bare = {bg: '#00000000', border: '#00000000', border_width: '0'};
+        const input = recipe(field, {...field, border: '#ca7134'});
+        const editor = recipe(bare, {bg: '#00000000', border: '#ca7134'});
+        const check = recipe({}, {bg: '#287777'});
+        for (let mask = 0; mask < 18; mask++) {
+          if (mask & 8) input.states[mask] = editor.states[mask] = 1;
+          if (mask & 1) check.states[mask] = 1;
+        }
+        const snapshot = {schemaVersion: 1, revision: 'test', active: 't', profileName: 'Default', variant: 'dark',
+          choices: [], notices: [], overrides: {}, sources: {},
           values: {
             'color.ground': '#10101040', 'color.warn': '#eec448', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
-            'color.mention': '#1869bb', 'style.container.ground.base.bg': '#00000000',
+            'color.mention': '#1869bb',
             'text.label': '21', 'font.label.family': 'Theme Test Font', 'layout.composer.width': '420',
             'icon.set': 'custom', 'motion.shimmer.cycle': '1300', 'motion.spinner.turns': '3',
             'window.ground.gradient.angle': '37', 'window.ground.gradient.stops': '[["#111133",0],["#441111",1]]',
             'window.ground.image': 'test.png', 'window.ground.opacity': '0.45',
           },
-          recipeSlots: {
-            'style.container.side.base.bg': '#0b151f', 'style.container.composer.base.bg': '#212b35',
-            'style.container.ground.base.bg': '#101010', 'style.tile.tab.pressed.bg': '#4e620c',
-            'style.button.primary.base.bg': '#006600', 'style.button.tab.hover.bg': '#aaaaaa',
-            'style.button.tab.hover.border': '#c5b930', 'style.tile.tab.selected.bg': '#474747',
-            'style.input.field.base.bg': '#222222', 'style.input.field.base.border': '#464646',
-            'style.input.field.base.padding_x': '13', 'style.input.field.focused.border': '#ca7134',
-            'style.check.box.selected.bg': '#287777', 'style.slider.handle.base.bg': '#445566',
-            'style.container.badge.base.fg': '#9e9e9e',
-            'style.meter.danger.base.bg': '#d0647f',
+          recipes: {
+            'container.side': recipe({bg: '#0b151f'}), 'container.composer': recipe({bg: '#212b35'}),
+            'container.ground': {...recipe({bg: '#00000000'}), solidBg: '#101010'},
+            'button.primary': recipe({bg: '#006600'}), 'tile.tab': tab,
+            'input.field': input, 'editor.bare': editor, 'check.box': check,
+            'slider.handle': recipe({bg: '#445566'}), 'container.badge': recipe({fg: '#9e9e9e'}),
+            'meter.danger': recipe({bg: '#d0647f'}),
           },
           assets: [{kind: 'image', name: 'test.png', url: ${JSON.stringify(png)}},
             {kind: 'icon', name: 'search', url: ${JSON.stringify(png)}},
@@ -218,7 +225,12 @@ if (process.versions.electron) {
         window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true',
           'color.ground': '#ffffff', 'color.warn': '#836700'},
           assets: [{kind: 'icon', name: 'search', url: 'https://invalid.test/glyph.png'}],
-          recipeSlots: {'style.container.badge.base.fg': '#6a6a6a', 'style.container.composer.base.bg': '#563412', 'style.container.side.base.bg': 'url(https://invalid.test/leak)'}}, root);
+          recipes: {'container.ground': snapshot.recipes['container.ground'], 'container.badge': recipe({fg: '#6a6a6a'}),
+            'container.composer': recipe({bg: '#563412'}),
+            'container.side': recipe({bg: 'url(https://invalid.test/leak)', fg: 'var(--invalid)', padding_x: '1; color:red',
+              shadow: '#101010', shadow_x: 'url(https://invalid.test/shadow)', 'background-image': 'url(https://invalid.test/image)'})}}, root);
+        window.rejectGround = () => applyTheme({...snapshot, values: {'window.ground.image': 'test.png'},
+          assets: [{kind: 'image', name: 'test.png', url: 'https://invalid.test/test.png'}]}, root);
         window.restore = () => applyTheme(null, root);
         window.ready = document.fonts.load('21px "Theme Test Font"').then(() => true);
       `},

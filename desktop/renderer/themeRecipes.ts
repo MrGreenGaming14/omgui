@@ -1,3 +1,5 @@
+import type {ThemeSnapshot} from '../shared/theme';
+
 // Map the Rust widget parts onto stable Astryx targets and the app's native DOM controls.
 // These selectors are app code, never data supplied by a theme.
 const select = ':is(:checked, [aria-selected="true"], [aria-pressed="true"], [data-checked="checked"], [data-selected="selected"])';
@@ -63,25 +65,17 @@ const targets: RecipeTarget[] = [
   {part: 'meter.danger', selector: '.astryx-progress-bar[data-omgui-meter] .astryx-progress-bar-fill[data-variant="error"]'},
 ];
 
-const fallback: Readonly<Record<string, string>> = {
-  'button.new_session': 'button.row', 'button.activity': 'button.row', 'tile.tab': 'button.tab',
-  'container.activity': 'container.side', 'input.bare': 'input.field',
-  'editor.field': 'input.field', 'editor.bare': 'editor.field',
-};
-const states = ['base', 'hover', 'selected', 'selected_hover', 'pressed', 'focused', 'disabled'] as const;
-type State = typeof states[number];
+const selectedBit = 1, hoverBit = 2, pressedBit = 4, focusBit = 8, disabledBit = 16;
 const colorFields = ['bg', 'fg', 'border', 'shadow', 'rail.color'] as const;
 const lengthFields = ['border_width', 'shadow_x', 'shadow_y', 'shadow_blur', 'padding_x', 'padding_y',
-  'cut.top_left', 'cut.top_right', 'cut.bottom_right', 'cut.bottom_left', 'rail.width', 'rail.gap'] as const;
-const fields = [...colorFields, ...lengthFields, 'radius'] as const;
-type Field = typeof fields[number];
+  'cut.top_left', 'cut.top_right', 'cut.bottom_right', 'cut.bottom_left', 'rail.width', 'rail.gap', 'radius'] as const;
+type Field = typeof colorFields[number] | typeof lengthFields[number];
 type Style = Partial<Record<Field, string>>;
-type Slots = Partial<Record<State, Style>>;
 export type Declarations = Record<string, string>;
 
-export const hex = (value: string | undefined) => value && /^#(?:[\da-f]{6}|[\da-f]{8})$/i.test(value) ? value : undefined;
+export const hex = (value: string | undefined) => typeof value === 'string' && /^#(?:[\da-f]{6}|[\da-f]{8})$/i.test(value) ? value : undefined;
 export function number(value: string | undefined, min: number, max: number) {
-  if (!value || value.length > 32 || !/^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return;
+  if (typeof value !== 'string' || value.length > 32 || !/^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return;
   const n = Number(value);
   if (n >= min && n <= max) return n;
 }
@@ -90,39 +84,17 @@ export function length(value: string | undefined, min = 0, max = 16384) {
   return n === undefined ? undefined : `${n}px`;
 }
 
-function readSlots(values: Record<string, string>, slots: Record<string, string>, part: string): Slots {
-  const out: Slots = {};
-  for (const state of states) {
-    const style: Style = {};
-    const prefix = `style.${part}.${state}.`;
-    for (const field of colorFields) {
-      const value = hex(slots[prefix + field]);
-      if (value !== undefined) style[field] = value;
-    }
-    for (const field of lengthFields) {
-      const value = length(slots[prefix + field], field === 'shadow_x' || field === 'shadow_y' ? -4096 : 0);
-      if (value !== undefined) style[field] = value;
-    }
-    const radius = slots[prefix + 'radius'];
-    const size = /^(?:pill|chip|row|card|dot|composer)$/.test(radius) ? length(values[`radius.${radius}`]) : length(radius);
-    if (size !== undefined) style.radius = size;
-    if (Object.keys(style).length) out[state] = style;
+function readFace(raw: Record<string, string>): Style {
+  const style: Style = {};
+  for (const field of colorFields) {
+    const value = hex(raw[field]);
+    if (value !== undefined) style[field] = value;
   }
-  return out;
-}
-
-interface Interaction {hover: boolean; pressed: boolean; focus: boolean; selected: boolean; disabled: boolean}
-
-function compose(parts: Map<string, Slots>, part: string, input: Interaction): Style {
-  const layer = parts.get(part)!;
-  const inherited = fallback[part];
-  const style = inherited ? compose(parts, inherited, part === 'editor.field' && !layer.hover ? {...input, hover: false} : input) : {};
-  const pressed = input.pressed && !!layer.pressed;
-  const hover = input.hover || (input.pressed && !pressed);
-  return Object.assign(style, layer.base, input.disabled
-    ? Object.assign({}, input.selected && layer.selected, layer.disabled)
-    : Object.assign({}, hover && layer.hover, input.selected && layer.selected, input.selected && hover && layer.selected_hover,
-      pressed && layer.pressed, input.focus && layer.focused));
+  for (const field of lengthFields) {
+    const value = length(raw[field], field === 'shadow_x' || field === 'shadow_y' ? -4096 : 0);
+    if (value !== undefined) style[field] = value;
+  }
+  return style;
 }
 
 function face(style: Style, cuttable = false): Declarations {
@@ -161,93 +133,50 @@ function face(style: Style, cuttable = false): Declarations {
 }
 const cuts = ['cut.top_left', 'cut.top_right', 'cut.bottom_right', 'cut.bottom_left'] as const;
 
-function cases(target: RecipeTarget): {state: Interaction; suffix: string}[] {
-  const out: {state: Interaction; suffix: string}[] = [];
-  for (const selected of target.selection ? [false, true] : [false]) {
-    const selection = !target.selection ? '' : selected ? target.selection : `:not(${target.selection})`;
-    const states = target.focus ? [false, true] : [false];
-    const isInteractive = target.focus !== undefined;
-    if (isInteractive) out.push({state: {hover: false, pressed: false, focus: false, selected, disabled: true}, suffix: selection + disable});
-    for (const hover of isInteractive ? [false, true] : [false]) {
-      for (const pressed of isInteractive ? [false, true] : [false]) {
-        for (const focus of states) {
-          const condition = (yes: boolean, test: string) => yes ? test : `:not(${test})`;
-          let suffix = selection;
-          if (isInteractive) suffix += `:not(${disable})${condition(hover, ':hover')}${condition(pressed, ':active')}${condition(focus, target.focus!)}`;
-          out.push({state: {hover, pressed, focus, selected, disabled: false}, suffix});
-        }
-      }
-    }
+// Each enabled mask has an exact selector. Disabled masks deliberately don't
+// constrain hover, press or focus: native controls can retain all three.
+function cases(target: RecipeTarget, states: number[]) {
+  const groups = new Map<number, string[]>();
+  if (!target.focus || states.every(index => index === states[0])) {
+    groups.set(states[0], []);
+    return groups;
   }
-  return out;
+  const selection = target.selection ?? (target.part.startsWith('button.') ? select : undefined);
+  for (let mask = 0; mask <= (disabledBit | selectedBit); mask++) {
+    if (!selection && (mask & selectedBit)) continue;
+    const condition = (bit: number, test: string) => mask & bit ? test : `:not(${test})`;
+    let suffix = selection ? condition(selectedBit, selection) : '';
+    suffix += condition(disabledBit, disable);
+    if (!(mask & disabledBit)) {
+      suffix += condition(hoverBit, ':hover') + condition(pressedBit, ':active') + condition(focusBit, target.focus);
+    }
+    const index = states[mask];
+    const group = groups.get(index);
+    if (group) group.push(suffix);
+    else groups.set(index, [suffix]);
+  }
+  return groups;
 }
 
-// Keep elevated surfaces denser than chrome, especially over scrolling text.
-const glassTint: Record<string, number> = {
-  'container.side': 44, 'container.activity': 44, 'container.card': 58,
-  'container.raised': 62, 'container.composer': 64, 'container.well': 68,
-  'container.popup': 82, 'container.tooltip': 92,
-  'input.field': 65, 'editor.field': 65, 'pick.field': 65,
-};
-
-export function paintRecipes(values: Record<string, string>, slots: Record<string, string>, sources: Record<string, string>, scope: string,
-  {hasGround, glass}: {hasGround: boolean; glass: boolean}, add: (selector: string, paint: Declarations) => void) {
-  const parts = new Map(targets.map(({part}) => [part, readSlots(values, slots, part)]));
-  // Like Rust's bare_look: an embedded editor shares its parent's surface unless
-  // the theme explicitly paints a field. Resolve provenance through the same
-  // interaction cascade so an inherited custom focus border still works.
-  const origins = new Map<string, Slots>();
-  for (const part of ['editor.bare', 'editor.field', 'input.bare', 'input.field']) {
-    const origin: Slots = {};
-    for (const [state, style] of Object.entries(parts.get(part)!)) {
-      const fields: Style = {};
-      for (const field of ['bg', 'border', 'border_width'] as const) {
-        if (style[field] !== undefined) fields[field] = sources[`style.${part}.${state}.${field}`]?.startsWith('Built-in (') ? 'builtin' : 'authored';
-      }
-      origin[state as State] = fields;
-    }
-    origins.set(part, origin);
-  }
-  // Native effective values already distinguish a built-in ground that yields
-  // to decoration from an intentionally opaque recipe. Plain uses its raw slot.
-  if (hasGround && hex(values['style.container.ground.base.bg']) === '#00000000') {
-    const ground = parts.get('container.ground')!;
-    ground.base ??= {};
-    ground.base.bg = '#00000000';
-  }
-
+export function paintRecipes(recipes: ThemeSnapshot['recipes'], scope: string, hasGround: boolean,
+  add: (selector: string, paint: Declarations) => void) {
   for (const target of targets) {
+    const recipe = recipes[target.part];
+    if (!recipe) continue;
     const selector = `${scope} :is(${target.selector ? `${target.selector}, ` : ''}[data-omgui-recipe="${target.part}"])`;
     const {mode} = target;
     if (mode === 'scroll-scroller' || mode === 'scroll-rail') {
       const pseudo = mode === 'scroll-scroller' ? 'thumb' : 'track';
-      const variants = [
-        ['', {hover: false, pressed: false}],
-        [':hover', {hover: true, pressed: false}],
-        [':active', {hover: true, pressed: true}],
-      ] as const;
-      for (const [suffix, interaction] of variants) {
-        add(`${selector}::-webkit-scrollbar-${pseudo}${suffix}`, face(compose(parts, target.part,
-          {...interaction, focus: false, selected: false, disabled: false})));
+      for (const [suffix, mask] of [['', 0], [':hover', hoverBit], [':active', hoverBit | pressedBit]] as const) {
+        const style = readFace(recipe.faces[recipe.states[mask]]);
+        add(`${selector}::-webkit-scrollbar-${pseudo}${suffix}`, face(style));
       }
       continue;
     }
-    const paints = new Map<string, {sels: string[]; declarations: Declarations}>();
-    const tint = glass && glassTint[target.part];
-    const base = compose(parts, target.part, {hover: false, pressed: false, focus: false, selected: false, disabled: false});
-    for (const {state, suffix} of cases(target)) {
-      const style = compose(parts, target.part, state);
-      if (target.part === 'editor.bare' || target.part === 'input.bare') {
-        const origin = compose(origins, target.part, state);
-        if (origin.bg !== 'authored') style.bg = 'transparent';
-        if (origin.border !== 'authored' && origin.border_width !== 'authored') {
-          style.border = 'transparent';
-          style.border_width = '0px';
-        }
-      }
-      // Padding has layout semantics in Iced: state transitions don't reflow controls.
-      style.padding_x = base.padding_x;
-      style.padding_y = base.padding_y;
+    const selectors = cases(target, recipe.states);
+    for (const [index, group] of selectors) {
+      const style = readFace(recipe.faces[index]);
+      if (!hasGround && target.part === 'container.ground') style.bg = hex(recipe.solidBg) ?? style.bg;
       const declarations = face(style, target.cut);
       if (tint && style.bg) declarations['background-color'] = `color-mix(in srgb, ${style.bg} ${tint}%, transparent)`;
       if (mode === 'rail' && style['rail.color'] && style['rail.width'] !== '0px') {
@@ -262,15 +191,11 @@ export function paintRecipes(values: Record<string, string>, slots: Record<strin
         declarations['--color-on-accent'] = style.fg;
         declarations['--omgui-check-fg'] = style.fg;
       }
-      if (style.bg && (target.part.startsWith('button.') || ['tile.tab', 'pick.field', 'input.field', 'editor.field'].includes(target.part))) {
+      if (style.bg && (target.part.startsWith('button.') || target.part.startsWith('input.') ||
+        target.part.startsWith('editor.') || target.part === 'tile.tab' || target.part === 'pick.field')) {
         declarations['background-image'] = 'none'; // Astryx hover overlay must not double-tint a Rust recipe.
       }
-      const key = JSON.stringify(declarations);
-      const qualified = suffix ? `${selector}:where(${suffix})` : selector;
-      const prev = paints.get(key);
-      if (prev) prev.sels.push(qualified);
-      else paints.set(key, {sels: [qualified], declarations});
+      add(selectors.size === 1 ? selector : `${selector}:where(${group.join(', ')})`, declarations);
     }
-    for (const {sels, declarations} of paints.values()) add(sels.join(', '), declarations);
   }
 }

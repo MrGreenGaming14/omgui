@@ -100,7 +100,7 @@ pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
         RpcError::Closed => "it closed the connection".to_owned(),
     };
     let hint = if matches!(&error, RpcError::NotFound(_)) {
-        "Install it or select its executable in Harness settings."
+        "Install it or check its executable override in config.toml."
     } else {
         "Run the CLI in a terminal to see its error."
     };

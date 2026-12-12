@@ -851,24 +851,6 @@ New session and tile tab geometry: `cut.top_left`, `cut.top_right`, `cut.bottom_
 
 ## Updating the built-in theme
 
-To update the defaults, run `npm ci --ignore-scripts` with Node 22.13 or newer and `npm run theme:generate`. `npm run theme:check` verifies that the native tokens match the locked Astryx packages. Neither the Rust build nor the app needs Node or CSS.
+From the repository root, run `npm ci --ignore-scripts` and `npm run theme:generate` to update the Rust defaults from the locked Astryx packages. `npm run theme:check` checks for drift. The generated defaults are part of the headless engine; it needs neither Node nor CSS to load a theme.
 
-Figtree uses the upstream static TrueType faces from [Figtree v2.0.3](https://github.com/erikdkennedy/figtree/tree/be6cb018f2f93a9b1195f3dfd077123f718c65f8/fonts/ttf).
-
-On Linux x86-64, render the fixed native light and dark fixture with:
-
-```sh
-OMGUI_ASTRYX_CAPTURE_DIR=/tmp/omgui-theme \
-  cargo test -p omgui --lib tests::visual::astryx_native_goldens -- --exact
-```
-
-The check compares the exact SHA-256 of the 1680 × 960 PNG files rendered with TinySkia and the bundled font, not browser output. For an intentional visual change, review both PNGs before rerunning with `OMGUI_BLESS_ASTRYX=1` to update the reference.
-
-The populated workspace has its own reference: a scripted session with a pending approval, model, effort, and usage data at **1280 × 800** and **620 × 740**, in light and dark. Additional captures cover the **More → Access** submenu, expanded Usage, and dividers between adjoining tiles. These use the production workspace, not the component fixture or webview. Render and compare the PNGs:
-
-```sh
-OMGUI_WORKSPACE_CAPTURE_DIR=/tmp/omgui-workspace \
-  cargo test --locked -p omgui --lib tests::visual::workspace::populated_workspace_goldens -- --exact
-```
-
-`crates/omgui/tests/fixtures/astryx/workbench-tiny-skia-linux-x86_64.sha256` records this preset's reference PNGs. `workspace-tiny-skia-linux-x86_64.sha256` retains the earlier minimal draft's hashes. These references are not constraints on other profiles. The workspace check uses the locked TinySkia renderer on Linux x86-64 at scale 1, with bundled Figtree and a test-only monospace font for code and fallback glyphs. Installed system fonts do not affect the captures.
+Run `cargo test --locked --profile ci -p omgui-theme` to exercise the public API without a desktop. After installing desktop dependencies and building the native addon, run `node --test native/theme.test.mjs` and `node renderer/applyTheme.browser.mjs` from `desktop/` to check profile edits, assets and rendered styles. The font fixture comes from [Figtree v2.0.3](https://github.com/erikdkennedy/figtree/tree/be6cb018f2f93a9b1195f3dfd077123f718c65f8/fonts/ttf).

@@ -243,7 +243,7 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
     }
     let hint = "Run claude doctor in the project directory and verify the account and executable settings.";
     match error {
-        RpcError::NotFound(_) => Error::new(Errc::NotFound, "Claude Code's executable was not found. Install Claude Code or select its executable in Harness settings."),
+        RpcError::NotFound(_) => Error::new(Errc::NotFound, "Claude Code's executable was not found. Install Claude Code or check its executable override in config.toml."),
         RpcError::Exited { status, .. } => {
             let exit = status.map_or_else(|| "unknown exit status".to_owned(), |status| status.to_string());
             Error::new(Errc::Closed, format!("Claude Code exited during startup ({exit}). {hint}"))

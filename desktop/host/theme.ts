@@ -42,10 +42,11 @@ export function registerTheme(handle: DesktopHandle, native: ThemeNative, dataDi
   }
   handle(themeRequests.themeRead, async (mainWindow, dark, revision = undefined) => {
     const snapshot = JSON.parse(await native.themeRead(dataDir, dark, revision)) as ThemeSnapshot | null;
-    if (snapshot) {
+    if (snapshot !== null) {
+      if (snapshot.schemaVersion !== 1) throw new Error('Unsupported theme snapshot version');
       chrome = windowTheme(snapshot);
-      if (process.platform === 'linux' && !mainWindow.isDestroyed()) {
-        mainWindow.setTitleBarOverlay({color: snapshot.values['color.side'], symbolColor: snapshot.values['color.text']});
+      if (process.platform !== 'win32' && chrome.material !== 'none' && snapshot.notices.length < 128) {
+        snapshot.notices.push('Theme: System backdrop is not supported in this renderer');
       }
       for (const [window, state] of windows) paint(window, state);
     }

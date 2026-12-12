@@ -4,7 +4,7 @@ import {
 import {builtinShortcutFor, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from './keymap';
 import {resolveTileId, type Tile} from './tiling/model';
 
-// The step grammar of `omgui-ui-profiles::script::steps`: `<kind>: <text>`, `set: key=value`
+// The step grammar of `omgui_button_script::parse_step`: `<kind>: <text>`, `set: key=value`
 // or a palette command ID.
 type UnaryStepKind = 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy';
 const UNARY_STEP_KINDS: Readonly<Record<string, UnaryStepKind>> = {
@@ -143,40 +143,40 @@ function unmappableCommandReason(id: string): string {
       id === 'activity.pins.open' || id === 'project.tabs.toggle' || id.startsWith('appearance.text.') ||
       id === 'appearance.export' || id.startsWith('help.') || id.startsWith('chat.pin.') ||
       id.startsWith('chat.load.')) {
-    return `Command \`${id}\` belongs to the Rust app's palette, dock or arrange mode, which Electron does not have.`;
+    return `Command \`${id}\` uses an unsupported palette, dock or arrange action.`;
   }
   if (id.startsWith('session.goto.') || id.startsWith('panel.tab.')) {
-    return `Command \`${id}\` jumps by position in the Rust layout; Electron does not expose that position to buttons.`;
+    return `Command \`${id}\` jumps by position in the layout; buttons cannot target positions.`;
   }
   if (id === 'profile.new' || id === 'profile.import' || id === 'profile.export' || id === 'profile.preview-chat-first') {
     return `Command \`${id}\` opens a profile flow; use the Profiles tile in Electron.`;
   }
   if (id.startsWith('sessions.')) {
-    return `Command \`${id}\` is a Rust session screen action; use the Sessions tile in Electron.`;
+    return `Command \`${id}\` is unavailable; use the Sessions tile instead.`;
   }
   if (id.startsWith('composer.') || id.startsWith('harness.')) {
-    return `Command \`${id}\` changes the Rust composer; use Electron's composer controls instead.`;
+    return `Command \`${id}\` is unavailable; use the composer controls instead.`;
   }
   if (id.startsWith('surfaces.')) {
-    return `Command \`${id}\` opens a specific Rust surface; use the Surfaces tile in Electron.`;
+    return `Command \`${id}\` is unavailable; use the Surfaces tile instead.`;
   }
   if (id.startsWith('peers.')) {
-    return `Command \`${id}\` controls the Rust Peers screen; use the Peers tile in Electron.`;
+    return `Command \`${id}\` is unavailable; use the Peers tile instead.`;
   }
   if (id.startsWith('projects.')) {
-    return `Command \`${id}\` opens the Rust Projects screen; use the Projects tile in Electron.`;
+    return `Command \`${id}\` is unavailable; use the Projects tile instead.`;
   }
   if (id.startsWith('tools.')) {
-    return `Command \`${id}\` opens a Rust tools screen; use Configs → Tools & MCP in Electron.`;
+    return `Command \`${id}\` is unavailable; use Configs → Tools & MCP instead.`;
   }
   if (id.startsWith('agents.') || id.startsWith('workflows.')) {
-    return `Command \`${id}\` opens a Rust agents screen; use the Live Agents tile in Electron.`;
+    return `Command \`${id}\` is unavailable; use the Live Agents tile instead.`;
   }
   if (id.startsWith('sandbox.') || id.startsWith('decisions.')) {
-    return `Command \`${id}\` opens a Rust settings screen; use Electron's settings instead.`;
+    return `Command \`${id}\` is unavailable; use Settings instead.`;
   }
   if (id === 'models.model' || id === 'models.sign-in') {
-    return `Command \`${id}\` manages Rust model accounts; use Settings → Accounts in Electron.`;
+    return `Command \`${id}\` is unavailable; use Settings → Accounts instead.`;
   }
   return `Command \`${id}\` has no Electron equivalent.`;
 }
@@ -451,7 +451,7 @@ export type ButtonShortcut = {
 };
 
 /**
- * Binds button shortcuts like the Rust keymap: built-ins win, the first button wins a
+ * Binds button shortcuts: built-ins win, the first button wins a
  * duplicate, and every skipped shortcut gets a notice.
  */
 export function buttonShortcuts(

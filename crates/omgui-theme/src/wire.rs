@@ -1,12 +1,15 @@
 //! Shared theme resolution serialized as inert literals for the Electron renderer.
 use std::collections::BTreeMap;
 
-use iced::font::{Stretch, Style, Weight};
+mod recipes;
+
+pub use recipes::Recipes;
 use omgui_settings::app::Appearance;
 use omgui_util::error::Error;
 
+use crate::model::font::{Stretch, Style, Weight};
 use crate::tokens::flatten;
-use crate::{AlphaRole, ColorRole, LayoutRole, LineRole, Paint, RadiusRole, SpaceRole, StyleKey, StyleSpec, StyleState, TextRole, TokenSet, Variant, font_name, hex_string, resolve_traced};
+use crate::{AlphaRole, ColorRole, LayoutRole, LineRole, Paint, RadiusRole, SpaceRole, StyleKey, StyleSpec, StyleState, TextRole, ThemeCatalog, TokenSet, Variant, font_name, hex_string};
 
 pub type Values = BTreeMap<String, String>;
 
@@ -14,13 +17,12 @@ pub struct WireTokens {
     pub values: Values,
     pub overrides: Values,
     pub sources: Values,
-    /// Only populated fields in actual engine slots, for composing independent CSS states.
-    pub recipe_slots: Values,
+    pub recipes: Recipes,
 }
 
-pub fn resolve(appearance: &Appearance, preferred: Variant) -> (TokenSet, WireTokens, Vec<Error>) {
+pub fn resolve(catalog: &ThemeCatalog, appearance: &Appearance, preferred: Variant) -> (TokenSet, WireTokens, Vec<Error>) {
     let mut declared = Values::new();
-    let (set, errors) = resolve_traced(appearance, preferred, |set, theme, key| {
+    let (set, errors) = catalog.resolve_traced(appearance, preferred, |set, theme, key| {
         let owner = theme.map_or("Profile override", |theme| theme.name.as_str());
         set.canonical_keys(key, |key| { declared.insert(key.to_owned(), owner.to_owned()); });
     });
@@ -108,23 +110,12 @@ pub fn resolve(appearance: &Appearance, preferred: Variant) -> (TokenSet, WireTo
             }
         }
     }
-    let mut recipe_slots = Values::new();
-    for (&key, slots) in &set.styles {
-        for (&state, spec) in StyleState::ALL.iter().zip(slots.0) {
-            if let Some(spec) = spec {
-                fields(&set, spec, |field, value| { recipe_slots.insert(recipe_key(key, state, field), value); });
-            }
-        }
-    }
     for &key in set.styles.keys() {
         for &state in StyleState::ALL {
             let spec = set.spec_of(key, state);
             let look = set.look(key, state);
             let mut add = |field, value| {
-                let source = set.recipe_slots(key, state).find_map(|(slot, state)| {
-                    let key = recipe_key(slot, state, field);
-                    recipe_slots.contains_key(&key).then(|| declared.get(&key).map_or(builtin.as_str(), String::as_str))
-                }).unwrap_or(&builtin);
+                let source = recipes::origin(&set, &declared, key, state.into(), field).unwrap_or(&builtin);
                 let key = recipe_key(key, state, field);
                 sources.insert(key.clone(), source.to_owned());
                 values.insert(key, value);
@@ -142,7 +133,8 @@ pub fn resolve(appearance: &Appearance, preferred: Variant) -> (TokenSet, WireTo
     let mut overrides = Vec::new();
     flatten("", &appearance.overrides, &mut overrides);
     let overrides = overrides.into_iter().map(|(key, value)| (key, value.as_str().map_or_else(|| value.to_string(), str::to_owned))).collect();
-    (set, WireTokens { values, overrides, sources, recipe_slots }, errors)
+    let recipes = recipes::resolve(&set, &declared);
+    (set, WireTokens { values, overrides, sources, recipes }, errors)
 }
 
 fn recipe_key(key: StyleKey, state: StyleState, field: &str) -> String {

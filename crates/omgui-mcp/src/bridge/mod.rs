@@ -28,7 +28,7 @@ const MODEL_ID: &str = "scripted";
 const TOKEN_ENV: &str = "OMGUI_OMP_BRIDGE_TOKEN";
 const INHERITED_SESSION_ENV: &[&str] = &["PI_SESSION_FILE", "PI_SESSION_ID", "PI_TOOL_CALL_ID", "PI_TERMINAL_OWNER_PID"];
 const HISTORY_BUDGET_BYTES: usize = 8 << 20;
-const USAGE: &str = "usage: omgui omp-bridge --state-dir DIR [--cwd DIR] [--omp PATH] [--tools a,b,...] [--config FILE]...";
+const USAGE: &str = "usage: omgui-bridge omp-bridge --state-dir DIR [--cwd DIR] [--omp PATH] [--tools a,b,...] [--config FILE]...";
 
 struct Dumped {
     name: String,
@@ -165,7 +165,7 @@ pub async fn run_cli(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(executor) => ToolServer::new(executor.tools(), SERVER_NAME).with_instructions(INSTRUCTIONS).serve_stdio().await,
         Err(error) => Err(error),
     };
-    served.map_or_else(|error| { eprintln!("omgui omp-bridge: {error}"); ExitCode::FAILURE }, |()| ExitCode::SUCCESS)
+    served.map_or_else(|error| { eprintln!("omgui-bridge omp-bridge: {error}"); ExitCode::FAILURE }, |()| ExitCode::SUCCESS)
 }
 
 async fn launch(config: &OmpBridgeConfig, tools: Option<&[String]>) -> Result<(Session, ScriptedProvider, Vec<Value>)> {

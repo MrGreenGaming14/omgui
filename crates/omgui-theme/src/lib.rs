@@ -1,32 +1,26 @@
+pub mod api;
 mod astryx;
 mod builtin;
 pub mod contrast;
 pub mod inspector;
+pub mod model;
 mod recipe;
 mod tokens;
 mod user;
 pub mod ground;
 pub mod wire;
 mod icon_names;
-#[cfg(windows)]
-pub mod windows;
 
 pub use recipe::{Corners, Interaction, Rail};
-pub use tokens::{Backdrop, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, WindowSpec, family, font_name, hex_string, override_value, set_override};
+pub use tokens::{Backdrop, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, WindowSpec, font_name, hex_string, override_value, set_override};
 pub use icon_names::ICONS;
-pub use user::{MAX_THEMES, SIZING_KINDS, UserTheme, asset_paths, delete_theme, export_theme, export_theme_named, local_metadata, local_paths, read_local, save_as_theme, save_as_theme_named, scan_themes, theme_chain, theme_children, theme_choices, theme_font_files, theme_value, themes_stamp, user_themes};
+pub use user::{MAX_THEMES, SIZING_KINDS, ThemeCatalog, UserTheme, asset_paths, delete_theme, export_theme, export_theme_named, local_metadata, local_paths, read_local, themes_stamp};
 
-use iced::Theme;
-use omgui_settings::app::{Appearance, ThemeRef};
+use omgui_settings::app::Appearance;
 use omgui_util::error::{Errc, Error};
-use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(not(any(test, feature = "testing")))]
-use std::sync::{LazyLock, RwLock};
-#[cfg(any(test, feature = "testing"))]
-use std::cell::RefCell;
 
-pub const DEFAULT_FONT: iced::Font = iced::Font::with_name("Figtree");
+pub const DEFAULT_FONT: model::Font = model::Font::with_name("Figtree");
 pub const DEFAULT_LINE_HEIGHT: f32 = astryx::LINE_HEIGHT;
 
 macro_rules! roles {
@@ -125,124 +119,45 @@ pub const THEMES: &[(&str, &str, &[Variant])] = &[
     (ThemeRef::AURORA_GLASS, "Aurora Glass", &[Variant::Dark]),
 ];
 
-pub fn resolve(a: &Appearance, preferred: Variant) -> (TokenSet, Vec<Error>) {
-    resolve_traced(a, preferred, |_, _, _| {})
-}
+impl ThemeCatalog {
+    pub fn resolve(&self, a: &Appearance, preferred: Variant) -> (TokenSet, Vec<Error>) {
+        self.resolve_traced(a, preferred, |_, _, _| {})
+    }
 
-/// Resolves the active appearance and reports successful declarations while applying each layer.
-pub fn resolve_traced(
-    a: &Appearance,
-    preferred: Variant,
-    mut declared: impl FnMut(&TokenSet, Option<&UserTheme>, &str),
-) -> (TokenSet, Vec<Error>) {
-    let mut errors = Vec::new();
-    let id = a.theme.as_str();
-    let chain = user::theme_layers(id);
-    let mut set = if let Some(theme) = chain.last() {
-        let mut base = (*builtin::tokens(theme.base)).clone();
-        let mut fonts: Vec<PathBuf> = Vec::new();
-        for t in chain.iter() {
-            fonts.extend(t.fonts.iter().cloned());
-        }
-        fonts.sort_unstable();
-        fonts.dedup();
-        base.fonts = fonts;
-        // Chain layers apply root first, active theme last, so a child's keys win over its parents';
-        // each layer resolves its image/icon paths against its own folder.
-        for t in chain.iter() {
-            errors.extend(base.apply_table_traced(&t.table, t.folder.as_deref(), |set, key| declared(set, Some(t), key)));
-        }
-        base
-    } else {
-        let variant = match THEMES.iter().find(|(tid, ..)| *tid == id) {
-            Some((_, _, offered)) if !offered.contains(&preferred) => offered[0],
-            Some(_) => preferred,
-            None => {
-                errors.push(Error::new(Errc::NotFound, format!("unknown theme `{id}`")));
-                preferred
+    /// Reports successful declarations while applying each layer.
+    pub fn resolve_traced(
+        &self,
+        a: &Appearance,
+        preferred: Variant,
+        mut declared: impl FnMut(&TokenSet, Option<&UserTheme>, &str),
+    ) -> (TokenSet, Vec<Error>) {
+        let mut errors = Vec::new();
+        let id = a.theme.as_str();
+        let chain = self.theme_chain(id);
+        let mut set = if let Some(theme) = chain.last() {
+            let mut base = (*builtin::tokens(theme.base)).clone();
+            base.fonts = chain.iter().flat_map(|t| &t.fonts).cloned().collect();
+            base.fonts.sort_unstable();
+            base.fonts.dedup();
+            // Apply parents first, resolving each layer's assets against its own folder.
+            for t in chain {
+                errors.extend(base.apply_table_traced(&t.table, t.folder.as_deref(), |set, key| declared(set, Some(t), key)));
             }
+            base
+        } else {
+            let variant = match THEMES.iter().find(|(tid, ..)| *tid == id) {
+                Some((_, _, offered)) if !offered.contains(&preferred) => offered[0],
+                Some(_) => preferred,
+                None => {
+                    errors.push(Error::new(Errc::NotFound, format!("unknown theme `{id}`")));
+                    preferred
+                }
+            };
+            (*builtin::tokens(variant)).clone()
         };
-        (*builtin::tokens(variant)).clone()
-    };
-    errors.extend(set.apply_table_traced(&a.overrides, None, |set, key| declared(set, None, key)));
-    (set, errors)
+        errors.extend(set.apply_table_traced(&a.overrides, None, |set, key| declared(set, None, key)));
+        (set, errors)
+    }
 }
-
-#[cfg(any(test, feature = "testing"))]
-thread_local! {
-    static ACTIVE: RefCell<(u64, Arc<TokenSet>)> = RefCell::new((0, builtin::tokens(Variant::Dark)));
-}
-
-#[cfg(not(any(test, feature = "testing")))]
-static ACTIVE: LazyLock<RwLock<(u64, Arc<TokenSet>)>> = LazyLock::new(|| RwLock::new((0, builtin::tokens(Variant::Dark))));
 
 pub fn builtin_tokens(v: Variant) -> Arc<TokenSet> { builtin::tokens(v) }
-
-pub fn tokens() -> Arc<TokenSet> {
-    #[cfg(any(test, feature = "testing"))]
-    { ACTIVE.with(|a| a.borrow().1.clone()) }
-    #[cfg(not(any(test, feature = "testing")))]
-    { ACTIVE.read().unwrap_or_else(|e| e.into_inner()).1.clone() }
-}
-
-pub fn sp(r: SpaceRole) -> f32 { tokens().space(r) }
-
-pub fn pad_x(r: SpaceRole) -> iced::Padding { iced::Padding::ZERO.left(sp(r)).right(sp(r)) }
-
-pub fn pad_y(r: SpaceRole) -> iced::Padding { iced::Padding::ZERO.top(sp(r)).bottom(sp(r)) }
-
-pub fn text_size(r: TextRole) -> f32 { tokens().text(r) }
-
-pub fn width(r: LayoutRole) -> f32 { tokens().layout(r) }
-
-/// Relative line height for prose, terminal or code text.
-pub fn line(r: LineRole) -> f32 { tokens().line(r) }
-
-pub fn generation() -> u64 {
-    #[cfg(any(test, feature = "testing"))]
-    { ACTIVE.with(|a| a.borrow().0) }
-    #[cfg(not(any(test, feature = "testing")))]
-    { ACTIVE.read().unwrap_or_else(|e| e.into_inner()).0 }
-}
-
-pub fn set_active(t: TokenSet) -> u64 {
-    #[cfg(any(test, feature = "testing"))]
-    {
-        ACTIVE.with(|a| {
-            let mut a = a.borrow_mut();
-            a.0 += 1;
-            a.1 = Arc::new(t);
-            a.0
-        })
-    }
-    #[cfg(not(any(test, feature = "testing")))]
-    {
-        let mut active = ACTIVE.write().unwrap_or_else(|e| e.into_inner());
-        *active = (active.0 + 1, Arc::new(t));
-        active.0
-    }
-}
-
-pub fn for_theme(theme: &Theme) -> Arc<TokenSet> {
-    let active = tokens();
-    if active.palette() == theme.palette() { return active }
-    builtin::tokens(if theme.extended_palette().is_dark { Variant::Dark } else { Variant::Light })
-}
-
-/// Maps the highlighter's base16-ocean colours onto the theme's `syntax.*` roles.
-pub fn syntax_color(color: iced::Color, tokens: &TokenSet) -> iced::Color {
-    tokens.color(match color.into_rgba8() {
-        [0x65, 0x73, 0x7e, _] => ColorRole::SyntaxComment,
-        [0xbf, 0x61, 0x6a, _] => ColorRole::SyntaxVariable,
-        [0xa3, 0xbe, 0x8c, _] => ColorRole::SyntaxString,
-        [0xeb, 0xcb, 0x8b, _] => ColorRole::SyntaxType,
-        [0x8f, 0xa1, 0xb3, _] => ColorRole::SyntaxFunction,
-        [0xb4, 0x8e, 0xad, _] => ColorRole::SyntaxKeyword,
-        [0x96, 0xb5, 0xb4, _] => ColorRole::SyntaxSupport,
-        [0xd0, 0x87, 0x70, _] => ColorRole::SyntaxNumber,
-        [0xab, 0x79, 0x67, _] => ColorRole::SyntaxConstant,
-        _ => ColorRole::Text,
-    })
-}
-
-pub fn rgb(r: f32, g: f32, b: f32) -> iced::Color { iced::Color::from_rgb(r, g, b) }

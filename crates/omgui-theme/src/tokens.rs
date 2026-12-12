@@ -1,12 +1,10 @@
 use super::{AlphaRole, ColorRole, LayoutRole, LineRole, RadiusRole, SpaceRole, StyleState, TextRole, Variant};
 use super::{Corners, Interaction, Rail};
 use omgui_util::error::{Errc, Error};
-use iced::font::{Family, Stretch, Style as FontStyle, Weight};
-use iced::theme::Palette;
-use iced::{Border, Color, Font, Padding, Shadow, Theme, Vector};
+use crate::model::font::{Family, Stretch, Style as FontStyle, Weight};
+use crate::model::{Border, Color, Font, Shadow};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
@@ -186,22 +184,6 @@ pub struct Look {
     pub rail: Option<Rail>,
 }
 
-impl Look {
-    /// `default` with the recipe's horizontal padding on left/right and vertical padding on top/bottom.
-    pub fn padding(&self, default: Padding) -> Padding {
-        let mut p = default;
-        if let Some(x) = self.padding_x {
-            p.left = x;
-            p.right = x;
-        }
-        if let Some(y) = self.padding_y {
-            p.top = y;
-            p.bottom = y;
-        }
-        p
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum TokenValue {
     Color(Color),
@@ -275,7 +257,7 @@ impl TokenSet {
     pub fn is_explicit(&self, r: ColorRole) -> bool { self.explicit_colors & (1 << r as usize) != 0 }
     pub fn text(&self, r: TextRole) -> f32 { self.text[r as usize].0 * self.text_scale }
     pub fn text_base(&self, r: TextRole) -> f32 { self.text[r as usize].0 }
-    pub fn font(&self, r: TextRole) -> Font { self.text[r as usize].1 }
+    pub fn font(&self, r: TextRole) -> &Font { &self.text[r as usize].1 }
     pub fn space(&self, r: SpaceRole) -> f32 { self.space[r as usize] * self.space_scale }
     pub fn space_base(&self, r: SpaceRole) -> f32 { self.space[r as usize] }
     pub fn radius(&self, r: RadiusRole) -> f32 { self.radii[r as usize] }
@@ -292,20 +274,6 @@ impl TokenSet {
             Paint::Literal(c) => c,
         }
     }
-
-    pub fn palette(&self) -> Palette {
-        let c = |r| self.color(r);
-        Palette {
-            background: c(ColorRole::Ground),
-            text: c(ColorRole::Text),
-            primary: c(ColorRole::Accent),
-            success: c(ColorRole::Ok),
-            warning: c(ColorRole::Warn),
-            danger: c(ColorRole::Danger),
-        }
-    }
-
-    pub fn theme(&self) -> Theme { Theme::custom(self.name.clone(), self.palette()) }
 
     fn state_entry(&self, key: StyleKey, state: StyleState) -> Option<StyleSpec> {
         self.styles.get(&key)?.0[state as usize]
@@ -369,13 +337,14 @@ impl TokenSet {
         let (color, width) = s.border.map_or((Color::TRANSPARENT, 0.0), |p| (self.paint(p), s.border_width.unwrap_or(1.0)));
         let shadow = Shadow {
             color: s.shadow.map_or(Color::TRANSPARENT, |p| self.paint(p)),
-            offset: Vector::new(s.shadow_x.unwrap_or(0.0), s.shadow_y.unwrap_or(0.0)),
+            x: s.shadow_x.unwrap_or(0.0),
+            y: s.shadow_y.unwrap_or(0.0),
             blur_radius: s.shadow_blur.unwrap_or(0.0),
         };
         Look {
             bg: s.bg.map(|p| self.paint(p)),
             fg: s.fg.map(|p| self.paint(p)),
-            border: Border { color, width, radius: radius.into() },
+            border: Border { color, width, radius },
             shadow,
             padding_x: s.padding_x.map(|x| x * self.space_scale),
             padding_y: s.padding_y.map(|y| y * self.space_scale),
@@ -544,7 +513,7 @@ impl TokenSet {
         let mut flat = Vec::new();
         flatten("", t, &mut flat);
         let mut errors = Vec::new();
-        let mut fonts: Vec<(&str, FontPatch)> = Vec::new();
+        let mut fonts: Vec<(&str, FontPatch<'_>)> = Vec::new();
         let mut font_keys = Vec::new();
         let mut scales = Vec::new();
         let mut rest = Vec::new();
@@ -586,13 +555,13 @@ impl TokenSet {
         for (_, patch) in fonts.iter().filter(|(r, _)| *r == "ui") {
             for i in 0..TextRole::COUNT {
                 if TextRole::ALL[i] != TextRole::Mono {
-                    self.text[i].1 = patch.apply(self.text[i].1, false);
+                    patch.apply(&mut self.text[i].1, false);
                 }
             }
         }
         for (role, patch) in fonts.iter().filter(|(r, _)| *r != "ui") {
             if let Some(r) = TextRole::parse(role) {
-                self.text[r as usize].1 = patch.apply(self.text[r as usize].1, r == TextRole::Mono);
+                patch.apply(&mut self.text[r as usize].1, r == TextRole::Mono);
             }
         }
         font_keys.sort_by_key(|key| !(key.as_str() == "font.ui" || key.starts_with("font.ui.")));
@@ -1115,7 +1084,15 @@ fn export_spec(s: &StyleSpec, out: &mut toml::Table) {
     if !rail.is_empty() { out.insert("rail".into(), toml::Value::Table(rail)); }
 }
 
-pub fn export_font(f: Font) -> toml::Value {
+/// The family name of a named font; `None` for generic monospace.
+pub fn font_name(f: &Font) -> Option<&str> {
+    match &f.family {
+        Family::Name(name) => Some(name),
+        Family::Monospace => None,
+    }
+}
+
+pub fn export_font(f: &Font) -> toml::Value {
     let family = toml::Value::String(font_name(f).unwrap_or("default").to_owned());
     if (f.weight, f.style, f.stretch) == (Weight::Normal, FontStyle::Normal, Stretch::Normal) { return family }
     let mut t = toml::Table::new();
@@ -1128,31 +1105,30 @@ pub fn export_font(f: Font) -> toml::Value {
 
 /// What one `font.<role>` entry (string or table) changes.
 #[derive(Default)]
-struct FontPatch {
-    family: Option<String>,
+struct FontPatch<'a> {
+    family: Option<&'a str>,
     weight: Option<Weight>,
     style: Option<FontStyle>,
     stretch: Option<Stretch>,
 }
 
-impl FontPatch {
-    fn apply(&self, mut font: Font, mono: bool) -> Font {
-        if let Some(fam) = &self.family {
-            font.family = match fam.as_str() {
+impl FontPatch<'_> {
+    fn apply(&self, font: &mut Font, mono: bool) {
+        if let Some(fam) = self.family {
+            font.family = match fam {
                 "default" if mono => Family::Monospace,
                 "default" => super::DEFAULT_FONT.family,
-                name => family(name).family,
+                name => Family::Name(name.to_owned().into()),
             };
         }
         if let Some(w) = self.weight { font.weight = w; }
         if let Some(s) = self.style { font.style = s; }
         if let Some(s) = self.stretch { font.stretch = s; }
-        font
     }
 }
 
 /// Records one flattened `font.<role>[.<field>]` entry into `fonts`.
-fn font_entry<'a>(fonts: &mut Vec<(&'a str, FontPatch)>, key: &str, path: &'a str, v: &toml::Value) -> Result<(), Error> {
+fn font_entry<'a>(fonts: &mut Vec<(&'a str, FontPatch<'a>)>, key: &str, path: &'a str, v: &'a toml::Value) -> Result<(), Error> {
     let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
     let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
     let (role, field) = path.split_once('.').map_or((path, None), |(r, f)| (r, Some(f)));
@@ -1172,7 +1148,7 @@ fn font_entry<'a>(fonts: &mut Vec<(&'a str, FontPatch)>, key: &str, path: &'a st
             if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
                 return Err(bad("expected a nonempty font family name of at most 256 bytes"));
             }
-            patch.family = Some(name.to_owned());
+            patch.family = Some(name);
         }
         Some("weight") => {
             patch.weight = Some(match v {
@@ -1268,22 +1244,6 @@ fn hex(s: &str) -> Option<Color> {
     match s.len() {
         6 => Some(Color::from_rgb8(b(16), b(8), b(0))),
         8 => Some(Color::from_rgba8(b(24), b(16), b(8), f32::from(b(0)) / 255.0)),
-        _ => None,
-    }
-}
-static FAMILIES: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Interns `name` into a leaked `'static str` so fonts can borrow it forever.
-pub fn family(name: &str) -> Font {
-    let mut map = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
-    let leaked = map.entry(name.to_owned()).or_insert_with(|| Box::leak(Box::from(name)));
-    Font::with_name(leaked)
-}
-
-/// The family name of a named font; `None` for the generic default / monospace families.
-pub fn font_name(f: Font) -> Option<&'static str> {
-    match f.family {
-        Family::Name(name) => Some(name),
         _ => None,
     }
 }

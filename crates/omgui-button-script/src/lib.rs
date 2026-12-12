@@ -1,8 +1,5 @@
 //! Profile button steps and Rhai scripts: compilation, action collection and the
 //! local shell runner.
-//!
-//! This crate has no UI dependency so the Iced app and the Electron host compile
-//! and evaluate a button with exactly the same code.
 
 mod api;
 mod process;

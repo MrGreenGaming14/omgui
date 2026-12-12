@@ -107,7 +107,7 @@ async fn events_ui_requests_and_host_tools_flow_in_order_until_exit() {
          > {{\"type\":\"extension_ui_request\",\"id\":\"w\",\"method\":\"setWidget\"}}\n\
          > {{\"type\":\"extension_ui_request\",\"id\":\"ui1\",\"method\":\"confirm\",\"title\":\"Go?\",\"message\":\"Continue?\"}}\n\
          < extension_ui_response\n\
-         > {{\"type\":\"host_tool_call\",\"id\":\"h1\",\"toolCallId\":\"tc1\",\"toolName\":\"project_search\",\"arguments\":{{\"q\":\"iced\"}}}}\n\
+         > {{\"type\":\"host_tool_call\",\"id\":\"h1\",\"toolCallId\":\"tc1\",\"toolName\":\"project_search\",\"arguments\":{{\"q\":\"tiles\"}}}}\n\
          < host_tool_result\n\
          > {{\"type\":\"host_tool_call\",\"id\":\"h2\",\"toolName\":\"missing\"}}\n\
          < host_tool_result\nstderr out of memory\nexit 9\n",
@@ -133,6 +133,6 @@ async fn events_ui_requests_and_host_tools_flow_in_order_until_exit() {
     assert!(client.has_exited() && matches!(client.request::<Value>(Command::Abort).await, Err(RpcError::Exited { .. })));
     let sent = omp.received();
     assert_eq!(sent[1], json!({"type":"extension_ui_response","id":"ui1","confirmed":true}));
-    assert_eq!(sent[2], json!({"type":"host_tool_result","id":"h1","result":{"content":[{"type":"text","text":"s1:iced"}]}}));
+    assert_eq!(sent[2], json!({"type":"host_tool_result","id":"h1","result":{"content":[{"type":"text","text":"s1:tiles"}]}}));
     assert_eq!((&sent[3]["id"], &sent[3]["isError"]), (&json!("h2"), &json!(true)));
 }

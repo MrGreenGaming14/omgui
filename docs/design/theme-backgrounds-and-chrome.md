@@ -1,5 +1,7 @@
 # Theme backgrounds, window chrome, inheritance, icons and motion
 
+> **Historical design at `a0bd80b3`.** Implementation notes and platform observations below refer to the former Rust GUI. Today `omgui-theme` resolves the theme, the Electron renderer applies the tokens and recipes, and the host manages window effects. See [Themes](../themes.md) for current support.
+
 **Status: Implemented in phase 6 ([#590](https://github.com/MrGreenGaming14/omp-gui/issues/590)). Remaining caveats: system backdrops (`window.backdrop`) do not render — the shipped renderer always falls back to no backdrop (an opaque window), independent of whole-window opacity, with one notice; caption background colours are accepted on Windows 11 build 26300 but not displayed (also ignored in native WinForms), while caption foreground and border colours show. Everything else ships as designed.**
 
 This is the phase 6 design for items 12–14 of #590. Phases 1–5 (the theme reference in [docs/themes.md](../themes.md), recipes for every widget, folder themes with fonts) are the base it builds on. Each section below becomes its own sub-issue once agreed, with the acceptance criteria listed here.

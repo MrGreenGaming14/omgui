@@ -65,6 +65,27 @@ test('clearing visible text retains image bindings for native undo after navigat
   assert.deepEqual(activeImages(restored).map(({file}) => file), [image]);
 });
 
+test('a late queue rejection preserves an image reachable only by redo in the original session', () => {
+  const store = createDraftStore();
+  const queued = text('queued');
+  store.setDraft('first', queued);
+  store.take('first', queued);
+  const image = file('after-queue');
+  const attached = pasteImages(emptyDraft, [image], 0, 0).draft!;
+  store.setDraft('first', attached);
+  store.setDraft('first', changeDraftText(attached, ''));
+  const other = pasteImages(emptyDraft, [file('other')], 0, 0).draft!;
+  store.setDraft('second', other);
+
+  store.restore('first', queued);
+  const restored = store.getSnapshot('first').draft;
+  assert.equal(restored.text, queued.text);
+  assert.deepEqual(activeImages(restored), []);
+  const redone = changeDraftText(restored, `${restored.text}\n${attached.text}`);
+  assert.equal(activeImages(redone)[0]?.file, image);
+  assert.equal(store.getSnapshot('second').draft, other);
+});
+
 test('a file-only launch draft can move to a conversation, send, and be restored', () => {
   const store = createDraftStore();
   const notes = new File(['notes'], 'notes.txt');

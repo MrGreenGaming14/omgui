@@ -10,7 +10,7 @@ import {
   analyzePreparedButton, executeMappedActions, type PreparedButtonAnalysis, type RendererActionHost,
 } from './buttonActions';
 
-// The Rust icon names (Lucide files) that have an Astryx glyph; other buttons show their label.
+// Profile icon names (Lucide files) that have an Astryx glyph; other buttons show their label.
 const BUTTON_ICONS: Readonly<Record<string, IconName>> = {
   'arrow-up': 'arrowUp', check: 'check', 'chevron-down': 'chevronDown', 'chevron-left': 'chevronLeft',
   'chevron-right': 'chevronRight', 'circle-check': 'success', 'circle-x': 'error', clock: 'clock', timer: 'clock',
@@ -196,7 +196,7 @@ export function useButtonRunner(
   return {run, dialog};
 }
 
-/** One place's profile buttons, styled like the Rust app's ghost bar buttons. */
+/** One place's profile buttons. */
 export function ProfileButtonBar({buttons, label, run}: {buttons: readonly ProfileButton[]; label: string; run: (button: ProfileButton) => void}) {
   if (!buttons.length) return null;
   return (

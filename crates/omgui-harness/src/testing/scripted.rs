@@ -185,7 +185,13 @@ impl HarnessSession for ScriptedSession {
         } else {
             return self.end(turn);
         };
-        let attrs: [(&str, Value); 4] = [(attr::OPTIONS, Value::List(options.into_iter().map(Value::from).collect())), (attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::TITLE, title.into())];
+        let attrs: [(&str, Value); 5] = [
+            (attr::OPTIONS, Value::List(options.into_iter().map(Value::from).collect())),
+            (attr::KIND, kind.into()),
+            (attr::STATUS, DecisionStatus::Waiting.into()),
+            (attr::TITLE, title.into()),
+            (attr::REQUEST_ID, format!("scripted:{}", turn.0).into()),
+        ];
         self.sink.commit(Draft::insert(turn, ElementKind::Decision, attrs, body))?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Waiting))?;
         *self.waiting.locked() = Some(turn);

@@ -1,4 +1,4 @@
-/* Keep the Iced chat's 700-wide reading column and 64-high header inside its pane. */
+/* Keep the chat's 700-wide reading column and 64-high header inside its pane. */
 html,
 body,
 #root {

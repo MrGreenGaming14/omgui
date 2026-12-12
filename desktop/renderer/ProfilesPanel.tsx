@@ -26,7 +26,7 @@ interface ProfilesPanelProps {
   toggleLayoutLock: () => void;
 }
 
-/** The Rust Profiles tile: list, switch, copy, rename, delete, import and export profiles. */
+/** List, switch, copy, rename, delete, import and export profiles. */
 export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
   const {snapshot, error: loadError, loading} = useProfiles();
   const [busy, setBusy] = useState(false);
@@ -63,7 +63,7 @@ export function ProfilesPanel({shown, switchProfile, applyLayout, currentLayout,
     return `Switched to profile ${nameOf(slug)}.`;
   });
 
-  // Copies of the active profile take the current Electron layout, like the Rust app's live snapshot.
+  // Copies of the active profile take the current layout.
   const create = (source: string, chatFirst: boolean, name?: string) => void mutate(async () => {
     const layout = !chatFirst && source === snapshot?.activeSlug ? currentLayout() : undefined;
     const result = await window.omgui.profilesCreate({

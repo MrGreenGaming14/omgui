@@ -1,24 +1,24 @@
 [package]
 name = "omgui-theme"
-description = "Shared theme tokens, recipes and theme file storage"
+description = "Headless theme resolution, storage and versioned renderer API"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-iced = { package = "iced_core", version = "0.14" }
+base64 = "0.22"
+fontdb = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 omgui-settings = { path = "../omgui-settings" }
 omgui-util.workspace = true
+resvg = { version = "0.45", default-features = false }
+roxmltree = "0.20"
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 toml = "1.2"
+toml_edit = { version = "0.25", features = ["serde"] }
+ttf-parser = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
-
-[features]
-testing = []

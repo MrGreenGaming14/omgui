@@ -383,6 +383,12 @@ export const requests = {
   withdrawQueuedMessage: request('withdrawQueuedMessage', 2, parseDeliveryReceipt),
   interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
   answer: request('answer', 4, parseAnswer),
+  backgroundMode: request<[]>('backgroundMode', 0, () => []),
+  setBackgroundMode: request<[boolean]>('setBackgroundMode', 1, ([enabled]) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('Invalid background mode');
+    return [enabled];
+  }),
+  quitApp: request<[]>('quitApp', 0, () => []),
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
   authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
@@ -601,14 +607,23 @@ function parsePendingDecision(value: unknown, index: number): PendingDecision {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError(`Invalid pending decision at index ${index}`);
   }
-  const { id, kind, title, body, options, multi, fields } = value as Record<string, unknown>;
+  const { id, kind, title, body, options, multi, fields, target, sessionScope, status, reason } = value as Record<string, unknown>;
   if (!isNodeId(id) || typeof kind !== 'string' || typeof title !== 'string' ||
       typeof body !== 'string' || !Array.isArray(options) || typeof multi !== 'boolean' ||
-      (fields !== null && typeof fields !== 'string')) {
+      (fields !== null && typeof fields !== 'string') ||
+      // Older peers and other projections omit these; they only add detail to a waiting card.
+      (target !== undefined && target !== null && typeof target !== 'string') ||
+      (sessionScope !== undefined && sessionScope !== null && typeof sessionScope !== 'string') ||
+      (status !== undefined && status !== 'waiting' && status !== 'cancelled') ||
+      (reason !== undefined && reason !== null && typeof reason !== 'string')) {
     throw new TypeError(`Invalid pending decision at index ${index}`);
   }
   return {
     id, kind, title, body, multi, fields,
+    target: typeof target === 'string' ? target : null,
+    sessionScope: typeof sessionScope === 'string' ? sessionScope : null,
+    status: status === 'cancelled' ? 'cancelled' : 'waiting',
+    reason: typeof reason === 'string' ? reason : null,
     options: options.map((option: unknown) => {
       if (typeof option !== 'object' || option === null || Array.isArray(option) ||
           !('value' in option) || typeof option.value !== 'string' ||

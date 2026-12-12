@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use napi::{Error, Result, Status};
 use omgui_app::Application;
 use omgui_contracts_harness::Answer;
-use omgui_core::{DecisionKind, Dom, ElementKind, Node, NodeId, answer as value, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, ElementKind, Node, NodeId, answer as value, attr};
 use omgui_session::decision::form::{FieldType, Form};
 use omgui_session::decision::{APPROVALS, Choice, Decision, PLANS};
 use serde_json::{Value, json};
@@ -16,6 +16,18 @@ struct Pending<'a> {
 impl<'a> Pending<'a> {
     fn read(dom: &Dom, node: &'a Node) -> Option<Self> {
         if !node.is_waiting_decision() {
+            return None;
+        }
+        Some(Self { node, decision: Decision::from_node(dom, node)? })
+    }
+
+    /// A decision settled with a reason, shown disabled so its control doesn't outlive the harness
+    /// that could answer it. Without a reason it is history, not a notice.
+    fn settled(dom: &Dom, node: &'a Node) -> Option<Self> {
+        if node.kind != ElementKind::Decision
+            || node.str_attr(attr::STATUS).and_then(DecisionStatus::parse) != Some(DecisionStatus::Cancelled)
+            || node.str_attr(attr::REASON).is_none_or(|reason| reason.trim().is_empty())
+        {
             return None;
         }
         Some(Self { node, decision: Decision::from_node(dom, node)? })
@@ -118,6 +130,10 @@ impl<'a> Pending<'a> {
             "options": options,
             "multi": d.kind == DecisionKind::Question && d.multi,
             "fields": d.fields,
+            "target": d.target,
+            "sessionScope": d.session_scope,
+            "status": if d.status == DecisionStatus::Waiting { "waiting" } else { "cancelled" },
+            "reason": d.reason,
         })
     }
 
@@ -165,8 +181,17 @@ impl<'a> Pending<'a> {
     }
 }
 
+/// Waiting cards, plus the latest turn's settled ones: a card cancelled for a reason (its harness
+/// stopped) stays visible but inactive, while older cancellations are history.
 pub(super) fn pending(dom: &Dom) -> Vec<Value> {
-    dom.iter().filter_map(|node| Pending::read(dom, node).map(|card| card.project(dom))).collect()
+    // A settled card only belongs to the turn that was open when its harness stopped; earlier
+    // cancellations are history.
+    let latest_turn = dom.root().and_then(|root| dom.children_of_kind(root.id, ElementKind::Turn).last().map(|turn| turn.id));
+    dom.iter().filter_map(|node| {
+        let card = Pending::read(dom, node)
+            .or_else(|| latest_turn.filter(|turn| node.parent == *turn).and_then(|_| Pending::settled(dom, node)))?;
+        Some(card.project(dom))
+    }).collect()
 }
 
 pub(super) fn validate_in(dom: &Dom, decision: &str, values: Vec<String>, reason: String) -> Result<(NodeId, Answer)> {
@@ -277,6 +302,7 @@ mod tests {
         assert_eq!(pending(&dom), vec![json!({
             "id": "9007199254740993", "kind": "approval", "title": "Approval required", "body": "Prompt body",
             "options": [{ "value": "deny", "label": "Deny" }], "multi": false, "fields": null,
+            "target": null, "sessionScope": null, "status": "waiting", "reason": null,
         })]);
         assert_eq!(decision_id("9007199254740993").unwrap(), big);
         assert_eq!(decision_id("18446744073709551615").unwrap(), NodeId(u64::MAX));
@@ -310,6 +336,73 @@ mod tests {
             "Show the current branch\n\nTool: Bash\n\nBlocked path: /workspace/output",
             "\n\nTool arguments:\n{\"command\":\"git branch --show-current\"}"
         ));
+    }
+
+    #[test]
+    fn a_linked_file_call_names_the_target_and_an_exited_card_keeps_its_reason() {
+        let mut approval = card(NodeId(2), DecisionKind::Approval, &[
+            (attr::CALL, NodeId(4).into()),
+            (attr::SESSION_SCOPE, "directory: /workspace/proj".into()),
+        ]);
+        approval.parent = NodeId(3);
+        approval.text = "Allow tool: read\nPath: /workspace/proj".into();
+        let turn = Node {
+            id: NodeId(3), kind: ElementKind::Turn, parent: NodeId(1), children: vec![NodeId(2), NodeId(4)],
+            attrs: [(attr::STATUS.into(), "waiting".into())].into(), text: String::new(), created: 1,
+        };
+        let call = Node {
+            id: NodeId(4), kind: ElementKind::Call, parent: NodeId(3), children: vec![NodeId(5)],
+            attrs: [(attr::TOOL.into(), "read".into())].into(), text: String::new(), created: 1,
+        };
+        let input = Node {
+            id: NodeId(5), kind: ElementKind::Input, parent: NodeId(4), children: Vec::new(),
+            attrs: Default::default(), text: r#"{"path":"/workspace/proj/src/main.rs:1"}"#.into(), created: 1,
+        };
+        let dom = journal("omp", vec![approval, turn, call, input]);
+        let cards = pending(&dom);
+        assert_eq!(cards[0]["target"], "/workspace/proj/src/main.rs:1", "the exact argument is shown verbatim");
+        assert_eq!(cards[0]["body"], concat!(
+            "Allow tool: read\nPath: /workspace/proj",
+            "\n\nTool arguments:\n{\"path\":\"/workspace/proj/src/main.rs:1\"}"
+        ), "the File row is separate from the grant scope and arguments");
+        assert_eq!(cards[0]["sessionScope"], "directory: /workspace/proj");
+        assert_eq!((cards[0]["status"].clone(), cards[0]["reason"].clone()), (json!("waiting"), Value::Null));
+
+        let mut cancelled = card(NodeId(12), DecisionKind::Approval, &[
+            (attr::CALL, NodeId(14).into()),
+            (attr::STATUS, "cancelled".into()),
+            (attr::REASON, "omp stopped before this was answered".into()),
+        ]);
+        cancelled.parent = NodeId(13);
+        cancelled.text = "Allow tool: read\nPath: /workspace/proj".into();
+        let mut earlier = card(NodeId(8), DecisionKind::Approval, &[
+            (attr::STATUS, "cancelled".into()),
+            (attr::REASON, "omp stopped before this was answered".into()),
+        ]);
+        earlier.parent = NodeId(3);
+        let old_turn = Node {
+            id: NodeId(3), kind: ElementKind::Turn, parent: NodeId(1), children: vec![NodeId(8)],
+            attrs: [(attr::STATUS.into(), "cancelled".into())].into(), text: String::new(), created: 1,
+        };
+        let turn = Node {
+            id: NodeId(13), kind: ElementKind::Turn, parent: NodeId(1), children: vec![NodeId(12), NodeId(14)],
+            attrs: [(attr::STATUS.into(), "waiting".into())].into(), text: String::new(), created: 2,
+        };
+        let call = Node {
+            id: NodeId(14), kind: ElementKind::Call, parent: NodeId(13), children: vec![NodeId(15)],
+            attrs: [(attr::TOOL.into(), "read".into())].into(), text: String::new(), created: 2,
+        };
+        let input = Node {
+            id: NodeId(15), kind: ElementKind::Input, parent: NodeId(14), children: Vec::new(),
+            attrs: Default::default(), text: r#"{"path":"/workspace/proj/README.md"}"#.into(), created: 2,
+        };
+        let dom = journal("omp", vec![earlier, cancelled, old_turn, turn, call, input]);
+        let cards = pending(&dom);
+        assert_eq!(cards.len(), 1, "an earlier turn's cancellation is history");
+        assert_eq!(cards[0]["status"], "cancelled");
+        assert_eq!(cards[0]["reason"], "omp stopped before this was answered");
+        assert_eq!(cards[0]["target"], "/workspace/proj/README.md");
+        assert!(validate_in(&dom, "12", vec![value::ALLOW_ONCE.into()], String::new()).is_err(), "a settled card cannot be answered");
     }
 
     #[test]

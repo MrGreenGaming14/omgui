@@ -2,30 +2,18 @@
 """Select and check the headless Rust packages before running CI builds."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 
 
-# The shared theme model uses iced_core color, font and geometry values, not the UI runtime.
-DESKTOP_DEPS = re.compile(r"^(?:iced(?!_core v)(?:[-_]\S*)?|omgui(?:-ui-\S*|-workspace-hack)?|wgpu(?:[-_]\S*)?|winit) v")
+# Include build and dev dependencies, even those enabled only on other platforms.
+DESKTOP_DEPS = re.compile(r"^(?:(?:iced|wgpu)(?:[-_]\S*)?|winit) v")
 
 
 def cargo_output(*args):
     return subprocess.check_output(("cargo", *args), encoding="utf-8")
-
-
-def backend_selection():
-    workspace = json.loads(cargo_output("metadata", "--locked", "--no-deps", "--format-version=1"))
-    selection = []
-    for name in sorted(pkg["name"] for pkg in workspace["packages"]):
-        if name not in ("omgui", "omgui-workspace-hack") and not name.startswith("omgui-ui-"):
-            selection.extend(("-p", name))
-    if not selection:
-        raise SystemExit("No headless workspace packages found")
-    return selection
 
 
 def check_dependencies(selection):
@@ -50,7 +38,7 @@ def main():
     elif args.suite == "remote-video":
         selection = ["-p", "omgui-surfaces", "--features", "remote-video"]
     else:
-        selection = backend_selection()
+        selection = ["--workspace"]
     check_dependencies(selection)
     if args.check_only or args.suite == "addon":
         return
