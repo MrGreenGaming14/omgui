@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
-import {exerciseAurora, exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
+import {exerciseAurora, exerciseProfileContrast, exerciseTheme, exerciseThemeFallback, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
@@ -51,6 +51,8 @@ const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
 const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
+const themeFallbackOnly = process.argv.includes('--theme-fallback-only');
+const settingsScrollOnly = process.argv.includes('--settings-scroll-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -127,6 +129,9 @@ async function launch() {
       if (process.env[key]) env[key] = process.env[key];
     }
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
+    if ((settingsScrollOnly || themeFallbackOnly) && process.env.OMGUI_SETTINGS_BASELINE === '1') {
+      env.OMGUI_SETTINGS_BASELINE = '1';
+    }
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronPackage, 'dist'), executable);
@@ -178,6 +183,14 @@ async function launch() {
       await seedProfileContrast(appData(env));
       return await childRun('Desktop active workspace profile contrast smoke', electron,
         ['--disable-background-networking', script, '--profile-contrast-only'], electronEnv, 15_000);
+    }
+    if (settingsScrollOnly) {
+      // Native Peers opens its stores normally, but must not start a daemon in this UI-only run.
+      await assert.rejects(access(join(dirname(await realpath(electron)), 'omgui-netd')), {code: 'ENOENT'},
+        'Use the unbundled Electron distribution without a sibling omgui-netd');
+      return await childRun('Desktop Settings scroll isolation', electron,
+        ['--disable-background-networking', '--disable-breakpad', script, '--settings-scroll-only'],
+        electronEnv, 20_000, {processGroup: true});
     }
     const realOmp = fullOutputOnly && !askFormOnly && !paneSplitMenuOnly &&
       !sessionSummaryOnly && !composerOnly && process.env.OMGUI_SMOKE_OMP;
@@ -306,6 +319,13 @@ esac
       await childRun('Desktop Appearance cold relaunch', electron, [...args, '--appearance-relaunch'], electronEnv, 15_000);
       assert.deepEqual(await protocolFrames(root), [], 'Opening Appearance and saved chats must not launch a harness');
       console.log('Desktop Appearance smoke passed: live text scale and width, guarded exits, draft retention, relaunch and independent reset');
+      return;
+    }
+    if (themeFallbackOnly) {
+      await childRun('Desktop Appearance theme fallback', electron,
+        ['--disable-background-networking', '--disable-breakpad', script, '--theme-fallback-only'],
+        electronEnv, 20_000, {processGroup: true});
+      assert.deepEqual(await protocolFrames(root), [], 'Theme fallback and reselection must not launch a harness');
       return;
     }
     const tilesOnly = process.argv.includes('--user-tiles-only');
@@ -2084,6 +2104,161 @@ async function exercise(window, BrowserWindow, consent) {
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
+async function exerciseSettingsScroll(window) {
+  const {webContents: contents} = window;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1120, 600);
+  window.focus();
+  contents.focus();
+
+  const baseline = process.env.OMGUI_SETTINGS_BASELINE === '1';
+  const mode = baseline ? 'baseline' : 'fixed';
+  const differences = [];
+
+  function measure({visible}, selector, labels, needWheelPoint) {
+    const region = document.querySelector(selector);
+    if (!visible(region) || !region.clientHeight) return false;
+    const style = getComputedStyle(region);
+    if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') return false;
+    const box = region.getBoundingClientRect();
+    const leftEdge = box.left + region.clientLeft;
+    const topEdge = box.top + region.clientTop;
+    const rightEdge = leftEdge + region.clientWidth;
+    const bottomEdge = topEdge + region.clientHeight;
+    let point;
+    if (needWheelPoint) {
+      // Hit the scroller itself in its padding, not a nested field or an overlay.
+      const x = Math.round(leftEdge + parseFloat(style.paddingLeft) / 2);
+      const y = Math.round(topEdge + region.clientHeight / 2);
+      if (document.elementFromPoint(x, y) !== region) return false;
+      point = {x, y};
+    }
+    const elements = region.querySelectorAll('*');
+    const clipped = [];
+    for (const label of labels) {
+      const marker = Array.from(elements).find(element =>
+        !element.childElementCount && element.textContent.trim().startsWith(label));
+      if (!marker) return false;
+      const rect = marker.getBoundingClientRect();
+      if (!visible(marker) || rect.left < leftEdge - 1 || rect.right > rightEdge + 1 ||
+          rect.top < topEdge - 1 || rect.bottom > bottomEdge + 1 ||
+          !marker.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))) clipped.push(label);
+    }
+    // Track DOM identity without changing the renderer's DOM or scroll state.
+    const ids = globalThis.__omguiSmokeScrollerIds ??= {nodes: new WeakMap(), next: 1};
+    if (!ids.nodes.has(region)) ids.nodes.set(region, ids.next++);
+    return {
+      scroller: ids.nodes.get(region), pane: region.closest('[data-pane]')?.dataset.pane ?? null,
+      top: region.scrollTop, left: region.scrollLeft, max: region.scrollHeight - region.clientHeight, clipped, point,
+    };
+  }
+
+  const position = (region, needWheelPoint = false) =>
+    expectPage(contents, `${region[0]} ${needWheelPoint ? 'directly under the wheel point' : 'loaded'}`,
+      measure, ...region, needWheelPoint);
+  const atEdge = ({top, max}, edge) => edge === 'bottom' ? Math.abs(top - max) <= 1 : top === 0;
+  async function wheelToEdge(region, edge = 'bottom') {
+    let before = await position(region, true);
+    assert.ok(before.max >= 80, `${region[0]} needs room to scroll; measured ${JSON.stringify(before)}`);
+    const wheel = async target => {
+      await contents.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type: 'mouseWheel', ...before.point, deltaX: 0, deltaY: target === 'bottom' ? 4000 : -4000,
+      });
+      let actual;
+      return waitFor(async () => {
+        actual = await evaluate(contents, measure, ...region, false);
+        return actual && actual.scroller === before.scroller && actual.top !== before.top && atEdge(actual, target) && actual;
+      }, () => `Expected real wheel input on ${region[0]} to reach ${target}; before ${JSON.stringify(before)}, after ${JSON.stringify(actual)}`);
+    };
+    // A baseline may already have inherited an edge offset. Move away with
+    // wheel input first so a no-op cannot be reported as successful scrolling.
+    if (atEdge(before, edge)) {
+      await wheel(edge === 'bottom' ? 'top' : 'bottom');
+      before = await position(region, true);
+    }
+    return wheel(edge);
+  }
+
+  async function record(stage, sample) {
+    console.log(`Settings scroll ${mode} ${stage} (px): ${JSON.stringify(sample)}`);
+    if (process.env.OMGUI_SCREENSHOT) {
+      await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      await screenshot(contents, `settings-scroll-${stage}${baseline ? '-baseline' : ''}`);
+    }
+    return sample;
+  }
+  function check(condition, message) {
+    if (condition) return;
+    if (!baseline) assert.fail(message);
+    differences.push(message);
+  }
+  async function atTop(region, stage) {
+    const sample = await record(stage, await position(region));
+    check(sample.top === 0 && sample.left === 0 && sample.clipped.length === 0,
+      `${stage}: expected (0, 0) with ${region[1].join(' and ')} visible; measured ${JSON.stringify(sample)}`);
+    return sample;
+  }
+  function sameScroller(sample, previous, stage) {
+    assert.equal(sample.scroller, previous.scroller, `${stage} must reuse the scroller`);
+    assert.equal(sample.pane, previous.pane, `${stage} must stay in the same pane`);
+  }
+
+  const settingsRegion = tab => [`dialog[open][aria-label="Settings"] .preferences-shell > .preferences-content[aria-label="${tab}"]`, [tab]];
+  const appearanceRegion = settingsRegion('Appearance');
+  const interopRegion = settingsRegion('Interop');
+  await clickButton(contents, 'Settings', 'nav');
+  await clickButton(contents, 'Appearance', 'settings');
+  await expectPage(contents, 'Appearance Theme picker loaded', ({settings}) =>
+    Boolean(settings?.querySelector('[aria-label="Appearance"] [role="combobox"]')));
+  const appearance = await record('appearance-bottom', await wheelToEdge(appearanceRegion));
+  await clickButton(contents, 'Interop', 'settings');
+  const interop = await atTop(interopRegion, 'interop-top');
+  sameScroller(interop, appearance, 'Appearance → Interop');
+  await record('interop-bottom', await wheelToEdge(interopRegion));
+  await clickButton(contents, 'Appearance', 'settings');
+  const appearanceReturn = await atTop(appearanceRegion, 'appearance-return-top');
+  sameScroller(appearanceReturn, appearance, 'Interop → Appearance');
+  pressKey(contents, 'Escape');
+  await expectPage(contents, 'closed Settings', ({settings}) => !settings);
+
+  // The legacy Settings sections now live as tiles. Add both to the same pane
+  // so only the selected tile—not the window or pane—changes between samples.
+  const tileRegion = (tile, label, ...markers) =>
+    [`[data-pane][data-active-tile="${tile}"] section[aria-label="${label}"]`, [label, ...markers]];
+  const harnesses = tileRegion('harnesses', 'Harnesses');
+  const peers = tileRegion('peers', 'Peers', 'This node', 'Key:', 'failed: omgui-netd executable not found');
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Harnesses', 'menu');
+  await expectPage(contents, 'loaded Harnesses provider cards', (_page, selector) =>
+    document.querySelector(selector)?.querySelectorAll('.harness-card').length > 1, harnesses[0]);
+  const initialHarnesses = await record('harnesses-bottom', await wheelToEdge(harnesses));
+  await clickButton(contents, 'Add tile', {pane: 'harnesses'});
+  await clickButton(contents, 'Peers', 'menu');
+  await expectPage(contents, 'Harnesses and Peers tabs in the same pane', ({paneFor}) =>
+    Boolean(paneFor('harnesses') && paneFor('harnesses') === paneFor('peers')));
+  const firstPeers = await atTop(peers, 'peers-first-top');
+  assert.equal(firstPeers.pane, initialHarnesses.pane, 'Adding Peers must not switch panes');
+  assert.notEqual(firstPeers.scroller, initialHarnesses.scroller, 'The two tiles must have separate scrollers');
+
+  await clickTab(contents, 'harnesses');
+  const returnedHarnesses = await record('harnesses-return', await position(harnesses));
+  sameScroller(returnedHarnesses, initialHarnesses, 'Harnesses re-entry');
+  if (!atEdge(returnedHarnesses, 'bottom')) await record('harnesses-return-bottom', await wheelToEdge(harnesses));
+  await clickTab(contents, 'peers');
+  const nextPeers = await atTop(peers, 'peers-return-top');
+  sameScroller(nextPeers, firstPeers, 'Peers re-entry');
+
+  // The status can be scrolled out of view, then revealed again with the wheel.
+  await record('peers-user-bottom', await wheelToEdge(peers));
+  const peersTop = await record('peers-user-top', await wheelToEdge(peers, 'top'));
+  check(peersTop.clipped.length === 0, `Peers identity clipped after scrolling up: ${JSON.stringify(peersTop)}`);
+
+  console.log(`Settings scroll ${mode}: ${differences.length
+    ? `observed differences from the fixed expectations:\n${differences.join('\n')}`
+    : 'all observed offsets and visibility match the fixed expectations'}`);
+}
+
 async function exerciseSandboxProviders(window, dialog) {
   const {webContents: contents} = window;
   await once(contents, 'did-finish-load');
@@ -2167,7 +2342,8 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
+      sandboxProvidersOnly || sessionSummaryOnly || composerOnly || settingsScrollOnly || themeFallbackOnly
+      ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
@@ -2185,6 +2361,15 @@ function runInElectron() {
       }
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (layoutTemplatesOnly) return exerciseLayoutTemplates(window);
+      if (settingsScrollOnly) {
+        const input = window.webContents.debugger;
+        input.attach('1.3');
+        try {
+          return await exerciseSettingsScroll(window);
+        } finally {
+          input.detach();
+        }
+      }
       if (sandboxProvidersOnly) return exerciseSandboxProviders(window, dialog);
       if (sidebarOnly) return exerciseSidebar(window);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
@@ -2286,7 +2471,7 @@ function runInElectron() {
         return;
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
-      if (appearanceOnly) {
+      if (appearanceOnly || themeFallbackOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');
         assert.equal(contents.getURL(), renderer.href);
@@ -2294,6 +2479,11 @@ function runInElectron() {
         window.focus();
         contents.focus();
         await selectSession(contents, orchard, station);
+        if (themeFallbackOnly) {
+          const draft = 'Keep this unsent draft through theme fallback';
+          await typeMessage(contents, draft);
+          return exerciseThemeFallback(window, appData(), draft, tileUI);
+        }
         return exerciseAppearance(contents, orchard, process.argv.includes('--appearance-relaunch'), tileUI);
       }
       if (steerOnly) return exerciseSteer(window);
