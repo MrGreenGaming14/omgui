@@ -6,7 +6,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ProfileLayoutTile} from '../../shared/profiles';
-import {profilesStore, useProfiles} from '../profilesStore';
+import {profilesStore, useProfileEditor} from '../profilesStore';
 import {isBuiltinTile, type BuiltinTile} from '../../shared/layout';
 import {TILE_CATALOG} from './catalog';
 
@@ -47,17 +47,13 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
   switchProfile: (slug: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const {snapshot, error: loadError} = useProfiles();
+  const {snapshot, error, busy, mutate} = useProfileEditor();
   const [name, setName] = useState(initialName);
-  const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<string>();
-  const [error, setError] = useState<string>();
 
-  async function open(template: typeof templates[number]) {
-    if (!snapshot?.active || busy) return;
-    setBusy(true);
-    setError(undefined);
-    try {
+  function open(template: typeof templates[number]) {
+    if (!snapshot?.active || created) return;
+    void mutate(async () => {
       const result = await window.omgui.profilesCreate({
         name: name.trim() || template.name, sourceSlug: snapshot.activeSlug, chatFirstPreview: false,
         layout: {main: template.main, hidden: [], windows: []},
@@ -66,14 +62,12 @@ export function LayoutTemplates({initialName, switchProfile, onClose}: {
       setCreated(result.createdSlug);
       await switchProfile(result.createdSlug);
       onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setBusy(false);
-    }
+      return undefined;
+    });
   }
 
   const close = (open: boolean) => { if (!open && !busy) onClose(); };
-  const problem = error ?? loadError ?? snapshot?.activeError;
+  const problem = error ?? snapshot?.activeError;
   return <Dialog isOpen aria-label="Layout templates" width="min(94vw, 48rem)" onOpenChange={close}>
     <VStack gap={3} width="100%">
       <DialogHeader title="Layout templates" hasDivider={false} onOpenChange={close} />

@@ -742,7 +742,7 @@ export function Workspace() {
     },
     selectTheme: theme => editTheme({kind: 'select', id: theme}),
     setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
-    switchProfile,
+    switchProfile: slug => profilesStore().edit(() => switchProfile(slug)),
     copyText: text => navigator.clipboard.writeText(text),
   };
 
