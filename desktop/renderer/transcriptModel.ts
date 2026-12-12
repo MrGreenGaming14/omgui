@@ -1,4 +1,4 @@
-import type {Transcript} from '../shared/api';
+import type {Transcript, TranscriptDelta} from '../shared/api';
 import type {SessionInvalidation} from './sessionChanges';
 
 function sameCommands(before: Transcript['commands'], after: Transcript['commands']) {
@@ -114,6 +114,15 @@ export interface TranscriptRead {
 
 type Turn = {key: string | undefined; at: number};
 type CachedTranscript = {read?: TranscriptRead; checkedAt: number; turn?: Turn; cost: number};
+type SnapshotLoad = {early?: TranscriptDelta[]};
+type ActiveStream = {
+  token: string;
+  next: number;
+  insert: number;
+  rows: Record<TranscriptDelta['role'], Map<string, number>>;
+  appends?: Map<number, string>;
+  frame?: number;
+};
 type ActiveTranscript = {
   id: string;
   revision: number;
@@ -125,6 +134,9 @@ type ActiveTranscript = {
   generation: number;
   pending: boolean;
   running: boolean;
+  loading?: SnapshotLoad;
+  stream?: ActiveStream;
+  superseded?: string;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -133,6 +145,84 @@ const cacheAgeMs = 2 * 60_000;
 const cacheLimit = 6;
 const cacheBudget = 2_000_000;
 const transcriptCoalesceMs = 100;
+const streamingThought = {kind: 'thought', label: 'Thinking…', status: 'streaming', durationMs: null} as const;
+const thinkingActivity = {kind: 'thinking'} as const;
+
+function startStream(token: string, messages: Messages): ActiveStream {
+  const rows = {assistant: new Map<string, number>(), reasoning: new Map<string, number>()};
+  let insert = messages.length;
+  while (insert && messages[insert - 1].role === 'queued') insert--;
+  return {token, next: 0, insert, rows};
+}
+
+function withMessages(data: Transcript, messages: Messages | undefined, thinking: boolean) {
+  if (!messages) return data;
+  return thinking && !data.composerActivity
+    ? {...data, messages, composerActivity: thinkingActivity}
+    : {...data, messages};
+}
+
+function flushAppends(data: Transcript, stream: ActiveStream, messages?: Messages, thinking = false) {
+  if (stream.appends) {
+    messages ??= data.messages.slice();
+    for (const [index, append] of stream.appends) {
+      const row = messages[index];
+      const text = row.text + append;
+      if (row.role === 'reasoning') {
+        messages[index] = {...row, text, activity: streamingThought};
+        thinking = true;
+      } else {
+        messages[index] = {...row, text};
+      }
+    }
+    stream.appends = undefined;
+  }
+  return withMessages(data, messages, thinking);
+}
+
+function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly TranscriptDelta[], defer: boolean) {
+  // Check the entire batch before changing either the text or the cursor.
+  let next = stream.next;
+  for (const delta of deltas) {
+    if (delta.session !== id || delta.stream !== stream.token) continue;
+    if (delta.from !== next || delta.to <= next) return undefined;
+    next = delta.to;
+  }
+  stream.next = next;
+
+  let messages: Messages | undefined;
+  let thinking = false;
+  for (const {session, stream: token, id: rowId, role, text} of deltas) {
+    if (session !== id || token !== stream.token || !text) continue;
+    const rows = stream.rows[role];
+    // Only look up a row on its first append after a snapshot. Live rows
+    // normally sit at the tail, even in a transcript with years of history.
+    let index = rows.get(rowId);
+    if (index === undefined) {
+      for (let i = data.messages.length - 1; i >= 0; i--) {
+        const row = data.messages[i];
+        if (row.id !== rowId || row.role !== role) continue;
+        rows.set(rowId, i);
+        index = i;
+        break;
+      }
+    }
+    if (index !== undefined) {
+      const appends = stream.appends ??= new Map();
+      appends.set(index, (appends.get(index) ?? '') + text);
+    } else {
+      const row: Messages[number] = {id: rowId, role, text};
+      if (role === 'reasoning') {
+        row.activity = streamingThought;
+        thinking = true;
+      }
+      // New rows are always at the journal tail, before the queued suffix.
+      (messages ??= data.messages.slice()).splice(stream.insert, 0, row);
+      rows.set(rowId, stream.insert++);
+    }
+  }
+  return defer ? withMessages(data, messages, thinking) : flushAppends(data, stream, messages, thinking);
+}
 
 // The active transcript can be arbitrarily large. Do not retain it on switch
 // if its text and entries would overwhelm the inactive cache.
@@ -167,7 +257,9 @@ function turnKey(data: Transcript) {
   }
 }
 
-export function createTranscriptStore(load: (id: string) => Promise<Transcript>, now = () => performance.now()) {
+type AnimationFrames = Pick<typeof globalThis, 'requestAnimationFrame' | 'cancelAnimationFrame'>;
+
+export function createTranscriptStore(load: (id: string) => Promise<Transcript>, now = () => performance.now(), frames: AnimationFrames = globalThis) {
   const listeners = new Set<() => void>();
   const cache = new Map<string, CachedTranscript>();
   let cacheCost = 0;
@@ -205,15 +297,111 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     return entry?.read?.revision === revision && now() - entry.checkedAt < cacheAgeMs ? entry.read : undefined;
   }
 
+  function stopStream(entry: ActiveTranscript, keepAppends: boolean) {
+    const stream = entry.stream;
+    if (!stream) return;
+    if (stream.frame !== undefined) frames.cancelAnimationFrame(stream.frame);
+    if (keepAppends && stream.appends) entry.read = {...entry.read, data: flushAppends(entry.read.data!, stream)};
+    entry.stream = undefined;
+  }
+
+  function receiveDeltas(entry: ActiveTranscript, deltas: readonly TranscriptDelta[] | undefined) {
+    if (!deltas) return false;
+    const {loading, stream} = entry;
+    let latest: TranscriptDelta | undefined;
+    for (const delta of deltas) {
+      if (delta.session !== entry.id) continue;
+      latest = delta;
+      if (loading && !entry.pending && entry.timer === undefined && entry.superseded !== delta.stream) {
+        if (loading.early && loading.early.length >= 512) {
+          queueRead(entry);
+          return true;
+        }
+        (loading.early ??= []).push(delta);
+      }
+    }
+    if (!latest) return false;
+    if (entry.superseded === latest.stream) return true;
+    if (loading && entry.timer === undefined) {
+      // A revalidation may still be showing an inactive cached read. Do not
+      // remember it on another switch once a push has advanced the session.
+      entry.dirty = true;
+      return true;
+    }
+    if (!stream || stream.token !== latest.stream) {
+      queueRead(entry);
+      return true;
+    }
+
+    const previous = entry.read.data!;
+    const data = appendDeltas(entry.id, previous, stream, deltas, true);
+    if (!data) {
+      queueRead(entry);
+      return true;
+    }
+    // Watch notifications are ordered. Older tokens cannot follow this one.
+    entry.superseded = undefined;
+    entry.checkedAt = now();
+    if (stream.appends && stream.frame === undefined) {
+      stream.frame = frames.requestAnimationFrame(() => {
+        if (entry !== selected || stream !== entry.stream) return;
+        stream.frame = undefined;
+        entry.read = {...entry.read, data: flushAppends(entry.read.data!, stream)};
+        publish(entry.read);
+      });
+    }
+    if (data !== previous) {
+      entry.read = {...entry.read, data};
+      publish(entry.read);
+    }
+    return true;
+  }
+
+  // A late push from the previous read is harmless. Older unknown tokens
+  // use gap recovery rather than retaining every token for the entire session.
+  function retireStream(entry: ActiveTranscript, token: string | undefined) {
+    if (token !== undefined) entry.superseded = token;
+  }
+
   async function drain(entry: ActiveTranscript) {
     entry.running = true;
     while (entry === selected && entry.pending) {
       entry.pending = false;
       const {generation, revision} = entry;
+      const loading: SnapshotLoad = entry.loading = {};
       try {
         const data = await load(entry.id);
-        if (entry !== selected || generation !== entry.generation) continue;
+        entry.loading = undefined;
+        if (entry !== selected) continue;
+        if (generation !== entry.generation) {
+          retireStream(entry, data.stream);
+          continue;
+        }
         const previous = entry.read;
+        const before = previous.data;
+        let next = data;
+        if (before && sameTranscript(before, data)) {
+          next = before.stream === data.stream ? before : {...before, stream: data.stream};
+        }
+        if (before?.stream !== data.stream) retireStream(entry, before?.stream);
+        if (data.stream !== undefined) {
+          if (entry.timer !== undefined) queueRead(entry);
+          if (!entry.pending) {
+            const stream = startStream(data.stream, next.messages);
+            const early = loading.early;
+            // After observing this token, a different token is necessarily
+            // newer. Otherwise unmatched pushes may predate the snapshot.
+            const superseded = early && early.at(-1)!.stream !== stream.token && early.some(delta => delta.stream === stream.token);
+            const reconciled = superseded ? undefined : early ? appendDeltas(entry.id, next, stream, early, false) : next;
+            if (reconciled) {
+              entry.stream = stream;
+              if (stream.next) entry.superseded = undefined;
+              next = reconciled;
+            } else {
+              queueRead(entry);
+            }
+          }
+        }
         if (data.working) {
           const key = turnKey(data);
           if (!entry.turn || entry.turn.key !== key) entry.turn = {key, at: now()};
@@ -222,12 +410,12 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
         }
         entry.checkedAt = now();
         entry.dirty = entry.pending || entry.timer !== undefined;
-        const unchanged = previous.data && sameTranscript(previous.data, data);
-        if (!unchanged || previous.error || previous.revalidating || previous.revision !== revision || previous.startedAt !== entry.turn?.at) {
-          entry.read = {id: entry.id, data: unchanged ? previous.data : data, revision, startedAt: entry.turn?.at};
+        if (next !== before || previous.error || previous.revalidating || previous.revision !== revision || previous.startedAt !== entry.turn?.at) {
+          entry.read = {id: entry.id, data: next, revision, startedAt: entry.turn?.at};
           publish(entry.read);
         }
       } catch (error) {
+        entry.loading = undefined;
         if (entry !== selected || generation !== entry.generation) continue;
         entry.dirty = true;
         const message = error instanceof Error && error.message ? error.message : 'The desktop service did not respond.';
@@ -240,7 +428,11 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     entry.running = false;
   }
 
-  function queueRead(entry: ActiveTranscript) {
+  function queueRead(entry: ActiveTranscript, dirty = true) {
+    if (entry !== selected) return;
+    stopStream(entry, false);
+    if (entry.loading) entry.loading.early = undefined;
+    entry.dirty ||= dirty;
     clearTimeout(entry.timer);
     entry.timer = undefined;
     entry.pending = true;
@@ -248,9 +440,7 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
   }
 
   function refresh() {
-    if (!selected) return;
-    selected.dirty = true;
-    queueRead(selected);
+    if (selected) queueRead(selected);
   }
 
   function invalidateCached(entry: CachedTranscript) {
@@ -279,6 +469,8 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       }
       if (selected) {
         clearTimeout(selected.timer);
+        if (selected.loading) selected.loading.early = undefined;
+        stopStream(selected, true);
         remember(selected);
       }
       if (id === null) {
@@ -288,12 +480,12 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       }
       const read = getCached(id, revision);
       const cached = dropCached(id);
-      selected = {id, revision, sending, read: read ? {...read, revalidating: true} : {id}, checkedAt: cached?.checkedAt ?? 0, turn: cached?.turn,
-        dirty: !read || sending, generation: 0, pending: false, running: false};
-      publish(selected.read);
-      queueRead(selected);
+      const entry: ActiveTranscript = selected = {id, revision, sending, read: read ? {...read, revalidating: true} : {id},
+        checkedAt: cached?.checkedAt ?? 0, turn: cached?.turn, dirty: !read || sending, generation: 0, pending: false, running: false};
+      publish(entry.read);
+      queueRead(entry, false);
     },
-    invalidate({resync, changed, removed}: SessionInvalidation) {
+    invalidate({resync, changed, removed, deltas}: SessionInvalidation) {
       if (resync) {
         for (const entry of cache.values()) invalidateCached(entry);
       } else {
@@ -304,20 +496,27 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       }
       for (const id of removed) dropCached(id);
       if (!selected) return;
-      if (removed.includes(selected.id)) {
-        selected.generation++;
-        selected.turn = undefined;
-        selected.read = {id: selected.id};
-        publish(selected.read);
-        refresh();
+      const entry = selected;
+      if (removed.includes(entry.id)) {
+        entry.generation++;
+        entry.turn = undefined;
+        retireStream(entry, entry.read.data?.stream);
+        stopStream(entry, false);
+        entry.read = {id: entry.id};
+        publish(entry.read);
+        queueRead(entry);
       } else if (resync) {
-        refresh();
-      } else if (changed.includes(selected.id)) {
-        // Coalesce a streaming burst without losing the read after an
-        // invalidation that arrives during an older request.
-        const entry = selected;
-        entry.dirty = true;
-        entry.timer ??= setTimeout(() => queueRead(entry), transcriptCoalesceMs);
+        queueRead(entry);
+      } else if (changed.includes(entry.id) && !receiveDeltas(entry, deltas)) {
+        // Start turns immediately. Keep the existing throttle for tool output
+        // and history-only sources, which still need full projections.
+        const data = entry.read.data;
+        if ((data?.stream !== undefined && data.composerActivity?.kind !== 'tool') || entry.loading?.early) {
+          queueRead(entry);
+        } else {
+          entry.dirty = true;
+          entry.timer ??= setTimeout(() => queueRead(entry), transcriptCoalesceMs);
+        }
       }
     },
   };

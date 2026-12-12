@@ -2,7 +2,7 @@ import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
   type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
-  type TranscriptActivity, type TranscriptActivityPreview, type UnavailableUserTile, type UserTileCatalog,
+  type TranscriptActivity, type TranscriptActivityPreview, type TranscriptDelta, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
@@ -501,16 +501,43 @@ export function parseTileNode(json: string): TileNode {
   return root;
 }
 
+function parseStream(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 128) throw new TypeError('Invalid transcript stream');
+  return value;
+}
+
+function parseDelta(value: unknown): TranscriptDelta {
+  if (!hasExactKeys(value, ['session', 'stream', 'from', 'to', 'id', 'role', 'text'])) {
+    throw new TypeError('Invalid transcript delta');
+  }
+  const {session, stream, from, to, id, role, text} = value;
+  if (typeof from !== 'number' || !Number.isSafeInteger(from) || from < 0 ||
+      typeof to !== 'number' || !Number.isSafeInteger(to) || to <= from || !isNodeId(id) ||
+      (role !== 'assistant' && role !== 'reasoning') || typeof text !== 'string') {
+    throw new TypeError('Invalid transcript delta');
+  }
+  return {session: parseSessionId(session), stream: parseStream(stream), from, to, id, role, text};
+}
+
 export function parseSessionChanges(value: unknown): SessionChanges {
-  if (!hasExactKeys(value, ['cursor', 'resync', 'changed', 'removed'])) {
+  const keys = ['cursor', 'resync', 'changed', 'removed'];
+  if (!hasExactKeys(value, keys) && !hasExactKeys(value, [...keys, 'deltas'])) {
     throw new TypeError('Invalid session changes');
   }
-  const {cursor, resync, changed, removed} = value;
+  const {cursor, resync, changed, removed, deltas} = value;
   if (typeof cursor !== 'string' || !cursor || cursor.length > 128 || typeof resync !== 'boolean' ||
       !Array.isArray(changed) || !Array.isArray(removed)) {
     throw new TypeError('Invalid session changes');
   }
-  return {cursor, resync, changed: changed.map(parseSessionId), removed: removed.map(parseSessionId)};
+  const batch: SessionChanges = {cursor, resync, changed: changed.map(parseSessionId), removed: removed.map(parseSessionId)};
+  if (deltas !== undefined) {
+    if (resync || !Array.isArray(deltas)) throw new TypeError('Invalid session changes');
+    batch.deltas = deltas.map(parseDelta);
+    if (batch.deltas.some(delta => !batch.changed.includes(delta.session) || batch.removed.includes(delta.session))) {
+      throw new TypeError('Invalid transcript delta session');
+    }
+  }
+  return batch;
 }
 
 export function parseSessionRows(json: string): SessionRow[] {
@@ -675,7 +702,7 @@ export function parseTranscript(json: string): Transcript {
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions, cwd, mode, activeTurn, composerActivity, disconnect, commands, todos } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode, activeTurn, composerActivity, disconnect, commands, todos, stream } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
   }
@@ -697,6 +724,7 @@ export function parseTranscript(json: string): Transcript {
   }
 
   return {
+    ...(stream !== undefined && {stream: parseStream(stream)}),
     ...(typeof cwd === 'string' && cwd ? {cwd} : {}),
     ...(typeof mode === 'string' && mode ? {mode} : {}),
     messages: messages.map((message: unknown, index) => {
