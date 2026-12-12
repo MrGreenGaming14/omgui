@@ -32,6 +32,8 @@
 
 A request that needs your input appears as a card in chat. For a tool approval, review the command or change before choosing **Allow once**, **Allow for this session** (only when offered), or **Deny**. You can add a reason when declining. Denying answers the request without authorizing it; it does not undo earlier work or necessarily stop the turn. For plan review, use **Reject** to decline the plan. Questions and forms have their own reply controls.
 
+An approval that names a file shows the exact requested path, including any line range. In **Ask and remember**, the card says whether **Allow for this session** would remember that file, its folder, the exact target or the tool, and the choice is offered only when the harness offers that grant; a card without it asks again on the next request, and **Allow once** covers that call only. If the harness process stops while a card waits, the card settles as cancelled and says why instead of staying answerable.
+
 When a decision card has focus, number keys pick an option and Enter confirms. Esc can deny a focused approval or reject a focused plan; outside a prompt it may close a UI layer or interrupt the turn. If you leave a session running unattended, review **Unattended prompt settings** rather than assuming it will time out. The [permissions guide](permissions.md) explains harness approval modes and other trust boundaries.
 
 ## Agents and Background Jobs

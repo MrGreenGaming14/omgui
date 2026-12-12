@@ -93,6 +93,7 @@ schema! {
         OUTPUT_TOKENS = "output_tokens", CACHE_READ_TOKENS = "cache_read_tokens",
         CACHE_WRITE_TOKENS = "cache_write_tokens", COST = "cost", DURATION_MS = "duration_ms", TOTAL_TOKENS = "total_tokens", CONTEXT_TOKENS = "context_tokens", CONTEXT_WINDOW = "context_window",
         OPTIONS = "options", MULTI = "multi", ANSWER = "answer", BY = "by", REASON = "reason",
+        SESSION_SCOPE = "session_scope",
         CALL = "call", DEFAULT = "default", TIMEOUT_MS = "timeout_ms", REQUEST_ID = "request_id",
         FIELDS = "fields", COMMAND = "command", SESSION = "session", AGENT = "agent",
         EXIT_CODE = "exit_code", STATE = "state", PHASE = "phase", URI = "uri", NAME = "name",
@@ -136,6 +137,7 @@ schema! {
         req KIND: Str(DecisionKind), opt STATUS: Str(DecisionStatus), opt TITLE: Str, opt OPTIONS: List,
         opt MULTI: Bool, opt ANSWER: List, opt BY: Str, opt REASON: Str, opt CALL: Int, opt DEFAULT: List,
         opt TIMEOUT_MS: Int, opt REQUEST_ID: Str, opt FIELDS: Str, opt CREATED: Int, opt ENDED: Int, opt HARNESS: Str,
+        opt SESSION_SCOPE: Str,
     }
     Job = "job" under [Turn, Call, Session] {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
