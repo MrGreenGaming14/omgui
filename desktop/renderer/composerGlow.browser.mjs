@@ -183,7 +183,7 @@ if (process.versions.electron) {
         import {createSpectrum} from './renderer/voicePeer';
         import {ConversationTilesProvider, ConversationTile} from './renderer/Conversation';
         import {createTranscriptStore} from './renderer/transcriptModel';
-        import {createSessionChangeFeed} from './renderer/sessionChanges';
+        import {createSessionChangeFeed, SessionFeed} from './renderer/sessionChanges';
         import {createDraftStore} from './renderer/draftStore';
         import './renderer/workspace.css';
         import './renderer/theme.css';
@@ -242,7 +242,7 @@ if (process.versions.electron) {
           }
           throw Error('Chat did not settle: ' + check + ' ' + document.body.innerText.slice(-250));
         }
-        const changes = createSessionChangeFeed();
+        const changes = createSessionChangeFeed(id => window.omgui.sessionActivity(id));
         const drafts = createDraftStore();
         const id = 'fixture';
         let text = '# Streaming sample\\n\\n' + ('Settled **paragraph** with some text and a link.\\n\\n').repeat(150)
@@ -259,17 +259,18 @@ if (process.versions.electron) {
         const reply = () => query('[data-transcript-message]');
         window.openChat = async () => {
           window.omgui = {
-            async sessionActivity() { return {agents: []}; },
+            async sessionActivity(sessionId) { return {sessionId, waitBlocked: false, nowMs: 0, agents: [], jobs: []}; },
             async voiceAvailable() { return false; },
             async sessionControls() { return {harness: 'omp', bound: true, models: [], roles: [], roleModels: {}, permissions: []}; },
-            watchSessionChanges(listener) { return changes.subscribe(listener); },
             jamReviews() { return new Promise(() => {}); },
           };
           document.querySelector('#root').className = 'chat-content';
           publishGlowSettings({enabled: true, working: true, palette: 'sunset', colors: []}, false);
-          root.render(<ConversationTilesProvider options={options} changes={changes}>
-            <ConversationTile tile="chat" visible={new Set(['chat'])} detached={false} />
-          </ConversationTilesProvider>);
+          root.render(<SessionFeed value={changes}>
+            <ConversationTilesProvider options={options}>
+              <ConversationTile tile="chat" visible={new Set(['chat'])} detached={false} />
+            </ConversationTilesProvider>
+          </SessionFeed>);
           await until(() => reply() && query('[data-activity="thinking"]') && workerFrames.length > 2);
           const canvas = query('.composer-glow');
           thinking = false;

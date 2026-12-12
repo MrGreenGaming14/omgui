@@ -85,9 +85,10 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
   );
 });
 
-function useTranscript(id: string | null, revision: number, sending: boolean, store: TranscriptStore) {
+function useTranscript(id: string | null, revision: number, sending: boolean, store: TranscriptStore,
+  snapshot = store.getSnapshot) {
   const changes = useSessionFeed();
-  const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const selected = useSyncExternalStore(store.subscribe, snapshot);
   useLayoutEffect(() => {
     const unsubscribe = changes.subscribeTranscript(store.invalidate);
     return () => {
@@ -1291,7 +1292,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
 }) {
   const id = agent.childSessionId;
   const [store] = useState(() => createTranscriptStore(id => window.omgui.transcript(id)));
-  const {read: {data, error}, retry} = useTranscript(id, 0, false, store);
+  const {read: {data, error, streamingId}, retry} = useTranscript(id, 0, false, store);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string>();
   const messages = data?.messages;
@@ -1362,7 +1363,7 @@ type ChatProps = {
   retry: () => void;
 };
 
-function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
+function Conversation({options, read, messages: projected, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued, openChildSession} = options;
   const {id, data, error: readFailed} = read;
   const current = useSyncExternalStore(options.transcripts.subscribe, options.transcripts.getSnapshot);
@@ -1532,7 +1533,8 @@ export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile,
 export function ConversationTilesProvider({options, children}: {options: ConversationOptions; children: ReactNode}) {
   const {id, revision, sending, waiting, newSession, focusRequest, editor, answer} = options;
   const {outgoing, clearOutgoing, transcripts} = options;
-  const {read, retry} = useTranscript(id, revision, sending, transcripts);
+  const {read, retry} = useTranscript(id, revision, sending, transcripts,
+    outgoing?.length ? transcripts.getSnapshot : transcripts.getLayoutSnapshot);
   const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const [voiceTranscript] = useState(createVoiceTranscriptStore);
@@ -1639,7 +1641,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
     switch (tile) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
-          messages={projection?.messages ?? data?.messages}
+          messages={projection?.messages}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           voiceTranscript={voiceTranscript}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}

@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {SessionChanges} from '../shared/api';
-import {affectsSessionList, createSessionChangeFeed, type SessionInvalidation} from './sessionChanges';
+import {createSessionChangeFeed, type SessionInvalidation} from './sessionChanges';
 
-test('text batches leave the sidebar alone without swallowing another session’s state change', () => {
+test('text-only IDs do not hide a removal, resync or later structural change from the sidebar', () => {
+  const feed = createSessionChangeFeed(async () => assert.fail());
+  const updates: SessionInvalidation[] = [];
+  feed.subscribe(change => updates.push(change));
   const batch: SessionInvalidation = {resync: false, removed: [], changed: ['a'], deltas: [
     {session: 'a', stream: 'live', from: 0, to: 1, role: 'assistant', text: 'answer', id: 'reply'},
   ]};
-  assert.equal(affectsSessionList(batch), false);
-  assert.equal(affectsSessionList({...batch, changed: ['a', 'b']}), true);
-  assert.equal(affectsSessionList({...batch, removed: ['b']}), true);
-  assert.equal(affectsSessionList({...batch, resync: true}), true);
-  assert.equal(affectsSessionList({...batch, deltas: undefined}), true);
+  feed.publish(batch);
+  feed.publish({...batch, removed: ['b']});
+  feed.publish({...batch, resync: true});
+  feed.publish({resync: false, removed: [], changed: ['a']});
+  assert.deepEqual(updates, [
+    {resync: false, removed: ['b'], changed: []},
+    {resync: true, removed: [], changed: []},
+    {resync: false, removed: [], changed: ['a']},
+  ]);
 });
 
 test('the fallback resyncs during outages and stops after the feed recovers', t => {
