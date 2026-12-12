@@ -10,15 +10,18 @@ const loadCatalog = () => window.omgui.modelsCatalog();
 const emptyRules: ManagedRules = {kind: 'managed', name: '', description: '', allowed: [], disallowed: [], notes: '', routing: [], steps: [], blocks: []};
 const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};
 
+async function readAgents(session: string | null) {
+  const {agents} = await window.omgui.agentDefinitions({session, projectToken: null});
+  const enabled = new Map<string, boolean>();
+  for (const agent of agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
+  return enabled;
+}
+
 type Access = 'allow' | 'disallow' | '';
-function ManagedFields({rules, session, update}: {rules: ManagedRules; session: string | null; update: (value: ManagedRules) => void}) {
+function ManagedFields({rules, loadAgents, update}: {
+  rules: ManagedRules; loadAgents: () => Promise<Map<string, boolean>> | undefined; update: (value: ManagedRules) => void;
+}) {
   const routing = useRef<HTMLFieldSetElement>(null);
-  const loadAgents = useCallback(async () => {
-    const {agents} = await window.omgui.agentDefinitions({session, projectToken: null});
-    const enabled = new Map<string, boolean>();
-    for (const agent of agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
-    return enabled;
-  }, [session]);
   const {value: agents, error, reload} = useDomainResource(loadAgents, routing);
   // Rules still need to show names that have since been removed from the agent directory.
   const names = new Set(agents?.keys());
@@ -103,6 +106,15 @@ export function WorkflowsScreen(target: SessionTarget) {
   const screen = useRef<HTMLElement>(null);
   const definitions = useDomainResource(loadWorkflows, screen);
   const catalog = useDomainResource(loadCatalog);
+  const {session} = target;
+  const pendingAgents = useRef<Set<string | null> | null>(null);
+  const loadAgents = useCallback(() => {
+    // A remounted form waits for a fresh poll rather than joining an obsolete read.
+    const pending = pendingAgents.current ??= new Set();
+    if (pending.has(session)) return;
+    pending.add(session);
+    return readAgents(session).finally(() => pending.delete(session));
+  }, [session]);
   const selectorsId = useId();
   const apply = useApplyModel(target);
   const [editor, setEditor] = useState<{revision: string; previousRole: string | null; draft: Workflow; models: string}>();
@@ -176,7 +188,7 @@ export function WorkflowsScreen(target: SessionTarget) {
             {catalog.value?.models.map(model => <option value={model.selector} key={model.selector} />)}
           </datalist>
           {draft.rules.kind === 'managed' ?
-            <ManagedFields rules={draft.rules} session={target.session} update={rules => update({...draft, rules})} />
+            <ManagedFields rules={draft.rules} loadAgents={loadAgents} update={rules => update({...draft, rules})} />
             : draft.rules.kind === 'none' ? <Text type="supporting">No RULES.md section for this role.</Text>
             : <label>Rules Markdown<textarea rows={8} value={draft.rules.text} onChange={event => {
               if (draft.rules.kind === 'external' || draft.rules.kind === 'handWritten') update({...draft, rules: {...draft.rules, text: event.currentTarget.value}});

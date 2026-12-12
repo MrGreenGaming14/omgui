@@ -9,7 +9,7 @@ export type SessionTarget = {session: string | null; harness: string | null; pro
 const POLL_MS = 1_500;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
-export function useDomainResource<T>(load: () => Promise<T>, poll: boolean | RefObject<HTMLElement | null> = false, stamp?: () => Promise<string>) {
+export function useDomainResource<T>(load: () => Promise<T> | undefined, poll: boolean | RefObject<HTMLElement | null> = false, stamp?: () => Promise<string>) {
   const [state, setState] = useState<{load: typeof load; value?: T; error?: string}>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -27,7 +27,9 @@ export function useDomainResource<T>(load: () => Promise<T>, poll: boolean | Ref
       const started = generation.current;
       try {
         if (background && stamp && revision.current === await stamp()) return;
-        const next = await load();
+        const request = load();
+        if (!request) return; // Another reader is still busy; leave the current value and error alone.
+        const next = await request;
         if (!active || started !== generation.current) return;
         if (stamp && next && typeof next === 'object' && 'revision' in next && typeof next.revision === 'string') revision.current = next.revision;
         setState({load, value: next});

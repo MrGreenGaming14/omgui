@@ -285,7 +285,17 @@ if (process.versions.electron) {
       until(() => $('#tile [role=status]')?.textContent === 'Model role saved.')`);
     assert.deepEqual(await run('role.candidates'), ['test/large']);
 
-    await run(`workflows('first'); until(() => remoteButton('Edit RAW') && $('#preview select'))`);
+    await run(`workflows('first'); until(() => remoteButton('Edit RAW') && agentReads > 0)`);
+    for (let i = 0; i < 2; i++) {
+      await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea[rows]'))`);
+      await run(`remoteButton('Edit ROUTE').click(); until(() => $('#preview select'))`);
+    }
+    await run('settle()');
+    assert.equal(await run('agentReads'), 1, 'same-session returns cannot overlap a pending listing');
+    await run(`firstListing.resolve({agents:[{name:'obsolete', enabled:true}]}); window.firstListing = null; settle()`);
+    assert.doesNotMatch(await run(`$('#preview').innerText`), /obsolete/);
+    await run('freshListing.promise');
+    await run(`until(() => $('#preview').innerText.includes('after-rename'))`);
     await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea[rows]'))`);
     const external = await run('agentReads');
     await run(`workflows('elsewhere'); window.workflowPoll = Promise.withResolvers(); workflowPoll.promise`);
@@ -428,6 +438,8 @@ if (process.versions.electron) {
             notes: () => <NotesPanel project="project" />}, {get: (tiles, tile) => tiles[tile] ?? (() => null)})} />));
         const preview = createRoot($('#preview'));
         window.agentReads = 0;
+        window.firstListing = Promise.withResolvers();
+        window.freshListing = Promise.withResolvers();
         window.slowAgents = Promise.withResolvers();
         window.workflows = session => edit(() => preview.render(<WorkflowsScreen session={session} harness="omp"/>));
         window.roleReads = 0;
@@ -460,6 +472,11 @@ if (process.versions.electron) {
           },
           async agentDefinitions({session}) {
             window.agentReads++;
+            if (session === 'first') {
+              if (window.firstListing) return window.firstListing.promise;
+              window.freshListing.resolve();
+              return {agents:[{name:'after-rename', enabled:true}]};
+            }
             if (session === 'slow') return window.slowAgents.promise;
             if (session === 'failed') throw Error('listing unavailable');
             if (document.hidden && window.child && !child.closed && !child.document.hidden) {
