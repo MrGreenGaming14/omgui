@@ -180,6 +180,7 @@ fn scan<T>(
     agent_dir: &Path,
     project: Option<&Path>,
     listing: &mut Listing<T>,
+    mut include: impl FnMut(&Path) -> bool,
     mut visit: impl FnMut(Candidate, std::fs::Metadata, &mut Listing<T>),
 ) -> bool {
     let mut complete = true;
@@ -200,6 +201,7 @@ fn scan<T>(
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
             let enabled = name.ends_with(".md");
             if !(enabled || name.ends_with(".md.disabled")) { continue }
+            if !include(&path) { continue }
             let Ok(meta) = path.symlink_metadata() else { complete = false; continue };
             if meta.is_file() { visit(Candidate { path, source, enabled }, meta, listing); }
         }
@@ -207,9 +209,22 @@ fn scan<T>(
     complete
 }
 
+/// Resolve an opaque selection against the same roots and filenames as the editor.
+/// Siblings need neither metadata nor a place in a sorted snapshot.
+pub fn find_path(agent_dir: &Path, project: Option<&Path>, mut matches: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
+    let mut listing = Listing::default();
+    let mut matched = false;
+    scan(agent_dir, project, &mut listing, |path| {
+        if matched { return false }
+        matched = matches(path);
+        matched
+    }, |file, _, (paths, _)| paths.push(file.path));
+    listing.0.pop()
+}
+
 pub fn list(agent_dir: &Path, project: Option<&Path>) -> Listing<AgentFile> {
     let mut listing = Listing::default();
-    scan(agent_dir, project, &mut listing, |candidate, _, (files, broken)| {
+    scan(agent_dir, project, &mut listing, |_| true, |candidate, _, (files, broken)| {
         let Candidate { path, source, enabled } = candidate;
         match read(&path).and_then(|text| parse(&text)) {
             Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
@@ -229,7 +244,7 @@ pub struct Discovery {
 pub fn discover(agent_dir: &Path, project: Option<&Path>) -> Discovery {
     let mut entries = Vec::new();
     let mut listing = Listing::default();
-    let complete = scan(agent_dir, project, &mut listing, |file, meta, _| entries.push((file, meta)));
+    let complete = scan(agent_dir, project, &mut listing, |_| true, |file, meta, _| entries.push((file, meta)));
     entries.sort_unstable_by(|a, b| a.0.path.cmp(&b.0.path));
     Discovery { entries, listing, complete }
 }

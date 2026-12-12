@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -119,9 +119,46 @@ test('template details and saves require the chosen file and prompt revision, no
     draft: {...copy.draft, body: 'Later\n'}})));
   assert.equal(saved.draft.body, 'Later\n');
   assert.equal(saved.listing.agents.some(row => 'body' in row), false);
+  const replace = {kind: 'save', base: null, template: null, replace: updated, draft};
+  await writeFile(local, text('External'));
+  await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(replace)), /Changed on disk/);
+  assert.equal(await readFile(local, 'utf8'), text('External'));
+  await writeFile(local, text('Later'));
   await rename(local, `${local}.bak`);
+  await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(replace)), /Changed on disk/);
+  assert.equal(await readFile(user, 'utf8'), text('User'));
   await symlink(`${local}.bak`, local);
   await assert.rejects(read(updated), /Changed on disk/);
+});
+
+test('draft lookup keeps listing problems separate from selected file errors', unsupported, async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const project = join(dir, 'project');
+  const agents = join(project, '.omp', 'agents');
+  const user = join(agentDir, 'agents', 'selected.md');
+  await mkdir(agents, {recursive: true});
+  await writeFile(join(agents, 'broken.md'), 'broken');
+  await writeFile(user, '---\nname: scout\n---\nOriginal');
+  const list = async () => JSON.parse(await native.agentDefinitions(data, project));
+  const {agents: [{id, revision}], problems} = await list();
+  const read = () => native.agentDefinitionDraft(data, project, JSON.stringify({id, revision})).then(JSON.parse);
+  assert.match(problems[0], /broken\.md.*first line/);
+  assert.equal((await read()).body, 'Original');
+  await writeFile(user, 'broken');
+  await assert.rejects(read(), /Parse agent definition:.*first line/);
+  await writeFile(user, Buffer.from([0xff]));
+  await assert.rejects(read(), /Read agent definition:.*UTF-8/);
+  if (process.getuid() === 0) return;
+  await chmod(agents, 0);
+  try {
+    await assert.rejects(read(), /Changed on disk/);
+    await writeFile(user, '---\nname: scout\n---\nOriginal');
+    const [draft, listing] = await Promise.all([read(), list()]);
+    assert.equal(draft.body, 'Original');
+    assert.ok(listing.problems[0].startsWith(`${agents}: `));
+  } finally {
+    await chmod(agents, 0o700);
+  }
 });
 
 test('workflow routing validates both roots without returning prompt bodies or editor revisions', unsupported, async t => {
