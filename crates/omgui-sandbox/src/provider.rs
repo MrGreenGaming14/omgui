@@ -1,5 +1,5 @@
 use omgui_settings::app::SandboxSettings;
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::{NoWindow, run_checked, shell_quote, which};
 use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
@@ -14,9 +14,13 @@ use Availability::*;
 
 pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "real_provider_tests.rs"]
 mod real_provider_tests;
+
+#[cfg(test)]
+#[path = "docker_tests.rs"]
+mod docker_tests;
 
 omgui_util::str_enum! {
     pub SandboxKind { Local => "local", Docker => "docker", Firecracker => "firecracker", Vm => "vm", Ssh => "ssh", Peer => "peer" }
@@ -172,7 +176,10 @@ pub(crate) fn now<T: Send + 'static>(value: T) -> Fut<T> { Box::pin(std::future:
 
 const NO_STUB: &str = "omgui-sandbox-stub was not found next to the app or on PATH (set OMGUI_SANDBOX_STUB)";
 const NO_SH: &str = "Git for Windows (sh.exe) was not found; sandbox file sync and file tools need it";
-const REMOTE_STUB_UNSUPPORTED: &str = "the sandbox stub on Windows runs only on the local provider";
+const REMOTE_STUB_UNSUPPORTED: &str = "the native Windows sandbox stub cannot run on an SSH host";
+const DOCKER_HOST_SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
+const LINUX_STUB: &str = "omgui-sandbox-stub-linux";
+const NO_LINUX_STUB: &str = "Linux sandbox stub missing: install omgui-sandbox-stub-linux beside the app or set OMGUI_SANDBOX_STUB_LINUX";
 
 static PROVIDERS: &[Provider] = &[
     Provider {
@@ -188,7 +195,7 @@ static PROVIDERS: &[Provider] = &[
     },
     Provider {
         kind: SandboxKind::Docker,
-        offered: |m| cfg!(target_os = "linux") && which("docker").is_some() && m.stub.is_some(),
+        offered: |m| DOCKER_HOST_SUPPORTED && which("docker").is_some() && docker_stub(m).is_ok(),
         describe: |m| {
             let network = if m.config.docker_network { "on" } else { "off" };
             format!("a Docker container (default image {}; network {network})", m.config.docker_image)
@@ -302,6 +309,66 @@ async fn local_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
 
 const MOUNTED_STUB: &str = "/opt/omgui/omgui-sandbox-stub";
 
+fn docker_stub(machine: &Machine) -> Result<PathBuf> {
+    if !cfg!(windows) { return stub(machine); }
+    windows_docker_stub(std::env::var_os("OMGUI_SANDBOX_STUB_LINUX").map(PathBuf::from), std::env::current_exe)
+}
+
+fn windows_docker_stub(override_path: Option<PathBuf>, executable: impl FnOnce() -> std::io::Result<PathBuf>) -> Result<PathBuf> {
+    // Do not use `which`: Windows executable lookup can select the native .exe.
+    let path = override_path.or_else(|| executable().ok().map(|path| path.with_file_name(LINUX_STUB)))
+        .ok_or_else(|| Error::new(Errc::NotFound, NO_LINUX_STUB))?;
+    if !path.is_absolute() {
+        return fail(Errc::InvalidArgument, "OMGUI_SANDBOX_STUB_LINUX must be an absolute path");
+    }
+    if !path.is_file() {
+        return fail(Errc::NotFound, format!("{NO_LINUX_STUB} ({})", path.display()));
+    }
+    Ok(path)
+}
+
+fn docker_mount(stub: &Path, windows: bool) -> Result<String> {
+    let source = stub.to_str().ok_or_else(|| Error::new(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
+    // docker.exe accepts native drive paths, not Win32 verbatim prefixes.
+    // Docker Desktop cannot reliably share a UNC file with its Linux VM.
+    let source = if windows {
+        let path = source.strip_prefix(r"\\?\").unwrap_or(source);
+        if !matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()) {
+            return fail(Errc::Unsupported, "Docker Desktop needs the Linux stub on a local drive, not a UNC share; set OMGUI_SANDBOX_STUB_LINUX");
+        }
+        path
+    } else { source };
+    // --mount uses CSV fields even when passed as a single argv entry.
+    let source = if source.contains('"') { std::borrow::Cow::Owned(source.replace('"', "\"\"")) } else { std::borrow::Cow::Borrowed(source) };
+    Ok(format!("type=bind,\"src={source}\",dst={MOUNTED_STUB},readonly"))
+}
+
+fn linux_stub_mount(stub: &Path) -> Result<String> {
+    let path = omgui_util::fs::canonicalize(stub)?;
+    let mount = docker_mount(&path, cfg!(windows))?;
+    if cfg!(windows) { validate_windows_docker_stub(&path)?; }
+    Ok(mount)
+}
+
+fn validate_windows_docker_stub(path: &Path) -> Result<()> {
+    use std::io::{ErrorKind, Read};
+    let mut header = [0; 64];
+    let mut file = std::fs::File::open(path).with_context(|| format!("Cannot open Linux sandbox stub {}", path.display()))?;
+    match file.read_exact(&mut header) {
+        Ok(()) if &header[..7] == b"\x7fELF\x02\x01\x01"
+            && matches!(header[7], 0 | 3) // System V or Linux ABI
+            && matches!(header[16..18], [2 | 3, 0]) // executable or position-independent executable
+            && header[18..20] == [62, 0] // x86-64
+            && header[20..24] == [1, 0, 0, 0]
+            && header[24..32] != [0; 8] => return Ok(()),
+        Err(error) if error.kind() != ErrorKind::UnexpectedEof => {
+            return Err(error).with_context(|| format!("Cannot read Linux sandbox stub {}", path.display()));
+        }
+        _ => {}
+    }
+    fail(Errc::Unsupported, format!("Linux sandbox stub {} must be an x86-64 Linux ELF executable, not omgui-sandbox-stub.exe; check OMGUI_SANDBOX_STUB_LINUX", path.display()))
+}
+
 const CLIENT_ENV: &[&str] = &[
     "PATH", "HOME", "XDG_RUNTIME_DIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
     "SystemRoot", "windir", "ComSpec", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles",
@@ -338,13 +405,30 @@ async fn docker_endpoint(program: &Path) -> Result<String> {
     } else {
         docker_cli(program, &["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]).await?.trim().to_owned()
     };
-    if endpoint.strip_prefix("unix://").is_some_and(|path| Path::new(path).is_absolute()) { Ok(endpoint) }
-    else { fail(Errc::Unsupported, "use a local Docker Unix socket; sandbox bind mounts cannot use a remote context") }
+    validate_docker_endpoint(&endpoint, cfg!(windows))?;
+    Ok(endpoint)
+}
+
+fn validate_docker_endpoint(endpoint: &str, windows: bool) -> Result<()> {
+    if windows {
+        if local_docker_pipe(endpoint) { Ok(()) }
+        else { fail(Errc::Unsupported, "select a local Docker Desktop named pipe; sandbox bind mounts cannot use a remote context") }
+    } else if endpoint.strip_prefix("unix://").is_some_and(|path| Path::new(path).is_absolute()) {
+        Ok(())
+    } else {
+        fail(Errc::Unsupported, "use a local Docker Unix socket; sandbox bind mounts cannot use a remote context")
+    }
+}
+
+fn local_docker_pipe(endpoint: &str) -> bool {
+    endpoint.strip_prefix("npipe:////./pipe/").is_some_and(|name| {
+        !name.is_empty() && !matches!(name, "." | "..") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
 }
 
 fn docker_cmd(program: &Path, endpoint: &str) -> std::process::Command {
     let mut command = docker(program);
-    command.env_remove("DOCKER_CONTEXT").args(["--host", endpoint]);
+    command.env_remove("DOCKER_CONTEXT").env_remove("DOCKER_HOST").args(["--host", endpoint]);
     command
 }
 
@@ -352,21 +436,42 @@ fn valid_image(image: &str) -> bool {
     !image.is_empty() && !image.starts_with('-') && !image.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+fn docker_platform(info: Result<String>, windows: bool, arch: &str) -> Result<&'static str> {
+    let platform = info.map_err(|error| {
+        if windows { Error::new(Errc::Io, format!("Docker engine is not running or unreachable; start Docker Desktop and check its local context: {error}")) } else { error }
+    })?;
+    let platform = platform.trim();
+    if windows && platform.split_whitespace().next() == Some("windows") {
+        return fail(Errc::Unsupported, "Docker Desktop is running Windows containers; switch to Linux containers");
+    }
+    match (if windows { "x86_64" } else { arch }, platform) {
+        ("aarch64", "linux aarch64" | "linux arm64") => Ok("linux/arm64"),
+        ("x86_64", "linux x86_64" | "linux amd64") => Ok("linux/amd64"),
+        _ if windows => fail(Errc::Unsupported, format!("Docker Desktop reports {platform}; the Linux sandbox stub requires a Linux x86-64 daemon (linux/amd64)")),
+        _ => fail(Errc::Unsupported, format!("Docker reports {platform}; the Linux sandbox stub needs a matching native daemon")),
+    }
+}
+
+async fn docker_engine(program: &Path, endpoint: &str) -> Result<&'static str> {
+    let mut info = Command::from(docker_cmd(program, endpoint));
+    info.args(["info", "--format", "{{.OSType}} {{.Architecture}}"]);
+    docker_platform(bounded_command(info, "Docker daemon").await, cfg!(windows), std::env::consts::ARCH)
+}
+
 async fn docker_probe(m: Machine) -> (Availability, String) {
-    if !cfg!(target_os = "linux") { return (Unavailable, "Docker sandboxes currently need a Linux host and a native Linux stub".into()); }
-    let Some(program) = which("docker") else { return (Unavailable, "Docker is not installed".into()) };
-    if m.stub.as_ref().is_none_or(|stub| !omgui_util::exec::is_executable(stub)) { return (Unavailable, NO_STUB.into()); }
+    if !DOCKER_HOST_SUPPORTED { return (Unavailable, "Docker sandboxes need Linux or Docker Desktop on Windows".into()); }
+    let Some(program) = which("docker") else {
+        let message = if cfg!(windows) { "Docker CLI not found; install Docker Desktop and put docker.exe on PATH" } else { "Docker is not installed" };
+        return (Unavailable, message.into());
+    };
+    if !cfg!(windows) && !m.stub.as_deref().is_some_and(omgui_util::exec::is_executable) {
+        return (Unavailable, NO_STUB.into());
+    }
     if !valid_image(&m.config.docker_image) { return (NotConfigured, "Set a valid Docker image name".into()); }
     let check = async {
         let endpoint = docker_endpoint(&program).await?;
-        let mut info = Command::from(docker_cmd(&program, &endpoint));
-        info.args(["info", "--format", "{{.OSType}} {{.Architecture}}"]);
-        let platform = bounded_command(info, "Docker daemon").await?;
-        let expected = match (std::env::consts::ARCH, platform.trim()) {
-            ("aarch64", "linux aarch64" | "linux arm64") => "linux/arm64",
-            ("x86_64", "linux x86_64" | "linux amd64") => "linux/amd64",
-            _ => return Ok((Unavailable, format!("Docker reports {}; the Linux sandbox stub needs a matching native daemon", platform.trim()))),
-        };
+        let expected = docker_engine(&program, &endpoint).await?;
+        if cfg!(windows) { linux_stub_mount(&docker_stub(&m)?)?; }
         let mut image = Command::from(docker_cmd(&program, &endpoint));
         image.args(["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", "--", &m.config.docker_image]);
         Ok(match bounded_command(image, "Docker image inspect").await {
@@ -405,19 +510,12 @@ async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
     }).await.unwrap_or_else(|_| fail(Errc::Io, format!("could not confirm Docker container {id} was removed within 5 s")))
 }
 
-async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
-    if !cfg!(target_os = "linux") { return fail(Errc::Unsupported, "Docker sandboxes need a Linux host"); }
-    let (program, stub) = (program("docker")?, stub(&m)?);
-    let endpoint = docker_endpoint(&program).await?;
-    let mut cmd = docker_cmd(&program, &endpoint);
-    let network = if spec.options.network.unwrap_or(m.config.docker_network) { "bridge" } else { "none" };
-    let stub = omgui_util::fs::canonicalize(stub)?;
-    let source = stub.to_str().ok_or_else(|| Error::new(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
+fn docker_create(cmd: &mut std::process::Command, config: &SandboxSettings, spec: &SandboxSpec, mount: &str) -> Result<()> {
+    // A task can decline network access, but cannot override the user's denial.
+    let network = if config.docker_network && spec.options.network != Some(false) { "bridge" } else { "none" };
     // The stub is the only host mount. Copy project files over its protocol, including
-    // when the app can read an ovnfs mount that the Docker daemon cannot access.
-    let mount = format!("type=bind,\"src={}\",dst={MOUNTED_STUB},readonly", source.replace('"', "\"\""));
-    cmd.args(["create", "--pull=never", "--rm", "-i", "--name", &spec.name, "--network", network, "--workdir", "/workspace", "--mount"])
-        .arg(mount);
+    // workspaces on UNC shares or ovnfs mounts the daemon cannot access.
+    cmd.args(["create", "--pull=never", "--rm", "-i", "--name", &spec.name, "--network", network, "--workdir", "/workspace", "--mount", mount]);
     if let Some(memory) = spec.options.memory_mib {
         cmd.arg("--memory").arg(format!("{memory}m"));
     }
@@ -433,9 +531,19 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     for (key, value) in &spec.env {
         cmd.arg("--env").arg(format!("{key}={value}"));
     }
-    let image = spec.options.image.as_deref().unwrap_or(&m.config.docker_image);
+    let image = spec.options.image.as_deref().unwrap_or(&config.docker_image);
     if !valid_image(image) { return fail(Errc::InvalidArgument, "invalid Docker image name"); }
     cmd.args(["--entrypoint", MOUNTED_STUB, "--", image, "/workspace"]);
+    Ok(())
+}
+
+async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
+    if !DOCKER_HOST_SUPPORTED { return fail(Errc::Unsupported, "Docker sandboxes need Linux or Docker Desktop on Windows"); }
+    let program = program("docker")?;
+    let endpoint = docker_endpoint(&program).await?;
+    if cfg!(windows) { docker_engine(&program, &endpoint).await?; }
+    let mut cmd = docker_cmd(&program, &endpoint);
+    docker_create(&mut cmd, &m.config, &spec, &linux_stub_mount(&docker_stub(&m)?)?)?;
     // Keep creation supervised if the awaiting tool call drops. A successful result no
     // longer held by a caller is dropped, triggering the same cleanup as an interrupted run.
     tokio::spawn(async move {

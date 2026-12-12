@@ -93,7 +93,7 @@ Use PowerShell, `curl.exe`, and `tar.exe`.
         tar.exe -xzf $asset -C app
         if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed' }
         Set-Location -LiteralPath app
-        foreach ($file in @('omgui.exe', 'omgui-sandbox-stub.exe', 'omgui-netd.exe')) {
+        foreach ($file in @('omgui.exe', 'omgui-sandbox-stub.exe', 'omgui-sandbox-stub-linux', 'omgui-netd.exe')) {
             $item = Get-Item -LiteralPath $file
             if ($item.PSIsContainer -or $item.Length -eq 0) { throw "Invalid archive entry: $file" }
         }
@@ -105,6 +105,8 @@ Use PowerShell, `curl.exe`, and `tar.exe`.
 ```
 
 Keep the entire `app` directory intact. Electron releases include `omgui-bridge`, resources, and Electron runtime files alongside the launcher and the original companions. To move or replace the app, move or replace the complete directory. See [Updates and recovery](updates.md) for an existing installation and [Data and configuration](data.md) for what lives outside the app directory.
+
+The Windows archive also includes the Linux guest stub for the optional [Docker Desktop sandbox](user-guide.md#docker-sandboxes-on-windows). Keep it next to `omgui.exe`; it does not replace the native `omgui-sandbox-stub.exe`.
 
 On Windows, the app sets the AppUserModelID `MrGreenGaming14.OMGUI` for every channel and does not change it between versions. A pin created from the running window of this build points at the launcher you started, not at a versioned update folder, and uses the OMP icon. Pins or Start-menu shortcuts created before this version, or created in Explorer, do not pick that up: recreate them by pinning the running window again, or set `System.AppUserModel.ID` on them to that exact value. The `omgui.exe` file icon itself stays Electron's until the release pipeline embeds the OMP icon.
 
@@ -148,6 +150,7 @@ Install [Git for Windows](https://gitforwindows.org/) and [Visual Studio Build T
   set -euo pipefail
   git clone https://github.com/MrGreenGaming14/omgui.git
   cd omgui
+  rustup target add x86_64-unknown-linux-musl
   npm ci --prefix desktop
   bash scripts/stage-release.sh
   mkdir app
@@ -155,5 +158,7 @@ Install [Git for Windows](https://gitforwindows.org/) and [Visual Studio Build T
   ./app/omgui.exe
 )
 ```
+
+The extra Rust target builds the Docker guest companion; neither Docker Desktop nor a running daemon is needed to stage the archive.
 
 Next: [open a project and start your first chat](first-run.md). If no window opens, see [Troubleshooting](troubleshooting.md).

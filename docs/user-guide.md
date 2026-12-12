@@ -255,10 +255,20 @@ Open **Show tools** or **Configs → Tools & MCP**. The page has five sections w
 Open the Electron **Sandbox** tile to configure providers, check their prerequisites, and review recent `sandbox_task` results. The tool is available to eligible local, top-level omp sessions in **Full access** using an omp version that supports restricted workers. The agent chooses one of the providers that passed its launch checks. Save changes and start or reconnect the session to pick up the new settings. The desktop refuses worker approval requests and does not offer SSH or peer sandboxes.
 
 - **Local** runs commands on this machine without an OS sandbox.
-- **Docker** needs a local Linux daemon, the sandbox stub, and a compatible image already in the daemon's image store. Use a trusted image that can run the stub and includes `/bin/sh` and `tar`. Network access is off unless you enable it in the Sandbox tile.
+- **Docker** needs a local Linux Docker Engine or Docker Desktop in Linux-containers mode on Windows x64. Configure a trusted, compatible Linux image already in that engine's local image store. The image must provide `/bin/sh`, `cat`, `tar`, and a writable container workspace. OMGUI never pulls images for sandbox tasks. **Containers may use the network** is off by default; desktop sessions follow the saved setting. A caller allowed to supply task options can opt out with `options.network: false`, but cannot turn networking on when the saved setting is off.
 - **QEMU** uses a raw x86-64 Linux guest disk and, optionally, a separate Linux kernel. **Firecracker** uses a Linux x86-64 host with KVM, a guest kernel, and a raw root filesystem. Supply trusted guest files with absolute paths. Each guest must start the matching sandbox stub on its first serial port; no guest or hypervisor is downloaded automatically. The desktop configures neither VM with network access. A provider's prerequisite check does not boot the guest.
 
 Request **isolation** in the task to work in a separate Git checkout and return a patch. On Linux or macOS, OMGUI prefers an installed [ovnfs](https://github.com/stencil-hq/ovnfs) when creating the checkout. An ovnfs mount failure stops the run; without ovnfs, OMGUI uses a Git worktree or clone. Review the result in **Sandbox**, then choose **Apply patch** to change the original checkout. Without change isolation, successful Docker and VM changes are copied back to the workspace and Local commands use it directly. Closing the parent session cancels its worker runs; it does not undo changes already made without isolation.
+
+### Docker sandboxes on Windows
+
+Start Docker Desktop with its WSL 2 backend, switch to **Linux containers**, and make sure `docker.exe` is on the app's `PATH`. Select a local Docker Desktop context (normally `desktop-linux`); OMGUI does not use Docker endpoints over TCP, SSH, or a remote named pipe. In **Sandbox**, point Docker at an image for `linux/amd64` that is already available on that engine. The prerequisite check reports if the selected engine is unreachable, is serving Windows containers, or the Linux stub is missing or the wrong format. **Ready** does not start a container.
+
+Windows releases include `omgui-sandbox-stub-linux` next to `omgui.exe`. For a source build or custom guest stub, set `OMGUI_SANDBOX_STUB_LINUX` to the absolute file path of a compatible x86-64 Linux ELF executable and restart the app. Prefer the statically linked musl build. Do not point it at `omgui-sandbox-stub.exe`; `OMGUI_SANDBOX_STUB` remains the native stub override. A set Linux override replaces the bundled path, even if it is invalid.
+
+Keep the Linux stub on a local drive accessible to Docker Desktop. Drive letters and spaces in the stub path work; a UNC stub path such as `\\server\share\omgui-sandbox-stub-linux` is not supported. The project itself **can** be on a UNC share accessible to your Windows account: OMGUI copies it into the container, rather than asking Docker to mount the host project. The [workspace copy limits](permissions.md#sandboxing-change-isolation-vs-os-sandbox) still apply.
+
+For manual test prerequisites and an opt-in sync timing check, see the [release runbook](release-runbook.md#docker-sandbox-checks).
 
 ## Accessibility limits
 
