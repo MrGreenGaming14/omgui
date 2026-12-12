@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 
+from ci_integrations import build_dependencies
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'desktop/native'
@@ -80,19 +82,10 @@ def dependency_reason(paths, metadata):
     root = Path(metadata['workspace_root'])
     packages = {Path(pkg['manifest_path']).parent: pkg for pkg in metadata['packages']}
     addon = root / 'crates/omgui-app-node'
-    chains = {addon: 'omgui-app-node'}
-    pending = [addon]
-    while pending:
-        directory = pending.pop()
-        if directory not in packages:
-            return f'Unmapped addon dependency: {directory}'
-        for dep in packages[directory]['dependencies']:
-            if dep['kind'] == 'dev' or not dep.get('path'):
-                continue
-            child = Path(dep['path'])
-            if child not in chains:
-                chains[child] = f"{dep['name']} → {chains[directory]}"
-                pending.append(child)
+    try:
+        chains = build_dependencies(packages, addon)
+    except KeyError as missing:
+        return f'Unmapped addon dependency: {missing.args[0]}'
     for path in paths:
         source = root / path
         owner = next((p for p in source.parents if p in packages), None)
