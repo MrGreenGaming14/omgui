@@ -403,13 +403,13 @@ export function ProjectsScreen({
                 <Text type="supporting" color="secondary" wordBreak="break-all">
                   {overview.cwd ?? 'No folder'} · {sessionCountLabel(overview.sessions.length)}
                 </Text>
-                <Button
+                {window.omgui.webAccess && <Button
                   label={overview.cwd ? 'Change folder…' : 'Set folder…'}
                   size="sm"
                   variant="ghost"
                   isLoading={changingFolder}
                   onClick={() => void handleChangeFolder(projectName)}
-                />
+                />}
               </HStack>
             )}
           </VStack>
@@ -666,7 +666,7 @@ export function ProjectsScreen({
           <Badge label={projects.length} />
         </HStack>
         <HStack gap={2} align="center" wrap="wrap">
-          <Button label="New project" size="sm" variant="primary" onClick={startNewProject} />
+          {window.omgui.webAccess && <Button label="New project" size="sm" variant="primary" onClick={startNewProject} />}
           <Button label="Refresh" size="sm" variant="ghost" isLoading={listLoading} onClick={() => void loadProjects()} />
         </HStack>
       </HStack>
@@ -700,6 +700,7 @@ export function ProjectsScreen({
             return (
               <ListItem
                 key={project.name}
+                className="project-summary-row"
                 label={
                   <HStack gap={2} align="center">
                     <Text weight="semibold">{project.name}</Text>

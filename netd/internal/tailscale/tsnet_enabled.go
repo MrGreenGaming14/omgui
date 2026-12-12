@@ -17,6 +17,8 @@ import (
 	"tailscale.com/tsnet"
 )
 
+const builtinSupported = true
+
 type tsnetBackend struct {
 	*tsnet.Server
 	client atomic.Pointer[local.Client]

@@ -43,6 +43,7 @@ import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
 import {ProcessManagerTile} from './ProcessManagerTile';
 import {SurfacesTile} from './SurfacesTile';
+import {MobileNav} from './MobileNav';
 import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
 import {PeersTile} from './PeersPanel';
@@ -131,6 +132,7 @@ export function Workspace() {
   const [picker, setPicker] = useState(false);
   const [page, setPage] = useState<WorkspacePage | null>(null);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
   const workspacePage = useRef<HTMLDialogElement>(null);
   const sessionsPicker = useRef<HTMLDialogElement>(null);
   // Settings registers while open, so anything that would replace it asks first about unapplied input.
@@ -286,6 +288,19 @@ export function Workspace() {
   }, [tileCatalog.status, retryTiles]);
 
   useEffect(() => {
+    if (!window.omgui.webAccess) {
+      const refresh = () => { if (document.visibilityState === 'visible') void reloadTiles().catch(() => {}); };
+      refresh();
+      window.addEventListener('omgui-workspace-changed', refresh);
+      window.addEventListener('focus', refresh);
+      document.addEventListener('visibilitychange', refresh);
+      return () => {
+        window.removeEventListener('omgui-workspace-changed', refresh);
+        window.removeEventListener('focus', refresh);
+        document.removeEventListener('visibilitychange', refresh);
+        tileRequest.current++;
+      };
+    }
     let timer: number | undefined;
     let disposed = false;
     async function refresh() {
@@ -343,15 +358,18 @@ export function Workspace() {
     const disconnect = sessionChanges.connect(listener => window.omgui.watchSessionChanges(listener));
     void loadProjects();
     const refreshSidebar = () => { sessionChanges.resync(); void loadProjects(); };
+    const workspaceChanged = () => { refreshSidebar(); void loadPins(); };
     window.addEventListener('focus', refreshSidebar);
+    window.addEventListener('omgui-workspace-changed', workspaceChanged);
     return () => {
+      window.removeEventListener('omgui-workspace-changed', workspaceChanged);
       disconnect();
       unsubscribe();
       window.removeEventListener('focus', refreshSidebar);
       projectListRequest.current++;
       cancel();
     };
-  }, [refreshHistory, invalidateHistory, cancel, loadProjects, sessionChanges]);
+  }, [refreshHistory, invalidateHistory, cancel, loadProjects, loadPins, sessionChanges]);
 
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
@@ -429,8 +447,10 @@ export function Workspace() {
   }, [groups, searching, expanded, id, projectPins, selectedProject]);
 
   const showPicker = useCallback(() => setPicker(true), []);
+  const mobileWeb = compact && !window.omgui.webAccess;
+  const inbox = useMemo(() => mobileWeb ? historyRows.filter(row => row.waiting) : noRows, [mobileWeb, historyRows]);
 
-  const otherDialogOpen = Boolean(picker || projectsOpen || tileAuthor || shortcutsOpen || templateName !== undefined);
+  const otherDialogOpen = Boolean(picker || projectsOpen || inboxOpen || tileAuthor || shortcutsOpen || templateName !== undefined);
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
   const workbench = useRef<TileWorkbenchCommands>(null);
@@ -955,7 +975,7 @@ export function Workspace() {
     topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,
     compactNav: compact && (
       <HStack className="compact-navigation" gap={1} vAlign="center">
-        <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
+        {!mobileWeb && <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />}
         <Button label="Manage tiles" tooltip="Manage tiles" size="sm" variant="ghost" isIconOnly
           icon={manageTilesIcon} onClick={() => showTileAuthor()} />
         <Dialog ref={sessionsPicker} aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
@@ -1080,10 +1100,15 @@ export function Workspace() {
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
   );
   return (
-    <div className="workspace">
+    <div className="workspace" data-mobile-nav={mobileWeb || undefined}>
       <ConversationTilesProvider options={conversationOptions} changes={sessionChanges}>
         {workbenchView}
       </ConversationTilesProvider>
+      {mobileWeb && <MobileNav inbox={inbox} inboxOpen={inboxOpen}
+        onProjects={() => setProjectsOpen(true)} onChat={showPicker}
+        onInbox={() => setInboxOpen(true)} onSettings={() => openPage('Settings')}
+        onInboxOpenChange={setInboxOpen}
+        onSelect={session => { setInboxOpen(false); select(session); }} />}
       {page && (page.name === 'Settings' || page.name === 'Configs' ? (
         <Dialog ref={workspacePage} aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
           onOpenChange={open => { if (!open) changePage(null); }}>
@@ -1107,7 +1132,7 @@ export function Workspace() {
         onClose={() => setTemplateName(undefined)} />}
       {projectsOpen && <Dialog aria-label="Projects" isOpen width="min(92dvw, 56rem)" maxHeight="85dvh" padding={0}
         onOpenChange={setProjectsOpen}>
-        <DialogHeader title="Projects" hasDivider onOpenChange={setProjectsOpen} />
+        <DialogHeader title="Projects" hasDivider className="preferences-dialog-header" onOpenChange={setProjectsOpen} />
         <ProjectsScreen {...projectsProps}
           onNewInProject={project => { setProjectsOpen(false); newInProject(project); }}
           onSelectSession={session => { setProjectsOpen(false); select(session); }} />

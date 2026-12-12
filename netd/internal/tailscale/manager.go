@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
+	"tailscale.com/client/local"
 )
 
 var ErrUnsupported = errors.New("built-in Tailscale is disabled in this build")
@@ -56,6 +57,7 @@ type Backend interface {
 	Snapshot(context.Context) (Status, []Peer, error)
 	Dial(context.Context, string, string) (net.Conn, error)
 	Listen(string, string) (net.Listener, error)
+	LocalClient() (*local.Client, error)
 	Logout(context.Context) error
 	Close() error
 	wipeState() error
@@ -237,6 +239,27 @@ func (m *Manager) Listen(port uint16) (net.Listener, error) {
 		return nil, errors.New("built-in Tailscale is not connected")
 	}
 	return srv.Listen("tcp", fmt.Sprintf(":%d", port))
+}
+
+func (m *Manager) Web(port uint16) (*local.Client, net.Listener, error) {
+	m.mu.RLock()
+	srv, running := m.srv, m.status.State == "Running"
+	m.mu.RUnlock()
+	if !builtinSupported {
+		return nil, nil, ErrUnsupported
+	}
+	if srv == nil || !running {
+		return nil, nil, errors.New("built-in Tailscale is not connected; connect it before starting web access")
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		return nil, nil, err
+	}
+	ln, err := srv.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return nil, nil, fmt.Errorf("built-in Tailscale cannot listen on port %d: %w", port, err)
+	}
+	return lc, ln, nil
 }
 
 // refreshPeers replaces the cached peers with a live snapshot so Kind sees paths

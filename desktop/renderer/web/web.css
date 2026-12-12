@@ -1,0 +1,50 @@
+#root {
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.workspace {
+  block-size: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+
+.web-status {
+  position: fixed;
+  inset-block-start: calc(env(safe-area-inset-top) + var(--spacing-2));
+  inset-inline: calc(env(safe-area-inset-left) + var(--spacing-2)) calc(env(safe-area-inset-right) + var(--spacing-2));
+  background: var(--color-background-surface);
+  border-radius: var(--radius-element);
+  z-index: 1;
+}
+
+.workspace[data-mobile-nav] {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.mobile-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--spacing-1);
+  padding: var(--spacing-1) var(--spacing-2);
+  border-block-start: thin solid var(--color-border-subtle);
+  background: var(--color-background-body);
+}
+
+.mobile-nav-inbox {
+  position: relative;
+  display: grid;
+}
+
+.mobile-nav-item {
+  flex-direction: column;
+  gap: 0;
+  min-inline-size: 0;
+  block-size: auto;
+  padding-block: var(--spacing-1);
+}
+
+.mobile-nav-count {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: calc(var(--spacing-2) * -1 + 50% - var(--spacing-6));
+  pointer-events: none;
+}

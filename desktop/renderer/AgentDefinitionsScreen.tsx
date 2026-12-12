@@ -43,7 +43,7 @@ export function AgentDefinitionsScreen({session, embedded, visible = true}: {ses
   return <Screen title="Agent Definitions" embedded={embedded}>
     <Text type="supporting">Edit structured omp agent definitions for new sessions. Running sessions keep the definitions they already loaded.</Text>
     <VStack className="preferences-actions" gap={2}>
-      <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />
+      {window.omgui.webAccess && <Button label={project ? 'Change project folder…' : 'Choose project folder…'} variant="secondary" size="sm" isDisabled={picking} onClick={() => void chooseProject()} />}
       {(project || session && scope === 'session') && <Button label="Show user agents only" size="sm" variant="ghost" isDisabled={picking}
         onClick={() => {setProject(null); setScope('user');}} />}
       {session && (project || scope === 'user') && <Button label="Use current session project" size="sm" variant="ghost" isDisabled={picking}

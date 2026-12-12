@@ -60,6 +60,22 @@ body,
   overscroll-behavior: contain;
 }
 
+.standalone-projects {
+  container: projects-pane / inline-size;
+}
+
+@container projects-pane (width < 36rem) {
+  .project-summary-row {
+    flex-wrap: wrap;
+  }
+
+  .project-summary-row > :last-child {
+    flex: 1 1 100%;
+    min-inline-size: 0;
+    flex-wrap: wrap;
+  }
+}
+
 /* Astryx clips its dialog content column, so the page scrolls itself and Close stays visible. */
 .page-dialog-body {
   flex: 1 1 auto;

@@ -165,8 +165,8 @@ export function UsageSummary({onOpen, onAccounts}: {onOpen: (selection?: UsageSe
     : anyStale ? '* Last reported usage' : null;
   const recorded = !showLive && !caption;
   return <VStack gap={1} className="usage-summary">
-    <HStack gap={1} align="center">
-      <StackItem size="fill">
+    <HStack gap={1} align="center" wrap="wrap" className="usage-header">
+      <StackItem size="fill" className="usage-toggle-item">
         <Button label="Usage" size="sm" width="100%" variant="ghost" className="usage-row-control usage-toggle"
           aria-expanded={expanded} aria-controls={providersId} onClick={() => setExpanded(value => !value)}
           tooltip={recorded ? 'Recorded usage' : undefined}

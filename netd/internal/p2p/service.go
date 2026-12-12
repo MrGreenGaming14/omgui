@@ -40,6 +40,7 @@ type Service struct {
 	tokens  *ipc.Tokens
 	tailnet *tailscale.Manager
 	refresh chan struct{}
+	onStop  func()
 
 	mu     sync.Mutex
 	epoch  *epoch
@@ -92,6 +93,8 @@ func NewService(peer *ipc.Peer, tokens *ipc.Tokens) *Service {
 }
 
 func (s *Service) Tailnet() *tailscale.Manager { return s.tailnet }
+
+func (s *Service) OnStop(stop func()) { s.onStop = stop }
 
 // Register installs every p2p.* RPC handler.
 func (s *Service) Register() {
@@ -258,6 +261,9 @@ func addrPort(addr string) uint16 {
 }
 
 func (s *Service) handleStop(_ context.Context, _ json.RawMessage) (any, error) {
+	if s.onStop != nil {
+		s.onStop()
+	}
 	s.mu.Lock()
 	ep := s.epoch
 	if ep == nil {

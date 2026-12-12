@@ -268,8 +268,8 @@ export const Sidebar = memo(function Sidebar({
           <i className="local-dot" aria-hidden />
           <StackItem size="fill">
             <VStack gap={0}>
-              <Text weight="semibold">This computer</Text>
-              <Text type="supporting" color="secondary">Local workspace</Text>
+              <Text weight="semibold">{window.omgui.webAccess ? 'This computer' : location.hostname.split('.')[0]}</Text>
+              <Text type="supporting" color="secondary">{window.omgui.webAccess ? 'Local workspace' : 'Remote workspace'}</Text>
             </VStack>
           </StackItem>
           {onClose && <Button label="Close sessions" isIconOnly icon={<Icon icon="close" size="sm" />} variant="ghost" onClick={onClose} />}

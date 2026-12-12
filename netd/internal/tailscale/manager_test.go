@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"tailscale.com/client/local"
 )
 
 func TestManagerIsLazy(t *testing.T) {
@@ -76,6 +78,10 @@ func (f *fakeBackend) Dial(context.Context, string, string) (net.Conn, error) {
 }
 
 func (f *fakeBackend) Listen(string, string) (net.Listener, error) {
+	return nil, errors.New("fake")
+}
+
+func (f *fakeBackend) LocalClient() (*local.Client, error) {
 	return nil, errors.New("fake")
 }
 

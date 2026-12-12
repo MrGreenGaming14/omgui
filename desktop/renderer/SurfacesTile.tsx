@@ -197,7 +197,7 @@ function Launcher({api, sessionId, snapshot, pending, error, run}: {
           color={capture.warning ? undefined : 'secondary'}>{capture.text}</Text>}
       </VStack>
 
-      <VStack as="section" aria-label="Document" gap={2}>
+      {window.omgui.webAccess && <VStack as="section" aria-label="Document" gap={2}>
         <Heading level={3}>Document</Heading>
         <HStack gap={2} align="center" wrap="wrap">
           <Button label="Open a file…" size="sm" variant="secondary" isDisabled={busy}
@@ -207,7 +207,7 @@ function Launcher({api, sessionId, snapshot, pending, error, run}: {
           PDF, XLSX, DOCX, PPTX, PNG, JPEG, GIF, WebP and BMP. Pages render here, so scrolling and zoom stay local.
           HTML files open in the browser. A file that changes on disk reloads.
         </Text>
-      </VStack>
+      </VStack>}
 
       <VStack as="section" aria-label="VM or desktop (VNC)" gap={2}>
         <Heading level={3}>VM or desktop (VNC)</Heading>

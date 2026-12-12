@@ -10,6 +10,7 @@ import {AgentDefinitionsScreen} from './AgentDefinitionsScreen';
 import {publishGlowSettings} from './composerGlowSettings';
 import {ThemeAppearance} from './ThemeAppearance';
 import {ToolsPanel} from './ToolsPanel';
+import {WebAppPanel} from './WebAppPanel';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
   type DocumentTab, type InteropLimits, type ModelRole, type PreferencesDocument, type PreferencesProject,
@@ -256,7 +257,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
       <Actions>
         {project && <Button variant="ghost" size="sm" label="Show global files only" isDisabled={picking}
           onClick={() => {chosenProject = null; setValue(undefined); setProject(null);}} />}
-        <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />
+        {window.omgui.webAccess && <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />}
         {tab === 'rules' && <Button variant="secondary" size="sm" label="New rule" isDisabled={picking} onClick={() => setCreating(true)} />}
         <Button variant="ghost" size="sm" label="Refresh" isDisabled={picking} onClick={reload} />
       </Actions>
@@ -355,7 +356,7 @@ function Tools() {
 
 const settingsGroups = [
   {label: 'Application', items: ['General', 'Appearance']},
-  {label: 'Connections', items: ['Accounts', 'Interop']},
+  {label: 'Connections', items: ['Accounts', 'Web app', 'Interop']},
 ] as const;
 export type SettingsTab = typeof settingsGroups[number]['items'][number];
 
@@ -766,7 +767,7 @@ function FastRefreshSettings({busy}: {busy: boolean}) {
   </VStack>;
 }
 
-function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts'>}) {
+function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts' | 'Web app'>}) {
   const {value, error, reload, busy, notice, saveError, save} = useSettingsEditor();
   const defaultHarnessId = useId();
   const defaultHarnessHelpId = useId();
@@ -782,12 +783,12 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
     <Heading level={2}>{tab}</Heading>
     <Text as="p" type="supporting">
       {tab === 'General'
-        ? 'Window behavior, default harness and message delivery.'
+        ? window.omgui.webAccess ? 'Window behavior, default harness and message delivery.' : 'Default harness and message delivery.'
         : 'Cross-harness delegation and app-managed rules.'}
     </Text>
     <VStack gap={3} width="100%" className="preferences-groups" aria-busy={busy}>
       {tab === 'General' ? <>
-        <WindowSettings />
+        {window.omgui.webAccess && <WindowSettings />}
         <VStack as="section" gap={3} className="preferences-group">
           <Heading level={3}>Sessions</Heading>
           <VStack className="preferences-setting-row">
@@ -863,6 +864,7 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
 function Settings({tab, appearanceGuard}: {tab: SettingsTab; appearanceGuard: RefObject<SettingsLeaveGuard | null>}) {
   if (tab === 'Appearance') return <AppearanceSettings leaveGuard={appearanceGuard} />;
   if (tab === 'Accounts') return <AccountsPanel />;
+  if (tab === 'Web app') return <WebAppPanel />;
   return <GeneralOrInteropSettings tab={tab} />;
 }
 
@@ -935,7 +937,8 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
     <nav className="preferences-nav" aria-label={`${page} sections`}>
       {page === 'Configs'
         ? configsGroups.map(group => <NavGroup<ConfigsTab> key={group.label} label={group.label} items={group.items} active={config} onSelect={setConfig} />)
-        : settingsGroups.map(group => <NavGroup<SettingsTab> key={group.label} label={group.label} items={group.items} active={settings} onSelect={selectSettings} />)}
+        : settingsGroups.map(group => <NavGroup<SettingsTab> key={group.label} label={group.label}
+          items={window.omgui.webAccess ? group.items : group.items.filter(item => item !== 'Web app')} active={settings} onSelect={selectSettings} />)}
     </nav>
     <section ref={contentRef} className="preferences-content" aria-label={activeTab} tabIndex={0}>
       {page === 'Settings' ? <Settings tab={settings} appearanceGuard={appearanceGuard} /> : config === 'Model roles' ? <ModelRoles /> : config === 'Tools & MCP' ? <Tools />

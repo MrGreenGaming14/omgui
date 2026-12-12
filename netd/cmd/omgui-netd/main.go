@@ -35,6 +35,7 @@ import (
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/p2p"
 	netssh "github.com/MrGreenGaming14/omp-gui/netd/internal/ssh"
+	"github.com/MrGreenGaming14/omp-gui/netd/internal/web"
 )
 
 const (
@@ -118,11 +119,15 @@ func run() error {
 		svc.Register()
 		sshService := netssh.NewService(peer, tokens, svc.Tailnet())
 		sshService.Register()
+		webService := web.NewService(peer, svc.Tailnet())
+		webService.Register()
+		svc.OnStop(webService.Stop)
 		for _, hook := range extraControl {
 			hook(peer, tokens)
 		}
 		go func() {
 			<-peer.Done()
+			webService.Close()
 			sshService.Close()
 			svc.Close()
 		}()

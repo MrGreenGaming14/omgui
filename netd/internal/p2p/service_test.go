@@ -674,3 +674,12 @@ func readExpectedPacket(t *testing.T, c *net.UDPConn, connID uint64, want string
 		return got
 	}
 }
+
+func TestServiceStopRunsHookWhenUnbound(t *testing.T) {
+	s := NewService(nil, nil)
+	stopped := false
+	s.OnStop(func() { stopped = true })
+	if _, err := s.handleStop(context.Background(), nil); err != nil || !stopped {
+		t.Fatalf("p2p.stop without a bind: err %v, hook ran %v", err, stopped)
+	}
+}

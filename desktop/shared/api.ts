@@ -8,6 +8,7 @@ import type {FeatureApi} from './features';
 import type {InspectedImage, LocalImageStatus} from './localImage';
 import type {NotesCloseAnswer, ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
+import type {WebAccessApi} from './webAccess';
 import type { Tile } from '../renderer/tiling/model';
 
 export interface HarnessChoice {
@@ -208,7 +209,11 @@ export type DeliveryOutcome =
 
 export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
 
+export type {WebAccessApi, WebState} from './webAccess';
+
 export interface OmguiApi extends FeatureApi {
+  /** Only exposed by the desktop app. */
+  readonly webAccess?: WebAccessApi;
   /** Only exposed when running from a source checkout. */
   readonly fastRefresh?: {enabled: boolean; toggle(): Promise<void>};
   listSessions(): Promise<SessionRow[]>;
