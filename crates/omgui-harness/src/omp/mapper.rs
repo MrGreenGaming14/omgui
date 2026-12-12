@@ -16,6 +16,8 @@ use std::sync::Arc;
 pub const COMMANDS: &str = "available_commands_update";
 pub const COMMANDS_SINCE: &str = "x-omgui-host-omp-commands-since";
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
+pub(super) const X_NARRATION: &str = "x-omgui-host-omp-narration";
+pub(super) const X_THINKING_SIGNATURE: &str = "x-omgui-host-omp-thinking-signature";
 const COMMAND_OUTPUT: &str = "command_output";
 /// The native task tool whose structured feed carries run results; other tools'
 /// outputs are never parsed as run envelopes.
@@ -65,6 +67,17 @@ struct TextBlock {
     index: u32,
     node: NodeId,
     text: String,
+}
+
+// OMP identifies user-facing narration only after the provider signs the block.
+// Change the existing row for display, retaining its native form for replay.
+fn present_narration(w: &DomWriter, node: NodeId, block: &Json) -> Result<()> {
+    if block["type"] != "thinking" || block["narration"] != true { return Ok(()) }
+    if let Some(signature) = block["thinkingSignature"].as_str() {
+        w.set(node, X_THINKING_SIGNATURE, signature)?;
+    }
+    w.set(node, X_NARRATION, true)?;
+    w.set(node, attr::KIND, MessageKind::Text)
 }
 
 #[derive(Debug, Default)]
@@ -592,8 +605,12 @@ impl Mapper {
         };
         for i in (0..self.open.blocks.len()).rev() {
             if self.open.blocks[i].message.as_deref() == id {
-                w.set(self.open.blocks[i].node, attr::STATUS, status)?;
-                self.open.late_blocks.push(self.open.blocks.remove(i));
+                let block = self.open.blocks.remove(i);
+                if assistant && let Some(content) = message["content"].get(block.index as usize) {
+                    present_narration(w, block.node, content)?;
+                }
+                w.set(block.node, attr::STATUS, status)?;
+                self.open.late_blocks.push(block);
             }
         }
         if assistant {
@@ -814,11 +831,16 @@ impl Mapper {
                 block.text.push_str(delta);
                 w.append(block.node, delta.as_str())?;
             }
-            AssistantEvent::TextEnd { content_index, content } | AssistantEvent::ThinkingEnd { content_index, content } => {
+            AssistantEvent::TextEnd { content_index, content } | AssistantEvent::ThinkingEnd { content_index, content, .. } => {
                 let Some((blocks, i)) = self.open.text_block(w, message_id, self.current_message.as_deref(), *content_index)? else { return Ok(()) };
                 let block = blocks.remove(i);
                 if block.text != *content {
                     w.set(block.node, TEXT, content.as_str())?;
+                }
+                if let AssistantEvent::ThinkingEnd { block: meta, partial, .. } = event
+                    && let Some(meta) = meta.as_ref().or_else(|| partial.as_ref()?.get("content")?.get(*content_index as usize))
+                {
+                    present_narration(w, block.node, meta)?;
                 }
                 w.set(block.node, attr::STATUS, MessageStatus::Done)?;
             }

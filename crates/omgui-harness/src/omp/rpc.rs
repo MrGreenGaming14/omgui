@@ -326,7 +326,7 @@ pub enum AssistantEvent {
     TextEnd { content_index: u32, content: String },
     ThinkingStart { content_index: u32 },
     ThinkingDelta { content_index: u32, delta: String },
-    ThinkingEnd { content_index: u32, content: String },
+    ThinkingEnd { content_index: u32, content: String, block: Option<Value>, partial: Option<Value> },
     ToolcallStart { content_index: u32, block: Option<Value>, partial: Option<Value> },
     ToolcallDelta { content_index: u32, delta: String },
     ToolcallEnd { content_index: u32, tool_call: Value },
