@@ -5,6 +5,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {localImageReply, localImageTurn} from './image-smoke.mjs';
+import {chatHistoryReply, compactChat, liveChat} from './chat-smoke-fixture.mjs';
 
 export const orchard = {
   prompt: 'Plan the orchard pilot',
@@ -263,6 +264,20 @@ async function serve() {
           }
           delta(`\n\n${backgroundTurn.finished}`);
           finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
+        } else if (text === liveChat.prompt) {
+          delta(liveChat.first);
+          await checkpoint(liveChat.release);
+          delta(liveChat.growth);
+          await checkpoint(liveChat.finish);
+          finish('completed', liveChat.first + liveChat.growth);
+        } else if (text === compactChat.prompt) {
+          delta(compactChat.reply);
+          finish('completed', compactChat.reply);
+        } else if (text.startsWith('Archive sample ')) {
+          const reply = chatHistoryReply(text);
+          assert.ok(reply, `Invalid chat history sample: ${text}`);
+          delta(reply);
+          finish('completed', reply);
         } else {
           const entry = [orchard, station, standaloneProjectSmoke, repairedProjectSmoke, interruptTurn, seedInterruptTurn]
             .find(candidate => candidate.prompt === text);

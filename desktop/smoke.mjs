@@ -22,6 +22,7 @@ import {exerciseNotesClose} from './notes-smoke.mjs';
 import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace-smoke.mjs';
 import {exerciseInterop} from './interop-smoke.mjs';
 import {exerciseComposer} from './composer-smoke.mjs';
+import {exerciseChat, seedChat} from './chat-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -50,6 +51,7 @@ const notesCloseOnly = process.argv.includes('--notes-close-only');
 const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
 const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 const composerOnly = process.argv.includes('--composer-only');
+const chatOnly = process.argv.includes('--chat-only');
 const appearanceOnly = process.argv.includes('--appearance-only');
 
 const require = createRequire(import.meta.url);
@@ -212,6 +214,15 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (chatOnly) {
+      await childRun('Native chat history seed', process.execPath, [script, '--seed', '--chat-only'], env, 25_000);
+      await childRun('Desktop chat smoke', electron,
+        ['--disable-background-networking', '--disable-smooth-scrolling', '--disable-features=OverlayScrollbar', script, '--chat-only'],
+        electronEnv, 40_000,
+        {processGroup: true});
+      console.log('Desktop chat smoke passed: history input, anchoring, restoration, live follow and compact drafts');
+      return;
+    }
     if (sessionSummaryOnly) return await childRun('Desktop session summary smoke', electron,
       ['--disable-background-networking', script, '--session-summary-only'], electronEnv, 22_000, {processGroup: true});
     if (composerOnly) {
@@ -449,6 +460,13 @@ async function seed() {
   assert.ok(root, 'Seed only through npm run smoke');
   const native = require('./native/omgui_app.node');
   const data = appData();
+  if (chatOnly) {
+    try {
+      return await seedChat(native, data, root, waitFor);
+    } finally {
+      await native.shutdown(data);
+    }
+  }
   async function expectReply(id, text, working, status) {
     let transcript;
     await waitFor(async () => {
@@ -2158,7 +2176,7 @@ function runInElectron() {
       ? (...args) => { transcriptReads++; return listener(...args); }
       : listener);
   }
-  if (askFormOnly || liveToolsFlag || sidebarOnly) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
+  if (chatOnly || askFormOnly || liveToolsFlag || sidebarOnly) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -2167,9 +2185,17 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
+      sandboxProvidersOnly || sessionSummaryOnly || composerOnly || chatOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (chatOnly) {
+        await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseChat(window, tileUI);
+      }
       if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
       if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},
         process.env.OMGUI_SMOKE_NOTES_PHASE, appData(), join(root, 'orchard'), tileUI, () => { completed = true; });
