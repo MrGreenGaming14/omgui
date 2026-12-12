@@ -106,6 +106,8 @@ Use PowerShell, `curl.exe`, and `tar.exe`.
 
 Keep the entire `app` directory intact. Electron releases include `omgui-bridge`, resources, and Electron runtime files alongside the launcher and the original companions. To move or replace the app, move or replace the complete directory. See [Updates and recovery](updates.md) for an existing installation and [Data and configuration](data.md) for what lives outside the app directory.
 
+On Windows, the app sets the AppUserModelID `MrGreenGaming14.OMGUI` for every channel and does not change it between versions. A pin created from the running window of this build points at the launcher you started, not at a versioned update folder, and uses the OMP icon. Pins or Start-menu shortcuts created before this version, or created in Explorer, do not pick that up: recreate them by pinning the running window again, or set `System.AppUserModel.ID` on them to that exact value. The `omgui.exe` file icon itself stays Electron's until the release pipeline embeds the OMP icon.
+
 ## Build from source
 
 Use this instead of downloading a packaged build. These steps stage the complete Electron archive from the repository's default branch. To build a specific revision, check it out after cloning and before staging. A local archive does not carry the nightly's published attestation or injected version. Install Node.js 24, current stable Rust, and [Go 1.24.0 or later](https://go.dev/doc/install), as required by [`netd/go.mod`](../netd/go.mod).
