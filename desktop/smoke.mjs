@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseProfileContrast, exerciseTheme, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
@@ -35,6 +35,7 @@ const interopOnly = process.argv.includes('--interop-only');
 const steerOnly = process.argv.includes('--steer-only');
 const streamingOnly = process.argv.includes('--streaming-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
+const backgroundOnly = process.argv.includes('--background-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const layoutTemplatesOnly = process.argv.includes('--layout-templates-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
@@ -314,7 +315,20 @@ esac
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
         '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--streaming-only',
-        '--local-images-only', '--approval-keys-only', '--usage-only', '--dark'].includes(flag))];
+        '--local-images-only', '--approval-keys-only', '--background-only', '--usage-only', '--dark'].includes(flag))];
+    if (backgroundOnly) {
+      await childRun('Desktop background mode', electron, electronArgs, electronEnv, 30_000);
+      const frames = await protocolFrames(root);
+      assert.deepEqual(frames.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text),
+        [keyboardApprovals[0].prompt, backgroundTurn.prompt]);
+      assert.equal(frames.filter(frame => frame.event === 'stdin-closed').length, 1);
+      assert.deepEqual(frames.filter(frame => frame.id === keyboardApprovals[0].id).map(frame => frame.result),
+        [{decision: 'accept'}], 'Only the explicit Allow once should reach the harness');
+      await childRun('Quit while hidden', electron, [...electronArgs, '--hidden-quit'], electronEnv, 15_000);
+      await childRun('Desktop background restart', electron, [...electronArgs, '--restart'], electronEnv, 15_000);
+      console.log('Desktop background smoke passed: live opt-in, pending approval, relaunch, Quit, persistence and last close');
+      return;
+    }
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -1719,6 +1733,80 @@ async function exerciseFeedback(window) {
     'Recovery must not silently replay an uncertain send or the lost follow-up');
 }
 
+async function exerciseBackground(window, BrowserWindow, complete) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  window.setContentSize(1280, 900);
+  window.focus();
+  const restart = process.argv.includes('--restart');
+  const toggle = enabled => expectPage(contents, `background setting ${enabled}`, ({settings, point, ready}, enabled) => {
+    const control = settings?.querySelector('[role="switch"]');
+    return ready(control) && (control.checked ?? control.getAttribute('aria-checked') === 'true') === enabled && point(control);
+  }, enabled);
+  if (process.argv.includes('--hidden-quit')) {
+    await expectPage(contents, 'loaded workspace', ({nav, visible}) => visible(nav));
+    window.close();
+    assert.ok(!window.isVisible());
+    complete();
+    require('electron').app.quit();
+    return;
+  }
+  await clickButton(contents, 'Settings', 'nav');
+  mouseClick(contents, await toggle(restart));
+  await toggle(!restart);
+  await screenshot(contents, restart ? 'background-off' : 'background-on');
+  pressKey(contents, 'Escape');
+  await expectPage(contents, 'closed Settings', ({settings}) => !settings);
+  if (restart) {
+    await clickButton(contents, 'Open in a window', {pane: 'sidebar'});
+    const child = await waitFor(() => BrowserWindow.getAllWindows().find(other => other !== window),
+      () => 'Sidebar did not detach');
+    await expectPage(child.webContents, 'detached sidebar', ({button, ready}) => ready(button('Return to workspace')));
+    window.close();
+    assert.ok(!window.isVisible() && child.isVisible());
+    complete();
+    child.close();
+    return;
+  }
+  await selectSession(contents, orchard, station);
+  const approval = keyboardApprovals[0];
+  await typeMessage(contents, approval.prompt);
+  pressKey(contents, 'Enter');
+  await waitFor(async () => (await protocolFrames()).some(frame => frame.method === 'turn/start'),
+    () => 'Missing running turn');
+  window.close();
+  assert.ok(!window.isVisible());
+  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, approval.id), '');
+  const pending = () => expectPage(contents, 'one pending decision', ({button, transcript, ready}, command) =>
+    transcript.innerText.split(command).length === 2 && ready(button('Deny', transcript)), approval.command);
+  await pending();
+  await childRun('Second launch', process.execPath, [script, '--second-launch'], process.env, 8000);
+  await waitFor(() => window.isVisible(), () => 'Second launch did not restore the workspace');
+  await pending();
+  assert.equal(BrowserWindow.getAllWindows().length, 1);
+  assert.ok(!(await protocolFrames()).some(frame => frame.id === approval.id));
+  await screenshot(contents, 'background-reopened');
+  await clickButton(contents, 'Allow once', 'transcript');
+  await expectPage(contents, 'completed turn after explicit approval', ({hasMessage}) =>
+    hasMessage('The sample folder was approved.'));
+  mouseClick(contents, await expectPage(contents, 'composer after approval', ({composer, point}) => point(composer)));
+  await typeMessage(contents, backgroundTurn.prompt);
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'survey started', ({hasMessage}, reply) => hasMessage(reply), backgroundTurn.reply);
+  window.close();
+  assert.ok(!window.isVisible());
+  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
+  const finished = () => expectPage(contents, 'one survey completion', ({transcript}, reply) =>
+    transcript.innerText.split(reply).length === 2, backgroundTurn.finished);
+  await finished();
+  await childRun('Reopen completed work', process.execPath, [script, '--second-launch'], process.env, 8000);
+  await waitFor(() => window.isVisible(), () => 'Survey workspace did not reopen');
+  await finished();
+  await clickButton(contents, 'Settings', 'nav');
+  complete();
+  await clickButton(contents, 'Quit app', 'settings');
+}
+
 async function exercise(window, BrowserWindow, consent) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
@@ -2010,6 +2098,7 @@ function runInElectron() {
       sandboxProvidersOnly || sessionSummaryOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (backgroundOnly) return exerciseBackground(window, BrowserWindow, () => { completed = true; });
       if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},
         process.env.OMGUI_SMOKE_NOTES_PHASE, appData(), join(root, 'orchard'), tileUI, () => { completed = true; });
       if (projectWorkspaceOnly) {
@@ -2185,6 +2274,10 @@ function runInElectron() {
     const profile = join(root, 'electron');
     app.setPath('userData', profile);
     app.setPath('sessionData', profile);
+    if (process.argv.includes('--second-launch')) {
+      app.whenReady().then(() => app.exit(app.requestSingleInstanceLock() ? 1 : 0));
+      return;
+    }
     // Keep the real renderer request filter, and enforce offline Chromium too.
     app.on('session-created', session => session.enableNetworkEmulation({offline: true}));
     let completed = false;
@@ -2198,6 +2291,7 @@ function runInElectron() {
       void run(window).then(() => {
         if (notesCloseOnly) return; // The tested close path itself must exit.
         completed = true;
+        if (backgroundOnly) return;
         if (workspaceFocusOnly) window.close();
         else app.quit();
       }, async error => {
