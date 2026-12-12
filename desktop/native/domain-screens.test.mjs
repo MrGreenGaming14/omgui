@@ -128,9 +128,19 @@ test('disabling the only enabled namesake invalidates routing, not workflow rule
     workflow: {role: 'RESEARCH', models: ['test/small'], rules}}));
   const first = JSON.parse(await native.workflowAgents(data, project, null));
   assert.deepEqual(first.agents.map(row => row.enabled).sort(), [false, true]);
+  await writeFile(local, Buffer.concat([Buffer.from(body), Buffer.from([0xff])]));
+  const [invalid, editor, unchanged] = await Promise.all([native.workflowAgents(data, project, first.stamp),
+    native.agentDefinitions(data, project), native.workflowDefinitions(data)]);
+  assert.deepEqual(JSON.parse(invalid), {agents: [{name: 'scout', enabled: false}], stamp: null});
+  assert.equal(JSON.parse(editor).problems.length, 1);
+  assert.deepEqual(JSON.parse(unchanged).workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
+  await writeFile(local, body);
+  const repaired = JSON.parse(await native.workflowAgents(data, project, null));
+  assert.deepEqual(repaired.agents, first.agents);
+  assert.ok(repaired.stamp);
   await rename(local, `${local}.disabled`);
-  const [session, global, saved] = await Promise.all([native.workflowAgents(data, project, first.stamp),
-    native.workflowAgents(data, null, first.stamp), native.workflowDefinitions(data)]);
+  const [session, global, saved] = await Promise.all([native.workflowAgents(data, project, repaired.stamp),
+    native.workflowAgents(data, null, repaired.stamp), native.workflowDefinitions(data)]);
   const disabled = JSON.parse(session);
   assert.deepEqual(disabled.agents, Array(2).fill({name: 'scout', enabled: false}));
   assert.deepEqual(JSON.parse(global).agents, [disabled.agents[0]]);

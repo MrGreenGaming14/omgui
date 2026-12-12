@@ -284,7 +284,7 @@ pub(crate) async fn workflow_agents(data_dir: String, project: Option<String>, p
         struct Row<'a> { name: &'a str, enabled: bool }
         #[derive(Serialize)]
         struct Routing<'a> { stamp: Option<String>, agents: Vec<Row<'a>> }
-        let agents = files.iter().map(|file| Row { name: file.definition.name(), enabled: file.enabled }).collect();
+        let agents = files.iter().map(|file| Row { name: &file.name, enabled: file.enabled }).collect();
         encode(Routing { stamp: if broken.is_empty() { stamp } else { None }, agents })
     }).await
 }

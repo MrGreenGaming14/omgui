@@ -42,7 +42,7 @@ impl AgentDefinition {
         Ok(def)
     }
 
-    pub fn name(&self) -> &str { self.str_key("name").unwrap_or("") }
+    pub fn name(&self) -> &str { agent_name(&self.front) }
     pub fn description(&self) -> &str { self.str_key("description").unwrap_or("") }
     pub fn thinking_level(&self) -> Option<&str> { self.str_key("thinkingLevel") }
     pub fn tools(&self) -> Option<Vec<String>> { self.list_key("tools") }
@@ -119,9 +119,18 @@ pub fn split_front_matter(text: &str) -> Result<FrontMatter<'_>> {
     Ok(FrontMatter { open, close, crlf, front, body: &text[offset..] })
 }
 
+fn agent_name(front: &YamlDocument) -> &str {
+    front.get(&["name"]).and_then(Yaml::as_str).unwrap_or("")
+}
+
+fn parse_front(text: &str) -> Result<(FrontMatter<'_>, YamlDocument)> {
+    let parts = split_front_matter(text)?;
+    let front = YamlDocument::parse(&parts.front, "agent frontmatter")?;
+    Ok((parts, front))
+}
+
 pub fn parse(text: &str) -> Result<AgentDefinition> {
-    let FrontMatter { open, close, crlf, front, body } = split_front_matter(text)?;
-    let front = YamlDocument::parse(&front, "agent frontmatter")?;
+    let (FrontMatter { open, close, crlf, body, .. }, front) = parse_front(text)?;
     Ok(AgentDefinition { open: open.to_owned(), close: close.to_owned(), crlf, front, body: body.to_owned() })
 }
 
@@ -145,27 +154,33 @@ struct Candidate {
     enabled: bool,
 }
 
-type Listing = (Vec<AgentFile>, Vec<(PathBuf, Error)>);
-
-fn read(candidate: Candidate, (files, broken): &mut Listing) {
-    let Candidate { path, source, enabled } = candidate;
-    match std::fs::read_to_string(&path).with_context(|| path.display()).and_then(|text| parse(&text)) {
-        Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
-        Err(e) => broken.push((path, e)),
-    }
+pub struct AgentSummary {
+    pub name: String,
+    pub path: PathBuf,
+    pub enabled: bool,
 }
 
-fn ordered((mut files, mut broken): Listing) -> Listing {
-    files.sort_by(|a, b| a.definition.name().to_lowercase().cmp(&b.definition.name().to_lowercase()).then_with(|| a.path.cmp(&b.path)));
+type Listing<T> = (Vec<T>, Vec<(PathBuf, Error)>);
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| path.display())
+}
+
+fn ordered<T>((mut files, mut broken): Listing<T>, key: impl Fn(&T) -> (&str, &Path)) -> Listing<T> {
+    files.sort_by(|a, b| {
+        let (a, path_a) = key(a);
+        let (b, path_b) = key(b);
+        a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| path_a.cmp(path_b))
+    });
     broken.sort_by(|a, b| a.0.cmp(&b.0));
     (files, broken)
 }
 
-fn scan(
+fn scan<T>(
     agent_dir: &Path,
     project: Option<&Path>,
-    listing: &mut Listing,
-    mut visit: impl FnMut(Candidate, std::fs::Metadata, &mut Listing),
+    listing: &mut Listing<T>,
+    mut visit: impl FnMut(Candidate, std::fs::Metadata, &mut Listing<T>),
 ) -> bool {
     let mut complete = true;
     let dirs = [(agent_dir.join("agents"), AgentSource::User)].into_iter().chain(project.map(|p| (p.join(".omp").join("agents"), AgentSource::Project)));
@@ -192,16 +207,22 @@ fn scan(
     complete
 }
 
-pub fn list(agent_dir: &Path, project: Option<&Path>) -> Listing {
+pub fn list(agent_dir: &Path, project: Option<&Path>) -> Listing<AgentFile> {
     let mut listing = Listing::default();
-    scan(agent_dir, project, &mut listing, |candidate, _, listing| read(candidate, listing));
-    ordered(listing)
+    scan(agent_dir, project, &mut listing, |candidate, _, (files, broken)| {
+        let Candidate { path, source, enabled } = candidate;
+        match read(&path).and_then(|text| parse(&text)) {
+            Ok(definition) => files.push(AgentFile { definition, path, source, enabled }),
+            Err(e) => broken.push((path, e)),
+        }
+    });
+    ordered(listing, |file| (file.definition.name(), &file.path))
 }
 
 /// A pre-read snapshot for callers that can skip loading unchanged definitions.
 pub struct Discovery {
     entries: Vec<(Candidate, std::fs::Metadata)>,
-    listing: Listing,
+    listing: Listing<AgentSummary>,
     complete: bool,
 }
 
@@ -218,17 +239,26 @@ impl Discovery {
         self.complete.then(|| self.entries.iter().map(|(file, meta)| (file.path.as_path(), meta)))
     }
 
-    pub fn load(mut self) -> Listing {
-        for (file, _) in self.entries {
+    /// Validate the entire file as UTF-8, but retain only the routing fields and sort key.
+    pub fn load(self) -> Listing<AgentSummary> {
+        let (mut files, mut broken) = self.listing;
+        for (Candidate { path, enabled, .. }, _) in self.entries {
             // Keep the regular-file check next to the read, even when discovery
             // was earlier. A vanished or non-regular entry invalidates the hint.
-            match file.path.symlink_metadata() {
-                Ok(meta) if meta.is_file() => read(file, &mut self.listing),
-                Ok(_) => self.listing.1.push((file.path, invalid("agent", "not a regular file"))),
-                Err(e) => self.listing.1.push((file.path, Error::from(e))),
+            let name = match path.symlink_metadata() {
+                Ok(meta) if meta.is_file() => read(&path).and_then(|text| {
+                    let (_, front) = parse_front(&text)?;
+                    Ok(agent_name(&front).to_owned())
+                }),
+                Ok(_) => Err(invalid("agent", "not a regular file")),
+                Err(e) => Err(Error::from(e)),
+            };
+            match name {
+                Ok(name) => files.push(AgentSummary { name, path, enabled }),
+                Err(e) => broken.push((path, e)),
             }
         }
-        ordered(self.listing)
+        ordered((files, broken), |file| (&file.name, &file.path))
     }
 }
 

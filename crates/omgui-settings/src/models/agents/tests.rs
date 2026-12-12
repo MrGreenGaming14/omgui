@@ -77,6 +77,30 @@ fn files_on_disk() {
 }
 
 #[test]
+fn routing_matches_editor_order_and_parse_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("agents");
+    std::fs::create_dir(&dir).unwrap();
+    for (file, text) in [
+        ("a.md.disabled", "---\r\nname: scout\r\n---\r\nhidden"),
+        ("b.md", "---\nname: Scout\n---\nvisible"),
+        ("c.md", "---\nname: alpha\n---\nfirst"),
+        ("d.md", "---\nname: scout\n---\nvisible"),
+        ("bad.md", "---\nname: [invalid\n---\n"),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let (files, errors) = list(tmp.path(), None);
+    let (rows, broken) = discover(tmp.path(), None).load();
+    let names: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.enabled)).collect();
+    assert_eq!(names, [("alpha", true), ("scout", false), ("Scout", true), ("scout", true)]);
+    assert!(rows.iter().map(|row| &row.path).eq(files.iter().map(|file| &file.path)));
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0].0, dir.join("bad.md"));
+    assert_eq!(broken[0].1.to_string(), errors[0].1.to_string());
+}
+
+#[test]
 fn discovery_does_not_relist_after_a_concurrent_disable() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
