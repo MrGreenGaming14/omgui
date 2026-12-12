@@ -230,9 +230,12 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
             projected["activeTurn"] = Value::String(turn.id.0.to_string());
         }
         if binding.is_none() {
-            // Abandoned or externally owned turns are history, not controls for this runtime.
+            // Abandoned or externally owned turns are history, not controls for this runtime. A
+            // settled card still explains why its harness stopped; a waiting one must not look answerable.
             projected["working"] = Value::Bool(false);
-            projected["decisions"] = Value::Array(Vec::new());
+            if let Some(decisions) = projected["decisions"].as_array_mut() {
+                decisions.retain(|card| card["status"] == "cancelled");
+            }
             projected.as_object_mut().expect("a transcript is an object").remove("composerActivity");
             if let Some(reason) = app.session_disconnect(&id) {
                 projected["disconnect"] = Value::String(reason);

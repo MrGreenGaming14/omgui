@@ -1050,7 +1050,8 @@ export function ConversationTilesProvider({options, changes, children}: {options
 
   const [modelReady, setModelReady] = useState(false);
   const decisions = data?.decisions;
-  const needsInput = Boolean(decisions?.length || (working && data?.status === 'Waiting') || (!data && waiting));
+  const pending = decisions?.filter(decision => decision.status !== 'cancelled');
+  const needsInput = Boolean(pending?.length || (working && data?.status === 'Waiting') || (!data && waiting));
   const starting = !id && newSession.starting;
   const cliReady = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
   const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
@@ -1059,7 +1060,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
       : data?.disconnect ? 'Reconnect this session before sending.'
       : readFailed ? 'The conversation is unavailable. Wait for it to reload and try again.'
       : !data || revalidating || readRevision !== revision ? 'The conversation is still loading. Try again when it is ready.'
-      : needsInput ? decisions?.length ? 'Answer the pending decision before sending.' : 'The session is waiting for your input.'
+      : needsInput ? pending?.length ? 'Answer the pending decision before sending.' : 'The session is waiting for your input.'
       : options.interrupting ? 'The session is interrupting. Try again once it stops.' : undefined
     : newSession.loadFailed ? 'Could not load harnesses. Retry loading them before sending.'
       : !newSession.harness ? newSession.harnesses ? 'No harness is available to start a session.' : 'Harnesses are still loading. Try again when they are ready.'

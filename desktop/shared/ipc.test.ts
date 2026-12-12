@@ -479,6 +479,7 @@ test('projects pending decisions and rejects malformed decision options', () => 
   const decision = {
     id: '18446744073709551615', kind: 'approval', title: 'Approve command?', body: 'Command details',
     options: [{ value: 'deny', label: 'Deny' }], multi: false, fields: null,
+    target: null, sessionScope: null, status: 'waiting', reason: null,
   };
   const transcript = { messages: [], status: 'Waiting', working: false };
   assert.deepEqual(parseTranscript(JSON.stringify({
@@ -492,6 +493,20 @@ test('projects pending decisions and rejects malformed decision options', () => 
       () => parseTranscript(JSON.stringify({ ...transcript, decisions: [{ ...decision, ...invalid }] })),
       /pending decision/,
     );
+  }
+});
+
+test('keeps a decision target and a settled reason, and defaults what older peers omit', () => {
+  const base = {
+    id: '12', kind: 'approval', title: 'read', body: 'Allow tool: read\nPath: /workspace/proj',
+    options: [{ value: 'allow_once', label: 'Allow once' }], multi: false, fields: null,
+  };
+  const parse = (row: unknown) => parseTranscript(JSON.stringify({messages: [], status: 'Waiting', working: false, decisions: [row]}));
+  assert.deepEqual(parse(base).decisions[0], {...base, target: null, sessionScope: null, status: 'waiting', reason: null});
+  const settled = {...base, target: '/workspace/proj/README.md:1', sessionScope: 'file', status: 'cancelled', reason: 'omp stopped before this was answered'};
+  assert.deepEqual(parse(settled).decisions[0], settled);
+  for (const invalid of [{status: 'answered'}, {reason: 1}, {target: 2}, {sessionScope: 2}]) {
+    assert.throws(() => parse({...base, ...invalid}), /pending decision/);
   }
 });
 

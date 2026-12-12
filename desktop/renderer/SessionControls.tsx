@@ -50,7 +50,7 @@ export function setLaunchModelChoice(harness: string, kind: 'model' | 'role', va
 
 const permissionCopy: Record<string, [string, string]> = {
   'always-ask': ['Ask first', 'Reads run; edits and commands ask'],
-  'always-ask-cached': ['Ask and remember', 'Asks before file reads and writes, and remembers answers'],
+  'always-ask-cached': ['Ask and remember', 'Asks before file reads and writes; Allow for this session remembers the approved file, folder, target or tool'],
   write: ['Auto-edit', 'Reads and edits run; commands ask'],
   yolo: ['Full access', 'Tools can run without asking'],
   default: ['Ask when needed', 'Ask before tools that require approval'],

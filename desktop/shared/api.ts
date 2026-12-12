@@ -44,6 +44,13 @@ export interface PendingDecision {
   options: { value: string; label: string }[];
   multi: boolean;
   fields: string | null;
+  /** The exact file a file-tool approval names, when its call is uniquely linked. */
+  target: string | null;
+  /** What "Allow for this session" would remember: `file`, `target`, `directory: <label>` or `tool`. */
+  sessionScope: string | null;
+  /** `cancelled` cards are shown settled and reason-only; they cannot be answered. */
+  status: 'waiting' | 'cancelled';
+  reason: string | null;
 }
 
 export interface SentImage {
