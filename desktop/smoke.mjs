@@ -19,6 +19,7 @@ import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
 import {exerciseAppearance} from './appearance-smoke.mjs';
 import {exerciseSessionSummary} from './session-summary-smoke.mjs';
+import {exerciseSessionActivity, prepareSessionActivity} from './session-activity-smoke.mjs';
 import {exerciseNotesClose} from './notes-smoke.mjs';
 import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace-smoke.mjs';
 import {exerciseInterop} from './interop-smoke.mjs';
@@ -50,6 +51,7 @@ const sidebarRecent = `Division station ${'long conversation title with shared w
 const sidebarFilename = `division-${'wide-common-filename-prefix-'.repeat(7)}rightmost-extension.txt`;
 const sidebarFileText = 'The full filename identifies this saved fixture.\n';
 const sessionSummaryOnly = process.argv.includes('--session-summary-only');
+const sessionActivityOnly = process.argv.includes('--session-activity-only');
 const usageOnly = process.argv.includes('--usage-only');
 const notesCloseOnly = process.argv.includes('--notes-close-only');
 const sandboxProvidersOnly = process.argv.includes('--sandbox-providers-only');
@@ -205,7 +207,7 @@ async function launch() {
         electronEnv, 20_000, {processGroup: true});
     }
     const realOmp = fullOutputOnly && !approvalScopeOnly && !askFormOnly && !paneSplitMenuOnly &&
-      !sessionSummaryOnly && !composerOnly && process.env.OMGUI_SMOKE_OMP;
+      !sessionSummaryOnly && !sessionActivityOnly && !composerOnly && process.env.OMGUI_SMOKE_OMP;
     if (realOmp) {
       electronEnv.OMGUI_SMOKE_REAL_OMP = '1';
       electronEnv.PI_CODING_AGENT_DIR = join(root, 'omp-agent');
@@ -216,9 +218,11 @@ async function launch() {
         symlink('/usr/bin/seq', join(env.PATH, 'seq')),
       ]);
     }
-    const harness = (approvalScopeOnly || sessionSummaryOnly || composerOnly || askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const harness = (approvalScopeOnly || sessionSummaryOnly || sessionActivityOnly || composerOnly || askFormOnly || liveToolsFlag) &&
+      !paneSplitMenuOnly ? 'omp' : 'codex';
     const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
       : sessionSummaryOnly ? './session-summary-smoke.mjs'
+      : sessionActivityOnly ? './session-activity-smoke.mjs'
       : composerOnly || approvalScopeOnly ? './composer-smoke.mjs'
       : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
@@ -273,6 +277,21 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     }
     if (sessionSummaryOnly) return await childRun('Desktop session summary smoke', electron,
       ['--disable-background-networking', script, '--session-summary-only'], electronEnv, 22_000, {processGroup: true});
+    if (sessionActivityOnly) {
+      const native = require('./native/omgui_app.node');
+      const data = appData(env);
+      await mkdir(data);
+      try {
+        await prepareSessionActivity(native, data, root);
+      } finally {
+        await native.shutdown(data);
+      }
+      const args = ['--disable-background-networking', '--disable-breakpad', script, '--session-activity-only'];
+      await childRun('Desktop live Session Activity smoke', electron, args, electronEnv, 100_000, {processGroup: true});
+      await childRun('Desktop reopened Session Activity smoke', electron, [...args, '--session-activity-reopened', '--dark'],
+        electronEnv, 20_000, {processGroup: true});
+      return;
+    }
     if (composerOnly) {
       const agent = join(root, 'omp-agent');
       electronEnv.PI_CODING_AGENT_DIR = agent;
@@ -1654,7 +1673,8 @@ async function exerciseWorkspaceFocus(window, checkpoint) {
 }
 
 const tileUI = {
-  appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage, waitFor,
+  appData, chooseByKeyboard, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot,
+  selectSession, typeMessage, waitFor,
 };
 
 async function exerciseSteer(window) {
@@ -2438,14 +2458,24 @@ async function exerciseSandboxProviders(window, dialog) {
 function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
   let transcriptReads = 0;
-  if (streamingOnly) {
+  const activityTimelineReads = [];
+  if (streamingOnly || sessionActivityOnly) {
     const {ipcMain} = require('electron');
     const handle = ipcMain.handle.bind(ipcMain);
-    ipcMain.handle = (channel, listener) => handle(channel, channel === 'omgui:transcript'
-      ? (...args) => { transcriptReads++; return listener(...args); }
-      : listener);
+    ipcMain.handle = (channel, listener) => {
+      if (streamingOnly && channel === 'omgui:transcript') {
+        return handle(channel, (...args) => { transcriptReads++; return listener(...args); });
+      }
+      if (sessionActivityOnly && channel === 'omgui:sessionTimeline') {
+        return handle(channel, (event, id, revision) => {
+          activityTimelineReads.push({id, revision});
+          return listener(event, id, revision);
+        });
+      }
+      return handle(channel, listener);
+    };
   }
-  if (chatOnly || approvalScopeOnly || askFormOnly || liveToolsFlag || sidebarOnly) {
+  if (chatOnly || approvalScopeOnly || askFormOnly || liveToolsFlag || sidebarOnly || sessionActivityOnly) {
     nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   }
   const fail = error => {
@@ -2456,7 +2486,7 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = resetLayoutOnly || layoutTemplatesOnly || profileContrastOnly || sidebarOnly || notesCloseOnly ||
-      sandboxProvidersOnly || processManagerOnly || sessionSummaryOnly || composerOnly || chatOnly || approvalScopeOnly ||
+      sandboxProvidersOnly || processManagerOnly || sessionSummaryOnly || sessionActivityOnly || composerOnly || chatOnly || approvalScopeOnly ||
       settingsScrollOnly || themeFallbackOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
@@ -2513,6 +2543,16 @@ function runInElectron() {
         contents.focus();
         return exerciseSessionSummary(window, require('./native/omgui_app.node'), appData(),
           {clickButton, expectPage, waitFor});
+      }
+      if (sessionActivityOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseSessionActivity(window, require('./native/omgui_app.node'), appData(), tileUI,
+          activityTimelineReads, process.argv.includes('--session-activity-reopened'));
       }
       if (interopOnly) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
