@@ -584,8 +584,11 @@ impl Application {
     pub fn retire(&self, id: &str, running: &Arc<dyn HarnessSession>) -> Option<Retirement> {
         let slot = self.existing_slot(id)?;
         let mut state = slot.state.locked();
-        if !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.running, running)) { return None; }
-        let mut bound = state.bound.take()?;
+        let bound = state.bound.take_if(|bound| Arc::ptr_eq(&bound.running, running))?;
+        Some(self.retire_locked(id, state, bound))
+    }
+
+    fn retire_locked(&self, id: &str, mut state: std::sync::MutexGuard<'_, SlotState>, mut bound: Bound) -> Retirement {
         state.lsp = None;
         state.disconnect = bound.closed_reason();
         let decisions = Arc::clone(&bound.decisions);
@@ -605,7 +608,7 @@ impl Application {
         self.forget_decisions(id, &decisions);
         self.forget_host_prompts(id);
         self.publish(AppEvent::Unbound { session: id.to_owned() });
-        Some(retire)
+        retire
     }
 
     pub(super) async fn unbind_closed(&self, id: &str) {
@@ -899,8 +902,7 @@ impl Application {
         }
         // Approve and edit restore ordinary launch configuration, interop and a writable process
         // before the execution prompt is delivered.
-        let harness = running.harness().to_owned();
-        self.swap_restriction(slot, id, &harness, &reg, false).await?;
+        self.swap_restriction(slot, id, running, &reg, false).await?;
         let running = slot.binding().ok_or_else(|| missing_binding(id))?;
         running.send(prompt).await
     }
@@ -928,7 +930,7 @@ impl Application {
                 }
                 self.check_live_plan(&reg, &harness, running.as_ref(), &dom)?;
                 // Relaunch read-only first; Plan is published only after verified startup.
-                self.swap_restriction(&slot, id, &harness, &reg, true).await?;
+                self.swap_restriction(&slot, id, &running, &reg, true).await?;
                 plan::begin(&live.writer.with_dom(Dom::clone), live.writer.as_ref())?;
                 Ok(())
             }
@@ -936,7 +938,7 @@ impl Application {
                 let running = running.ok_or_else(|| missing_binding(id))?;
                 plan_transition_ready(&slot, &running, &dom, None)?;
                 plan::end(&live.writer.with_dom(Dom::clone), live.writer.as_ref())?;
-                if restricted { self.swap_restriction(&slot, id, &harness, &reg, false).await?; }
+                if restricted { self.swap_restriction(&slot, id, &running, &reg, false).await?; }
                 Ok(())
             }
             _ => Ok(()),
@@ -945,14 +947,19 @@ impl Application {
 
     /// Relaunch the live session with (or without) the app-enforced plan restriction. The caller
     /// holds the slot's exclusive lane and has verified that the session is idle.
-    async fn swap_restriction(&self, slot: &Arc<Slot>, id: &str, harness: &str, reg: &RegisteredAdapter, plan: bool) -> Result<()> {
-        // The effective Normal launch survives both directions: the restricted copy strips only
-        // its own contributions, so a managed executable, disabled tools and contributed tools
-        // are not lost on the way back.
-        let base = slot.state.locked().bound.as_mut().and_then(|bound| bound.ordinary.take());
-        // Retire the previous process under this same exclusive lane; the launch below waits
-        // for its shutdown before reopening the native session.
-        if let Some(running) = slot.binding() { self.retire(id, &running); }
+    async fn swap_restriction(&self, slot: &Arc<Slot>, id: &str, running: &Arc<dyn HarnessSession>, reg: &RegisteredAdapter, plan: bool) -> Result<()> {
+        // A close can reserve the slot without taking the lane. Move the Normal
+        // launch inputs only with the exact installation we actually retire.
+        let base = {
+            let mut state = slot.state.locked();
+            if state.closing { return fail(Errc::Closed, "the session is closing"); }
+            let mut bound = state.bound.take_if(|bound| Arc::ptr_eq(&bound.running, running))
+                .ok_or_else(|| missing_binding(id))?;
+            let base = bound.ordinary.take();
+            drop(self.retire_locked(id, state, bound));
+            base
+        };
+        let harness = reg.adapter.harness();
         let start = async {
             let live = self.library().live(id).ok_or_else(|| missing_binding(id))?;
             let dom = live.writer.with_dom(Dom::clone);
@@ -1264,7 +1271,9 @@ impl BindingObserver {
     }
 
     async fn replay(&self, app: &Application, from: u64, through: u64) -> Result<()> {
-        let Some(live) = app.library().live(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
+        // A reservation can start during the last prefix answer. The journal
+        // remains readable; review waits for this installation before dispatch.
+        let Some(live) = app.library().live_for_read(&self.id).filter(|live| Arc::ptr_eq(&live.writer, &self.writer)) else { return Ok(()) };
         for patch in live.journal.patches(from)?.take((through - from + 1) as usize) {
             let patch = patch?;
             if matches!(patch.op, Op::Insert { kind: ElementKind::Decision, .. })

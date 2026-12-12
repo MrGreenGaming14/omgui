@@ -134,7 +134,9 @@ async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_r
             }
             assert!(matches!(stalled.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
             tokio::time::timeout(Duration::from_secs(2), events.changed()).await.unwrap().unwrap();
-            assert_eq!(wait().await.0, "waiting_for_input");
+            let ready = tool(&app, "session_wait", json!({"ids":[b], "timeout_ms":0})).await;
+            assert_eq!(ready["timed_out"], false);
+            assert_eq!(ready["sessions"][0]["status"], "waiting_for_input");
         }
     }
     app.shutdown().await.unwrap();

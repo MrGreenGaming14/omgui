@@ -139,9 +139,6 @@ pub async fn wait(send: mpsc::Sender<Request>, caller: String, args: WaitArgs) -
     let mut reply = read().await;
     loop {
         let Some(Reply::Session(Ok(Answer::Wait(states, mut events)))) = reply else { return output(reply) };
-        if states.iter().any(|state| state["status"] != "working") {
-            return response(json!({"sessions":states,"timed_out":false}));
-        }
         reply = match tokio::time::timeout_at(deadline, async {
             if events.changed().await.is_err() { return None; }
             read().await
@@ -283,6 +280,10 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, operation: &Operation, acc
         Operation::Send(args) => send_prompt(app, caller, find(&args.id)?, args, access),
         Operation::Wait(ids) => {
             let states = ids.iter().map(|id| find(id).map(|child| child.info(app))).collect::<Result<Vec<_>, _>>()?;
+            if states.iter().any(|state| state["status"] != "working") {
+                return no_task(response(json!({"sessions":states,"timed_out":false})));
+            }
+            // The orchestration lock covers both the snapshot and registration.
             Ok((Answer::Wait(states, app.state.interop.session_tools.subscribe(ids)), Effects::none()))
         }
         Operation::Interrupt(id) => {

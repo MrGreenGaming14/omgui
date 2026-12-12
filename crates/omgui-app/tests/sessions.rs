@@ -280,6 +280,101 @@ async fn retiring_a_busy_binding_rejects_queued_input_before_rebinding() {
     app.shutdown().await.unwrap();
 }
 
+// Reserve synchronously inside a harness call, after the app has admitted the
+// binding but before the observer or the mode transition can continue.
+struct ReserveOnPlan {
+    inner: Box<dyn HarnessSession>,
+    sink: Arc<dyn PatchSink>,
+    reserve: Arc<dyn Fn() + Send + Sync>,
+}
+
+#[async_trait::async_trait]
+impl HarnessSession for ReserveOnPlan {
+    fn harness(&self) -> &'static str { self.inner.harness() }
+    fn plan_only(&self) -> bool { self.inner.plan_only() }
+    fn state(&self) -> omgui_contracts_harness::SessionState { self.inner.state() }
+    async fn wait_idle(&self) -> Result<()> { self.inner.wait_idle().await }
+    async fn shutdown(&self) -> Result<()> { self.inner.shutdown().await }
+    async fn interrupt(&self) -> Result<()> { self.inner.interrupt().await }
+    async fn send(&self, prompt: Prompt) -> Result<()> { self.inner.send(prompt).await }
+    fn effective_approval_mode(&self) -> Option<String> {
+        if !self.plan_only() { (self.reserve)(); }
+        self.inner.effective_approval_mode()
+    }
+    async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
+        assert_eq!(answer.values, [answer::DENY]);
+        (self.reserve)();
+        omgui_core::DomWriter::new(&*self.sink).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
+        Ok(())
+    }
+}
+
+async fn start_with_close(app: &Application, adapter: ScriptedAdapter, config: SessionConfig)
+    -> (Arc<dyn HarnessSession>, tokio::sync::oneshot::Receiver<omgui_app::CloseSession>)
+{
+    struct Start(ScriptedAdapter, Arc<dyn Fn() + Send + Sync>);
+    #[async_trait::async_trait]
+    impl Adapter for Start {
+        fn harness(&self) -> &'static str { self.0.harness() }
+        fn capabilities(&self) -> Capabilities { Adapter::capabilities(&self.0) }
+        async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+            let inner = self.0.start(config, sink.clone()).await?;
+            Ok(Box::new(ReserveOnPlan { inner, sink, reserve: self.1.clone() }))
+        }
+        async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+            self.0.resume(config, dom, sink).await
+        }
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let pending = std::sync::Mutex::new(Some((app.clone(), config.session_id.clone(), tx)));
+    let reserve = move || {
+        if let Some((app, id, tx)) = pending.lock().unwrap().take() {
+            assert!(tx.send(app.request_close(&id).unwrap()).is_ok());
+        }
+    };
+    app.register_adapter(Arc::new(Start(adapter.clone(), Arc::new(reserve))), &["always-ask"]);
+    let running = app.start(adapter.harness(), config).await.unwrap();
+    app.register_adapter(Arc::new(adapter), &["always-ask"]);
+    (running, rx)
+}
+
+#[tokio::test]
+async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
+    use omgui_core::{Draft, Role};
+    use omgui_settings::app::SessionHook;
+    let (data, app) = application();
+    app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
+    app.configure_session_services(data.path().into(), Arc::new(|_| {
+        (Arc::new(|_, _| Box::pin(async { Ok("reviewed".into()) })), None)
+    }));
+    let id = "denial";
+    let mut feed = app.subscribe();
+    let (_, close) = start_with_close(&app, ScriptedAdapter::new("scripted"), plan_config(&data, id, Some(SessionMode::Plan))).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+    }).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = || writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+    let filler = turn();
+    for _ in 0..4095 { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Running)).unwrap(); }
+    let attrs = [(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+        (attr::OPTIONS, Value::List(vec![answer::DENY.into()])), (attr::REQUEST_ID, "deny".into())];
+    let approval = writer.commit(Draft::insert(filler, ElementKind::Decision, attrs, "blocked")).unwrap().node;
+    let done = turn();
+    writer.commit(Draft::insert(done, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "only plan")).unwrap();
+    writer.commit(Draft::set(done, attr::STATUS, TurnStatus::Done)).unwrap();
+    let close = tokio::time::timeout(Duration::from_secs(2), close).await.unwrap().unwrap();
+    assert!(app.library().live(id).is_none());
+    assert!(writer.with_dom(|dom| !dom.get(approval).unwrap().is_waiting_decision()));
+    drop(close);
+    journal_node(&app, id, &mut feed, |n| n.parent == done && n.str_attr(attr::BY) == Some("advisor")).await;
+    let dom = app.snapshot(id).unwrap();
+    assert_eq!(dom.iter().filter(|n| n.str_attr(attr::BY) == Some("advisor")).count(), 1);
+    assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["only plan"]);
+    app.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn stalled_observation_keeps_the_first_plan_and_advisor_reviews_across_the_control_limit() {
     use omgui_core::{Draft, Role};
@@ -543,7 +638,10 @@ async fn plan_relaunch_preserves_effective_launch_inputs() {
         executable: Some(executable.clone()), disabled_tools: vec!["read".into()], host_tools: vec![contributed],
         ..SessionConfig::default()
     };
-    app.start("omp", config).await.unwrap();
+    let (original, mut close) = start_with_close(&app, adapter.clone(), config).await;
+    assert_eq!(app.set_mode("keep", SessionMode::Plan).await.unwrap_err().code, Errc::Closed);
+    drop(close.try_recv().unwrap());
+    assert!(Arc::ptr_eq(&original, &app.binding("keep").unwrap()));
 
     app.set_mode("keep", SessionMode::Plan).await.unwrap();
     let plan = adapter.seen().configs.last().cloned().unwrap();
