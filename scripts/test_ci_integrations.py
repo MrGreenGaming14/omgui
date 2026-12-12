@@ -139,13 +139,41 @@ class IntegrationSelection(unittest.TestCase):
         cls.metadata = ci.workspace()
 
     def selected(self, *paths):
-        return set(ci.select(self.tests, self.metadata, paths))
+        targets, _ = ci.select(self.tests, self.metadata, paths)
+        return set(targets)
+
+    def build(self, *paths):
+        _, plan, _, _ = scope(paths, self.tests, 'pull_request', '', 'select')
+        return ci.build_plan(self.tests, plan, self.metadata)
+
+    def test_units_follow_reverse_dependencies_but_not_behavior_skips(self):
+        packages, targets = self.build('crates/omgui-harness/src/claude/driver.rs')
+        self.assertTrue({'omgui-harness', 'omgui-app', 'omgui-app-node'} <= packages)
+        self.assertNotIn('omgui-app:jam_runner', targets)
+        packages, _ = self.build('crates/omgui-models/src/lib.rs')
+        self.assertIn('omgui-harness', packages)
+        self.assertNotIn('omgui-app', packages)
+
+    def test_runtime_inputs_and_test_owners_keep_unit_coverage(self):
+        for path, owner in [
+            ('crates/omgui-bus/tests/fixtures/journal/s/journal.loaj', 'omgui-app-node'),
+            ('crates/omgui-harness/fixtures/opencode/native.json', 'omgui-p2p'),
+            ('crates/omgui-p2p/tests/support/peers.rs', 'omgui-p2p'),
+            ('crates/omgui-trust/tests/fixtures/v1_reshared_token.bin', 'omgui-trust'),
+            ('experiments/astryx-workspace/exercise.rs', 'omgui-surfaces'),
+            ('docs/themes.md', 'omgui-theme'),
+        ]:
+            with self.subTest(path=path):
+                self.assertIn(owner, self.build(path)[0])
+        packages, targets = self.build('netd/go.mod')
+        self.assertIn('omgui-p2p', packages)
+        self.assertIn('omgui-p2p:two_nodes', targets)
 
     def test_driver_change_keeps_real_consumers_not_scripted_jams(self):
         skipped = {}
         paths = ['crates/omgui-harness/src/claude/driver.rs']
         _, plan, selected, _ = scope(paths, self.tests, 'pull_request', '', 'select', skipped)
-        self.assertEqual(set(json.loads(plan)), set(selected))
+        self.assertEqual(set(json.loads(plan)['targets']), set(selected))
         self.assertTrue({'omgui-harness:claude_driver', 'omgui-harness:native',
                          'omgui-updater:updater'} <= selected.keys())
         self.assertTrue({'omgui-app:jam_runner', 'omgui-app:orchestration',
@@ -188,13 +216,45 @@ class IntegrationSelection(unittest.TestCase):
                 self.assertEqual(self.selected(path, driver), expected)
         self.assertIn('omgui-app:sessions', self.selected(driver, 'crates/omgui-harness/src/codex/mapper.rs'))
 
+    def test_jam_programs_and_native_callbacks_keep_their_own_consumers(self):
+        program = 'crates/omgui-app/src/jam/exec.rs'
+        native = 'crates/omgui-app/src/jam/native_board.rs'
+        self.assertEqual(self.selected(program), {'omgui-app:jam_programs', 'omgui-app:jam_actions',
+                                                  'omgui-app:orchestration'})
+        self.assertEqual(self.selected(native), {'omgui-app:live_native_jam', 'omgui-app:orchestration'})
+        for other in ('crates/omgui-app/src/jam/runner/native.rs', 'crates/omgui-app/src/jam/board.rs',
+                      'crates/omgui-app/tests/jam_runner.rs', 'crates/omgui-app/tests/common/mod.rs'):
+            self.assertIn('omgui-app:jam_runner', self.selected(program, native, other))
+
+    def test_windows_excludes_entirely_gated_targets_but_not_mixed_ones(self):
+        targets = set(self.tests)
+        self.assertEqual(targets - ci.windows_targets(targets, self.metadata), {
+            'omgui-app:jam_programs', 'omgui-app:live_broker_lsp', 'omgui-app:live_native_jam',
+            'omgui-app:live_pressure_delegates', 'omgui-util:linux_workload',
+        })
+        self.assertEqual(ci.windows_targets({'omgui-app:jam_programs'}, self.metadata), set())
+
+    def test_tools_follow_compiled_packages_and_runtime_consumers(self):
+        def needed(*paths):
+            requirements = ci.runtime_requirements(self.tests, *self.build(*paths))
+            return {key for key, required in requirements.items() if required}
+
+        self.assertEqual(needed('crates/omgui-app-node/src/lib.rs'), set())
+        self.assertEqual(needed('docs/themes.md'), {'integrations'})
+        self.assertEqual(needed('crates/omgui-sandbox/tests/sandbox.rs'), {'stub', 'integrations'})
+        self.assertEqual(needed('crates/omgui-surfaces/tests/hub.rs'), {'remote_video', 'integrations'})
+        self.assertEqual(needed('netd/go.mod'), {'netd', 'integrations'})
+        self.assertTrue(ci.runtime_requirements(self.tests, {'omgui-p2p'}, set())['netd'])
+        self.assertTrue(needed('crates/omgui-app/tests/orchestration.rs') >= {'omp', 'integrations'})
+        self.assertTrue(all(ci.runtime_requirements(self.tests, None, set(self.tests)).values()))
+
     def test_unreviewed_target_keeps_cargo_coverage(self):
         package = next(p for p in self.metadata['packages'] if p['name'] == 'omgui-app')
         new = {'name': 'another', 'kind': ['test'],
                'src_path': str(Path(package['manifest_path']).parent / 'tests/another.rs')}
         packages = [p if p != package else p | {'targets': [*p['targets'], new]} for p in self.metadata['packages']]
-        selected = ci.select(self.tests | {'omgui-app:another': {}}, self.metadata | {'packages': packages},
-                             ['crates/omgui-harness/src/claude/driver.rs'])
+        selected, _ = ci.select(self.tests | {'omgui-app:another': {}}, self.metadata | {'packages': packages},
+                                ['crates/omgui-harness/src/claude/driver.rs'])
         self.assertIn('omgui-app:another', selected)
 
     def test_bad_review_cannot_suppress_tests(self):
@@ -276,15 +336,17 @@ class IntegrationSelection(unittest.TestCase):
     def test_empty_selection_is_not_a_missing_or_invalid_plan(self):
         jobs, plan, _, _ = scope(['crates/omgui-app-node/src/lib.rs'], self.tests, 'pull_request', '', 'select')
         self.assertTrue({'rust', 'electron'} <= jobs)
-        self.assertEqual(ci.build_targets(self.tests, plan, 'backend'), set())
-        for invalid in ['', 'null', '[', '["unknown:test"]']:
-            self.assertEqual(ci.build_targets(self.tests, invalid, 'backend'), self.tests.keys())
+        self.assertEqual(ci.build_plan(self.tests, plan, self.metadata), ({'omgui-app-node'}, set()))
+        for invalid in ['', 'null', '[', '[]', '{"packages":[],"targets":[]}',
+                        '{"packages":["gone"],"targets":[]}',
+                        '{"packages":["omgui-app"],"targets":["omgui-app:gone"]}',
+                        '{"packages":["omgui-app"],"targets":["omgui-theme:recipes"]}']:
+            self.assertEqual(ci.build_plan(self.tests, invalid, self.metadata), (None, self.tests.keys()))
 
-    def test_feature_lane_does_not_build_other_packages_targets(self):
-        selected = self.selected('crates/omgui-surfaces/tests/hub.rs', 'crates/omgui-harness/tests/omp.rs')
-        plan = json.dumps(sorted(selected))
-        self.assertEqual(ci.build_targets(self.tests, plan, 'remote-video'), {'omgui-surfaces:hub'})
-        self.assertEqual(ci.build_targets(self.tests, plan, 'backend'), {'omgui-surfaces:hub', 'omgui-harness:omp'})
+    def test_mixed_integration_only_edits_build_just_their_owners(self):
+        packages, targets = self.build('crates/omgui-surfaces/tests/hub.rs', 'crates/omgui-harness/tests/omp.rs')
+        self.assertEqual(packages, {'omgui-harness', 'omgui-surfaces'})
+        self.assertEqual(targets, {'omgui-surfaces:hub', 'omgui-harness:omp'})
 
     def test_invalid_inputs_cannot_silently_miss_git_paths(self):
         with tempfile.TemporaryDirectory() as directory:

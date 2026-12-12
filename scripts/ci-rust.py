@@ -35,9 +35,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
     mode.add_argument("--compile-to", type=Path, help="build tests and write nextest binary metadata for later execution")
+    parser.add_argument("--skip-dependency-check", action="store_true",
+                        help="the Linux workspace job checks all targets and features separately")
     args = parser.parse_args()
     if args.compile_to and args.suite not in ("backend", "remote-video"):
         parser.error("--compile-to requires a nextest suite")
+    if args.skip_dependency_check and (args.check_only or args.suite == "addon"):
+        parser.error("cannot skip the only requested dependency check")
     os.chdir(Path(__file__).resolve().parents[1])
 
     if args.suite == "addon":
@@ -46,11 +50,36 @@ def main():
         selection = ["-p", "omgui-surfaces", "--features", "remote-video"]
     else:
         selection = ["--workspace"]
-    check_dependencies(selection)
+    if not args.skip_dependency_check:
+        check_dependencies(selection)
     if args.check_only or args.suite == "addon":
         return
 
-    if args.suite == "backend":
+    tests = integrations.inventory()
+    plan = os.getenv("CI_RUST_PLAN")
+    metadata = integrations.workspace() if os.name == "nt" or plan and plan != "full" else None
+    packages, targets = integrations.build_plan(tests, plan, metadata)
+    if args.suite == "remote-video":
+        targets = {key for key in targets if key.startswith("omgui-surfaces:")}
+    elif packages is not None:
+        selection = [arg for package in sorted(packages) for arg in ("-p", package)]
+        # Keep the features normally enabled on these crates by other workspace members.
+        features = {f"{dep['name']}/{feature}" for pkg in metadata["packages"]
+                    for dep in pkg["dependencies"] if dep.get("path") and dep["name"] in packages
+                    for feature in dep["features"]}
+        if features:
+            selection.extend(("--features", ",".join(sorted(features))))
+
+    if args.suite == "doctests":
+        if packages is None or any(target["doctest"] for pkg in metadata["packages"]
+                                   if pkg["name"] in packages for target in pkg["targets"]):
+            subprocess.run(("cargo", "test", "--locked", "--profile", "ci", "--doc", *selection), check=True)
+        return
+
+    if os.name == "nt":
+        targets = integrations.windows_targets(targets, metadata)
+    requirements = integrations.runtime_requirements(tests, packages, targets)
+    if requirements["stub"]:
         subprocess.run(("cargo", "build", "--locked", "--profile", "ci", "-p", "omgui-sandbox-stub"), check=True)
         suffix = ".exe" if os.name == "nt" else ""
         target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
@@ -58,14 +87,13 @@ def main():
         if args.compile_to and "GITHUB_ENV" in os.environ:
             with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
                 print("OMGUI_SANDBOX_STUB=" + os.environ["OMGUI_SANDBOX_STUB"], file=env)
-    if args.suite == "doctests":
-        subprocess.run(("cargo", "test", "--locked", "--profile", "ci", "--doc", *selection), check=True)
-        return
 
-    tests = integrations.inventory()
-    targets = integrations.build_targets(tests, os.getenv("CI_INTEGRATION_TARGETS"), args.suite)
+    if args.suite == "backend" and args.compile_to and "GITHUB_OUTPUT" in os.environ:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for name, needed in requirements.items():
+                print(f"{name}={str(needed).lower()}", file=output)
     names = sorted({key.split(":")[1] for key in targets})
-    if targets == integrations.build_targets(tests, "full", args.suite):
+    if packages is None and os.name != "nt":
         names = ["*"]
     build = ["--locked", "--cargo-profile", "ci", "--lib", "--bins", *selection]
     for name in names:

@@ -1,5 +1,6 @@
 //! Call the Rust side of the desktop bindings without a Node runtime.
 use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::path::Path;
 
 use futures::FutureExt;
 use omgui_trust::NodeIdentity;
@@ -9,7 +10,12 @@ use super::{Application, Lease, WORKSPACES};
 
 pub(crate) async fn with_workspace(run: impl AsyncFnOnce(&str)) {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().canonicalize().unwrap();
+    run_in_workspace(temp.path(), run).await;
+    temp.close().unwrap();
+}
+
+pub(crate) async fn run_in_workspace(path: &Path, run: impl AsyncFnOnce(&str)) {
+    let path = path.canonicalize().unwrap();
     let dir = path.to_str().unwrap();
     let outcome = AssertUnwindSafe(run(dir)).catch_unwind().await;
     let shutdown = crate::shutdown(dir.into()).await;
@@ -18,7 +24,6 @@ pub(crate) async fn with_workspace(run: impl AsyncFnOnce(&str)) {
     WORKSPACES.lock().unwrap().remove(&path);
     if let Err(panic) = outcome { resume_unwind(panic); }
     shutdown.unwrap();
-    temp.close().unwrap();
 }
 
 /// Supply a live application without consulting the OS keychain or discovering adapters.
