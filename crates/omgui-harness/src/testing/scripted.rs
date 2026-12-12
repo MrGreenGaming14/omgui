@@ -1,8 +1,9 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, DeliveryError, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported};
 use omgui_contracts_base::tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
 use omgui_util::time::now_ms;
@@ -17,6 +18,7 @@ pub struct Seen {
     pub interrupts: usize,
     pub promoted: Vec<String>,
     pub removed: Vec<(QueueKind, String)>,
+    pub steers: Vec<String>,
     /// Model and effort switches in the order the session received them.
     pub calls: Vec<String>,
 }
@@ -31,13 +33,29 @@ pub struct ScriptedAdapter {
     launch_review: Vec<LaunchReviewFile>,
     question: bool,
     prediction: Option<String>,
+    /// Keep a sent turn running instead of completing it, so steering can be exercised.
+    hold: bool,
+    probed: Arc<AtomicBool>,
+    after_probe: Option<Capabilities>,
     seen: Arc<Mutex<Seen>>,
 }
 
 impl ScriptedAdapter {
     pub fn new(id: &'static str) -> Self {
-        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[], launch_review: Vec::new(), question: false, prediction: None, seen: Arc::default() }
+        Self {
+            id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[],
+            launch_review: Vec::new(), question: false, prediction: None, hold: false, probed: Arc::default(),
+            after_probe: None, seen: Arc::default(),
+        }
     }
+
+    /// Report `capabilities` only once [`Adapter::ensure_capabilities`] has run.
+    pub fn capabilities_after_probe(self, capabilities: Capabilities) -> Self {
+        Self { after_probe: Some(capabilities), ..self }
+    }
+
+    /// A sent turn stays running so the session can be steered.
+    pub fn holding(self) -> Self { Self { hold: true, ..self } }
 
     pub fn with_question(self) -> Self { Self { question: true, ..self } }
 
@@ -77,8 +95,9 @@ impl ScriptedAdapter {
         let inert: ToolRun = Arc::new(|_, _| -> std::pin::Pin<Box<dyn Future<Output = Result<ToolOutput>> + Send>> { Box::pin(async { fail(Errc::Closed, "a recorded tool doesn't run") }) });
         let host_tools = config.host_tools.iter().map(|tool| ToolSpec { run: Arc::clone(&inert), ..tool.clone() }).collect();
         let approval_mode = config.approval_mode.clone();
+        let plan_only = config.app_plan;
         self.seen.locked().configs.push(SessionConfig { host_tools, ..config });
-        Box::new(ScriptedSession { adapter: self.clone(), sink, root, waiting: Mutex::new(None), approval_mode })
+        Box::new(ScriptedSession { adapter: self.clone(), sink, root, waiting: Mutex::new(None), approval_mode, plan_only, running: AtomicBool::new(false) })
     }
 }
 
@@ -92,7 +111,14 @@ impl Adapter for ScriptedAdapter {
         Availability::ready(None, Some("1.0".into()))
     }
 
+    async fn ensure_capabilities(&self) { self.probed.store(true, Ordering::Release); }
+
     fn capabilities(&self) -> Capabilities {
+        if self.probed.load(Ordering::Acquire)
+            && let Some(capabilities) = &self.after_probe
+        {
+            return capabilities.clone();
+        }
         self.capabilities.clone()
     }
 
@@ -119,6 +145,8 @@ struct ScriptedSession {
     root: NodeId,
     waiting: Mutex<Option<NodeId>>,
     approval_mode: Option<String>,
+    plan_only: bool,
+    running: AtomicBool,
 }
 
 impl ScriptedSession {
@@ -127,6 +155,7 @@ impl ScriptedSession {
         self.sink.commit(Draft::insert(turn, ElementKind::Message, attrs, "ok"))?;
         self.sink.commit(Draft::set(turn, attr::ENDED, now_ms()))?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done))?;
+        self.running.store(false, Ordering::Release);
         Ok(())
     }
 
@@ -145,6 +174,10 @@ impl HarnessSession for ScriptedSession {
         let turn = self.sink.commit(Draft::insert(self.root, ElementKind::Turn, started, ""))?.node;
         let by: [(&str, Value); 2] = [(attr::ROLE, Role::User.into()), (attr::BY, prompt.by.as_str().into())];
         self.sink.commit(prompt.journal_message(turn, by)?)?;
+        if self.adapter.hold {
+            self.running.store(true, Ordering::Release);
+            return Ok(());
+        }
         let (kind, title, body, options) = if self.adapter.question {
             (DecisionKind::Question, "Color", "Which color should I use?", vec!["Red", "Blue"])
         } else if prompt.text == "ask" {
@@ -180,6 +213,15 @@ impl HarnessSession for ScriptedSession {
 
     async fn interrupt(&self) -> Result<()> {
         self.adapter.seen.locked().interrupts += 1;
+        Ok(())
+    }
+
+    async fn steer_with_delivery(&self, _turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
+        if !self.adapter.hold || !self.running.load(Ordering::Acquire) {
+            return Err(DeliveryError::Rejected(Error::new(Errc::Unsupported,
+                "This harness does not support steering a running turn. Use Queue to send after the turn ends.")));
+        }
+        self.adapter.seen.locked().steers.push(prompt.model_text().into_owned());
         Ok(())
     }
 
@@ -229,8 +271,10 @@ impl HarnessSession for ScriptedSession {
         self.adapter.id
     }
 
+    fn plan_only(&self) -> bool { self.plan_only }
+
     fn state(&self) -> SessionState {
-        SessionState::Idle
+        if self.adapter.hold && self.running.load(Ordering::Acquire) { SessionState::Running } else { SessionState::Idle }
     }
 
     async fn wait_idle(&self) -> Result<()> {

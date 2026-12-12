@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -64,6 +64,12 @@ impl OmpAdapterConfig {
         opts.env = session.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
         opts.host_tools = session.host_tools.clone();
         opts.ctx = CallCtx { session_id: session.session_id.clone(), ..Default::default() };
+        if session.app_plan {
+            // Plan mode is enforced by the process, not by prompt text: the launch flags are the
+            // policy and the startup roster check proves the installed OMP applied it.
+            opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
+            opts.host_tools.clear();
+        }
         let mut arg = |flag: &str, value: OsString| opts.args.extend([flag.into(), value]);
         let digests = self.memory == MemoryMode::AppDigests;
         if digests {
@@ -92,9 +98,9 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if session.sandbox_only {
-            // A worker's own tool calls are pre-approved individually; everything else asks and
-            // the sandbox runner refuses it.
+        if session.app_plan || session.sandbox_only {
+            // The sandbox runner pre-approves a worker's own tool calls and refuses everything
+            // else; a plan launch asks for everything and never inherits yolo.
             arg("--approval-mode", "always-ask".into());
         } else if session.delegated_access == Some(AccessLevel::Full) {
             // The board and lead granted Full. OMP still honors per-tool policies in yolo.
@@ -115,7 +121,9 @@ impl OmpAdapterConfig {
             opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
         } else if session.delegated_access == Some(AccessLevel::ReadOnly) {
             opts.args.extend(["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
-        } else if !session.disabled_tools.is_empty() {
+        } else if !session.app_plan && !session.disabled_tools.is_empty() {
+            // A plan launch selects its own read roster after the help probe; never widen it with
+            // the ordinary default tool set.
             opts.args.push(tools_arg(&enabled_builtins(&session.disabled_tools)));
         }
         if let Some(effort) = &session.effort {
@@ -184,6 +192,10 @@ impl OmpAdapterConfig {
 
 const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob", "find", "eval", "task", "wait", "todo", "ask", "web_search", "lsp", "ast_edit", "debug"];
 const READ_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
+/// The built-ins an app-enforced plan session may keep. `find` is excluded: installed OMP needs
+/// its native judge model for it and refuses a session whose only tools include it, so asking for
+/// it would make every Plan launch fail closed.
+const PLAN_READ_TOOLS: &[&str] = &["read", "grep", "glob"];
 /// Every source of host-side tools and startup configuration a sandbox-only worker must not load.
 const SANDBOX_FLAGS: [&str; 8] = ["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"];
 const ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -273,6 +285,23 @@ fn unexpected_tool<'a>(dumped: &'a [Json], host_tools: &[ToolSpec]) -> Option<&'
     let registered: BTreeSet<&str> = host_tools.iter().map(|tool| tool.name.as_str()).collect();
     dumped.iter().filter_map(|tool| tool.get("name").and_then(Json::as_str))
         .find(|name| !registered.contains(name))
+}
+
+/// The built-in tools an app-enforced plan launch may keep: read-only investigation only.
+fn plan_read_tools(disabled: &[String]) -> Vec<&'static str> {
+    PLAN_READ_TOOLS.iter().copied().filter(|name| !disabled.iter().any(|off| off.as_str() == *name)).collect()
+}
+
+/// The first reported tool outside the verified plan roster, or an unnamed entry.
+fn unexpected_roster_tool(dumped: &[Json], permitted: &[&str]) -> Option<String> {
+    for tool in dumped {
+        match tool.get("name").and_then(Json::as_str) {
+            Some(name) if permitted.contains(&name) => {}
+            Some(name) => return Some(name.to_owned()),
+            None => return Some("an unnamed tool".to_owned()),
+        }
+    }
+    None
 }
 
 const READ_ONLY: u8 = 1;
@@ -500,11 +529,25 @@ impl Drop for PluginDir {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
+/// Instance-local capability detection. `state` starts unknown and becomes ready only after a
+/// probe that reported the installed help page, so a failed probe leaves the next launch free
+/// to retry.
+#[derive(Debug, Default)]
+struct CapabilityProbe {
+    lock: tokio::sync::Mutex<()>,
+    state: AtomicU8,
+    attempts: AtomicU64,
+}
+
+const PROBE_READY: u8 = 1;
+const PROBE_FAILED: u8 = 2;
+
 #[derive(Clone, Debug)]
 pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
     delegation_support: Arc<AtomicU8>,
     plugin_dirs: Arc<AtomicBool>,
+    probe: Arc<CapabilityProbe>,
 }
 
 enum LaunchSource<'a> {
@@ -515,15 +558,53 @@ enum LaunchSource<'a> {
 
 impl OmpAdapter {
     pub fn new(config: OmpAdapterConfig) -> Self {
-        Self { config, delegation_support: Arc::default(), plugin_dirs: Arc::default() }
+        Self { config, delegation_support: Arc::default(), plugin_dirs: Arc::default(), probe: Arc::default() }
     }
 
-    async fn launch(&self, config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
+    /// Probe the installed executable and record the capability facts that depend on its help
+    /// page. Explicit `availability()` and the lazy launch hook share this result.
+    async fn detect(&self) -> Availability {
+        let availability = Availability::probe(&self.config.executable, &["--version"]).await;
+        let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
+            let help = match access_probe(tokio::process::Command::new(executable), "--help", &[]).await {
+                Ok(help) => help,
+                Err(failure) => {
+                    // Preserve verified support; the next launch retries detection.
+                    self.probe.state.store(PROBE_FAILED, Ordering::Release);
+                    return Availability {
+                        status: AvailabilityStatus::Unknown,
+                        detail: Some(failure.detail()),
+                        ..availability
+                    };
+                }
+            };
+            let help = String::from_utf8_lossy(&help);
+            self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
+            let supported = delegation_support(&help, no_tools_help(&help).as_deref());
+            self.delegation_support.store(supported, Ordering::Relaxed);
+            self.probe.state.store(PROBE_READY, Ordering::Release);
+            supported
+        } else {
+            self.probe.state.store(PROBE_FAILED, Ordering::Release);
+            0
+        };
+        self.delegation_support.store(supported, Ordering::Relaxed);
+        availability
+    }
+
+    async fn launch(&self, mut config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
         let (resume, expected_id) = match source {
             LaunchSource::New => (None, None),
             LaunchSource::Reopen { file, .. } => (Some(file), None),
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
+        if config.app_plan {
+            // Callers may contribute host tools or MCP servers before the app learns this journal
+            // is restricted; a plan process loads neither, so its only surface is the verified
+            // read roster.
+            config.host_tools.clear();
+            config.mcp_servers.clear();
+        }
         if config.sandbox_only {
             if config.delegated_access.is_some() {
                 return fail(Errc::PermissionDenied, "a sandbox worker can't also be a delegated session");
@@ -537,8 +618,28 @@ impl OmpAdapter {
                 return fail(Errc::Unsupported, "OMP lacks the flags to run a sandbox-only session without native tools, extensions or MCP; update OMP");
             }
         }
+        let plan_tools = if config.app_plan {
+            if config.sandbox_only || config.delegated_access.is_some() {
+                return fail(Errc::PermissionDenied, "a plan launch can't also be a sandbox worker or a delegated session");
+            }
+            let probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            let help = access_probe(probe, "--help", &[]).await?;
+            let help = String::from_utf8_lossy(&help);
+            if !sandbox_support(&help) {
+                return fail(Errc::Unsupported, "OMP can't launch a verified read-only plan session; update OMP");
+            }
+            let exact = no_tools_help(&help).is_some_and(|description| description.contains("only the built-in tools named in --tools"));
+            // Without exact built-in selection the verified fallback is zero native tools.
+            Some(if exact { plan_read_tools(&config.disabled_tools) } else { Vec::new() })
+        } else { None };
         let (mut options, mcp_plugin) = self.config.spawn_options_with_mcp(&config, resume)?;
-        let policy_file = if config.sandbox_only {
+        if let Some(tools) = &plan_tools && !tools.is_empty() {
+            // --no-tools is already present; --tools narrows it to the verified read roster.
+            options.args.push(tools_arg(tools));
+        }
+        let policy_file = if config.app_plan {
+            Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&[]))?)
+        } else if config.sandbox_only {
             // Explicit host-tool registration is the worker's whole tool surface. Everything else
             // asks, and the sandbox runner answers that request with a denial.
             Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&config.host_tools))?)
@@ -621,7 +722,7 @@ impl OmpAdapter {
         self.config.add_goal_default(&config, &mut options).await?;
         #[cfg(unix)]
         if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
-            config.delegated_access.is_none() && !config.sandbox_only && config.disabled_tools.is_empty() {
+            config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty() {
             let probe = crate::kit::proc::session_command(&config, &self.config.executable);
             // The launcher uses the native worker executor of this stock release.
             // An unknown release must not be trusted to enforce its tool policy.
@@ -675,20 +776,32 @@ impl OmpAdapter {
                 return Err(error);
             }
         };
-        if config.sandbox_only {
+        if config.sandbox_only || config.app_plan {
             // The launch flags are the policy; the reported roster proves the installed OMP applied
             // it. An unverifiable or wider roster fails the run before a prompt is sent.
             let Some(dumped) = state.extra.get("dumpTools").and_then(Json::as_array) else {
                 drop(events);
                 client.kill();
                 client.shutdown(self.config.shutdown_grace).await;
-                return fail(Errc::Unsupported, "OMP didn't report its active tools, so a sandbox worker's tool isolation can't be verified");
+                return fail(Errc::Unsupported, if config.app_plan {
+                    "OMP didn't report its active tools, so Plan mode's read-only roster can't be verified"
+                } else {
+                    "OMP didn't report its active tools, so a sandbox worker's tool isolation can't be verified"
+                });
             };
-            if let Some(name) = unexpected_tool(dumped, &config.host_tools).map(str::to_owned) {
+            if let Some(name) = if config.app_plan {
+                plan_tools.as_deref().and_then(|tools| unexpected_roster_tool(dumped, tools))
+            } else {
+                unexpected_tool(dumped, &config.host_tools).map(str::to_owned)
+            } {
                 drop(events);
                 client.kill();
                 client.shutdown(self.config.shutdown_grace).await;
-                return fail(Errc::PermissionDenied, format!("OMP offered `{name}` to a sandbox-only worker"));
+                return fail(Errc::PermissionDenied, if config.app_plan {
+                    format!("OMP offered `{name}` in Plan mode, which allows only read tools")
+                } else {
+                    format!("OMP offered `{name}` to a sandbox-only worker")
+                });
             }
         }
         let live_voice = audio::probe(&client).await;
@@ -767,7 +880,7 @@ impl OmpAdapter {
             reader.finish(reason).await
         });
         let approval_mode = self.config.ordinary_approval(&config).map(str::to_owned);
-        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, approval_mode, _policy_file: policy_file, _mcp_plugin: mcp_plugin })
+        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, approval_mode, plan_only: config.app_plan, _policy_file: policy_file, _mcp_plugin: mcp_plugin })
     }
 }
 
@@ -778,27 +891,30 @@ impl Adapter for OmpAdapter {
     }
 
     async fn availability(&self) -> Availability {
-        let availability = Availability::probe(&self.config.executable, &["--version"]).await;
-        let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
-            let help = match access_probe(tokio::process::Command::new(executable), "--help", &[]).await {
-                Ok(help) => help,
-                Err(failure) => return Availability {
-                    status: AvailabilityStatus::Unknown,
-                    detail: Some(failure.detail()),
-                    ..availability
-                },
-            };
-            let help = String::from_utf8_lossy(&help);
-            self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
-            delegation_support(&help, no_tools_help(&help).as_deref())
-        } else { 0 };
-        self.delegation_support.store(supported, Ordering::Relaxed);
-        availability
+        // An explicit probe always refreshes detection, but shares the single-flight lock so a
+        // concurrent launch waits for the same process pair instead of spawning its own.
+        let _guard = self.probe.lock.lock().await;
+        self.detect().await
+    }
+
+    async fn ensure_capabilities(&self) {
+        if self.probe.state.load(Ordering::Acquire) == PROBE_READY { return; }
+        let seen = self.probe.attempts.load(Ordering::Acquire);
+        let _guard = self.probe.lock.lock().await;
+        if self.probe.state.load(Ordering::Acquire) == PROBE_READY { return; }
+        // A waiter wakes behind a probe that already ran; only the first caller of a launch burst
+        // probes, and the next launch retries a failed detection.
+        if self.probe.attempts.load(Ordering::Acquire) != seen { return; }
+        let availability = self.detect().await;
+        self.probe.attempts.fetch_add(1, Ordering::Release);
+        if !availability.is_ready() {
+            tracing::warn!(detail = availability.detail.as_deref().unwrap_or_default(), "could not detect OMP capabilities; launching with root-only tools");
+        }
     }
 
     fn capabilities(&self) -> Capabilities {
         let mut features = vec![Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
-        if self.plugin_dirs.load(Ordering::Relaxed) { features.push(Feature::McpPluginDirs); }
+        if self.plugin_dirs.load(Ordering::Acquire) { features.push(Feature::McpPluginDirs); }
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().sandbox_only().queue_mid_turn().effort().import().export().build()
@@ -1145,6 +1261,8 @@ pub struct OmpSession {
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     live_voice: bool,
     approval_mode: Option<String>,
+    /// The app-enforced plan launch has no writer, delegate or native worker surface.
+    plan_only: bool,
     _policy_file: Option<tempfile::NamedTempFile>,
     _mcp_plugin: Option<PluginDir>,
 }
@@ -1465,11 +1583,14 @@ impl HarnessSession for OmpSession {
         Ok(self.request::<CancellationResult>(Command::CancelSubagent { subagent_id: id.into() }).await?.cancelled)
     }
 
+    fn plan_only(&self) -> bool { self.plan_only }
+
     fn native_worker_access(&self) -> &'static [AccessLevel] {
-        if self.open().is_err() { &[] } else { self.client.native_worker_access() }
+        if self.plan_only || self.open().is_err() { &[] } else { self.client.native_worker_access() }
     }
 
     async fn start_native_worker(&self, config: NativeWorkerConfig, tools: Vec<ToolSpec>) -> Result<NativeWorkerStatus> {
+        if self.plan_only { return fail(Errc::PermissionDenied, "Plan mode can't start native workers"); }
         self.open()?;
         self.client.start_native_worker(config, tools).await
     }
@@ -1529,6 +1650,9 @@ impl HarnessSession for OmpSession {
     }
 
     async fn shell(&self, command: String, exclude_from_context: bool) -> Result<()> {
+        if self.plan_only {
+            return fail(Errc::PermissionDenied, "Plan mode blocks shell commands until a plan is approved");
+        }
         let lease = self.shared.shell.clone().read_owned().await;
         self.open()?;
         if exclude_from_context && self.client.ready().supports_bash_exclude_from_context != Some(true) {

@@ -238,6 +238,12 @@ pub struct SessionConfig {
     /// adapter that reports [`Capabilities::sandbox_only`] may receive this; every other adapter
     /// refuses the launch instead of starting with the caller's full-access session.
     pub sandbox_only: bool,
+    /// Launch with the app's Plan-mode restriction: no host tools, MCP servers, extensions,
+    /// LSP, skills, rules, project context or titles, and only a verified built-in read roster.
+    /// The app sets this for harnesses that cannot enforce Plan mode natively; the adapter must
+    /// verify the resulting tool roster before accepting a prompt. It is never persisted as an
+    /// ordinary launch preference.
+    pub app_plan: bool,
     pub env: BTreeMap<String, String>,
     pub executable: Option<PathBuf>,
     pub named: bool,
@@ -393,6 +399,12 @@ pub trait Adapter: Send + Sync {
         Availability::unavailable(AvailabilityStatus::Unknown, format!("{} doesn't report availability", self.harness()))
     }
 
+    /// Detect capability facts that only a process probe can provide (for example whether the
+    /// installed harness supports per-launch plugin directories). Launch preparation awaits this
+    /// before reading [`Self::capabilities`]. The default is a no-op, and a failed probe leaves
+    /// the adapter usable so the launch can fall back to root-only tools.
+    async fn ensure_capabilities(&self) {}
+
     fn capabilities(&self) -> Capabilities;
 
     fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
@@ -530,6 +542,10 @@ pub enum NoticeAdmission {
 
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
+    /// Whether this process actually runs an app-enforced restricted tool surface. Launch
+    /// admission and every prompt delivery compare it with the journal's mode.
+    fn plan_only(&self) -> bool { false }
+
     async fn send(&self, prompt: Prompt) -> Result<()>;
     /// Send normally, preserving definite rejection for callers that own staged files.
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
