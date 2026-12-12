@@ -742,9 +742,75 @@ pub(crate) async fn accounts_sign_out(
         .map_err(|e| operation_error("Serialize sign-out result", e))
 }
 
+/// Exercise file-backed screens without resolving paths through the installed omp.
+#[cfg(test)]
+pub(crate) async fn with_model_files(run: impl AsyncFnOnce(&str)) {
+    use omgui_settings::models::files::OmpFiles;
+
+    crate::runtime::test_host::with_workspace(async |dir| {
+        let root = Path::new(dir);
+        let launch = OmpLaunch {
+            executable: root.join("uninstalled-omp").into(),
+            ..OmpLaunch::default()
+        };
+        let rpc = Arc::new(OmpService::new(launch.clone()));
+        let backend = Backend::new(Parts {
+            files: FilesSource::Fixed(OmpFiles::new(root)),
+            harnesses: Vec::new(),
+            validator: Arc::new(OmpSettingsValidator::new(launch.executable.clone())),
+            omp_account: Arc::new(OmpAccount { rpc: rpc.clone(), opener: Arc::new(HostUrlOpener), launch }),
+            rpc,
+        });
+        *workspace_accounts(root).backend.lock().await = Some(CachedBackend {
+            executables: Config::default().harness.executables,
+            backend,
+        });
+        run(dir).await;
+        WORKSPACES.locked().remove(root);
+    }).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_host::response;
+
+    #[tokio::test]
+    async fn stale_provider_fails_login_and_cannot_be_used_for_sign_out() {
+        with_model_files(async |dir| {
+            // A provider can still be displayed after its harness becomes unavailable.
+            let harness = "removed";
+            let provider = "example";
+            workspace_accounts(Path::new(dir)).providers.locked().push(ProviderEntry {
+                key: ProviderKey::new(harness, provider),
+                name: "Example".into(),
+                harness_name: "Removed".into(),
+                removal: Removal::Listed,
+                auth: Auth::Login { signed_in: false, account: None },
+            });
+            let initial = response(accounts_login(dir.into(), harness.into(), provider.into()).await);
+            let id = initial["sessionId"].as_str().unwrap();
+            let seq = initial["seq"].as_u64().unwrap() as u32;
+            let update = accounts_login_updates(dir.into(), id.into(), Some(seq), Some(2000)).await.unwrap().unwrap();
+            let failed: serde_json::Value = serde_json::from_str(&update).unwrap();
+            assert_eq!(failed["phase"], "failed");
+            assert!(failed["error"].as_str().unwrap().contains("unknown harness"));
+            assert!(failed["seq"].as_u64().unwrap() > u64::from(seq));
+            assert_eq!(accounts_login_input(dir.into(), id.into(), "late".into()).await.unwrap_err().reason,
+                "No login prompt is waiting for input.");
+            accounts_login_cancel(dir.into(), id.into()).await.unwrap();
+            let after = accounts_login_updates(dir.into(), id.into(), None, None).await.unwrap();
+            assert_eq!(after, Some(update));
+
+            let error = accounts_credentials(dir.into(), harness.into(), provider.into()).await.unwrap_err();
+            assert!(error.reason.contains("no removable sign in"));
+            let error = accounts_sign_out(dir.into(), harness.into(), provider.into(), id.into()).await.unwrap_err();
+            assert!(error.reason.contains("confirmation expired"));
+
+            std::fs::write(Path::new(dir).join("config.toml"), "[").unwrap();
+            assert!(accounts_list(dir.into()).await.unwrap_err().reason.starts_with("Load account settings:"));
+        }).await;
+    }
 
     #[test]
     fn maps_provider_entries_without_exposing_raw_tokens_or_unsupported_removal() {
