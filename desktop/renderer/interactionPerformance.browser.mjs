@@ -601,6 +601,40 @@ if (process.versions.electron) {
       until(() => modelButton('Retry') && child.document.querySelector('input[list]')?.list?.options[0]?.value === '@second')`);
     assert.equal(await run(`modelButton('Save agent').matches(':disabled, [aria-disabled=true]')`), true,
       'new suggestions for the same folder label do not grant Save without current tools');
+
+    const beforeCatalog = await run('editorReads.catalog');
+    await run(`window.folder = 'A'; window.failTools = false; window.heldCatalog = Promise.withResolvers();
+      catalogViews(); until(() => heldCatalog.started && modelButton('Edit NEW') && modelButton('Edit scout'))`);
+    assert.equal(await run('editorReads.catalog'), beforeCatalog + 1, 'three simultaneous visible views share one discovery');
+    await run(`window.heldA = heldCatalog; window.heldCatalog = null;
+      edit(() => type(child.document.querySelector('input[list]'), 'dirty selector'));
+      window.folder = 'B'; window.failTools = true; modelButton('Choose project folder…').click();
+      until(() => modelButton('Retry') && child.document.querySelectorAll('input[list]')[1]?.list.options[0]?.value === '@B')`);
+    models.hide();
+    await run(`until(() => child.document.hidden)`);
+    await run(`window.workflowDisk = {...workflowDisk, revision:'changed'}; tickModels(); settle()`);
+    models.show();
+    await run(`until(() => !child.document.hidden)`);
+    await run(`window.failCatalog = true; modelButton('Refresh catalog').click(); tickModels();
+      until(() => child.document.body.textContent.includes('catalog unavailable') && modelButton('Reload saved workflow'))`);
+    await run(`window.failCatalog = false; modelButton('Refresh catalog').click(); until(() => modelButton('Use @B'))`);
+    await run(`heldA.resolve(); settle()`);
+    assert.equal(await run('editorReads.catalog'), beforeCatalog + 4, 'B and both explicit refreshes each require fresh discovery');
+    assert.deepEqual(await run(`Array.from(child.document.querySelectorAll('input[list]'), input => [input.value, input.list.options[0].value])`),
+      [['dirty selector', '@A'], ['', '@B']], 'late suggestions cannot replace the draft or cross the folder boundary');
+    assert.equal(await run(`!!modelButton('Use @B') && !modelButton('Use @A')`), true);
+    for (const action of ['Save workflow', 'Save agent']) {
+      assert.equal(await run(`modelButton('${action}').matches(':disabled, [aria-disabled=true]')`), true);
+    }
+    models.hide();
+    await run(`until(() => child.document.hidden)`);
+    const beforeHidden = await run('editorReads.catalog');
+    await run(`catalogViews(true); tickModels(); settle()`);
+    assert.equal(await run('editorReads.catalog'), beforeHidden, 'hidden Workflows mount defers suggestions');
+    models.show();
+    await run(`until(() => !child.document.hidden)`);
+    await run(`tickModels(); until(() => child.document.querySelector('input[list]')?.list.options[0]?.value === '@B')`);
+    assert.equal(await run('editorReads.catalog'), beforeHidden + 1);
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -751,7 +785,10 @@ if (process.versions.electron) {
             async modelsCatalog() {
               editorReads.catalog++;
               if (document.hidden) nextCatalog.resolve();
-              return catalog();
+              const snapshot = catalog();
+              if (window.heldCatalog) { heldCatalog.started = true; await heldCatalog.promise; }
+              if (window.failCatalog) throw Error('catalog unavailable');
+              return snapshot;
             },
             async sessionControls(session) {
               editorReads.selection++;
@@ -802,6 +839,11 @@ if (process.versions.electron) {
         window.disk = 'A';
         window.agentsFor = session => edit(() => preview.render(
           createPortal(<AgentDefinitionsScreen session={session}/>, child.document.body)));
+        window.catalogViews = workflowOnly => edit(() => preview.render(createPortal(<>
+          <WorkflowsScreen key={workflowOnly ? 'fresh' : 'dirty'} session="A" harness="omp"/>
+          {!workflowOnly && <AgentDefinitionsScreen session="A"/>}
+          {!workflowOnly && <ModelsScreen session={null} harness="omp" isDetached/>}
+        </>, child.document.body)));
         window.modelsFor = (session, harness = 'omp', configs = false) => edit(() => preview.render(<>
           {createPortal(<ModelsScreen session={session} harness={harness} isDetached/>, child.document.body)}
           {configs && <section id="configs"><ModelRoles/></section>}

@@ -4,10 +4,9 @@ import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
 import {ModelRoles} from './PreferencesPanel';
-import {Feedback, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type PollTarget, type SessionTarget} from './domainScreenControls';
+import {Feedback, loadCatalog, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type PollTarget, type SessionTarget} from './domainScreenControls';
 import type {CustomProvider, HarnessDefault, ModelOverride, ModelSettings, ModelSettingsChange} from '../shared/domainScreens';
 
-const loadCatalog = () => window.omgui.modelsCatalog();
 const loadSettings = () => window.omgui.modelsSettings();
 const settingsStamp = () => window.omgui.modelsSettingsStamp();
 

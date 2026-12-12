@@ -9,9 +9,10 @@ import './preferences.css';
 export type SessionTarget = {session: string | null; harness: string | null; project?: string | null};
 export const POLL_MS = 1_500;
 export type PollTarget = RefObject<HTMLElement | null>;
+type DomainLoader<T> = (isCurrent: () => boolean, revision: string | null) => Promise<T | null> | undefined;
 
 /** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
-export function useDomainResource<T>(load: (isCurrent: () => boolean, revision: string | null) => Promise<T | null> | undefined,
+export function useDomainResource<T>(load: DomainLoader<T>,
   poll?: PollTarget, policy?: Set<() => void> | (() => Promise<string>)) {
   const stamp = typeof policy === 'function' ? policy : undefined;
   const deferred = typeof policy === 'object' ? policy : undefined;
@@ -69,6 +70,32 @@ export function useDomainResource<T>(load: (isCurrent: () => boolean, revision: 
     reload: () => setRefresh(current => current + 1),
     setValue,
   };
+}
+
+// Only join demand queued before dispatch. A new folder or explicit Refresh
+// must never inherit an already running request, even if it hasn't settled.
+let queuedCatalog: Promise<ModelCatalog> | undefined;
+export function loadCatalog() {
+  return queuedCatalog ??= Promise.resolve().then(() => {
+    queuedCatalog = undefined;
+    return window.omgui.modelsCatalog();
+  });
+}
+
+/** The first visible listing read also wakes the editor's one-shot discovery. */
+export function useEditorListing<T>(load: DomainLoader<T>, screen: PollTarget) {
+  const [deferred] = useState(() => new Set<() => void>());
+  const read = useCallback<DomainLoader<T>>((isCurrent, revision) => {
+    const request = load(isCurrent, revision);
+    if (deferred.size) {
+      for (const discover of deferred) discover();
+      deferred.clear();
+    }
+    return request;
+  }, [load, deferred]);
+  const listing = useDomainResource(read, screen);
+  const {value: catalog} = useDomainResource(loadCatalog, screen, deferred);
+  return {listing, catalog, deferred};
 }
 
 export function Screen({title, children, embedded = false, ref}: {

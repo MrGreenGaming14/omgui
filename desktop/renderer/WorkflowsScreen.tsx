@@ -3,10 +3,9 @@ import {Button} from '@astryxdesign/core/Button';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import type {ManagedRules, Workflow, WorkflowChange} from '../shared/domainScreens';
-import {Feedback, ModelSelectors, POLL_MS, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, type SessionTarget} from './domainScreenControls';
+import {Feedback, ModelSelectors, POLL_MS, ResourceStatus, Screen, splitSelectors, useApplyModel, useDomainResource, useEditorListing, type SessionTarget} from './domainScreenControls';
 
 const loadWorkflows = (_isCurrent: () => boolean, revision: string | null) => window.omgui.workflowDefinitions(revision);
-const loadCatalog = () => window.omgui.modelsCatalog();
 const emptyRules: ManagedRules = {kind: 'managed', name: '', description: '', allowed: [], disallowed: [], notes: '', routing: [], steps: [], blocks: []};
 const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};
 
@@ -130,8 +129,7 @@ function copyWorkflow(workflow: Workflow): Workflow {
 
 export function WorkflowsScreen(target: SessionTarget) {
   const screen = useRef<HTMLElement>(null);
-  const definitions = useDomainResource(loadWorkflows, screen);
-  const catalog = useDomainResource(loadCatalog);
+  const {listing: definitions, catalog} = useEditorListing(loadWorkflows, screen);
   const {session} = target;
   const [pendingAgents] = useState(() => new Set<string | null>());
   const loadAgents = useMemo(() => routingReader(session, pendingAgents), [session, pendingAgents]);
@@ -201,7 +199,7 @@ export function WorkflowsScreen(target: SessionTarget) {
           <label>Role<input value={draft.role} maxLength={128} readOnly={draft.rules.kind === 'external'}
             placeholder={previousRole ? '' : 'Generated from the workflow name if blank'} onChange={event => update({...draft, role: event.currentTarget.value})} /></label>
           {draft.rules.kind === 'external' && <Text type="supporting">This workflow was edited outside Oh My GUI and cannot be renamed here.</Text>}
-          <ModelSelectors catalog={catalog.value} value={modelText} placeholder="provider/model, @default" onChange={value => update(draft, value)} />
+          <ModelSelectors catalog={catalog} value={modelText} placeholder="provider/model, @default" onChange={value => update(draft, value)} />
           {draft.rules.kind === 'managed' ?
             <ManagedFields rules={draft.rules} loadAgents={loadAgents} update={rules => update({...draft, rules})} />
             : draft.rules.kind === 'none' ? <Text type="supporting">No RULES.md section for this role.</Text>
