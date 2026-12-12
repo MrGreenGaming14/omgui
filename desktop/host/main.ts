@@ -221,6 +221,7 @@ async function start(): Promise<void> {
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "watchSessionChanges", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
+    "sessionTimeline",
     "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",

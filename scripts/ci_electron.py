@@ -32,6 +32,13 @@ INPUTS = {
     'project-files.test.mjs': (ADDON + 'project_files.rs', ADDON + 'project_files_linux.rs',
                                ADDON + 'project_files_windows.rs'),
     'project-root.test.mjs': CODEX,
+    'session-activity.test.mjs': (
+        'crates/omgui-harness/fixtures/omp/native/call_timing.jsonl',
+        'crates/omgui-harness/fixtures/omp/native/18.22.2.jsonl',
+        'crates/omgui-harness/fixtures/claude/native/11111111-2222-4333-8444-555555555555.jsonl',
+        'crates/omgui-harness/fixtures/codex/rollout-basic.jsonl',
+        'crates/omgui-harness/fixtures/opencode/native.json',
+    ),
     'session-pins.test.mjs': (),
     'sidebar-projects.test.mjs': (JOURNALS,),
     'sidebar-sessions.test.mjs': (JOURNALS,),

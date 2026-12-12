@@ -27,6 +27,7 @@ export const TILE_CATALOG = [
   {id: 'agents', title: 'Live Agents', icon: 'viewColumns'},
   {id: 'jobs', title: 'Background Jobs', icon: 'clock'},
   {id: 'session', title: 'Session tree', icon: 'arrowsUpDown'},
+  {id: 'session-activity', title: 'Session Activity', icon: 'clock'},
   {id: 'btw', title: 'Side questions', icon: 'chat'},
   {id: 'harnesses', title: 'Harnesses', icon: 'wrench'},
   {id: 'tools', title: 'Tools', icon: 'wrench'},
