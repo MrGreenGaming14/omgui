@@ -19,16 +19,18 @@ napi = { version = "3", features = ["tokio_rt"] }
 napi-derive = "3"
 omgui-app = { path = "../omgui-app" }
 omgui-bus = { path = "../omgui-bus" }
+omgui-button-script = { path = "../omgui-button-script" }
 omgui-contracts-account.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
-omgui-harness.workspace = true
+omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-mcp = { path = "../omgui-mcp" }
 omgui-models = { path = "../omgui-models" }
 omgui-p2p = { path = "../omgui-p2p" }
 omgui-projects = { path = "../omgui-projects" }
 omgui-remote = { path = "../omgui-remote" }
+omgui-sandbox = { path = "../omgui-sandbox" }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-surfaces = { path = "../omgui-surfaces" }
@@ -65,3 +67,6 @@ windows-sys = { version = "0.61", features = [
 
 [build-dependencies]
 napi-build = "2"
+
+[dev-dependencies]
+async-trait.workspace = true

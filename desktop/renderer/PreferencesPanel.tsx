@@ -7,6 +7,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
 import {AgentDefinitionsScreen} from './AgentDefinitionsScreen';
 import {ThemeAppearance} from './ThemeAppearance';
+import {ToolsPanel} from './ToolsPanel';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type BusySendMode, type DocumentKey, type DocumentRow,
   type DocumentTab, type ModelRole, type PreferencesDocument, type PreferencesProject, type PreferencesSettings,
   type Selectors, type SettingEdit} from '../shared/preferences';
@@ -318,19 +319,7 @@ export function ModelRoles({revision}: {revision?: string} = {}) {
 }
 
 function Tools() {
-  const fetch = useCallback(() => window.omgui.preferencesTools(), []);
-  const {value, error, reload} = useResource(fetch);
-  return <>
-    <Heading level={2}>Tools &amp; MCP</Heading>
-    <Text type="supporting">MCP servers and remote hosts in your app config. Credentials and command arguments aren’t shown here.</Text>
-    {!value ? <LoadState error={error} reload={reload} /> : <>
-      <Heading level={3}>MCP servers</Heading>
-      {value.servers.length ? <ul className="preferences-list">{value.servers.map(server =>
-        <li key={server.name}>{server.name} · {server.enabled ? 'Enabled' : 'Disabled'}</li>)}</ul> : <p>No MCP servers configured.</p>}
-      <Heading level={3}>Remote hosts</Heading>
-      {value.remoteHosts.length ? <ul className="preferences-list">{value.remoteHosts.map(host => <li key={host}>{host}</li>)}</ul> : <p>No remote hosts configured.</p>}
-    </>}
-  </>;
+  return <ToolsPanel />;
 }
 
 const settingsGroups = [

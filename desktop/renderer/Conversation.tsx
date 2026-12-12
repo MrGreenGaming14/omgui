@@ -1,7 +1,7 @@
 import {createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
-import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
+import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatSystemMessage} from '@astryxdesign/core/Chat';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {useClipboard} from '@astryxdesign/core/hooks';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -14,11 +14,14 @@ import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
+import type {VoiceTurn} from '../shared/voice';
 import {MessageContent} from './ConversationContent';
 import {DecisionCards} from './DecisionCard';
+import {JamProgramReviews} from './JamProgramReviews';
 import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
+import {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from './liveVoiceTranscript';
 import {PastedImage} from './PastedImage';
 import {ChatImage} from './ImageInspector';
 import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
@@ -194,6 +197,30 @@ const Message = memo(function Message({sessionId, role, text, images, files, act
   }
   return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
     autoExpandPreview={autoExpandPreview} working={working} />;
+});
+
+const VoiceMessage = memo(function VoiceMessage({turn}: {turn: VoiceTurn}) {
+  const label = <HStack gap={1} vAlign="center">
+    <Icon icon="microphone" size="xsm" />
+    <Text type="supporting" color="secondary">{turn.role === 'user' ? 'You · Voice' : 'Assistant · Voice'}</Text>
+  </HStack>;
+  const text = <Text as="p" display="block" className="voice-message-text" color={turn.isFinal ? 'primary' : 'secondary'}
+    data-transcript-message="">{turn.text}</Text>;
+
+  return turn.role === 'user'
+    ? <ChatMessage sender="user"><ChatMessageBubble className="user-bubble">
+        <VStack gap={0}>{label}{text}</VStack>
+      </ChatMessageBubble></ChatMessage>
+    : <ChatMessage sender="assistant" name={label}
+        metadata={turn.isFinal ? <CopyMessageButton text={turn.text} /> : undefined}>{text}</ChatMessage>;
+});
+
+const VoiceHistoryBlock = memo(function VoiceHistoryBlock({block}: {block: VoiceBlock}) {
+  return <>
+    <ChatSystemMessage variant="divider">Live voice started</ChatSystemMessage>
+    {block.turns.map(turn => <VoiceMessage key={`${turn.turn}:${turn.role}`} turn={turn} />)}
+    {block.ended && <ChatSystemMessage variant="divider">Live voice ended</ChatSystemMessage>}
+  </>;
 });
 
 function ActivityHistory({messages, start, end, label, sessionId, working}: {
@@ -868,16 +895,20 @@ type ChatProps = {
   canStart: boolean;
   isSummary: boolean;
   composer?: ReactNode;
+  voiceTranscript: VoiceTranscriptStore;
   decisions?: ReactNode;
   retry: () => void;
 };
 
-function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry}: ChatProps) {
+function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
+  const getVoiceHistory = useCallback(() => voiceTranscript.getSnapshot(id), [id, voiceTranscript]);
+  const voiceHistory = useSyncExternalStore(voiceTranscript.subscribe, getVoiceHistory);
   const working = data?.working ?? false;
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
+      {shown && <JamProgramReviews sessionId={id} />}
       {data
         ? <Text color="secondary" role="status">{working ? 'Waiting for the first message…' : 'No messages yet'}</Text>
         : <Spinner label="Loading conversation…" />}
@@ -887,10 +918,13 @@ function Conversation({options, read, messages, shown, detached, positions, need
       <Heading level={2}>What should we work on?</Heading>
     </VStack>
   );
-  const {scroll, first, earlier, prepend, revealHistory} = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions),
+  const transcriptReady = data !== undefined;
+  const hasMessages = Boolean(messages?.length || (transcriptReady && voiceHistory.length));
+  const streamingVoice = transcriptReady && voiceHistory.some(block => !block.ended && block.turns.some(turn => !turn.isFinal));
+  const {scroll, first, earlier, prepend, revealHistory} = useTranscriptScroll(id, shown && (hasMessages || Boolean(decisions)),
     Boolean(composer), positions, messages);
   const transcript = useRef<HTMLDivElement>(null);
-  const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll, revealHistory);
+  const find = useConversationFind(shown && Boolean(id && hasMessages), detached, transcript, scroll, revealHistory);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
     if (!shown || !document) return;
@@ -901,7 +935,16 @@ function Conversation({options, read, messages, shown, detached, positions, need
   const messageRows = useMemo(() => {
     if (!messages) return;
     const latest = latestToolIndex(messages);
-    const rows = [];
+    const anchors = transcriptReady && voiceHistory.length ? voiceAnchors(messages, voiceHistory) : undefined;
+    const rows: ReactNode[] = [];
+    const appendVoice = (start: number, end = start) => {
+      if (!anchors) return;
+      for (let index = start; index <= end; index++) {
+        const blocks = anchors.get(index);
+        if (blocks) for (const block of blocks) rows.push(<VoiceHistoryBlock key={block.token} block={block} />);
+      }
+    };
+    appendVoice(first - 1);
     for (let index = first; index < messages.length; index++) {
       const message = messages[index];
       if (message.role === 'sending' || message.role === 'queued') {
@@ -915,14 +958,16 @@ function Conversation({options, read, messages, shown, detached, positions, need
       if (history) {
         rows.push(<ActivityHistory key={`history:${message.id}`} messages={messages} sessionId={id}
           start={index} {...history} working={working} />);
+        appendVoice(index, history.end - 1);
         index = history.end - 1;
         continue;
       }
       rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
         autoExpandPreview={index === latest} working={working && Boolean(message.activity?.preview)} />);
+      appendVoice(index);
     }
     return rows;
-  }, [id, first, messages, working, queued, withdrawQueued]);
+  }, [id, first, messages, working, queued, withdrawQueued, transcriptReady, voiceHistory]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -960,8 +1005,9 @@ function Conversation({options, read, messages, shown, detached, positions, need
           emptyState={emptyState}
           composer={composer}
         >
-          {messages?.length || decisions || readFailed ? (
-            <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}
+          {hasMessages || decisions || readFailed ? (
+            <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript"
+              isStreaming={streamingVoice || (working && !needsInput)}
               onKeyDown={event => {
                 if (!first || event.key !== 'Home' || event.shiftKey || event.altKey || event.metaKey ||
                     (event.target !== event.currentTarget && event.target !== earlier.current)) return;
@@ -976,6 +1022,7 @@ function Conversation({options, read, messages, shown, detached, positions, need
               }} />}
               {messageRows}
               {decisions}
+              {id && shown && <JamProgramReviews sessionId={id} />}
             </ChatMessageList>
           ) : null}
         </ChatLayout>
@@ -1012,6 +1059,15 @@ export function ConversationTilesProvider({options, changes, children}: {options
   const {read, retry} = useTranscript(id, revision, sending, changes, transcripts);
   const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
+  const [voiceTranscript] = useState(createVoiceTranscriptStore);
+  const voiceAfter = useMemo(() => {
+    const messages = data?.messages;
+    if (!messages) return;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message.role !== 'queued' && message.role !== 'sending') return message.id;
+    }
+  }, [data?.messages]);
   const working = data?.working ?? false;
   const projection = useMemo(() => outgoing?.length ? reconcileOutgoing(data?.messages ?? [], outgoing) : undefined,
     [data?.messages, outgoing]);
@@ -1087,7 +1143,8 @@ export function ConversationTilesProvider({options, changes, children}: {options
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
       <section ref={composer.attach} />
-      {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} />, voice.host)}
+      {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} after={voiceAfter}
+        transcriptReady={data !== undefined && !revalidating} onTranscript={voiceTranscript.update} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.
@@ -1097,6 +1154,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
         return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
           messages={projection?.messages ?? data?.messages}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
+          voiceTranscript={voiceTranscript}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':
@@ -1124,9 +1182,11 @@ export function ConversationTilesProvider({options, changes, children}: {options
               {shown && (
                 <>
                   {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={retry} />}
-                  {decisionSlot ?? (!readFailed && (id && !data
-                    ? <Spinner label="Loading decisions…" />
-                    : <Text color="secondary" role="status">No pending decisions.</Text>))}
+                  {decisionSlot}
+                  {id ? <JamProgramReviews sessionId={id} empty={!decisionSlot && !readFailed && (data
+                    ? <Text color="secondary" role="status">No pending decisions.</Text>
+                    : <Spinner label="Loading decisions…" />)} />
+                    : <Text color="secondary" role="status">No pending decisions.</Text>}
                 </>
               )}
             </VStack>

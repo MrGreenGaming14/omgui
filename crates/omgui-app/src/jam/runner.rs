@@ -102,12 +102,32 @@ pub fn start_config(app: &mut Runtime, root: &str, name: &str, args: BTreeMap<St
     let (roots, agents) = graph_roots(app, &effective)?;
     let file = graph::find(name, &roots);
     let loaded = graph::load(name, &roots, args).map_err(load_errors)?;
-    let mut run = prepare_run(loaded, effective)?;
+    let run = prepare_run(loaded, effective)?;
+    install_config(app, root, previous, run, agents, name, file.as_deref())
+}
+
+/// Start the exact bytes the user reviewed, without resolving the top-level name again for loading.
+pub(super) fn start_library_config(
+    app: &mut Runtime, root: &str, name: &str, path: &Path, reviewed: &str,
+    effective: Effective, verify_current: impl FnOnce(&Effective) -> Result<(), String>,
+) -> Result<Effects, String> {
+    let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
+    if let Some(entry) = board.live_run() { return Err(live_error(entry)); }
+    let (roots, agents) = graph_roots(app, &effective)?;
+    let loaded = graph::load_source_at(reviewed, path, &roots, BTreeMap::new()).map_err(load_errors)?;
+    verify_current(&effective)?;
+    let run = prepare_run(loaded, effective)?;
+    install_config(app, root, None, run, agents, name, Some(path))
+}
+
+fn install_config(
+    app: &mut Runtime, root: &str, previous: Option<&RunEntry>, mut run: Run, agents: Agents, name: &str, file: Option<&Path>,
+) -> Result<Effects, String> {
     run.config = Some(name.into());
     let id = run.id.clone();
     let task = install_replacement(app, root, previous, run, agents, false)?;
     // A layout arranged in the config's preview carries over to its runs.
-    if let Some(layout) = file.and_then(|file| std::fs::read_to_string(graph::layout_path(&file)).ok()) {
+    if let Some(layout) = file.and_then(|file| std::fs::read_to_string(graph::layout_path(file)).ok()) {
         app.report("Can't copy the jam layout", app.services.run_store.save_layout(root, &id, &layout));
     }
     Ok(task)
@@ -116,9 +136,13 @@ pub fn start_config(app: &mut Runtime, root: &str, name: &str, args: BTreeMap<St
 /// Saved jam configs a session can open, whether or not it is in a jam yet.
 pub fn list_for(app: &Runtime, session: &str) -> Result<Vec<graph::ConfigInfo>, String> {
     let root = interop::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
-    let overrides = app.services.boards.exists(&root).then(|| app.services.boards.load(&root)).transpose().map_err(|e| e.to_string())?
-        .map(|board| board.settings.clone()).unwrap_or_default();
-    Ok(graph::list_configs(&effective(app, &root, &overrides)?.config_roots(app)?))
+    Ok(graph::list_configs(&settings_for_root(app, &root)?.config_roots(app)?))
+}
+
+pub(super) fn settings_for_root(app: &Runtime, root: &str) -> Result<Effective, String> {
+    if !app.services.boards.exists(root) { return effective(app, root, &Default::default()); }
+    let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
+    effective_settings(app, root, &board)
 }
 
 /// A saved config loaded for display, its required args bound to blanks; nothing runs.
@@ -260,7 +284,7 @@ fn graph_approval_keys(app: &Runtime, root: &str, author: &str, old: Option<&Gra
 
 pub(super) struct Effective {
     pub jam: JamSettings,
-    cwd: Option<PathBuf>,
+    pub(super) cwd: Option<PathBuf>,
     interop: InteropSettings,
 }
 
@@ -319,6 +343,10 @@ fn graph_roots(app: &Runtime, effective: &Effective) -> Result<(Roots, Agents), 
     Ok((roots, agents))
 }
 
+pub(super) fn library_graph_roots(app: &Runtime, effective: &Effective) -> Result<Roots, String> {
+    graph_roots(app, effective).map(|(roots, _)| roots)
+}
+
 pub fn configured_model_roles(app: &Runtime, root: &str) -> Vec<String> {
     let cwd = root_cwd(app, root).ok();
     model_roles(&agent_dir(app), cwd.as_deref()).0
@@ -361,7 +389,7 @@ pub fn validate_graph(app: &Runtime, root: &str, run: &Run, source: &str) -> Vec
     graph::load_source_at(source, &run.loaded.top().path, &roots, run.loaded.args.clone()).err().unwrap_or_default()
 }
 
-fn load_errors(errors: Vec<LoadError>) -> String {
+pub(super) fn load_errors(errors: Vec<LoadError>) -> String {
     errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
 }
 

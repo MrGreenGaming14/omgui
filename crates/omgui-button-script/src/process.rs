@@ -1,17 +1,47 @@
-use omgui_util::workload::{Owner, track_tokio};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use omgui_util::workload::{Owner, track_tokio};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use tokio::sync::watch;
 
-pub(crate) async fn run(cwd: PathBuf, script: String) -> Result<Option<String>, String> {
-    run_with_timeout(cwd, script, Duration::from_secs(600)).await
+/// The default wall-clock limit for one shell action.
+pub const TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Runs one shell action to completion (or the default timeout).
+pub async fn run(cwd: PathBuf, script: String) -> Result<Option<String>, String> {
+    run_with_timeout(cwd, script, TIMEOUT, std::future::pending()).await
+}
+
+/// Runs one shell action until a sticky stop signal arrives. An already
+/// cancelled plan is rejected before any child is spawned.
+pub async fn run_cancellable(
+    cwd: PathBuf,
+    script: String,
+    cancel: watch::Receiver<bool>,
+) -> Result<Option<String>, String> {
+    if *cancel.borrow() {
+        return Err(stopped(&script));
+    }
+    run_with_timeout(cwd, script, TIMEOUT, wait_cancelled(cancel)).await
+}
+
+async fn wait_cancelled(mut receiver: watch::Receiver<bool>) {
+    loop {
+        if *receiver.borrow() { return; }
+        if receiver.changed().await.is_err() { return; }
+    }
+}
+
+fn stopped(script: &str) -> String {
+    format!("`{script}` was stopped")
 }
 
 /// `sh -c script` (`cmd /C` on Windows) in `cwd`: null stdin, piped output, the whole tree killed on drop.
-pub(crate) fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::ChildWrapper>, String> {
+pub fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::ChildWrapper>, String> {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -34,30 +64,53 @@ pub(crate) fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::to
     command.spawn().map_err(|error| format!("`{script}` could not start: {error}"))
 }
 
+enum Outcome<T> {
+    Finished(T),
+    TimedOut,
+    Cancelled,
+}
+
 async fn run_with_timeout(
     cwd: PathBuf,
     script: String,
     timeout: Duration,
+    cancel: impl Future<Output = ()>,
 ) -> Result<Option<String>, String> {
     let mut child = shell(&cwd, &script)?;
     let mut stdout = child.stdout().take().expect("piped stdout");
     let mut stderr = child.stderr().take().expect("piped stderr");
     let (mut out, mut err) = (Tail::default(), Tail::default());
-    let status = tokio::time::timeout(timeout, async {
-        tokio::try_join!(child.inner_mut().wait(), out.drain(&mut stdout), err.drain(&mut stderr))
-    }).await;
+    tokio::pin!(cancel);
+    // The block keeps the child and pipe borrows inside the select so the
+    // kill path below can use the child again.
+    let outcome = {
+        let running = async {
+            tokio::try_join!(child.inner_mut().wait(), out.drain(&mut stdout), err.drain(&mut stderr))
+        };
+        tokio::pin!(running);
+        tokio::select! {
+            result = &mut running => Outcome::Finished(result),
+            _ = tokio::time::sleep(timeout) => Outcome::TimedOut,
+            _ = &mut cancel => Outcome::Cancelled,
+        }
+    };
     let failed = |code: String| {
         let detail = err.finish().map_or_else(String::new, |line| format!(": {line}"));
         format!("`{script}` exited with {code}{detail}")
     };
-    match status {
-        Ok(Ok((status, (), ()))) if status.success() => Ok(out.finish()),
-        Ok(Ok((status, (), ()))) => Err(failed(status.code().map_or_else(|| status.to_string(), |code| code.to_string()))),
-        Ok(Err(error)) => Err(format!("`{script}` could not complete: {error}")),
-        Err(_) => {
+    match outcome {
+        Outcome::Finished(Ok((status, (), ()))) if status.success() => Ok(out.finish()),
+        Outcome::Finished(Ok((status, (), ()))) => Err(failed(status.code().map_or_else(|| status.to_string(), |code| code.to_string()))),
+        Outcome::Finished(Err(error)) => Err(format!("`{script}` could not complete: {error}")),
+        Outcome::TimedOut => {
             let _ = child.start_kill();
             let _ = child.wait().await;
             Err(failed(timeout_message(timeout)))
+        }
+        Outcome::Cancelled => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(stopped(&script))
         }
     }
 }

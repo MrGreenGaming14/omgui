@@ -370,3 +370,17 @@ fn digest_distinguishes_sources() {
     let clean = script_program("prompt(\"hi\")");
     assert_ne!(padded.digest(), clean.digest());
 }
+
+#[test]
+fn actions_use_the_shared_wire_shape() {
+    use Action::*;
+    let cases: &[(Action, &str)] = &[
+        (Command("session.new".into()), r#"{"kind":"command","value":"session.new"}"#),
+        (Shell("echo x".into()), r#"{"kind":"shell","value":"echo x"}"#),
+        (Set("app.font".into(), "14".into()), r#"{"kind":"set","key":"app.font","value":"14"}"#),
+        (Notify("n".into()), r#"{"kind":"notify","value":"n"}"#),
+    ];
+    for (action, expected) in cases {
+        assert_eq!(serde_json::to_string(action).unwrap(), *expected);
+    }
+}

@@ -13,11 +13,19 @@ const peerActions = [
   'peersCopyTailscaleLogin', 'peersSaveFolderFile', 'peersSendRemotePrompt', 'peersAnswerRemoteDecision',
 ] as const;
 
+const jamActions = ['jamLibrary', 'jamReview'] as const;
+
 /**
  * A detached tile whose actions may borrow a native-input gesture. Supporting
  * another detached tile only means adding its key and allowlisted actions.
  */
 export const DETACHED_TILE_GESTURE_ACTIONS = {
+  jam: jamActions,
+  'jam.graph': jamActions,
+  'jam.board': jamActions,
+  // Profile buttons appear in the chat topbar, the composer bar and the Buttons tile.
+  chat: ['jamReview', 'profilesPrepareButton'],
+  decisions: ['jamReview'],
   surfaces: [
     'surfacesOpenUrl', 'surfacesOpenFile', 'surfacesConnect', 'surfacesOpenAvailable',
     'surfacesClose', 'surfacesSetCapture', 'surfacesOpenLink',
@@ -27,9 +35,16 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   'remote-shell': [
     'remoteShellOpen', 'remoteShellSubmit', 'remoteShellKey', 'remoteShellAnswerHostKey',
   ],
+  tools: [
+    'toolsAddServer', 'toolsImportSubmit', 'toolsServerAction', 'toolsPluginRun',
+    'toolsOpenAgyMarketplace', 'toolsAnswerHostPrompt', 'toolsSaveLimits', 'sandboxSave', 'sandboxRunApply',
+  ],
+  sandbox: ['sandboxSave', 'sandboxRunApply'],
   profiles: [
     'profilesExport', 'profilesImport', 'profilesOpenFolder', 'profilesDelete',
   ],
+  composer: ['profilesPrepareButton'],
+  buttons: ['profilesPrepareButton'],
 } as const;
 
 const allowlists: ReadonlyMap<string, ReadonlySet<string>> = new Map(

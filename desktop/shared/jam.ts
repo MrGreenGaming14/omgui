@@ -1,3 +1,4 @@
+import {jamLibraryRequest, type JamLibraryRequest, type JamLibraryResult} from './jamLibrary';
 import {parseSessionId, request} from './ipc';
 
 export type JamNodeDefinition =
@@ -67,6 +68,26 @@ export interface JamSnapshot {
   runs: JamRun[];
 }
 
+export interface JamProgram {
+  path: string;
+  visit: number;
+  command: string | null;
+  cwd: string | null;
+  token: string | null;
+  state: string;
+  outcome: string | null;
+  exit: number | null;
+  output: string | null;
+}
+
+export interface JamReviews {
+  revision: string;
+  run?: string;
+  title?: string;
+  paused?: boolean;
+  programs: JamProgram[];
+}
+
 export type JamAction =
   | {kind: 'post'; channel: string; title: string; body: string}
   | {kind: 'reply'; post: string; body: string}
@@ -75,6 +96,7 @@ export type JamAction =
   | {kind: 'place'; run: string; node: string; position: [number, number]}
   | {kind: 'resetLayout'; run: string}
   | {kind: 'pause' | 'resume' | 'cancel' | 'rerun'; run: string}
+  | {kind: 'review'; run: string; path: string; token: string; allow: boolean}
   | {kind: 'resolve'; run: string; incident: number; action: 'retry' | 'skip' | 'fail'; outcome?: string};
 
 function text(value: unknown, max: number) {
@@ -107,6 +129,13 @@ function parseAction(value: unknown): JamAction {
     }
     case 'resetLayout': return {kind, run: parseSessionId(action.run)};
     case 'pause': case 'resume': case 'cancel': case 'rerun': return {kind, run: parseSessionId(action.run)};
+    case 'review': {
+      const {token, allow} = action;
+      if (typeof token !== 'string' || !/^[a-f0-9]{16}$/.test(token) || typeof allow !== 'boolean') {
+        throw new TypeError('Invalid Jam program review');
+      }
+      return {kind, run: parseSessionId(action.run), path: text(action.path, 16384), token, allow};
+    }
     case 'resolve': {
       const run = parseSessionId(action.run);
       const {incident, action: resolution, outcome} = action;
@@ -123,19 +152,32 @@ function parseAction(value: unknown): JamAction {
 }
 
 export interface JamApi {
+  jamLibrary(sessionId: string, action: JamLibraryRequest): Promise<JamLibraryResult>;
+  jamReviews(sessionId: string, revision: string | null, waitMs: number): Promise<JamReviews | null>;
   jamSnapshot(sessionId: string, revision: string | null, detail: string | null, waitMs: number): Promise<JamSnapshot | null>;
   jamAction(sessionId: string, action: JamAction): Promise<void>;
 }
 
+function waitTime(value: unknown) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 30_000) {
+    throw new TypeError('Invalid Jam wait');
+  }
+  return value;
+}
+
 export const jamRequests = {
+  jamLibrary: jamLibraryRequest,
+  jamReviews: request<[string, string | null, number]>('jamReviews', 3, ([sessionId, revision, waitMs]) => {
+    if (revision !== null && (typeof revision !== 'string' || !/^$|^[A-Za-z0-9_.-]{1,128}:[0-9]{1,20}$/.test(revision))) {
+      throw new TypeError('Invalid Jam program revision');
+    }
+    return [parseSessionId(sessionId), revision, waitTime(waitMs)];
+  }),
   jamSnapshot: request<[string, string | null, string | null, number]>('jamSnapshot', 4, ([sessionId, revision, detail, waitMs]) => {
     if (revision !== null && (typeof revision !== 'string' || !/^$|^[A-Za-z0-9_.-]{1,128}:[0-9]{1,20}:[0-9]{1,20}$/.test(revision))) {
       throw new TypeError('Invalid Jam revision');
     }
-    if (typeof waitMs !== 'number' || !Number.isInteger(waitMs) || waitMs < 0 || waitMs > 30_000) {
-      throw new TypeError('Invalid Jam wait');
-    }
-    return [parseSessionId(sessionId), revision, detail === null ? null : parseSessionId(detail), waitMs];
+    return [parseSessionId(sessionId), revision, detail === null ? null : parseSessionId(detail), waitTime(waitMs)];
   }),
   jamAction: request<[string, JamAction]>('jamAction', 2, ([sessionId, action]) => [parseSessionId(sessionId), parseAction(action)]),
 };

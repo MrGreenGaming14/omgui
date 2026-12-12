@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
+use std::sync::LazyLock;
 
 use omgui_jam::USER;
 use omgui_jam::board::{AutoState, Board, BoardSnapshot, Post};
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Application, delegation::{self, Runtime}};
 
-use super::incidents;
+use super::{incidents, runner};
 
 #[derive(Default, Serialize)]
 pub struct JamSnapshot {
@@ -296,7 +297,81 @@ pub(super) fn session_board_root(runtime: &Runtime<'_>, session_id: &str) -> Res
     }
 }
 
+// The scheduler's exact approval key includes environment data. Only send
+// a process-local fingerprint to the renderer, never the key itself.
+pub(super) fn review_token(root: &str, run: &Run, node: &omgui_jam::run::NodeRun) -> Option<String> {
+    static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    let key = node.pending.as_ref()?.reviewed_key()?;
+    let token = KEYS.hash_one((root, &run.id, run.graph_revision, &node.path, node.visit, key));
+    Some(format!("{token:016x}"))
+}
+
+#[derive(Serialize)]
+struct ProgramReview<'a> {
+    path: &'a str,
+    visit: u32,
+    command: Option<&'a str>,
+    cwd: Option<&'a str>,
+    token: Option<String>,
+    state: &'static str,
+    outcome: Option<&'a str>,
+    exit: Option<i32>,
+    output: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ReviewSnapshot<'a> {
+    revision: &'a str,
+    run: &'a str,
+    title: &'a str,
+    paused: bool,
+    programs: Vec<ProgramReview<'a>>,
+}
+
+fn program_reviews(root: &str, revision: &str, run: &Run) -> String {
+    let live = matches!(run.status, RunStatus::Running | RunStatus::Paused);
+    let programs: Vec<_> = run.nodes.iter().filter_map(|node| {
+        let invocation = node.pending.as_ref().or(node.invocation.as_ref());
+        if invocation.is_none() && node.outcome.as_deref() != Some("denied") { return None; }
+        let held = live && node.state == NodeState::Held;
+        let visit = node.visits.last();
+        Some(ProgramReview {
+            path: &node.path, visit: node.visit,
+            command: invocation.map(|item| item.command.as_str()), cwd: invocation.map(|item| item.cwd.as_str()),
+            token: if held { review_token(root, run, node) } else { None },
+            state: node_state(node.state), outcome: node.outcome.as_deref(),
+            exit: visit.and_then(|visit| visit.exit),
+            output: visit.and_then(|visit| visit.output.as_deref()).or(node.summary.as_deref()),
+        })
+    }).collect();
+    serde_json::to_string(&ReviewSnapshot {
+        revision, run: &run.id, title: &run.loaded.top().name, paused: matches!(run.status, RunStatus::Paused), programs,
+    }).expect("program reviews contain only JSON values")
+}
+
 impl Application {
+    /// Chat and Decisions follow run changes without projecting the board,
+    /// graph, or agent prompts. Reading an archived hold must not boot a run.
+    pub fn session_jam_reviews_since(&self, session: &str, known: Option<&str>) -> Result<Option<String>, String> {
+        let empty = || (known != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned());
+        let Some(root) = self.try_orchestration(|runtime| session_board_root(runtime, session))?? else { return Ok(empty()) };
+        let services = self.orchestration_services()?;
+        let seq = services.run_store.revision(&root);
+        if seq == 0 { return Ok(empty()); }
+        let revision = format!("{root}:{seq}");
+        if Some(revision.as_str()) == known { return Ok(None); }
+        let live = self.try_orchestration(|runtime| {
+            runner::keys(runtime, &root).iter().find_map(|key| runner::run(runtime, key))
+                .map(|run| program_reviews(&root, &revision, run))
+        })?;
+        if live.is_some() { return Ok(live); }
+        // Never deserialize an archived graph under the orchestration lock.
+        let board = services.boards.load(&root).map_err(|error| error.to_string())?;
+        let Some(entry) = board.runs.last() else { return Ok(empty()) };
+        let run = services.run_store.load(&root, &entry.id).map_err(|error| error.to_string())?;
+        Ok(Some(program_reviews(&root, &revision, &run)))
+    }
+
     /// Read the local human's Jam Board without joining or marking anything read.
     pub fn session_jam_snapshot(&self, session_id: &str) -> Result<JamSnapshot, String> {
         Ok(self.session_jam_snapshot_since(session_id, None, None)?.expect("no revision was supplied"))

@@ -67,6 +67,17 @@ test('native input in one popup cannot authorize another popup', () => {
 });
 
 test('each detached tile owns only its narrowed gesture actions', () => {
+  assert.equal(allowsDetachedGesture('tools', 'toolsSaveLimits'), true);
+  assert.equal(allowsDetachedGesture('sandbox', 'toolsPluginRun'), false);
+  assert.equal(allowsDetachedGesture('sandbox', 'sandboxSave'), true);
+  assert.equal(allowsDetachedGesture('sandbox', 'sandboxRunApply'), true);
+  assert.equal(allowsDetachedGesture('tools', 'sandboxRunApply'), true);
+  assert.equal(allowsDetachedGesture('surfaces', 'sandboxRunApply'), false);
+  assert.equal(allowsDetachedGesture('terminal', 'toolsAddServer'), false);
+  for (const tile of ['chat', 'decisions', 'jam', 'jam.graph', 'jam.board']) {
+    assert.equal(allowsDetachedGesture(tile, 'jamReview'), true);
+    assert.equal(allowsDetachedGesture(tile, 'jamLibrary'), tile.startsWith('jam'));
+  }
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenLink'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesFrame'), false);
   for (const tile of ['peers', 'screen.peers']) {
@@ -82,4 +93,14 @@ test('each detached tile owns only its narrowed gesture actions', () => {
   for (const action of ['terminalStart', 'deleteSession', 'authorizeTileWindow', 'surfacesFrame', 'profilesCreate']) {
     assert.equal(DETACHED_GESTURE_ACTIONS.has(action), false);
   }
+});
+
+test('tiles that show profile buttons may borrow a gesture only to prepare a run', () => {
+  for (const tile of ['buttons', 'chat', 'composer']) {
+    assert.equal(allowsDetachedGesture(tile, 'profilesPrepareButton'), true, tile);
+    assert.equal(allowsDetachedGesture(tile, 'profilesRunButtonShell'), false, tile);
+    assert.equal(allowsDetachedGesture(tile, 'profilesFinishButton'), false, tile);
+  }
+  assert.equal(allowsDetachedGesture('profiles', 'profilesPrepareButton'), false);
+  assert.equal(allowsDetachedGesture('terminal', 'profilesPrepareButton'), false);
 });

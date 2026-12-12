@@ -10,6 +10,8 @@ import {Text} from '@astryxdesign/core/Text';
 import type {JamAction, JamIncident, JamRun} from '../shared/jam';
 import {JamBoard} from './JamBoard';
 import {JamGraph} from './JamGraph';
+import {JamLibrary} from './JamLibrary';
+import {JamProgramReviews} from './JamProgramReviews';
 import {useJamSession} from './jamSession';
 import './jamPanel.css';
 
@@ -90,16 +92,25 @@ function SessionJam({tile, sessionId}: {tile: Tile; sessionId: string}) {
   const unread = snapshot?.posts.reduce((n, post) => n + Number(post.unread), 0) ?? 0;
   const completed = run?.detailed ? run.nodes.reduce((n, node) => n + Number(node.state === 'done' || node.state === 'failed'), 0) : 0;
 
+  function showStartedRun() {
+    setPage('graph');
+    setVisitedBoth(true);
+    if (detail === null) void refresh();
+    else void setDetail(null);
+  }
+
   return <>
-    {active?.detailed && active.openIncidents > 0 && <VStack className="jam-incidents" gap={0}>
-      {active.incidents.map(incident => incident.resolved === null
+    <VStack className="jam-incidents" gap={0}>
+      <JamProgramReviews sessionId={sessionId} />
+      {active?.detailed && active.openIncidents > 0 && active.incidents.map(incident => incident.resolved === null
         ? <IncidentCallout key={`${active.id}:${incident.id}`} run={active.id} incident={incident} act={act} /> : null)}
-    </VStack>}
+    </VStack>
     <HStack as="header" className="jam-toolbar" align="center" wrap="wrap" gap={2}>
       <SegmentedControl label="Jam view" value={page} onChange={next => { setVisitedBoth(true); setPage(next); }} size="sm">
         <SegmentedControlItem value="board" label={unread ? `Board ${unread}` : 'Board'} />
         <SegmentedControlItem value="graph" label="Graph" />
       </SegmentedControl>
+      <JamLibrary sessionId={sessionId} hasLiveRun={!!active} onRun={showStartedRun} />
       {run && <>
         <Text className="jam-run-state" data-state={run.state}>{run.state}</Text>
         {run.detailed && run.nodes.length > 0 && <HStack className="jam-progress" gap={2} align="center">

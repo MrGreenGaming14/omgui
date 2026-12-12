@@ -67,7 +67,7 @@ impl Application {
             omgui_session::compact(adapter.as_ref(), self.library(), &summarize, request).await?
                 .map(Arc::from).ok_or_else(|| Error::new(Errc::Conflict, "Compaction didn't create a successor"))
         }).await?;
-        self.unbind_closed(id);
+        self.unbind_closed(id).await;
         Ok(Some(running))
     }
 

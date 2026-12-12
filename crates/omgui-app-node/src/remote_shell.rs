@@ -10,12 +10,11 @@ use bytes::Bytes;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::Application;
-use omgui_remote::{Audit, HostKeyChange, OpenSshCli, Prompt, RemoteService, RemoteServiceConfig, ShellRead, ShellWriter};
-use omgui_settings::app::ConfigStore;
-use omgui_trust::{NodeIdentity, load_app_identity};
+use omgui_remote::{HostKeyChange, Prompt, RemoteService, ShellRead, ShellWriter};
+use omgui_settings::app::{ConfigStore, RemoteHost};
 use omgui_util::LockExt;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, OnceCell};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
 use crate::operation_error;
@@ -30,10 +29,9 @@ const DEFAULT_ROWS: u16 = 32;
 
 #[derive(Default)]
 pub(crate) struct Slot {
-    service: OnceCell<Arc<RemoteService>>,
     shells: Mutex<Shells>,
-    /// Config fingerprint, configured names and load problems, so status polling never re-runs `ssh -G`.
-    hosts: Mutex<Option<(String, Vec<String>, Vec<String>)>>,
+    /// Configured entries, configured names and load problems, so status polling never re-runs `ssh -G`.
+    hosts: Mutex<Option<(BTreeMap<String, RemoteHost>, Vec<String>, Vec<String>)>>,
 }
 
 #[derive(Default)]
@@ -145,60 +143,49 @@ fn parse_id(id: &str) -> Result<u64> {
     id.parse().ok().filter(|id| *id > 0).ok_or_else(|| invalid("Invalid remote shell id"))
 }
 
-/// The application's SSH service, configured once like the native app's tools.
+/// The one audited SSH service the workspace's Tools tile also uses.
 async fn service(lease: &Lease, app: &Application) -> Result<Arc<RemoteService>> {
-    let slot = Arc::clone(lease.remote_shells());
+    let runtime = lease.tools();
     let netd = lease.netd().clone();
     let data = lease.data_dir().to_path_buf();
     let app = app.clone();
-    slot.service.get_or_try_init(|| blocking(move || {
-        let audit_path = data.join("remote-audit.db");
-        let audit = Audit::open(&audit_path).unwrap_or_else(|_| Audit::memory());
-        let identity = match load_app_identity(&data) {
-            Ok((identity, _)) => identity,
-            Err(_) => NodeIdentity::generate().map_err(|error| operation_error("Create node key", error))?,
-        };
-        let home = omgui_util::fs::home().ok_or_else(|| Error::from_reason("The home folder is unavailable"))?;
-        Ok(app.configure_ssh(audit, RemoteServiceConfig::from_home(&home), Some((netd, identity))))
-    })).await.cloned()
+    blocking(move || runtime.remote_service(&data, &netd, &app).map_err(Error::from_reason)).await
 }
 
-/// The configured names and a fingerprint of their settings; reading the config runs no SSH helpers.
-async fn configured_hosts(lease: &Lease) -> Result<(String, Vec<String>)> {
+/// The configured entries and their names; reading the config runs no SSH helpers.
+async fn configured_hosts(lease: &Lease) -> Result<(BTreeMap<String, RemoteHost>, Vec<String>)> {
     let data = lease.data_dir().to_path_buf();
     blocking(move || {
         let hosts = ConfigStore::in_dir(&data).load().map_err(|error| operation_error("Read remote hosts", error))?.remote_hosts;
-        let fingerprint = format!("{hosts:?}");
-        Ok((fingerprint, hosts.into_keys().collect()))
+        let names = hosts.keys().cloned().collect();
+        Ok((hosts, names))
     }).await
 }
 
 /// Resolve hosts for a connection, reusing the cache unless the config changed or `force` is set.
-async fn hosts(lease: &Lease, service: &Arc<RemoteService>, force: bool) -> Result<(Vec<String>, Vec<String>)> {
-    let (fingerprint, _) = configured_hosts(lease).await?;
+async fn hosts(lease: &Lease, force: bool) -> Result<(Vec<String>, Vec<String>)> {
+    let (configured, _) = configured_hosts(lease).await?;
     let cached = lease.remote_shells().hosts.locked().clone();
     if !force
-        && cached.as_ref().is_some_and(|(cached_fingerprint, _, _)| cached_fingerprint == &fingerprint)
+        && cached.as_ref().is_some_and(|(cached_config, _, _)| cached_config == &configured)
     {
         let (_, names, problems) = cached.unwrap();
         return Ok((names, problems));
     }
-    let loaded = reload_hosts(lease, service).await?;
-    *lease.remote_shells().hosts.locked() = Some((fingerprint, loaded.0.clone(), loaded.1.clone()));
+    let loaded = reload_hosts(lease).await?;
+    *lease.remote_shells().hosts.locked() = Some((configured, loaded.0.clone(), loaded.1.clone()));
     Ok(loaded)
 }
 
-/// Reload the configured hosts into the service, as the native app does on boot and on edits.
-async fn reload_hosts(lease: &Lease, service: &Arc<RemoteService>) -> Result<(Vec<String>, Vec<String>)> {
+/// Reload the configured hosts through the workspace runtime, so an edit and an open share one
+/// publication lock and no earlier resolution can overwrite a later one.
+async fn reload_hosts(lease: &Lease) -> Result<(Vec<String>, Vec<String>)> {
     let data = lease.data_dir().to_path_buf();
-    let service = Arc::clone(service);
+    let runtime = lease.tools();
     blocking(move || {
         let entries = ConfigStore::in_dir(&data).load().map_err(|error| operation_error("Read remote hosts", error))?.remote_hosts;
-        let home = omgui_util::fs::home().ok_or_else(|| Error::from_reason("The home folder is unavailable"))?;
-        let (hosts, failed) = omgui_remote::load(&entries, &OpenSshCli::new(home.join(".ssh").join("config")));
-        service.hosts().replace_all(hosts);
-        let failed = failed.into_iter().map(|(name, error)| format!("{name}: {error}")).collect();
-        Ok((entries.into_keys().collect(), failed))
+        let refresh = runtime.refresh_hosts(&data, &entries, true);
+        Ok((refresh.names, refresh.problems))
     }).await
 }
 
@@ -239,9 +226,9 @@ async fn remote_shell_state(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?.clone();
     // Status is read-only: list configured names without resolving hosts through SSH helpers.
-    let (fingerprint, hosts) = configured_hosts(&lease).await?;
+    let (configured, hosts) = configured_hosts(&lease).await?;
     let problems = lease.remote_shells().hosts.locked().clone()
-        .filter(|(cached, _, _)| cached == &fingerprint)
+        .filter(|(cached, _, _)| cached == &configured)
         .map_or_else(Vec::new, |(_, _, problems)| problems);
     let shells: Vec<Value> = lease.remote_shells().shells.locked().open.iter().map(|(id, entry)| {
         let mut row = state_json(entry);
@@ -259,9 +246,9 @@ async fn remote_shell_open(data_dir: String, host: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?.clone();
     let service = service(&lease, &app).await?;
-    hosts(&lease, &service, false).await?;
+    hosts(&lease, false).await?;
     if service.hosts().get(&host).is_none() {
-        hosts(&lease, &service, true).await?;
+        hosts(&lease, true).await?;
         if service.hosts().get(&host).is_none() {
             return Err(invalid("Choose a configured remote host"));
         }

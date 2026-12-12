@@ -149,6 +149,63 @@ fn omp_launch_discards_approval_modes_from_other_adapters() {
 }
 
 #[test]
+fn sandbox_only_launch_keeps_the_workers_harness_off_host_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path().join("state")) };
+    config.approval_mode = Some("yolo".into());
+    let session = SessionConfig {
+        approval_mode: Some("yolo".into()), sandbox_only: true, disabled_tools: vec!["bash".into()], ..Default::default()
+    };
+    let opts = config.spawn_options(&session, None).unwrap();
+    for flag in SANDBOX_FLAGS {
+        assert!(opts.args.iter().any(|arg| arg == flag), "missing {flag}: {:?}", opts.args);
+    }
+    assert!(!opts.args.iter().any(|arg| arg.to_string_lossy().starts_with("--tools=")), "a worker gets no built-in tools: {:?}", opts.args);
+    assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "the caller's yolo must not carry over: {:?}", opts.args);
+    // A delegated level can never widen a worker's launch.
+    let delegated = SessionConfig { delegated_access: Some(AccessLevel::Full), ..session };
+    let opts = config.spawn_options(&delegated, None).unwrap();
+    assert!(opts.args.iter().any(|arg| arg == "--no-tools"));
+    assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "{:?}", opts.args);
+}
+
+#[test]
+fn sandbox_launch_needs_every_isolation_flag_and_strict_no_tools() {
+    const HELP: &str = r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --no-extensions    Disable extension discovery
+  --no-lsp    Disable language servers
+  --no-skills    Disable skills
+  --no-prewalk    Disable prewalk
+  --no-rules    Disable rules
+  --no-context-files    Disable context files
+  --no-title    Disable session titles
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+"#;
+    assert!(sandbox_support(HELP));
+    assert!(!sandbox_support(&HELP.replace("load no MCP,", "run tools,")), "no-tools must promise no MCP");
+    assert!(!sandbox_support(&HELP.replace("(always-ask|always-ask-cached|write|yolo)", "(write|yolo)")), "always-ask must be available");
+    for flag in &SANDBOX_FLAGS[1..] {
+        assert!(!sandbox_support(&HELP.replace(flag, "--unrelated")), "{flag} must be required");
+    }
+}
+
+#[test]
+fn sandbox_policy_allows_only_registered_host_tools() {
+    let tool = |name: &str| ToolSpec {
+        name: name.into(), description: String::new(), input_schema: json!({}), read_only: false, destructive: false,
+        run: Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts_base::tools::ToolOutput::text("")) })),
+    };
+    let tools = vec![tool("sandbox_bash"), tool("sandbox_read")];
+    let policy = sandbox_policy(&tools);
+    assert_eq!((policy["extensions"].clone(), policy["mcp"]["enableProjectConfig"].clone()), (json!([]), json!(false)));
+    assert_eq!(policy["tools"]["approval"], json!({"sandbox_bash": "allow", "sandbox_read": "allow"}));
+    assert_eq!(unexpected_tool(&[json!({"name": "sandbox_read"}), json!({"name": "bash"})], &tools), Some("bash"));
+    assert_eq!(unexpected_tool(&[json!({"name": "sandbox_bash"}), json!({"name": "sandbox_read"})], &tools), None);
+}
+
+#[test]
 fn omp_allows_read_only_host_tools_and_still_asks_for_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let tool = |name: &str, read_only, destructive| ToolSpec {

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {ProfileButton} from '../shared/profiles';
+import type {ButtonAction, PreparedButton, ProfileButton} from '../shared/profiles';
 import {createActionSession} from './actionSession';
 import {
-  analyzeButton, buttonShortcuts, executeMappedActions, mapButtonStep, parseButtonStep, type RendererActionHost,
+  analyzePreparedButton, buttonEligibility, buttonShortcuts, executeMappedActions, mapButtonAction, mapButtonStep,
+  parseButtonStep, type RendererActionHost,
 } from './buttonActions';
 
 function button(id: string, label = id, keys: string | null = null): ProfileButton {
@@ -39,6 +40,9 @@ function recorder(overrides: Partial<RendererActionHost> = {}) {
     switchProfile: async slug => { calls.push(`profile:${slug}`); },
     notify: text => { calls.push(`notify:${text}`); },
     copyText: async text => { calls.push(`copy:${text}`); },
+    interruptSession: async () => { calls.push('interrupt'); },
+    focusComposer: () => { calls.push('focusComposer'); },
+    runShell: async index => { calls.push(`shell:${index}`); return `output ${index}`; },
     ...overrides,
   };
   return {calls, host};
@@ -72,6 +76,8 @@ test('every step maps to the existing renderer control it dispatches', () => {
     ['sidebar.search', {kind: 'sidebarSearch'}],
     ['sidebar.pin', {kind: 'toggleSessionPin'}],
     ['keymap.show', {kind: 'showKeymap'}],
+    ['session.interrupt', {kind: 'interruptSession'}],
+    ['composer.focus', {kind: 'focusComposer'}],
     ['panel.toggle', {kind: 'layoutCommand', command: 'sidebar.toggle'}],
     ['tile.close', {kind: 'closeActiveTile'}],
     ['tile.maximize', {kind: 'maximizeActivePane'}],
@@ -81,9 +87,13 @@ test('every step maps to the existing renderer control it dispatches', () => {
     ['profiles.open', {kind: 'openTile', tile: 'profiles'}],
     ['updater.check', {kind: 'openTile', tile: 'screen.updates'}],
     ['models.settings', {kind: 'openPage', page: 'Configs'}],
+    ['sidebar.tools', {kind: 'openPage', page: 'Configs'}],
+    ['sidebar.peers', {kind: 'openTile', tile: 'peers'}],
     ['tab.diff', {kind: 'openTile', tile: 'diff'}],
     ['tab.bar.review', {kind: 'openTile', tile: 'buttons'}],
     ['tile.split.left', {kind: 'layoutCommand', command: 'tile.split.left'}],
+    ['shell: echo hi', {kind: 'shell', index: 0}],
+    ['shell:', {kind: 'noop'}],
   ];
   for (const [step, expected] of cases) {
     const result = mapButtonStep(step);
@@ -95,7 +105,6 @@ test('every step maps to the existing renderer control it dispatches', () => {
 test('steps Electron cannot run stay deferred with a reason', () => {
   const cases: ReadonlyArray<readonly [string, RegExp]> = [
     ['button.other', /Nested/],
-    ['shell: echo hi', /script runner/],
     ['prompt:', /empty/],
     ['open: future.view', /does not exist in Electron/],
     ['theme: Dark', /Invalid theme ID/],
@@ -104,8 +113,10 @@ test('steps Electron cannot run stay deferred with a reason', () => {
     ['set: key=', /Invalid theme override/],
     ['palette.toggle', /palette/],
     ['profile.new', /Profiles tile/],
-    ['session.interrupt', /composer/],
-    ['surfaces.open', /no Electron tile yet/],
+    ['sessions.delete', /Sessions tile/],
+    ['session.goto.2', /jumps by position/],
+    ['surfaces.open', /Surfaces tile/],
+    ['peers.refresh', /Peers tile/],
     ['mystery.command', /no Electron equivalent/],
   ];
   for (const [step, reason] of cases) {
@@ -115,32 +126,98 @@ test('steps Electron cannot run stay deferred with a reason', () => {
   }
 });
 
-test('buttons are judged by their action shape and the imported-profile allow list', () => {
-  assert.equal(analyzeButton({steps: [], script: 'print(1)', file: null}).kind, 'script');
-  assert.equal(analyzeButton({steps: [], script: null, file: 'a.rhai'}).kind, 'file');
-  assert.equal(analyzeButton({steps: [], script: null, file: null}).kind, 'empty');
+test('native actions map to renderer controls and keep their plan index for shell steps', () => {
+  const cases: ReadonlyArray<readonly [ButtonAction, number, Record<string, unknown>]> = [
+    [{kind: 'command', value: 'session.new'}, 0, {kind: 'sessionNew'}],
+    [{kind: 'command', value: 'session.interrupt'}, 0, {kind: 'interruptSession'}],
+    [{kind: 'open', value: 'bar.review'}, 0, {kind: 'openTile', tile: 'buttons'}],
+    [{kind: 'close', value: 'notes'}, 0, {kind: 'closeTile', tile: 'notes'}],
+    [{kind: 'focus', value: 'chat'}, 0, {kind: 'focusTile', tile: 'chat'}],
+    [{kind: 'theme', value: 'dark'}, 0, {kind: 'theme', id: 'dark'}],
+    [{kind: 'profile', value: 'work'}, 0, {kind: 'profile', slug: 'work'}],
+    [{kind: 'set', key: 'color.accent', value: '#fff'}, 0, {kind: 'themeOverride', key: 'color.accent', value: '#fff'}],
+    [{kind: 'prompt', value: 'hello'}, 0, {kind: 'prompt', text: 'hello'}],
+    [{kind: 'prompt', value: '  '}, 0, {kind: 'noop'}],
+    [{kind: 'insert', value: 'note'}, 0, {kind: 'insert', text: 'note'}],
+    [{kind: 'notify', value: 'done'}, 0, {kind: 'notify', text: 'done'}],
+    [{kind: 'copy', value: 'text'}, 0, {kind: 'copy', text: 'text'}],
+    [{kind: 'shell', value: 'echo hi'}, 4, {kind: 'shell', index: 4}],
+    [{kind: 'shell', value: ' '}, 0, {kind: 'noop'}],
+  ];
+  for (const [action, index, expected] of cases) {
+    const result = mapButtonAction(action, index);
+    assert.ok(result.mappable, JSON.stringify(action));
+    assert.deepEqual(result.action, expected, JSON.stringify(action));
+  }
+  assert.equal(mapButtonAction({kind: 'open', value: 'future.view'}).mappable, false);
+});
 
-  const localPrompt = analyzeButton({steps: ['prompt: hello'], script: null, file: null});
-  assert.ok(localPrompt.runnable && localPrompt.kind === 'steps');
-  assert.equal(localPrompt.needsConfirmation, false);
+test('a prepared button is preflighted before any action runs', () => {
+  const prepared = (change: Partial<PreparedButton>): PreparedButton => ({
+    id: 'plan-1', origin: 'local', actions: [], shellCwd: null, ...change,
+  });
+  const localShell = analyzePreparedButton(prepared({
+    actions: [{kind: 'shell', value: 'echo hi'}, {kind: 'notify', value: 'done'}],
+    shellCwd: '/tmp/work',
+  }));
+  if (!localShell.runnable) assert.fail('a shell plan with a folder must run');
+  assert.deepEqual(localShell.actions, [{kind: 'shell', index: 0}, {kind: 'notify', text: 'done'}]);
+  assert.equal(localShell.needsConfirmation, true);
 
-  const importedPrompt = analyzeButton({steps: ['prompt: hello'], script: null, file: null}, 'imported');
-  assert.ok(importedPrompt.runnable && importedPrompt.kind === 'steps');
-  assert.equal(importedPrompt.needsConfirmation, true);
+  const localEffects = analyzePreparedButton(prepared({actions: [{kind: 'notify', value: 'done'}]}));
+  if (!localEffects.runnable) assert.fail('a local notice must run');
+  assert.equal(localEffects.needsConfirmation, false);
 
-  const diff = analyzeButton({steps: ['tab.diff'], script: null, file: null}, 'imported');
-  assert.ok(diff.runnable && diff.kind === 'steps');
-  assert.equal(diff.needsConfirmation, false);
+  const importedEffects = analyzePreparedButton(prepared({
+    origin: 'imported', actions: [{kind: 'notify', value: 'done'}],
+  }));
+  if (!importedEffects.runnable) assert.fail('an imported notice must run');
+  assert.equal(importedEffects.needsConfirmation, true);
 
-  const switchProfile = analyzeButton({steps: ['profile: work'], script: null, file: null}, 'imported');
-  assert.equal(switchProfile.runnable, false);
-  assert.ok(switchProfile.kind === 'steps');
-  assert.match(switchProfile.unmappable[0].reason, /not allowed for imported/);
+  const importedCommand = analyzePreparedButton(prepared({
+    origin: 'imported', actions: [{kind: 'command', value: 'session.new'}],
+  }));
+  if (importedCommand.runnable) assert.fail('an imported session command must be refused');
+  assert.match(importedCommand.reason, /not allowed for imported/);
 
-  const mixed = analyzeButton({steps: ['open: files', 'shell: echo hi'], script: null, file: null});
-  assert.equal(mixed.runnable, false);
-  assert.ok(mixed.kind === 'steps');
-  assert.deepEqual(mixed.actions, [{kind: 'openTile', tile: 'files'}]);
+  const importedDiff = analyzePreparedButton(prepared({
+    origin: 'imported', actions: [{kind: 'command', value: 'tab.diff'}],
+  }));
+  assert.equal(importedDiff.runnable, true);
+
+  const unsupported = analyzePreparedButton(prepared({actions: [{kind: 'command', value: 'tools.hosts'}]}));
+  if (unsupported.runnable) assert.fail('an unsupported command must be refused');
+  assert.match(unsupported.reason, /Tools & MCP/);
+
+  const noFolder = analyzePreparedButton(prepared({
+    actions: [{kind: 'shell', value: 'echo hi'}], shellCwd: null,
+  }));
+  if (noFolder.runnable) assert.fail('a shell action needs a trusted folder');
+  assert.match(noFolder.reason, /safe shell folder/);
+
+  const invalidOverride = analyzePreparedButton(prepared({actions: [{kind: 'set', key: 'bad', value: 'x'}]}));
+  if (invalidOverride.runnable) assert.fail('an invalid override must be refused');
+  assert.match(invalidOverride.reason, /Invalid theme override/);
+});
+
+test('button eligibility reports known controls and native-checked Rhai', () => {
+  assert.equal(buttonEligibility({steps: [], script: 'print(1)', file: null}).checkedOnRun, true);
+  assert.equal(buttonEligibility({steps: [], script: 'print(1)', file: null}).runnable, true);
+  assert.equal(buttonEligibility({steps: [], script: null, file: 'a.rhai'}).checkedOnRun, true);
+  assert.equal(buttonEligibility({steps: [], script: null, file: null}).runnable, false);
+
+  const shell = buttonEligibility({steps: ['shell: echo hi'], script: null, file: null});
+  assert.equal(shell.runnable, true);
+  assert.match(shell.summary, /shell steps ask before running/);
+
+  const imported = buttonEligibility({steps: ['profile: work'], script: null, file: null}, 'imported');
+  assert.equal(imported.runnable, false);
+  assert.match(imported.summary, /some steps cannot run here/);
+  assert.match(imported.reasons[0], /not allowed for imported/);
+
+  const blocked = buttonEligibility({steps: ['open: future.view'], script: null, file: null});
+  assert.equal(blocked.runnable, false);
+  assert.match(blocked.reasons[0], /does not exist in Electron/);
 });
 
 test('shortcut binding mirrors the keymap: built-ins win, then the first button', () => {
@@ -166,12 +243,15 @@ test('mapped actions run in order through the host', async () => {
     {kind: 'theme', id: 'dark'},
     {kind: 'themeOverride', key: 'color.accent', value: '#fff'},
     {kind: 'profile', slug: 'work'},
+    {kind: 'interruptSession'},
+    {kind: 'focusComposer'},
+    {kind: 'shell', index: 2},
     {kind: 'notify', text: 'done'},
     {kind: 'closeTile', tile: 'notes'},
   ], host);
   assert.deepEqual(calls, [
     'begin', 'open:files', 'insert:note', 'prompt:hello', 'theme:dark', 'override:color.accent=#fff',
-    'profile:work', 'notify:done', 'close:notes', 'end',
+    'profile:work', 'interrupt', 'focusComposer', 'shell:2', 'notify:output 2', 'notify:done', 'close:notes', 'end',
   ]);
 });
 

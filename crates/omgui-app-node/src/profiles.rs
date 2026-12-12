@@ -1,8 +1,14 @@
 //! Profile and custom button management backed by `omgui_settings::app`.
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
+use omgui_app::Application;
+use omgui_button_script::{Action, Context as ScriptContext, is_nested_button};
+use omgui_core::schema::native_attr;
+use omgui_core::{ElementKind, Op, Value, attr};
+use omgui_projects::FileSettingsStore;
 use omgui_settings::app::{
     Axis, Bar, Button, Config, ConfigStore, HiddenStack, Layout, Origin, Place, Profile, ProfileStore, Tile, WindowTab,
     valid_control_id, valid_slug,
@@ -12,7 +18,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{operation_error, preferences, runtime::Lease};
 
+mod plans;
+pub(crate) use plans::ButtonPlans;
+use plans::{Plan, PlanSpec, Workspace};
+
 const MAX_INPUT_BYTES: usize = 256 * 1024;
+const MAX_PLAN_ID: usize = 32;
+const MAX_CONTEXT_PATH_BYTES: usize = 4096;
+const MAX_COMMAND_BYTES: usize = 64 * 1024;
+const MAX_ACTION_TEXT_BYTES: usize = 16 * 1024;
+const MAX_SET_KEY_BYTES: usize = 512;
+const MAX_PLAN_BYTES: usize = 256 * 1024;
 const MAX_CONTROL_ID: usize = 128;
 const MAX_NAME_BYTES: usize = 256;
 const MAX_TOOLTIP_BYTES: usize = 512;
@@ -121,6 +137,17 @@ enum BarEditInput {
     Add { id: String, place: Place },
     Move { id: String, place: Place },
     Remove { id: String },
+}
+
+/// The host's complete view of one prepared run: the opaque plan id, the
+/// profile's origin, every action in order, and the shell working directory.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparedButton {
+    id: String,
+    origin: Origin,
+    actions: Vec<Action>,
+    shell_cwd: Option<String>,
 }
 
 fn invalid_arg(message: impl Into<String>) -> Error {
@@ -710,9 +737,487 @@ pub(crate) async fn profiles_save_bar(data_dir: String, input: String) -> Result
     }).await
 }
 
+fn check_plan_id(plan: &str) -> Result<()> {
+    if plan.len() == MAX_PLAN_ID && plan.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(invalid_arg("Invalid button run"))
+    }
+}
+
+fn check_script_context(context: &ScriptContext) -> Result<()> {
+    if let Some(session) = &context.session {
+        crate::validate_session_id(session)?;
+    }
+    if let Some(project) = &context.project
+        && !crate::notes::valid_project(project)
+    {
+        return Err(invalid_arg("Invalid project name"));
+    }
+    check_text(&context.cwd, MAX_CONTEXT_PATH_BYTES, "Working directory", true)?;
+    check_text(&context.profile, MAX_CONTROL_ID, "Profile slug", false)?;
+    check_text(&context.theme, MAX_NAME_BYTES, "Theme", false)?;
+    if context.tiles.len() > MAX_LAYOUT_TILES {
+        return Err(invalid_arg("Too many visible tiles"));
+    }
+    for tile in &context.tiles {
+        check_text(tile, MAX_NAME_BYTES, "Tile ID", false)?;
+    }
+    check_text(&context.draft, MAX_INPUT_BYTES, "Composer draft", true)?;
+    Ok(())
+}
+
+/// The only paths a shell may run in: an absolute, canonical, existing folder.
+/// `cmd` silently replaces a UNC working directory, so those stay unavailable.
+fn canonical_workspace(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || is_unc(path) {
+        return None;
+    }
+    let cwd = omgui_util::fs::canonicalize(path).ok()?;
+    if is_unc(&cwd) {
+        return None;
+    }
+    cwd.is_dir().then_some(cwd)
+}
+
+fn is_unc(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let text = path.as_os_str().to_string_lossy();
+        if text.starts_with('/') || text.starts_with('\\') {
+            return true;
+        }
+        path.components().any(|component| match component {
+            Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)),
+            _ => false,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Exact native path text for the host and script context.
+fn native_display(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+struct TrustedWorkspace {
+    cwd: PathBuf,
+    source: Workspace,
+    project: Option<String>,
+}
+
+#[derive(Default)]
+struct TrustedContext {
+    workspace: Option<TrustedWorkspace>,
+    project: Option<String>,
+}
+
+/// The local node the journals of this workspace are stamped with. A history
+/// reader opens the library without an identity, so load the real one.
+fn local_node(app: &Application, data_dir: &Path) -> Option<String> {
+    if !app.node().is_empty() {
+        return Some(app.node().to_owned());
+    }
+    let (identity, _) = omgui_trust::load_app_identity(data_dir).ok()?;
+    Some(identity.public_key().to_string())
+}
+
+/// A locally created journal starts with this session inserted under the
+/// local node. An imported journal is re-homed afterwards, so its first patch
+/// carries another id; unreadable history stays untrusted.
+fn locally_created(app: &Application, session: &str, local_node: &str) -> bool {
+    let journal = match app.library().live(session) {
+        Some(live) => live.journal,
+        None => match app.library().store().open(session) {
+            Ok(journal) => std::sync::Arc::new(journal),
+            Err(_) => return false,
+        },
+    };
+    let Ok(mut patches) = journal.patches(1) else {
+        return false;
+    };
+    let Some(Ok(patch)) = patches.next() else {
+        return false;
+    };
+    if patch.seq != 1 {
+        return false;
+    }
+    let Op::Insert { kind: ElementKind::Session, attrs, .. } = patch.op else {
+        return false;
+    };
+    let field = |name: &str| attrs.get(name).and_then(Value::as_str);
+    field(attr::ID) == Some(session) && field(attr::NODE) == Some(local_node)
+}
+
+/// A saved local session owns its cwd and project. Imported, delegated or
+/// remote sessions never authorize a local shell.
+fn session_workspace(data_dir: &Path, app: Option<&Application>, session: &str) -> Option<TrustedWorkspace> {
+    let app = app?;
+    let local_node = local_node(app, data_dir)?;
+    let dom = app.library().load(session).ok()?;
+    let root = dom.root()?;
+    if root.str_attr(attr::ID) != Some(session) || root.str_attr(attr::NODE) != Some(local_node.as_str()) {
+        return None;
+    }
+    for lifecycle in [attr::PARENT_SESSION, attr::PARENT_CALL, attr::DELEGATED_ACCESS, attr::DELEGATION_DETACHED] {
+        if root.attr(lifecycle).is_some() {
+            return None;
+        }
+    }
+    if root.attr(native_attr::OMP_ENTRY).is_some() || !locally_created(app, session, &local_node) {
+        return None;
+    }
+    let cwd = canonical_workspace(Path::new(root.str_attr(attr::CWD)?))?;
+    let project = root.str_attr(attr::PROJECT)
+        .filter(|project| !project.trim().is_empty())
+        .map(str::to_owned);
+    Some(TrustedWorkspace { cwd, source: Workspace::Session { id: session.to_owned() }, project })
+}
+
+/// Resolves the shell folder and project from native metadata only. A supplied
+/// session id is never replaced by a renderer path or another project.
+fn trusted_context(
+    data_dir: &Path,
+    app: Option<&Application>,
+    context: &ScriptContext,
+) -> Result<TrustedContext> {
+    if let Some(session) = context.session.as_deref() {
+        let workspace = session_workspace(data_dir, app, session);
+        let project = workspace.as_ref().and_then(|workspace| workspace.project.clone());
+        return Ok(TrustedContext { workspace, project });
+    }
+    let Some(project) = context.project.as_deref() else {
+        return Ok(TrustedContext::default());
+    };
+    let store = FileSettingsStore::in_data_dir(data_dir);
+    if !store.has_project(project).map_err(|error| operation_error("Find project", error))? {
+        return Ok(TrustedContext::default());
+    }
+    let settings = store.load(project).map_err(|error| operation_error("Read project", error))?;
+    let workspace = settings.folder
+        .and_then(|folder| canonical_workspace(&folder))
+        .map(|cwd| TrustedWorkspace {
+            cwd,
+            source: Workspace::Project { name: project.to_owned() },
+            project: Some(project.to_owned()),
+        });
+    Ok(TrustedContext { workspace, project: Some(project.to_owned()) })
+}
+
+/// Loads the active saved profile and the folder file scripts resolve from.
+fn profile_for_plan(data_dir: &Path, slug: &str) -> Result<(Profile, PathBuf)> {
+    let config = load_config(data_dir)?;
+    if config.profile != slug {
+        return Err(Error::from_reason(format!("Profile `{slug}` is not active")));
+    }
+    let store = ProfileStore::new(data_dir.join("profiles"));
+    let (profile, _, _) = load_profile_or_seed(&store, data_dir, &config, slug)?;
+    Ok((profile, store.dir(slug)))
+}
+
+fn check_action_text(value: &str, max: usize, label: &str, allow_newlines: bool) -> Result<usize> {
+    check_text(value, max, label, allow_newlines)?;
+    Ok(value.len())
+}
+
+/// Preflights the collected actions, keeping only shell text for native execution.
+fn prepared_commands(actions: &[Action]) -> Result<Vec<Option<String>>> {
+    let mut commands = vec![None; actions.len()];
+    let mut total = 0usize;
+    for (index, action) in actions.iter().enumerate() {
+        match action {
+            Action::Command(command) => {
+                if is_nested_button(command) {
+                    return Err(invalid_arg("Nested button commands are not allowed"));
+                }
+                if command.trim().is_empty() {
+                    return Err(invalid_arg("A button step has an empty command"));
+                }
+                total += check_action_text(command, MAX_ACTION_TEXT_BYTES, "Command", false)?;
+            }
+            Action::Shell(command) => {
+                total += check_action_text(command, MAX_COMMAND_BYTES, "Shell command", true)?;
+                commands[index] = Some(command.clone());
+            }
+            Action::Prompt(text) | Action::Insert(text) | Action::Notify(text) | Action::Copy(text) => {
+                total += check_action_text(text, MAX_ACTION_TEXT_BYTES, "Button text", true)?;
+            }
+            Action::Open(tile) | Action::Close(tile) | Action::Focus(tile) => {
+                total += check_action_text(tile, MAX_NAME_BYTES, "Tile ID", false)?;
+            }
+            Action::Theme(theme) => {
+                total += check_action_text(theme, MAX_NAME_BYTES, "Theme", false)?;
+            }
+            Action::Profile(slug) => {
+                check_slug(slug)?;
+                total += slug.len();
+            }
+            Action::Set(key, value) => {
+                total += check_action_text(key, MAX_SET_KEY_BYTES, "Theme override key", false)?;
+                total += check_action_text(value, MAX_ACTION_TEXT_BYTES, "Theme override value", true)?;
+            }
+        }
+        if total > MAX_PLAN_BYTES {
+            return Err(invalid_arg("The button's actions are too large to run"));
+        }
+    }
+    Ok(commands)
+}
+
+fn prepare_button(
+    data_dir: &Path,
+    app: Option<&Application>,
+    plans: &ButtonPlans,
+    slug: &str,
+    id: &str,
+    context: &ScriptContext,
+) -> Result<PreparedButton> {
+    let (profile, dir) = profile_for_plan(data_dir, slug)?;
+    let trusted = trusted_context(data_dir, app, context)?;
+    // Scripts see the native folder and profile, never a renderer path.
+    let mut evaluation = context.clone();
+    evaluation.profile = slug.to_owned();
+    evaluation.cwd = trusted.workspace.as_ref()
+        .map_or_else(String::new, |workspace| native_display(&workspace.cwd));
+    evaluation.project = trusted.project.clone();
+    evaluation.session = trusted.workspace.as_ref().and_then(|workspace| match &workspace.source {
+        Workspace::Session { id } => Some(id.clone()),
+        Workspace::Project { .. } => None,
+    });
+    let button = profile.buttons.iter().find(|button| button.id == id)
+        .ok_or_else(|| Error::from_reason(format!("Button `{id}` does not exist")))?;
+    let program = omgui_button_script::compile(button, &dir)
+        .map_err(|error| invalid_arg(format!("Button `{}`: {error}", button.label)))?;
+    let actions = program.actions(evaluation)
+        .map_err(|error| invalid_arg(format!("Button `{}`: {error}", button.label)))?;
+    let commands = prepared_commands(&actions)?;
+    let workspace = trusted.workspace;
+    if commands.iter().any(Option::is_some) && workspace.is_none() {
+        return Err(Error::from_reason(
+            "Running a button shell needs an active local session or a project folder",
+        ));
+    }
+    let shell_cwd = workspace.as_ref().map(|workspace| native_display(&workspace.cwd));
+    let origin = profile.origin;
+    let (plan_id, _) = plans.insert(PlanSpec {
+        profile: slug.to_owned(),
+        button: button.id.clone(),
+        digest: program.digest().to_owned(),
+        origin: origin.clone(),
+        cwd: workspace.as_ref().map(|workspace| workspace.cwd.clone()),
+        workspace: workspace.map(|workspace| workspace.source),
+        commands,
+        ttl: plans::PLAN_TTL,
+    }).map_err(Error::from_reason)?;
+    Ok(PreparedButton { id: plan_id, origin, actions, shell_cwd })
+}
+
+fn validate_plan(data_dir: &Path, app: Option<&Application>, plan: &Plan) -> Result<PathBuf> {
+    let revoked = || Error::from_reason("This button run is no longer current; run the button again");
+    let config = load_config(data_dir)?;
+    if config.profile != plan.profile {
+        return Err(revoked());
+    }
+    let store = ProfileStore::new(data_dir.join("profiles"));
+    let (profile, _, _) = load_profile_or_seed(&store, data_dir, &config, &plan.profile)
+        .map_err(|_| revoked())?;
+    if profile.origin != plan.origin {
+        return Err(revoked());
+    }
+    let button = profile.buttons.iter().find(|button| button.id == plan.button)
+        .ok_or_else(revoked)?;
+    let program = omgui_button_script::compile(button, &store.dir(&plan.profile))
+        .map_err(|_| revoked())?;
+    if program.digest() != plan.digest {
+        return Err(revoked());
+    }
+    let Some(expected) = &plan.cwd else {
+        return Err(revoked());
+    };
+    let cwd = match &plan.workspace {
+        Some(Workspace::Session { id }) => {
+            session_workspace(data_dir, app, id).ok_or_else(revoked)?.cwd
+        }
+        Some(Workspace::Project { name }) => {
+            let store = FileSettingsStore::in_data_dir(data_dir);
+            let folder = store.load(name).map_err(|_| revoked())?.folder.ok_or_else(revoked)?;
+            canonical_workspace(&folder).ok_or_else(revoked)?
+        }
+        None => return Err(revoked()),
+    };
+    if &cwd != expected {
+        return Err(revoked());
+    }
+    Ok(cwd)
+}
+
+/// Compiles a button and retains its exact shell actions for one approved run.
+#[napi]
+pub(crate) async fn profiles_prepare_button(
+    data_dir: String,
+    slug: String,
+    id: String,
+    context_json: String,
+) -> Result<String> {
+    check_slug(&slug)?;
+    check_control_id(&id, "button")?;
+    let context: ScriptContext = decode_json(&context_json, "button context")?;
+    check_script_context(&context)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let plans = lease.button_plans();
+    let dir = lease.data_dir().to_owned();
+    lease.history(move |app| {
+        let prepared = prepare_button(&dir, app, &plans, &slug, &id, &context)?;
+        encode_json(&prepared, "Serialize button run")
+    }).await
+}
+
+/// Runs one prepared shell action; the renderer supplies only the plan id and
+/// action index, never a command or working directory.
+#[napi]
+pub(crate) async fn profiles_run_button_shell(
+    data_dir: String,
+    plan_id: String,
+    index: u32,
+) -> Result<Option<String>> {
+    check_plan_id(&plan_id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let plans = lease.button_plans();
+    let plan = plans.get(&plan_id).map_err(Error::from_reason)?;
+    if plan.is_cancelled() {
+        plans.finish(&plan_id);
+        return Err(Error::from_reason("This button run has stopped; run the button again"));
+    }
+    let command = plan.claim(index as usize).map_err(Error::from_reason)?;
+    let dir = lease.data_dir().to_owned();
+    let checked = Arc::clone(&plan);
+    let cwd = match lease.history(move |app| validate_plan(&dir, app, &checked)).await {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            plan.fail();
+            plans.finish(&plan_id);
+            return Err(error);
+        }
+    };
+    if plan.is_cancelled() {
+        plan.release();
+        plans.finish(&plan_id);
+        return Err(Error::from_reason("This button run has stopped; run the button again"));
+    }
+    match omgui_button_script::run_cancellable(cwd, command, plan.cancel_receiver()).await {
+        Ok(line) => {
+            plan.release();
+            Ok(line)
+        }
+        Err(error) => {
+            plan.fail();
+            plans.finish(&plan_id);
+            Err(Error::from_reason(error))
+        }
+    }
+}
+
+/// Frees a prepared run and stops any shell it still has in flight.
+#[napi]
+pub(crate) async fn profiles_finish_button(data_dir: String, plan_id: String) -> Result<()> {
+    check_plan_id(&plan_id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    lease.button_plans().finish(&plan_id);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    use omgui_core::IntoAttrs;
+
+    struct Allow;
+    impl omgui_bus::Authorize for Allow {
+        fn authorize(
+            &self,
+            _: &omgui_bus::SessionId,
+            _: &omgui_bus::NodeKey,
+            _: &omgui_core::Draft,
+            _: &omgui_core::Dom,
+        ) -> omgui_util::error::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn workspace() -> (tempfile::TempDir, Application) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_owned();
+        let store = omgui_bus::Store::new(data.join("sessions"), omgui_bus::JournalOptions::default()).unwrap();
+        let library = Arc::new(omgui_session::library::Library::new(store, omgui_bus::NodeKey([1; 32]), Arc::new(Allow)));
+        (dir, Application::new(library, data, "local-node".to_owned()))
+    }
+
+    fn root_attrs(id: &str, node: &str, cwd: &Path) -> omgui_core::Attrs {
+        let attrs: [(&str, Value); 5] = [
+            (attr::ID, id.into()),
+            (attr::HARNESS, "omp".into()),
+            (attr::NODE, node.into()),
+            (attr::CREATED, 1i64.into()),
+            (attr::CWD, cwd.to_string_lossy().into_owned().into()),
+        ];
+        attrs.into_attrs()
+    }
+
+    fn insert_session(app: &Application, id: &str, attrs: omgui_core::Attrs) {
+        let writer = app.library().create(id).unwrap().writer;
+        writer
+            .commit_if_revision(0, omgui_core::Draft::insert(omgui_core::NodeId::DOCUMENT, ElementKind::Session, attrs, ""))
+            .unwrap();
+    }
+
+    #[test]
+    fn only_locally_created_sessions_authorize_a_shell() {
+        let (dir, app) = workspace();
+        let cwd = dir.path().join("work");
+        fs::create_dir(&cwd).unwrap();
+        let canonical = canonical_workspace(&cwd).unwrap();
+
+        insert_session(&app, "local", root_attrs("local", "local-node", &cwd));
+        let trusted = session_workspace(dir.path(), Some(&app), "local").expect("a local session is trusted");
+        assert_eq!(trusted.cwd, canonical);
+
+        // An imported journal is re-homed onto the local node afterwards; the
+        // first patch still carries the native id and empty node.
+        let writer = app.library().create("imported").unwrap().writer;
+        writer
+            .commit_if_revision(0, omgui_core::Draft::insert(
+                omgui_core::NodeId::DOCUMENT,
+                ElementKind::Session,
+                root_attrs("native-id", "", &cwd),
+                "",
+            ))
+            .unwrap();
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        writer.commit_if_revision(1, omgui_core::Draft::set(root, attr::ID, "imported")).unwrap();
+        writer.commit_if_revision(2, omgui_core::Draft::set(root, attr::NODE, "local-node")).unwrap();
+        assert!(session_workspace(dir.path(), Some(&app), "imported").is_none());
+
+        let mut delegated = root_attrs("delegated", "local-node", &cwd);
+        delegated.insert(attr::DELEGATED_ACCESS.into(), "read".into());
+        insert_session(&app, "delegated", delegated);
+        assert!(session_workspace(dir.path(), Some(&app), "delegated").is_none());
+
+        assert!(session_workspace(dir.path(), Some(&app), "missing").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_workspace_paths_are_rejected() {
+        assert!(canonical_workspace(Path::new(r"\\server\share")).is_none());
+        assert!(canonical_workspace(Path::new(r"\\?\C:\Windows")).is_none());
+    }
 
     fn steps_button(id: &str) -> Button {
         Button {

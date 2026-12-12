@@ -15,6 +15,7 @@ import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
+import {exerciseJam} from './jam-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -23,6 +24,7 @@ const localImagesOnly = process.argv.includes('--local-images-only');
 const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
 const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 const projectToolKeysOnly = process.argv.includes('--project-tool-keys-only');
+const jamOnly = process.argv.includes('--jam-only');
 const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
@@ -144,7 +146,7 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     ]);
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
       [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
-    if (projectToolKeysOnly) {
+    if (projectToolKeysOnly || jamOnly) {
       const native = require('./native/omgui_app.node');
       const data = appData(env);
       const rows = JSON.parse(await native.listSessions(data));
@@ -162,7 +164,7 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
-        '--project-tool-keys-only', liveToolsFlag, '--steer-only', '--local-images-only', '--approval-keys-only', '--dark'].includes(flag))];
+        '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--local-images-only', '--approval-keys-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -186,6 +188,11 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       return;
     }
     const frames = await protocolFrames(root);
+    if (jamOnly) {
+      assert.deepEqual(frames, [], 'Local Jam programs must not contact a harness');
+      console.log('Desktop Jam smoke passed: edit a copy, deny the original and approve the copy once');
+      return;
+    }
     if (projectToolKeysOnly) {
       assert.deepEqual(frames, [], 'Using project tools must not launch or contact a harness');
       console.log('Desktop project tool keyboard smoke passed: Files preview and Terminal start, focus, and command');
@@ -1462,7 +1469,7 @@ function runInElectron() {
     async function run(window) {
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
-      if (projectToolKeysOnly) {
+      if (projectToolKeysOnly || jamOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');
         assert.equal(contents.getURL(), renderer.href);
@@ -1475,6 +1482,9 @@ function runInElectron() {
         await expectPage(contents, 'the expanded Orchard project group', ({button, nav}) =>
           button('Orchard', nav)?.getAttribute('aria-expanded') === 'true');
         await selectSession(contents, orchard, station);
+        if (jamOnly) return exerciseJam(window, {
+          clickButton, clickTab, expectPage, focusButtonByKeyboard, mouseClick, pressKey, screenshot,
+        });
         return exerciseProjectToolKeys(window, consent);
       }
       if (profileContrastOnly) {

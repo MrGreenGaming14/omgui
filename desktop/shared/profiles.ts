@@ -103,6 +103,31 @@ export interface ProfileImportResult {
   snapshot: ProfilesSnapshot;
 }
 
+/** One action the native script compiler collected, in run order. */
+export type ButtonAction =
+  | {kind: 'command' | 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy'; value: string}
+  | {kind: 'set'; key: string; value: string};
+
+/** The read-only values a Rhai button may inspect. Everything here is untrusted for authorization. */
+export interface ProfileButtonContext {
+  session: string | null;
+  busy: boolean;
+  project: string | null;
+  cwd: string;
+  profile: string;
+  theme: string;
+  tiles: string[];
+  draft: string;
+}
+
+/** A compiled button run: the native compiler decides the actions and the trusted shell folder. */
+export interface PreparedButton {
+  id: string;
+  origin: ProfileOrigin;
+  actions: ButtonAction[];
+  shellCwd: string | null;
+}
+
 export interface ProfilesApi {
   profilesSnapshot(): Promise<ProfilesSnapshot>;
   profilesSwitch(slug: string): Promise<ProfilesSnapshot>;
@@ -116,6 +141,10 @@ export interface ProfilesApi {
   profilesSaveButton(input: SaveButtonInput): Promise<ProfilesSnapshot>;
   profilesDeleteButton(id: string): Promise<ProfilesSnapshot>;
   profilesSaveBar(input: BarEditInput): Promise<ProfilesSnapshot>;
+  profilesPrepareButton(slug: string, id: string, context: ProfileButtonContext): Promise<PreparedButton>;
+  profilesConfirmButton(planId: string): Promise<PreparedButton>;
+  profilesRunButtonShell(planId: string, index: number): Promise<string | null>;
+  profilesFinishButton(planId: string): Promise<void>;
 }
 
 const RESERVED_SLUGS = new Set([
@@ -132,6 +161,18 @@ const MAX_STEP_BYTES = 4096;
 const MAX_SCRIPT_BYTES = 64 * 1024;
 const MAX_LAYOUT_DEPTH = 64;
 const MAX_LAYOUT_TILES = 64;
+const MAX_ACTIONS = 64;
+const MAX_ACTION_BYTES = 64 * 1024;
+const MAX_PLAN_PATH_BYTES = 4096;
+const MAX_CONTEXT_TEXT_BYTES = 512;
+const MAX_CONTEXT_SESSION_BYTES = 256;
+const MAX_DRAFT_BYTES = 256 * 1024;
+const MAX_CONTEXT_TILES = 64;
+const PLAN_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const BUTTON_ACTION_KINDS: Readonly<Record<string, true>> = {
+  command: true, prompt: true, insert: true, shell: true, open: true, close: true,
+  focus: true, theme: true, profile: true, notify: true, copy: true,
+};
 const utf8 = new TextEncoder();
 
 function fitsUtf8(value: string, maxBytes: number): boolean {
@@ -182,6 +223,12 @@ export function isValidProfileSlug(value: unknown): value is string {
 
 export function parseProfileSlug(value: unknown): string {
   if (!isValidProfileSlug(value)) throw new TypeError('Invalid profile slug');
+  return value;
+}
+
+/** Plan IDs are opaque; the host only checks their shape and its own lease table. */
+export function parsePlanId(value: unknown): string {
+  if (typeof value !== 'string' || !PLAN_ID_RE.test(value)) throw new TypeError('Invalid button run ID');
   return value;
 }
 
@@ -472,6 +519,101 @@ export function parseProfileImportResult(raw: unknown): ProfileImportResult {
   };
 }
 
+function parseContextLine(value: unknown, maxBytes: number, label: string): string {
+  if (typeof value !== 'string' || /[\p{Cc}\uD800-\uDFFF]/u.test(value) || !fitsUtf8(value, maxBytes)) {
+    throw new TypeError(`Invalid ${label}`);
+  }
+  return value;
+}
+
+export function parseProfileButtonContext(value: unknown): ProfileButtonContext {
+  const obj = hasExactKeys(
+    value,
+    ['session', 'busy', 'project', 'cwd', 'profile', 'theme', 'tiles', 'draft'],
+    'Invalid button context',
+  );
+  if (obj.busy !== true && obj.busy !== false) throw new TypeError('Invalid button context');
+  const session = obj.session === null
+    ? null
+    : parseContextLine(obj.session, MAX_CONTEXT_SESSION_BYTES, 'button context session');
+  const project = obj.project === null
+    ? null
+    : parseContextLine(obj.project, MAX_CONTEXT_TEXT_BYTES, 'button context project');
+  const theme = parseContextLine(obj.theme, MAX_CONTEXT_TEXT_BYTES, 'button context theme');
+  if (!Array.isArray(obj.tiles) || obj.tiles.length > MAX_CONTEXT_TILES) {
+    throw new TypeError('Invalid button context tiles');
+  }
+  const tiles = obj.tiles.map(tile => parseContextLine(tile, MAX_CONTEXT_TEXT_BYTES, 'button context tile'));
+  if (typeof obj.draft !== 'string' || obj.draft.includes('\0') || /[\uD800-\uDFFF]/u.test(obj.draft) ||
+      !fitsUtf8(obj.draft, MAX_DRAFT_BYTES)) {
+    throw new TypeError('Invalid button context draft');
+  }
+  return {
+    session,
+    busy: obj.busy,
+    project,
+    cwd: parseContextLine(obj.cwd, MAX_PLAN_PATH_BYTES, 'button context folder'),
+    profile: parseProfileSlug(obj.profile),
+    theme,
+    tiles,
+    draft: obj.draft,
+  };
+}
+
+function parseActionString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.includes('\0') || /[\uD800-\uDFFF]/u.test(value) ||
+      !fitsUtf8(value, MAX_ACTION_BYTES)) {
+    throw new TypeError(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function parseButtonAction(value: unknown, index: number): ButtonAction {
+  const kind = record(value, 'Invalid button action').kind;
+  if (kind === 'set') {
+    const {key, value: text} = hasExactKeys(value, ['kind', 'key', 'value'], 'Invalid button action');
+    return {
+      kind: 'set',
+      key: parseActionString(key, `button action ${index}`),
+      value: parseActionString(text, `button action ${index}`),
+    };
+  }
+  if (typeof kind !== 'string' || !Object.hasOwn(BUTTON_ACTION_KINDS, kind)) throw new TypeError('Invalid button action');
+  const {value: text} = hasExactKeys(value, ['kind', 'value'], 'Invalid button action');
+  return {
+    kind: kind as Exclude<ButtonAction['kind'], 'set'>,
+    value: parseActionString(text, `button action ${index}`),
+  };
+}
+
+export function parsePreparedButton(raw: unknown): PreparedButton {
+  const obj = hasExactKeys(raw, ['id', 'origin', 'actions', 'shellCwd'], 'Invalid prepared button');
+  if (obj.origin !== 'local' && obj.origin !== 'imported') throw new TypeError('Invalid prepared button');
+  if (!Array.isArray(obj.actions) || obj.actions.length > MAX_ACTIONS) {
+    throw new TypeError('Invalid prepared button actions');
+  }
+  const shellCwd = obj.shellCwd === null
+    ? null
+    : (() => {
+      const cwd = parseContextLine(obj.shellCwd, MAX_PLAN_PATH_BYTES, 'button shell folder');
+      if (!cwd) throw new TypeError('Invalid button shell folder');
+      return cwd;
+    })();
+  return {
+    id: parsePlanId(obj.id),
+    origin: obj.origin,
+    actions: obj.actions.map(parseButtonAction),
+    shellCwd,
+  };
+}
+
+function parseActionIndex(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= MAX_ACTIONS) {
+    throw new TypeError('Invalid button action index');
+  }
+  return value;
+}
+
 export const profilesRequests = {
   profilesSnapshot: request('profilesSnapshot', 0, (): [] => []),
   profilesSwitch: request('profilesSwitch', 1, ([slug]): [string] => [parseProfileSlug(slug)]),
@@ -485,4 +627,12 @@ export const profilesRequests = {
   profilesSaveButton: request('profilesSaveButton', 1, ([input]): [SaveButtonInput] => [parseSaveButtonInput(input)]),
   profilesDeleteButton: request('profilesDeleteButton', 1, ([id]): [string] => [parseControlId(id, 'button')]),
   profilesSaveBar: request('profilesSaveBar', 1, ([input]): [BarEditInput] => [parseBarEditInput(input)]),
+  profilesPrepareButton: request('profilesPrepareButton', 3, ([slug, id, context]): [string, string, ProfileButtonContext] => [
+    parseProfileSlug(slug), parseControlId(id, 'button'), parseProfileButtonContext(context),
+  ]),
+  profilesConfirmButton: request('profilesConfirmButton', 1, ([planId]): [string] => [parsePlanId(planId)]),
+  profilesRunButtonShell: request('profilesRunButtonShell', 2, ([planId, index]): [string, number] => [
+    parsePlanId(planId), parseActionIndex(index),
+  ]),
+  profilesFinishButton: request('profilesFinishButton', 1, ([planId]): [string] => [parsePlanId(planId)]),
 };
