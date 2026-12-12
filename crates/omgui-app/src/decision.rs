@@ -349,7 +349,7 @@ impl Application {
                 if !live { entry.stop_timer(); }
                 live
             });
-            for node in dom.iter().filter(|node| node.is_waiting_decision() && (origin.includes(node.id) || !harness_request(node))) {
+            for node in dom.waiting_decisions().filter(|node| origin.includes(node.id) || !harness_request(node)) {
                 let entry = watch.entries.entry(node.id).or_insert_with(|| Entry::new(node.created, now));
                 if matches!(entry.phase, Phase::Claimed { .. } | Phase::Submitted) { continue; }
                 let due = Decision::from_node(dom, node).and_then(|decision| entry.answer_at(&decision, policy.as_ref().unwrap(), delegated))
@@ -369,7 +369,7 @@ impl DecisionWatch {
     pub(crate) async fn settle(&self, id: &str, writer: &SessionWriter, answers: &AsyncMutex<()>) {
         let _serial = answers.lock().await;
         let Some((reason, decisions)) = writer.with_dom(|dom| {
-            let decisions = dom.iter().filter(|node| self.includes(node.id) && harness_request(node)).map(|node| node.id).collect::<Vec<_>>();
+            let decisions = dom.waiting_decisions().filter(|node| self.includes(node.id) && harness_request(node)).map(|node| node.id).collect::<Vec<_>>();
             if decisions.is_empty() { return None; }
             let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or("The harness");
             Some((format!("{harness} stopped before this was answered"), decisions))

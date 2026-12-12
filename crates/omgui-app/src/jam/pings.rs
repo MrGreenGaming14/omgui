@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use crate::delegation::sessions;
 
 #[derive(Default)]
 pub(super) struct Queue {
-    pending: HashMap<String, Pending>,
+    pending: BTreeMap<String, Pending>,
     steering: HashSet<SessionId>,
 }
 
@@ -99,9 +99,7 @@ pub(super) fn release(app: &mut Runtime, id: &SessionId) -> Effects {
         return Effects::none();
     }
     let pending = queue.remove(member).expect("pending pings");
-    let mut prompt = pending.prompt();
-    attach_context(app, member, &mut prompt);
-    sessions::send_notice(app, id.clone(), prompt, sender)
+    sessions::send_notice(app, id.clone(), pending.prompt(), sender)
 }
 
 impl Pending {
@@ -134,8 +132,6 @@ pub(crate) fn release_blocked(app: &mut Runtime, skip: &SessionId) -> Effects {
 }
 
 pub fn attach_context(app: &mut Runtime, member: &str, prompt: &mut Prompt) {
-    // Root notices pass through prepare_send; delegated notices attach context here.
-    if !app.sessions().get(member).is_some_and(|session| session.is_delegated()) { return; }
     let Some(root) = root_of(app, member) else { return };
     if super::board::join(app, &root, member).is_err() { return; }
     if let Ok(board) = app.services.boards.load(&root)

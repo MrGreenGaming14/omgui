@@ -1,17 +1,8 @@
 use omgui_core::{Dom, Draft, Patch, attr};
-use omgui_session::library::{Library, ProjectMember};
+use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SessionInfo {
-    pub id: String,
-    pub created: i64,
-    pub last_active: i64,
-    pub cwd: Option<String>,
-    pub title: Option<String>,
-}
 
 pub(crate) fn session_project(dom: &Dom) -> Option<String> {
     let project = dom.root()?.str_attr(attr::PROJECT)?.trim();
@@ -37,7 +28,7 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T>
 
 #[derive(Clone)]
 pub struct LiveSessions {
-    library: Arc<Library>,
+    pub(crate) library: Arc<Library>,
 }
 
 impl LiveSessions {
@@ -60,31 +51,6 @@ impl LiveSessions {
 
     pub(crate) fn get(&self, session: &str) -> Result<Arc<Dom>> {
         self.load(session)?.ok_or_else(|| not_found(session))
-    }
-
-    pub(crate) fn members(&self, project: Option<&str>) -> Result<Vec<Arc<ProjectMember>>> {
-        self.library.project_members(project)
-    }
-
-    pub(crate) fn project(&self, project: &str) -> Result<Vec<(SessionInfo, Arc<Dom>)>> {
-        let mut sessions = Vec::new();
-        for member in self.members(Some(project))? {
-            let dom = match self.load(&member.id) {
-                Ok(Some(dom)) => dom,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(session = %member.id, %error, "skipping a session that can't be read");
-                    continue;
-                }
-            };
-            // A move or journal replacement may have raced the catalog scan.
-            let Some(ProjectMember { id, project: name, created, last_active, cwd, .. }) = ProjectMember::from_dom(&dom) else { continue };
-            if id != member.id || name.trim() != project { continue; }
-            let title = omgui_contracts_base::session::title(&dom);
-            sessions.push((SessionInfo { id, created, last_active, cwd, title }, dom));
-        }
-        sessions.sort_by(|(a, _), (b, _)| b.created.cmp(&a.created).then_with(|| a.id.cmp(&b.id)));
-        Ok(sessions)
     }
 
     pub(crate) fn in_project(&self, project: &str, id: &str) -> Result<Arc<Dom>> {

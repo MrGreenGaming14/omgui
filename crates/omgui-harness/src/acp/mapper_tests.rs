@@ -18,7 +18,7 @@ fn current_todos_promote_retained_legacy_acp_rows_without_touching_plan_rows() {
         mapper
     };
     let mut mapper = resume();
-    mapper.update(&w, json!({"sessionUpdate": "plan", "entries": [
+    mapper.update(&w, &json!({"sessionUpdate": "plan", "entries": [
         {"content": "Compile", "status": "completed"}, {"content": "Review", "status": "pending"}
     ]})).unwrap();
 
@@ -28,7 +28,7 @@ fn current_todos_promote_retained_legacy_acp_rows_without_touching_plan_rows() {
     assert_eq!((first.id, first.str_attr(attr::STATE), first.attr(X_PRIORITY)), (legacy, Some("done"), None));
     assert_eq!(second.text, "Review");
 
-    resume().update(&w, json!({"sessionUpdate": "plan", "entries": []})).unwrap();
+    resume().update(&w, &json!({"sessionUpdate": "plan", "entries": []})).unwrap();
     let dom = sink.dom();
     let remaining: Vec<_> = dom.children_of_kind(root, E::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
     assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
@@ -43,7 +43,7 @@ fn advertised_commands_are_read_and_later_updates_remove_them() {
     let mut mapper = AcpMapper::new(root, None, Host::new(temp.path()).unwrap());
     assert_eq!(latest_commands(&sink.dom()), None);
 
-    mapper.update(&w, json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+    mapper.update(&w, &json!({"sessionUpdate": "available_commands_update", "availableCommands": [
         {"name": "modern-web-guidance", "description": "Modern web guidance", "input": {"hint": "url"}},
         {"name": "chrome-extensions"},
         {"description": "an advertisement without a name"}
@@ -53,12 +53,12 @@ fn advertised_commands_are_read_and_later_updates_remove_them() {
         json!({"name": "chrome-extensions"}),
     ]));
 
-    mapper.update(&w, json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+    mapper.update(&w, &json!({"sessionUpdate": "available_commands_update", "availableCommands": [
         {"name": "chrome-extensions", "description": "Chrome extensions"}
     ]})).unwrap();
     assert_eq!(latest_commands(&sink.dom()), Some(vec![json!({"name": "chrome-extensions", "description": "Chrome extensions"})]));
 
-    mapper.update(&w, json!({"sessionUpdate": "available_commands_update", "availableCommands": []})).unwrap();
+    mapper.update(&w, &json!({"sessionUpdate": "available_commands_update", "availableCommands": []})).unwrap();
     assert_eq!(latest_commands(&sink.dom()), Some(Vec::new()), "an empty advertisement removes every earlier command");
 }
 
@@ -106,7 +106,7 @@ fn turn_mapper<'a>(temp: &std::path::Path, w: &'a DomWriter<'_>) -> AcpMapper {
     let root = insert_root(w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
     let mut mapper = AcpMapper::new(root, Some("gemini-3.1-pro".into()), Host::new(temp).unwrap());
     mapper.load("native-1");
-    mapper.attach_usage(Some(usage_recorder(temp)));
+    mapper.usage = Some(usage_recorder(temp));
     mapper.prompt(w, "p1".into(), &Prompt::default()).unwrap();
     mapper
 }

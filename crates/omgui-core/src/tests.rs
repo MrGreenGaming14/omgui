@@ -18,6 +18,62 @@ fn insert_at(parent: NodeId, index: u32, kind: ElementKind, attrs: Attrs) -> Dra
     Draft::Insert { parent, index: Some(index), kind, attrs, text: String::new() }
 }
 
+#[test]
+fn waiting_decisions_keep_document_order_on_reopen_replay_and_subtree_removal() {
+    let mut dom = seeded();
+    let mut replica = dom.clone();
+    let mut apply = |dom: &mut Dom, draft| {
+        let patch = dom.commit(draft, 10).unwrap();
+        replica.apply(&patch).unwrap();
+        assert_eq!(&replica, dom);
+        let restored = Dom::from_parts(dom.iter().cloned(), dom.next_id(), dom.seq()).unwrap();
+        assert_eq!(&restored, dom);
+        patch.node
+    };
+    let attrs = || [(attr::KIND.to_owned(), Value::from("question")), (attr::STATUS.to_owned(), Value::from("waiting"))].into_iter().collect::<Attrs>();
+    let root = NodeId(1);
+    let last = apply(&mut dom, Draft::insert(root, ElementKind::Decision, attrs(), ""));
+    let call = apply(&mut dom, Draft::insert(TURN, ElementKind::Call, [(attr::TOOL, "ask")], ""));
+    let nested = apply(&mut dom, Draft::insert(call, ElementKind::Decision, attrs(), ""));
+    let first = apply(&mut dom, insert_at(root, 0, ElementKind::Decision, attrs()));
+    let ids = |dom: &Dom| dom.waiting_decisions().map(|node| node.id).collect::<Vec<_>>();
+    assert_eq!(ids(&dom), [first, nested, last]);
+    apply(&mut dom, Draft::clear(nested, attr::STATUS));
+    assert_eq!(ids(&dom), [first, last]);
+    apply(&mut dom, Draft::set(nested, attr::STATUS, "waiting"));
+    apply(&mut dom, Draft::set(nested, attr::STATUS, "waiting"));
+    assert_eq!(ids(&dom), [first, nested, last]);
+    apply(&mut dom, Draft::remove(TURN));
+    assert_eq!(ids(&dom), [first, last]);
+    apply(&mut dom, Draft::remove(root));
+    assert!(ids(&dom).is_empty());
+}
+
+#[test]
+fn open_turns_and_root_shells_are_independent_and_counted() {
+    let mut dom = seeded();
+    let root = NodeId(1);
+    let shell = |parent| Draft::insert(parent, ElementKind::Job, [(attr::KIND, "shell"), (attr::STATUS, "running")], "");
+    dom.commit(shell(TURN), 1).unwrap();
+    assert!(!dom.has_running_shell());
+    let a = dom.commit(shell(root), 2).unwrap().node;
+    let b = dom.commit(shell(root), 3).unwrap().node;
+    dom.commit(Draft::set(TURN, attr::STATUS, "waiting"), 4).unwrap();
+    let turn = dom.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "running")], ""), 5).unwrap().node;
+    dom.commit(Draft::set(a, attr::KIND, "subagent"), 6).unwrap();
+    dom.commit(Draft::set(turn, attr::STATUS, "done"), 7).unwrap();
+    assert!(dom.has_open_turn() && dom.has_running_shell());
+    let mut restored = Dom::from_parts(dom.iter().cloned(), dom.next_id(), dom.seq()).unwrap();
+    assert_eq!(restored, dom);
+    restored.commit(Draft::clear(b, attr::STATUS), 8).unwrap();
+    assert!(restored.has_open_turn() && !restored.has_running_shell());
+    restored.commit(Draft::set(a, attr::KIND, "shell"), 9).unwrap();
+    restored.commit(Draft::remove(TURN), 10).unwrap();
+    assert!(!restored.has_open_turn() && restored.has_running_shell());
+    restored.commit(Draft::remove(root), 11).unwrap();
+    assert!(!restored.has_running_shell());
+}
+
 fn current_todo_texts(dom: &Dom) -> Vec<&str> {
     current_todos(dom).into_iter().map(|node| node.text.as_str()).collect()
 }

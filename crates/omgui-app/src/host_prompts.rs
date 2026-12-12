@@ -190,7 +190,7 @@ impl Application {
 
     pub(crate) fn cancel_stale_host_prompts(&self, session: &str, writer: &Arc<SessionWriter>) -> Result<()> {
         let cards = self.0.host_prompts.cards.locked();
-        let stale = writer.with_dom(|dom| dom.iter().filter(|node| is_host_card(node) && node.is_waiting_decision())
+        let stale = writer.with_dom(|dom| dom.waiting_decisions().filter(|node| is_host_card(node))
             .filter_map(|node| (!cards.values().any(|card| card.matches(session, writer, node.id))).then_some(node.id)).collect::<Vec<_>>());
         for decision in stale { cancel(writer, decision)?; }
         Ok(())

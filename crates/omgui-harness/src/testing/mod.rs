@@ -3,7 +3,7 @@ mod scripted;
 pub use scripted::{ScriptedAdapter, Seen};
 
 use crate::kit::NativeCodec;
-use omgui_core::{Dom, Draft, MemorySink, Patch, PatchSink};
+use omgui_core::{Dom, Draft, MemorySink, NodeId, Patch, PatchSink, TextUpdate};
 use omgui_util::error::Result;
 use std::collections::BTreeMap;
 use std::io;
@@ -22,6 +22,12 @@ impl PatchSink for WatchSink {
         let patch = self.inner.commit_at(draft, ts)?;
         self.seq.send_replace(patch.seq);
         Ok(patch)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        let seq = self.inner.reconcile_text_at(node, update, ts)?;
+        if let Some(seq) = seq { self.seq.send_replace(seq); }
+        Ok(seq)
     }
 }
 

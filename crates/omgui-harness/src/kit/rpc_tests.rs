@@ -46,7 +46,7 @@ fn failed_writes_release_output_before_reporting_exit() {
     let status = ExitStatus::from_raw(1 << 8);
     #[cfg(windows)]
     let status = ExitStatus::from_raw(1);
-    let exit = Exit { status: Some(status), stderr: "test process failed".to_owned(), stream_failure: None, cause: ExitCause::Other };
+    let exit = Arc::new(Exit { status: Some(status), stderr: "test process failed".to_owned(), stream_failure: None, cause: ExitCause::Other });
     let assert_exit = |error| match error {
         RpcError::Exited { status, stderr, .. } => {
             assert_eq!(status, exit.status);
@@ -92,7 +92,7 @@ async fn timed_out_and_aborted_requests_release_their_slots() {
     let (out, mut frames) = mpsc::unbounded_channel();
     let rpc = Arc::new(StdioRpc {
         core: Arc::new(Core { framing: TestFraming, out: Mutex::new(Some(out)), state: Mutex::default() }),
-        next: AtomicU64::new(0), exit: watch::channel(None).1, kill: Mutex::new(None),
+        next: AtomicU64::new(0), kill: watch::channel(()).0,
     });
     let inbound: Arc<dyn Inbound> = Arc::new(TestInbound);
     let request = {
@@ -145,7 +145,10 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
             let _ = self.events.send(params).await;
         }
 
-        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {
+            // Session event queues can still be full when the transport exits.
+            let _ = self.events.send(json!("closed")).await;
+        }
     }
 
     let (events, mut received) = mpsc::channel(1);
@@ -167,6 +170,7 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
         assert!(matches!(rpc.closed().await, RpcError::Exited { cause: ExitCause::AppShutdown, .. }));
         assert!(rpc.disconnect_reason().unwrap().contains("OMGUI requested"));
         assert_eq!(received.try_recv().unwrap(), json!(3));
+        assert_eq!(received.recv().await, Some(json!("closed")));
     }).await.expect("forced shutdown should reap the child without draining notifications");
 }
 
@@ -233,7 +237,7 @@ async fn duplicate_live_host_calls_keep_the_original_owner() {
     let response: Json = serde_json::from_slice(&frames.recv().await.unwrap()).unwrap();
     assert_eq!(response, json!({"id":"unique","result":"control"}));
 
-    core.exited(&Exit { status: None, stderr: String::new(), stream_failure: None, cause: ExitCause::Other });
+    core.exited(&Arc::new(Exit { status: None, stderr: String::new(), stream_failure: None, cause: ExitCause::Other }));
     tokio::task::yield_now().await;
     let duplicates: Vec<_> = std::iter::from_fn(|| active.try_recv().ok()).map(|(name, _)| name).collect();
     let original_stopped = matches!(original.try_recv(), Err(oneshot::error::TryRecvError::Closed));

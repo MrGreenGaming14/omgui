@@ -212,8 +212,11 @@ pub struct Patches {
 impl Patches {
     fn new(path: &Path, offset: u64, end: u64, next_seq: u64) -> Result<Self> {
         let mut file = File::open(path).with_context(|| path.display())?;
-        file.seek(SeekFrom::Start(offset)).with_context(|| path.display())?;
-        let reader = BufReader::with_capacity(64 * 1024, file);
+        // A suffix reader is bounded by this snapshot, even if another
+        // process appends. Never reserve more than it can actually read.
+        let room = end.saturating_sub(offset);
+        if room != 0 { file.seek(SeekFrom::Start(offset)).with_context(|| path.display())?; }
+        let reader = BufReader::with_capacity(room.min(64 * 1024) as usize, file);
         Ok(Self { path: path.to_owned(), reader, offset, end, next_seq, record: (offset, next_seq), queued: VecDeque::new(), buf: Vec::new() })
     }
 
@@ -289,9 +292,8 @@ impl Patches {
                 Frame::BadLen(len) => (off, format!("bad record length {len}")),
                 Frame::BadCrc(len) => (off + RECORD_HEADER + u64::from(len), "checksum mismatch".into()),
             };
-            let mut rest = File::open(&self.path).with_context(|| self.path.display())?;
-            rest.seek(SeekFrom::Start(tail_from)).with_context(|| self.path.display())?;
-            let mut rest = rest.take(self.end - tail_from);
+            self.reader.seek(SeekFrom::Start(tail_from)).with_context(|| self.path.display())?;
+            let mut rest = self.reader.by_ref().take(self.end - tail_from);
             let mut chunk = [0u8; 8192];
             loop {
                 match rest.read(&mut chunk).with_context(|| self.path.display())? {

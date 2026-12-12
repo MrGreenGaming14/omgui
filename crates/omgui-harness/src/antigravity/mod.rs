@@ -36,18 +36,8 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     probe: Probe::Handshake,
     delegation_access: &AccessLevel::ALL,
     launch_review,
-    new_mapper: |root, config| {
-        let mut mapper = (acp::DIALECT.new_mapper)(root, config)?;
-        mapper.attach_scratch(config);
-        mapper.attach_usage(usage::Recorder::for_config(config));
-        Ok(mapper)
-    },
-    resume_mapper: |dom, config| {
-        let mut mapper = (acp::DIALECT.resume_mapper)(dom, config)?;
-        mapper.attach_scratch(config);
-        mapper.attach_usage(usage::Recorder::for_config(config));
-        Ok(mapper)
-    },
+    new_mapper: |root, config| Ok((acp::DIALECT.new_mapper)(root, config)?.with_antigravity(config)),
+    resume_mapper: |dom, config| Ok((acp::DIALECT.resume_mapper)(dom, config)?.with_antigravity(config)),
     ..acp::DIALECT
 };
 
@@ -212,8 +202,8 @@ impl Antigravity {
         track_tokio(&mut command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;
         let rpc = StdioRpc::spawn(command, DIALECT.framing, Arc::new(StatusProbe))?;
         let query = async {
-            rpc.request_as(rpc.next_id().into(), "initialize", acp::initialize_params(json!({}))).await?;
-            match rpc.request_as(rpc.next_id().into(), "session/list", json!({})).await {
+            rpc.request("initialize", acp::initialize_params(json!({}))).await?;
+            match rpc.request("session/list", json!({})).await {
                 Ok(_) => Ok(SignInState::SignedIn { method: SignInMethod::Other("unknown".into()), account: None }),
                 Err(err) if err.code() == Some(AUTH_REQUIRED) => Ok(SignInState::SignedOut),
                 Err(err) => Err(err),

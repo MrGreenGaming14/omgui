@@ -198,7 +198,7 @@ pub fn decode<T: DeserializeOwned>(data: Json) -> Result<T> {
     Ok(serde_json::from_value(data)?)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Exit {
     status: Option<ExitStatus>,
     cause: ExitCause,
@@ -217,7 +217,7 @@ enum ExitState {
     #[default]
     Running,
     Draining,
-    Exited(Exit),
+    Exited(Arc<Exit>),
 }
 
 impl ExitState {
@@ -383,7 +383,7 @@ impl<F: Framing> Core<F> {
         slot.insert(task.abort_handle());
     }
 
-    fn exited(&self, exit: &Exit) {
+    fn exited(&self, exit: &Arc<Exit>) {
         {
             let mut state = self.state.locked();
             state.exit = ExitState::Exited(exit.clone());
@@ -415,8 +415,8 @@ impl<F: Framing> Drop for PendingRequest<F> {
 pub struct StdioRpc<F: Framing> {
     core: Arc<Core<F>>,
     next: AtomicU64,
-    exit: watch::Receiver<Option<Exit>>,
-    kill: Mutex<Option<oneshot::Sender<()>>>,
+    // The only receiver belongs to the transport until it publishes the exit.
+    kill: watch::Sender<()>,
 }
 
 async fn wait_with_writer<T>(writer: impl Future<Output = ()>, status: impl Future<Output = T>) -> T {
@@ -433,7 +433,7 @@ async fn finish_transport<F: Framing, C: Future<Output = ExitCause>>(
     writer: impl Future<Output = ()>,
     status: impl Future<Output = (Option<ExitStatus>, Option<String>, C)>,
     stderr: impl Future<Output = String>,
-) -> Exit {
+) -> Arc<Exit> {
     let (status, stream_failure, cause) = wait_with_writer(writer, async {
         let outcome = status.await;
         // Mark the drain before dropping the writer's receiver. New requests
@@ -442,7 +442,7 @@ async fn finish_transport<F: Framing, C: Future<Output = ExitCause>>(
         outcome
     }).await;
     let (stderr, cause) = tokio::join!(stderr, cause);
-    let exit = Exit { status, stderr: core.framing.exit_stderr(stderr), stream_failure, cause };
+    let exit = Arc::new(Exit { status, stderr: core.framing.exit_stderr(stderr), stream_failure, cause });
     core.exited(&exit);
     exit
 }
@@ -450,13 +450,13 @@ async fn finish_transport<F: Framing, C: Future<Output = ExitCause>>(
 const STREAM_EXIT_GRACE: Duration = Duration::from_millis(150);
 
 async fn reap_broken_stream(
-    child: &mut proc::RpcChild, kill: &mut oneshot::Receiver<()>, failure: &mut Option<String>,
+    child: &mut proc::RpcChild, kill: &mut watch::Receiver<()>, failure: &mut Option<String>,
 ) -> (std::io::Result<ExitStatus>, bool) {
     // EOF can precede the wait status even on a normal exit. Keep an explicit
     // shutdown selectable during that grace period, before escalating cleanup.
     let cause = tokio::select! {
         biased;
-        _ = kill => ExitCause::AppShutdown,
+        _ = kill.changed() => ExitCause::AppShutdown,
         status = child.wait() => return (status, true),
         () = tokio::time::sleep(STREAM_EXIT_GRACE) => ExitCause::StreamCleanup,
     };
@@ -472,10 +472,25 @@ impl<F: Framing> StdioRpc<F> {
         Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg), |_| true)
     }
 
+    /// Bind the reply path before the first incoming frame can be dispatched.
+    pub(crate) fn spawn_bound<I: Inbound>(cmd: Command, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
+        Self::start(cmd, framing, |rpc| {
+            let inbound = bind(rpc.writer());
+            (inbound.clone(), inbound)
+        }, |framing, msg, _| framing.classify(msg), |_| true)
+    }
+
     pub(crate) fn spawn_with_classifier(
         cmd: Command, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>,
         keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Result<Self> {
+        Self::start(cmd, framing, |_| (inbound, ()), classify, keep_stderr).map(|(rpc, ())| rpc)
+    }
+
+    fn start<T>(
+        cmd: Command, framing: F, bind: impl FnOnce(&Self) -> (Arc<dyn Inbound>, T), classify: Classifier<F>,
+        keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
+    ) -> Result<(Self, T)> {
         let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_filtered(cmd, keep_stderr)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         let (stdin_failed, stdin_failure) = oneshot::channel();
@@ -492,9 +507,10 @@ impl<F: Framing> StdioRpc<F> {
                 }
             }
         };
-        let (exit_tx, exit) = watch::channel(None);
-        let (kill, mut kill_rx) = oneshot::channel();
+        let (kill, mut kill_rx) = watch::channel(());
         let reader = core.clone();
+        let rpc = Self { core, next: AtomicU64::new(1), kill };
+        let (inbound, bound) = bind(&rpc);
         tokio::spawn(async move {
             let status = async {
                 let stdin_failure = async {
@@ -520,7 +536,7 @@ impl<F: Framing> StdioRpc<F> {
                 let mut failure = None;
                 let (status, drain) = tokio::select! {
                     biased;
-                    _ = &mut kill_rx => {
+                    _ = kill_rx.changed() => {
                         child.stop();
                         (child.wait().await, false)
                     }
@@ -539,7 +555,7 @@ impl<F: Framing> StdioRpc<F> {
                 if drain {
                     tokio::select! {
                         biased;
-                        _ = &mut kill_rx => {}
+                        _ = kill_rx.changed() => {}
                         result = tokio::time::timeout(STREAM_EXIT_GRACE, &mut read) => {
                             if let Ok(error) = result { failure = failure.or(error); }
                         }
@@ -557,14 +573,18 @@ impl<F: Framing> StdioRpc<F> {
                 stderr.joined().trim().to_owned()
             };
             let exit = finish_transport(&reader, writer, status, stderr).await;
-            exit_tx.send_replace(Some(exit.clone()));
+            drop(kill_rx);
             inbound.on_closed(exit.status, &exit.stderr).await;
         });
-        Ok(Self { core, next: AtomicU64::new(1), exit, kill: Mutex::new(Some(kill)) })
+        Ok((rpc, bound))
     }
 
     pub fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) async fn request(&self, method: &str, params: Json) -> Result<Json> {
+        self.request_as(self.next_id().into(), method, params).await
     }
 
     pub async fn request_as(&self, id: Json, method: &str, params: Json) -> Result<Json> {
@@ -598,23 +618,24 @@ impl<F: Framing> StdioRpc<F> {
     }
 
     pub async fn closed(&self) -> RpcError {
-        let mut exit = self.exit.clone();
-        exit.wait_for(Option::is_some).await.ok().and_then(|exit| exit.as_ref().map(Exit::error)).unwrap_or(RpcError::Closed)
+        self.kill.closed().await;
+        self.core.gone()
     }
 
     pub fn kill(&self) {
-        if let Some(kill) = self.kill.locked().take() {
-            let _ = kill.send(());
-        }
+        let _ = self.kill.send(());
     }
 
     pub async fn shutdown(&self, grace: Duration) -> Option<ExitStatus> {
         self.core.out.locked().take();
-        let mut exit = self.exit.clone();
-        if tokio::time::timeout(grace, exit.wait_for(Option::is_some)).await.is_err() {
+        if tokio::time::timeout(grace, self.kill.closed()).await.is_err() {
             self.kill();
+            self.kill.closed().await;
         }
-        exit.wait_for(Option::is_some).await.ok().and_then(|exit| exit.as_ref().and_then(|e| e.status))
+        match &self.core.state.locked().exit {
+            ExitState::Exited(exit) => exit.status,
+            _ => None,
+        }
     }
 }
 
@@ -624,6 +645,7 @@ impl<F: Framing> Drop for StdioRpc<F> {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct Writer<F>(std::sync::Weak<Core<F>>);
 
 impl<F> Clone for Writer<F> {

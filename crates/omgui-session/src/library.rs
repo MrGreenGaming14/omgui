@@ -1,8 +1,8 @@
 mod catalog;
-pub use catalog::ProjectMember;
+pub use catalog::{Catalog, ProjectMember, SessionRow};
 
 use super::no_session;
-use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
+use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionId, SessionWriter, StagedJournal, Store, WriterConfig};
 use omgui_contracts_base::activity_timeline::{self, Change, TimelineUpdate};
 use omgui_contracts_base::session::is_summary_neutral_progress;
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
@@ -10,7 +10,7 @@ use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -48,9 +48,9 @@ pub struct Library {
     store: Store,
     local: NodeKey,
     authorize: Arc<dyn Authorize>,
-    live: Mutex<HashMap<String, Entry>>,
+    live: Mutex<BTreeMap<SessionId, Entry>>,
     cache: Mutex<VecDeque<CachedSnapshot>>,
-    catalog: Mutex<catalog::Catalog>,
+    catalog: Mutex<Catalog>,
 }
 
 struct Entry {
@@ -77,7 +77,7 @@ pub struct Closing {
 impl Closing {
     pub fn writer(&self) -> &SessionWriter { &self.writer }
 
-    fn reserved<'a>(&self, entries: &'a mut HashMap<String, Entry>) -> Option<&'a mut Entry> {
+    fn reserved<'a>(&self, entries: &'a mut BTreeMap<SessionId, Entry>) -> Option<&'a mut Entry> {
         entries.get_mut(self.writer.session().as_str())
             .filter(|entry| entry.closing && Arc::ptr_eq(&entry.live.writer, &self.writer))
     }
@@ -129,7 +129,7 @@ impl Library {
         }
         let journal = staged.publish()?;
         let session = Live { writer: writer.clone(), journal, reviews, rewind: Arc::default() };
-        live.insert(id.as_str().to_owned(), Entry { live: session, closing: false });
+        live.insert(id.clone(), Entry { live: session, closing: false });
         Ok(writer)
     }
 
@@ -178,11 +178,12 @@ impl Library {
         let writer = Arc::new(self.writer(id, Arc::clone(&journal), dom));
         let reviews = crate::plan::ReviewOrder::track(&writer);
         let session = Live { writer, journal, reviews, rewind: Arc::default() };
-        live.insert(id.to_owned(), Entry { live: session.clone(), closing: false });
+        live.insert(session.writer.session().clone(), Entry { live: session.clone(), closing: false });
         Ok(session)
     }
 
     fn writer(&self, id: &str, journal: Arc<Journal>, dom: Dom) -> SessionWriter {
+        // The catalog refreshes title and sequence separately from history.
         SessionWriter::new(WriterConfig {
             session: id.into(),
             owner: self.local,
@@ -190,7 +191,8 @@ impl Library {
             dom,
             persist: Box::new(journal),
             authorize: Arc::clone(&self.authorize),
-        }).with_projection_filter(is_summary_neutral_progress)
+        }).with_projection_filter(|patch| is_summary_neutral_progress(patch)
+            || matches!(&patch.op, Op::Set { name, .. } if name == attr::TITLE))
     }
 
     pub fn edit(&self, id: &str, edit: impl FnOnce(&SessionWriter) -> Result<()>) -> Result<()> {
@@ -253,11 +255,6 @@ impl Library {
         }
     }
 
-    /// Include closing writers, whose canonical snapshot can still publish final updates.
-    pub fn live_sessions(&self) -> Vec<(String, Live)> {
-        self.live.locked().iter().map(|(id, entry)| (id.clone(), entry.live.clone())).collect()
-    }
-
     pub fn defer_close(self: &Arc<Self>, writer: &Arc<SessionWriter>) -> Result<Closing> {
         let id = writer.session();
         let mut entries = self.live.locked();
@@ -282,7 +279,7 @@ impl Library {
         self.finish_close(&mut entries, id, true).map(drop)
     }
 
-    fn finish_close(&self, entries: &mut HashMap<String, Entry>, id: &str, delete: bool) -> Result<bool> {
+    fn finish_close(&self, entries: &mut BTreeMap<SessionId, Entry>, id: &str, delete: bool) -> Result<bool> {
         // Keep the name reserved through journal close and deletion.
         let entry = entries.remove(id);
         if let Some(entry) = &entry {
@@ -308,23 +305,28 @@ impl Library {
 
     fn load_saved(&self, id: &str) -> Result<Arc<Dom>> {
         let fingerprint = self.store.fingerprint(id)?;
-        {
-            let mut cache = self.cache.locked();
-            if let Some(index) = cache.iter().position(|(cached, at, _)| cached == id && *at == fingerprint) {
-                let entry = cache.remove(index).expect("cached snapshot exists");
-                let dom = Arc::clone(&entry.2);
-                cache.push_front(entry);
-                return Ok(dom);
-            }
-        }
-        let dom = Arc::new(self.store.read(id)?);
+        if let Some(dom) = self.cached(id, fingerprint) { return Ok(dom); }
+        Ok(self.cache_saved(id, fingerprint, self.store.read(id)?))
+    }
+
+    fn cached(&self, id: &str, fingerprint: JournalFingerprint) -> Option<Arc<Dom>> {
+        let mut cache = self.cache.locked();
+        let index = cache.iter().position(|(cached, at, _)| cached == id && *at == fingerprint)?;
+        let entry = cache.remove(index)?;
+        let dom = Arc::clone(&entry.2);
+        cache.push_front(entry);
+        Some(dom)
+    }
+
+    fn cache_saved(&self, id: &str, fingerprint: JournalFingerprint, dom: Dom) -> Arc<Dom> {
+        let dom = Arc::new(dom);
         // Key by the fingerprint sampled before reading. If a writer changed
         // the journal concurrently, the next lookup must refresh this view.
         let mut cache = self.cache.locked();
         cache.retain(|(cached, _, _)| cached != id);
         cache.push_front((id.to_owned(), fingerprint, Arc::clone(&dom)));
         cache.truncate(SNAPSHOT_CACHE_SIZE);
-        Ok(dom)
+        dom
     }
 
     pub fn commit(&self, id: &str, draft: Draft) -> Result<Patch> {
@@ -340,11 +342,14 @@ impl Library {
     }
 
     pub fn ids(&self) -> Result<Vec<String>> {
-        let mut ids: Vec<String> = self.live.locked().keys().cloned().collect();
+        let mut ids: Vec<_> = self.live.locked().keys().map(|id| id.as_str().to_owned()).collect();
+        let live = ids.len();
         for listing in self.store.list()? {
             match listing {
-                Listing::Session(info) if !ids.contains(&info.id) => ids.push(info.id),
-                Listing::Session(_) => {}
+                Listing::Session(info) => {
+                    // Both groups are ID-sorted; a copied journal can repeat the preceding saved ID.
+                    if ids.last() != Some(&info.id) && ids[..live].binary_search(&info.id).is_err() { ids.push(info.id); }
+                }
                 Listing::Unreadable { id, error } => tracing::warn!(session = %id, %error, "skipping an unreadable session journal"),
             }
         }

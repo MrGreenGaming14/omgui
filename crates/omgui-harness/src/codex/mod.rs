@@ -18,7 +18,7 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -93,30 +93,17 @@ impl Adapter for CodexAdapter {
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let attach = config.clone();
-        let session = CodexSession::open(self, config, sink, Open::Start, move |thread, model, w| Mapper::start(&attach, thread, model, w));
-        Ok(Box::new(session.await?))
+        CodexSession::open(self, config, sink, Open::Start).await
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let open = Open::Resume { thread_id: native_thread(dom)? };
-        let requested = config.model.clone();
-        Ok(Box::new(CodexSession::open(self, config, sink, open, |_, effective, w| {
-            let mut mapper = Mapper::attach(dom, w)?;
-            if let Some(requested) = requested.as_deref() { mapper.set_model(effective.unwrap_or(requested), w)?; }
-            Ok(mapper)
-        }).await?))
+        CodexSession::open(self, config, sink, Open::Resume { thread_id: native_thread(dom)?, dom }).await
     }
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let thread_id = native_thread(dom)?;
         let Some(root) = dom.root().map(|r| r.id) else { return fail(Errc::Parse, "the session DOM is empty") };
-        let last_turn_id = dom.children_of_kind(root, ElementKind::Turn).filter_map(|t| t.str_attr(attr::ID)).last();
-        let session = CodexSession::open(self, config, sink, Open::Fork { thread_id, last_turn_id }, |thread, _, w| {
-            w.set(root, attr::NATIVE_ID, thread)?;
-            Mapper::attach(dom, w)
-        });
-        Ok(Box::new(session.await?))
+        CodexSession::open(self, config, sink, Open::Fork { thread_id, dom, root }).await
     }
 
     fn import(&self, native: &Path, sink: &dyn PatchSink) -> Result<()> {
@@ -132,7 +119,7 @@ struct Shared {
     mapper: Mutex<Option<Mapper>>,
     approval: Mutex<permission::Approval>,
     sink: Arc<dyn PatchSink>,
-    writer: OnceLock<Writer<JsonRpc2>>,
+    writer: Writer<JsonRpc2>,
     state: watch::Sender<SessionState>,
     session_id: String,
     host_tools: Arc<[ToolSpec]>,
@@ -143,14 +130,8 @@ impl Shared {
         let mut mapper = self.mapper.locked();
         let Some(mapper) = mapper.as_mut() else { return fail(Errc::Closed, "the Codex thread isn't open") };
         let out = f(mapper, &DomWriter::new(&*self.sink));
-        if *self.state.borrow() != SessionState::Closed {
-            self.state.send_replace(mapper.state());
-        }
+        crate::kit::engine::publish(&self.state, mapper.state());
         out
-    }
-
-    fn writer(&self) -> Result<Writer<JsonRpc2>> {
-        self.writer.get().cloned().ok_or_else(|| Error::new(Errc::Closed, "codex isn't running"))
     }
 
     fn reply(&self, reply: Reply) -> Result<()> {
@@ -158,7 +139,7 @@ impl Shared {
             Reply::Result { id, result } => (id, Ok(result)),
             Reply::Error { id, code, message } => (id, Err(RpcError::Command { command: String::new(), message, code: Some(code.to_string()), data: None })),
             Reply::HostTool { id, tool, arguments } => {
-                let (writer, tools, ctx) = (self.writer()?, self.host_tools.clone(), CallCtx { session_id: self.session_id.clone(), ..Default::default() });
+                let (writer, tools, ctx) = (self.writer.clone(), self.host_tools.clone(), CallCtx { session_id: self.session_id.clone(), ..Default::default() });
                 tokio::spawn(async move {
                     let (text, success) = match tools::call(&tools, ctx, &tool, arguments).await {
                         Ok(output) => (output.joined_text(), !output.is_error),
@@ -172,16 +153,12 @@ impl Shared {
                 return Ok(());
             }
         };
-        Ok(self.writer()?.send(&FRAMES.response(id, "", result))?)
+        Ok(self.writer.send(&FRAMES.response(id, "", result))?)
     }
 }
 
 #[async_trait]
 impl Inbound for Shared {
-    async fn on_request(&self, method: &str, _params: Json) -> std::result::Result<Json, RpcError> {
-        Err(RpcError::Protocol(format!("{method} isn't served on its own task")))
-    }
-
     fn defers_requests(&self) -> bool {
         true
     }
@@ -250,8 +227,8 @@ struct CodexSession {
 
 enum Open<'a> {
     Start,
-    Resume { thread_id: &'a str },
-    Fork { thread_id: &'a str, last_turn_id: Option<&'a str> },
+    Resume { thread_id: &'a str, dom: &'a Dom },
+    Fork { thread_id: &'a str, dom: &'a Dom, root: NodeId },
 }
 
 fn toml_table(entries: &BTreeMap<String, String>) -> String {
@@ -326,8 +303,11 @@ fn open_request(config: &SessionConfig, open: &Open<'_>, preset: &permission::Pr
             }
             return ("thread/start", params);
         }
-        Open::Resume { thread_id } => ("thread/resume", thread_id, None),
-        Open::Fork { thread_id, last_turn_id } => ("thread/fork", thread_id, last_turn_id),
+        Open::Resume { thread_id, .. } => ("thread/resume", thread_id, None),
+        Open::Fork { thread_id, dom, root } => {
+            let last = dom.children_of_kind(root, ElementKind::Turn).filter_map(|t| t.str_attr(attr::ID)).last();
+            ("thread/fork", thread_id, last)
+        }
     };
     params["threadId"] = thread_id.into();
     params["excludeTurns"] = true.into();
@@ -338,13 +318,7 @@ fn open_request(config: &SessionConfig, open: &Open<'_>, preset: &permission::Pr
 }
 
 impl CodexSession {
-    async fn open(
-        adapter: &CodexAdapter,
-        config: SessionConfig,
-        sink: Arc<dyn PatchSink>,
-        open: Open<'_>,
-        attach: impl FnOnce(&str, Option<&str>, &DomWriter) -> Result<Mapper>,
-    ) -> Result<Self> {
+    async fn open(adapter: &CodexAdapter, mut config: SessionConfig, sink: Arc<dyn PatchSink>, open: Open<'_>) -> Result<Box<dyn HarnessSession>> {
         if config.delegated_access.is_some() {
             return fail(Errc::Unsupported, "target_access_unsupported: no Codex CLI version is qualified for delegated launches");
         }
@@ -357,53 +331,58 @@ impl CodexSession {
             track_tokio(&mut command, Owner::Session(config.session_id.clone()))
                 .map_err(|error| startup_error("Codex", "spawn", RpcError::Io(error)))?;
             let (method, params) = open_request(&config, &open, selected.unwrap_or(&permission::AUTO));
-            let (state, session_id) = (watch::Sender::new(SessionState::Idle), config.session_id.clone());
-            let shared = Arc::new(Shared {
+            let host_tools = std::mem::take(&mut config.host_tools).into();
+            let (rpc, shared) = StdioRpc::spawn_bound(command, FRAMES, |writer| Arc::new(Shared {
                 mapper: Mutex::new(None), approval: Mutex::new(permission::Approval::new(selected)),
-                sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into(),
-            });
-            let rpc = StdioRpc::spawn(command, FRAMES, shared.clone()).map_err(|error| startup_error("Codex", "spawn", error))?;
-            let _ = shared.writer.set(rpc.writer());
+                sink, writer, state: watch::Sender::new(SessionState::Idle), session_id: config.session_id.clone(), host_tools,
+            })).map_err(|error| startup_error("Codex", "spawn", error))?;
             let client = json!({
                 "clientInfo": { "name": "omgui", "title": "Oh My GUI", "version": env!("CARGO_PKG_VERSION") },
                 "capabilities": { "experimentalApi": true },
             });
-            rpc.request_as(rpc.next_id().into(), "initialize", client).await.map_err(|error| startup_error("Codex", "initialize", error))?;
+            rpc.request("initialize", client).await.map_err(|error| startup_error("Codex", "initialize", error))?;
             rpc.notify("initialized", Json::Null).map_err(|error| startup_error("Codex", "initialized", error))?;
             let id = rpc.next_id();
             shared.approval.locked().open_id = Some(id.to_string());
             let opened = rpc.request_as(id.into(), method, params).await.map_err(|error| startup_error("Codex", method, error))?;
             let Some(thread_id) = shared.approval.locked().thread_id.clone() else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
-            match open {
-                Open::Resume { thread_id: old } if old != thread_id.as_ref() => return fail(Errc::Protocol, "thread/resume returned a different thread"),
-                Open::Fork { thread_id: old, .. } if old == thread_id.as_ref() => return fail(Errc::Protocol, "thread/fork returned the original thread"),
-                _ => {}
-            }
-            let mapper = attach(&thread_id, str_at(&opened, "model"), &DomWriter::new(&*shared.sink))?;
+            let w = &DomWriter::new(&*shared.sink);
+            let effective = str_at(&opened, "model");
+            let mapper = match open {
+                Open::Start => Mapper::start(&config, &thread_id, effective, w)?,
+                Open::Resume { thread_id: old, dom } => {
+                    if old != thread_id.as_ref() { return fail(Errc::Protocol, "thread/resume returned a different thread"); }
+                    let mut mapper = Mapper::attach(dom, w)?;
+                    if let Some(requested) = config.model.as_deref() { mapper.set_model(effective.unwrap_or(requested), w)?; }
+                    mapper
+                }
+                Open::Fork { thread_id: old, dom, root } => {
+                    if old == thread_id.as_ref() { return fail(Errc::Protocol, "thread/fork returned the original thread"); }
+                    w.set(root, attr::NATIVE_ID, thread_id.as_ref())?;
+                    Mapper::attach(dom, w)?
+                }
+            };
             let settings = Mutex::new(TurnSettings { model: mapper.model().map(str::to_owned), effort: config.effort, mode: config.mode });
-            shared.state.send_replace(mapper.state());
+            crate::kit::engine::publish(&shared.state, mapper.state());
             *shared.mapper.locked() = Some(mapper);
             Ok(Self { shared, rpc, thread_id, settings })
         };
         match tokio::time::timeout(STARTUP_TIMEOUT, boot).await {
-            Ok(result) => result,
+            Ok(result) => Ok(Box::new(result?)),
             Err(_) => Err(startup_error("Codex", "startup", RpcError::StartTimeout(STARTUP_TIMEOUT))),
         }
     }
 
-    async fn request_raw(&self, method: &str, params: Json) -> std::result::Result<Json, RpcError> {
-        self.rpc.request_as(self.rpc.next_id().into(), method, params).await
-    }
-
     async fn request(&self, method: &str, params: Json) -> Result<Json> {
-        self.request_raw(method, params).await.map_err(|error| match error {
+        self.rpc.request(method, params).await.map_err(|error| match error {
             RpcError::Command { message, .. } => Error::new(Errc::Protocol, format!("{method}: {message}")),
             other => other.into(),
         })
     }
 
     fn turn_params(&self, prompt: &Prompt) -> Json {
-        let mut params = json!({ "threadId": self.thread_id.as_ref(), "input": turn_input(prompt) });
+        let mut params = json!({ "threadId": self.thread_id.as_ref() });
+        params["input"] = turn_input(prompt);
         let settings = self.settings.locked();
         if let Some(model) = &settings.model {
             params["model"] = model.as_str().into();
@@ -449,7 +428,8 @@ impl HarnessSession for CodexSession {
             // acknowledgment. Retain its original text and editor attachments.
             let attrs = [(attr::ROLE, Role::User.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::BY, prompt.by.as_str())];
             let node = w.commit(prompt.journal_message(turn, attrs)?)?;
-            let params = json!({ "threadId": self.thread_id.as_ref(), "expectedTurnId": expected, "input": input });
+            let mut params = json!({ "threadId": self.thread_id.as_ref(), "expectedTurnId": expected });
+            params["input"] = input;
             let reply = match self.rpc.begin_request_as(self.rpc.next_id().into(), "turn/steer", params) {
                 Ok(reply) => reply,
                 Err(error) => {

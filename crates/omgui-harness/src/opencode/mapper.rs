@@ -2,7 +2,7 @@ use crate::kit::{EndEvent, TurnLedger};
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
-    SCHEMA_VERSION, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
+    SCHEMA_VERSION, TextUpdate, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
 };
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde::Deserialize;
@@ -176,8 +176,7 @@ struct Msg {
 struct Call {
     node: NodeId,
     input: NodeId,
-    input_text: String,
-    result: Option<(NodeId, String)>,
+    result: Option<NodeId>,
     status: CallStatus,
     title: Option<String>,
     started: Option<i64>,
@@ -1071,10 +1070,10 @@ impl Mapper {
                         (entry.job, entry.call, entry.turn) = (Some(job.id), Some(node.id), running.then_some(turn.id));
                     }
                     dom.children_of_kind(node.id, K::Decision).for_each(|decision| self.index_decision(decision, turn.id));
-                    let result = dom.children_of_kind(node.id, K::Result).next().map(|r| (r.id, r.text.clone()));
+                    let result = dom.children_of_kind(node.id, K::Result).next().map(|r| r.id);
                     let status = node.str_attr(attr::STATUS).and_then(CallStatus::parse).unwrap_or(CallStatus::Done);
                     let (title, started, ended) = (node.str_attr(attr::TITLE).map(str::to_owned), node.int_attr(attr::STARTED), node.int_attr(attr::ENDED));
-                    let call = Call { node: node.id, input: input.id, input_text: input.text.clone(), result, status, title, started, ended, job: job.map(|j| j.id) };
+                    let call = Call { node: node.id, input: input.id, result, status, title, started, ended, job: job.map(|j| j.id) };
                     (node.str_attr(X_PART), oc, PartKind::Call(call))
                 }
                 K::Decision => {
@@ -1117,9 +1116,9 @@ fn new_call(w: &DomWriter, turn: NodeId, id: &str, message: &str, tool: &ToolSta
     let w = w.at(at);
     let node = w.insert(turn, K::Call, attrs, "")?;
     let input = w.insert(node, K::Input, Attrs::new(), tool.input.as_str())?;
-    let result = tool.output.map(|(text, is_error)| Ok::<_, Error>((insert_result(&w.at(tool.ended.unwrap_or(at)), node, text, is_error)?, text.to_owned()))).transpose()?;
+    let result = tool.output.map(|(text, is_error)| insert_result(&w.at(tool.ended.unwrap_or(at)), node, text, is_error)).transpose()?;
     let title = tool.title.map(str::to_owned);
-    Ok(Call { node, input, input_text: tool.input.clone(), result, status: tool.status, title, started: Some(at), ended: tool.ended, job: None })
+    Ok(Call { node, input, result, status: tool.status, title, started: Some(at), ended: tool.ended, job: None })
 }
 
 fn insert_result(w: &DomWriter, call: NodeId, text: &str, is_error: bool) -> Result<NodeId> {
@@ -1128,7 +1127,7 @@ fn insert_result(w: &DomWriter, call: NodeId, text: &str, is_error: bool) -> Res
 }
 
 fn update_call(w: &DomWriter, call: &mut Call, oc: &mut String, tool: &ToolState) -> Result<()> {
-    sync_text(w, call.input, &mut call.input_text, &tool.input)?;
+    w.reconcile_text(call.input, TextUpdate::Growing(&tool.input))?;
     if let Some(title) = tool.title.filter(|t| Some(*t) != call.title.as_deref()) {
         w.set(call.node, attr::TITLE, title)?;
         call.title = Some(title.to_owned());
@@ -1138,8 +1137,8 @@ fn update_call(w: &DomWriter, call: &mut Call, oc: &mut String, tool: &ToolState
         call.started = Some(started);
     }
     match (tool.output, &mut call.result) {
-        (Some((text, _)), Some((node, current))) => sync_text(w, *node, current, text)?,
-        (Some((text, is_error)), result @ None) => *result = Some((insert_result(&w.at(tool.ended.unwrap_or_else(|| w.now())), call.node, text, is_error)?, text.to_owned())),
+        (Some((text, _)), Some(node)) => w.reconcile_text(*node, TextUpdate::Growing(text))?,
+        (Some((text, is_error)), result @ None) => *result = Some(insert_result(&w.at(tool.ended.unwrap_or_else(|| w.now())), call.node, text, is_error)?),
         (None, _) => {}
     }
     if let Some(ended) = tool.ended.filter(|e| Some(*e) != call.ended) {

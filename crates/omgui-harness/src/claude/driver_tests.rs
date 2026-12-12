@@ -32,11 +32,23 @@ fn transcript_and_metadata_links_are_ineligible() {
     assert!(subagent_path(&dir, "missing", Some("same")).is_err());
 }
 
-fn fixture() -> (Arc<Shared>, Arc<MemorySink>) {
+fn setup() -> (SessionConfig, Mapper, Arc<MemorySink>) {
     let config = SessionConfig { session_id: "activity".into(), ..Default::default() };
     let sink = Arc::new(MemorySink::new());
     let mapper = Mapper::create(sink.clone(), &config).unwrap();
-    (Shared::new(config, mapper), sink)
+    (config, mapper, sink)
+}
+
+fn fixture() -> (Arc<Shared>, Arc<MemorySink>) {
+    let (config, mapper, sink) = setup();
+    (Shared::new(config, mapper, Writer::default()), sink)
+}
+
+#[cfg(unix)]
+fn live_fixture(child: tokio::process::Command) -> (ClaudeSession, Arc<MemorySink>) {
+    let (config, mapper, sink) = setup();
+    let (rpc, shared) = StdioRpc::spawn_bound(child, ClaudeControl::default(), |writer| Shared::new(config, mapper, writer)).unwrap();
+    (ClaudeSession::new(shared, Arc::new(rpc)), sink)
 }
 
 #[test]
@@ -116,15 +128,13 @@ fn rejected_opening_write_is_ineligible_for_rewind_and_fork() {
 #[cfg(unix)]
 #[tokio::test]
 async fn opening_enqueued_after_child_stdin_closed_never_becomes_a_checkpoint() {
-    let (shared, sink) = fixture();
     let native = Uuid::new_v4().to_string();
     let init = json!({"type":"system","subtype":"init","session_id":native}).to_string();
     let mut child = tokio::process::Command::new("sh");
     child.args(["-c", r#"exec 0<&-; echo "$1"; exec sleep 15"#, "fixture", &init]);
+    let (session, sink) = live_fixture(child);
+    let shared = &session.shared;
     let mut state = shared.state.subscribe();
-    let rpc = Arc::new(StdioRpc::spawn(child, ClaudeControl::default(), shared.clone()).unwrap());
-    assert!(shared.writer.set(rpc.writer()).is_ok());
-    let session = ClaudeSession::new(shared.clone(), rpc);
     tokio::time::timeout(Duration::from_secs(5), async {
         while shared.mapper.locked().native_id() != Some(native.as_str()) { state.changed().await.unwrap(); }
     }).await.unwrap();
@@ -159,14 +169,12 @@ async fn opening_enqueued_after_child_stdin_closed_never_becomes_a_checkpoint() 
 #[cfg(unix)]
 #[tokio::test]
 async fn recovered_receipt_and_live_and_reattached_checkpoints_require_the_same_session_evidence() {
-    let (shared, sink) = fixture();
-    let native = Uuid::new_v4().to_string();
-    shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
     let mut child = tokio::process::Command::new("sh");
     child.args(["-c", "exec cat >/dev/null"]);
-    let rpc = Arc::new(StdioRpc::spawn(child, ClaudeControl::default(), shared.clone()).unwrap());
-    assert!(shared.writer.set(rpc.writer()).is_ok());
-    let session = ClaudeSession::new(shared.clone(), rpc);
+    let (session, sink) = live_fixture(child);
+    let shared = &session.shared;
+    let native = Uuid::new_v4().to_string();
+    shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
     for (kind, scoped) in [("result", false), ("command_lifecycle", false), ("command_lifecycle", true)] {
         let mut changes = shared.state.subscribe();
         let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: kind.to_owned(), ..Default::default() }));
@@ -198,14 +206,12 @@ async fn recovered_receipt_and_live_and_reattached_checkpoints_require_the_same_
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn foreign_only_recovered_frames_wait_for_receipt_deadline_and_cannot_confirm_late() {
-    let (shared, sink) = fixture();
-    let native = Uuid::new_v4().to_string();
-    shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
     let mut child = tokio::process::Command::new("sh");
     child.args(["-c", "exec cat >/dev/null"]);
-    let rpc = Arc::new(StdioRpc::spawn(child, ClaudeControl::default(), shared.clone()).unwrap());
-    assert!(shared.writer.set(rpc.writer()).is_ok());
-    let session = ClaudeSession::new(shared.clone(), rpc);
+    let (session, sink) = live_fixture(child);
+    let shared = &session.shared;
+    let native = Uuid::new_v4().to_string();
+    shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
     let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: "recover".into(), ..Default::default() }));
     tokio::pin!(dispatch);
     assert!(futures::poll!(&mut dispatch).is_pending());

@@ -7,7 +7,7 @@ use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Adapter, Answer, Prompt, SessionConfig};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_settings::app::SandboxSettings;
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, answer, attr};
+use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, answer, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -546,6 +546,10 @@ impl PatchSink for ApprovalsSink {
             let _ = self.approvals.send(patch.node);
         }
         Ok(patch)
+    }
+
+    fn reconcile_text_at(&self, node: NodeId, update: TextUpdate<'_>, ts: i64) -> Result<Option<u64>> {
+        self.writer.reconcile_text_at(node, update, ts)
     }
 }
 

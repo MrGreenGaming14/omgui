@@ -137,10 +137,18 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, op: Op) -> (Result<String,
         };
         let snapshot = app.services.boards.load(&root).map_err(|error| error.to_string())?;
         let text = match &mut result { Ok(text) | Err(text) => text };
-        let _ = write!(text, "\n\n{} unread", snapshot.unread(caller).len());
+        let _ = write!(text, "\n\n{} unread", unread_count(&snapshot, caller));
         result
     })();
     (result, task)
+}
+
+// Counts don't need a sorted digest or copies of the titles and author labels.
+fn unread_count(board: &Board, viewer: &str) -> usize {
+    board.posts.iter().filter(|post| board.can_see(viewer, &post.channel)).map(|post| {
+        usize::from(board.is_unread(viewer, &post.id, &post.author))
+            + post.replies.iter().filter(|reply| board.is_unread(viewer, &reply.id, &reply.author)).count()
+    }).sum()
 }
 
 pub(crate) fn root_of(app: &Runtime, session: &str) -> Option<String> {
@@ -236,15 +244,13 @@ pub(crate) fn open(app: &mut Runtime, session: &str) -> Result<String, String> {
 
 pub(crate) fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut Prompt) {
     if prompt.by == "jam" { return; }
-    let mut first = false;
     let mut design_graph = false;
     let id = session.as_str();
-    let root = if (prompt.by.is_empty() || prompt.by == "user") && keyword(&prompt.text) {
+    let (root, first) = if (prompt.by.is_empty() || prompt.by == "user") && keyword(&prompt.text) {
         let (root, created) = match create(app, id) {
             Ok(opened) => opened,
             Err(error) => { app.notify(format!("Can't attach the jam board: {error}")); return; }
         };
-        first = created;
         if let Some((graph, args)) = invocation(&prompt.text) {
             let root = root.clone();
             app.launch(Effects::job(move |app| async move {
@@ -253,10 +259,10 @@ pub(crate) fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut 
         } else {
             design_graph = true;
         }
-        root
+        (root, created)
     } else {
         let Some(root) = root_of(app, id) else { return };
-        root
+        (root, false)
     };
     if root != id { return; }
     if let Ok(board) = app.services.boards.load(&root) {
@@ -264,8 +270,12 @@ pub(crate) fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut 
             Ok(effective) => effective,
             Err(error) => { app.notify(format!("Can't read jam settings: {error}")); return; }
         };
-        let unread = board.unread(id);
-        if !first && !design_graph && unread.is_empty() { return; }
+        let now = Instant::now();
+        let interval = Duration::from_secs(effective.jam.digest_interval_secs);
+        let digest = first || app.state.jam.digests.get(id).is_none_or(|last| now.duration_since(*last) >= interval);
+        let unread = digest.then(|| board.unread(id));
+        let count = unread.as_ref().map_or_else(|| unread_count(&board, id), Vec::len);
+        if !first && !design_graph && count == 0 { return; }
         let context = prompt.context.get_or_insert_with(String::new);
         if first {
             if !context.is_empty() { context.push_str("\n\n"); }
@@ -276,15 +286,13 @@ pub(crate) fn prepare_send(app: &mut Runtime, session: &SessionId, prompt: &mut 
             context.push_str(LEAD_GRAPH_INSTRUCTIONS);
             let _ = write!(context, "\nThe default program timeout for new runs is {} seconds.", effective.jam.program_timeout_secs);
         }
-        if !unread.is_empty() {
+        if count != 0 {
             if !context.is_empty() { context.push_str("\n\n"); }
-            let now = Instant::now();
-            let interval = Duration::from_secs(effective.jam.digest_interval_secs);
-            if first || app.state.jam.digests.get(id).is_none_or(|last| now.duration_since(*last) >= interval) {
+            if let Some(unread) = unread {
                 pings::digest(context, &unread, effective.jam.digest_items);
                 app.state.jam.digests.insert(root, now);
             } else {
-                let _ = write!(context, "Board: {} unread (board_titles to skim)", unread.len());
+                let _ = write!(context, "Board: {count} unread (board_titles to skim)");
             }
         }
     }
@@ -304,11 +312,12 @@ fn app_approval(dom: &Dom, decision: &Node) -> bool {
         .filter(|call| call.kind == ElementKind::Call && call.parent == decision.parent);
     let Some(tool) = named.or(parent).filter(|call| call.kind == ElementKind::Call)
         .and_then(|call| call.str_attr(attr::TOOL)) else { return false };
-    if interop::interop_tool(tool) == Some("subagent") {
+    let tool = interop::interop_tool(tool);
+    if tool == Some("subagent") {
         return dom.root().and_then(|root| root.str_attr(attr::HARNESS))
             .is_some_and(omgui_contracts_base::tools::supports_session_subagent);
     }
-    matches!(interop::interop_tool(tool), Some(
+    matches!(tool, Some(
         "delegate" | "task_cancel" | "task_answer" | "task_question" | "session_send" | "session_interrupt"
         | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write" | "jam_incident"))
 }
@@ -338,53 +347,54 @@ fn permissions_changed(app: &mut Runtime, root: &str, mode: &str) -> Effects {
     Effects::batch(tasks)
 }
 
-pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
-    let status = match change {
-        Change::TurnStarted { session, .. } => Some((session, AutoState::Working)),
-        Change::TurnEnded { session, status: TurnStatus::Error, .. } => Some((session, AutoState::Error)),
-        Change::TurnEnded { session, .. } => Some((session, AutoState::Idle)),
-        Change::DecisionWaiting { session, .. } => Some((session, AutoState::Waiting)),
-        Change::Closed(session) => Some((session, AutoState::Done)),
-        Change::Loaded(session) => {
-            let caller = session.as_str();
+pub(crate) fn changed(app: &mut Runtime, id: &SessionId, change: Change) -> Effects {
+    let caller = id.as_str();
+    let state = match change {
+        Change::TurnStarted => AutoState::Working,
+        Change::TurnEnded { status: TurnStatus::Error, .. } => AutoState::Error,
+        Change::TurnEnded { .. } => AutoState::Idle,
+        Change::DecisionWaiting(_) => AutoState::Waiting,
+        Change::Closed => AutoState::Done,
+        Change::Loaded => {
             if let Some(root) = root_of(app, caller) {
                 if root == caller { incidents::raise_cards(app, caller); }
                 if app.services.boards.load(&root).is_ok_and(|board| board.member(caller).is_some()) {
                     remember(app, &root, caller);
                 }
             }
-            None
+            interop::recover_graph_jobs(app, caller);
+            return Effects::none();
         }
-        _ => None,
+        Change::DecisionAnswered => return Effects::none(),
     };
-    let mut approval = Effects::none();
-    if let Some((id, state)) = status {
-        let caller = id.as_str();
-        let root = if matches!(change, Change::Closed(_)) {
-            let cached = app.state.jam.members.remove(caller);
-            root_of(app, caller).or(cached).or_else(|| app.services.boards.exists(caller).then(|| caller.to_owned()))
-        } else { root_of(app, caller) };
-        if let Some(root) = root
-            && let Ok(board) = app.services.boards.load(&root)
-            && board.member(caller).is_some()
+    let root = if matches!(change, Change::Closed) {
+        let cached = app.state.jam.members.remove(caller);
+        root_of(app, caller).or(cached).or_else(|| app.services.boards.exists(caller).then(|| caller.to_owned()))
+    } else { root_of(app, caller) };
+    if let Some(root) = root
+        && let Ok(board) = app.services.boards.load(&root)
+        && board.member(caller).is_some()
+    {
+        app.services.boards.set_presence(&root, caller, state);
+        if let Change::DecisionWaiting(decision) = change
+            && matches!(board.permissions.as_deref(), Some("tools" | "full"))
+            && let Some(open) = app.sessions().get(caller)
+            && let Some(binding) = open.live_harness()
+            && open.with_journal(|dom| dom.get(decision).is_some_and(|node| app_approval(dom, node)))
         {
-            app.services.boards.set_presence(&root, caller, state);
-            if let Change::DecisionWaiting { decision, .. } = change
-                && matches!(board.permissions.as_deref(), Some("tools" | "full"))
-                && let Some(open) = app.sessions().get(caller)
-                && let Some(binding) = open.live_harness()
-                && open.with_journal(|dom| dom.get(*decision).is_some_and(|node| app_approval(dom, node)))
-            {
-                approval = allow_once(app, caller, &binding, *decision);
-            }
+            return allow_once(app, caller, &binding, decision);
         }
     }
-    let runner = runner::changed(app, change);
-    if let Change::Closed(id) = change { return Effects::batch([runner, pings::release_blocked(app, id)]); }
-    Effects::batch([runner, approval])
+    match change {
+        Change::Closed => Effects::batch([runner::ended(app, caller, true), pings::release_blocked(app, id)]),
+        Change::TurnEnded { .. } => runner::ended(app, caller, false),
+        _ => Effects::none(),
+    }
 }
 
-pub(crate) fn release(app: &mut Runtime, id: &SessionId) -> Effects { pings::release(app, id) }
+pub(crate) fn release(app: &mut Runtime, id: &SessionId) -> Effects {
+    runner::release(app, id).unwrap_or_else(|| pings::release(app, id))
+}
 
 pub(crate) fn shutdown(app: &mut Runtime) { app.state.jam = State::default(); }
 
