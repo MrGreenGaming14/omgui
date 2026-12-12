@@ -1,3 +1,6 @@
+mod catalog;
+pub use catalog::ProjectMember;
+
 use super::no_session;
 use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
 use omgui_contracts_base::activity_timeline::{self, Change, TimelineUpdate};
@@ -47,6 +50,7 @@ pub struct Library {
     authorize: Arc<dyn Authorize>,
     live: Mutex<HashMap<String, Entry>>,
     cache: Mutex<VecDeque<CachedSnapshot>>,
+    catalog: Mutex<catalog::Catalog>,
 }
 
 struct Entry {
@@ -99,7 +103,7 @@ fn no_turn() -> Error {
 
 impl Library {
     pub fn new(store: Store, local: NodeKey, authorize: Arc<dyn Authorize>) -> Self {
-        Self { store, local, authorize, live: Mutex::default(), cache: Mutex::default() }
+        Self { store, local, authorize, live: Mutex::default(), cache: Mutex::default(), catalog: Mutex::default() }
     }
 
     pub fn store(&self) -> &Store {

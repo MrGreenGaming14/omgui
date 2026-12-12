@@ -1,5 +1,5 @@
-use omgui_core::{Dom, Draft, ElementKind, Patch, attr};
-use omgui_session::library::Library;
+use omgui_core::{Dom, Draft, Patch, attr};
+use omgui_session::library::{Library, ProjectMember};
 use omgui_util::error::{Errc, Error, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,23 +7,10 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionInfo {
     pub id: String,
-    pub project: String,
     pub created: i64,
     pub last_active: i64,
     pub cwd: Option<String>,
     pub title: Option<String>,
-}
-
-impl SessionInfo {
-    pub fn from_dom(dom: &Dom) -> Option<Self> {
-        let root = dom.root()?;
-        let title = omgui_contracts_base::session::title(dom);
-        let created = root.int_attr(attr::CREATED).unwrap_or(0);
-        let turns = dom.children_of_kind(root.id, ElementKind::Turn);
-        let last_active = turns.flat_map(|t| [t.int_attr(attr::STARTED), t.int_attr(attr::ENDED)]).flatten().fold(created, i64::max);
-        let (id, cwd) = (root.str_attr(attr::ID)?.to_owned(), root.str_attr(attr::CWD).map(str::to_owned));
-        Some(Self { id, project: session_project(dom)?, created, last_active, cwd, title })
-    }
 }
 
 pub(crate) fn session_project(dom: &Dom) -> Option<String> {
@@ -59,19 +46,8 @@ impl LiveSessions {
     }
 
     pub async fn native_sessions(&self, harness: &'static str) -> Result<HashMap<String, String>> {
-        let this = self.clone();
-        blocking(move || {
-            let mut imported = HashMap::new();
-            for id in this.library.ids()? {
-                let Ok(Some(dom)) = this.load(&id) else { continue };
-                let root = dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some(harness));
-                if let Some(native) = root.and_then(|root| root.str_attr(attr::NATIVE_ID)) {
-                    imported.entry(native.to_owned()).or_insert(id);
-                }
-            }
-            Ok(imported)
-        })
-        .await
+        let library = Arc::clone(&self.library);
+        blocking(move || library.native_sessions(harness)).await
     }
 
     pub(crate) fn load(&self, session: &str) -> Result<Option<Arc<Dom>>> {
@@ -86,20 +62,27 @@ impl LiveSessions {
         self.load(session)?.ok_or_else(|| not_found(session))
     }
 
-    pub(crate) fn all(&self) -> Result<Vec<(SessionInfo, Arc<Dom>)>> {
-        let mut out = Vec::new();
-        for id in self.library.ids()? {
-            match self.load(&id) {
-                Ok(dom) => out.extend(dom.and_then(|dom| Some((SessionInfo::from_dom(&dom)?, dom)))),
-                Err(error) => tracing::warn!(session = %id, %error, "skipping a session that can't be read"),
-            }
-        }
-        Ok(out)
+    pub(crate) fn members(&self, project: Option<&str>) -> Result<Vec<Arc<ProjectMember>>> {
+        self.library.project_members(project)
     }
 
     pub(crate) fn project(&self, project: &str) -> Result<Vec<(SessionInfo, Arc<Dom>)>> {
-        let mut sessions = self.all()?;
-        sessions.retain(|(info, _)| info.project == project);
+        let mut sessions = Vec::new();
+        for member in self.members(Some(project))? {
+            let dom = match self.load(&member.id) {
+                Ok(Some(dom)) => dom,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(session = %member.id, %error, "skipping a session that can't be read");
+                    continue;
+                }
+            };
+            // A move or journal replacement may have raced the catalog scan.
+            let Some(ProjectMember { id, project: name, created, last_active, cwd, .. }) = ProjectMember::from_dom(&dom) else { continue };
+            if id != member.id || name.trim() != project { continue; }
+            let title = omgui_contracts_base::session::title(&dom);
+            sessions.push((SessionInfo { id, created, last_active, cwd, title }, dom));
+        }
         sessions.sort_by(|(a, _), (b, _)| b.created.cmp(&a.created).then_with(|| a.id.cmp(&b.id)));
         Ok(sessions)
     }
