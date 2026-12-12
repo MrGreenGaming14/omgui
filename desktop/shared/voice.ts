@@ -1,5 +1,6 @@
 import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
+import {hexToken, nullableString} from './validation';
 
 const phases = ['connecting', 'listening', 'working', 'speaking', 'muted', 'error', 'stopping', 'ended'] as const;
 export type VoicePhase = typeof phases[number];
@@ -35,10 +36,8 @@ export interface VoiceApi {
 const request = requestsFor<VoiceApi>();
 
 function scope([session, token]: readonly unknown[]): [session: string, token: string] {
-  if (typeof token !== 'string' || token.length !== 32 || /[^0-9a-f]/.test(token)) {
-    throw new TypeError('Invalid live voice token');
-  }
-  return [parseSessionId(session), token];
+  const id = hexToken(token, 'live voice token');
+  return [parseSessionId(session), id];
 }
 
 export const voiceRequests = {
@@ -68,9 +67,9 @@ function isStatus(value: unknown): value is VoiceStatus {
   const {phase, voice, muted, mutePending, input, output, started, turns, error} = value as Record<string, unknown>;
   const answer = (value as Record<string, unknown>).sdpAnswer;
   if (answer !== undefined && (typeof answer !== 'string' || !answer || answer.length > 65536)) return false;
-  return phases.some(item => item === phase) && (voice === null || typeof voice === 'string') &&
+  return phases.some(item => item === phase) && nullableString(voice) &&
     typeof muted === 'boolean' && typeof mutePending === 'boolean' && isLevel(input) && isLevel(output) &&
-    typeof started === 'boolean' && (error === null || typeof error === 'string') && Array.isArray(turns) && turns.every(isTurn);
+    typeof started === 'boolean' && nullableString(error) && Array.isArray(turns) && turns.every(isTurn);
 }
 
 function isLevel(level: unknown): level is number {

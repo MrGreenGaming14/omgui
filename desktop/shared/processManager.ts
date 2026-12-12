@@ -1,4 +1,5 @@
 import {requestsFor} from './request';
+import {hexToken, isInt as isNonNegativeInt, isPlainRecord} from './validation';
 
 export const PROCESS_MANAGER_REFRESH_MS = 2_000;
 const MAX_GROUP_ID = '18446744073709551615';
@@ -100,16 +101,6 @@ export interface ProcessManagerApi {
 
 const request = requestsFor<ProcessManagerApi>();
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function isNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
-}
-
 function isOptionalPercent(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100);
 }
@@ -136,10 +127,7 @@ export function parseWorkloadGroupId(value: unknown): string {
 }
 
 export function parseStopTicket(value: unknown): string {
-  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/.test(value)) {
-    throw new TypeError('Invalid workload stop confirmation');
-  }
-  return value;
+  return hexToken(value, 'workload stop confirmation');
 }
 
 export const processManagerRequests = {

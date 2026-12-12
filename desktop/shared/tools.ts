@@ -1,4 +1,5 @@
 import {requestsFor} from './request';
+import {fitsUtf8, flag as bool, int, plainText, record} from './validation';
 
 /** How often the Tools and Sandbox tiles refetch while they are visible. */
 export const TOOLS_REFRESH_MS = 3_000;
@@ -187,24 +188,19 @@ export interface ToolsApi {
 
 const request = requestsFor<ToolsApi>();
 
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError(`Invalid ${label}`);
-  return value as Record<string, unknown>;
-}
-
-function exactKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
+function formRecord(input: unknown, keys: readonly string[], label: string): Record<string, unknown> {
+  const value = record(input, label);
   const actual = Object.keys(value);
   if (actual.length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) throw new TypeError(`Invalid ${label}`);
+  return value;
 }
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
 const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 
 function string(value: unknown, label: string, max: number, empty = false): string {
-  if (typeof value !== 'string' || value.length > max || (!empty && !value) || CONTROL.test(value) || LONE_SURROGATE.test(value)) {
-    throw new TypeError(`Invalid ${label}`);
-  }
-  return value;
+  if (!empty && value === '') throw new TypeError(`Invalid ${label}`);
+  return plainText(value, max, label);
 }
 
 /** A project name as the sidebar knows it, or `''` for settings that apply without a project. */
@@ -235,28 +231,20 @@ function alias(value: unknown): string {
   return text;
 }
 
-function bool(value: unknown, label: string): boolean {
-  if (typeof value !== 'boolean') throw new TypeError(`Invalid ${label}`);
-  return value;
-}
-
 function index(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 0xffff_ffff) throw new TypeError(`Invalid ${label}`);
-  return value;
+  return int(value, 0, 0xffff_ffff, label);
 }
 
 export function parseToolIds(value: unknown): ToolId[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1024) throw new TypeError('Choose between 1 and 1024 tools');
   return value.map(item => {
-    const entry = record(item, 'tool');
-    exactKeys(entry, ['server', 'tool'], 'tool');
+    const entry = formRecord(item, ['server', 'tool'], 'tool');
     return {server: string(entry.server, 'server name', 255, true), tool: string(entry.tool, 'tool name', 255)};
   });
 }
 
 export function parseServerForm(value: unknown): ServerForm {
-  const form = record(value, 'server form');
-  exactKeys(form, ['name', 'http', 'command', 'url'], 'server form');
+  const form = formRecord(value, ['name', 'http', 'command', 'url'], 'server form');
   return {
     name: string(form.name, 'server name', 255, true),
     http: bool(form.http, 'server kind'),
@@ -266,8 +254,7 @@ export function parseServerForm(value: unknown): ServerForm {
 }
 
 export function parseHostForm(value: unknown): HostForm {
-  const form = record(value, 'host form');
-  exactKeys(form, ['alias', 'hostname', 'user', 'port'], 'host form');
+  const form = formRecord(value, ['alias', 'hostname', 'user', 'port'], 'host form');
   return {
     alias: string(form.alias, 'host alias', 255, true),
     hostname: string(form.hostname, 'hostname', 255, true),
@@ -277,22 +264,18 @@ export function parseHostForm(value: unknown): HostForm {
 }
 
 const MAX_HOST_PATHS = 64;
-const utf8 = new TextEncoder();
 
 /** Give the editor and the confirmation boundary the same feedback before a save. */
 export function hostPathError(paths: readonly string[], path: string): string | undefined {
   if (paths.length >= MAX_HOST_PATHS) return `At most ${MAX_HOST_PATHS} paths are allowed.`;
-  if (path.length > 1024 || (/[^\x00-\x7f]/.test(path) && utf8.encode(path).length > 1024)) {
-    return 'Allowed paths cannot exceed 1024 bytes.';
-  }
+  if (!fitsUtf8(path, 1024)) return 'Allowed paths cannot exceed 1024 bytes.';
   if (!path.startsWith('/') || /\/\.\.(?:\/|$)/.test(path)) return 'Use an absolute path without “..” segments.';
   if (path.trim() !== path || CONTROL.test(path) || LONE_SURROGATE.test(path)) return 'Invalid allowed path';
   if (paths.includes(path)) return 'path is already allowed';
 }
 
 export function parseHostLimits(value: unknown): HostLimits {
-  const limits = record(value, 'host limits');
-  exactKeys(limits, ['readOnly', 'commands', 'autoApprove', 'allowedPaths'], 'host limits');
+  const limits = formRecord(value, ['readOnly', 'commands', 'autoApprove', 'allowedPaths'], 'host limits');
   const {allowedPaths} = limits;
   if (!Array.isArray(allowedPaths) || allowedPaths.length > MAX_HOST_PATHS) throw new TypeError('Invalid allowed paths');
   const paths: string[] = [];
@@ -311,8 +294,7 @@ export function parseHostLimits(value: unknown): HostLimits {
 }
 
 export function parsePluginAction(value: unknown): PluginAction {
-  const action = record(value, 'plugin action');
-  exactKeys(action, ['harness', 'kind', 'target', 'scope'], 'plugin action');
+  const action = formRecord(value, ['harness', 'kind', 'target', 'scope'], 'plugin action');
   if (!PLUGIN_ACTIONS.includes(action.kind as PluginActionKind)) throw new TypeError('Invalid plugin action');
   return {
     harness: parsePluginHarness(action.harness),
@@ -323,8 +305,7 @@ export function parsePluginAction(value: unknown): PluginAction {
 }
 
 export function parseSandboxSettings(value: unknown): SandboxSettings {
-  const settings = record(value, 'sandbox settings');
-  exactKeys(settings, ['dockerImage', 'dockerNetwork', 'firecrackerKernel', 'firecrackerRootfs', 'vmDisk', 'vmKernel', 'sshHosts'], 'sandbox settings');
+  const settings = formRecord(value, ['dockerImage', 'dockerNetwork', 'firecrackerKernel', 'firecrackerRootfs', 'vmDisk', 'vmKernel', 'sshHosts'], 'sandbox settings');
   const {sshHosts} = settings;
   if (!Array.isArray(sshHosts) || sshHosts.length > 64) throw new TypeError('Too many SSH hosts');
   function guestPath(value: unknown, label: string): string {
@@ -346,11 +327,6 @@ export function parseSandboxSettings(value: unknown): SandboxSettings {
 
 function serverAction(value: unknown): ServerAction {
   if (value !== 'start' && value !== 'stop' && value !== 'restart' && value !== 'remove') throw new TypeError('Invalid server action');
-  return value;
-}
-
-function promptId(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) throw new TypeError('Invalid host question');
   return value;
 }
 
@@ -379,7 +355,7 @@ export const toolsRequests = {
   toolsAudit: request('toolsAudit', 1, ([name]): [string] => [alias(name)]),
   toolsHostPrompts: request('toolsHostPrompts', 0, (): [] => []),
   toolsAnswerHostPrompt: request('toolsAnswerHostPrompt', 2, ([id, value]): [number, HostPromptAnswer] =>
-    [promptId(id), hostPromptAnswer(value)]),
+    [int(id, 1, Number.MAX_SAFE_INTEGER, 'host question'), hostPromptAnswer(value)]),
   toolsPlugins: request('toolsPlugins', 3, ([id, project, available]): [PluginHarness, string, boolean] =>
     [parsePluginHarness(id), parseToolsProject(project), bool(available, 'catalog choice')]),
   toolsPluginDetails: request('toolsPluginDetails', 4, ([id, project, plugin, scope]): [PluginHarness, string, string, string | null] =>

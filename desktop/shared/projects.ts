@@ -1,6 +1,7 @@
 import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 import {parseNoteProject} from './notes';
+import {exactRecord, fitsUtf8, hexToken, record, utf8Text} from './validation';
 
 export const MAX_PROJECT_INSTRUCTIONS_BYTES = 256 * 1024;
 export const MAX_PINNED_PROJECT_FILES = 256;
@@ -78,32 +79,7 @@ export interface ProjectsApi {
   setProjectSessionIncluded(sessionId: string, included: boolean): Promise<boolean>;
 }
 
-const utf8 = new TextEncoder();
-
-function fitsUtf8(value: string, maxBytes: number): boolean {
-  return value.length <= maxBytes && (value.length <= maxBytes / 3 ||
-    !/[^\x00-\x7f]/.test(value) || utf8.encode(value).length <= maxBytes);
-}
-
 const request = requestsFor<ProjectsApi>();
-
-function record(value: unknown, message: string): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError(message);
-  }
-  return value as Record<string, unknown>;
-}
-
-function hasExactKeys(value: unknown, keys: readonly string[], message: string): Record<string, unknown> {
-  const object = record(value, message);
-  const proto: unknown = Object.getPrototypeOf(object);
-  if ((proto !== Object.prototype && proto !== null) ||
-      Reflect.ownKeys(object).length !== keys.length ||
-      !keys.every(key => Object.hasOwn(object, key))) {
-    throw new TypeError(message);
-  }
-  return object;
-}
 
 function parseProjectNameInput(value: unknown): string {
   if (typeof value !== 'string' || /[\p{Cc}\uD800-\uDFFF]/u.test(value)) {
@@ -116,50 +92,29 @@ function parseProjectNameInput(value: unknown): string {
   return parseNoteProject(trimmed);
 }
 
-function parseProjectFolderToken(value: unknown): string {
-  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/.test(value)) {
-    throw new TypeError('Invalid project folder selection');
-  }
-  return value;
-}
-
 function parseCreateProjectInput(value: unknown): CreateProjectInput {
-  const {name, token, instructions} = hasExactKeys(value, ['name', 'token', 'instructions'], 'Invalid new project input');
-  if (typeof instructions !== 'string' || /[\0\uD800-\uDFFF]/u.test(instructions) || !fitsUtf8(instructions, MAX_PROJECT_INSTRUCTIONS_BYTES)) {
-    throw new TypeError('Invalid project instructions');
-  }
+  const input = exactRecord(value, ['name', 'token', 'instructions'], 'Invalid new project input');
+  const {name, token, instructions} = input;
+  const text = utf8Text(instructions, MAX_PROJECT_INSTRUCTIONS_BYTES, 'project instructions');
   return {
     name: parseProjectNameInput(name),
-    token: parseProjectFolderToken(token),
-    instructions,
+    token: hexToken(token, 'project folder selection'),
+    instructions: text,
   };
 }
 
 function parsePinnedProjectFileInput(value: unknown): PinnedProjectFile {
-  const object = record(value, 'Invalid pinned file');
-  const proto: unknown = Object.getPrototypeOf(object);
-  const keys = Reflect.ownKeys(object);
-  if ((proto !== Object.prototype && proto !== null) ||
-      !Object.hasOwn(object, 'path') ||
-      keys.some(key => key !== 'path' && key !== 'note')) {
-    throw new TypeError('Invalid pinned file');
-  }
-  const {path, note} = object;
+  const {path, note} = exactRecord(value, ['path'], 'Invalid pinned file', 'note');
   if (typeof path !== 'string' || !path.trim() || /[\0\uD800-\uDFFF]/u.test(path) || !fitsUtf8(path.trim(), MAX_PIN_PATH_BYTES)) {
     throw new TypeError('Invalid pinned file path');
   }
-  if (note !== undefined && (typeof note !== 'string' || /[\0\uD800-\uDFFF]/u.test(note) || !fitsUtf8(note, MAX_PIN_NOTE_BYTES))) {
-    throw new TypeError('Invalid pinned file note');
-  }
-  const trimmedNote = typeof note === 'string' ? note.trim() : '';
+  const trimmedNote = note === undefined ? '' : utf8Text(note, MAX_PIN_NOTE_BYTES, 'pinned file note').trim();
   return trimmedNote ? {path: path.trim(), note: trimmedNote} : {path: path.trim()};
 }
 
 function parseProjectSettingsEdit(value: unknown): ProjectSettingsEdit {
-  const {instructions, pinned, digestModel} = hasExactKeys(value, ['instructions', 'pinned', 'digestModel'], 'Invalid project settings');
-  if (typeof instructions !== 'string' || /[\0\uD800-\uDFFF]/u.test(instructions) || !fitsUtf8(instructions, MAX_PROJECT_INSTRUCTIONS_BYTES)) {
-    throw new TypeError('Invalid project instructions');
-  }
+  const {instructions, pinned, digestModel} = exactRecord(value, ['instructions', 'pinned', 'digestModel'], 'Invalid project settings');
+  const text = utf8Text(instructions, MAX_PROJECT_INSTRUCTIONS_BYTES, 'project instructions');
   if (!Array.isArray(pinned) || pinned.length > MAX_PINNED_PROJECT_FILES) {
     throw new TypeError('Invalid pinned files list');
   }
@@ -168,7 +123,7 @@ function parseProjectSettingsEdit(value: unknown): ProjectSettingsEdit {
   }
   const trimmedModel = digestModel === null ? null : digestModel.trim() || null;
   return {
-    instructions,
+    instructions: text,
     pinned: pinned.map(parsePinnedProjectFileInput),
     digestModel: trimmedModel,
   };
@@ -201,7 +156,7 @@ function parseDigestState(value: unknown): ProjectDigestState {
 }
 
 function parsePinnedFileResponse(value: unknown, index: number): PinnedProjectFile {
-  const object = record(value, `Invalid pinned file at index ${index}`);
+  const object = record(value, `pinned file at index ${index}`);
   const {path, note} = object;
   if (typeof path !== 'string' || (note !== undefined && note !== null && typeof note !== 'string')) {
     throw new TypeError(`Invalid pinned file at index ${index}`);
@@ -210,7 +165,7 @@ function parsePinnedFileResponse(value: unknown, index: number): PinnedProjectFi
 }
 
 function parseProjectSessionResponse(value: unknown, index: number): ProjectSessionItem {
-  const object = record(value, `Invalid project session at index ${index}`);
+  const object = record(value, `project session at index ${index}`);
   const {
     id, title, harness, created, lastActive, turns, excluded, digestState, digestModel, digestSummary, digestDecisions,
   } = object;
@@ -248,7 +203,7 @@ export function parseProjectSummaries(json: string): ProjectSummary[] {
   const rows: unknown = JSON.parse(json);
   if (!Array.isArray(rows)) throw new TypeError('Expected a project summary array');
   return rows.map((row, index) => {
-    const object = record(row, `Invalid project summary at index ${index}`);
+    const object = record(row, `project summary at index ${index}`);
     const {name, cwd, sessions, lastActive} = object;
     if (
       (cwd !== null && typeof cwd !== 'string') ||
@@ -267,7 +222,7 @@ export function parseProjectSummaries(json: string): ProjectSummary[] {
 }
 
 export function parseProjectOverview(json: string): ProjectOverview {
-  const object = record(JSON.parse(json), 'Invalid project overview');
+  const object = record(JSON.parse(json), 'project overview');
   const {name, cwd, instructions, pinned, digestModel, sessions} = object;
   if (
     (cwd !== null && typeof cwd !== 'string') ||

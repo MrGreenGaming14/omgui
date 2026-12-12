@@ -1,4 +1,5 @@
 import {requestsFor} from './request';
+import {exactRecord, hexToken, int, isInt, isPlainRecord, nonBlankInput, nullableString} from './validation';
 
 export const ACCOUNTS_MAX_WAIT_MS = 30_000;
 export const ACCOUNTS_POLL_WAIT_MS = 15_000;
@@ -85,57 +86,25 @@ export interface AccountsApi {
 
 const request = requestsFor<AccountsApi>();
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function hasExactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  return isPlainRecord(value) && Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-
 function isAccountKeyPart(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
     !value.startsWith('.') && !/[^A-Za-z0-9._-]/.test(value);
 }
 
 export function parseAccountProviderKey(value: unknown): AccountProviderKey {
-  if (!hasExactKeys(value, ['harness', 'provider']) ||
-      !isAccountKeyPart(value.harness) || !isAccountKeyPart(value.provider)) {
+  const key = exactRecord(value, ['harness', 'provider'], 'Invalid account provider key');
+  if (!isAccountKeyPart(key.harness) || !isAccountKeyPart(key.provider)) {
     throw new TypeError('Invalid account provider key');
   }
-  return {harness: value.harness, provider: value.provider};
+  return {harness: key.harness, provider: key.provider};
 }
 
 export function parseAccountToken(value: unknown, label = 'account session ID'): string {
-  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/.test(value)) {
-    throw new TypeError(`Invalid ${label}`);
-  }
-  return value;
+  return hexToken(value, label);
 }
 
-function parseKnownSeq(value: unknown): number | null {
-  if (value === null) return null;
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff) {
-    return value;
-  }
-  throw new TypeError('Invalid account login sequence');
-}
-
-function parseWaitMs(value: unknown): number {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= ACCOUNTS_MAX_WAIT_MS) {
-    return value;
-  }
-  throw new TypeError('Invalid account login wait timeout');
-}
-
-function parseLoginInput(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > ACCOUNTS_MAX_INPUT_LENGTH ||
-      value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) {
-    throw new TypeError('Invalid account login input');
-  }
-  return value;
+function loginSession([id]: readonly unknown[]): [string] {
+  return [parseAccountToken(id, 'login session ID')];
 }
 
 export const accountsRequests = {
@@ -143,22 +112,16 @@ export const accountsRequests = {
   accountsLogin: request('accountsLogin', 1, ([key]): [AccountProviderKey] => [parseAccountProviderKey(key)]),
   accountsLoginUpdates: request('accountsLoginUpdates', 3, ([sessionId, knownSeq, waitMs]): [string, number | null, number] => [
     parseAccountToken(sessionId, 'login session ID'),
-    parseKnownSeq(knownSeq),
-    parseWaitMs(waitMs),
+    knownSeq === null ? null : int(knownSeq, 0, 0xffff_ffff, 'account login sequence'),
+    int(waitMs, 0, ACCOUNTS_MAX_WAIT_MS, 'account login wait timeout'),
   ]),
   accountsLoginInput: request('accountsLoginInput', 2, ([sessionId, text]): [string, string] => [
     parseAccountToken(sessionId, 'login session ID'),
-    parseLoginInput(text),
+    nonBlankInput(text, ACCOUNTS_MAX_INPUT_LENGTH, 'account login input'),
   ]),
-  accountsLoginCancel: request('accountsLoginCancel', 1, ([sessionId]): [string] => [
-    parseAccountToken(sessionId, 'login session ID'),
-  ]),
-  accountsLoginOpenUrl: request('accountsLoginOpenUrl', 1, ([sessionId]): [string] => [
-    parseAccountToken(sessionId, 'login session ID'),
-  ]),
-  accountsLoginCopyUrl: request('accountsLoginCopyUrl', 1, ([sessionId]): [string] => [
-    parseAccountToken(sessionId, 'login session ID'),
-  ]),
+  accountsLoginCancel: request('accountsLoginCancel', 1, loginSession),
+  accountsLoginOpenUrl: request('accountsLoginOpenUrl', 1, loginSession),
+  accountsLoginCopyUrl: request('accountsLoginCopyUrl', 1, loginSession),
   accountsCredentials: request('accountsCredentials', 1, ([key]): [AccountProviderKey] => [parseAccountProviderKey(key)]),
   accountsSignOut: request('accountsSignOut', 2, ([key, ticket]): [AccountProviderKey, string] => [
     parseAccountProviderKey(key),
@@ -179,10 +142,6 @@ export function isSafeHttpUrl(value: unknown): value is string {
   }
 }
 
-function optionalString(value: unknown): value is string | null {
-  return value === null || typeof value === 'string';
-}
-
 function isRemovalKind(value: unknown): value is AccountRemovalKind {
   return value === 'listed' || value === 'command' || value === 'unsupported';
 }
@@ -191,12 +150,12 @@ function parseAuth(value: unknown): AccountAuth {
   if (!isPlainRecord(value)) throw new TypeError('Invalid account auth payload');
   switch (value.kind) {
     case 'login':
-      if (typeof value.signedIn !== 'boolean' || !optionalString(value.account)) {
+      if (typeof value.signedIn !== 'boolean' || !nullableString(value.account)) {
         throw new TypeError('Invalid login auth payload');
       }
       return {kind: 'login', signedIn: value.signedIn, account: value.account};
     case 'apiKey':
-      if (!optionalString(value.configuredVia) || typeof value.instructions !== 'string') {
+      if (!nullableString(value.configuredVia) || typeof value.instructions !== 'string') {
         throw new TypeError('Invalid API key auth payload');
       }
       return {kind: 'apiKey', configuredVia: value.configuredVia, instructions: value.instructions};
@@ -233,7 +192,7 @@ function isLoginPhase(value: unknown): value is AccountLoginPhase {
 
 function parseLoginPrompt(value: unknown): AccountLoginPrompt | null {
   if (value === null) return null;
-  if (!isPlainRecord(value) || typeof value.message !== 'string' || !optionalString(value.placeholder)) {
+  if (!isPlainRecord(value) || typeof value.message !== 'string' || !nullableString(value.placeholder)) {
     throw new TypeError('Invalid login prompt payload');
   }
   return {message: value.message, placeholder: value.placeholder};
@@ -242,12 +201,11 @@ function parseLoginPrompt(value: unknown): AccountLoginPrompt | null {
 export function parseNativeLoginState(json: string): NativeAccountLoginState {
   const parsed: unknown = JSON.parse(json);
   if (!isPlainRecord(parsed) || !isLoginPhase(parsed.phase) ||
-      typeof parsed.seq !== 'number' || !Number.isInteger(parsed.seq) || parsed.seq < 0 ||
-      !optionalString(parsed.url) || !optionalString(parsed.copyUrl) ||
-      (parsed.urlSeq !== null && (typeof parsed.urlSeq !== 'number' || !Number.isInteger(parsed.urlSeq) || parsed.urlSeq < 0)) ||
+      !isInt(parsed.seq) || !nullableString(parsed.url) || !nullableString(parsed.copyUrl) ||
+      (parsed.urlSeq !== null && !isInt(parsed.urlSeq)) ||
       typeof parsed.autoOpen !== 'boolean' ||
-      !optionalString(parsed.instructions) || !optionalString(parsed.progress) ||
-      !optionalString(parsed.account) || !optionalString(parsed.error)) {
+      !nullableString(parsed.instructions) || !nullableString(parsed.progress) ||
+      !nullableString(parsed.account) || !nullableString(parsed.error)) {
     throw new TypeError('Invalid native account login state');
   }
   return {
@@ -285,7 +243,7 @@ export function parseAccountCredentials(json: string): AccountCredential[] {
 
 export function parseAccountSignOutResult(json: string): AccountSignOutResult {
   const parsed: unknown = JSON.parse(json);
-  if (!isPlainRecord(parsed) || !optionalString(parsed.remainingSource)) {
+  if (!isPlainRecord(parsed) || !nullableString(parsed.remainingSource)) {
     throw new TypeError('Invalid account sign-out result');
   }
   return {remainingSource: parsed.remainingSource};
