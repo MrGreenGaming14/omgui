@@ -1,16 +1,15 @@
 import {
   isValidControlId, isValidProfileSlug, type ButtonAction, type PreparedButton, type ProfileButton, type ProfileOrigin,
 } from '../shared/profiles';
-import {builtinShortcutFor, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from './keymap';
+import {builtinShortcutFor, isPaneShortcut, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from './keymap';
 import {resolveTileId, type Tile} from '../shared/layout';
 
 // The step grammar of `omgui_button_script::parse_step`: `<kind>: <text>`, `set: key=value`
 // or a palette command ID.
-type UnaryStepKind = 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy';
-const UNARY_STEP_KINDS: Readonly<Record<string, UnaryStepKind>> = {
-  prompt: 'prompt', insert: 'insert', shell: 'shell', open: 'open', close: 'close',
-  focus: 'focus', theme: 'theme', profile: 'profile', notify: 'notify', copy: 'copy',
-};
+const UNARY_STEP_KINDS = [
+  'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',
+] as const satisfies readonly Exclude<ButtonAction['kind'], 'command' | 'set'>[];
+type UnaryStepKind = (typeof UNARY_STEP_KINDS)[number];
 const THEME_OVERRIDE_KEY_RE = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/;
 const MAX_THEME_OVERRIDE_VALUE_BYTES = 4096;
 /** The only command an unapproved imported button may run (`check_command` in the Rust runtime). */
@@ -116,7 +115,7 @@ export function parseButtonStep(rawStep: string): ParsedButtonStep {
   if (colon >= 0) {
     const prefix = trimmed.slice(0, colon).trim();
     const rest = trimmed.slice(colon + 1).trim();
-    const kind = Object.hasOwn(UNARY_STEP_KINDS, prefix) ? UNARY_STEP_KINDS[prefix] : undefined;
+    const kind = UNARY_STEP_KINDS.find(name => name === prefix);
     if (kind) return {kind, value: rest, raw: trimmed};
     if (prefix === 'set') {
       const eq = rest.indexOf('=');
@@ -133,9 +132,23 @@ function mapped(raw: string, action: MappedButtonAction, command: string | null 
   return {mappable: true, raw, action, command, privileged};
 }
 
-function deferred(raw: string, reason: string): StepMappingResult {
+function deferred(raw: string, reason: string): Extract<StepMappingResult, {mappable: false}> {
   return {mappable: false, raw, reason};
 }
+
+const commandDestinations: Readonly<Record<string, string>> = {
+  sessions: 'the Sessions tile',
+  composer: 'the composer controls',
+  harness: 'the composer controls',
+  surfaces: 'the Surfaces tile',
+  peers: 'the Peers tile',
+  projects: 'the Projects tile',
+  tools: 'Configs → Tools & MCP',
+  agents: 'the Live Agents tile',
+  workflows: 'the Live Agents tile',
+  sandbox: 'Settings',
+  decisions: 'Settings',
+};
 
 function unmappableCommandReason(id: string): string {
   if (id === 'palette.toggle' || id === 'panel.catalog' || id === 'layout.arrange.toggle' ||
@@ -148,32 +161,9 @@ function unmappableCommandReason(id: string): string {
   if (id.startsWith('session.goto.') || id.startsWith('panel.tab.')) {
     return `Command \`${id}\` jumps by position in the layout; buttons cannot target positions.`;
   }
-  if (id === 'profile.new' || id === 'profile.import' || id === 'profile.export' || id === 'profile.preview-chat-first') {
-    return `Command \`${id}\` opens a profile flow; use the Profiles tile in Electron.`;
-  }
-  if (id.startsWith('sessions.')) {
-    return `Command \`${id}\` is unavailable; use the Sessions tile instead.`;
-  }
-  if (id.startsWith('composer.') || id.startsWith('harness.')) {
-    return `Command \`${id}\` is unavailable; use the composer controls instead.`;
-  }
-  if (id.startsWith('surfaces.')) {
-    return `Command \`${id}\` is unavailable; use the Surfaces tile instead.`;
-  }
-  if (id.startsWith('peers.')) {
-    return `Command \`${id}\` is unavailable; use the Peers tile instead.`;
-  }
-  if (id.startsWith('projects.')) {
-    return `Command \`${id}\` is unavailable; use the Projects tile instead.`;
-  }
-  if (id.startsWith('tools.')) {
-    return `Command \`${id}\` is unavailable; use Configs → Tools & MCP instead.`;
-  }
-  if (id.startsWith('agents.') || id.startsWith('workflows.')) {
-    return `Command \`${id}\` is unavailable; use the Live Agents tile instead.`;
-  }
-  if (id.startsWith('sandbox.') || id.startsWith('decisions.')) {
-    return `Command \`${id}\` is unavailable; use Settings instead.`;
+  const group = id.substring(0, id.indexOf('.'));
+  if (Object.hasOwn(commandDestinations, group)) {
+    return `Command \`${id}\` is unavailable; use ${commandDestinations[group]} instead.`;
   }
   if (id === 'models.model' || id === 'models.sign-in') {
     return `Command \`${id}\` is unavailable; use Settings → Accounts instead.`;
@@ -191,6 +181,18 @@ function mapTile(raw: string, rawTile: string, kind: 'openTile' | 'closeTile' | 
     : deferred(raw, `Tile \`${rawTile}\` does not exist in Electron.`);
 }
 
+function mapTheme(raw: string, id: string, command: string): StepMappingResult {
+  return isValidControlId(id)
+    ? mapped(raw, {kind: 'theme', id}, command)
+    : deferred(raw, `Invalid theme ID \`${id}\`.`);
+}
+
+function mapProfile(raw: string, slug: string, command: string): StepMappingResult {
+  return isValidProfileSlug(slug)
+    ? mapped(raw, {kind: 'profile', slug}, command)
+    : deferred(raw, `Invalid profile slug \`${slug}\`.`);
+}
+
 function mapCommand(id: string, raw: string): StepMappingResult {
   switch (id) {
     case 'session.new': return mapped(raw, {kind: 'sessionNew'}, id);
@@ -204,16 +206,11 @@ function mapCommand(id: string, raw: string): StepMappingResult {
     case 'sidebar.pin': return mapped(raw, {kind: 'toggleSessionPin'}, id);
     case 'keymap.show': return mapped(raw, {kind: 'showKeymap'}, id);
     case 'panel.toggle': return mapped(raw, {kind: 'layoutCommand', command: 'sidebar.toggle'}, id);
-    case 'layout.lock.toggle':
-    case 'tile.split.left':
-    case 'tile.split.right':
-    case 'tile.split.up':
-    case 'tile.split.down':
-    case 'tile.focus.left':
-    case 'tile.focus.right':
-    case 'tile.focus.up':
-    case 'tile.focus.down':
-      return mapped(raw, {kind: 'layoutCommand', command: id}, id);
+    case 'profile.new':
+    case 'profile.import':
+    case 'profile.export':
+    case 'profile.preview-chat-first':
+      return deferred(raw, `Command \`${id}\` opens a profile flow; use the Profiles tile in Electron.`);
     case 'tile.close': return mapped(raw, {kind: 'closeActiveTile'}, id);
     case 'tile.maximize': return mapped(raw, {kind: 'maximizeActivePane'}, id);
     case 'layout.reset': return mapped(raw, {kind: 'resetLayout'}, id);
@@ -221,22 +218,20 @@ function mapCommand(id: string, raw: string): StepMappingResult {
     case 'appearance.open': return mapped(raw, {kind: 'openTile', tile: 'appearance'}, id);
     case 'profiles.open': return mapped(raw, {kind: 'openTile', tile: 'profiles'}, id);
     case 'sidebar.peers': return mapped(raw, {kind: 'openTile', tile: 'peers'}, id);
+    case 'models.settings':
     case 'sidebar.tools': return mapped(raw, {kind: 'openPage', page: 'Configs'}, id);
     case 'updater.open':
     case 'updater.check':
       return mapped(raw, {kind: 'openTile', tile: 'screen.updates'}, id);
-    case 'models.settings': return mapped(raw, {kind: 'openPage', page: 'Configs'}, id);
   }
+  if (id === 'layout.lock.toggle' || isPaneShortcut(id)) return mapped(raw, {kind: 'layoutCommand', command: id}, id);
   if (id.startsWith('tab.')) return mapTile(raw, id.slice('tab.'.length), 'openTile', id);
   if (id.startsWith('panel.reveal.')) return mapTile(raw, id.slice('panel.reveal.'.length), 'openTile', id);
-  if (id.startsWith('theme.')) {
-    const theme = id.slice('theme.'.length);
-    return isValidControlId(theme) ? mapped(raw, {kind: 'theme', id: theme}, id) : deferred(raw, `Invalid theme ID \`${theme}\`.`);
-  }
-  if (id.startsWith('profile.') && !['profile.new', 'profile.import', 'profile.export', 'profile.preview-chat-first'].includes(id)) {
+  if (id.startsWith('theme.')) return mapTheme(raw, id.slice('theme.'.length), id);
+  if (id.startsWith('profile.')) {
     const rest = id.slice('profile.'.length);
     const slug = rest.startsWith('switch.') ? rest.slice('switch.'.length) : rest;
-    return isValidProfileSlug(slug) ? mapped(raw, {kind: 'profile', slug}, id) : deferred(raw, `Invalid profile slug \`${slug}\`.`);
+    return mapProfile(raw, slug, id);
   }
   return deferred(raw, unmappableCommandReason(id));
 }
@@ -248,34 +243,11 @@ export function mapButtonStep(rawStep: string, index = 0): StepMappingResult {
     case 'empty': return deferred(rawStep, 'Step is empty.');
     case 'malformedSet': return deferred(parsed.raw, 'Malformed `set:` step (expected `set: key=value`).');
     case 'nestedButton': return deferred(parsed.raw, 'Nested `button.*` references are not allowed.');
-    case 'shell':
-      // The Rust runtime accepts an empty shell command as a no-op.
-      return mapped(parsed.raw, parsed.value ? {kind: 'shell', index} : {kind: 'noop'});
-    case 'prompt':
-      return parsed.value
-        ? mapped(parsed.raw, {kind: 'prompt', text: parsed.value}, null, true)
-        : deferred(parsed.raw, 'Prompt step text is empty.');
-    case 'insert': return mapped(parsed.raw, {kind: 'insert', text: parsed.value});
-    case 'open': return mapTile(parsed.raw, parsed.value, 'openTile', `tab.${parsed.value}`);
-    case 'close': return mapTile(parsed.raw, parsed.value, 'closeTile', null);
-    case 'focus': return mapTile(parsed.raw, parsed.value, 'focusTile', null);
-    case 'theme':
-      return isValidControlId(parsed.value)
-        ? mapped(parsed.raw, {kind: 'theme', id: parsed.value}, `theme.${parsed.value}`)
-        : deferred(parsed.raw, `Invalid theme ID \`${parsed.value}\`.`);
-    case 'profile':
-      return isValidProfileSlug(parsed.value)
-        ? mapped(parsed.raw, {kind: 'profile', slug: parsed.value}, `profile.${parsed.value}`)
-        : deferred(parsed.raw, `Invalid profile slug \`${parsed.value}\`.`);
-    case 'set':
-      if (!THEME_OVERRIDE_KEY_RE.test(parsed.key) || parsed.key.length > 160 || !parsed.value ||
-          parsed.value.length > MAX_THEME_OVERRIDE_VALUE_BYTES || parsed.value.includes('\0')) {
-        return deferred(parsed.raw, `Invalid theme override \`${parsed.key}\`.`);
-      }
-      return mapped(parsed.raw, {kind: 'themeOverride', key: parsed.key, value: parsed.value});
-    case 'notify': return mapped(parsed.raw, {kind: 'notify', text: parsed.value});
-    case 'copy': return mapped(parsed.raw, {kind: 'copy', text: parsed.value});
     case 'command': return mapCommand(parsed.id, parsed.raw);
+    default:
+      // The editor rejects missing prompt text; compiled empty prompts are no-ops.
+      if (parsed.kind === 'prompt' && !parsed.value) return deferred(parsed.raw, 'Prompt step text is empty.');
+      return mapAction(parsed, parsed.raw, index);
   }
 }
 
@@ -284,39 +256,50 @@ export function mapButtonStep(rawStep: string, index = 0): StepMappingResult {
  * action's position in the native plan, so a shell step resolves to its retained command.
  */
 export function mapButtonAction(action: ButtonAction, index = 0): StepMappingResult {
-  if (action.kind === 'set') {
-    if (!THEME_OVERRIDE_KEY_RE.test(action.key) || action.key.length > 160 || !action.value ||
-        action.value.length > MAX_THEME_OVERRIDE_VALUE_BYTES || action.value.includes('\0')) {
-      return deferred(action.key, `Invalid theme override \`${action.key}\`.`);
+  return mapAction(action, action.kind === 'set' ? action.key : action.value, index);
+}
+
+function mapAction(action: ButtonAction, raw: string, index: number): StepMappingResult {
+  const {kind, value} = action;
+  switch (kind) {
+    case 'set':
+      if (!THEME_OVERRIDE_KEY_RE.test(action.key) || action.key.length > 160 || !value ||
+          value.length > MAX_THEME_OVERRIDE_VALUE_BYTES || value.includes('\0')) {
+        return deferred(raw, `Invalid theme override \`${action.key}\`.`);
+      }
+      return mapped(raw, {kind: 'themeOverride', key: action.key, value});
+    case 'shell': return mapped(raw, value.trim() ? {kind, index} : {kind: 'noop'});
+    case 'prompt': return mapped(raw, value.trim() ? {kind, text: value} : {kind: 'noop'}, null, true);
+    case 'insert':
+    case 'notify':
+    case 'copy': return mapped(raw, {kind, text: value});
+    case 'open': return mapTile(raw, value, 'openTile', `tab.${value}`);
+    case 'close': return mapTile(raw, value, 'closeTile', null);
+    case 'focus': return mapTile(raw, value, 'focusTile', null);
+    case 'theme': return mapTheme(raw, value, `theme.${value}`);
+    case 'profile': return mapProfile(raw, value, `profile.${value}`);
+    case 'command': {
+      const id = value.trim();
+      return id ? mapCommand(id, raw) : deferred(raw, 'Command step is empty.');
     }
-    return mapped(action.key, {kind: 'themeOverride', key: action.key, value: action.value});
   }
-  switch (action.kind) {
-    case 'shell':
-      // The Rust runtime accepts an empty shell command as a no-op.
-      return mapped(action.value, action.value.trim() ? {kind: 'shell', index} : {kind: 'noop'});
-    case 'prompt':
-      // The Rust runtime treats an empty prompt as a no-op.
-      return mapped(action.value, action.value.trim() ? {kind: 'prompt', text: action.value} : {kind: 'noop'}, null, true);
-    case 'insert': return mapped(action.value, {kind: 'insert', text: action.value});
-    case 'open': return mapTile(action.value, action.value, 'openTile', `tab.${action.value}`);
-    case 'close': return mapTile(action.value, action.value, 'closeTile', null);
-    case 'focus': return mapTile(action.value, action.value, 'focusTile', null);
-    case 'theme':
-      return isValidControlId(action.value)
-        ? mapped(action.value, {kind: 'theme', id: action.value}, `theme.${action.value}`)
-        : deferred(action.value, `Invalid theme ID \`${action.value}\`.`);
-    case 'profile':
-      return isValidProfileSlug(action.value)
-        ? mapped(action.value, {kind: 'profile', slug: action.value}, `profile.${action.value}`)
-        : deferred(action.value, `Invalid profile slug \`${action.value}\`.`);
-    case 'notify': return mapped(action.value, {kind: 'notify', text: action.value});
-    case 'copy': return mapped(action.value, {kind: 'copy', text: action.value});
-    case 'command':
-      return action.value.trim()
-        ? mapCommand(action.value.trim(), action.value)
-        : deferred(action.value, 'Command step is empty.');
-  }
+}
+
+function checkSteps(steps: readonly (string | ButtonAction)[], origin: ProfileOrigin, actions?: MappedButtonAction[]) {
+  const unmappable: Extract<StepMappingResult, {mappable: false}>[] = [];
+  let hasShell = false;
+  steps.forEach((step, index) => {
+    const result = typeof step === 'string' ? mapButtonStep(step, index) : mapButtonAction(step, index);
+    if (!result.mappable) {
+      unmappable.push(result);
+    } else if (origin === 'imported' && result.command !== null && result.command !== IMPORTED_ALLOWED_COMMAND) {
+      unmappable.push(deferred(result.raw, `Command \`${result.command}\` is not allowed for imported profiles.`));
+    } else {
+      actions?.push(result.action);
+      if (result.action.kind === 'shell') hasShell = true;
+    }
+  });
+  return {unmappable, hasShell};
 }
 
 /**
@@ -325,18 +308,8 @@ export function mapButtonAction(action: ButtonAction, index = 0): StepMappingRes
  * before the renderer or host performs a write.
  */
 export function analyzePreparedButton(prepared: PreparedButton): PreparedButtonAnalysis {
-  const imported = prepared.origin === 'imported';
-  const mappedSteps = prepared.actions.map((action, index) => {
-    const result = mapButtonAction(action, index);
-    return imported && result.mappable && result.command !== null && result.command !== IMPORTED_ALLOWED_COMMAND
-      ? deferred(result.raw, `Command \`${result.command}\` is not allowed for imported profiles.`)
-      : result;
-  });
-  const unmappable = mappedSteps.filter(
-    (step): step is Extract<StepMappingResult, {mappable: false}> => !step.mappable,
-  );
-  const actions = mappedSteps.flatMap(step => step.mappable ? [step.action] : []);
-  const hasShell = actions.some(action => action.kind === 'shell');
+  const actions: MappedButtonAction[] = [];
+  const {unmappable, hasShell} = checkSteps(prepared.actions, prepared.origin, actions);
   if (hasShell && prepared.shellCwd === null) {
     return {runnable: false, actions, reason: 'The button run did not provide a safe shell folder.'};
   }
@@ -348,7 +321,7 @@ export function analyzePreparedButton(prepared: PreparedButton): PreparedButtonA
     actions,
     unmappable,
     // Imported code always needs review; local shell steps need it because they leave the app.
-    needsConfirmation: imported || hasShell,
+    needsConfirmation: prepared.origin === 'imported' || hasShell,
   };
 }
 
@@ -360,39 +333,22 @@ export function buttonEligibility(
   button: Pick<ProfileButton, 'steps' | 'script' | 'file'>,
   origin: ProfileOrigin = 'local',
 ): ButtonEligibility {
-  if (button.script !== null) {
+  const imported = origin === 'imported';
+  if (button.script !== null || button.file !== null) {
+    const source = button.script !== null ? 'script' : `file ${button.file}`;
+    const review = imported ? 'reviewed before it runs; ' : '';
     return {
       runnable: true, checkedOnRun: true,
-      summary: origin === 'imported'
-        ? 'Rhai script · reviewed before it runs; the native compiler checks it on each run'
-        : 'Rhai script · the native compiler checks it on each run',
-      reasons: [],
-    };
-  }
-  if (button.file !== null) {
-    return {
-      runnable: true, checkedOnRun: true,
-      summary: origin === 'imported'
-        ? `Rhai file ${button.file} · reviewed before it runs; the native compiler checks it on each run`
-        : `Rhai file ${button.file} · the native compiler checks it on each run`,
+      summary: `Rhai ${source} · ${review}the native compiler checks it on each run`,
       reasons: [],
     };
   }
   if (button.steps.length === 0) {
     return {runnable: false, checkedOnRun: false, summary: 'No steps or script', reasons: ['The button has no steps.']};
   }
-  const imported = origin === 'imported';
-  const mappedSteps = button.steps.map(step => {
-    const result = mapButtonStep(step);
-    return imported && result.mappable && result.command !== null && result.command !== IMPORTED_ALLOWED_COMMAND
-      ? deferred(result.raw, `Command \`${result.command}\` is not allowed for imported profiles.`)
-      : result;
-  });
-  const unmappable = mappedSteps.filter(
-    (step): step is Extract<StepMappingResult, {mappable: false}> => !step.mappable,
-  );
+  const {unmappable, hasShell} = checkSteps(button.steps, origin);
   const count = `${button.steps.length} step${button.steps.length === 1 ? '' : 's'}`;
-  const confirmation = imported ? ' · asks before running' : mappedSteps.some(step => step.mappable && step.action.kind === 'shell')
+  const confirmation = imported ? ' · asks before running' : hasShell
     ? ' · shell steps ask before running'
     : '';
   return {
