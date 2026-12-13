@@ -10,10 +10,10 @@ use rustix::fs::{
 
 use super::{EntryKind, Listing, valid_path};
 
-pub(crate) struct Root(OwnedFd);
+pub struct Root(OwnedFd);
 
 impl Root {
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -26,7 +26,7 @@ impl Root {
         Ok(Self(root))
     }
 
-    pub(crate) fn open_relative(&self, segments: &[String], access: OFlags) -> io::Result<OwnedFd> {
+    pub fn open_relative(&self, segments: &[String], access: OFlags) -> io::Result<OwnedFd> {
         let allowed = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::RDONLY;
         if !allowed.contains(access) || !valid_path(segments, false) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -46,7 +46,7 @@ impl Root {
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV)?)
     }
 
-    pub(crate) fn file(&self, segments: &[String]) -> io::Result<File> {
+    pub fn file(&self, segments: &[String]) -> io::Result<File> {
         let file = self.open_relative(segments, OFlags::PATH)?;
         let stat = fstat(&file)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {

@@ -32,6 +32,7 @@ The session schema and shared harness, account and tool types are independent of
 | `omgui-surfaces` | surfaces | Browser, document and remote surfaces |
 | `omgui-models` | models | Model catalogs, provider sign-in and settings |
 | `omgui-projects` | projects | Digests, context ranking, `project_search`, `project_read` and project settings |
+| `omgui-project-files` | projects | Files tile browsing, previews and search confined to the project folder; on macOS the `omgui-files` helper serves each request inside a Seatbelt sandbox |
 | `omgui-trust` | p2p | One ed25519 node key (`PublicKey` converts to iroh, Biscuit and bus keys) behind the `KeyStore` port (OS keychain, with a private key file fallback: `0600` on Unix, a protected current-user DACL on Windows); Biscuit grants whose scope kinds (sessions, prompts, projects, future sessions, SSH hosts, surfaces, sandbox, folders) come from one `KINDS` table; renewal, narrowing |
 | `omgui-net`, `omgui-p2p` | p2p | Network companion integration, discovery, grants and peer sharing. `omgui-netd` handles QUIC, TCP fallback and mDNS; Rust retains the signing key and authorizes peers. |
 | `omgui-sandbox`, `omgui-sandbox-stub` | sandbox | `sandbox_task`, providers, exec stub |

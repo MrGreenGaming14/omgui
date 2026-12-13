@@ -26,6 +26,7 @@ omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex",
 omgui-mcp = { path = "../omgui-mcp" }
 omgui-models = { path = "../omgui-models" }
 omgui-p2p = { path = "../omgui-p2p" }
+omgui-project-files = { path = "../omgui-project-files" }
 omgui-projects = { path = "../omgui-projects" }
 omgui-remote = { path = "../omgui-remote" }
 omgui-sandbox = { path = "../omgui-sandbox", features = ["vm", "ovnfs"] }
