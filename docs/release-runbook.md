@@ -45,6 +45,12 @@ Copy this table into the release record. For each applicable platform, record **
 
 Record unavailable channels or methods rather than fabricating test coverage. For two-machine netd coverage, link results from [#635](https://github.com/MrGreenGaming14/omp-gui/issues/635) or record it as not run; an archive test is not evidence that a networking mode works. Check public Markdown links and anchors and walk README → Install → First run → Troubleshooting as a signed-out reader. If the Wiki is available, verify its links lead to the canonical pages; it is not a release prerequisite or the only place for an instruction.
 
+## Qualifying a new Antigravity (agy) release
+
+The verified range is one floor and two exclusive ceilings in [`crates/omgui-harness/src/antigravity/mod.rs`](../crates/omgui-harness/src/antigravity/mod.rs): `VERIFIED_MIN` with `POLICY_MAX` for automatic approval and the Read-only gate, and `VERIFIED_MIN` with `USAGE_MAX` for the token-usage reader. Qualify a candidate with [the agy probe](../scripts/agy-probe/README.md), assessing the approval policy and the conversation database separately, and keep the boundary cases in `crates/omgui-harness/tests/antigravity.rs` green.
+
+An unverified agy build still runs as a harness, but Read-only delegation is refused, Edits and Full fall back to Ask, and TokenMunchers gets no usage records for it. Each ceiling moves only after its own qualification passes on both Windows x64 and Linux x64: the approval policy for `POLICY_MAX`, the conversation database for `USAGE_MAX`. Record a single-platform result as not qualified. Moving a ceiling is a reviewed code change, never an operator setting: change the constant and its boundary coverage, not the installed agy.
+
 ## Release notes and publication
 
 Use this outline for reviewed release notes. The nightly workflow already generates a commit list and appends an Install/First run/Troubleshooting footer pinned to the candidate's SHA ([nightly.yml](../.github/workflows/nightly.yml)); add candidate-specific information when accepting a release. Replace `SHA` with the candidate's immutable source SHA — the same one the nightly footer uses — so the links resolve to the reviewed docs revision. If the docs reviewed for this candidate weren't merged at that SHA, link an explicit public docs revision and disclose the difference.
