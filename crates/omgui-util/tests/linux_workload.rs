@@ -31,8 +31,7 @@ fn worker(script: &str) -> Child {
     cmd.args(["-u", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    workload::track(&mut cmd, Owner::Job("pressure test".into())).unwrap();
-    cmd.spawn().unwrap()
+    workload::track(&mut cmd, Owner::Job("pressure test".into())).unwrap().spawn().unwrap()
 }
 fn ready(child: &mut Child) -> String {
     let mut line = String::new();

@@ -461,7 +461,7 @@ async fn access_probe(mut command: tokio::process::Command, stage: &'static str,
     for key in super::lsp_broker::ROUTE_ENV { command.env_remove(key); }
     command.arg(stage).args(args);
     let failed_to_run = || ProbeFailure { stage, status: None, stderr: String::new() };
-    track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
+    let mut command = track_tokio(command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
     let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command))
         .await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
     if result.status.success() {

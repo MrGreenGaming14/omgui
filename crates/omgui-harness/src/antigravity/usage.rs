@@ -504,8 +504,8 @@ pub async fn fetch_live(program: &Path) -> Result<Vec<QuotaLimit>, String> {
 async fn fetch_live_with_timeout(program: &Path, timeout: Duration) -> Result<Vec<QuotaLimit>, String> {
     let args = ["usage".to_owned(), "--json".to_owned()];
     let env = [("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned())];
-    let mut command = omgui_util::exec::command(program, &args, &env, None);
-    omgui_util::workload::track_tokio(&mut command, omgui_util::workload::Owner::Job("Antigravity usage".into()))
+    let command = omgui_util::exec::command(program, &args, &env, None);
+    let command = omgui_util::workload::track_tokio(command, omgui_util::workload::Owner::Job("Antigravity usage".into()))
         .map_err(|err| format!("Could not track Antigravity usage command: {err}"))?;
     let stdout = tokio::time::timeout(timeout, omgui_util::exec::run_checked(command))
         .await

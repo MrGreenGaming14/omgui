@@ -13,7 +13,7 @@ export type WorkloadOwner =
   | {kind: 'terminal'; terminalId: string; label: string}
   | {kind: 'job'; label: string};
 
-export type WorkloadUsage = Decoded<typeof usageFields>;
+export type WorkloadUsage = Decoded<typeof usageFields> & {memoryLimitHits?: number};
 export type WorkloadPressure = Decoded<typeof pressureFields>;
 export type WorkloadGroup = Decoded<typeof groupFields>;
 export type WorkloadMemorySample = Decoded<typeof memorySampleFields>;
@@ -124,6 +124,14 @@ const usageFields = {
   oomKills: counter,
 };
 
+// Only Windows Job Objects report allocation-limit notifications, never cgroup throttles.
+function parseUsage(value: unknown, label: string): WorkloadUsage {
+  const usage: WorkloadUsage = project(usageFields, value, label);
+  const hits = plainRecord(value, label).memoryLimitHits;
+  if (hits !== undefined) usage.memoryLimitHits = counter(hits, `${label}.memoryLimitHits`);
+  return usage;
+}
+
 const limitFields = {
   tasks: counter,
   memoryHigh: counter,
@@ -219,7 +227,7 @@ const groupFields = {
   canPause: flag,
   canResume: flag,
   canStop: flag,
-  usage: (value: unknown, label: string) => project(usageFields, value, label),
+  usage: parseUsage,
 };
 
 const admissionFields = {
@@ -238,7 +246,7 @@ const snapshotFields = {
   pressure: (value: unknown) => project(pressureFields, value, 'workload pressure'),
   admission: (value: unknown) => value === null ? null : project(admissionFields, value, 'launch admission'),
   largestGroupId: (value: unknown) => value === null ? null : parseWorkloadGroupId(value),
-  total: (value: unknown) => project(usageFields, value, 'workload total usage'),
+  total: (value: unknown) => parseUsage(value, 'workload total usage'),
   groups(value: unknown) {
     if (!Array.isArray(value) || value.length > MAX_GROUPS) throw new TypeError('Invalid workload snapshot');
     return value.map((group, index) => project(groupFields, group, `workload group at index ${index}`));

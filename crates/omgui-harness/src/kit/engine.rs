@@ -410,7 +410,7 @@ impl<M: Send + 'static> EngineAdapter<M> {
         };
         let state = watch::Sender::new((dialect.ledger)(&mut mapper).state());
         let owner = if matches!(start, Start::Probe) { Owner::Job(format!("{} availability", dialect.harness)) } else { Owner::Session(config.session_id.clone()) };
-        track_tokio(&mut cmd, owner).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", RpcError::Io(error)))?;
+        let cmd = track_tokio(cmd, owner).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", RpcError::Io(error)))?;
         let (link, shared) = StdioRpc::spawn_bound(cmd, dialect.framing, |writer| Arc::new(Shared {
             dialect, mapper: Mutex::new(mapper), sink, state, writer, closing: AtomicBool::new(false), guard,
         })).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;

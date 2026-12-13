@@ -162,10 +162,15 @@ impl Host {
         let mut command = omgui_util::exec::command_with_env(Path::new(&request.command), env.iter().map(|var| (var.name.as_str(), var.value.as_str())));
         command.args(request.args.unwrap_or_default()).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let start_failed = |e| fail(INTERNAL, format!("can't run `{}`: {e}", request.command));
-        track_tokio(&mut command, Owner::Job("ACP tool process".into())).map_err(start_failed)?;
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
+        let owner = Owner::Terminal { id: number, label: "ACP tool process".into() };
+        #[cfg(not(windows))]
+        let owner = Owner::Job("ACP tool process".into());
+        let command = track_tokio(command, owner).map_err(start_failed)?;
         #[cfg(windows)]
         let (mut child, stdout, stderr) = {
-            let mut command = process_wrap::tokio::CommandWrap::from(command);
+            let mut command = command.wrapped();
             omgui_util::exec::job_tree(&mut command);
             let mut child = command.spawn().map_err(start_failed)?;
             let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
@@ -173,7 +178,7 @@ impl Host {
         };
         #[cfg(not(windows))]
         let (child, stdout, stderr) = {
-            let mut child = command.spawn().map_err(start_failed)?;
+            let mut child = { let mut command = command; command.spawn() }.map_err(start_failed)?;
             let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
             (child, stdout, stderr)
         };
@@ -202,7 +207,7 @@ impl Host {
             }
             exit_tx.send_replace(Some(status.map_or_else(|| json!({ "exitCode": null, "signal": null }), exit_json)));
         });
-        let id = format!("term-{}", self.next.fetch_add(1, Ordering::Relaxed));
+        let id = format!("term-{number}");
         self.terminals.locked().insert(id.clone(), Arc::new(Terminal { output, exit, kill: Mutex::new(Some(kill)) }));
         Ok(json!({ "terminalId": id }))
     }

@@ -222,10 +222,10 @@ async fn jam_snapshot_changes_after_a_post_but_not_a_library_read() {
 
 #[test]
 fn desktop_startup_without_a_workload_manager() {
-    // Linux caches the manager for the process lifetime. Keep the failed
+    // Manager initialization and shutdown are process-wide. Keep the failed
     // lookup out of other tests and never start the machine's systemd-run.
     const CHILD: &str = "OMGUI_TEST_NO_MANAGER";
-    if cfg!(target_os = "linux") && std::env::var_os(CHILD).is_none() {
+    if cfg!(any(windows, target_os = "linux")) && std::env::var_os(CHILD).is_none() {
         let empty = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap()])
@@ -237,8 +237,32 @@ fn desktop_startup_without_a_workload_manager() {
     let warning = init_workload();
     if cfg!(target_os = "linux") {
         assert!(warning.unwrap().contains("Linux cgroup protection unavailable"));
+    } else if cfg!(windows) {
+        assert_eq!(warning, None, "Windows should initialize Job Objects without PATH");
+        #[cfg(windows)]
+        tokio::runtime::Runtime::new().unwrap().block_on(with_workspace(check_windows_stop));
     } else {
         assert_eq!(warning, None, "unsupported platforms should not show a startup warning");
     }
     shutdown_workload();
+}
+
+#[cfg(windows)]
+async fn check_windows_stop(dir: &str) {
+    use crate::workloads::*;
+    use omgui_util::workload::{Owner, track};
+    let mut command = std::process::Command::new("cmd.exe");
+    command.args(["/d", "/q"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+    let mut child = track(&mut command, Owner::Terminal { id: 1, label: "shell".into() }).unwrap().spawn().unwrap();
+    let sample = response(process_manager_snapshot(dir.into()).await);
+    let row = &sample["groups"][0];
+    assert_eq!(row["owner"]["kind"], "terminal");
+    assert_eq!(row["canPause"], false);
+    assert_eq!(row["canResume"], false);
+    assert_eq!(row["canStop"], true);
+    let id = row["id"].as_str().unwrap();
+    let prompt = response(process_manager_request_stop(dir.into(), id.into()).await);
+    assert!(child.try_wait().unwrap().is_none());
+    process_manager_confirm_stop(dir.into(), id.into(), prompt["ticket"].as_str().unwrap().into()).await.unwrap();
+    assert!(!child.wait().unwrap().success());
 }

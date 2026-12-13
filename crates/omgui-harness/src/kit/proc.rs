@@ -7,7 +7,7 @@ use std::process::{ExitStatus, Stdio};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 #[cfg(windows)]
-use process_wrap::tokio::{ChildWrapper, CommandWrap};
+use process_wrap::tokio::ChildWrapper;
 
 #[cfg(target_os = "linux")]
 #[path = "oomd.rs"]
@@ -43,17 +43,17 @@ fn pipe_stdio(cmd: &mut Command) {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
 }
 
-pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
-    pipe_stdio(cmd);
+pub fn spawn(cmd: &mut omgui_util::workload::Tracked) -> io::Result<Child> {
+    pipe_stdio(cmd.command_mut());
     retry_busy(|| cmd.spawn())
 }
 
 pub fn spawn_piped(cmd: Command) -> Result<Piped, RpcError> {
-    spawn_filtered(cmd, |_| true)
+    spawn_filtered(cmd.into(), |_| true)
 }
 
-pub(super) fn spawn_filtered(mut cmd: Command, keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static) -> Result<Piped, RpcError> {
-    let program = cmd.as_std().get_program().to_string_lossy().into_owned();
+pub(super) fn spawn_filtered(mut cmd: omgui_util::workload::Tracked, keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static) -> Result<Piped, RpcError> {
+    let program = cmd.command_mut().as_std().get_program().to_string_lossy().into_owned();
     let error = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => RpcError::NotFound(program.clone()),
         _ => RpcError::Io(err),
@@ -61,7 +61,7 @@ pub(super) fn spawn_filtered(mut cmd: Command, keep_stderr: impl FnMut(&[u8]) ->
     #[cfg(unix)]
     let guardian = {
         let (guardian, pgid) = group_guardian().map_err(RpcError::Io)?;
-        cmd.process_group(pgid);
+        cmd.command_mut().process_group(pgid);
         Some(guardian)
     };
     #[cfg(target_os = "linux")]
@@ -70,8 +70,8 @@ pub(super) fn spawn_filtered(mut cmd: Command, keep_stderr: impl FnMut(&[u8]) ->
     let inner = spawn(&mut cmd).map_err(error)?;
     #[cfg(windows)]
     let inner: Box<dyn ChildWrapper> = {
-        pipe_stdio(&mut cmd);
-        let mut cmd = CommandWrap::from(cmd);
+        pipe_stdio(cmd.command_mut());
+        let mut cmd = cmd.wrapped();
         omgui_util::exec::job_tree(&mut cmd);
         retry_busy(|| cmd.spawn()).map_err(error)?
     };

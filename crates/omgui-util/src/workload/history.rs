@@ -1,7 +1,10 @@
 //! Bounded in-process evidence for workloads that disappear between UI refreshes.
+#[cfg(target_os = "linux")]
 use super::{CGROUP, MANAGER};
 use crate::{LockExt, workload::MemorySample};
-use std::{collections::BTreeMap, fs, path::Path, sync::Mutex};
+use std::{collections::BTreeMap, sync::Mutex};
+#[cfg(target_os = "linux")]
+use std::{fs, path::Path};
 
 const KEEP: usize = 32;
 static HISTORY: Mutex<BTreeMap<u64, MemorySample>> = Mutex::new(BTreeMap::new());
@@ -12,7 +15,7 @@ pub(crate) fn recent_memory() -> Vec<MemorySample> {
     peaks
 }
 
-fn account(sample: &mut MemorySample, name: &str, rss: u64) {
+pub(super) fn account(sample: &mut MemorySample, name: &str, rss: u64) {
     let category = match name {
         "rust-analyzer" | "rust-analyzer-p" | "rust-analyzer-proc-macro-srv" => &mut sample.analyzer_bytes,
         "rustc" | "cargo" | "rustdoc" | "clang" | "clang++" | "cc1" | "cc1plus" | "ld.lld" | "rust-lld" => &mut sample.compiler_bytes,
@@ -23,6 +26,7 @@ fn account(sample: &mut MemorySample, name: &str, rss: u64) {
     sample.peak_bytes += rss;
 }
 
+#[cfg(target_os = "linux")]
 fn read_group(dir: &Path, now: u64) -> Option<MemorySample> {
     let group = dir.to_str()?.strip_prefix(CGROUP)?;
     let members = fs::read_to_string(dir.join("cgroup.procs")).ok()?;
@@ -63,6 +67,11 @@ fn update(history: &mut BTreeMap<u64, MemorySample>, readings: Vec<(u64, Option<
     }
 }
 
+pub(super) fn record(readings: Vec<(u64, Option<MemorySample>)>) {
+    update(&mut HISTORY.locked(), readings);
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn sample(now: u64) {
     let Some(Ok(manager)) = MANAGER.get() else { return; };
     // Don't hold the launch/stop lock over procfs reads or hold a leaf alive for accounting.
@@ -72,7 +81,7 @@ pub(crate) fn sample(now: u64) {
         if super::number(&dir, "pids.current").ok()? == 0 { return None; }
         Some((id, read_group(&dir, now)))
     }).collect();
-    update(&mut HISTORY.locked(), readings);
+    record(readings);
 }
 
 #[cfg(test)]

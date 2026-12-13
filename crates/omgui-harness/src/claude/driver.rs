@@ -147,7 +147,7 @@ impl ClaudeAdapter {
         let mut mapper = mapper.with_endpoint(&config).await;
         mapper.caller.launch(&config, requested.as_deref());
         mapper.configure_context(&config);
-        track_tokio(&mut command, Owner::Session(config.session_id.clone()))
+        let command = track_tokio(command, Owner::Session(config.session_id.clone()))
             .map_err(|error| (startup_error(RpcError::Io(error), !resume.is_empty(), None), None))?;
         let (rpc, shared) = StdioRpc::spawn_bound(command, ClaudeControl::default(), |writer| Shared::new(config, mapper, writer))
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?;

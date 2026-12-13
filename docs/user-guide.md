@@ -85,6 +85,10 @@ When a provider reports saved resets that are usable now, **Use a reset** is ava
 
 Choose **Open Process Manager tab** in the command palette or **Add tile → Process Manager** from a pane’s **+** menu (or **Arrange layout**). The tile shows CPU, memory and process/thread counts by managed session, terminal or job, and reports task-limit hits, memory throttling and OOM kills. In the desktop workbench, the tile refreshes while visible (including when detached into its own window) and supports filtering by workload kind and sorting by CPU, memory, tasks, group or name.
 
+On Windows, Job Objects group local sessions, ACP terminals and jobs with their descendants. The desktop stays outside the shared budget. The limits count processes, not threads, cap CPU time (100% is one core) and cap committed memory at seven eighths of physical RAM. Private commit estimates memory charged to each group; working sets measure resident pages. Process and memory limit notifications are best effort, not evidence of an out-of-memory kill. Windows has no soft throttle, PSI readings or Pause/Resume. Force Stop ends the selected tree, not other groups.
+
+Windows checks available RAM, remaining commit and low-memory notifications even when the tile is closed. It reserves 10% of RAM plus startup estimates and holds background launches when fewer than 256 MiB remain or Windows reports low memory. Queued launches resume after stable recovery. `OMGUI_PRESSURE_MODE=shadow` observes rather than enforces admission; hard limits still apply.
+
 On Linux with cgroup v2 and systemd user delegation, protection starts with the app and stays active when the tile is closed. Local workloads share one CPU, memory and task budget per app instance; the desktop is outside that budget. Cargo’s default parallelism follows the CPU quota without overriding user job settings. The memory budget follows available RAM and ancestor limits, leaving 10% in reserve. The throttle threshold adapts as memory changes. The emergency limit can grow while workloads are running but shrinks only when idle. The kernel or systemd-oomd can still end processes if running work grows too large.
 
 On Linux, the Process Manager highlights the active group with the largest cgroup memory charge, which includes more than resident process memory. It shows memory and swap use against the workload budget, memory stalls (PSI), and `memory.high` throttling separately from kernel OOM kills. PSI measures time stalled, not the percentage of RAM used. A zero kernel OOM count does not rule out a userspace kill.
@@ -107,7 +111,7 @@ Compatible sessions in the same project and workspace share an analyzer. Worktre
 
 Task counts are separate emergency limits, not a measure of memory pressure. `OMGUI_INSTANCE_PIDS_MAX` (default 8192) sets the app ceiling, subject to the ancestor budget; `OMGUI_WORKLOAD_PIDS_MAX` (default 1024, at most half the aggregate) limits one workload and its descendants. Set positive integer values before starting the app. Lower ancestor limits still apply.
 
-**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. Admission holds do not interrupt running sessions.
+**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local Linux terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. Admission holds do not interrupt running sessions.
 
 **Protection unavailable** means no limits are active. This includes Windows, macOS, and Linux sessions without delegation. Remote hosts, VM guests and external daemons such as Docker are outside the local budget.
 

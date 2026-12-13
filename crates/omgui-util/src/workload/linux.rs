@@ -1,4 +1,4 @@
-use super::{Control, Group, Limits, Owner, Protection, Snapshot, TaskBudget, Usage};
+use super::{configured_pids, Control, Group, Limits, Owner, Protection, Snapshot, TaskBudget, Usage};
 use crate::LockExt;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -49,16 +49,6 @@ static MANAGER: OnceLock<Result<Manager, String>> = OnceLock::new();
 
 pub(super) fn pressure_root() -> Option<&'static Path> {
     MANAGER.get()?.as_ref().ok().map(|manager| manager.root.as_path())
-}
-
-fn configured_pids(name: &str, fallback: u64) -> u64 {
-    match std::env::var(name) {
-        Ok(value) => value.parse::<u32>().ok().filter(|n| *n > 0).map(u64::from).unwrap_or_else(|| {
-            eprintln!("Ignoring invalid {name}; using {fallback}");
-            fallback
-        }),
-        Err(_) => fallback,
-    }
 }
 
 pub(super) fn init() -> Protection {

@@ -328,7 +328,7 @@ impl CodexSession {
         let boot = async move {
             let mut command = crate::kit::proc::session_command(&config, &adapter.executable);
             command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
-            track_tokio(&mut command, Owner::Session(config.session_id.clone()))
+            let command = track_tokio(command, Owner::Session(config.session_id.clone()))
                 .map_err(|error| startup_error("Codex", "spawn", RpcError::Io(error)))?;
             let (method, params) = open_request(&config, &open, selected.unwrap_or(&permission::AUTO));
             let host_tools = std::mem::take(&mut config.host_tools).into();
