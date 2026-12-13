@@ -57,8 +57,8 @@ pub fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::Ch
     };
     command.current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    track_tokio(&mut command, Owner::Job("Button script".into())).map_err(|error| format!("`{script}` could not start: {error}"))?;
-    let mut command = process_wrap::tokio::CommandWrap::from(command);
+    let command = track_tokio(command, Owner::Job("Button script".into())).map_err(|error| format!("`{script}` could not start: {error}"))?;
+    let mut command = command.wrapped();
     omgui_util::exec::tree(&mut command);
     command.wrap(process_wrap::tokio::KillOnDrop);
     command.spawn().map_err(|error| format!("`{script}` could not start: {error}"))

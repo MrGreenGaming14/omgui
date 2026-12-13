@@ -261,3 +261,10 @@ test('filters and deterministically sorts workload rows across keys and directio
   assert.equal(defaultSortDirection('group'), 'asc');
   assert.equal(defaultSortDirection('label'), 'asc');
 });
+
+test('Windows pressure and job notifications do not claim Linux stall or OOM evidence', () => {
+  const pressure = {...basePressure, hostHeadroomPct: 15, cgroupHeadroomPct: null, lastReason: null};
+  assert.equal(formatPressureDetails(pressure, true), 'Host headroom 15.0%');
+  const usage = {...makeGroup('1', 'Build').usage, taskLimitHits: 2, memoryLimitHits: 3};
+  assert.equal(formatEventsSummary(usage), 'Process limit hits: 2 · Memory limit hits: 3');
+});

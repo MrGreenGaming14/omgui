@@ -362,8 +362,8 @@ impl Backend {
                 if harness.sign_in_state().await != expected {
                     return fail(Errc::InvalidArgument, "The active sign in changed. Check the account again");
                 }
-                let mut process = command.command();
-                track_tokio(&mut process, Owner::Job(format!("{} sign-out", key.harness)))?;
+                let process = command.command();
+                let process = track_tokio(process, Owner::Job(format!("{} sign-out", key.harness)))?;
                 if let Err(error) = omgui_util::exec::run_checked(process).await {
                     return fail(Errc::Io, format!("`{}` failed: {error}", command_line(&command)));
                 }

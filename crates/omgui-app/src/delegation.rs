@@ -1280,7 +1280,7 @@ fn git_command(cwd: &Path, args: &[&str], path: Option<&Path>) -> std::process::
 
 pub fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String> {
     let mut command = git_command(cwd, args, path);
-    track(&mut command, Owner::Job("Delegated session worktree".into())).map_err(|error| format!("worktree_unavailable: {error}"))?;
+    let command = track(&mut command, Owner::Job("Delegated session worktree".into())).map_err(|error| format!("worktree_unavailable: {error}"))?;
     let output = command.output().map_err(|error| format!("worktree_unavailable: {error}"))?;
     if !output.status.success() { return Err(format!("worktree_unavailable: {}", String::from_utf8_lossy(&output.stderr).trim())); }
     String::from_utf8(output.stdout).map_err(|error| format!("worktree_unavailable: {error}"))

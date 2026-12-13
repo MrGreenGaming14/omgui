@@ -10,12 +10,16 @@ fn error(message: impl Into<String>) -> Error {
 }
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
-    track(cmd, Owner::Job("Sandbox checkout".into()))?;
-    checkout_output(cmd)
+    let out = track(cmd, Owner::Job("Sandbox checkout".into()))?.output()?;
+    checked_output(cmd, out)
 }
 
 fn checkout_output(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output()?;
+    checked_output(cmd, out)
+}
+
+fn checked_output(cmd: &Command, out: std::process::Output) -> Result<Vec<u8>> {
     if !out.status.success() {
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
         return Err(error(format!("{} {}: {}", cmd.get_program().to_string_lossy(), args.join(" "), String::from_utf8_lossy(&out.stderr).trim())));
@@ -358,8 +362,8 @@ fn overlay(source: &Path, checkout: &Path) -> Result<()> {
 fn apply_pass(root: &Path, patch: &[u8], check: bool) -> Result<()> {
     let mut command = git(root);
     command.arg("apply").args(check.then_some("--check")).args(["--binary", "-"]);
-    track(&mut command, Owner::Job("Sandbox patch".into()))?;
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = track(&mut command, Owner::Job("Sandbox patch".into()))?.spawn()?;
     std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), patch)?;
     let out = child.wait_with_output()?;
     if !out.status.success() {

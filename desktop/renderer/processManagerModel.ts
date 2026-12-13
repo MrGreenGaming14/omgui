@@ -117,7 +117,7 @@ export function formatLargestWorkload(sample: WorkloadSnapshot): string | null {
   const share = sample.total.memory > 0 && charge <= sample.total.memory
     ? ` (${(100 * charge / sample.total.memory).toFixed(1)}% of shared charge)`
     : '';
-  return `Largest cgroup charge: ${group.label} · ${formatBytes(charge)}${share}`;
+  return `Largest ${sample.total.memoryLimitHits === undefined ? 'cgroup charge' : 'private commit'}: ${group.label} · ${formatBytes(charge)}${share}`;
 }
 
 function reading(bytes: number | null, missing = '—'): string {
@@ -148,7 +148,7 @@ const pressureReasons = {
   scope_changed: 'Cgroup scope changed',
 } satisfies Record<NonNullable<WorkloadPressure['lastReason']>, string>;
 
-export function formatPressureDetails(pressure: WorkloadPressure): string {
+export function formatPressureDetails(pressure: WorkloadPressure, windows = false): string {
   const parts: string[] = [];
   if (pressure.hostHeadroomPct !== null) {
     parts.push(`Host headroom ${pressure.hostHeadroomPct.toFixed(1)}%`);
@@ -159,12 +159,15 @@ export function formatPressureDetails(pressure: WorkloadPressure): string {
   const some = pressure.memorySomeAvg10Pct === null ? '—' : `${pressure.memorySomeAvg10Pct.toFixed(2)}%`;
   const full = pressure.memoryFullAvg10Pct === null ? '—' : `${pressure.memoryFullAvg10Pct.toFixed(2)}%`;
   const scope = pressure.psiScope === null ? 'Memory' : psiLabels[pressure.psiScope];
-  parts.push(`${scope} PSI avg10 · some ${some} · full ${full}`);
+  if (!windows) parts.push(`${scope} PSI avg10 · some ${some} · full ${full}`);
   if (pressure.lastReason !== null) parts.push(`Last transition: ${pressureReasons[pressure.lastReason]}`);
   return parts.join(' · ');
 }
 
 export function formatEventsSummary(usage: WorkloadUsage): string {
+  if (usage.memoryLimitHits !== undefined) {
+    return `Process limit hits: ${usage.taskLimitHits} · Memory limit hits: ${usage.memoryLimitHits}`;
+  }
   return `Task limit hits: ${usage.taskLimitHits} · memory.high events: ${usage.memoryThrottles} · Kernel OOM kills: ${usage.oomKills}`;
 }
 

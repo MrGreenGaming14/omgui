@@ -211,8 +211,9 @@ fn manifest(root: &Path, limits: Limits) -> Result<Manifest> {
 async fn tar(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     let mut command = tokio::process::Command::new("tar");
     command.no_window().args(args).current_dir(dir).kill_on_drop(true);
-    track_tokio(&mut command, Owner::Job("Sandbox archive".into()))?;
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut command = track_tokio(command, Owner::Job("Sandbox archive".into()))?;
+    command.command_mut().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     let feed = async move { stdin.write_all(input).await };
     let (fed, output) = tokio::join!(feed, child.wait_with_output());

@@ -103,7 +103,7 @@ pub struct Sandbox {
 impl Sandbox {
     pub(crate) fn process(provider: &'static str, mut command: Command, mode: WorkspaceMode, teardown: Option<Teardown>) -> Result<Self> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-        track_tokio(&mut command, Owner::Job(format!("Sandbox ({provider})")))?;
+        let mut command = track_tokio(command, Owner::Job(format!("Sandbox ({provider})")))?;
         let mut child = command.spawn()?;
         let channel = Channel { reader: Box::new(child.stdout.take().expect("piped stdout")), writer: Box::new(child.stdin.take().expect("piped stdin")) };
         Ok(Self { channel: Some(channel), mode, child: Some(child), teardown, scratch: None, provider })
@@ -313,12 +313,12 @@ fn docker(program: &Path) -> std::process::Command {
     cmd
 }
 
-async fn bounded_command(mut command: Command, label: &str) -> Result<String> {
-    track_tokio(&mut command, Owner::Job(label.to_owned()))?;
+async fn bounded_command(command: Command, label: &str) -> Result<String> {
+    let command = track_tokio(command, Owner::Job(label.to_owned()))?;
     command_deadline(command, label).await
 }
 
-async fn command_deadline(command: Command, label: &str) -> Result<String> {
+async fn command_deadline(command: impl Into<omgui_util::workload::Tracked>, label: &str) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(5), run_checked(command)).await
         .map_err(|_| Error::new(Errc::Io, format!("{label} did not respond within 5 s")))?
 }
@@ -386,7 +386,7 @@ fn docker_rm_request(program: &Path, endpoint: &str, id: &str) -> std::process::
 
 async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
     let remove = docker_rm_request(program, endpoint, id);
-    if let Err(error) = command_deadline(remove.into(), "Docker container removal").await
+    if let Err(error) = command_deadline(Command::from(remove), "Docker container removal").await
         && !error.msg.contains("No such container")
         && !error.msg.contains("already in progress")
     {
@@ -444,7 +444,7 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             // Creation succeeded but the CLI did not return the documented id;
             // the unique name from the create request is the only handle left.
-            command_deadline(docker_rm_request(&program, &endpoint, &spec.name).into(), "Docker container cleanup").await?;
+            command_deadline(Command::from(docker_rm_request(&program, &endpoint, &spec.name)), "Docker container cleanup").await?;
             return fail(Errc::Protocol, "Docker did not return a container id");
         }
         let mut attach = docker_cmd(&program, &endpoint);
@@ -488,16 +488,19 @@ async fn ssh_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     };
     let cleanup = format!("rm -rf -- {q_dir}");
     let binary = tokio::fs::read(&local_stub).await?;
-    let mut upload = Command::from(remote(format!("umask 077 && mkdir -p -- {q_root} && cat > {q_stub} && chmod 700 -- {q_stub}")));
-    track_tokio(&mut upload, Owner::Job("SSH sandbox upload".into()))?;
-    let mut upload = upload.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
+    let upload = Command::from(remote(format!("umask 077 && mkdir -p -- {q_root} && cat > {q_stub} && chmod 700 -- {q_stub}")));
+    let mut upload = track_tokio(upload, Owner::Job("SSH sandbox upload".into()))?;
+    upload.command_mut().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut upload = upload.spawn()?;
     let written = upload.stdin.take().expect("piped stdin").write_all(&binary).await;
     let output = upload.wait_with_output().await?;
     if !output.status.success() || written.is_err() {
         let _ = Command::from(remote(cleanup)).output().await;
         return fail(Errc::Io, format!("ssh: stub upload failed ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
     }
-    Sandbox::process("ssh", remote(format!("exec {q_stub} {q_root}")).into(), WorkspaceMode::Copied, Some(Teardown::Ssh(remote(cleanup))))
+    let result = Sandbox::process("ssh", remote(format!("exec {q_stub} {q_root}")).into(), WorkspaceMode::Copied, Some(Teardown::Ssh(remote(cleanup.clone()))));
+    if result.is_err() { let _ = Command::from(remote(cleanup)).output().await; }
+    result
 }
 
 fn peers(m: &Machine) -> Option<Vec<(String, Option<String>)>> {

@@ -203,8 +203,8 @@ impl NetdClient {
         let endpoint = pipe::new_endpoint();
         let mut cmd = omgui_util::exec::command(exe, &[], &[], None);
         cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        track_tokio(&mut cmd, Owner::Job("OMGUI network companion".into()))?;
-        let mut cmd = process_wrap::tokio::CommandWrap::from(cmd);
+        let cmd = track_tokio(cmd, Owner::Job("OMGUI network companion".into()))?;
+        let mut cmd = cmd.wrapped();
         #[cfg(windows)]
         omgui_util::exec::job_tree(&mut cmd);
         #[cfg(unix)]

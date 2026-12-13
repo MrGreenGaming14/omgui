@@ -163,7 +163,7 @@ impl OpenSshCli {
         args.extend(port.into_iter().flat_map(|p| ["-p".to_owned(), p.to_string()]));
         let mut command = std::process::Command::new(&self.program);
         command.no_window().arg("-G").args(&args).arg("--").arg(host);
-        track(&mut command, Owner::Job("OpenSSH configuration".into()))?;
+        let command = track(&mut command, Owner::Job("OpenSSH configuration".into()))?;
         let output = command.output();
         let output = output.map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::new(

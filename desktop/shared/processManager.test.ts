@@ -256,3 +256,13 @@ test('rejects malformed workload snapshots and stop tickets', () => {
   assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: 'bad', groupId: '9', label: 'Job'})), /confirmation/);
   assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: validTicket, groupId: '0', label: 'Job'})), /group ID/);
 });
+
+test('Windows job limit notifications survive projection without becoming OOM kills', () => {
+  const total = {...baseUsage, memoryLimitHits: 4, oomKills: 0};
+  const sample = {...baseSnapshot, total, groups: [{...baseSnapshot.groups[0], usage: total}]};
+  const result = parseWorkloadSnapshot(JSON.stringify(sample));
+  assert.equal(result.groups[0].usage.memoryLimitHits, 4);
+  assert.equal(result.total.oomKills, 0);
+  total.memoryLimitHits = -1;
+  assert.throws(() => parseWorkloadSnapshot(JSON.stringify(sample)), TypeError);
+});

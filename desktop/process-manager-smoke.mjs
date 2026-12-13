@@ -32,14 +32,16 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
   await clickButton(contents, 'Add tile', {pane: 'chat'});
   await clickButton(contents, 'Process Manager', 'menu');
   await clickButton(contents, 'Maximize pane', {pane: 'process-manager'});
-  await expectPage(contents, 'a native Process Manager snapshot', ({paneRect, visible}) => {
+  await expectPage(contents, 'a native Process Manager snapshot', ({paneRect, visible}, windows) => {
     const tile = document.querySelector('section[aria-label="Process Manager"]');
     const pressure = tile?.querySelector('section[aria-label="Memory pressure"]');
     return visible(pressure) && paneRect('process-manager')?.width > innerWidth * 0.9 &&
-      pressure.innerText.includes('Kernel OOM kills:') && /Protection (active|unavailable)/.test(tile.innerText) &&
+      (windows ? tile.innerText.includes('Protection active') && tile.innerText.includes('Memory limit hits:') &&
+        tile.innerText.includes('Processes') && !/PSI|memory.high|soft limit|cgroup|Kernel OOM/.test(tile.innerText)
+        : pressure.innerText.includes('Kernel OOM kills:') && /Protection (active|unavailable)/.test(tile.innerText)) &&
       tile.querySelector('section[aria-label="Rust sharing"]')?.innerText.includes('Servers:') &&
       !tile.innerText.includes('Could not read workload usage');
-  });
+  }, process.platform === 'win32');
   // Stop above the shared budget: its charge leader can name a real workload.
   await captureSummary('native', 'Memory pressure');
 
@@ -91,6 +93,15 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
       return visible(tile) && expected.every(text => tile.innerText.includes(text));
     }, readings);
   }
+  const terminal = {...groups[0], canStop: true, owner: {kind: 'terminal', terminalId: '1', label: 'Fixture terminal'},
+    usage: {...groups[0].usage, memoryLimitHits: 2}};
+  await refresh({...shadow, groups: [terminal], largestGroupId: '1', total: terminal.usage,
+    pressure: {...pressure, cgroupHeadroomPct: null, lastReason: null}},
+    'Private commit 2.0 GB · Working set 1.5 GB', '4 processes', 'Memory limit hits: 2');
+  await expectPage(contents, 'Windows terminal controls', ({button}) => {
+    const tile = document.querySelector('section[aria-label="Process Manager"]');
+    return button('Force Stop…', tile) && !button('Pause', tile) && !button('Resume', tile) && !tile.innerText.includes('PSI');
+  });
   await refresh(shadow, 'Hold (shadow mode) · memory pressure would defer launches',
     'Queued: 0', 'Shadow would have deferred: 2', 'Fixture: no trusted workspace', 'Cargo build scripts');
   rust = {...off, state: 'active', reason: 'Fixture: one analyzer shared by two sessions (synthetic)',

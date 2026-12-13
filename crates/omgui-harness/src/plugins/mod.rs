@@ -551,7 +551,7 @@ async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::t
 
     let mut cmd = Command::new(omgui_util::exec::resolve(program));
     cmd.args(args).current_dir(cwd);
-    track_tokio(&mut cmd, Owner::Job("Codex plugin discovery".into()))
+    let mut cmd = track_tokio(cmd, Owner::Job("Codex plugin discovery".into()))
         .map_err(|error| format!("Could not run Codex plugin discovery: {error}"))?;
     match tokio::time::timeout(timeout, omgui_util::exec::output(&mut cmd)).await {
         Err(_) => Err(timed_out.into()),

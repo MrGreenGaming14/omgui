@@ -160,7 +160,7 @@ fn untracked(reserve: bool) -> io::Result<Reservation> {
     let status = pressure_status();
     if status.enforce && status.state == PressureState::Hold { return Err(held()); }
     let mut reserved = UNTRACKED.locked();
-    let current = crate::workload::pressure::linux::current_cgroup();
+    let current = crate::workload::pressure::sampler::current_cgroup();
     let room = unmanaged(current.as_deref(), *reserved)?;
     let need = room.analyzer();
     if status.enforce { room.require(need)?; }
