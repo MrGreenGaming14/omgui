@@ -99,23 +99,47 @@ pub(crate) fn check_version(version: Option<&str>, delegated: bool) -> Result<()
         }
         return Ok(());
     }
-    let unverified = || Error::new(Errc::Unsupported, "Couldn't verify the agy version; delegating tasks to Antigravity needs agy 1.5.25 or newer");
+    let unverified = || Error::new(Errc::Unsupported, format!("Couldn't verify the agy version; delegating tasks to Antigravity needs agy {} or newer", version_text(VERIFIED_MIN)));
     let Some(found) = version.and_then(parse_version) else { return Err(unverified()) };
-    if found < DELEGATION_MIN {
-        return fail(Errc::Unsupported, "Update agy to 1.5.25 or newer to delegate tasks to Antigravity");
+    if found < VERIFIED_MIN {
+        return fail(Errc::Unsupported, format!("Update agy to {} or newer to delegate tasks to Antigravity", version_text(VERIFIED_MIN)));
     }
     Ok(())
 }
 
-const DELEGATION_MIN: (u64, u64, u64) = (1, 5, 25);
-/// Exclusive policy bound. Follow `scripts/agy-probe/README.md` before changing it.
-/// The conversation database needs independent qualification in `usage`.
-pub(crate) const VERIFIED_MAX: (u64, u64, u64) = (1, 6, 0);
+/// The first agy release the delegation policy and the token-usage reader were each verified against.
+pub(crate) const VERIFIED_MIN: (u64, u64, u64) = (1, 5, 25);
+/// Exclusive policy bound: automatic approval and Read-only. Follow `scripts/agy-probe/README.md`; moves only
+/// after its own qualification.
+pub(crate) const POLICY_MAX: (u64, u64, u64) = (1, 6, 0);
+/// Exclusive usage bound: the conversation-database reader. Moves only after that format is qualified on its own.
+pub(crate) const USAGE_MAX: (u64, u64, u64) = (1, 6, 0);
 
-/// Whether agy's version still falls inside the range the auto-approval policy was verified against.
-/// Unverified releases ask for Edits/Full requests; they cannot run a Read-only delegation.
-pub(crate) fn auto_approval_verified(version: Option<&str>) -> bool {
-    version.and_then(parse_version).is_some_and(|found| (DELEGATION_MIN..VERIFIED_MAX).contains(&found))
+/// Whether a version lies in `[VERIFIED_MIN, ceiling)`; each ceiling is evaluated separately.
+fn within(version: &str, ceiling: (u64, u64, u64)) -> bool {
+    parse_version(version).is_some_and(|found| (VERIFIED_MIN..ceiling).contains(&found))
+}
+
+/// Whether agy's version is inside the range the approval policy was verified against. Unverified releases ask
+/// for Edits/Full requests and can't run a Read-only delegation.
+pub(crate) fn policy_verified(version: &str) -> bool {
+    within(version, POLICY_MAX)
+}
+
+/// Whether agy's version writes the conversation database this reader was verified against. Anything else
+/// reports no token usage.
+pub(crate) fn usage_verified(version: &str) -> bool {
+    within(version, USAGE_MAX)
+}
+
+/// `major.minor.patch` for a bound, so the version-gated messages follow the constants.
+fn version_text((major, minor, patch): (u64, u64, u64)) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
+/// The policy range as the refusal text names it: `1.5.25 to below 1.6.0`.
+pub(crate) fn verified_range() -> String {
+    format!("{} to below {}", version_text(VERIFIED_MIN), version_text(POLICY_MAX))
 }
 
 /// Accept stable versions with a known CLI/ACP prefix and optional SemVer build metadata.
@@ -158,14 +182,20 @@ mod version_tests {
         for (version, delegated, automatic) in [
             (None, false, false),
             (Some("1.5.24"), false, false),
+            (Some("1.5.25"), true, true),
+            (Some("1.5.99"), true, true),
+            (Some("1.5.18446744073709551615"), true, true),
             (Some("agy_acp_server_1.5.25+build.7"), true, true),
             (Some(" v1.5.26 "), true, true),
             (Some("1.6.0"), true, false),
+            (Some("1.6.0+build.7"), true, false),
+            (Some("agy_acp_server_1.6.0"), true, false),
             (Some("1.6.1+build"), true, false),
             (Some("2.0.0"), true, false),
         ] {
             assert_eq!(check_version(version, true).is_ok(), delegated, "{version:?}");
-            assert_eq!(auto_approval_verified(version), automatic, "{version:?}");
+            assert_eq!(version.is_some_and(policy_verified), automatic, "{version:?}");
+            assert_eq!(version.is_some_and(usage_verified), automatic, "{version:?}");
         }
     }
 
@@ -174,9 +204,10 @@ mod version_tests {
         for version in [
             "unknown1.5.25", "1.5.025", "01.5.25", "1.05.25", "1.5.25-rc.1", "1.5.25.0",
             "1.5.25+", "1.5.25+build.", "1.5.25+a..b", "1.5.18446744073709551616",
+            "1.6.0-rc.1", "1.6.0-beta.1",
         ] {
             assert!(check_version(Some(version), true).is_err(), "{version}");
-            assert!(!auto_approval_verified(Some(version)), "{version}");
+            assert!(!policy_verified(version) && !usage_verified(version), "{version}");
         }
     }
 }
@@ -198,8 +229,8 @@ impl Antigravity {
     /// The sign-in probe sends no prompt, so it takes no run slot and attaches no guard: it never reads or
     /// writes the shared STOP, cooldown or runs.log. `agy acp --login` is likewise ungated.
     async fn probe(&self) -> crate::kit::rpc::Result<SignInState> {
-        let mut command = CommandSpec::new(&self.program, ["acp"]).command();
-        track_tokio(&mut command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;
+        let command = CommandSpec::new(&self.program, ["acp"]).command();
+        let command = track_tokio(command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;
         let rpc = StdioRpc::spawn(command, DIALECT.framing, Arc::new(StatusProbe))?;
         let query = async {
             rpc.request("initialize", acp::initialize_params(json!({}))).await?;

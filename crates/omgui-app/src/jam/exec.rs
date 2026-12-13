@@ -9,7 +9,6 @@ use omgui_jam::run::{Action, Exec, FaultKind, NodeState, PendingExec, ResolvedIn
 use omgui_jam::USER;
 use omgui_util::exec::NoWindow as _;
 use omgui_util::workload::{Owner, track_tokio};
-use process_wrap::tokio::CommandWrap;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{oneshot, watch};
 
@@ -314,10 +313,12 @@ async fn process(
     #[cfg(windows)]
     if let Some(raw_arg) = invocation.raw_arg() { command.raw_arg(raw_arg); }
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    if let Err(error) = track_tokio(&mut command, Owner::Job(format!("Jam: {label}"))) {
+    let mut command = match track_tokio(command, Owner::Job(format!("Jam: {label}"))) {
+        Ok(tracked) => tracked.wrapped(),
+        Err(error) => {
         return ProcessResult::fault(format!("Could not start program {}: {error}", invocation.display_command()));
-    }
-    let mut command = CommandWrap::from(command);
+        }
+    };
     #[cfg(windows)]
     omgui_util::exec::job_tree(&mut command);
     #[cfg(unix)]

@@ -258,9 +258,9 @@ fn provider_name(id: &str) -> String {
 }
 
 async fn omp(program: &Path, args: &[String], failure: &str) -> Result<String, String> {
-    let mut command = omgui_util::exec::command(program, args, &[], None);
+    let command = omgui_util::exec::command(program, args, &[], None);
     // CLI diagnostics may include credentials from the request or provider response.
-    track_tokio(&mut command, Owner::Job(format!("OMP {} {}", args[0], args[1]))).map_err(|_| failure.to_owned())?;
+    let command = track_tokio(command, Owner::Job(format!("OMP {} {}", args[0], args[1]))).map_err(|_| failure.to_owned())?;
     tokio::time::timeout(Duration::from_secs(30), omgui_util::exec::run_checked(command))
         .await.map_err(|_| failure.to_owned())?.map_err(|_| failure.to_owned())
 }

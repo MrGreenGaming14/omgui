@@ -110,6 +110,8 @@ struct ExportUsage {
     cpu_usec: u64,
     task_limit_hits: u64,
     memory_throttles: u64,
+    #[cfg(windows)]
+    memory_limit_hits: u64,
     oom_kills: u64,
 }
 
@@ -122,6 +124,8 @@ impl From<Usage> for ExportUsage {
             cpu_usec: usage.cpu_usec,
             task_limit_hits: usage.task_limit_hits,
             memory_throttles: usage.memory_throttles,
+            #[cfg(windows)]
+            memory_limit_hits: usage.memory_limit_hits,
             oom_kills: usage.oom_kills,
         }
     }
@@ -353,7 +357,7 @@ fn group_status(group: &Group, session: Option<&SessionMeta>, unique_session: bo
         return (GroupStatus::Paused, "Paused".into());
     }
     if group.usage.tasks == 0 {
-        return (GroupStatus::Exited, "No live tasks".into());
+        return (GroupStatus::Exited, (if cfg!(windows) { "No live processes" } else { "No live tasks" }).into());
     }
     if unique_session
         && let Some(session) = session
@@ -456,7 +460,7 @@ fn build_report(
             let label = group_label(&group.owner, session_meta.and_then(|meta| meta.title.as_deref()));
             let (state, state_detail) = group_status(&group, session_meta, unique_session);
             let active = active_protection && group.usage.tasks > 0;
-            let is_terminal = matches!(group.owner, Owner::Terminal { .. });
+            let is_terminal = !cfg!(windows) && matches!(group.owner, Owner::Terminal { .. });
             let can_interrupt = active
                 && !group.paused
                 && unique_session
@@ -925,6 +929,8 @@ mod tests {
                     cpu_usec: 100_000,
                     task_limit_hits: 0,
                     memory_throttles: 1,
+                    #[cfg(windows)]
+                    memory_limit_hits: 2,
                     oom_kills: 0,
                 },
                 paused: false,
@@ -971,6 +977,8 @@ mod tests {
                 cpu_usec: 650_000,
                 task_limit_hits: 0,
                 memory_throttles: 1,
+                #[cfg(windows)]
+                memory_limit_hits: 2,
                 oom_kills: 0,
             },
             groups,
@@ -1009,7 +1017,7 @@ mod tests {
         assert_eq!(term.label, "Terminal 4: repo");
         assert_eq!(term.state, GroupStatus::Paused);
         assert_eq!(term.state_detail, "Paused");
-        assert!(!term.can_interrupt && !term.can_pause && term.can_resume && term.can_stop);
+        assert!(!term.can_interrupt && !term.can_pause && term.can_resume == !cfg!(windows) && term.can_stop);
 
         let job = &report.groups[2];
         assert_eq!(job.label, "Job: MCP: git");

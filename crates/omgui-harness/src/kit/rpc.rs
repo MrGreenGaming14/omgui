@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(test)]
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
@@ -468,12 +469,12 @@ async fn reap_broken_stream(
 }
 
 impl<F: Framing> StdioRpc<F> {
-    pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
+    pub fn spawn(cmd: impl Into<omgui_util::workload::Tracked>, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
         Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg), |_| true)
     }
 
     /// Bind the reply path before the first incoming frame can be dispatched.
-    pub(crate) fn spawn_bound<I: Inbound>(cmd: Command, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
+    pub(crate) fn spawn_bound<I: Inbound>(cmd: impl Into<omgui_util::workload::Tracked>, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
         Self::start(cmd, framing, |rpc| {
             let inbound = bind(rpc.writer());
             (inbound.clone(), inbound)
@@ -481,17 +482,17 @@ impl<F: Framing> StdioRpc<F> {
     }
 
     pub(crate) fn spawn_with_classifier(
-        cmd: Command, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>,
+        cmd: impl Into<omgui_util::workload::Tracked>, framing: F, inbound: Arc<dyn Inbound>, classify: Classifier<F>,
         keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Result<Self> {
         Self::start(cmd, framing, |_| (inbound, ()), classify, keep_stderr).map(|(rpc, ())| rpc)
     }
 
     fn start<T>(
-        cmd: Command, framing: F, bind: impl FnOnce(&Self) -> (Arc<dyn Inbound>, T), classify: Classifier<F>,
+        cmd: impl Into<omgui_util::workload::Tracked>, framing: F, bind: impl FnOnce(&Self) -> (Arc<dyn Inbound>, T), classify: Classifier<F>,
         keep_stderr: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Result<(Self, T)> {
-        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_filtered(cmd, keep_stderr)?;
+        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_filtered(cmd.into(), keep_stderr)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         let (stdin_failed, stdin_failure) = oneshot::channel();
         let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });

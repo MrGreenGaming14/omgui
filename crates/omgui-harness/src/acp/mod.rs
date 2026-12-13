@@ -125,14 +125,14 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 });
             }
             let info = &init["agentInfo"];
-            let verified_policy = agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(info["version"].as_str());
+            let verified_policy = agy && config.delegated_access.is_some() && info["version"].as_str().is_some_and(antigravity::policy_verified);
             // The app records the original grant. A child downgraded to Ask must
             // not receive a session bearer that can delegate the higher grant.
             let downgraded = agy && config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !verified_policy;
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
                 if read_only && !verified_policy {
-                    return fail(Errc::Unsupported, "target_access_unsupported: read-only Antigravity needs a verified agy release (1.5.25 to below 1.6.0)");
+                    return fail(Errc::Unsupported, format!("target_access_unsupported: read-only Antigravity needs a verified agy release ({})", antigravity::verified_range()));
                 }
                 e.with(|m, w| {
                     let version = info["version"].as_str();

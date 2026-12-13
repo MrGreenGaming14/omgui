@@ -66,6 +66,9 @@ const sortOptions: {value: ProcessSortKey; label: string}[] = [
   {value: 'label', label: 'Name'},
 ];
 
+const windowsSortOptions = sortOptions.map(item => item.value === 'tasks' ? {...item, label: 'Processes'}
+  : item.value === 'memory' ? {...item, label: 'Private commit'} : item);
+
 const ownerFilterOptions: {value: OwnerFilter; label: string}[] = [
   {value: 'all', label: 'All'},
   {value: 'session', label: 'Sessions'},
@@ -167,7 +170,7 @@ function RecentMemory({samples}: {samples: WorkloadMemorySample[]}) {
         )}
       </HStack>
       <Text type="supporting" color="secondary">
-        Highest sampled process RSS per group, not cgroup charge. Classes are measured together. Shared pages may count more than once.
+        Highest sampled resident memory per group. Classes are measured together. Shared pages may count more than once.
       </Text>
       <List density="compact" edge="flush" hasDividers>
         {visible.map(row => (
@@ -386,7 +389,8 @@ export function ProcessManagerTile({
   const activeProtection = sample?.protection.kind === 'active' ? sample.protection : null;
   const totalCpu = sample ? groupCpuPercent(sample, previous, null) : null;
   const pressureSummary = sample ? formatPressureSummary(sample.pressure, sample.admission) : null;
-  const cgroup = sample ? formatCgroupPressure(sample.pressure) : null;
+  const windows = sample?.total.memoryLimitHits !== undefined;
+  const cgroup = sample && !windows ? formatCgroupPressure(sample.pressure) : null;
   const largest = sample && activeProtection ? formatLargestWorkload(sample) : null;
   const memoryFraction =
     activeProtection && activeProtection.limits.memoryMax > 0
@@ -465,9 +469,10 @@ export function ProcessManagerTile({
         />
       )}
 
-      {sample && cgroup && (
+      {sample && (
         <VStack as="section" aria-label="Memory pressure" gap={1}>
-          <Text type="supporting" hasTabularNumbers>{formatPressureDetails(sample.pressure)}</Text>
+          <Text type="supporting" hasTabularNumbers>{formatPressureDetails(sample.pressure, windows)}</Text>
+          {cgroup ? <>
           <Text type="supporting" hasTabularNumbers>Managed cgroup · {cgroup.memory} · {cgroup.swap}</Text>
           <Text type="supporting" hasTabularNumbers
             className={sample.pressure.oomKillCount ? 'process-manager-tone-danger' : undefined}>
@@ -476,6 +481,7 @@ export function ProcessManagerTile({
           <Text type="supporting" color="secondary">
             PSI measures time stalled on memory, not memory usage. Kernel OOM counts do not include userspace kills.
           </Text>
+          </> : <Text type="supporting" color="secondary">Windows reports available RAM and low-memory notifications.</Text>}
         </VStack>
       )}
 
@@ -497,10 +503,10 @@ export function ProcessManagerTile({
           </Text>
           {largest && <Text weight="semibold" hasTabularNumbers wordBreak="break-word">{largest}</Text>}
           <Text type="supporting" hasTabularNumbers>
-            {sample.groups.length} {sample.groups.length === 1 ? 'workload' : 'workloads'} · Tasks{' '}
+            {sample.groups.length} {sample.groups.length === 1 ? 'workload' : 'workloads'} · {windows ? 'Processes' : 'Tasks'}{' '}
             {sample.total.tasks} / {activeProtection.limits.tasks} · CPU {formatCpuPercent(totalCpu)} /{' '}
-            {activeProtection.limits.cpuPercent}% · Charged memory {formatBytes(sample.total.memory)} (soft limit{' '}
-            {formatBytes(activeProtection.limits.memoryHigh)}, adaptive safety limit {formatBytes(activeProtection.limits.memoryMax)})
+            {windows && !activeProtection.limits.cpuPercent ? 'cap unavailable' : `${activeProtection.limits.cpuPercent}%`} · {windows ? `Private commit ${formatBytes(sample.total.memory)} (hard limit ${formatBytes(activeProtection.limits.memoryMax)})` : <>Charged memory {formatBytes(sample.total.memory)} (soft limit{' '}
+            {formatBytes(activeProtection.limits.memoryHigh)}, adaptive safety limit {formatBytes(activeProtection.limits.memoryMax)})</>}
           </Text>
           {activeProtection.limits.memoryMax > 0 && (
             <ProgressBar
@@ -511,10 +517,11 @@ export function ProcessManagerTile({
               variant={memoryFraction >= 0.9 ? 'error' : memoryFraction >= 0.7 ? 'warning' : 'neutral'}
             />
           )}
-          <Text type="supporting" hasTabularNumbers color="secondary">Task limit hits: {sample.total.taskLimitHits}</Text>
+          <Text type="supporting" hasTabularNumbers color="secondary">{windows ? formatEventsSummary(sample.total) : `Task limit hits: ${sample.total.taskLimitHits}`}</Text>
           <Text type="supporting" color="secondary">
-            CPU is measured between samples; 100% is one core. Tasks include threads.
-            Charged memory includes cache. Anonymous resident memory is not total RSS.
+            CPU is measured between samples; 100% is one core. {' '}
+            {windows ? 'Processes exclude threads. Working sets can include shared pages. Limit notifications are best effort.'
+              : 'Tasks include threads. Charged memory includes cache. Anonymous resident memory is not total RSS.'}
           </Text>
         </VStack>
       )}
@@ -548,7 +555,7 @@ export function ProcessManagerTile({
                 label="Sort by"
                 size="sm"
                 value={sortBy}
-                options={sortOptions}
+                options={windows ? windowsSortOptions : sortOptions}
                 onChange={value => {
                   if (
                     value === 'cpu' ||
@@ -601,8 +608,8 @@ export function ProcessManagerTile({
                       <VStack gap={0.5}>
                         <Text type="supporting" color="secondary" hasTabularNumbers>
                           Group #{group.id} · {ownerKindLabel(group.owner)} · {group.usage.tasks}{' '}
-                          {group.usage.tasks === 1 ? 'task' : 'tasks'} · CPU {formatCpuPercent(cpuPercent)} · Charged memory{' '}
-                          {formatBytes(group.usage.memory)} · Anonymous resident {formatBytes(group.usage.resident)}
+                          {windows ? (group.usage.tasks === 1 ? 'process' : 'processes') : (group.usage.tasks === 1 ? 'task' : 'tasks')} · CPU {formatCpuPercent(cpuPercent)} · {windows ? 'Private commit' : 'Charged memory'}{' '}
+                          {formatBytes(group.usage.memory)} · {windows ? 'Working set' : 'Anonymous resident'} {formatBytes(group.usage.resident)}
                         </Text>
                         <Text
                           type="supporting"
@@ -625,7 +632,7 @@ export function ProcessManagerTile({
                             onClick={() => handleInterrupt(group)}
                           />
                         )}
-                        {group.owner.kind === 'terminal' && (
+                        {!windows && group.owner.kind === 'terminal' && (
                           <Button
                             label={group.paused ? 'Resume' : 'Pause'}
                             size="sm"

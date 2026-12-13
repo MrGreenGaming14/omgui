@@ -81,6 +81,7 @@ function restartTileScript(env, scriptPath) {
 }
 
 async function childRun(name, executable, args, env, timeout, {processGroup = false} = {}) {
+  if (process.platform === 'win32') processGroup = false;
   const child = spawn(executable, args, {cwd: desktop, env, stdio: 'inherit', detached: processGroup});
   const stop = () => {
     if (!processGroup) return child.kill('SIGKILL');
@@ -110,7 +111,8 @@ async function childRun(name, executable, args, env, timeout, {processGroup = fa
 const shellQuote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
 async function launch() {
-  assert.equal(process.platform, 'linux', 'The isolated desktop smoke uses Linux (run under Xvfb)');
+  const windows = process.platform === 'win32' && (processManagerOnly || sessionActivityOnly);
+  if (!windows) assert.equal(process.platform, 'linux', 'This isolated desktop smoke uses Linux (run under Xvfb)');
   // The installed distribution is a prerequisite; requiring Electron's npm
   // entry instead could download it when the local binary is missing.
   const electronPackage = dirname(require.resolve('electron'));
@@ -139,6 +141,11 @@ async function launch() {
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
       DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
     };
+    if (windows) Object.assign(env, {
+      SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: '.EXE;.CMD',
+      USERPROFILE: env.HOME, APPDATA: env.XDG_CONFIG_HOME, LOCALAPPDATA: env.XDG_DATA_HOME,
+      TEMP: env.TMPDIR, TMP: env.TMPDIR, PI_CODING_AGENT_DIR: join(root, 'omp-agent'),
+    });
     for (const key of ['DISPLAY', 'XAUTHORITY', 'LANG', 'LC_ALL']) {
       if (process.env[key]) env[key] = process.env[key];
     }
@@ -266,7 +273,9 @@ async function launch() {
 esac
 exec ${shellQuote(resolve(realOmp))} "$@"\n`
       : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`;
-    await Promise.all([
+    if (windows) {
+      await writeFile(join(env.PATH, `${harness}.cmd`), `@"${process.execPath}" "${fixture}" %*\r\n`);
+    } else await Promise.all([
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
@@ -2591,6 +2600,8 @@ async function exerciseSandboxProviders(window, dialog) {
 
 function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
+  // A covered smoke window still needs visibility events and animation frames.
+  if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
   let transcriptReads = 0;
   const activityTimelineReads = [];
   if (streamingOnly || sessionActivityOnly) {

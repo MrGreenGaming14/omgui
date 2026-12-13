@@ -8,9 +8,13 @@ use tokio::sync::mpsc;
 mod identity;
 use futures::future::BoxFuture;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
-use omgui_util::exec::{NoWindow, retry_busy, tree};
+use omgui_util::exec::{NoWindow, retry_busy};
+#[cfg(windows)]
+use omgui_util::exec::job_tree as tree;
+#[cfg(not(windows))]
+use omgui_util::exec::tree;
 use omgui_util::workload::{AnalyzerReservation, track_analyzer};
-use process_wrap::tokio::{ChildWrapper, CommandWrap};
+use process_wrap::tokio::ChildWrapper;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -121,8 +125,8 @@ impl OmpLspMux {
         cmd.no_window().arg("__omp_worker_daemon").current_dir(dir.path())
             .env("OMP_DAEMON_DIR", dir.path()).env_remove("OMP_DAEMON_TCP").env_remove("OMP_DAEMON_RESUME")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-        let memory = track_analyzer(&mut cmd)?;
-        let mut cmd = CommandWrap::from(cmd);
+        let (cmd, memory) = track_analyzer(cmd)?;
+        let mut cmd = cmd.wrapped();
         tree(&mut cmd);
         let child = retry_busy(|| cmd.spawn()).context("starting OMP LSP mux")?;
         let mut worker = Worker { child, _runtime: dir, _memory: memory, _verified: file };

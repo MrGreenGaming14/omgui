@@ -709,7 +709,7 @@ async fn migrate_legacy_data(data_dir: String) -> Result<()> {
 #[napi]
 fn init_workload() -> Option<String> {
     match omgui_util::workload::init() {
-        omgui_util::workload::Protection::Unavailable(reason) if cfg!(target_os = "linux") => Some(reason),
+        omgui_util::workload::Protection::Unavailable(reason) if cfg!(any(windows, target_os = "linux")) => Some(reason),
         _ => None,
     }
 }

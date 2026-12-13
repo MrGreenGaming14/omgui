@@ -121,26 +121,26 @@ impl PressureStatus {
 /// Start the sampler on first use and return the latest pressure decision. In shadow
 /// mode the state is still evaluated, but callers must not use it to queue launches.
 pub fn pressure_status() -> PressureStatus {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         use crate::LockExt;
-        static STATUS: LazyLock<std::sync::Mutex<PressureStatus>> = LazyLock::new(|| linux::start(&STATUS));
+        static STATUS: LazyLock<std::sync::Mutex<PressureStatus>> = LazyLock::new(|| sampler::start(&STATUS));
         *STATUS.locked()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         static STATUS: LazyLock<PressureStatus> = LazyLock::new(|| PressureStatus::new(false));
         *STATUS
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(super) mod linux {
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) mod sampler {
     use super::*;
     use crate::LockExt;
+    #[cfg(target_os = "linux")]
+    use std::{fs, path::{Component, Path, PathBuf}};
     use std::{
-        fs,
-        path::{Component, Path, PathBuf},
         sync::Mutex,
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -148,17 +148,30 @@ pub(super) mod linux {
 
     const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
     const MAX_SAMPLE_GAP: Duration = Duration::from_secs(2);
+    #[cfg(target_os = "linux")]
     const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 
     pub(super) fn start(shared: &'static LazyLock<Mutex<PressureStatus>>) -> Mutex<PressureStatus> {
         let start = Instant::now();
+        #[cfg(target_os = "linux")]
         let current = current_cgroup();
         // Shadow reports admission pressure but does not adapt kernel limits or block starts.
         let enforce = std::env::var_os("OMGUI_PRESSURE_MODE").is_none_or(|mode| mode != "shadow");
         let mut machine = Machine::new(enforce);
-        let (short, index_short) = super::super::platform::budget::sample(enforce, current.as_deref());
-        machine.update(Duration::ZERO, unix_ms(), read_signals(current.as_deref()), short);
-        super::super::platform::budget::publish(machine.status, index_short);
+        let sample = move |machine: &mut Machine, elapsed| {
+            #[cfg(target_os = "linux")]
+            {
+                let (short, index_short) = super::super::platform::budget::sample(enforce, current.as_deref());
+                machine.update(elapsed, unix_ms(), read_signals(current.as_deref()), short);
+                super::super::platform::budget::publish(machine.status, index_short);
+            }
+            #[cfg(windows)]
+            {
+                let (signals, short) = super::super::platform::pressure();
+                machine.update(elapsed, unix_ms(), signals, short);
+            }
+        };
+        sample(&mut machine, Duration::ZERO);
         let initial = machine.status;
         // A thread creation failure leaves admission permissive and marks the sampler unavailable.
         match thread::Builder::new().name("omgui-pressure".into()).spawn(move || {
@@ -166,11 +179,12 @@ pub(super) mod linux {
             loop {
                 thread::sleep(SAMPLE_INTERVAL.saturating_sub(last.elapsed()));
                 last = Instant::now();
-                let (short, index_short) = super::super::platform::budget::sample(enforce, current.as_deref());
-                machine.update(last.duration_since(start), unix_ms(), read_signals(current.as_deref()), short);
-                super::super::platform::budget::publish(machine.status, index_short);
+                sample(&mut machine, last.duration_since(start));
                 *shared.locked() = machine.status;
+                #[cfg(target_os = "linux")]
                 super::super::platform::history::sample(unix_ms());
+                #[cfg(windows)]
+                let _ = super::super::platform::snapshot();
             }
         }) {
             Ok(_) => Mutex::new(initial),
@@ -182,17 +196,20 @@ pub(super) mod linux {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::workload) fn current_cgroup() -> Option<PathBuf> {
         let text = fs::read_to_string("/proc/self/cgroup").ok()?;
         unified_cgroup(&text)
     }
 
+    #[cfg(target_os = "linux")]
     fn unified_cgroup(text: &str) -> Option<PathBuf> {
         let relative = Path::new(text.lines().find_map(|line| line.strip_prefix("0::/"))?);
         relative.components().all(|component| matches!(component, Component::Normal(_)))
             .then(|| Path::new(CGROUP_MOUNT).join(relative))
     }
 
+    #[cfg(target_os = "linux")]
     fn read_signals(current: Option<&Path>) -> PressureSignals {
         let mut signals = PressureSignals::default();
         if let Ok(text) = fs::read_to_string("/proc/pressure/memory") {
@@ -226,10 +243,12 @@ pub(super) mod linux {
         signals
     }
 
+    #[cfg(target_os = "linux")]
     fn read_number(root: &Path, file: &str) -> Option<u64> {
         fs::read_to_string(root.join(file)).ok()?.trim().parse().ok()
     }
 
+    #[cfg(target_os = "linux")]
     fn read_psi(text: &str, signals: &mut PressureReadings) {
         for line in text.lines() {
             let mut words = line.split_ascii_whitespace();
@@ -243,6 +262,7 @@ pub(super) mod linux {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn field(text: &str, key: &str) -> Option<u64> {
         text.lines().find_map(|line| {
             let mut words = line.split_ascii_whitespace();
@@ -250,6 +270,7 @@ pub(super) mod linux {
         })
     }
 
+    #[cfg(target_os = "linux")]
     fn meminfo_headroom(text: &str) -> Option<f64> {
         let total = field(text, "MemTotal:")?;
         let available = field(text, "MemAvailable:")?;
@@ -695,6 +716,7 @@ pub(super) mod linux {
         }
 
         #[test]
+        #[cfg(target_os = "linux")]
         fn parses_kernel_units_and_keeps_absent_fields_unavailable() {
             let mut values = PressureReadings::default();
             read_psi("some avg10=5.00 avg60=4.00 total=100\nfull avg10=NaN avg60=0.00 total=0\n", &mut values);

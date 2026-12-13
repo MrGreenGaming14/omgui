@@ -756,7 +756,9 @@ impl RpcClient {
         let (events, rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
         let audio = broadcast::Sender::new(AUDIO_CAPACITY);
-        let mut command = opts.command();
+        let command = opts.command();
+        #[cfg(unix)]
+        let mut command = command;
         #[cfg(unix)]
         let private = opts.jam_extension.as_deref()
             .and_then(|path| super::jam::inherit(&mut command, path).ok());
@@ -780,7 +782,7 @@ impl RpcClient {
             launcher_exited: Mutex::new(launcher_exited),
         };
         let owner = if opts.ctx.session_id.is_empty() { Owner::Job("OMP RPC".into()) } else { Owner::Session(opts.ctx.session_id.clone()) };
-        track_tokio(&mut command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
+        let command = track_tokio(command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
         let rpc = StdioRpc::spawn_with_classifier(command, OmpFrames::default(), Arc::new(inbound), OmpFrames::classify_with_pending, keep_stderr)
             .map_err(|error| fail("spawn", error))?;
         let ready = match tokio::time::timeout(opts.ready_timeout, async {

@@ -44,7 +44,7 @@ impl OmpLaunch {
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
-        track(&mut command, Owner::Job("OMP config path".into())).context("enrolling OMP config path")?;
+        let command = track(&mut command, Owner::Job("OMP config path".into())).context("enrolling OMP config path")?;
         let out = command.output().with_context(|| format!("running {} config path", executable.display()))?;
         let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if !out.status.success() || dir.is_empty() {
