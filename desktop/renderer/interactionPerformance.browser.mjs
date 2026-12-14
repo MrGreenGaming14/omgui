@@ -1,4 +1,5 @@
-// Run from desktop with: xvfb-run -a node renderer/interactionPerformance.browser.mjs
+// Behavioral checks for frame coalescing, visibility and edits, not a timing benchmark.
+// From desktop: xvfb-run -a node renderer/interactionPerformance.browser.mjs [workspace transcript remote roles workflows detached editors]
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
@@ -13,15 +14,38 @@ if (process.versions.electron) {
   app.setPath('userData', join(dirname(file), 'electron'));
   app.disableHardwareAcceleration();
   void app.whenReady().then(async () => {
-    const window = new BrowserWindow({width: 1200, height: 850});
-    await window.loadFile(file);
-    const run = source => window.webContents.executeJavaScript(source);
+    const scenarios = {workspace, transcript, remote, roles, workflows, detached, editors};
+    let previous;
+    const selected = process.argv.slice(process.argv.indexOf(fileURLToPath(import.meta.url)) + 1, -1);
+    for (const name of selected.length ? selected : Object.keys(scenarios)) {
+      assert.ok(Object.hasOwn(scenarios, name), `Unknown interaction scenario: ${name}`);
+      // A late visibility event after hide/show must not suspend the next scenario's frames.
+      const window = new BrowserWindow({width: 1200, height: 850});
+      previous?.destroy();
+      previous = window;
+      await window.loadFile(file);
+      const run = async source => {
+        try {
+          return await window.webContents.executeJavaScript(source);
+        } catch (error) {
+          throw new Error(`${name}: ${source}`, {cause: error});
+        }
+      };
+      await scenarios[name](run, window);
+      console.log(`Passed: ${name}`);
+    }
+    app.quit();
+  }).catch(error => {
+    console.error(error);
+    app.exit(1);
+  });
+
+  async function workspace(run, window) {
     const mouse = (type, x, y) => window.webContents.sendInputEvent({type, x, y, button: 'left', clickCount: 1});
     const separator = '[role=separator]';
     await run(`until(() => $('${separator}') && $('[aria-label="Zoom level"]'))`);
 
-    let [x, y] = await run(`point('${separator}')`);
-    const initial = await run(`value('${separator}')`);
+    let [x, y, initial] = await run(`[...point('${separator}'), value('${separator}')]`);
     mouse('mouseDown', x, y);
     await run('until(() => pointerId !== 0)');
     assert.equal(await run(`edit(() => {
@@ -33,12 +57,12 @@ if (process.versions.electron) {
     assert.equal(await run('saved.length'), 0, 'previewing a drag does not persist it');
     mouse('mouseUp', x + 95, y);
     await run('until(() => saved.length === 1)');
-    const committed = await run(`value('${separator}')`);
-    assert.equal(Number(committed), await run(`Math.round(100 * saved[0].root.ratio)`));
+    const [committed, persisted] = await run(`[value('${separator}'), Math.round(100 * saved[0].root.ratio)]`);
+    assert.equal(Number(committed), persisted);
     assert.ok(Number(committed) > Number(initial) + 6, 'capture commits the final, off-handle pointer position');
 
-    [x, y] = await run(`point('${separator}')`);
-    const lastPress = await run('presses');
+    let lastPress;
+    [x, y, lastPress] = await run(`[...point('${separator}'), presses]`);
     mouse('mouseDown', x, y);
     await run(`until(() => presses > ${lastPress})`);
     await run(`edit(() => {
@@ -47,8 +71,8 @@ if (process.versions.electron) {
     })`);
     mouse('mouseUp', x - 100, y);
     await run('settle()');
-    assert.equal(await run(`value('${separator}')`), committed, 'cancel discards an unpainted preview');
-    assert.equal(await run('saved.length'), 1, 'cancel does not persist a ratio');
+    assert.deepEqual(await run(`[value('${separator}'), saved.length]`), [committed, 1],
+      'cancel discards the unpainted preview without persisting a new ratio');
 
     await run(`edit(() => key('.jam-graph-viewport', '0'))`);
     assert.equal(await run('zoom()'), '100%');
@@ -64,14 +88,13 @@ if (process.versions.electron) {
     assert.equal(await run('zoom()'), '153%', 'keyboard zoom starts from the complete wheel burst');
 
     const canvas = '.jam-graph-viewport';
-    [x, y] = await run(`(() => {
+    let origin;
+    [x, y, origin, lastPress] = await run(`(() => {
       const rect = $('${canvas}').getBoundingClientRect();
-      return [Math.round(rect.right - 20), Math.round(rect.bottom - 60)];
+      return [Math.round(rect.right - 20), Math.round(rect.bottom - 60), cameraX(), presses];
     })()`);
-    const origin = await run('cameraX()');
-    const beforePan = await run('presses');
     mouse('mouseDown', x, y);
-    await run(`until(() => presses > ${beforePan})`);
+    await run(`until(() => presses > ${lastPress})`);
     assert.deepEqual(await run(`edit(() => {
       pointer('pointermove', '${canvas}', ${x - 20}, ${y});
       pointer('pointermove', '${canvas}', ${x - 30}, ${y});
@@ -83,17 +106,15 @@ if (process.versions.electron) {
 
     const node = '[data-node-id=first]';
     await run(`edit(() => key('.jam-graph-viewport', '0'))`);
-    [x, y] = await run(`point('${node}')`);
-    const beforeNodePress = await run('presses');
+    [x, y, lastPress] = await run(`[...point('${node}'), presses]`);
     mouse('mouseDown', x, y);
-    await run(`until(() => presses > ${beforeNodePress})`);
+    await run(`until(() => presses > ${lastPress})`);
     await run(`edit(() => pointer('pointermove', '${node}', ${x + 5}, ${y + 6}))`);
     mouse('mouseUp', x + 60, y + 24);
     await run('until(() => actions.length === 1)');
-    const position = await run('actions[0].position');
-    const expected = await run('expectedPlacement(60, 24)');
+    const [position, expected, selected] = await run(`[actions[0].position, expectedPlacement(60, 24), $('${node}').getAttribute('aria-pressed')]`);
     assert.ok(position.every((value, i) => Math.abs(value - expected[i]) < 1e-6), 'node placement uses pointerup, not the last frame');
-    assert.equal(await run(`$('${node}').getAttribute('aria-pressed')`), 'false', 'a drag does not select the node');
+    assert.equal(selected, 'false', 'a drag does not select the node');
 
     await run(`edit(() => { key('.jam-graph-viewport', '+'); })`);
     await run(`edit(() => tab('Notes').click())`);
@@ -120,7 +141,9 @@ if (process.versions.electron) {
     await run(`edit(() => tab('Notes').click())`);
     await run('settle()');
     assert.equal(await run(`$('[aria-label="Project notes"] textarea').value`), 'unsaved notes', 'tab changes cannot reload over an unsaved note');
+  }
 
+  async function transcript(run, window) {
     const reveal = await run(`(() => {
       const output = Array.from({length: 20}, (_, n) => 'line ' + n).join('\\n');
       showPreview(output);
@@ -207,20 +230,20 @@ if (process.versions.electron) {
     assert.ok(await run(`call(0).scrollWidth === call(0).clientWidth && call(0).scrollHeight > call(0).clientHeight
       && call(0).textContent === 'x'.repeat(5000)`), 'long unbroken results wrap without a second disclosure');
 
-    await run(`showMessages('irc', 'irc'); settle()`);
-    assert.deepEqual(await run('visibleIrc()'), ['Message 2'], 'only the latest IRC body is visible in loaded history');
-    await run(`showMessages('irc', 'irc', 'irc'); settle()`);
-    assert.deepEqual(await run('visibleIrc()'), ['Message 3'], 'a new IRC message folds its predecessor');
-    await run(`showMessages('irc', 'irc', 'irc', 'assistant'); settle()`);
-    assert.deepEqual(await run('visibleIrc()'), [], 'an assistant response folds the last IRC message');
-    await run(`$('.transcript-irc button').click(); settle()`);
-    assert.deepEqual(await run('visibleIrc()'), ['Message 1'], 'older messages can be opened individually');
-    await run(`$('.transcript-irc button').click(); settle()`);
-    assert.deepEqual(await run('visibleIrc()'), []);
-    await run(`showMessages('jam', 'irc', 'jam'); settle()`);
-    assert.deepEqual(await run('visibleIrc()'), ['Message 3'], 'Jam pings fold like IRC messages');
-    await run(`showMessages('jam', 'irc', 'jam', 'user'); settle()`);
-    assert.deepEqual(await run('visibleIrc()'), [], 'a newer message folds the last Jam ping');
+    const messages = await run(`(async () => {
+      const states = [];
+      const record = async () => { await settle(); states.push(visibleIrc()); };
+      showMessages('irc', 'irc'); await record();
+      showMessages('irc', 'irc', 'irc'); await record();
+      showMessages('irc', 'irc', 'irc', 'assistant'); await record();
+      $('.transcript-irc button').click(); await record();
+      $('.transcript-irc button').click(); await record();
+      showMessages('jam', 'irc', 'jam'); await record();
+      showMessages('jam', 'irc', 'jam', 'user'); await record();
+      return states;
+    })()`);
+    assert.deepEqual(messages, [['Message 2'], ['Message 3'], [], ['Message 1'], [], ['Message 3'], []],
+      'only the newest IRC or Jam notice expands automatically; older messages toggle independently');
 
     await run(`showComposer('ultrathink ' + 'a line of text\\n'.repeat(24)); settle()`);
     const sizes = await run(`(() => {
@@ -234,7 +257,9 @@ if (process.versions.electron) {
     const offsets = await run(`[$('.composer-input').scrollTop, $('.composer-keyword-mirror').scrollTop]`);
     assert.ok(offsets[0] > 0);
     assert.equal(offsets[0], offsets[1], 'highlighted text follows native textarea scrolling');
+  }
 
+  async function remote(run) {
     await run(`remoteViews('panel', 'screen'); settle()`);
     assert.equal(await run('peerReads'), 1, 'two panes join the same pending read');
     await run(`initialPeers.resolve(peerSnapshot()); until(() => $('#screen textarea'))`);
@@ -245,8 +270,9 @@ if (process.versions.electron) {
     await run(`send.reject(Error('refused')); remoteViews('screen'); until(() => $('#screen [role=alert]'))`);
     assert.equal(await run(`$('#screen textarea').value`), 'keep me', 'a refused send retains the draft');
     await run(`remoteButton('Send').click(); send.resolve(); until(() => !$('#screen textarea').value)`);
-    assert.deepEqual(await run('sent'), [['1', 'keep me'], ['1', 'keep me']], 'only explicit presses send');
-    assert.equal(await run(`remoteButton('Close').getAttribute('aria-disabled')`), null, 'the send settled');
+    const [sent, disabled] = await run(`[sent, remoteButton('Close').getAttribute('aria-disabled')]`);
+    assert.deepEqual(sent, [['1', 'keep me'], ['1', 'keep me']], 'only explicit presses send');
+    assert.equal(disabled, null, 'the send settled');
 
     await run(`window.late = Promise.withResolvers(); remoteViews('screen', 'panel'); until(() => $('#panel button'))`);
     await run(`peerScreen = {kind:'folder', id:'2', folder:'shared', entries:[], path:'', canWrite:true,
@@ -267,9 +293,12 @@ if (process.versions.electron) {
     await run(`edit(() => type('#shell textarea', 'next')); remoteButton('Run command').click();
       remoteButton('beta · shell').click(); settle()`);
     await run(`edit(() => type('#shell textarea', 'next')); write.resolve(); settle()`);
-    assert.equal(await run(`$('#shell textarea').value`), 'next', 'even an identical edit on another shell survives');
-    assert.deepEqual(await run('commands'), [['1', 'first'], ['1', 'next']]);
+    const [draft, commands] = await run(`[$('#shell textarea').value, commands]`);
+    assert.equal(draft, 'next', 'even an identical edit on another shell survives');
+    assert.deepEqual(commands, [['1', 'first'], ['1', 'next']]);
+  }
 
+  async function roles(run) {
     await run(`roles('tile', 'dialog'); until(() => $('#tile textarea') && $('#dialog textarea'))`);
     assert.equal(await run('roleReads'), 1);
     await run(`edit(() => type('#tile textarea', 'test/large')); roles('dialog');
@@ -278,8 +307,9 @@ if (process.versions.electron) {
     await run(`roles('tile'); settle()`);
     assert.equal(await run(`$('#tile textarea').value`), 'test/large');
     await run(`remoteButton('Save model role').click(); until(() => $('#tile [role=alert]'))`);
-    assert.deepEqual(await run('role.fallbacks'), ['test/new'], 'waking a dirty editor cannot authorize overwriting a sibling save');
-    assert.equal(await run(`$('#tile textarea').value`), 'test/large', 'conflict preserves the local candidate');
+    const [fallbacks, candidate] = await run(`[role.fallbacks, $('#tile textarea').value]`);
+    assert.deepEqual(fallbacks, ['test/new'], 'waking a dirty editor cannot authorize overwriting a sibling save');
+    assert.equal(candidate, 'test/large', 'conflict preserves the local candidate');
     await run(`remoteButton('Refresh').click(); until(() => $('#tile label:last-of-type textarea').value === 'test/new')`);
     await run(`edit(() => type('#tile textarea', 'test/large')); remoteButton('Save model role').click();
       until(() => $('#tile [role=status]')?.textContent === 'Model role saved.')`);
@@ -298,21 +328,25 @@ if (process.versions.electron) {
     assert.equal(await run(`remoteButton('Save model role').matches(':disabled,[aria-disabled=true]')`), false);
     await run(`remoteButton('Save model role').click(); until(() => $('#tile select')?.value === 'FRESH')`);
     assert.equal(await run(`$('#tile textarea').value`), 'test/fresh');
+  }
 
+  async function editWithoutCatalog(run, text) {
+    assert.equal(await run(`edit(() => type('#preview textarea', 'unsaved')); $('#preview input[list]').list.options.length`), 0);
+    await run(`$('#preview input[list]').focus(); until(() => $('#preview input[list]').list.options.length === 2)`);
+    assert.deepEqual(await run(`[$('#preview textarea').value, Array.from($('#preview input[list]').list.options, option => option.value)]`),
+      ['unsaved', ['@default', 'example:model']], 'loading suggestions preserves the draft');
+    const [reads, draft, selectors] = await run(`window.selectorReads = 0;
+      edit(() => type('#preview input[list]', '@default, example:model'));
+      edit(() => type('#preview textarea', ${JSON.stringify(text)}));
+      [selectorReads, $('#preview textarea').value, $('#preview input[list]').value]`);
+    assert.equal(reads, 0, 'draft edits must not revisit unchanged selector rows');
+    assert.equal(draft, text);
+    assert.equal(selectors, '@default, example:model');
+  }
+
+  async function workflows(run, window) {
     await run(`workflows('first'); until(() => remoteButton('Edit RAW') && agentReads > 0)`);
-    const editWithoutCatalog = async text => {
-      assert.equal(await run(`edit(() => type('#preview textarea', 'unsaved')); $('#preview input[list]').list.options.length`), 0);
-      await run(`$('#preview input[list]').focus(); until(() => $('#preview input[list]').list.options.length === 2)`);
-      assert.equal(await run(`$('#preview textarea').value`), 'unsaved');
-      assert.deepEqual(await run(`Array.from($('#preview input[list]').list.options, option => option.value)`), ['@default', 'example:model']);
-      assert.equal(await run(`window.selectorReads = 0;
-        edit(() => type('#preview input[list]', '@default, example:model'));
-        edit(() => type('#preview textarea', '${text}')); selectorReads`), 0,
-        'draft edits must not revisit unchanged selector rows');
-      assert.equal(await run(`$('#preview textarea').value`), text);
-      assert.equal(await run(`$('#preview input[list]').value`), '@default, example:model');
-    };
-    await editWithoutCatalog('workflow notes');
+    await editWithoutCatalog(run, 'workflow notes');
     for (let i = 0; i < 2; i++) {
       await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea[rows]'))`);
       await run(`remoteButton('Edit ROUTE').click(); until(() => $('#preview select'))`);
@@ -351,8 +385,7 @@ if (process.versions.electron) {
     assert.match(routing, /missing \(disabled or unavailable\)/);
     assert.match(routing, /off \(disabled or unavailable\)/);
     await run(`workflows('slow'); until(() => $('#preview').innerText.includes('slow'))`);
-    assert.doesNotMatch(await run(`$('#preview').innerText`), /stale|replacement/);
-    assert.doesNotMatch(await run(`$('#preview').innerText`), /missing \(disabled or unavailable\)/);
+    assert.doesNotMatch(await run(`$('#preview').innerText`), /stale|replacement|missing \(disabled or unavailable\)/);
     await run(`window.child = open('about:blank'); child.opener = null; child.document.body.append($('#preview'));
       window.nextListing = Promise.withResolvers(); until(() => !child.document.hidden)`);
     const popup = BrowserWindow.getAllWindows().find(other => other !== window);
@@ -380,15 +413,18 @@ if (process.versions.electron) {
     await run(`pendingSave.resolve({revision:'saved', workflows:[savedWorkflow]})`);
     window.show();
     await run(`until(() => $('#preview').innerText.includes('Workflow saved.'))`);
-    assert.equal(await run(`$('#preview textarea').value`), 'keep my draft');
-    assert.deepEqual(await run('savedWorkflow.rules.routing'), [{agent:'missing', note:'Keep this note'}]);
-    assert.deepEqual(await run('savedWorkflow.rules.allowed'), ['missing']);
-    assert.deepEqual(await run('savedWorkflow.rules.disallowed'), ['retire']);
-    assert.equal(await run('savedWorkflow.rules.description'), 'latest description');
+    const [draft, rules] = await run(`[$('#preview textarea').value, savedWorkflow.rules]`);
+    assert.equal(draft, 'keep my draft');
+    assert.deepEqual(rules.routing, [{agent:'missing', note:'Keep this note'}]);
+    assert.deepEqual(rules.allowed, ['missing']);
+    assert.deepEqual(rules.disallowed, ['retire']);
+    assert.equal(rules.description, 'latest description');
+  }
 
-    await run(`modelClock(); editors(); until(() => remoteButton('Edit scout') && $('#preview input[type=search]'))`);
+  async function detached(run, window) {
+    await run(`setupEditors(); showEditors(); until(() => remoteButton('Edit scout') && $('#preview input[type=search]'))`);
     await run(`remoteButton('Edit scout').click(); until(() => $('#preview textarea')?.value === 'original')`);
-    await editWithoutCatalog('local prompt');
+    await editWithoutCatalog(run, 'local prompt');
     await run(`window.pendingDefinitions = Promise.withResolvers(); remoteButton('Refresh agent list').click();
       until(() => window.readingDefinitions)`);
     await run(`window.child = open('about:blank'); child.opener = null; child.document.body.append($('#preview'));
@@ -408,14 +444,15 @@ if (process.versions.electron) {
       Promise.all([document.hidden || changed(document), !child.document.hidden || changed(child.document)])`);
     await run(`tickModels(); Promise.all([nextDefinitions.promise, nextCatalog.promise, nextSelection.promise])`);
     window.show();
+    await run(`document.hidden && changed(document)`);
     await run(`until(() => child.document.body.textContent.includes('changed on disk'))`);
     assert.equal(await run(`child.document.querySelector('textarea').value`), 'local prompt');
     await run(`document.body.append(child.document.querySelector('#preview')); child.close()`);
     await run(`remoteButton('Reload definition').click(); until(() => $('#preview textarea').value === 'external')`);
+  }
 
-    await run(`window.child = open('about:blank'); child.opener = null; until(() => !child.document.hidden)`);
-    const models = BrowserWindow.getAllWindows().find(other => other !== window && other.isVisible());
-    await run(`workflows('fresh'); until(() => remoteButton('Edit RAW'))`);
+  async function editors(run, window) {
+    await run(`setupEditors(); workflows('fresh'); until(() => remoteButton('Edit RAW'))`);
     await run(`remoteButton('Edit RAW').click(); until(() => $('#preview textarea')?.value === 'Raw')`);
     await run(`edit(() => type('#preview textarea', 'local')); window.heldPoll = Promise.withResolvers();
       window.pendingSave = null; tickModels(); remoteButton('Save workflow').click(); until(() => window.pendingSave)`);
@@ -433,6 +470,9 @@ if (process.versions.electron) {
       tickModels(); until(() => remoteButton('Edit NEW') && remoteButton('Reload saved workflow'))`);
     assert.equal(await run(`$('#preview textarea').value`), 'still dirty');
     assert.equal(await run(`remoteButton('Save workflow').matches(':disabled, [aria-disabled=true]')`), true);
+
+    await run(`window.child = open('about:blank'); child.opener = null; until(() => !child.document.hidden)`);
+    const models = BrowserWindow.getAllWindows().find(other => other !== window && other.isVisible());
     await run(`window.role = {error:'Invalid retry selector'}`);
     await run(`modelsFor('first'); modelButton('Model settings').click(); until(() => modelInput()?.value === 'A')`);
     await run(`window.roleForm = () => modelButton('Save model role').form;
@@ -555,11 +595,14 @@ if (process.versions.electron) {
       if (first === 'Save') { await save(); await retry(); }
       else { await retry(); await save(); }
       await run(`window.modelReads = {full:0, stamp:0}; window.failRead = true`);
-      for (let i = 0; i < 3; i++) await run('tickModels(); settle()');
-      assert.deepEqual(await run('modelReads'), {full:0, stamp:3}, first + ' first: saved settings satisfy Retry');
-      assert.equal(await run('modelInput().value'), first);
-      assert.match(await run('child.document.body.textContent'), /Model settings saved\./);
-      assert.equal(await run(`!!modelButton('Retry')`), false);
+      const [reads, value, status, retrying] = await run(`(async () => {
+        for (let i = 0; i < 3; i++) { tickModels(); await settle(); }
+        return [modelReads, modelInput().value, child.document.body.textContent, !!modelButton('Retry')];
+      })()`);
+      assert.deepEqual(reads, {full:0, stamp:3}, first + ' first: saved settings satisfy Retry');
+      assert.equal(value, first);
+      assert.match(status, /Model settings saved\./);
+      assert.equal(retrying, false);
       await run(`window.failRead = false`);
     }
 
@@ -755,11 +798,7 @@ if (process.versions.electron) {
         ? ['A', await run('revision'), 'unfinished', ['@fresh']]
         : ['stable', 'Route', 'unfinished', ['@fresh']]]);
     }
-    app.quit();
-  }).catch(error => {
-    console.error(error);
-    app.exit(1);
-  });
+  }
 } else {
   const {build} = await import('esbuild');
   const {default: electron} = await import('electron');
@@ -873,7 +912,8 @@ if (process.versions.electron) {
           models:[{get selector() { window.selectorReads++; return 'example:model'; }, name:'Example', provider:'example'}],
         });
         window.workflows = session => edit(() => preview.render(<WorkflowsScreen session={session} harness="omp"/>));
-        window.editors = () => {
+        window.setupEditors = () => {
+          modelClock();
           window.editorReads = {definitions:0, choices:0, catalog:0, selection:0};
           window.nextDefinitions = Promise.withResolvers();
           window.nextCatalog = Promise.withResolvers();
@@ -942,8 +982,9 @@ if (process.versions.electron) {
               return settings(disk);
             },
           });
-          edit(() => preview.render(<><AgentDefinitionsScreen session={null}/><ModelsScreen session="active" harness="omp"/></>));
         };
+        window.showEditors = () => edit(() => preview.render(
+          <><AgentDefinitionsScreen session={null}/><ModelsScreen session="active" harness="omp"/></>));
         window.modelClock = () => {
           const {setInterval, clearInterval} = window;
           const polls = new Map();
@@ -1106,7 +1147,8 @@ if (process.versions.electron) {
     await writeFile(file, `<!doctype html><html lang="en" data-astryx-theme="neutral"><head><meta charset="utf-8">
       <link rel="stylesheet" href="fixture.css"><script defer src="fixture.js"></script></head><body>
       <section id="workbench" style="height: 460px"></section><section id="preview"></section><section id="composer"></section></body></html>`);
-    const result = spawnSync(electron, ['--disable-background-networking', fileURLToPath(import.meta.url), file], {stdio: 'inherit', timeout: 15000});
+    const result = spawnSync(electron, ['--disable-background-networking', fileURLToPath(import.meta.url), ...process.argv.slice(2), file],
+      {stdio: 'inherit', timeout: 15000});
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
   } finally {
