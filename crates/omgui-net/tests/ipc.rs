@@ -89,8 +89,8 @@ async fn echo_token(client: &NetdClient) -> [u8; 16] {
     HEXLOWER.decode(resp["stream_token"].as_str().expect("stream_token string").as_bytes()).expect("decodable token").try_into().expect("16-byte token")
 }
 
-/// #503 protocol acceptance on one daemon: sign-valid + grant-proof rejection, wrong/unknown/expired
-/// credential rejections, then 2 MiB bidirectional echo (last: the echo route exits the daemon on EOF).
+/// Keep the cross-language handshake and half-close here. Go's TestTokenExpiryDeterministic
+/// verifies expiry against the same server with a short token lifetime.
 #[tokio::test]
 async fn protocol_acceptance() {
     let signer = test_signer();
@@ -109,30 +109,21 @@ async fn protocol_acceptance() {
         .await.expect_err("grant-proof payload must be denied");
     assert_eq!(err.code, Errc::PermissionDenied);
 
-    let endpoint = client.endpoint().to_string();
-    expect_bad_auth(&endpoint, 1, &[7u8; 32]).await;
-    expect_bad_auth(&endpoint, 2, &[9u8; 16]).await;
-    let token = echo_token(&client).await;
-    tokio::time::sleep(Duration::from_millis(10_500)).await;
-    expect_bad_auth(&endpoint, 2, &token).await;
+    expect_bad_auth(client.endpoint(), 1, &[7u8; 32]).await;
+    expect_bad_auth(client.endpoint(), 2, &[9u8; 16]).await;
 
     let token = echo_token(&client).await;
     let (mut reader, mut writer) = client.open_data_stream(token).await.expect("open data stream");
     const TOTAL: usize = 2 * 1024 * 1024;
     let expected: Vec<u8> = (0..TOTAL).map(|i| (i % 251) as u8).collect();
-    let sent = expected.clone();
-    let writer_task = tokio::spawn(async move {
-        writer.write_all(&sent).await.expect("write all");
-        writer.shutdown().await.expect("half-close writer");
-    });
-    let received = tokio::spawn(async move {
-        let mut received = Vec::new();
-        reader.read_to_end(&mut received).await.expect("read all");
-        received
-    }).await.expect("reader task");
-    writer_task.await.expect("writer task");
-    assert_eq!(received.len(), TOTAL, "daemon must echo every byte back");
-    assert_eq!(received, expected, "echoed bytes must be byte-for-byte identical");
+    let mut received = Vec::with_capacity(TOTAL);
+    let send = async {
+        writer.write_all(&expected).await?;
+        writer.shutdown().await
+    };
+    let (_, count) = tokio::try_join!(send, reader.read_to_end(&mut received)).expect("half-close and read echo");
+    assert_eq!(count, TOTAL, "daemon must echo every byte back");
+    assert!(received == expected, "echoed bytes must be byte-for-byte identical");
 
     client.shutdown().await;
 }

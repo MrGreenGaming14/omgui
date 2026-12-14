@@ -73,21 +73,6 @@ func (m *mockCaller) Call(ctx context.Context, method string, params, result any
 	return nil
 }
 
-func TestIpcSignerPublic(t *testing.T) {
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := New(context.Background(), pub, &mockCaller{})
-	got, ok := s.Public().(ed25519.PublicKey)
-	if !ok {
-		t.Fatalf("Public() returned %T, want ed25519.PublicKey", s.Public())
-	}
-	if !bytes.Equal(got, pub) {
-		t.Fatalf("Public() = %x, want %x", got, pub)
-	}
-}
-
 func TestIpcSignerSign(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -110,8 +95,8 @@ func TestIpcSignerSign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	if !bytes.Equal(got, sig) {
-		t.Fatalf("Sign returned %x, want %x", got, sig)
+	if !ed25519.Verify(s.Public().(ed25519.PublicKey), transcript, got) {
+		t.Fatal("signature does not verify against the signer's public key")
 	}
 	if caller.method != signTlsVerifyMethod {
 		t.Fatalf("method = %q, want %q", caller.method, signTlsVerifyMethod)

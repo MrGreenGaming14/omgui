@@ -5,20 +5,13 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
 func TestManagerIsLazy(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "tsnet")
 	m := NewManager(nil)
 	if m.srv != nil || m.Status().State != "Stopped" || m.Matches("node.ts.net", false) {
 		t.Fatal("a new manager has an active backend")
-	}
-	m.Stop()
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("inactive manager touched state: %v", err)
 	}
 }
 

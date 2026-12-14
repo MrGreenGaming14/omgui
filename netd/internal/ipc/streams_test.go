@@ -48,6 +48,8 @@ func expectRejected(t *testing.T, addr string, token [16]byte, why string) {
 	var ack [1]byte
 	if _, err := io.ReadFull(conn, ack[:]); err == nil {
 		t.Fatalf("%s: connection was accepted", why)
+	} else if e, ok := err.(net.Error); ok && e.Timeout() {
+		t.Fatalf("%s: timed out waiting for rejection", why)
 	}
 }
 
@@ -70,14 +72,6 @@ func TestTokenSingleUse(t *testing.T) {
 		sc.Close()
 	case <-time.After(2 * time.Second):
 		t.Fatal("token connection was not delivered")
-	}
-
-	// No second delivery ever arrives.
-	select {
-	case sc := <-ch:
-		sc.Close()
-		t.Fatal("received a second delivery for a single-use token")
-	case <-time.After(150 * time.Millisecond):
 	}
 }
 

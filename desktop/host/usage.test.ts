@@ -81,31 +81,27 @@ test('saved session usage reads the selected journal without probing account quo
   await assert.rejects(invoke(1, usageRequests.sessionUsage.channel, '../outside'), /Invalid session ID/);
 });
 
-test('a stale or invalid credential report has no ticket; an expired ticket cannot spend', async () => {
-  const spent: string[] = [];
-  let deadline = Date.now() + USAGE_REFRESH_MS;
+test('a stale report has no ticket; a ticket can expire before the live report', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let deadline = now - 1;
   const invoke = setup({
     usageReport: async () => JSON.stringify({
       ...redeemable, providers: [{...redeemable.providers[0], accounts: [{
         ...redeemable.providers[0].accounts[0], resetExpiresAt: deadline,
       }]}],
     }),
-    usageRedeemReset: async (_dir, target) => { spent.push(target); },
+    usageRedeemReset: async () => assert.fail('expired ticket reached native redemption'),
     sessionUsage: async () => assert.fail('unexpected session read'),
   });
-  deadline = Date.now() - 1;
   const stale = await invoke(1, usageRequests.usageReport.channel, 'live', true) as UsageReport;
   assert.equal(stale.providers[0].accounts[0].resetTarget, null);
   assert.equal(stale.providers[0].accounts[0].resetUnavailable, 'refresh-required');
-  deadline = Date.now() + USAGE_REFRESH_MS;
+  deadline = now + USAGE_REFRESH_MS / 2;
   const valid = await invoke(1, usageRequests.usageReport.channel, 'live', true) as UsageReport;
-  const ticket = valid.providers[0].accounts[0].resetTarget!;
-  const clock = Date.now;
-  try {
-    Date.now = () => deadline + 1;
-    await assert.rejects(invoke(1, usageRequests.usageRedeemReset.channel, ticket), /no longer available/);
-  } finally {
-    Date.now = clock;
-  }
-  assert.deepEqual(spent, []);
+  const ticket = valid.providers[0].accounts[0].resetTarget;
+  assert.ok(ticket);
+  now = deadline;
+  assert.equal(await invoke(1, usageRequests.usageReport.channel, 'live', false), valid, 'report is still cached');
+  await assert.rejects(invoke(1, usageRequests.usageRedeemReset.channel, ticket), /no longer available/);
 });

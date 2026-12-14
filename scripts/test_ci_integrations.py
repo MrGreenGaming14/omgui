@@ -1,4 +1,5 @@
 """Exercise PR selection against the real workspace graph and registered inputs."""
+from functools import cache
 import json
 from pathlib import Path
 import runpy
@@ -12,6 +13,11 @@ import ci_integrations as ci
 
 driver = runpy.run_path(str(Path(__file__).with_name('ci-scope.py')))
 scope = driver['scope']
+
+
+def setUpModule():
+    # All selector matrices use the same checkout; restore discovery after this suite.
+    unittest.enterModuleContext(patch.object(ci, 'workspace', cache(ci.workspace)))
 
 
 class ElectronSelection(unittest.TestCase):
@@ -31,19 +37,25 @@ class ElectronSelection(unittest.TestCase):
             self.assertEqual(native.command(platform, 'select'), 'none')
 
     def test_shared_fixtures_run_every_reader(self):
-        for path in ('desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs'):
+        for path in ('desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs', 'desktop/smoke-codex.mjs'):
             self.assertEqual(self.select(path).command('linux', 'select').split(),
                              ['native/local-image.test.mjs', 'native/project-root.test.mjs', 'native/test.mjs'])
         self.assertEqual(self.select('crates/omgui-bus/tests/fixtures/journal/s/log').command('windows', 'select').split(),
                          ['native/sidebar-projects.test.mjs', 'native/sidebar-sessions.test.mjs', 'native/test.mjs'])
 
     def test_platform_specific_tests_and_bindings(self):
-        for path in ('desktop/host/projectDiff.ts', 'crates/omgui-app-node/src/voice.rs',
-                     'desktop/native/local-image.test.mjs', 'desktop/native/project-root.test.mjs',
-                     'desktop/native/domain-screens.test.mjs', 'desktop/native/usage.test.mjs'):
+        readers = {
+            'desktop/host/projectDiff.ts': 'project-diff',
+            'crates/omgui-app-node/src/voice.rs': 'voice',
+            'desktop/native/local-image.test.mjs': 'local-image',
+            'desktop/native/project-root.test.mjs': 'project-root',
+            'desktop/native/domain-screens.test.mjs': 'domain-screens',
+            'desktop/native/usage.test.mjs': 'usage',
+        }
+        for path, target in readers.items():
             with self.subTest(path=path):
                 native = self.select(path)
-                self.assertTrue(native.command('linux', 'select').startswith('native/'))
+                self.assertEqual(native.command('linux', 'select'), f'native/{target}.test.mjs')
                 self.assertEqual(native.command('windows', 'select'), 'none')
         windows = self.select(electron.FILES + 'windows.rs')
         self.assertEqual(windows.command('linux', 'select'), 'none')
@@ -259,7 +271,9 @@ class IntegrationSelection(unittest.TestCase):
         for path in ('crates/omgui-app/tests/common/mod.rs', 'crates/omgui-harness/src/claude/driver.rs'):
             with self.subTest(path=path):
                 self.assertNotIn('omp', needed(path))
-        self.assertTrue(all(ci.runtime_requirements(self.tests, None, set(self.tests)).values()))
+        full = ci.runtime_requirements(self.tests, None, set(self.tests))
+        self.assertEqual({key for key, required in full.items() if required},
+                         {'netd', 'stub', 'omp', 'remote_video', 'integrations'})
 
     def test_unreviewed_target_keeps_cargo_coverage(self):
         package = next(p for p in self.metadata['packages'] if p['name'] == 'omgui-app')

@@ -488,14 +488,6 @@ fn omp_commands_serialize_and_results_deserialize() {
         (Command::SetSessionName { name: "Demo".into() }, json!({"type":"set_session_name","name":"Demo"})),
         (Command::ClearContext, json!({"type":"clear_context"})),
         (Command::CancelSubagent { subagent_id: "sa-1".into() }, json!({"type":"cancel_subagent","subagentId":"sa-1"})),
-        (Command::SetFastMode { enabled: true }, json!({"type":"set_fast_mode","enabled":true})),
-        (Command::SetSlowMode { enabled: false }, json!({"type":"set_slow_mode","enabled":false})),
-        (Command::SetAutoCompaction { enabled: true }, json!({"type":"set_auto_compaction","enabled":true})),
-        (Command::SetAutoRetry { enabled: false }, json!({"type":"set_auto_retry","enabled":false})),
-        (Command::SetCacheWarming { mode: CacheWarming::Streaming }, json!({"type":"set_cache_warming","mode":"streaming"})),
-        (Command::SetSteeringMode { mode: QueueMode::OneAtATime }, json!({"type":"set_steering_mode","mode":"one-at-a-time"})),
-        (Command::SetFollowUpMode { mode: QueueMode::All }, json!({"type":"set_follow_up_mode","mode":"all"})),
-        (Command::SetInterruptMode { mode: InterruptMode::Immediate }, json!({"type":"set_interrupt_mode","mode":"immediate"})),
         (Command::Bash { command: "ls".into(), exclude_from_context: None }, json!({"type":"bash","command":"ls"})),
         (Command::Bash { command: "pwd".into(), exclude_from_context: Some(true) }, json!({"type":"bash","command":"pwd","excludeFromContext":true})),
         (Command::AbortBash, json!({"type":"abort_bash"})),
@@ -537,18 +529,24 @@ fn omp_commands_serialize_and_results_deserialize() {
 
 #[test]
 fn option_commands_serialize() {
-    let options = [
-        SessionOption::Fast(true), SessionOption::Fast(false),
-        SessionOption::Slow(true), SessionOption::Slow(false),
-        SessionOption::AutoCompaction(true), SessionOption::AutoCompaction(false),
-        SessionOption::AutoRetry(true), SessionOption::AutoRetry(false),
-        SessionOption::CacheWarming(CacheWarming::Off), SessionOption::CacheWarming(CacheWarming::Streaming), SessionOption::CacheWarming(CacheWarming::Idle),
-        SessionOption::Steering(QueueMode::All), SessionOption::Steering(QueueMode::OneAtATime),
-        SessionOption::FollowUp(QueueMode::All), SessionOption::FollowUp(QueueMode::OneAtATime),
-        SessionOption::Interrupt(InterruptMode::Immediate), SessionOption::Interrupt(InterruptMode::Wait),
-    ];
-    for opt in options {
-        assert!(serde_json::to_value(option_command(opt)).unwrap()["type"].is_string());
+    let check = |option, expected: Json| {
+        assert_eq!(serde_json::to_value(option_command(option)).unwrap(), expected);
+    };
+    for enabled in [false, true] {
+        check(SessionOption::Fast(enabled), json!({"type":"set_fast_mode","enabled":enabled}));
+        check(SessionOption::Slow(enabled), json!({"type":"set_slow_mode","enabled":enabled}));
+        check(SessionOption::AutoCompaction(enabled), json!({"type":"set_auto_compaction","enabled":enabled}));
+        check(SessionOption::AutoRetry(enabled), json!({"type":"set_auto_retry","enabled":enabled}));
+    }
+    for (mode, name) in [(CacheWarming::Off, "off"), (CacheWarming::Idle, "idle"), (CacheWarming::Streaming, "streaming")] {
+        check(SessionOption::CacheWarming(mode), json!({"type":"set_cache_warming","mode":name}));
+    }
+    for (mode, name) in [(QueueMode::All, "all"), (QueueMode::OneAtATime, "one-at-a-time")] {
+        check(SessionOption::Steering(mode), json!({"type":"set_steering_mode","mode":name}));
+        check(SessionOption::FollowUp(mode), json!({"type":"set_follow_up_mode","mode":name}));
+    }
+    for (mode, name) in [(InterruptMode::Immediate, "immediate"), (InterruptMode::Wait, "wait")] {
+        check(SessionOption::Interrupt(mode), json!({"type":"set_interrupt_mode","mode":name}));
     }
 }
 

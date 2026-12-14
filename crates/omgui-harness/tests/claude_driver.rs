@@ -33,13 +33,16 @@ impl Files {
         text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
-    async fn wait_for_interrupt(&self) {
+    async fn wait_for_first_stop_frame(&self, session: &dyn HarnessSession) {
         let log = self.dir.path().join("stdin");
         tokio::time::timeout(Duration::from_secs(3), async {
             while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("\"subtype\":\"interrupt\"")) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.expect("the fixture received Stop");
+            // This reply follows the first Stop frame on stdout. The fixture
+            // holds the other frame until a separate request.
+            session.set_model(ModelSelection { model: "fixture-model".into(), role: None }).await.unwrap();
+        }).await.expect("the driver received the first Stop frame");
     }
 
     fn config(&self, calls: Option<Calls>) -> SessionConfig {
@@ -357,20 +360,24 @@ async fn stop_result_waits_for_ack_before_accepting_the_next_prompt() {
 async fn check_stop_order(initial_prompt: &str, release: &str) {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
-    let session: Arc<dyn HarnessSession> = Arc::from(claude().start(files.config(None), sink.clone()).await.unwrap());
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
     session.send(prompt(initial_prompt)).await.unwrap();
-    let stopping = session.clone();
-    let mut stopped = tokio::spawn(async move { stopping.interrupt().await });
-    files.wait_for_interrupt().await;
-    // This RPC follows the first Stop frame on stdout. The fixture
-    // holds the other frame until a separate request.
-    session.set_model(ModelSelection { model: "fixture-model".into(), role: None }).await.unwrap();
-    assert!(tokio::time::timeout(Duration::from_millis(100), &mut stopped).await.is_err());
+    let mut stopped = session.interrupt();
+    tokio::select! {
+        biased;
+        result = &mut stopped => panic!("Stop returned before both frames: {result:?}"),
+        () = files.wait_for_first_stop_frame(session.as_ref()) => {}
+    }
+    // Let the driver run any work woken by the first frame before virtual time advances.
+    tokio::time::pause();
+    let early = tokio::time::timeout(Duration::from_millis(1), &mut stopped).await;
+    tokio::time::resume();
+    assert!(early.is_err(), "Stop returned before both frames: {early:?}");
     assert_eq!(session.state(), SessionState::Running);
     assert_eq!(session.send(prompt("next after stop")).await.unwrap_err().code, Errc::Busy);
 
     session.set_model(ModelSelection { model: release.into(), role: None }).await.unwrap();
-    stopped.await.unwrap().unwrap();
+    stopped.await.unwrap();
     assert_eq!(session.state(), SessionState::Idle);
     session.send(prompt("next after stop")).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
@@ -391,7 +398,17 @@ async fn stop_without_a_terminal_closes_the_cli_and_allows_resume() {
     let sink = Arc::<WatchSink>::default();
     let session = claude().start(files.config(None), sink.clone()).await.unwrap();
     session.send(prompt("hold stop result")).await.unwrap();
-    let error = tokio::time::timeout(Duration::from_secs(8), session.interrupt()).await.unwrap().unwrap_err();
+    let mut stopped = session.interrupt();
+    tokio::select! {
+        biased;
+        result = &mut stopped => panic!("Stop returned before the ACK barrier: {result:?}"),
+        () = files.wait_for_first_stop_frame(session.as_ref()) => {}
+    }
+    // The ACK is already dispatched; only the grace period for the missing result remains.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::time::resume();
+    let error = tokio::time::timeout(Duration::from_secs(3), stopped).await.unwrap().unwrap_err();
     assert_eq!(error.code, Errc::Timeout);
     assert!(error.msg.contains("acknowledged the interrupt"));
     assert_eq!(session.state(), SessionState::Closed);

@@ -198,9 +198,10 @@ fn claude_preview_rejects_bad_ids_and_scopes() {
 
 #[tokio::test]
 async fn output_capture_keeps_reading_after_the_limit() {
-    let data = vec![b'x'; OUTPUT_LIMIT as usize + 4096];
-    let mut reader: &[u8] = &data;
+    use tokio::io::AsyncReadExt;
+    let mut reader = tokio::io::repeat(b'x').take(2 * OUTPUT_LIMIT);
     let captured = drain(Some(&mut reader)).await;
+    assert_eq!(reader.limit(), 0, "stopping at the first overflow can block the child");
     assert_eq!(captured.text.len(), OUTPUT_LIMIT as usize);
     assert!(captured.truncated);
     assert!(captured.error.is_none());
@@ -399,7 +400,7 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
     async fn truncated_action_output_does_not_replace_native_list_evidence() {
         let dir = tempfile::tempdir().unwrap();
         let body = format!(
-            "awk 'BEGIN{{for(i=0;i<1100000;i++)printf \" \"}}'\nprintf 'code-review@team\\tuser\\t1\\tnow\\t\\n' > '{}'",
+            "printf '%1048577s' ''\nprintf 'code-review@team\\tuser\\t1\\tnow\\t\\n' > '{}'",
             state_path(dir.path())
         );
         let program = fake(dir.path(), "fake-omp-verbose", "", &body);
@@ -411,7 +412,7 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
     #[tokio::test]
     async fn a_truncated_list_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        let body = "if [ \"$2\" = list ]; then\n  awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\n  exit 0\nfi\nexit 0";
+        let body = r#"if [ "$2" = list ]; then printf '%1048577s' ''; fi"#;
         let program = crate::account_support::fake_program(dir.path(), "fake-omp-huge-list", body);
         let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
         assert!(!outcome.ok);
@@ -699,7 +700,7 @@ printf '%s\\tproject\\t1.0.1\\t2026-01-02T00:00:00Z\\ttrue\\t{b}\\n' 'code-revie
     #[tokio::test]
     async fn a_truncated_action_output_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        let body = "awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\nexit 0";
+        let body = "printf '%1048577s' ''";
         let program = fake(dir.path(), "fake-claude-huge", "", body);
         let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
         assert!(!outcome.ok);
@@ -908,7 +909,7 @@ fi
     #[tokio::test]
     async fn a_truncated_list_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        let body = "if [ \"$2\" = list ]; then\n  awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\n  exit 0\nfi\nexit 0";
+        let body = r#"if [ "$2" = list ]; then printf '%1048577s' ''; fi"#;
         let program = crate::account_support::fake_program(dir.path(), "fake-codex-huge", body);
         let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
         assert!(!outcome.ok);

@@ -18,7 +18,6 @@ type testServer struct {
 	addr     string
 	secret   [32]byte
 	tokens   *Tokens
-	ln       net.Listener
 	cancel   context.CancelFunc
 	serveErr chan error
 }
@@ -41,11 +40,13 @@ func startTestServerTokens(t *testing.T, onControl func(*Peer), tokens *Tokens) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts.ln = ln
 	ts.addr = ln.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	ts.cancel = cancel
-	go func() { ts.serveErr <- Serve(ctx, ln, ts.secret, onControl, tokens) }()
+	go func() {
+		defer close(ts.serveErr) // Cleanup may run after the test consumed the result.
+		ts.serveErr <- Serve(ctx, ln, ts.secret, onControl, tokens)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		ln.Close()
@@ -55,6 +56,7 @@ func startTestServerTokens(t *testing.T, onControl func(*Peer), tokens *Tokens) 
 				t.Errorf("serve exited with error: %v", err)
 			}
 		case <-time.After(3 * time.Second):
+			t.Error("serve did not return during cleanup")
 		}
 	})
 	return ts

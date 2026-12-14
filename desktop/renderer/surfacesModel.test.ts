@@ -320,28 +320,22 @@ test('surface reads stop with the session and a result that lands afterwards is 
 test('a failed surface read is reported and retried from no revision', async () => {
   const attempts: (string | null)[] = [];
   const errors: unknown[] = [];
-  let answer: ((value: SurfacesSnapshot | null) => void) | null = null;
+  const shown: string[] = [];
   let retries = 0;
-  let running = true;
-  const loop = followSurfaces(
-    revision => {
+  await followSurfaces(
+    async revision => {
       attempts.push(revision);
-      return attempts.length === 1
-        ? Promise.reject(new Error('offline'))
-        : new Promise<SurfacesSnapshot | null>(resolve => { answer = resolve; });
+      if (attempts.length === 2) throw new Error('offline');
+      return snapshot(String(attempts.length));
     },
-    () => assert.fail('a failed read shows nothing'),
+    next => shown.push(next.revision),
     () => {},
     error => errors.push(error),
-    async () => { retries += 1; },
-    () => running,
+    async () => { retries++; },
+    () => attempts.length < 4,
   );
-
-  await settled();
+  assert.deepEqual(attempts, [null, '1', null, '3']);
+  assert.deepEqual(shown, ['1', '3']);
   assert.deepEqual(errors.map(error => (error as Error).message), ['offline']);
   assert.equal(retries, 1);
-  assert.deepEqual(attempts, [null, null], 'a retry reads from no revision');
-  running = false;
-  answer!(null);
-  await loop;
 });

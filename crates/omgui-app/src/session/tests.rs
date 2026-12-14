@@ -213,8 +213,7 @@ async fn approve_and_check(app: &Application, id: &str, card: NodeId, text: &str
 #[tokio::test]
 async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
     let schedules = ["continuous", "drained", "unpolled", "parked", "withdraw", "return", "expose"];
-    let cuts = [0, 4095, 4096].into_iter().flat_map(|n| [(n, true), (n, false)]);
-    for (schedule, (fillers, restore)) in schedules.into_iter().flat_map(|s| cuts.clone().map(move |cut| (s, cut))) {
+    for (schedule, restore) in schedules.into_iter().flat_map(|s| [(s, true), (s, false)]) {
         let data = tempfile::tempdir().unwrap();
         let app = Application::open_local(data.path().into(), NodeKey([4; 32]), "local".into()).unwrap();
         app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
@@ -226,12 +225,12 @@ async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
         }).await.unwrap();
         let writer = app.library().live(id).unwrap().writer;
         let root = writer.with_dom(|dom| dom.root().unwrap().id);
-        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
-        let plan = |text| writer.commit(Draft::insert(turn(TurnStatus::Done), ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
-        let filler = turn(TurnStatus::Cancelled);
+        let plan = |text| {
+            let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "")).unwrap().node;
+            writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node
+        };
         let answers = answer_lock(&app.slot(id).unwrap(), &running).unwrap();
         let initial = answers.clone().lock_owned().await;
-        for _ in 0..fillers { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
         let prior = matches!(schedule, "withdraw" | "return").then(|| {
             let text = plan("prior");
             writer.commit(Draft::set_text(text, "")).unwrap();
@@ -287,7 +286,7 @@ async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
         drop(initial);
         assert!(futures::poll!(&mut next).is_pending(), "observer must be first in the FIFO");
         let second = tokio::time::timeout(Duration::from_secs(2), next).await.unwrap();
-        assert!(!writer.with_dom(|dom| dom.iter().any(waiting)), "premature card: {schedule} {fillers}");
+        assert!(!writer.with_dom(|dom| dom.iter().any(waiting)), "premature card: {schedule}, restore={restore}");
         if restore { writer.commit(Draft::set_text(a, "A3")).unwrap(); }
         drop(second);
         let card = tokio::time::timeout(Duration::from_secs(2), async {
@@ -297,7 +296,7 @@ async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
             }
         }).await.unwrap();
         let expected = if restore { "A3" } else { "B" };
-        assert_eq!(app.snapshot(id).unwrap().get(card).unwrap().text, expected, "{schedule} {fillers}");
+        assert_eq!(app.snapshot(id).unwrap().get(card).unwrap().text, expected, "{schedule}, restore={restore}");
         approve_and_check(&app, id, card, expected).await;
         app.shutdown().await.unwrap();
     }

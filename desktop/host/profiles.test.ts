@@ -116,48 +116,22 @@ test('export uses the host save dialog and never takes a destination from the re
 });
 
 test('a window that closes during the dialog gets no import or export', async () => {
-  let destroyed = false;
-  const profilesImport = mock.fn(async () => JSON.stringify({slug: 'work', warnings: [], snapshot}));
-  const {call} = setup({profilesImport}, {
-    showSaveDialog: async () => { destroyed = true; return {canceled: false, filePath: '/tmp/in.omgui-profile'}; },
+  const native = {
+    profilesExport: async () => assert.fail('export after window closed'),
+    profilesImport: async () => assert.fail('import after window closed'),
+  };
+  const closed = new Set<BrowserWindow>();
+  const {callFrom} = setup(native, {
+    showSaveDialog: async sender => { closed.add(sender); return {canceled: false, filePath: '/tmp/out.omgui-profile'}; },
+    showOpenDialog: async sender => { closed.add(sender); return {canceled: false, filePaths: ['/tmp/in.omgui-profile']}; },
   });
-  const closing = {
-    isDestroyed: () => destroyed,
-    webContents: {isDestroyed: () => false, mainFrame: frame},
-  } as unknown as BrowserWindow;
-  const handlers = new Map<string, Handler>();
-  registerProfiles(<Args extends unknown[]>(request: Request<Args>, run: (window: BrowserWindow, ...args: Args) => Promise<unknown>) => {
-    handlers.set(request.channel, async (sender, ...args) => run(sender, ...request.parse(args)));
-  }, {
-    profilesSnapshot: async () => JSON.stringify(snapshot),
-    profilesSwitch: async () => JSON.stringify(snapshot),
-    profilesCreate: async () => JSON.stringify({createdSlug: 'work', snapshot}),
-    profilesRename: async () => JSON.stringify(snapshot),
-    profilesDelete: async () => JSON.stringify(snapshot),
-    profilesSaveLayout: async () => JSON.stringify(snapshot),
-    profilesExport: async () => JSON.stringify({path: '/tmp/x', warnings: []}),
-    profilesImport,
-    profilesActiveFolder: async () => '/data/profiles/work',
-    profilesSaveButton: async () => JSON.stringify(snapshot),
-    profilesDeleteButton: async () => JSON.stringify(snapshot),
-    profilesSaveBar: async () => JSON.stringify(snapshot),
-    profilesPrepareButton: async () => JSON.stringify({
-      id: 'plan-1', origin: 'local', actions: [{kind: 'notify', value: 'done'}], shellCwd: null,
-    }),
-    profilesRunButtonShell: async () => null,
-    profilesFinishButton: async () => {},
-  }, '/data', async () => '', {
-    showSaveDialog: async () => { destroyed = true; return {canceled: false, filePath: '/tmp/x.omgui-profile'}; },
-    showOpenDialog: async () => ({canceled: false, filePaths: ['/tmp/in.omgui-profile']}),
-    showMessageBox: async () => ({response: 1, checkboxChecked: false}),
-  }, () => false);
-  const closingCall = (channel: string, ...args: unknown[]) => handlers.get(`omgui:${channel}`)!(closing, ...args);
-
-  assert.equal(await closingCall('profilesExport', 'work'), null);
-  assert.equal(await closingCall('profilesImport'), null);
-  assert.equal(profilesImport.mock.callCount(), 0);
-
-  assert.equal(await call('profilesImport'), null, 'the default dialog cancels');
+  for (const [channel, ...args] of [['profilesExport', 'work'], ['profilesImport']]) {
+    const sender = windowWith(1);
+    sender.isDestroyed = () => closed.has(sender);
+    assert.equal(await callFrom(sender, channel, ...args), null);
+    assert.ok(closed.has(sender), `${channel} must open the dialog`);
+  }
+  assert.equal(await setup(native).call('profilesImport'), null, 'the default dialog cancels');
 });
 
 const context = {
