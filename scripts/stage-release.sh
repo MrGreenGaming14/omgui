@@ -53,6 +53,10 @@ done
 # The tagged netd is only for tests and must never ship.
 go build -C netd -tags= -o "$payload/omgui-netd$suffix" ./cmd/omgui-netd
 
+# Log the actual compiler pair that produced the staged binaries.
+rustc --version
+go version "$payload/omgui-netd$suffix"
+
 cp -R "$runtime/." "$payload/"
 mv "$payload/electron$suffix" "$payload/omgui$suffix"
 rm -f "$payload/resources/default_app.asar"

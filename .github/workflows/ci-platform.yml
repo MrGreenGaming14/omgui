@@ -40,7 +40,7 @@ jobs:
       - name: Enforce SSH agent-only authentication
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.13
+          version: v2.16
           working-directory: netd
           args: --enable-only=forbidigo --build-tags=omgui_netd_test
 

@@ -110,7 +110,7 @@ On Windows, the app sets the AppUserModelID `MrGreenGaming14.OMGUI` for every ch
 
 ## Build from source
 
-Use this instead of downloading a packaged build. These steps stage the complete Electron archive from the repository's default branch. To build a specific revision, check it out after cloning and before staging. A local archive does not carry the nightly's published attestation or injected version. Install Node.js 24, current stable Rust, and [Go 1.24.0 or later](https://go.dev/doc/install), as required by [`netd/go.mod`](../netd/go.mod).
+Use this instead of downloading a packaged build. These steps stage the complete Electron archive from the repository's default branch. To build a specific revision, check it out after cloning and before staging. A local archive does not carry the nightly's published attestation or injected version. Install Node.js 24, current stable Rust, and [Go 1.27.5 or later](https://go.dev/doc/install), as required by [`netd/go.mod`](../netd/go.mod).
 
 ### Linux x64 source build (Bash)
 
