@@ -10,12 +10,14 @@ const compaction: ActivityRow = {id: '12', kind: 'compaction', chat: '12', ances
 const update: TimelineUpdate = {revision: '20', rows: [], removed: [], reset: false, harness: 'omp', live: true};
 
 test('projection patches update one canonical row and do not duplicate replayed entries', () => {
-  const original = [turn, call, job];
+  const older = {...compaction, id: '18446744073709551614'};
+  const latest = {...compaction, id: '18446744073709551615', context: {used: 0, window: 200, estimated: true}};
+  const original = [turn, call, job, older];
   const failed = {...call, status: 'error'};
-  const patch = {...update, rows: [compaction, failed]};
+  const patch = parseTimelineUpdate(JSON.stringify({...update, rows: [latest, failed]}));
   const changed = applyTimelineUpdate(original, patch);
-  assert.deepEqual(changed, [turn, failed, job, compaction]);
-  assert.deepEqual(patch.rows, [compaction, failed], 'applying a patch must not mutate the IPC data');
+  assert.deepEqual(changed, [turn, failed, job, older, latest]);
+  assert.deepEqual(patch.rows, [latest, failed], 'applying a patch must not mutate the IPC data');
   assert.deepEqual(applyTimelineUpdate(changed, patch), changed);
   assert.equal(applyTimelineUpdate(changed, update), changed, 'text-only revisions do not republish the rows');
 });
@@ -25,10 +27,9 @@ test('subtree removals and replacement snapshots discard stale rows', () => {
   assert.deepEqual(applyTimelineUpdate([turn, call, job], {...update, reset: true, rows: [turn], live: false}), [turn]);
 });
 
-test('timeline IPC preserves large IDs and zero readings but rejects invalid row metrics', () => {
-  const row = {...compaction, id: '18446744073709551615', context: {used: 0, window: 200, estimated: true}};
-  assert.deepEqual(parseTimelineUpdate(JSON.stringify({...update, rows: [row]})).rows, [row]);
-  for (const item of [{...row, chat: '0'}, {...row, context: {used: 0, window: 0}}, {...row, durationMs: -1}]) {
-    assert.throws(() => parseTimelineUpdate(JSON.stringify({...update, rows: [item]})), TypeError);
+test('timeline IPC rejects invalid row IDs and metrics', () => {
+  for (const fields of [{chat: '0'}, {context: {used: 0, window: 0}}, {durationMs: -1}]) {
+    assert.throws(() => parseTimelineUpdate(JSON.stringify({...update, rows: [{...compaction, ...fields}]})),
+      TypeError, JSON.stringify(fields));
   }
 });

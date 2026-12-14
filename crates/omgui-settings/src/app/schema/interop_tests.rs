@@ -14,16 +14,17 @@ fn interop_controls_injection_and_targeting_independently() {
 
 #[test]
 fn interop_choices_store_only_departures_from_each_harness_default() {
-    let mut interop = InteropSettings::default();
-    interop.allow("antigravity", false, true);
-    interop.allow("omp", true, false);
-    assert!(interop.target("antigravity") && !interop.inject("omp"));
-    let saved = toml::to_string(&Config { interop: interop.clone(), ..Config::default() }).unwrap();
-    let reloaded: Config = toml::from_str(&saved).unwrap();
-    assert_eq!(reloaded.interop, interop, "{saved}");
-    interop.allow("antigravity", false, false);
-    interop.allow("omp", true, true);
-    assert!(interop.is_default(), "returning to the defaults leaves no overrides: {interop:?}");
+    let mut config = Config::default();
+    config.interop.allow("antigravity", false, true);
+    config.interop.allow("omp", true, false);
+    let saved = Table::try_from(&config).unwrap();
+    let expected: Table = "[antigravity]\ntarget = true\n[omp]\ninject = false".parse().unwrap();
+    assert_eq!(saved["interop"]["harness"].as_table(), Some(&expected));
+    let mut reloaded: Config = saved.try_into().unwrap();
+    assert!(reloaded.interop.target("antigravity") && !reloaded.interop.inject("omp"));
+    reloaded.interop.allow("antigravity", false, false);
+    reloaded.interop.allow("omp", true, true);
+    assert!(!Table::try_from(&reloaded).unwrap().contains_key("interop"));
 }
 
 #[test]

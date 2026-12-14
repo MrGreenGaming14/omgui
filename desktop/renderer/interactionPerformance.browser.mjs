@@ -45,6 +45,30 @@ if (process.versions.electron) {
     const separator = '[role=separator]';
     await run(`until(() => $('${separator}') && $('[aria-label="Zoom level"]'))`);
 
+    // Chromium owns :popover-open, :has() and layout; press the same chord outside every layer.
+    assert.deepEqual(await run(`(() => {
+      const layers = document.createElement('section');
+      layers.innerHTML = '<aside popover="manual"></aside><aside popover="auto" role="tooltip"></aside>' +
+        '<nav class="astryx-trigger-menu" popover="manual" inert></nav>' +
+        '<section popover="manual"><ul role="listbox"></ul></section>';
+      document.body.append(layers);
+      const [toast, tooltip, inert, picker] = layers.children;
+      const next = () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'Tab', ctrlKey: true, bubbles: true, cancelable: true}));
+        return actions.splice(0);
+      };
+      toast.showPopover();
+      tooltip.showPopover();
+      inert.showPopover();
+      const closed = next();
+      picker.showPopover();
+      const open = next();
+      picker.setAttribute('aria-hidden', 'true');
+      const exiting = next();
+      layers.remove();
+      return [closed, open, exiting];
+    })()`), [['session.next'], [], ['session.next']], 'only the visible, interactive picker blocks Ctrl+Tab');
+
     let [x, y, initial] = await run(`[...point('${separator}'), value('${separator}')]`);
     mouse('mouseDown', x, y);
     await run('until(() => pointerId !== 0)');

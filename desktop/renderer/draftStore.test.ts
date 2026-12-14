@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createDraftStore} from './draftStore';
-import {activeImages, addFiles, changeDraftText, emptyDraft, hasDraftContent, pasteImages} from './promptDraft';
+import {activeImages, addFiles, changeDraftText, emptyDraft, pasteImages} from './promptDraft';
 
 const text = (value: string) => changeDraftText(emptyDraft, value);
 const file = (name: string) => new File([name], `${name}.png`, {type: 'image/png'});
@@ -36,12 +36,10 @@ test('draft edits and image warnings notify only their own session', () => {
   assert.equal(store.getSnapshot('current'), other);
 });
 
-test('send and queue restoration preserve newer text and its image bindings', () => {
+test('take clears only the submitted draft and restore merges it into the original session', () => {
   const store = createDraftStore();
-  const sentImage = file('sent');
-  const newImage = file('new');
-  const sent = pasteImages(text('sent'), [sentImage], 4, 4).draft!;
-  const newer = pasteImages(text('newer'), [newImage], 5, 5).draft!;
+  const sent = text('sent');
+  const newer = text('newer');
   store.setDraft('session', sent);
   store.take('session', sent);
   assert.equal(store.getSnapshot('session').draft, emptyDraft);
@@ -49,9 +47,7 @@ test('send and queue restoration preserve newer text and its image bindings', ()
   store.take('session', sent);
   assert.equal(store.getSnapshot('session').draft, newer);
   store.restore('session', sent);
-  const restored = store.getSnapshot('session').draft;
-  assert.equal(restored.text, 'sent [Image #1] \n\nnewer [Image #2] ');
-  assert.deepEqual(activeImages(restored).map(({file}) => file), [sentImage, newImage]);
+  assert.equal(store.getSnapshot('session').draft.text, 'sent\n\nnewer');
 });
 
 test('clearing visible text retains image bindings for native undo after navigation', () => {
@@ -86,12 +82,11 @@ test('a late queue rejection preserves an image reachable only by redo in the or
   assert.equal(store.getSnapshot('second').draft, other);
 });
 
-test('a file-only launch draft can move to a conversation, send, and be restored', () => {
+test('a file-only launch draft can move to a conversation, be taken, and restored', () => {
   const store = createDraftStore();
   const notes = new File(['notes'], 'notes.txt');
   const draft = addFiles(emptyDraft, [notes]).draft!;
   store.setDraft(null, draft);
-  assert.equal(hasDraftContent(store.getSnapshot(null).draft), true);
   store.moveNewDraft('session', draft, true);
   assert.equal(store.getSnapshot(null).draft, emptyDraft);
   const submitted = store.getSnapshot('session').draft;

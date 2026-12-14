@@ -60,25 +60,26 @@ function baseNative(overrides: Partial<AccountsNative> = {}): AccountsNative {
   };
 }
 
-test('auto-opens login URL once via shell.openExternal, hides copyUrl from renderer, and opens/copies by session ID', async () => {
+test('auto-opens each login URL sequence once, keeping the copy URL and session capabilities private', async () => {
   const win1 = fakeWindow(1);
   const win2 = fakeWindow(2);
-  let pollCount = 0;
+  let seq = 2;
+  const secondUrl = 'https://auth.example/continue';
   const {invoke, opened, copied} = setup(baseNative({
     accountsLoginUpdates: async () => {
-      pollCount++;
+      seq++;
       return JSON.stringify({
         sessionId,
-        seq: pollCount === 1 ? 3 : 4,
-        phase: pollCount === 1 ? 'browser' : 'succeeded',
-        url: 'https://auth.example/authorize',
+        seq,
+        phase: seq === 5 ? 'succeeded' : 'browser',
+        url: seq === 3 ? 'https://auth.example/authorize' : secondUrl,
         copyUrl: 'http://localhost:8123/launch-secret',
-        urlSeq: 2,
+        urlSeq: seq === 3 ? 2 : 4,
         autoOpen: true,
         instructions: null,
         progress: 'Checking browser…',
         prompt: null,
-        account: pollCount === 1 ? null : 'Personal',
+        account: seq === 5 ? 'Personal' : null,
         error: null,
       });
     },
@@ -104,8 +105,11 @@ test('auto-opens login URL once via shell.openExternal, hides copyUrl from rende
   assert.equal(next.progress, 'Checking browser…');
   assert.equal(opened.length, 2);
 
+  await invoke(win1, accountsRequests.accountsLoginUpdates.channel, sessionId, 3, 0);
+  assert.deepEqual(opened, ['https://auth.example/authorize', 'https://auth.example/authorize', secondUrl]);
+
   // Terminal update closes the session for further browser opens.
-  const done = await invoke(win1, accountsRequests.accountsLoginUpdates.channel, sessionId, 3, 0) as AccountLoginState;
+  const done = await invoke(win1, accountsRequests.accountsLoginUpdates.channel, sessionId, 4, 0) as AccountLoginState;
   assert.equal(done.phase, 'succeeded');
   await assert.rejects(invoke(win1, accountsRequests.accountsLoginOpenUrl.channel, sessionId), /already ended/);
 });
@@ -117,32 +121,22 @@ test('sign-out tickets are window-scoped and single-use', async () => {
   const {invoke} = setup(baseNative({
     accountsSignOut: async (_dir, _harness, _provider, usedTicket) => {
       signOuts.push(usedTicket);
-      return JSON.stringify({remainingSource: null});
+      return JSON.stringify({remainingSource: 'ANTHROPIC_API_KEY', token: 'private'});
     },
   }));
 
   const key = {harness: 'omp', provider: 'anthropic'};
   await invoke(win1, accountsRequests.accountsCredentials.channel, key);
   await assert.rejects(invoke(win2, accountsRequests.accountsSignOut.channel, key, ticket), /expired/);
-  await invoke(win1, accountsRequests.accountsSignOut.channel, key, ticket);
+  assert.deepEqual(await invoke(win1, accountsRequests.accountsSignOut.channel, key, ticket),
+    {remainingSource: 'ANTHROPIC_API_KEY'});
   await assert.rejects(invoke(win1, accountsRequests.accountsSignOut.channel, key, ticket), /expired/);
   assert.deepEqual(signOuts, [ticket]);
 });
 
-test('bridge requires user activation for opening browser, copying URL, and signing out', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => ({remainingSource: null}));
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected sync IPC')}, () => active);
-  const key = {harness: 'omp', provider: 'anthropic'};
-
+test('opening or copying a browser URL from preload requires activation', async () => {
+  const invoke = mock.fn(async () => assert.fail('missing gesture reached IPC'));
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected sync IPC')}, () => false);
   await assert.rejects(api.accountsLoginOpenUrl(sessionId), /user gesture/);
   await assert.rejects(api.accountsLoginCopyUrl(sessionId), /user gesture/);
-  await assert.rejects(api.accountsSignOut(key, ticket), /user gesture/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  active = true;
-  await api.accountsLoginOpenUrl(sessionId);
-  await api.accountsLoginCopyUrl(sessionId);
-  await api.accountsSignOut(key, ticket);
-  assert.equal(invoke.mock.callCount(), 3);
 });

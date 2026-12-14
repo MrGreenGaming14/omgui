@@ -82,26 +82,28 @@ const old: SessionControlState = {
   permissionOnResume: false, modelUnavailable: null, rolesUnavailable: null,
 };
 
-for (const isDraft of [false, true]) {
-  test(`${isDraft ? 'draft' : 'live'} chat keeps its model through malformed settings and picks up corrected options`, () => {
-    const previous = {...old, bound: !isDraft};
-    const broken = mergeSessionCatalog(previous, {...previous, model: isDraft ? null : 'old/two', effort: null,
-      models: [], modelUnavailable: 'Invalid models.yml', roles: [], roleModels: {}, rolesUnavailable: 'Invalid config.yml'}, true, isDraft);
-    assert.equal(broken.model, isDraft ? 'old/one' : 'old/two', 'keep draft default but accept a new live selection');
-    assert.equal(broken.effort, isDraft ? 'high' : null);
-    assert.equal(broken.models, previous.models);
-    assert.equal(broken.roleModels, previous.roleModels);
-    const corrected = mergeSessionCatalog(broken, {...broken,
+test('broken catalogs retain the draft default without hiding live selection changes, then recover', () => {
+  const broken = {...old, model: 'old/two', effort: null, models: [], modelUnavailable: 'Invalid models.yml',
+    roles: [], roleModels: {}, rolesUnavailable: 'Invalid config.yml'};
+  const draft = mergeSessionCatalog({...old, bound: false}, {...broken, bound: false, model: null}, true, true);
+  const live = mergeSessionCatalog(old, broken, true, false);
+  assert.deepEqual([draft.model, draft.effort], ['old/one', 'high'], 'retain the draft default');
+  assert.deepEqual([live.model, live.effort], ['old/two', null], 'accept a changed live selection');
+  for (const [isDraft, retained] of [[true, draft], [false, live]] as const) {
+    const where = isDraft ? 'draft' : 'live';
+    assert.deepEqual(retained.models, old.models, where);
+    assert.deepEqual(retained.roleModels, old.roleModels, where);
+    const corrected = mergeSessionCatalog(retained, {...retained,
       models: [{id: 'local/new', name: 'New', efforts: []}], roles: [], roleModels: {}}, true, isDraft);
     const plan = buildModelControlPlan({state: corrected, isDraft, draft: isDraft ? {model: 'old/two'} : undefined,
       needsModel: false, hasReset: false, emptyChoice: '\0', resetChoice: '\0reset'});
-    assert.equal(plan.effectiveModel, 'old/two');
-    assert.equal(plan.manualModel, false);
-    assert.equal(plan.displayLabels.get('local/new'), 'New');
-    assert.equal(plan.displayLabels.has('old/one'), false);
-    assert.deepEqual(corrected.roles, []);
-  });
-}
+    assert.equal(plan.effectiveModel, 'old/two', where);
+    assert.equal(plan.manualModel, false, where);
+    assert.equal(plan.displayLabels.get('local/new'), 'New', where);
+    assert.equal(plan.displayLabels.has('old/one'), false, where);
+    assert.deepEqual(corrected.roles, [], where);
+  }
+});
 
 test('model validation errors retain field or YAML location, never the IPC wrapper or source excerpt', () => {
   const prefix = "Error invoking remote method 'omgui:modelsSettings': Error: ";

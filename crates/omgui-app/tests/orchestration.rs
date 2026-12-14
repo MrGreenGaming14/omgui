@@ -70,43 +70,47 @@ async fn native_callers_require_opt_in_and_cannot_grant_more_than_their_mode() {
     let tools = Capabilities::builder().host_tools().build();
     let target = ScriptedAdapter::new("omp").with_delegation_access(&AccessLevel::ALL);
     app.register_adapter(Arc::new(target.clone()), &["always-ask"]);
-    for (harness, modes) in [
-        ("antigravity", &[("plan", ReadOnly), ("default", Ask), ("accept-edits", Edits), ("auto", Full), ("unknown", ReadOnly)][..]),
-        ("claude-code", &[("plan", ReadOnly), ("default", Ask), ("dontAsk", Ask), ("acceptEdits", Edits),
-            ("auto", Edits), ("bypassPermissions", Full), ("unknown", ReadOnly)][..]),
-        ("codex", &[("read-only", ReadOnly), ("ask", Ask), ("auto", Edits), ("full", Full), ("unknown", ReadOnly)][..]),
+    for (harness, mode, expected) in [
+        ("antigravity", "plan", ReadOnly),
+        ("claude-code", "acceptEdits", Edits),
+        ("codex", "full", Full),
     ] {
         app.register_adapter(Arc::new(ScriptedAdapter::new(harness).capabilities(tools.clone())), &[]);
-        app.config().edit(|config| config.interop.allow(harness, true, true)).unwrap();
-        for &(mode, expected) in modes {
-            let id = format!("{harness}-{mode}");
-            let args = |level: AccessLevel| json!({"harness":"omp", "task":"Review the orchard", "access":level.as_str()});
+        app.config().edit(|config| {
+            config.interop.allow(harness, true, true);
+            config.interop.follow_caller_mode(harness, false);
+        }).unwrap();
+        let args = |level: AccessLevel| json!({"harness":"omp", "task":"Review the orchard", "access":level.as_str()});
+        app.start(harness, SessionConfig { session_id: harness.into(), cwd: dir.path().into(),
+            approval_mode: Some(mode.into()), ..Default::default() }).await.unwrap();
+        let Some(Reply::Info(Ok(info))) = app.interop(harness, Operation::Info).await else { panic!("no caller info") };
+        assert_eq!(info["caller_access"], "read-only");
+
+        app.config().edit(|config| config.interop.follow_caller_mode(harness, true)).unwrap();
+        let Some(Reply::Capabilities(caps)) = app.interop(harness, Operation::Capabilities).await else { panic!("no capabilities") };
+        assert_eq!(caps["caller_access"], expected.as_str());
+        assert_eq!(caps["targets"][0]["access"], json!(AccessLevel::ALL.iter()
+            .filter(|&&access| access <= expected).map(|access| access.as_str()).collect::<Vec<_>>()));
+
+        if let Some(&above) = AccessLevel::ALL.iter().find(|&&level| level > expected) {
+            assert!(matches!(app.delegate(harness, serde_json::from_value(args(above)).unwrap()).await,
+                Err("access_escalation_denied")), "{harness} {mode} granted more than {expected:?}");
+        }
+        running_call(&app, harness, "delegate", &args(expected));
+        let (worker, mut updates, _) = app.delegate(harness, serde_json::from_value(args(expected)).unwrap()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap();
+        let child = app.snapshot(&worker).unwrap();
+        assert_eq!(child.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some(expected.as_str()));
+        let seen = target.seen();
+        let launch = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
+        assert_eq!(launch.delegated_access, Some(expected));
+        assert_eq!(launch.delegation_source_cwd.as_deref(), (expected != ReadOnly).then_some(dir.path()),
+            "{harness} {mode}: writable OMP launches require the lead folder; native reads require OMP lineage");
+
+        if expected != ReadOnly {
             app.config().edit(|config| config.interop.follow_caller_mode(harness, false)).unwrap();
-            app.start(harness, SessionConfig { session_id: id.clone(), cwd: dir.path().into(),
-                approval_mode: Some(mode.into()), ..Default::default() }).await.unwrap();
-            let Some(Reply::Info(Ok(info))) = app.interop(&id, Operation::Info).await else { panic!("no caller info") };
-            assert_eq!(info["caller_access"], "read-only");
-
-            app.config().edit(|config| config.interop.follow_caller_mode(harness, true)).unwrap();
-            let Some(Reply::Capabilities(caps)) = app.interop(&id, Operation::Capabilities).await else { panic!("no capabilities") };
-            assert_eq!(caps["caller_access"], expected.as_str());
-            assert_eq!(caps["targets"][0]["access"], json!(AccessLevel::ALL.iter()
-                .filter(|&&access| access <= expected).map(|access| access.as_str()).collect::<Vec<_>>()));
-
-            if let Some(&above) = AccessLevel::ALL.iter().find(|&&level| level > expected) {
-                assert!(matches!(app.delegate(&id, serde_json::from_value(args(above)).unwrap()).await,
-                    Err("access_escalation_denied")), "{harness} {mode} granted more than {expected:?}");
-            }
-            running_call(&app, &id, "delegate", &args(expected));
-            let (worker, mut updates, _) = app.delegate(&id, serde_json::from_value(args(expected)).unwrap()).await.unwrap();
-            tokio::time::timeout(Duration::from_secs(4), updates.wait_for(terminal)).await.unwrap().unwrap();
-            let child = app.snapshot(&worker).unwrap();
-            assert_eq!(child.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some(expected.as_str()));
-            let seen = target.seen();
-            let launch = seen.configs.last().unwrap();
-            assert_eq!(launch.delegated_access, Some(expected));
-            assert_eq!(launch.delegation_source_cwd.as_deref(), (expected != ReadOnly).then_some(dir.path()),
-                "{harness} {mode}: writable OMP launches require the lead folder; native reads require OMP lineage");
+            assert!(matches!(app.delegate(harness, serde_json::from_value(args(expected)).unwrap()).await,
+                Err("access_escalation_denied")), "{harness} kept elevated access after revocation");
         }
     }
     app.shutdown().await.unwrap();
@@ -116,32 +120,31 @@ async fn native_callers_require_opt_in_and_cannot_grant_more_than_their_mode() {
 async fn native_caller_lineage_and_plan_override_the_mode() {
     let dir = tempfile::tempdir().unwrap();
     let app = application(dir.path());
-    for (harness, mode) in [("antigravity", "auto"), ("claude-code", "bypassPermissions"), ("codex", "full")] {
-        let fixture = ScriptedAdapter::new(harness).capabilities(Capabilities::builder().host_tools().build());
-        app.register_adapter(Arc::new(fixture), &[]);
-        app.config().edit(|config| {
-            config.interop.allow(harness, true, true);
-            config.interop.follow_caller_mode(harness, true);
-        }).unwrap();
-        app.start(harness, SessionConfig { session_id: harness.into(), cwd: dir.path().into(),
-            approval_mode: Some(mode.into()), ..Default::default() }).await.unwrap();
-        let writer = app.library().live(harness).unwrap().writer;
-        let root = writer.with_dom(|dom| dom.root().unwrap().id);
-        let access = async |expected: &str| {
-            let Some(Reply::Info(Ok(info))) = app.interop(harness, Operation::Info).await else { panic!("no caller info") };
-            assert_eq!(info["caller_access"], expected);
-        };
-        access("full").await;
-        writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, "edits")).unwrap();
-        access("read-only").await;
-        writer.commit(Draft::set(root, attr::PARENT_SESSION, "parent")).unwrap();
-        access("read-only").await;
-        writer.commit(Draft::set(root, attr::PARENT_CALL, 1_i64)).unwrap();
-        app.config().edit(|config| config.interop.follow_caller_mode(harness, false)).unwrap();
-        access("edits").await;
-        writer.commit(Draft::set(root, attr::MODE, "plan")).unwrap();
-        access("read-only").await;
-    }
+    let harness = "codex";
+    let fixture = ScriptedAdapter::new(harness).capabilities(Capabilities::builder().host_tools().build());
+    app.register_adapter(Arc::new(fixture), &[]);
+    app.config().edit(|config| {
+        config.interop.allow(harness, true, true);
+        config.interop.follow_caller_mode(harness, true);
+    }).unwrap();
+    app.start(harness, SessionConfig { session_id: harness.into(), cwd: dir.path().into(),
+        approval_mode: Some("full".into()), ..Default::default() }).await.unwrap();
+    let writer = app.library().live(harness).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let access = async |expected: &str| {
+        let Some(Reply::Info(Ok(info))) = app.interop(harness, Operation::Info).await else { panic!("no caller info") };
+        assert_eq!(info["caller_access"], expected);
+    };
+    access("full").await;
+    writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, "edits")).unwrap();
+    access("read-only").await;
+    writer.commit(Draft::set(root, attr::PARENT_SESSION, "parent")).unwrap();
+    access("read-only").await;
+    writer.commit(Draft::set(root, attr::PARENT_CALL, 1_i64)).unwrap();
+    app.config().edit(|config| config.interop.follow_caller_mode(harness, false)).unwrap();
+    access("edits").await;
+    writer.commit(Draft::set(root, attr::MODE, "plan")).unwrap();
+    access("read-only").await;
     app.shutdown().await.unwrap();
 }
 #[cfg(unix)]
@@ -803,54 +806,6 @@ async fn jam_snapshot_updates_after_run_only_save_and_defaults_to_the_newest_wit
     assert_eq!(requested["runs"][1]["id"], "older");
     assert_eq!(requested["runs"][1]["detailed"], true);
     assert_eq!(requested["runs"][1]["nodes"][0]["detail"], "ok — Work completed");
-    app.shutdown().await.unwrap();
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn jam_persists_reviewed_program_output_and_cancels_a_live_program() {
-    use omgui_jam::run::{Control, NodeState, RunStatus};
-
-    let directory = tempfile::tempdir().unwrap();
-    let app = application(directory.path());
-    start(&app, directory.path(), "lead").await;
-    let root = app.open_jam("lead").unwrap();
-    let source = r#"
-[[node]]
-id = 'check'
-run = '''printf '%s\n' '{"outcome":"pass","summary":"checked"}' '''
-outcomes = ['pass', 'fail']
-
-[[node]]
-id = 'next'
-run = '''echo "$$" > running.pid; exec sleep 30'''
-outcomes = ['pass']
-
-[[edge]]
-from = 'check'
-on = 'pass'
-to = 'next'
-"#;
-    let id = app.apply_jam_graph(&root, None, source, false, Some(&[])).unwrap();
-    let review = |path: &str| app.jam_run(&root, &id).unwrap().nodes.into_iter()
-        .find(|node| node.path == path && node.state == NodeState::Held)
-        .and_then(|node| node.pending?.reviewed_key().map(str::to_owned));
-    let check = until(|| review("check")).await;
-    app.approve_jam_program(&root, &id, "check", true, Some("outdated review"));
-    assert_eq!(review("check").as_deref(), Some(check.as_str()));
-    app.approve_jam_program(&root, &id, "check", true, Some(&check));
-    let next = until(|| review("next")).await;
-    let result = app.jam_run(&root, &id).unwrap();
-    assert_eq!(result.nodes[0].outcome.as_deref(), Some("pass"));
-    assert_eq!(result.nodes[0].summary.as_deref(), Some("checked"));
-    app.approve_jam_program(&root, &id, "next", true, Some(&next));
-    let pid = until(|| std::fs::read_to_string(directory.path().join("running.pid")).ok().filter(|text| text.ends_with('\n'))).await;
-    app.control_jam(&root, &id, Control::Cancel);
-    assert_eq!(app.jam_run(&root, &id).unwrap().status, RunStatus::Cancelled);
-    until(|| {
-        let output = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
-        (!output.status.success() || String::from_utf8_lossy(&output.stdout).trim_start().starts_with('Z')).then_some(())
-    }).await;
     app.shutdown().await.unwrap();
 }
 

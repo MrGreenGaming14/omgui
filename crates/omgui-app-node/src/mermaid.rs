@@ -139,24 +139,28 @@ mod tests {
     use crate::render_mermaid_preview;
 
     #[tokio::test]
-    async fn flowchart_preview_renders_labels_and_rejects_oversized_or_empty_graphs() {
-        let source = "flowchart LR\n  A[Review] --> B[Publish]";
-        let preview = render_mermaid_preview(source.into()).await;
-        assert_eq!(preview.status, "ready");
-        let svg = preview.svg.unwrap();
-        let document = Document::parse(&svg).unwrap();
-        assert!(document.root_element().has_tag_name(("http://www.w3.org/2000/svg", "svg")));
-        for label in ["Review", "Publish"] {
-            assert!(document.descendants().any(|node| node.is_text() && node.text() == Some(label)));
-        }
-
-        for (source, status) in [
-            ("flowchart LR".to_owned(), "invalid"),
-            (format!("{source}\n{}", "x".repeat(MAX_LINE_BYTES + 1)), "too-large"),
-            (format!("flowchart LR\n{}B --> C", "A & ".repeat(MAX_GROUP_SEPARATORS + 1)), "too-large"),
+    async fn previews_do_not_return_svg_for_invalid_or_oversized_graphs() {
+        let chain = |edges| {
+            use std::fmt::Write;
+            let mut graph = String::from("flowchart LR\n");
+            for i in 0..edges { writeln!(graph, "N{i} --> N{}", i + 1).unwrap(); }
+            graph
+        };
+        let repeated_boundary = "C4Context\nSystem_Boundary(example, \"First\") {\nPerson(a, \"A\")\n}\n\
+            System_Boundary(example, \"Second\") {\nPerson(b, \"B\")\n}";
+        for (case, source, status) in [
+            ("empty chart", "flowchart LR".into(), "invalid"),
+            ("syntax", "flowchart LR\n--> B".into(), "invalid"),
+            ("reused C4 boundary", repeated_boundary.into(), "invalid"),
+            ("source lines", format!("flowchart LR\nA --> B\n{}", "%%\n".repeat(MAX_SOURCE_LINES - 1)), "too-large"),
+            ("line bytes", format!("flowchart LR\n%%{}", "x".repeat(MAX_LINE_BYTES - 1)), "too-large"),
+            ("group expansion", format!("flowchart LR\n{}B --> C", "A & ".repeat(MAX_GROUP_SEPARATORS + 1)), "too-large"),
+            ("graph items", chain(65), "too-large"),
+            ("block columns", "block-beta\ncolumns 129\nA".into(), "too-large"),
+            ("rendered geometry", chain(60), "too-large"),
         ] {
             let preview = render_mermaid_preview(source).await;
-            assert_eq!(preview.status, status);
+            assert_eq!(preview.status, status, "{case}");
             assert!(preview.svg.is_none());
         }
     }

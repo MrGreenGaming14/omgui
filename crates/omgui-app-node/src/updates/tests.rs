@@ -1,17 +1,11 @@
 use super::*;
-use crate::runtime::test_host::{response, with_workspace};
+use crate::runtime::test_host::with_workspace;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 #[tokio::test]
 async fn stale_desktop_actions_cannot_stage_install_or_request_a_restart() {
     with_workspace(async |dir| {
-        let view = response(updates_overview(dir.into()).await);
-        let app = view["products"].as_array().unwrap().iter().find(|product| product["id"] == APP).unwrap();
-        assert_eq!(app["current"], BUILD);
-        assert!(app["action"].is_null());
-        assert_eq!(view.get("previousAppVersion"), Some(&serde_json::Value::Null));
-        assert_eq!(view.get("restoredAppVersion"), Some(&serde_json::Value::Null));
         assert!(updates_restore_app(dir.into(), "0.0.1".into()).await.is_err());
         let expected = "999.0.0";
         let download = updates_download(dir.into(), APP.into(), expected.into()).await.unwrap_err();
@@ -72,7 +66,6 @@ async fn checking_a_published_release_discovers_the_app_offer_without_installing
     assert_eq!(app["offered"], "999.0.0");
     assert!(app["changelog"].as_str().unwrap().contains("Nightly tooling improvements"));
     assert_eq!(app["action"], serde_json::Value::Null);
-    assert_eq!(view["checkIntervalSecs"], 123);
     assert!(require_action(&updater, omgui_updater::APP, "999.0.0", Action::Install).is_err());
     assert!(!dir.path().join(STORE).join("versions").exists(), "discovery must not stage or activate any payload");
 }

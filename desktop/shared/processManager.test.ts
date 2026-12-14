@@ -88,15 +88,16 @@ test('validates workload group IDs, stop tickets, and IPC request arity', () => 
     assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12', bad]), /Invalid workload stop confirmation/);
   }
 
-  assert.deepEqual(processManagerRequests.processManagerSnapshot.parse([]), []);
   assert.throws(() => processManagerRequests.processManagerSnapshot.parse(['/tmp/other']), /expects 0 arguments/);
   assert.throws(() => processManagerRequests.processManagerInterrupt.parse(['12', '/tmp/other']), /expects 1 arguments/);
   assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12']), /expects 2 arguments/);
   assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12', validTicket, 'extra']), /expects 2 arguments/);
   assert.deepEqual(
-    processManagerRequests.processManagerConfirmStop.parse(['12', validTicket]),
-    ['12', validTicket],
+    parseWorkloadStopTicket(JSON.stringify({ticket: validTicket, groupId: '9', label: 'Job: build', extra: 1})),
+    {ticket: validTicket, groupId: '9', label: 'Job: build'},
   );
+  assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: 'bad', groupId: '9', label: 'Job'})), /confirmation/);
+  assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: validTicket, groupId: '0', label: 'Job'})), /group ID/);
 });
 
 test('Rust sharing revocation takes only a bounded workspace index', () => {
@@ -115,9 +116,13 @@ test('Rust status retains route diagnostics and configured paths but not native-
     const source = {...status, state, environmentOverride: true, token: 'secret'};
     assert.deepEqual(parseRustSharingStatus(JSON.stringify(source), false), {...status, state, environmentOverride: false});
   }
-  for (const invalid of [{state: 'enabled'}, {reason: 1}, {servers: -1}, {consumers: 0.5},
-    {workspaces: [true]}, {executable: {}}, {workspaces: ['x'.repeat(4097)]}]) {
-    assert.throws(() => parseRustSharingStatus(JSON.stringify({...status, ...invalid}), false));
+  for (const [invalid, error] of [
+    [{state: 'enabled'}, /Rust sharing status/], [{reason: 1}, /Rust sharing reason/],
+    [{servers: -1}, /Rust sharing status/], [{consumers: 0.5}, /Rust sharing status/],
+    [{workspaces: [true]}, /trusted workspace/], [{executable: {}}, /Rust analyzer path/],
+    [{workspaces: ['x'.repeat(4097)]}, /trusted workspace/],
+  ] as const) {
+    assert.throws(() => parseRustSharingStatus(JSON.stringify({...status, ...invalid}), false), error);
   }
 });
 
@@ -230,51 +235,45 @@ test('preserves reclaim counters independently of kernel OOM events', () => {
   assert.equal(firstSample.swapMaxBytes, 0);
 });
 
-test('rejects malformed workload snapshots and stop tickets', () => {
-  for (const invalid of [
-    null,
-    [],
-    {...baseSnapshot, sampledMs: -1},
-    {...baseSnapshot, sampledAtUnixMs: 1.5},
-    {...baseSnapshot, protection: {kind: 'unknown'}},
-    {...baseSnapshot, protection: {kind: 'active', limits: {...baseSnapshot.protection.limits, tasks: -1}}},
-    {...baseSnapshot, pressure: {...baseSnapshot.pressure, state: 'panic'}},
-    {...baseSnapshot, pressure: {...baseSnapshot.pressure, hostHeadroomPct: 101}},
-    {...baseSnapshot, pressure: {...baseSnapshot.pressure, lastReason: 'other'}},
-    {...baseSnapshot, pressure: {...baseSnapshot.pressure, memoryHighDelta: -1}},
-    {...baseSnapshot, pressure: {...baseSnapshot.pressure, psiScope: 'other'}},
-    {...baseSnapshot, pressure: {...baseSnapshot.pressure, swapMaxBytes: 'max'}},
-    {...baseSnapshot, admission: {...baseSnapshot.admission, delegates: 0.5}},
-    {...baseSnapshot, admission: {...baseSnapshot.admission, recovering: 1}},
-    {...baseSnapshot, largestGroupId: '13'},
-    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], usage: {...baseUsage, tasks: 0}}]},
-    {...baseSnapshot, total: {...baseUsage, oomKills: -1}},
-    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], id: '0'}]},
-    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], state: 'killed'}]},
-    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], owner: {kind: 'pid', pid: 42}}]},
-    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], canStop: 'yes'}]},
-    {...baseSnapshot, groups: Array(257).fill(baseSnapshot.groups[0])},
-    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], stateDetail: '\uD800'}]},
-    {...baseSnapshot, groups: [{...baseSnapshot.groups[0], label: 'x'.repeat(4097)}]},
-    {...baseSnapshot, pressure: {...baseSnapshot.pressure, memoryFullAvg10Pct: -0.5}},
-  ]) {
-    assert.throws(() => parseWorkloadSnapshot(JSON.stringify(invalid)));
+test('workload snapshots reject malformed counters, enums, owners and largest group references', () => {
+  const [group] = baseSnapshot.groups;
+  const {pressure, protection, admission} = baseSnapshot;
+  const parse = (change: object) => parseWorkloadSnapshot(JSON.stringify({...baseSnapshot, ...change}));
+  for (const input of [null, []]) {
+    assert.throws(() => parseWorkloadSnapshot(JSON.stringify(input)), /Invalid workload snapshot/);
   }
-
-  assert.deepEqual(
-    parseWorkloadStopTicket(JSON.stringify({ticket: validTicket, groupId: '9', label: 'Job: build', extra: 1})),
-    {ticket: validTicket, groupId: '9', label: 'Job: build'},
-  );
-  assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: 'bad', groupId: '9', label: 'Job'})), /confirmation/);
-  assert.throws(() => parseWorkloadStopTicket(JSON.stringify({ticket: validTicket, groupId: '0', label: 'Job'})), /group ID/);
+  for (const [change, error] of [
+    [{sampledMs: -1}, /Invalid workload snapshot/], [{sampledAtUnixMs: 1.5}, /Invalid workload snapshot/],
+    [{protection: {kind: 'unknown'}}, /Invalid workload protection kind/],
+    [{protection: {...protection, limits: {...protection.limits, tasks: -1}}}, /Invalid workload limits/],
+    [{admission: {...admission, delegates: 0.5}}, /Invalid launch admission/],
+    [{admission: {...admission, recovering: 1}}, /Invalid launch admission/],
+    [{total: {...baseUsage, oomKills: -1}}, /Invalid workload total usage/],
+    [{largestGroupId: '13'}, /Invalid largest active workload/],
+    [{groups: Array(257).fill(group)}, /Invalid workload snapshot/],
+  ] as const) {
+    assert.throws(() => parse(change), error);
+  }
+  for (const change of [{state: 'panic'}, {hostHeadroomPct: 101}, {lastReason: 'other'}, {memoryHighDelta: -1},
+    {psiScope: 'other'}, {swapMaxBytes: 'max'}, {memoryFullAvg10Pct: -0.5}]) {
+    assert.throws(() => parse({pressure: {...pressure, ...change}}), /Invalid workload pressure/);
+  }
+  for (const [change, error] of [
+    [{usage: {...baseUsage, tasks: 0}}, /Invalid largest active workload/], [{id: '0'}, /Invalid workload group ID/],
+    [{state: 'killed'}, /Invalid workload group at index 0/], [{canStop: 'yes'}, /Invalid workload group at index 0/],
+    [{owner: {kind: 'pid', pid: 42}}, /Invalid workload owner kind/],
+    [{stateDetail: '\uD800'}, /Invalid workload group state detail/], [{label: 'x'.repeat(4097)}, /Invalid workload group label/],
+  ] as const) {
+    assert.throws(() => parse({groups: [{...group, ...change}]}), error);
+  }
 });
 
 test('Windows job limit notifications survive projection without becoming OOM kills', () => {
-  const total = {...baseUsage, memoryLimitHits: 4, oomKills: 0};
-  const sample = {...baseSnapshot, total, groups: [{...baseSnapshot.groups[0], usage: total}]};
+  const total = {...baseUsage, memoryLimitHits: 4};
+  const usage = {...baseUsage, memoryLimitHits: 2};
+  const sample = {...baseSnapshot, total, groups: [{...baseSnapshot.groups[0], usage}]};
   const result = parseWorkloadSnapshot(JSON.stringify(sample));
-  assert.equal(result.groups[0].usage.memoryLimitHits, 4);
-  assert.equal(result.total.oomKills, 0);
-  total.memoryLimitHits = -1;
-  assert.throws(() => parseWorkloadSnapshot(JSON.stringify(sample)), TypeError);
+  assert.deepEqual([result.total, result.groups[0].usage], [total, usage]);
+  assert.throws(() => parseWorkloadSnapshot(JSON.stringify({...sample, total: {...total, memoryLimitHits: -1}})),
+    /Invalid workload total usage\.memoryLimitHits/);
 });

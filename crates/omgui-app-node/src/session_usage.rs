@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_omp_messages_sum_model_steps_without_double_counting_turn_or_tool_usage() {
+    fn saved_omp_messages_sum_model_steps_without_counting_tool_usage_or_empty_splits() {
         let usage = report("omp", vec![
             node(2, 1, Kind::Turn, &[3, 4, 5, 9], &[(attr::STATUS, "done".into())]),
             node(3, 2, Kind::Message, &[6], &[(attr::ROLE, "assistant".into()), (attr::ID, "m1".into())]),
@@ -136,27 +136,44 @@ mod tests {
             node(8, 5, Kind::Usage, &[], &[(attr::COST, 8.0.into()), (attr::TOTAL_TOKENS, 400_i64.into())]),
             node(9, 2, Kind::Message, &[], &[(attr::ROLE, "assistant".into()), (attr::ID, "m1".into())]),
         ], &[2]);
-        assert_eq!(usage["tokens"]["value"], 18.0);
+        assert_eq!(usage["tokens"], serde_json::json!({"value": 18.0, "partial": false}));
         assert!((usage["cost"]["value"].as_f64().unwrap() - 0.03).abs() < 1e-10);
         assert_eq!(usage["cost"]["partial"], false);
     }
 
-    #[test]
-    fn saved_turns_preserve_zero_unknown_partial_and_prefer_turn_level_summary() {
-        let usage = report("codex", vec![
-            node(2, 1, Kind::Turn, &[3, 4], &[(attr::STATUS, "done".into())]),
-            node(3, 2, Kind::Message, &[5], &[(attr::ROLE, "assistant".into())]),
-            node(4, 2, Kind::Usage, &[], &[(attr::INPUT_TOKENS, 12_i64.into()), (attr::OUTPUT_TOKENS, 5_i64.into())]),
-            node(5, 3, Kind::Usage, &[], &[(attr::INPUT_TOKENS, 12_i64.into()), (attr::OUTPUT_TOKENS, 5_i64.into())]),
-            node(6, 1, Kind::Turn, &[7], &[(attr::STATUS, "done".into())]),
-            node(7, 6, Kind::Message, &[8], &[(attr::ROLE, "assistant".into())]),
-            node(8, 7, Kind::Usage, &[], &[(attr::COST, 0.0.into()), (attr::INPUT_TOKENS, 0_i64.into()), (attr::OUTPUT_TOKENS, 0_i64.into())]),
-            node(9, 1, Kind::Turn, &[10], &[(attr::STATUS, "done".into())]),
-            node(10, 9, Kind::Message, &[], &[(attr::ROLE, "assistant".into())]),
-        ], &[2, 6, 9]);
-        assert_eq!(usage["tokens"], serde_json::json!({"value": 17.0, "partial": true}));
-        assert_eq!(usage["cost"], serde_json::json!({"value": 0.0, "partial": true}));
-        let unknown = report("omp", vec![], &[]);
-        assert_eq!(unknown["cost"], serde_json::json!({"value": null, "partial": false}));
+    #[tokio::test]
+    async fn saved_turns_preserve_zero_unknown_partial_and_prefer_turn_level_summary() {
+        use crate::runtime::test_host::{install_local, response, with_workspace};
+        use omgui_core::DomWriter;
+        use serde_json::json;
+
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let writer = app.library().create("usage").unwrap().writer;
+            let w = DomWriter::new(&*writer).at(1);
+            let root = w.insert(NodeId::DOCUMENT, Kind::Session, [
+                (attr::ID, Value::from("usage")), (attr::HARNESS, "codex".into()),
+                (attr::NODE, app.node().into()), (attr::CREATED, 1_i64.into()),
+            ], "").unwrap();
+            let query = || session_usage(dir.into(), "usage".into());
+            assert_eq!(response(query().await)["cost"], json!({"value": null, "partial": false}));
+
+            let turn = || w.insert(root, Kind::Turn, [(attr::STATUS, "done")], "").unwrap();
+            let answer = |turn| w.insert(turn, Kind::Message, [(attr::ROLE, "assistant")], "").unwrap();
+            let usage = |parent, input: i64, output: i64, cost: Option<f64>| {
+                w.insert(parent, Kind::Usage, [(attr::INPUT_TOKENS, input.into()), (attr::OUTPUT_TOKENS, Value::from(output))]
+                    .into_iter().chain(cost.map(|value| (attr::COST, value.into()))), "").unwrap();
+            };
+            let summarized = turn();
+            usage(summarized, 12, 5, None);
+            usage(answer(summarized), 7, 3, None);
+            usage(answer(turn()), 0, 0, Some(0.0));
+            answer(turn());
+            app.library().close("usage").unwrap();
+
+            let saved = response(query().await);
+            assert_eq!(saved["tokens"], json!({"value": 17.0, "partial": true}));
+            assert_eq!(saved["cost"], json!({"value": 0.0, "partial": true}));
+        }).await;
     }
 }

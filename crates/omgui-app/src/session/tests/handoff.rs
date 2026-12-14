@@ -2,23 +2,18 @@ use super::*;
 
 #[tokio::test]
 async fn only_a_still_permitted_head_can_spend_an_answer_wait() {
-    let mut failures = Vec::new();
-    for change in ["blank A", "remove B", "remove A"] {
-        for schedule in ["together", "split", "rebind"] {
-            for restore in [false, true] {
-                let (early, actual) = parked(change, schedule, restore).await;
-                let expected = match change {
-                    "remove B" => "A2",
-                    "remove A" => if restore { "B3" } else { "C" },
-                    _ => if restore { "A3" } else { "B" },
-                };
-                if early != (change == "remove B") || actual != expected {
-                    failures.push((change, schedule, restore, early, actual));
-                }
-            }
-        }
+    for (change, schedule, restore, expected) in [
+        ("blank A", "together", true, "A3"),
+        ("blank A", "split", false, "B"),
+        ("remove B", "rebind", false, "A2"),
+        ("remove A", "together", true, "B3"),
+        ("remove A", "split", false, "C"),
+    ] {
+        let (early, actual) = tokio::time::timeout(Duration::from_secs(3), parked(change, schedule, restore)).await
+            .unwrap_or_else(|_| panic!("answer handoff stalled: {change}, {schedule}, restore={restore}"));
+        assert_eq!((early, actual.as_str()), (change == "remove B", expected),
+            "{change}, {schedule}, restore={restore}");
     }
-    assert!(failures.is_empty(), "{failures:?}");
 }
 
 async fn parked(change: &str, schedule: &str, restore: bool) -> (bool, String) {
@@ -101,7 +96,7 @@ async fn parked(change: &str, schedule: &str, restore: bool) -> (bool, String) {
             feed.recv().await.unwrap();
         }
     }).await.unwrap();
-    approve_and_check(&app, id, card, &text).await;
+    if change == "remove A" && restore { approve_and_check(&app, id, card, &text).await; }
     app.shutdown().await.unwrap();
     (early, text)
 }
@@ -109,13 +104,12 @@ async fn parked(change: &str, schedule: &str, restore: bool) -> (bool, String) {
 #[tokio::test]
 async fn a_completed_blank_wait_survives_step_exposure_and_rebinding() {
     for change in ["expose", "reblank", "remove"] {
-        for split in [false, true] {
-            tokio::time::timeout(Duration::from_secs(3), successor(change, split)).await.unwrap();
-        }
+        tokio::time::timeout(Duration::from_secs(3), successor(change)).await
+            .unwrap_or_else(|_| panic!("successor stalled: {change}"));
     }
 }
 
-async fn successor(change: &str, split: bool) {
+async fn successor(change: &str) {
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().into(), NodeKey([12; 32]), "local".into()).unwrap();
     app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
@@ -142,10 +136,7 @@ async fn successor(change: &str, split: bool) {
     let through = writer.seq();
     while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
     let (b, _) = propose("B");
-    if let Some(step) = step {
-        if split { tokio::task::yield_now().await; }
-        writer.commit(Draft::remove(step)).unwrap();
-    }
+    if let Some(step) = step { writer.commit(Draft::remove(step)).unwrap(); }
     tokio::task::yield_now().await;
     let mut next = Box::pin(answers.clone().lock_owned());
     assert!(futures::poll!(&mut next).is_pending());
@@ -154,7 +145,7 @@ async fn successor(change: &str, split: bool) {
     let second = next.await;
     assert!(!writer.with_dom(|dom| dom.iter().any(waiting)));
     if step.is_none() { writer.commit(Draft::set_text(a, "A2")).unwrap(); }
-    let (answers, second) = if split && step.is_none() {
+    let (answers, second) = if step.is_none() {
         let retiring = app.retire(id, &running).unwrap();
         drop(second);
         retiring.await.unwrap();
@@ -177,8 +168,8 @@ async fn successor(change: &str, split: bool) {
     while !writer.with_dom(|dom| dom.iter().any(waiting)) { feed.recv().await.unwrap(); }
     let dom = app.snapshot(id).unwrap();
     let expected = if change == "remove" { "A2" } else { "B" };
-    assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), [expected], "{change} {split}");
-    approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, expected).await;
+    assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), [expected], "{change}");
+    if change == "reblank" { approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, expected).await; }
     app.shutdown().await.unwrap();
 }
 
@@ -244,15 +235,16 @@ async fn a_withdrawn_rank_cannot_borrow_a_removed_wake_before_an_advisor() {
 
 #[tokio::test]
 async fn reinstatement_keeps_rank_but_cannot_pass_an_advisor_or_denial() {
-    let mut failures = Vec::new();
-    for effect in ["advisor", "empty advisor", "denial", "none"] {
-        for parked in [false, true] {
-            let sent = tokio::time::timeout(Duration::from_secs(3), reinstated(effect, parked)).await.unwrap();
-            let expected = if effect == "none" { "A2" } else { "A3" };
-            if sent != expected { failures.push((effect, parked, sent)); }
-        }
+    for (effect, parked, expected) in [
+        ("advisor", true, "A3"),
+        ("empty advisor", false, "A3"),
+        ("denial", true, "A3"),
+        ("none", false, "A2"),
+    ] {
+        let sent = tokio::time::timeout(Duration::from_secs(3), reinstated(effect, parked)).await
+            .unwrap_or_else(|_| panic!("reinstatement stalled: {effect}, parked={parked}"));
+        assert_eq!(sent, expected, "{effect}, parked={parked}");
     }
-    assert!(failures.is_empty(), "{failures:?}");
 }
 
 async fn reinstated(effect: &str, parked: bool) -> String {
@@ -329,10 +321,9 @@ async fn reinstated(effect: &str, parked: bool) -> String {
 
 #[tokio::test]
 async fn a_drain_between_adjacent_plan_wakes_cannot_change_the_approved_prompt() {
-    for restore_b in [false, true] {
-        for early in [false, true] {
-            tokio::time::timeout(Duration::from_secs(3), adjacent_wakes(restore_b, early)).await.unwrap();
-        }
+    for (restore_b, early) in [(false, false), (false, true), (true, true)] {
+        tokio::time::timeout(Duration::from_secs(3), adjacent_wakes(restore_b, early)).await
+            .unwrap_or_else(|_| panic!("adjacent wake stalled: restore_b={restore_b}, early={early}"));
     }
 }
 

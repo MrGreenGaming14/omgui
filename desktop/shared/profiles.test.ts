@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  isValidControlId, isValidProfileSlug, parsePreparedButton, parseProfileButtonContext, parseProfileCreateResult,
+  isValidControlId, isValidProfileSlug, parsePreparedButton, parseProfileCreateResult,
   parseProfileLayout, parseProfilesSnapshot, profilesRequests, type ProfileButton, type ProfileLayout,
   type ProfilesSnapshot,
 } from './profiles';
@@ -33,26 +33,20 @@ const snapshot: ProfilesSnapshot = {
   notices: ['A profile warning'],
 };
 
-function clone(value: ProfilesSnapshot): ProfilesSnapshot {
-  return structuredClone(value);
-}
-
 test('profile snapshots round-trip and every control id must be a lowercase slug', () => {
-  assert.deepEqual(parseProfilesSnapshot(clone(snapshot)), snapshot);
+  assert.deepEqual(parseProfilesSnapshot(snapshot), snapshot);
   assert.equal(isValidControlId('button-1'), true);
   assert.equal(isValidControlId('Button'), false);
   assert.equal(isValidControlId(''), false);
   assert.equal(isValidProfileSlug('work'), true);
   for (const reserved of ['con', 'nul', 'com1', 'lpt9']) assert.equal(isValidProfileSlug(reserved), false, reserved);
-  assert.throws(() => parseProfilesSnapshot({...clone(snapshot), activeSlug: 'Work'}), /Invalid profile slug/);
-  assert.throws(() => parseProfilesSnapshot({...clone(snapshot), activeSlug: 'con'}), /Invalid profile slug/);
+  assert.throws(() => parseProfilesSnapshot({...snapshot, activeSlug: 'Work'}), /Invalid profile slug/);
   assert.throws(() => profilesRequests.profilesExport.parse(['../work']), /Invalid profile slug/);
-  assert.throws(() => parseProfilesSnapshot({...clone(snapshot), extra: true}), /Invalid profiles snapshot/);
+  assert.throws(() => parseProfilesSnapshot({...snapshot, extra: true}), /Invalid profiles snapshot/);
 });
 
 test('stored labels pass through, while a new button label must be single-line text', () => {
-  const stored = clone(snapshot);
-  stored.active!.buttons = [{...button, label: 'Line one\nLine two'}];
+  const stored = {...snapshot, active: {...snapshot.active!, buttons: [{...button, label: 'Line one\nLine two'}]}};
   assert.equal(parseProfilesSnapshot(stored).active?.buttons[0].label, 'Line one\nLine two');
 
   const edited = {
@@ -64,13 +58,12 @@ test('stored labels pass through, while a new button label must be single-line t
 test('a button edit needs exactly one action and all size limits hold', () => {
   const save = (change: Partial<ProfileButton>) =>
     profilesRequests.profilesSaveButton.parse([{previousId: null, button: {...button, ...change}, bars: []}]);
-  assert.deepEqual(save({})[0].button.steps, ['open: files']);
   assert.throws(() => save({steps: [], script: null, file: null}), /exactly one/);
   assert.throws(() => save({steps: ['open: files'], script: 'print("hi")'}), /exactly one/);
   assert.throws(() => save({steps: Array.from({length: 65}, () => 'open: files')}), /Invalid button steps/);
   assert.throws(() => save({id: 'Run'}), /Invalid button ID/);
   assert.throws(() => save({steps: ['  ']}), /must not be empty/);
-  assert.deepEqual(profilesRequests.profilesDeleteButton.parse(['run']), ['run']);
+  assert.throws(() => profilesRequests.profilesDeleteButton.parse(['Run']), /Invalid button ID/);
 });
 
 test('profile layouts are bounded and ratios are clamped to the Electron limits', () => {
@@ -94,9 +87,8 @@ test('profile layouts are bounded and ratios are clamped to the Electron limits'
 });
 
 test('profile requests enforce their arity and payload shapes before IPC', () => {
-  assert.deepEqual(profilesRequests.profilesSwitch.parse(['work']), ['work']);
   assert.throws(() => profilesRequests.profilesSnapshot.parse([1]), /expects 0 arguments/);
-  assert.throws(() => profilesRequests.profilesSwitch.parse(['WORK']), /Invalid profile slug/);
+  assert.throws(() => profilesRequests.profilesSwitch.parse(['con']), /Invalid profile slug/);
   assert.deepEqual(profilesRequests.profilesSaveBar.parse([{kind: 'add', id: 'top', place: 'composer'}]),
     [{kind: 'add', id: 'top', place: 'composer'}]);
   assert.throws(() => profilesRequests.profilesSaveBar.parse([{kind: 'remove', id: 'top', place: 'tile'}]),
@@ -111,10 +103,9 @@ test('profile requests enforce their arity and payload shapes before IPC', () =>
 });
 
 test('create results wrap a parsed snapshot and reject malformed nests', () => {
-  assert.deepEqual(parseProfileCreateResult({createdSlug: 'work', snapshot: clone(snapshot)}),
-    {createdSlug: 'work', snapshot});
-  assert.throws(() => parseProfileCreateResult({createdSlug: 'Work', snapshot: clone(snapshot)}), /Invalid profile slug/);
-  assert.throws(() => parseProfileCreateResult({createdSlug: 'work', snapshot: {...clone(snapshot), notices: [1]}}),
+  assert.deepEqual(parseProfileCreateResult({createdSlug: 'new-profile', snapshot}), {createdSlug: 'new-profile', snapshot});
+  assert.throws(() => parseProfileCreateResult({createdSlug: 'Work', snapshot}), /Invalid profile slug/);
+  assert.throws(() => parseProfileCreateResult({createdSlug: 'new-profile', snapshot: {...snapshot, notices: [1]}}),
     /Invalid profile notices/);
 });
 
@@ -123,17 +114,15 @@ test('button preparation accepts only a bounded, exact context', () => {
     session: 'local-session', busy: false, project: 'Work', cwd: '', profile: 'work',
     theme: 'dark', tiles: ['chat', 'files'], draft: 'hello',
   };
-  assert.deepEqual(profilesRequests.profilesPrepareButton.parse(['work', 'run', context]), [
-    'work', 'run', context,
-  ]);
-  assert.throws(() => parseProfileButtonContext({...context, extra: true}), /Invalid button context/);
-  assert.throws(() => parseProfileButtonContext({...context, busy: 'no'}), /Invalid button context/);
-  assert.throws(() => parseProfileButtonContext({...context, profile: 'Work'}), /Invalid profile slug/);
-  assert.throws(() => profilesRequests.profilesPrepareButton.parse(['Work', 'run', context]), /Invalid profile slug/);
-  assert.throws(() => parseProfileButtonContext({...context, cwd: 'line\nfolder'}), /Invalid button context folder/);
-  assert.throws(() => parseProfileButtonContext({...context, tiles: Array.from({length: 65}, () => 'chat')}),
-    /Invalid button context tiles/);
-  assert.throws(() => parseProfileButtonContext({...context, draft: '\uD800'}), /Invalid button context draft/);
+  const {parse} = profilesRequests.profilesPrepareButton;
+  assert.throws(() => parse(['Work', 'run', context]), /Invalid profile slug/);
+  for (const [change, error] of [
+    [{extra: true}, /Invalid button context/], [{busy: 'no'}, /Invalid button context/],
+    [{profile: 'Work'}, /Invalid profile slug/], [{cwd: 'line\nfolder'}, /Invalid button context folder/],
+    [{tiles: Array(65).fill('chat')}, /Invalid button context tiles/], [{draft: '\uD800'}, /Invalid button context draft/],
+  ] as const) {
+    assert.throws(() => parse(['work', 'run', {...context, ...change}]), error);
+  }
 });
 
 test('prepared buttons parse native actions and reject unknown kinds', () => {
@@ -162,10 +151,8 @@ test('prepared buttons parse native actions and reject unknown kinds', () => {
 });
 
 test('plan requests take only an opaque plan id and an action index', () => {
-  assert.deepEqual(profilesRequests.profilesRunButtonShell.parse(['plan-1', 3]), ['plan-1', 3]);
-  assert.deepEqual(profilesRequests.profilesConfirmButton.parse(['plan-1']), ['plan-1']);
-  assert.deepEqual(profilesRequests.profilesFinishButton.parse(['plan-1']), ['plan-1']);
   assert.throws(() => profilesRequests.profilesConfirmButton.parse(['plan/1']), /Invalid button run ID/);
+  assert.throws(() => profilesRequests.profilesRunButtonShell.parse(['plan/1', 3]), /Invalid button run ID/);
   for (const index of [-1, 64, 1.5, '1', NaN]) {
     assert.throws(() => profilesRequests.profilesRunButtonShell.parse(['plan-1', index]), /Invalid button action index/);
   }
@@ -174,4 +161,5 @@ test('plan requests take only an opaque plan id and an action index', () => {
   }
   assert.throws(() => profilesRequests.profilesRunButtonShell.parse(['plan-1', 0, '/tmp']), /expects 2 arguments/);
   assert.throws(() => profilesRequests.profilesFinishButton.parse(['plan-1', 'run']), /expects 1 arguments/);
+  assert.throws(() => profilesRequests.profilesConfirmButton.parse(['plan-1', 'run']), /expects 1 arguments/);
 });

@@ -3,6 +3,51 @@ use crate::claude::activity::Failure;
 use omgui_core::{MemorySink, answer};
 
 #[test]
+fn claude_permission_selection_and_native_reports() {
+    for (configured, flag, init, later, ceiling) in [
+        (None, None, "bypassPermissions", "acceptEdits", None),
+        (Some("unknown"), None, "bypassPermissions", "acceptEdits", None),
+        (Some("default"), Some("default"), "bypassPermissions", "acceptEdits", Some("default")),
+        (Some("bypassPermissions"), Some("bypassPermissions"), "acceptEdits", "bypassPermissions", Some("acceptEdits")),
+        (Some("acceptEdits"), Some("acceptEdits"), "default", "acceptEdits", Some("default")),
+        (Some("bypassPermissions"), Some("bypassPermissions"), "unknown", "bypassPermissions", None),
+        (Some("dontAsk"), Some("dontAsk"), "dontAsk", "bypassPermissions", Some("dontAsk")),
+        (Some("auto"), Some("auto"), "auto", "auto", Some("auto")),
+        (Some("plan"), Some("plan"), "plan", "default", Some("plan")),
+    ] {
+        let config = SessionConfig { session_id: "policy".into(), approval_mode: configured.map(str::to_owned), ..Default::default() };
+        let sink = Arc::new(MemorySink::new());
+        let mut mapper = Mapper::create(sink, &config).unwrap();
+        let requested = mapper.requested_permission(&config);
+        let args = command_args(&config, &[], &Map::new(), requested);
+        assert_eq!(args.windows(2).find(|pair| pair[0] == "--permission-mode").map(|pair| pair[1].as_str()), flag, "{configured:?}");
+        mapper.caller.launch(&config, requested);
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":"claude","permissionMode":init})).unwrap();
+        assert_eq!(mapper.caller.mode(), ceiling, "{configured:?} after {init}");
+        mapper.handle(json!({"type":"system","subtype":"status","session_id":"claude","permissionMode":later})).unwrap();
+        assert_eq!(mapper.effective_approval_mode().as_deref(), Some(later));
+        assert_eq!(mapper.caller.mode(), ceiling, "{configured:?} after {later}");
+    }
+}
+
+#[test]
+fn claude_permission_notices_only_attribute_effective_settings() {
+    let disabled = json!({"permissions":{"disableAutoMode":"disable"}});
+    for (source, label) in [
+        ("policySettings", "Managed Claude settings"),
+        ("userSettings", "Your Claude settings"),
+        ("projectSettings", "This project's Claude settings"),
+        ("localSettings", "Your local project settings"),
+    ] {
+        let reply = json!({"effective":disabled, "sources":[{"source":source, "settings":disabled}]});
+        assert_eq!(policy_source(&reply, "auto"), Some(label));
+        assert_eq!(policy_source(&reply, "bypassPermissions"), None);
+        let override_kept_auto = json!({"effective":{}, "sources":reply["sources"]});
+        assert_eq!(policy_source(&override_kept_auto, "auto"), None);
+    }
+}
+
+#[test]
 fn historical_transcript_requires_one_matching_metadata_file() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();

@@ -3,7 +3,7 @@ import {mock, test} from 'node:test';
 import type {BrowserWindow} from 'electron';
 import type {Request} from '../shared/request';
 import {peersRequests} from '../shared/peers';
-import {registerPeers, tailscaleLoginUrl, type PeersNative} from './peers';
+import {registerPeers, type PeersNative} from './peers';
 
 type Handler = (window: BrowserWindow, ...args: unknown[]) => Promise<unknown>;
 
@@ -21,12 +21,13 @@ const idleSnapshot = JSON.stringify({
 function harness(native: Partial<PeersNative>) {
   const handlers = new Map<string, Handler>();
   const clipboard: string[] = [];
-  const folders = ['C:\\shared', 'C:\\other'];
+  const opened: string[] = [];
+  const folders = ['C:\\shared', 'C:\\other', 'C:\\private'];
   registerPeers(((request: Request<unknown[]>, run: Handler) => {
     handlers.set(request.channel, run);
   }) as never, native as PeersNative, 'C:\\data', {
     chooseFolder: async () => folders.shift() ?? null,
-    openExternal: async () => {},
+    openExternal: async url => { opened.push(url); },
     writeClipboard: text => { clipboard.push(text); },
   });
   const window = {} as BrowserWindow;
@@ -36,72 +37,60 @@ function harness(native: Partial<PeersNative>) {
     return handler(win, ...args);
   };
   const call = (name: keyof typeof peersRequests, ...args: unknown[]) => callFrom(window, name, ...args);
-  return {handlers, clipboard, window, call, callFrom};
+  return {clipboard, opened, call, callFrom};
 }
 
-test('peer keys reach the host clipboard through the registered handler', async () => {
-  const key = 'a'.repeat(64);
-  const {clipboard, call} = harness({});
-  await call('peersCopyKey', key);
-  assert.deepEqual(clipboard, [key]);
+const peer = 'a'.repeat(64);
+const grantInput = (resource: string) => ({
+  peer, resource, permission: 'view', ttlHours: 1,
+  reshare: false, futureSessions: false, sshConfirmed: false,
 });
 
 test('a grant may only share the single, window-bound folder picker result', async () => {
-  const key = 'a'.repeat(64);
-  const tokenGrant = (resource: string) => ({
-    peer: key, resource, permission: 'view', ttlHours: 1, reshare: false, futureSessions: false, sshConfirmed: false,
-  });
   const issueGrant = mock.fn(async (_dataDir: string, _input: string, _folder: string | null) => idleSnapshot);
-  const {call, callFrom, window} = harness({peersIssueGrant: issueGrant});
+  const {call, callFrom} = harness({peersIssueGrant: issueGrant});
+  const denied = /Choose a folder to share first/;
+  await assert.rejects(call('peersIssueGrant', grantInput('folder')), denied);
+  await assert.rejects(call('peersIssueGrant', grantInput('pick-unknown')), denied);
 
-  await assert.rejects(call('peersIssueGrant', tokenGrant('folder')), /Choose a folder to share first/);
-  await assert.rejects(call('peersIssueGrant', tokenGrant('pick-unknown')), /Choose a folder to share first/);
-  assert.equal(issueGrant.mock.callCount(), 0);
-
+  const old = await call('peersChooseFolder') as {token: string};
   const picked = await call('peersChooseFolder') as {token: string; folder: string};
-  assert.equal(picked.folder, 'C:\\shared');
-  assert.match(picked.token, /^pick-[0-9a-f-]{36}$/);
+  assert.notEqual(old.token, picked.token);
+  assert.equal(picked.folder, 'C:\\other');
+  await assert.rejects(call('peersIssueGrant', grantInput(old.token)), denied, 'a new pick invalidates the unused result');
+  await call('peersIssueGrant', grantInput(picked.token));
+  await assert.rejects(call('peersIssueGrant', grantInput(picked.token)), denied, 'a redeemed token cannot be replayed');
 
-  await call('peersIssueGrant', tokenGrant(picked.token));
-  assert.equal(issueGrant.mock.callCount(), 1);
-  assert.equal(issueGrant.mock.calls[0]!.arguments[2], 'C:\\shared');
-  assert.deepEqual(JSON.parse(issueGrant.mock.calls[0]!.arguments[1] as string), tokenGrant('folder'));
+  const bound = await call('peersChooseFolder') as {token: string};
+  await assert.rejects(callFrom({} as BrowserWindow, 'peersIssueGrant', grantInput(bound.token)), denied);
+  await assert.rejects(call('peersIssueGrant', grantInput(bound.token)), denied, 'failed cross-window redemption also consumes the token');
 
-  // A picker token is consumed on first use and cannot be replayed.
-  await assert.rejects(call('peersIssueGrant', tokenGrant(picked.token)), /Choose a folder to share first/);
-  assert.equal(issueGrant.mock.callCount(), 1);
-
-  const other = await call('peersChooseFolder') as {token: string; folder: string};
-  const otherWindow = {} as BrowserWindow;
-  await assert.rejects(callFrom(otherWindow, 'peersIssueGrant', tokenGrant(other.token)), /Choose a folder to share first/);
-  assert.equal(issueGrant.mock.callCount(), 1);
-  await assert.rejects(callFrom(window, 'peersIssueGrant', tokenGrant(other.token)), /Choose a folder to share first/);
-
-  await call('peersIssueGrant', tokenGrant('{"Prompt":{}}'));
-  assert.equal(issueGrant.mock.callCount(), 2);
-  assert.equal(issueGrant.mock.calls[1]!.arguments[2], null);
+  const prompt = grantInput('{"Prompt":{}}');
+  await call('peersIssueGrant', prompt);
+  assert.deepEqual(issueGrant.mock.calls.map(({arguments: [dir, input, folder]}) => [dir, JSON.parse(input), folder]),
+    [['C:\\data', grantInput('folder'), 'C:\\other'], ['C:\\data', prompt, null]]);
 });
 
-test('a picker token expires without ever reaching the native layer', async () => {
-  mock.timers.enable({apis: ['Date'], now: 1_000});
-  try {
-    const key = 'a'.repeat(64);
-    const issueGrant = mock.fn(async () => idleSnapshot);
-    const {call} = harness({peersIssueGrant: issueGrant});
-    const picked = await call('peersChooseFolder') as {token: string};
-    mock.timers.tick(10 * 60_000 + 1);
-    await assert.rejects(call('peersIssueGrant', {
-      peer: key, resource: picked.token, permission: 'view', ttlHours: 1, reshare: false, futureSessions: false, sshConfirmed: false,
-    }), /Choose a folder to share first/);
-    assert.equal(issueGrant.mock.callCount(), 0);
-  } finally {
-    mock.timers.reset();
-  }
+test('a picker token expires without ever reaching the native layer', async t => {
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+  const {call} = harness({peersIssueGrant: async () => assert.fail('expired grant reached native')});
+  const picked = await call('peersChooseFolder') as {token: string};
+  now += 10 * 60_000;
+  await assert.rejects(call('peersIssueGrant', grantInput(picked.token)), /Choose a folder to share first/);
 });
 
-test('only an https Tailscale login link is opened or copied', () => {
-  assert.equal(tailscaleLoginUrl('https://login.tailscale.com/a/abc'), 'https://login.tailscale.com/a/abc');
-  for (const bad of [null, undefined, '', 'http://login.tailscale.com/a/abc', 'javascript:alert(1)', 'not a url']) {
-    assert.throws(() => tailscaleLoginUrl(bad), /sign-in link/, String(bad));
+test('both browser and clipboard handlers accept only an HTTPS login link from native', async () => {
+  let url: string | null = null;
+  const {call, opened, clipboard} = harness({peersTailscaleAuthUrl: async () => url});
+  for (const bad of [null, 'http://login.tailscale.com/a/abc', 'javascript:alert(1)', 'not a url']) {
+    url = bad;
+    await assert.rejects(call('peersOpenTailscaleLogin'), /sign-in link/, String(bad));
+    await assert.rejects(call('peersCopyTailscaleLogin'), /sign-in link/, String(bad));
   }
+  url = 'https://login.tailscale.com/a/abc';
+  await call('peersOpenTailscaleLogin');
+  await call('peersCopyTailscaleLogin');
+  assert.deepEqual(opened, [url]);
+  assert.deepEqual(clipboard, [url]);
 });

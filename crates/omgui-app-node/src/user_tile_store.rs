@@ -1023,7 +1023,6 @@ default = 2
         let before = fs::read_to_string(dir.join(PROFILE_FILE)).unwrap();
         assert!(save_tile(data, "other", "Other", EDITED, false).is_err());
         assert_eq!(fs::read_to_string(dir.join(PROFILE_FILE)).unwrap(), before);
-        save_tile(data, "counter", "Counter", EDITED, false).unwrap();
         save_tile(data, "counter", "Changed", EDITED, true).unwrap();
         let after: DocumentMut = fs::read_to_string(dir.join(PROFILE_FILE)).unwrap().parse().unwrap();
         assert_eq!(after.get("other_future_field").and_then(Item::as_str), Some("preserve"));
@@ -1085,17 +1084,16 @@ tiles = [
         let path = profiles.dir("default").join("scripts").join(&original.tiles[0].file);
         fs::write(&path, EDITED).unwrap();
         assert!(set_grant(data, "counter", true, Some(&reviewed_granted)).is_err());
-        assert!(!load(data, "counter").unwrap().definition.granted);
         assert!(!list(data).unwrap()[0].granted);
 
         grant(data, "counter");
-        save_tile(data, "counter", "Counter", SOURCE, true).unwrap();
-        save_tile(data, "counter", "Counter", EDITED, true).unwrap();
-        assert!(!load(data, "counter").unwrap().definition.granted);
-        grant(data, "counter");
         save_tile(data, "counter", "Counter", EDITED, true).unwrap();
         assert!(load(data, "counter").unwrap().definition.granted, "identical save should not revoke");
+        save_tile(data, "counter", "Counter", SOURCE, true).unwrap();
+        save_tile(data, "counter", "Counter", EDITED, true).unwrap();
+        assert!(!load(data, "counter").unwrap().definition.granted, "restoring the reviewed script must not restore its grant");
 
+        grant(data, "counter");
         fs::remove_file(path).unwrap();
         set_grant(data, "counter", false, None).unwrap();
         save_tile(data, "counter", "Counter", EDITED, true).unwrap();

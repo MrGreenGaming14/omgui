@@ -29,6 +29,7 @@ test('restore requires its own approval and cannot replace or consume a quit', (
   assert.equal(gate.answer(current, 'cancel'), 'cancel');
   gate.request('restore', send);
   gate.request('quit', send);
+  assert.equal(gate.request('restore', send), false);
   assert.equal(gate.answer(current, 'allow'), 'quit');
   gate.request('restore', send);
   assert.equal(gate.answer(current, 'allow'), 'restore');

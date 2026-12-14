@@ -375,8 +375,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_renamed_history_removes_its_pin_but_keeps_other_pins() {
+    async fn deleting_renamed_history_removes_only_its_pin_and_surfaces() {
         use crate::preferences::{list_session_pins, set_session_pinned};
+        use crate::surfaces::{surfaces_document, surfaces_open_file};
 
         with_workspace(async |dir| {
             seed_history(dir);
@@ -386,10 +387,22 @@ mod tests {
             for id in ["s", "other"] {
                 set_session_pinned(dir.into(), id.into(), true).await.unwrap();
             }
-            assert!(list_session_pins(dir.into()).await.unwrap().iter().any(|id| id == "s"));
+            let png = omgui_surfaces::pixels::RgbaImage::filled(2, 2, [1, 2, 3, 255]).to_png().unwrap();
+            let owned = Path::new(dir).join("owned.png");
+            let shared = Path::new(dir).join("shared.png");
+            let open = |owner, path: &Path| surfaces_open_file(dir.into(), owner, path.to_str().unwrap().into());
+            for path in [&owned, &shared] { std::fs::write(path, &png).unwrap(); }
+            let owner = Some("s".to_owned());
+            let document = response(open(owner.clone(), &owned).await);
+            let survivor = response(open(None, &shared).await);
+            let read = |owner, entry: &serde_json::Value| surfaces_document(dir.into(), owner, entry["uri"].as_str().unwrap().into());
+
             delete_session(dir.into(), "s".into()).await.unwrap();
             assert_eq!(response(crate::list_sessions(dir.into()).await), json!([]));
             assert_eq!(list_session_pins(dir.into()).await.unwrap(), ["other"]);
+            assert!(read(owner.clone(), &document).await.is_err(), "a deleted session leaves no surface open");
+            assert!(open(owner, &owned).await.is_err(), "a late open cannot resurrect the deleted owner");
+            assert_eq!(response(read(None, &survivor).await)["format"], "png");
         }).await;
     }
 

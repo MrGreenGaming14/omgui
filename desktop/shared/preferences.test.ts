@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
+import {MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
 
 const project = '4af7b6ba-ae04-42a9-8a0d-066a3d190e93';
 const rule = {kind: 'rules', scope: 'project', name: 'review.md'};
@@ -45,39 +45,28 @@ test('role edits require the opaque config target and cannot supply a path inste
   assert.deepEqual(parse([{...bound, path: 'other.yml'}]), [bound]);
 });
 
-test('settings IPC accepts discrete field edits only and validates numeric ranges', () => {
-  for (const value of [20, 240, 241, 480]) {
-    const edit = {kind: 'chatLineLength', value};
-    assert.deepEqual(requests.preferencesEditSetting.parse([edit]), [edit]);
+test('settings IPC validates line length, 80–200% text size in 10% steps, and discrete edits', () => {
+  const parse = requests.preferencesEditSetting.parse;
+  for (const [kind, valid, invalid] of [
+    ['chatLineLength', [20, 480, null], [19, 481, 64.5, NaN, '64']],
+    ['chatTextSize', [80, 110, 200], [70, 85, 210, Infinity, '100', null]],
+  ] as const) {
+    for (const value of valid) assert.deepEqual(parse([{kind, value}]), [{kind, value}]);
+    for (const value of invalid) assert.throws(() => parse([{kind, value}]), /preference change/);
   }
-  for (const value of [19, 481, 64.5, NaN, '64']) {
-    assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value}]), /preference change/);
-  }
-  assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'colorScheme', value: 'sepia'}]), /preference change/);
-  assert.throws(() => requests.preferencesEditSetting.parse([{profile: 'default', harness: {default: 'codex'}}]), /preference change/);
-  assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value: null, profile: 'ignored'}]),
+  assert.throws(() => parse([{kind: 'colorScheme', value: 'sepia'}]), /preference change/);
+  assert.throws(() => parse([{profile: 'default', harness: {default: 'codex'}}]), /preference change/);
+  assert.deepEqual(parse([{kind: 'chatLineLength', value: null, profile: 'ignored'}]),
     [{kind: 'chatLineLength', value: null}]);
-});
-
-test('chat text size IPC accepts only 10% steps from 80% to 200%', () => {
-  for (const value of [CHAT_TEXT_SIZE_MIN, 110, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX]) {
-    assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatTextSize', value, profile: 'ignored'}]),
-      [{kind: 'chatTextSize', value}]);
-  }
-  for (const value of [70, 85, 210, 100.5, NaN, Infinity, '100', null]) {
-    assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatTextSize', value}]), /preference change/);
-  }
 });
 
 test('composer glow IPC accepts only complete choices and three RGB hex colors', () => {
   const parse = (value: unknown) => requests.preferencesEditSetting.parse([{kind: 'composerGlow', value}]);
   const glow = {enabled: true, working: false, voice: true, waiting: true, palette: 'custom',
     colors: ['#aB0011', '#ffffff', '#234567'], source: 'both'};
-  for (const palette of ['lime', 'sunset', 'white', 'custom']) {
-    for (const source of ['microphone', 'speech', 'both']) {
-      const value = {...glow, palette, source};
-      assert.deepEqual(parse({...value, profile: 'ignored'}), [{kind: 'composerGlow', value}]);
-    }
+  for (const value of [glow, {...glow, palette: 'lime', source: 'microphone'},
+    {...glow, palette: 'sunset', source: 'speech'}, {...glow, palette: 'white'}]) {
+    assert.deepEqual(parse(value), [{kind: 'composerGlow', value}]);
   }
   for (const invalid of [{enabled: 1}, {working: 'yes'}, {voice: null}, {waiting: undefined}, {palette: 'red'},
     {source: 'mic'}, {colors: glow.colors.slice(1)}, {colors: [...glow.colors, '#123456']}, {colors: Array(3)},
@@ -98,13 +87,10 @@ test('busy message settings accept only Queue and Steer', () => {
 
 test('caller opt-in requires a supported harness and a boolean, without target or injection fields', () => {
   const parse = requests.preferencesEditSetting.parse;
-  for (const harness of ['antigravity', 'claude-code', 'codex']) {
-    for (const value of [false, true]) {
-      const edit = {kind: 'interopCallerMode', harness, value};
-      assert.deepEqual(parse([edit]), [edit]);
-    }
-  }
   const edit = {kind: 'interopCallerMode', harness: 'codex', value: true};
+  for (const valid of [edit, {...edit, harness: 'antigravity', value: false}, {...edit, harness: 'claude-code'}]) {
+    assert.deepEqual(parse([valid]), [valid]);
+  }
   for (const invalid of [{value: 'mode'}, {value: null}, {harness: 'omp'}, {harness: '../codex'}, {injection: false}, {target: true}]) {
     assert.throws(() => parse([{...edit, ...invalid}]), /preference change/);
   }

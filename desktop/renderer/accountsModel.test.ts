@@ -44,8 +44,11 @@ const loginBase: AccountLoginState = {
 };
 
 test('groups providers in harness order and computes status and action labels', () => {
-  const groups = groupProviders([ompAnthropic, apiKeyEntry, claudeEntry]);
-  assert.deepEqual(groups.map(g => g.harnessName), ['omp', 'omp API keys', 'Claude Code']);
+  const anotherOmp = {...ompAnthropic, key: {harness: 'omp' as const, provider: 'github-copilot'}, name: 'GitHub Copilot'};
+  const groups = groupProviders([ompAnthropic, apiKeyEntry, claudeEntry, anotherOmp]);
+  assert.deepEqual(groups.map(group => [group.harnessName, group.entries.map(entry => entry.key.provider)]), [
+    ['omp', ['anthropic', 'github-copilot']], ['omp API keys', ['openai']], ['Claude Code', ['claude-code']],
+  ]);
   assert.deepEqual(providerPresentation(ompAnthropic), {
     active: true, statusLabel: 'Signed in', detail: null,
   });
@@ -132,7 +135,7 @@ test('login updates track phase, cancellation, and optimistic signed-in status',
   leave();
 });
 
-test('replacing provider identity invalidates pending sign-out confirmation and ignores stale replies', async () => {
+test('identity changes invalidate old sign-out reviews and replacement tickets remain single-use', async () => {
   const key = claudeEntry.key;
   const id = providerKeyId(key);
   let entry = claudeEntry;
@@ -176,8 +179,7 @@ test('replacing provider identity invalidates pending sign-out confirmation and 
   await store.refresh();
   assert.equal(flow()?.phase, 'removing');
 
-  // Stale request result is ignored; matching request completes with warning.
-  await store.remove(key, first, tickets[0]);
+  // A double confirmation cannot dispatch again while removal is pending.
   await store.remove(key, second, tickets[1]);
   assert.deepEqual(removed, [tickets[1]]);
   assert.equal(flow()?.phase, 'removing');
@@ -234,17 +236,23 @@ test('discarding a credential review ignores late reads and invalidates remainin
   let reads = 0;
   const store = accounts({accountsCredentials: async () => reads++ === 0 ? first.promise : [credential]});
   const id = providerKeyId(claudeEntry.key);
-  const leave = store.subscribe(() => {});
+  const reviewed: AccountCredential[][] = [];
+  const leave = store.subscribe(() => {
+    const flow = store.getState().flows[id];
+    if (flow?.phase === 'confirm') reviewed.push(flow.credentials);
+  });
   await settle();
   const reading = store.start(claudeEntry, 'signOut');
   store.close(id, store.getState().flows[id]!);
   const retry = store.start(claudeEntry, 'signOut');
   assert.equal(reads, 1);
-  first.resolve([]);
+  first.resolve([{...credential, ticket: 'b'.repeat(32), label: 'Closed review'}]);
   await reading;
   await retry;
   assert.equal(reads, 2);
-  assert.deepEqual(store.getState().flows[id], {phase: 'confirm', credentials: [credential]});
+  assert.deepEqual(reviewed, [[credential]], 'the closed review never publishes confirmation');
+  const confirmation = store.getState().flows[id]!;
   leave();
+  await store.remove(claudeEntry.key, confirmation, credential.ticket);
   assert.equal(store.getState().flows[id], undefined);
 });

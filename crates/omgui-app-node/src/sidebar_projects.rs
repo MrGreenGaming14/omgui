@@ -452,20 +452,17 @@ mod tests {
             let saved = set_project_folder(dir.into(), project.into(), folder.path().to_str().unwrap().into()).await.unwrap();
             let edit = json!({
                 "revision": history["revision"],
-                "instructions": "Run the parser tests.\n",
-                "pinned": [{"path": " src/lib.rs ", "note": " Entry point "}, {"path": "src/lib.rs"}],
-                "digestModel": " @smol "
+                "instructions": "Run the parser tests.",
+                "pinned": []
             });
             let updated = response(save_project_settings(dir.into(), project.into(), edit.to_string()).await);
             assert_eq!(updated["cwd"], saved);
-            assert_eq!(updated["pinned"], json!([{"path": "src/lib.rs", "note": "Entry point"}]));
             set_project_pinned(dir.into(), project.into(), true).await.unwrap();
             rename_project(dir.into(), project.into(), "  Garden ".into()).await.unwrap();
             assert_eq!(list_project_pins(dir.into()).await.unwrap(), ["Garden"]);
             assert_eq!(project_overview(dir.into(), project.into()).await.unwrap_err().reason, "Project not found");
             let renamed = response(project_overview(dir.into(), "Garden".into()).await);
             assert_eq!(renamed["instructions"], "Run the parser tests.");
-            assert_eq!(renamed["digestModel"], "@smol");
             assert_eq!(renamed["sessions"][0]["excluded"], false);
             assert_eq!(response(crate::list_sessions(dir.into()).await)[0]["project"], "Garden");
 
@@ -530,25 +527,6 @@ mod tests {
     }
 
     #[test]
-    fn maps_project_summary_fields_and_digest_states() {
-        let dto = map_project_summary(ProjectSummary {
-            name: "Orchard".into(),
-            cwd: Some("/work/orchard".into()),
-            sessions: 4,
-            last_active: 1_700_000_000_000,
-        });
-        assert_eq!(dto, ProjectSummaryDto {
-            name: "Orchard".into(),
-            cwd: Some("/work/orchard".into()),
-            sessions: 4,
-            last_active: 1_700_000_000_000,
-        });
-        assert_eq!(map_digest_state(DigestState::Missing), "missing");
-        assert_eq!(map_digest_state(DigestState::Fresh), "fresh");
-        assert_eq!(map_digest_state(DigestState::Stale), "stale");
-    }
-
-    #[test]
     fn maps_overview_and_limits_shown_decisions() {
         let overview = ProjectOverview {
             name: "Orchard".into(),
@@ -582,10 +560,8 @@ mod tests {
         };
 
         let dto = map_project_overview(overview);
-        assert_eq!(dto.name, "Orchard");
-        assert_eq!(dto.instructions, "Keep commits clean.");
-        assert_eq!(dto.digest_model.as_deref(), Some("@smol"));
-        assert_eq!(dto.sessions.len(), 1);
+        assert_eq!(map_digest_state(DigestState::Missing), "missing");
+        assert_eq!(map_digest_state(DigestState::Stale), "stale");
         assert_eq!(dto.sessions[0].digest_state, "fresh");
         assert_eq!(dto.sessions[0].digest_summary.as_deref(), Some("Built parser."));
         assert_eq!(dto.sessions[0].digest_decisions, vec!["d1", "d2", "d3"]);

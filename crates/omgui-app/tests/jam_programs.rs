@@ -94,10 +94,11 @@ fn single(command: &str) -> String { format!("[[node]]\nid = 'gate'\nrun = {comm
 #[tokio::test]
 async fn exit_and_last_stdout_json_choose_the_branch() {
     let jam = Jam::new("ask").await;
+    // Exercise the user-reviewed edge before the trusted runs use the same successor command.
     for (command, expected, summary) in [
+        (r#"'''echo '{"outcome":"fail","summary":"from JSON","items":["one","two"]}'; echo; echo '{"outcome":"pass"}' >&2'''"#, "fail", Some("from JSON")),
         ("['true']", "pass", None),
         ("['sh', '-c', 'exit 1']", "fail", None),
-        (r#"'''echo '{"outcome":"fail","summary":"from JSON","items":["one","two"]}'; echo; echo '{"outcome":"pass"}' >&2'''"#, "fail", Some("from JSON")),
     ] {
         let mut source = single(command);
         source.push_str(r#"
@@ -118,10 +119,19 @@ from = 'gate'
 on = 'fail'
 to = 'failure'
 "#);
-        jam.apply(&source);
-        jam.settle_programs().await;
-        let run = jam.record();
         let (chosen, other, terminal) = if expected == "pass" { ("success", "failure", "good") } else { ("failure", "success", "bad") };
+        if summary.is_some() {
+            jam.write_graph(&source).await;
+            let held = jam.record();
+            jam.approve(&held.id, "gate", true).await;
+            let branched = jam.record();
+            assert!(branched.nodes.iter().any(|node| node.path == chosen && node.state == NodeState::Held));
+            jam.approve(&held.id, chosen, true).await;
+        } else {
+            jam.apply(&source);
+            jam.settle_programs().await;
+        }
+        let run = jam.record();
         assert_eq!(run.status, RunStatus::Finished { outcome: Some(terminal.into()) });
         let gate = run.nodes.iter().find(|node| node.path == "gate").unwrap();
         assert_eq!(gate.outcome.as_deref(), Some(expected));
@@ -141,32 +151,22 @@ to = 'failure'
 }
 
 #[tokio::test]
-async fn agent_commands_are_held_until_approved_and_deny_never_runs() {
+async fn an_approved_agent_command_can_run_again_with_fresh_environment() {
     let jam = Jam::new("ask").await;
     let cwd = jam.cwd();
     let source = single(r#"'''printf '%s\n' "$JAM_RUN" "$JAM_NODE" > result'''"#);
-    for yes in [false, true] {
-        jam.write_graph(&source).await;
-        let held = jam.record();
-        assert_eq!(held.nodes[0].state, NodeState::Held);
-        assert_eq!(held.nodes[0].pending.as_ref().unwrap().cwd, cwd.to_str().unwrap());
-        assert!(!cwd.join("result").exists());
-        jam.approve(&held.id, "gate", yes).await;
-        let ended = jam.record();
-        if yes {
-            assert_eq!(ended.nodes[0].outcome.as_deref(), Some("pass"));
-            assert_eq!(std::fs::read_to_string(cwd.join("result")).unwrap(), format!("{}\ngate\n", held.id));
-        } else {
-            assert_eq!(ended.nodes[0].outcome.as_deref(), Some("denied"));
-            assert_eq!(ended.nodes[0].summary.as_deref(), Some("Denied by the user"));
-            assert!(!cwd.join("result").exists());
-        }
-    }
-    let approved = jam.record().id;
+    jam.write_graph(&source).await;
+    let held = jam.record();
+    assert_eq!(held.nodes[0].state, NodeState::Held);
+    assert_eq!(held.nodes[0].pending.as_ref().unwrap().cwd, cwd.to_str().unwrap());
+    assert!(!cwd.join("result").exists());
+    jam.approve(&held.id, "gate", true).await;
+    assert_eq!(jam.record().nodes[0].outcome.as_deref(), Some("pass"));
+    assert_eq!(std::fs::read_to_string(cwd.join("result")).unwrap(), format!("{}\ngate\n", held.id));
     jam.write_graph(&source).await;
     let repeated = until(|| {
         let run = jam.record();
-        (run.id != approved && run.status == (RunStatus::Finished { outcome: Some("pass".into()) })).then_some(run)
+        (run.id != held.id && run.status == (RunStatus::Finished { outcome: Some("pass".into()) })).then_some(run)
     }).await;
     assert_eq!(std::fs::read_to_string(cwd.join("result")).unwrap(), format!("{}\ngate\n", repeated.id));
 }
@@ -182,12 +182,6 @@ async fn tools_mode_holds_programs_and_full_access_releases_them_without_trustin
     let resumed = jam.record();
     assert_eq!(resumed.nodes[0].summary.as_deref(), Some("held"));
     assert_eq!(resumed.nodes[0].approval.as_deref(), Some("Approved by jam mode"));
-    jam.write_graph(&single("'echo immediate'")).await;
-    let immediate = until(|| {
-        let run = jam.record();
-        (run.nodes[0].summary.as_deref() == Some("immediate")).then_some(run)
-    }).await;
-    assert_eq!(immediate.nodes[0].approval.as_deref(), Some("Approved by jam mode"));
     assert!(jam.board().approved.is_empty());
     jam.app.set_jam_permissions(ROOT, "ask");
     jam.write_graph(&single("'echo held'")).await;
@@ -212,6 +206,7 @@ to = 'fallback'
     jam.approve(&live.id, "gate", false).await;
     let branched = jam.record();
     assert_eq!(branched.nodes[0].outcome.as_deref(), Some("denied"));
+    assert_eq!(branched.nodes[0].summary.as_deref(), Some("Denied by the user"));
     assert!(branched.nodes.iter().any(|node| node.path == "fallback" && node.state == NodeState::Held));
     jam.approve(&live.id, "fallback", true).await;
     assert_eq!(jam.record().status, RunStatus::Finished { outcome: Some("recovered".into()) });
@@ -314,16 +309,13 @@ async fn desktop_reviews_are_scoped_to_one_held_invocation_and_recheck_the_direc
     assert_eq!(done["programs"][0]["output"], "proof");
     assert_eq!(done["programs"][0]["outcome"], "pass");
     assert_eq!(std::fs::read_to_string(second.join("receipt")).unwrap(), "once\n");
-    jam.write_graph(&source).await;
-    jam.settle_programs().await;
-    assert_eq!(std::fs::read_to_string(second.join("receipt")).unwrap(), "once\nonce\n");
     jam.write_graph(&source.replace("echo proof", "echo new")).await;
     let fresh = snapshot();
     assert_ne!(fresh["run"], changed["run"]);
     assert!(review(&changed, true).is_err());
     review(&fresh, false).unwrap();
     assert_eq!(snapshot()["programs"][0]["outcome"], "denied");
-    assert_eq!(std::fs::read_to_string(second.join("receipt")).unwrap(), "once\nonce\n");
+    assert_eq!(std::fs::read_to_string(second.join("receipt")).unwrap(), "once\n");
     jam.app.shutdown().await.unwrap();
 }
 

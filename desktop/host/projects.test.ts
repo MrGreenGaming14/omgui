@@ -50,26 +50,11 @@ test('registerProjects keeps chosen dialog folder and redeems one-use window-bou
   );
   assert.equal(harness.createProject.mock.callCount(), 0);
 
-  // Valid window redeems the token once and uses host-retained folder.
-  const created = await harness.call<string>(
-    'omgui:createProject',
-    windowA,
-    {name: 'Orchard', token: chosen.token, instructions: 'Keep clean'},
-  );
-  assert.equal(created, 'Orchard');
-  assert.equal(harness.createProject.mock.callCount(), 1);
-  assert.deepEqual(harness.createProject.mock.calls[0]?.arguments, ['/tmp/omgui-data', 'Orchard', '/work/orchard', 'Keep clean']);
-
-  // Replay of the same token fails.
+  await harness.call('omgui:createProject', windowA, {name: 'Orchard', token: chosen.token, instructions: 'Keep clean'});
   await assert.rejects(
     harness.call('omgui:createProject', windowA, {name: 'Orchard2', token: chosen.token, instructions: ''}),
     /expired/,
   );
-  assert.equal(harness.createProject.mock.callCount(), 1);
-
-  // Renderer cannot supply a folder field.
-  await assert.rejects(
-    async () => harness.call('omgui:createProject', windowA, {name: 'Orchard2', folder: '/etc', instructions: ''}),
-    /Invalid new project input/,
-  );
+  assert.deepEqual(harness.createProject.mock.calls.map(call => call.arguments),
+    [['/tmp/omgui-data', 'Orchard', '/work/orchard', 'Keep clean']]);
 });

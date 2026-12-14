@@ -67,9 +67,9 @@ func TestMDNSAnnounceAndParseWithoutMulticast(t *testing.T) {
 		t.Fatal("expected entry without node key to be rejected")
 	}
 
-	// Foreign service types are rejected.
+	// Change only the service type on the previously valid announcement.
 	other := zeroconf.NewServiceEntry(instance, "_nope._udp", mDNSDomain)
-	other.Port = 31415
+	other.Port, other.Text, other.AddrIPv4 = entry.Port, txt, entry.AddrIPv4
 	if _, ok := parseEntry(other, ""); ok {
 		t.Fatal("expected foreign service entry to be rejected")
 	}

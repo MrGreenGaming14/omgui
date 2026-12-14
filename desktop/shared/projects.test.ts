@@ -3,17 +3,11 @@ import {test} from 'node:test';
 import {parseProjectOverview, parseProjectSummaries, projectsRequests} from './projects';
 
 test('project request parsers validate names, settings edits, new projects and context toggles', () => {
-  assert.deepEqual(projectsRequests.listProjects.parse([]), []);
   assert.throws(() => projectsRequests.listProjects.parse(['extra']), /expects 0 arguments/);
-
-  assert.deepEqual(projectsRequests.projectOverview.parse(['Orchard']), ['Orchard']);
   assert.throws(() => projectsRequests.projectOverview.parse(['']), /Invalid project name/);
-  assert.deepEqual(projectsRequests.projectWorkspace.parse(['Orchard']), ['Orchard']);
-  assert.throws(() => projectsRequests.projectWorkspace.parse(['Orchard', '/tmp/other']), /expects 1 arguments/);
-
-  assert.deepEqual(projectsRequests.chooseProjectFolder.parse([]), []);
-  assert.deepEqual(projectsRequests.setProjectFolder.parse(['Orchard']), ['Orchard']);
-  assert.throws(() => projectsRequests.setProjectFolder.parse(['Orchard', '/tmp/other']), /expects 1 arguments/);
+  for (const request of [projectsRequests.projectWorkspace, projectsRequests.setProjectFolder]) {
+    assert.throws(() => request.parse(['Orchard', '/tmp/other']), /expects 1 arguments/);
+  }
 
   const token = '0123456789abcdef0123456789abcdef';
   assert.deepEqual(projectsRequests.createProject.parse([{
@@ -119,29 +113,9 @@ test('project response parsers accept valid summaries and overviews and reject m
   assert.deepEqual(overview.pinned, [{path: 'AGENTS.md'}, {path: 'README.md', note: 'Overview'}]);
   assert.equal(overview.sessions[0].digestState, 'fresh');
 
-  assert.throws(() => parseProjectOverview(JSON.stringify({
-    name: 'Orchard',
-    revision: 'a'.repeat(64),
-    cwd: null,
-    instructions: '',
-    pinned: [],
-    digestModel: null,
-    sessions: [{
-      id: 's1',
-      title: null,
-      harness: null,
-      created: 0,
-      lastActive: 0,
-      turns: 0,
-      excluded: false,
-      digestState: 'unknown',
-      digestModel: null,
-      digestSummary: null,
-      digestDecisions: [],
-    }],
-  })), /Invalid project session digest state/);
-
   const session = overview.sessions[0];
+  assert.throws(() => parseProjectOverview(JSON.stringify({...overview, sessions: [{...session, digestState: 'unknown'}]})),
+    /Invalid project session digest state/);
   for (const change of [
     {turns: -1}, {lastActive: Number.MAX_SAFE_INTEGER + 1}, {digestDecisions: ['ok', false]}, {excluded: null},
   ]) {

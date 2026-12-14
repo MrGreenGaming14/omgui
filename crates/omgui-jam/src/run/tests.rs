@@ -413,6 +413,7 @@ fn outcome_selects_only_the_matching_branch() {
     assert_eq!(paths(&run.start()), ["plan"]);
     run.done("plan", "ready", "", vec![]).unwrap();
     assert!(run.done("plan", "typo", "", vec![]).is_err());
+    assert_eq!(run.nodes[0].outcome.as_deref(), Some("ready"));
     assert_eq!(paths(&finish(&mut run, "plan", "blocked", "", &[])), ["ask"]);
     assert_eq!(finish(&mut run, "ask", "answered", "", &[]), finished("answered"));
 }
@@ -421,19 +422,20 @@ fn outcome_selects_only_the_matching_branch() {
 fn fan_out_joins_all_workers_and_takes_worst_outcome_in_item_order() {
     let mut imp = agent("impl", "build {{item}}", &["ok", "blocked"]);
     imp.for_each = Some("plan.items".into());
-    let mut review = agent("review", "{{impl.summary}} | {{impl.items}}", &["reviewed"]);
-    review.after = strings(&["impl"]);
-    let mut run = run(graph("top", vec![agent("plan", "", &["ready"]), imp, review], vec![
-        edge("plan", "ready", "impl"), edge("plan", "ready", "review"), edge("impl", "ok", "review"),
+    let review = agent("review", "{{impl.summary}} | {{impl.items}}", &["reviewed"]);
+    let ship = agent("ship", "", &["shipped"]);
+    let mut run = run(graph("top", vec![agent("plan", "", &["ready"]), imp, review, ship], vec![
+        edge("plan", "ready", "impl"), edge("impl", "blocked", "review"), edge("impl", "ok", "ship"),
     ]), vec![], 4);
     assert_eq!(paths(&run.start()), ["plan"]);
-    let actions = finish(&mut run, "plan", "ready", "", &["rx", "tx"]);
-    assert_eq!(paths(&actions), ["impl[0]", "impl[1]"]);
-    assert!(matches!(&actions[..], [Action::Start(a), Action::Start(b)] if a.prompt == "build rx" && b.prompt == "build tx"));
+    let actions = finish(&mut run, "plan", "ready", "", &["rx", "tx", "io"]);
+    assert_eq!(paths(&actions), ["impl[0]", "impl[1]", "impl[2]"]);
+    assert!(matches!(&actions[..], [Action::Start(a), Action::Start(b), _] if a.prompt == "build rx" && b.prompt == "build tx"));
+    assert!(finish(&mut run, "impl[2]", "ok", "third", &["c"]).is_empty());
     assert!(finish(&mut run, "impl[1]", "blocked", "second", &["b"]).is_empty());
     let actions = finish(&mut run, "impl[0]", "ok", "first", &["a"]);
     assert_eq!(paths(&actions), ["review"]);
-    assert!(matches!(&actions[..], [Action::Start(start)] if start.prompt == "first\nsecond | a\nb"));
+    assert!(matches!(&actions[..], [Action::Start(start)] if start.prompt == "first\nsecond\nthird | a\nb\nc"));
     assert_eq!(finish(&mut run, "review", "reviewed", "", &[]), finished("reviewed"));
 }
 

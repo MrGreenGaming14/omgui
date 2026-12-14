@@ -20,26 +20,6 @@ function deferred<T>() {
   return {promise, resolve, reject};
 }
 
-test('refresh publishes loading, the snapshot, and a read error', async () => {
-  const pending = deferred<ProfilesSnapshot>();
-  const store = createProfilesStore(() => pending.promise);
-  let notifications = 0;
-  const unsubscribe = store.subscribe(() => { notifications++; });
-
-  assert.equal(store.getState().loading, false);
-  const refresh = store.refresh();
-  assert.equal(store.getState().loading, true);
-  pending.resolve(snapshot('work'));
-  await refresh;
-  assert.equal(store.getState().loading, false);
-  assert.deepEqual(store.getState().snapshot, snapshot('work'));
-  assert.ok(notifications >= 2);
-
-  store.set(snapshot('other'));
-  assert.equal(store.getState().snapshot?.activeSlug, 'other');
-  unsubscribe();
-});
-
 test('a profile edit beats a refresh that started before it', async () => {
   const pending = deferred<ProfilesSnapshot>();
   const store = createProfilesStore(() => pending.promise);
@@ -52,20 +32,26 @@ test('a profile edit beats a refresh that started before it', async () => {
   assert.equal(store.getState().loading, false);
 });
 
-test('a failed refresh surfaces the message and later reads recover', async () => {
+test('a failed refresh publishes loading and an error, then a retry publishes profiles', async () => {
   let fail = true;
+  const work = snapshot('work');
   const store = createProfilesStore(async () => {
     if (fail) throw new Error('No profiles');
-    return snapshot('work');
+    return work;
+  });
+  const states: unknown[] = [];
+  store.subscribe(() => {
+    const {loading, error, snapshot} = store.getState();
+    states.push([loading, error, snapshot]);
   });
   await store.refresh();
-  assert.equal(store.getState().error, 'No profiles');
-  assert.equal(store.getState().loading, false);
-
   fail = false;
   await store.refresh();
-  assert.equal(store.getState().error, undefined);
-  assert.equal(store.getState().snapshot?.activeSlug, 'work');
+
+  assert.deepEqual(states, [
+    [true, undefined, undefined], [false, 'No profiles', undefined],
+    [true, 'No profiles', undefined], [false, undefined, work],
+  ]);
 });
 
 test('a template owns the profile through creation and switch, even after its view leaves', async () => {

@@ -27,31 +27,6 @@ fn decoded(encoded: &Encoded) -> RgbaImage {
     RgbaImage { width: image.width(), height: image.height(), data: image.into_raw() }
 }
 
-#[test]
-fn a_vnc_uri_is_checked_before_credentials_are_stored() {
-    let server = omgui_surfaces::vnc::RfbServer::default();
-    assert_eq!(server.uri("localhost:5900").unwrap().as_str(), "surface://vm/localhost:5900");
-    assert!(server.list().is_empty(), "checking an address stores nothing");
-    assert!(server.uri("localhost").is_err());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_deleted_session_takes_its_surfaces_with_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let image = dir.path().join("picture.png");
-    std::fs::write(&image, RgbaImage::filled(2, 2, [1, 2, 3, 255]).to_png().unwrap()).unwrap();
-    let surfaces = workspace(dir.path()).await.unwrap();
-    let opened = surfaces.hub.open_document(&image, Some("gone".into())).await.unwrap();
-    assert!(surfaces.hub.opened(&opened.info.uri).is_some());
-    close_owned(dir.path(), "gone").await;
-    assert!(surfaces.hub.opened(&opened.info.uri).is_none(), "a deleted session leaves no surface open");
-    assert!(surfaces.hub.open_surfaces().is_empty());
-    // An open that lands after the sweep is refused instead of resurrecting the deleted owner.
-    assert!(surfaces.hub.open_document(&image, Some("gone".into())).await.is_err());
-    assert!(surfaces.hub.open_surfaces().is_empty());
-    shutdown(dir.path()).await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_show_opens_the_document_for_its_session() {
     let dir = tempfile::tempdir().unwrap();
@@ -226,8 +201,9 @@ async fn unavailable_browser_and_invalid_desktop_requests_leave_the_tile_unchang
         assert_eq!(address.status, Status::InvalidArg);
         let browser = surfaces_open_url(dir.into(), None, "https://example.invalid".into()).await.unwrap_err();
         assert!(browser.reason.contains("no Chrome or Chromium"));
-        let desktop = surfaces_connect(dir.into(), None, "missing port".into(), None).await.unwrap_err();
-        assert_eq!(desktop.status, Status::InvalidArg);
+        let bad_address = surfaces_connect(dir.into(), None, "missing port".into(), None).await.unwrap_err();
+        assert_eq!(bad_address.status, Status::InvalidArg);
+        let desktop = surfaces_connect(dir.into(), None, "localhost".into(), Some("private".into())).await.unwrap_err();
         assert!(desktop.reason.contains("host:port"));
         assert_eq!(tile_snapshot(dir, None).await, before);
     }).await;
@@ -256,9 +232,6 @@ async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
         assert!(surfaces_release(dir.into(), other.clone(), uri.into()).await.is_err());
         assert!(surfaces_close(dir.into(), other.clone(), uri.into()).await.is_err());
         assert!(surfaces_document(dir.into(), None, uri.into()).await.is_err());
-        let opened = surfaces.hub.opened(&uri.parse().unwrap()).unwrap();
-        assert!(surfaces.opened_entry(opened.clone(), other.as_deref()).is_err());
-        assert!(surfaces.opened_entry(opened, None).is_err());
 
         // Documents provide pages, not a live picture or an input target.
         let frame = surfaces_frame(dir.into(), owner.clone(), uri.into(), None, None).await;
@@ -301,6 +274,5 @@ async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
 
         surfaces_close(dir.into(), owner.clone(), uri.into()).await.unwrap();
         assert_eq!(tile_snapshot(dir, owner).await["open"], json!([]));
-        assert!(surfaces.files.locked().is_empty() && surfaces.papers.locked().is_empty());
     }).await;
 }

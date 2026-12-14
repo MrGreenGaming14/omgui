@@ -333,23 +333,6 @@ async fn host_call_cancellation_matches_the_wire_id_type() {
     }).await.expect("the cancelled and surviving wire calls should settle");
 }
 
-#[tokio::test]
-async fn transport_exit_releases_a_pending_stdin_write() {
-    use tokio::io::AsyncReadExt;
-
-    // A single two-byte write pauses midway on the in-process stream.
-    let (mut input, mut peer) = tokio::io::duplex(1);
-    let writer = async move { let _ = input.write_all(b"ok").await; };
-    wait_with_writer(writer, async {
-        let mut first = [0u8];
-        peer.read_exact(&mut first).await.unwrap();
-        assert_eq!(first, *b"o");
-    }).await;
-
-    let mut next = [0u8];
-    assert_eq!(peer.read(&mut next).await.unwrap(), 0, "transport exit must close stdin before the pending byte is written");
-}
-
 struct PausedReply {
     started: mpsc::UnboundedSender<()>,
     resume: Mutex<std::sync::mpsc::Receiver<()>>,

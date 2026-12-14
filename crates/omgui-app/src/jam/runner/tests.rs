@@ -17,20 +17,6 @@ fn reports_graph_membership_changes_and_stopped_worker_paths() {
 }
 
 #[test]
-fn opening_keeps_agent_body_and_outcomes() {
-    let definition = agents::parse("---\nname: reviewer\n---\nReview for correctness.\n").unwrap();
-    let start = Start {
-        path: "chip/review".into(), label: "chip/review".into(), agent: Some("reviewer".into()),
-        prompt: "Inspect this change.".into(), harness: "omp".into(), model: None, effort: None, access: "read-only".into(),
-        isolation: "shared".into(), cwd: None, main: "#chip".into(), channel: None,
-        execution: Execution::Auto, independent: false,
-    };
-    let outcomes = ["approve".into(), "changes".into()];
-    let prompt = opening(&start, Some(&definition), &outcomes);
-    assert_eq!(prompt, "Review for correctness.\n\nInspect this change.\n\nFor this node, #main is #chip.\n\nFinish by calling jam_done with outcome one of [approve, changes] and a summary.");
-}
-
-#[test]
 fn visit_history_stays_out_of_the_board_journal_and_reuses_the_graph() {
     const ROOT: &str = "lead";
     const VISITS: usize = 83;

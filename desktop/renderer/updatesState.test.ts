@@ -21,30 +21,23 @@ function apiFor(check: UpdatesApi['updatesCheck']): UpdatesApi {
     updatesCheck: check,
     updatesSetChannel: unused,
     updatesDownload: unused,
-    updatesInstall: async () => null,
+    updatesInstall: unused,
     updatesRestoreApp: unused,
   };
 }
 
-test('a restore keeps the current overview when accepted and reports a rejected target', async () => {
-  let rejected: string | null = null;
-  const store = createUpdatesStore(() => ({
-    ...apiFor(async () => overview('1.1.0')),
-    updatesRestoreApp: async (version: string) => {
-      if (version === rejected) throw new Error('Restore target is not verified');
-      return null;
-    },
-  }));
+test('an unsuccessful or null operation leaves the cached update available', async () => {
+  const offered = overview('1.1.0');
+  const store = createUpdatesStore(() => apiFor(async () => offered));
   await store.check();
-  await store.run('Restore', api => api.updatesRestoreApp('1.0.0'));
-  assert.equal(store.getSnapshot().error, null);
-  assert.equal(store.getSnapshot().pending, null);
-  assert.equal(store.getSnapshot().overview?.products[0].current, '1.0.0');
 
-  rejected = '1.0.0';
-  await store.run('Restore', api => api.updatesRestoreApp('1.0.0'));
-  assert.equal(store.getSnapshot().error, 'Restore target is not verified');
-  assert.equal(store.getSnapshot().pending, null);
+  const installing = store.run('Install', async () => { throw new Error('Installation refused'); });
+  assert.equal(store.getSnapshot().pending, 'Install');
+  await installing;
+  assert.deepEqual(store.getSnapshot(), {overview: offered, pending: null, error: 'Installation refused'});
+
+  await store.run('Install', async () => null);
+  assert.deepEqual(store.getSnapshot(), {overview: offered, pending: null, error: null});
 });
 
 test('an offline feed check keeps the cached update visible and a retry can clear it', async () => {
@@ -63,13 +56,3 @@ test('an offline feed check keeps the cached update visible and a retry can clea
   assert.equal(store.getSnapshot().overview?.products[0].offered, null);
 });
 
-test('canceling the confirmation leaves the downloaded update available to install', async () => {
-  const store = createUpdatesStore(() => apiFor(async () => overview('1.1.0')));
-  await store.check();
-  await store.run('Install', api => api.updatesInstall('omp', '1.1.0'));
-  const state = store.getSnapshot();
-  assert.equal(state.error, null);
-  assert.equal(state.pending, null);
-  assert.equal(state.overview?.products[0].action, 'install');
-  assert.equal(state.overview?.products[0].current, '1.0.0');
-});

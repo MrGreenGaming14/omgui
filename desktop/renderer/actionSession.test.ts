@@ -16,16 +16,6 @@ test('an unresolved navigation fails closed instead of reusing the previous sele
   assert.throws(() => session.resolve(), /could not resolve the destination session/);
 });
 
-test('two prompts after New Session send to the same newly launched session', async () => {
-  const session = createActionSession('old-session');
-  session.move(null);
-
-  const launched = await session.promptTarget(async () => 'new-session');
-  const subsequent = await session.promptTarget(async () => assert.fail('started a second session'));
-
-  assert.deepEqual([launched, subsequent], ['new-session', 'new-session']);
-});
-
 test('a cancelled launch does not route a prompt back to the previous session', async () => {
   const session = createActionSession('old-session');
   session.move(null);
@@ -33,12 +23,17 @@ test('a cancelled launch does not route a prompt back to the previous session', 
   assert.equal(session.resolve(), null);
 });
 
-test('a late launch from one run cannot change the destination of another', async () => {
-  const first = createActionSession(null);
-  const launching = first.promptTarget(async () => 'launched');
+test('a late launch updates only its own run and subsequent prompts reuse that destination', async () => {
+  const first = createActionSession('previous');
+  first.move(null);
+  let finish!: (session: string) => void;
+  const launch = new Promise<string>(resolve => { finish = resolve; });
+  const launching = first.promptTarget(() => launch);
   const second = createActionSession('current');
-  assert.equal(second.resolve(), 'current');
   second.move('next-session');
+
+  finish('launched');
   assert.equal(await launching, 'launched');
   assert.equal(second.resolve(), 'next-session');
+  assert.equal(await first.promptTarget(async () => assert.fail('started a second session')), 'launched');
 });

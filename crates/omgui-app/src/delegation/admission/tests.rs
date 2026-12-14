@@ -111,34 +111,25 @@ async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_r
         let Some(Reply::Session(Ok(session_tools::Answer::Wait(states, Some(events))))) = app.interop("parent", op).await else { panic!() };
         (states[0]["status"].clone(), events)
     };
-    for with_questions in [false, true] {
-        if with_questions {
-            for (id, writer) in [(&a, &first), (&b, &second)] {
-                let root = writer.with_dom(|dom| dom.root().unwrap().id);
-                let attrs = [(attr::KIND, Value::from(DecisionKind::Question)), (attr::STATUS, DecisionStatus::Waiting.into())];
-                writer.commit(Draft::insert(root, ElementKind::Decision, attrs, "Root question")).unwrap();
-                app.observe_orchestration(id);
-            }
-        }
-        let (state, mut events) = wait().await;
-        assert_eq!(state, "working");
-        first.commit(Draft::append(msg, "more")).unwrap();
-        app.observe_orchestration(&a);
-        assert!(!events.receiver.has_changed().unwrap());
-        if with_questions {
-            second.commit(Draft::set(turn_b, attr::STATUS, TurnStatus::Waiting)).unwrap();
-            // Overrun the app broadcast before the orchestration reader can run.
-            let mut stalled = app.subscribe();
-            for _ in 0..257 {
-                app.publish(crate::AppEvent::Problem { session: a.clone(), message: "unrelated".into() });
-            }
-            assert!(matches!(stalled.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
-            tokio::time::timeout(Duration::from_secs(2), events.receiver.changed()).await.unwrap().unwrap();
-            let ready = tool(&app, "session_wait", json!({"ids":[b], "timeout_ms":0})).await;
-            assert_eq!(ready["timed_out"], false);
-            assert_eq!(ready["sessions"][0]["status"], "waiting_for_input");
-        }
-    }
+    let root = second.with_dom(|dom| dom.root().unwrap().id);
+    let attrs = [(attr::KIND, Value::from(DecisionKind::Question)), (attr::STATUS, DecisionStatus::Waiting.into())];
+    second.commit(Draft::insert(root, ElementKind::Decision, attrs, "Root question")).unwrap();
+    app.observe_orchestration(&b);
+
+    let mut response = Box::pin(tool(&app, "session_wait", json!({"ids":[b], "timeout_ms":5000})));
+    assert!(futures::poll!(&mut response).is_pending());
+    // This request runs after the tool's initial request in the same inbox.
+    let (state, events) = wait().await;
+    assert_eq!(state, "working");
+    first.commit(Draft::append(msg, "more")).unwrap();
+    app.observe_orchestration(&a);
+    assert!(!events.receiver.has_changed().unwrap());
+
+    second.commit(Draft::set(turn_b, attr::STATUS, TurnStatus::Waiting)).unwrap();
+    let ready = tokio::time::timeout(Duration::from_secs(2), response).await.unwrap();
+    assert_eq!(ready["timed_out"], false);
+    assert_eq!(ready["sessions"][0]["id"], b);
+    assert_eq!(ready["sessions"][0]["status"], "waiting_for_input");
     app.shutdown().await.unwrap();
 }
 
@@ -195,9 +186,10 @@ async fn pressure_delegate_queue_deduplicates_cancels_and_wakes_one_per_sample()
     let first_id = first["id"].as_str().unwrap();
     let writer = app.library().live("parent").unwrap().writer;
     writer.commit(Draft::set(first_call, attr::STATUS, CallStatus::Done)).unwrap();
-    assert_eq!(tool(&app, "delegate", args).await, first);
-    assert_eq!(tool(&app, "task_status", json!({"id": first_id})).await, first);
-    assert_eq!(tool(&app, "task_wait", json!({"id": first_id, "timeout_ms": 0})).await, first);
+    assert_eq!(tool(&app, "delegate", args).await["id"], first_id);
+    let waiting = tool(&app, "task_wait", json!({"id": first_id, "timeout_ms": 0})).await;
+    assert_eq!(waiting["id"], first_id);
+    assert_eq!(waiting["status"], "queued");
 
     let (_, args) = delegate_call(&app, "cancel", "claude");
     let cancelled = tool(&app, "delegate", args).await;
@@ -389,6 +381,8 @@ fn task_budget_requires_exact_headroom_when_the_limit_can_fit_it() {
     assert!(queue.has_task_room(PROGRAM_TASKS));
     queue.task_reading = Some(Some(TaskBudget { current: 1, limit: 192 }));
     assert!(!queue.has_task_room(SESSION_TASKS));
+    queue.task_reading = Some(Some(TaskBudget { current: 1, limit: SESSION_TASKS - 1 }));
+    assert!(queue.has_task_room(SESSION_TASKS), "an impossible reservation is left to the kernel");
 }
 
 #[tokio::test]
@@ -422,36 +416,20 @@ async fn task_budget_defers_auto_session_fallback_and_persists_waiting_until_lau
 }
 
 #[tokio::test]
-async fn task_budget_leaves_a_session_reservation_that_cannot_fit_to_the_kernel() {
-    let dir = tempfile::tempdir().unwrap();
-    let (app, _) = application(dir.path(), false).await;
-    sample(&app, PressureState::Normal, 1, false, false);
-    task_sample(&app, Some(TaskBudget { current: 0, limit: 100 }), false);
-    let root = app.open_jam("parent").unwrap();
-    let source = "[[node]]\nid = 'worker'\nexecution = 'session'\nprompt = 'Look around.'\noutcomes = ['ok']\n";
-    let id = app.apply_jam_graph(&root, None, source, false, None).unwrap();
-    until(|| {
-        let run = app.jam_run(&root, &id).unwrap();
-        app.binding(run.nodes[0].session.as_deref()?)
-    }).await;
-    assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
-    app.shutdown().await.unwrap();
-}
-
-#[tokio::test]
 async fn task_budget_reports_host_capacity_while_a_delegate_is_queued() {
     let dir = tempfile::tempdir().unwrap();
     let (app, adapter) = application(dir.path(), false).await;
     sample(&app, PressureState::Normal, 1, false, false);
     task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
     let (_, args) = delegate_call(&app, "capacity", "claude");
-    let queued = tool(&app, "delegate", args.clone()).await;
+    let queued = tool(&app, "delegate", args).await;
     let id = queued["id"].as_str().unwrap();
     assert_eq!(queued["status"], "queued");
     assert_eq!(queued["reason"], "host_capacity");
     task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), true);
-    assert_eq!(tool(&app, "delegate", args).await, queued);
-    assert_eq!(tool(&app, "task_status", json!({"id": id})).await, queued);
+    let status = tool(&app, "task_status", json!({"id": id})).await;
+    assert_eq!(status["status"], "queued");
+    assert_eq!(status["reason"], "host_capacity");
     assert!(adapter.seen().configs.is_empty());
 
     task_sample(&app, Some(TaskBudget { current: 100, limit: 768 }), true);

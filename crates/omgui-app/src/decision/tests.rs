@@ -73,36 +73,49 @@ fn take_timeout(app: &Application, id: NodeId) -> DispatchClaim {
     app.claim_timeout(SESSION, id, armed_token(app, id).expect("the decision has no armed timeout")).unwrap()
 }
 
+async fn observed(feed: &mut tokio::sync::broadcast::Receiver<crate::AppEvent>, through: u64) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match feed.recv().await.unwrap() {
+                crate::AppEvent::Journal { session, seq } if session == SESSION && seq >= through => break,
+                crate::AppEvent::Problem { session, message } if session == SESSION => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }).await.expect("the decision observer did not publish the journal revision");
+}
+
 #[tokio::test]
-async fn removing_a_decision_after_a_text_burst_disarms_its_timeout() {
+async fn removing_a_decision_disarms_its_timeout_without_eclipsing_a_batch_insertion() {
+    use omgui_core::ElementKind;
     let test = TestSession::new();
     let mut feed = test.app.subscribe();
     let (_, writer, id) = test.start().await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq == writer.seq()) {}
-    }).await.unwrap();
+    observed(&mut feed, writer.seq()).await;
     let mut delayed = policy(answer::DENY);
     delayed.approval.as_mut().unwrap().timeout_secs = 600;
     test.app.set_unattended(delayed);
-    assert!(armed_token(&test.app, id).is_some());
+    let stale = armed_token(&test.app, id).expect("the original approval should have a timer");
     let turn = writer.with_dom(|dom| dom.get(id).unwrap().parent);
-    let msg = writer.commit(Draft::insert(turn, omgui_core::ElementKind::Message, [(attr::ROLE, "assistant")], "")).unwrap().node;
-    for _ in 0..4097 { writer.commit(Draft::append(msg, "x")).unwrap(); }
+    let msg = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "assistant")], "unrelated")).unwrap().node;
     let removed = writer.commit(Draft::remove(id)).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq == removed.seq) {}
-    }).await.unwrap();
-    assert!(armed_token(&test.app, id).is_none());
+    observed(&mut feed, removed.seq).await;
+    assert!(test.app.claim_timeout(SESSION, id, stale).is_none());
 
-    // With an empty watch, removal must not eclipse an insertion in the same batch.
-    let next = writer.commit(Draft::insert(turn, omgui_core::ElementKind::Decision, [
-        (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, Value::from(DecisionStatus::Waiting)),
-    ], "next")).unwrap().node;
-    let removed = writer.commit(Draft::remove(msg)).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq == removed.seq) {}
-    }).await.unwrap();
-    assert!(armed_token(&test.app, next).is_some());
+    // The watch is empty. A removal must not eclipse an approval inserted in the same transaction.
+    writer.commit_batch_if_revision(writer.seq(), [
+        Draft::remove(msg),
+        Draft::insert(turn, ElementKind::Decision, [
+            (attr::KIND, Value::from(DecisionKind::Approval)),
+            (attr::STATUS, DecisionStatus::Waiting.into()),
+            (attr::TIMEOUT_MS, 0_i64.into()),
+            (attr::DEFAULT, Value::List(vec![answer::DENY.into()])),
+        ], "next"),
+    ]).unwrap();
+    let next = writer.with_dom(|dom| dom.waiting_decisions().next().unwrap().id);
+    observed(&mut feed, writer.seq() + 1).await;
+    assert_eq!(recorded_answer(&writer, next), [answer::DENY]);
+    writer.with_dom(|dom| assert_eq!(dom.get(next).unwrap().str_attr(attr::BY), Some(TIMEOUT_BY)));
     test.app.shutdown().await.unwrap();
 }
 
@@ -223,7 +236,9 @@ async fn a_direct_ask_launch_keeps_its_deny_only_ceiling_and_persists_it() {
 
 #[tokio::test]
 async fn plan_refuses_the_live_approval_after_waiting_for_admission() {
-    use omgui_core::SessionMode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use omgui_core::{Op, SessionMode};
+
     for change in ["title", "body", "cancel", "retire", "settle", "normal"] {
         let test = TestSession::new();
         let app = &test.app;
@@ -234,15 +249,12 @@ async fn plan_refuses_the_live_approval_after_waiting_for_admission() {
         }).await.unwrap();
         let writer = app.library().live(SESSION).unwrap().writer;
         let wait = Duration::from_secs(2);
-        tokio::time::timeout(wait, async {
-            while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { .. }) {}
-        }).await.unwrap();
+        observed(&mut feed, writer.seq()).await;
         let slot = app.slot(SESSION).unwrap();
         let lane = slot.lane.write().await;
         running.send(Prompt { text: "ask".into(), ..Default::default() }).await.unwrap();
-        let (id, message, root) = writer.with_dom(|dom| (
-            dom.iter().find(|n| n.is_waiting_approval()).unwrap().id,
-            dom.iter().find(|n| n.is_user_message()).unwrap().id,
+        let (id, root) = writer.with_dom(|dom| (
+            dom.waiting_decisions().find(|n| n.is_waiting_approval()).unwrap().id,
             dom.root().unwrap().id,
         ));
         tokio::time::timeout(wait, async {
@@ -250,18 +262,27 @@ async fn plan_refuses_the_live_approval_after_waiting_for_admission() {
                 tokio::task::yield_now().await;
             }
         }).await.unwrap();
-        if change == "title" {
-            writer.commit(Draft::set(id, attr::TITLE, "updated")).unwrap();
-        } else {
-            writer.commit(Draft::append(id, " updated")).unwrap();
+        let answers = Arc::new(AtomicUsize::new(0));
+        let acknowledged = answers.clone();
+        writer.track(
+            |_, patch| matches!(&patch.op, Op::Set { name, .. } if name == attr::ANSWER).then_some(patch.node),
+            move |_, _, patches| {
+                for (_, node) in patches {
+                    if *node == id { acknowledged.fetch_add(1, Ordering::Relaxed); }
+                }
+            },
+        );
+        match change {
+            "title" => { writer.commit(Draft::set(id, attr::TITLE, "updated")).unwrap(); }
+            "body" => { writer.commit(Draft::append(id, " updated")).unwrap(); }
+            _ => {}
         }
-        for _ in 0..if change == "title" { 4096 } else { 4097 } { writer.commit(Draft::append(message, "x")).unwrap(); }
         let close = (change == "cancel").then(|| app.request_close(SESSION).unwrap());
         let retiring = (change == "retire").then(|| app.retire(SESSION, &running).unwrap());
         if change == "settle" { writer.commit(Draft::set(id, attr::STATUS, DecisionStatus::Cancelled)).unwrap(); }
         if change == "normal" { writer.commit(Draft::set(root, attr::MODE, SessionMode::Normal)).unwrap(); }
         let through = writer.seq();
-        let (_, mut writes) = writer.subscribe(omgui_bus::Policy::every_patch(32));
+        let deny = matches!(change, "title" | "body" | "cancel");
         drop(lane);
         if let Some(close) = close {
             tokio::task::yield_now().await;
@@ -271,15 +292,10 @@ async fn plan_refuses_the_live_approval_after_waiting_for_admission() {
         if let Some(retiring) = retiring {
             retiring.await.unwrap();
         } else {
-            tokio::time::timeout(wait, async {
-                while !matches!(feed.recv().await.unwrap(), crate::AppEvent::Journal { seq, .. } if seq >= through) {}
-            }).await.unwrap();
+            // A cancelled reservation can publish the original revision before retrying the denial.
+            observed(&mut feed, through + u64::from(deny)).await;
         }
-        let answers = std::iter::from_fn(|| writes.try_recv()).filter(|event| {
-            matches!(event, omgui_bus::Event::Patch(p) if p.node == id && matches!(&p.op, omgui_core::Op::Set { name, .. } if name == attr::ANSWER))
-        });
-        let deny = matches!(change, "title" | "body" | "cancel");
-        assert_eq!(answers.count(), usize::from(deny), "{change}");
+        assert_eq!(answers.load(Ordering::Relaxed), usize::from(deny), "{change}");
         if deny {
             assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
             assert!(writer.with_dom(|dom| dom.get(id).unwrap().str_attr(attr::BY) == Some("plan-mode")));

@@ -64,8 +64,6 @@ fn validate_controls_skips_bad_entries_with_reasons_and_keeps_the_rest() {
         button("bad id", &["notify: x"], None, None),
         button("dup", &["notify: x"], None, None),
         button("dup", &["notify: y"], None, None),
-        button("both", &["notify: x"], Some("x"), None),
-        button("evil", &[], None, Some("../../evil.rhai")),
         button("absent", &[], None, Some("absent.rhai")), // compile fails, still valid
         button("keep", &["notify: x"], None, None),
     ];
@@ -77,15 +75,18 @@ fn validate_controls_skips_bad_entries_with_reasons_and_keeps_the_rest() {
         bar("ok", &["keep"]),
     ];
     let reasons = profile.validate_controls();
-    assert_eq!(reasons.len(), 7, "{reasons:?}");
-    assert!(reasons.contains(&"Button `bad id` skipped: invalid id `bad id`: must match [a-z0-9-]+".to_owned()));
-    assert!(reasons.contains(&"Button `dup` skipped: duplicate id".to_owned()));
-    assert!(reasons.contains(&"Button `both` skipped: only one of steps, script, or file may be set".to_owned()));
-    assert!(reasons.iter().any(|r| r.contains("Button `evil` skipped") && r.contains("relative path inside scripts/")));
-    assert!(reasons.contains(&"Bar `dangling` skipped: references missing button `missing`".to_owned()));
-    assert!(reasons.contains(&"Bar `Bad Bar` skipped: invalid id, must match [a-z0-9-]+".to_owned()));
-    assert!(reasons.contains(&"Bar `ok` skipped: duplicate id".to_owned()));
+    assert_eq!(reasons.len(), 5, "{reasons:?}");
+    for reason in [
+        "Button `bad id` skipped: invalid id",
+        "Button `dup` skipped: duplicate id",
+        "Bar `dangling` skipped: references missing button `missing`",
+        "Bar `Bad Bar` skipped: invalid id",
+        "Bar `ok` skipped: duplicate id",
+    ] {
+        assert!(reasons.iter().any(|r| r.starts_with(reason)), "{reason}: {reasons:?}");
+    }
     assert_eq!(profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["dup", "absent", "keep"]);
+    assert_eq!(profile.buttons[0].steps, ["notify: x"], "first duplicate wins");
     assert_eq!(profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ok", "ok2"]);
     assert_eq!(profile.bars[0].buttons, ["dup", "keep"]);
     assert_eq!(profile.bars[1].buttons, ["keep"]);

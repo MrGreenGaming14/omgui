@@ -9,8 +9,8 @@ test('saved session usage distinguishes unknown, measured zero, and partial tota
     cost: {value: 0, partial: false}, tokens: {value: null, partial: true},
   })), {cost: {value: 0, partial: false}, tokens: {value: null, partial: true}});
   assert.deepEqual(parseSessionUsage(JSON.stringify({
-    cost: {value: 0.0125, partial: true}, tokens: {value: 17, partial: false},
-  })).tokens.value, 17);
+    cost: {value: 0.0125, partial: true}, tokens: {value: 0, partial: false},
+  })), {cost: {value: 0.0125, partial: true}, tokens: {value: 0, partial: false}});
 });
 
 test('invalid session usage cannot look like a real total or select an arbitrary saved session', () => {

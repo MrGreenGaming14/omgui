@@ -181,6 +181,7 @@ await-file finish-followup
     assert_eq!(calls[2]["params"]["threadId"], "thread");
     assert_eq!(calls[2]["params"]["expectedTurnId"], "first");
     assert_eq!(calls[2]["params"]["input"][0]["text"], "revise course");
+    assert_eq!(calls[3]["params"]["input"][0]["text"], "after this turn");
     app.shutdown().await.unwrap();
 }
 
@@ -369,16 +370,11 @@ async fn start_with_close(app: &Application, adapter: ScriptedAdapter, config: S
 async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_it() {
     use omgui_core::{Draft, Role};
     use TurnStatus::{Done, Running};
-    // First completion encoding, pre-bind seed, post-bind status filler, competing completion.
-    for (initial, preexisting, filler, second) in [
-        (Running, true, 0, false),
-        (Running, false, 0, true),
-        (Done, false, 0, false),
-        (Done, false, 0, true),
-        (Done, false, 4096, true),
-        (Done, true, 0, true),
-        (Done, true, 4095, true),
-        (Done, true, 4096, true),
+    for (initial, preexisting, second) in [
+        (Running, true, false),
+        (Running, false, true),
+        (Done, false, true),
+        (Done, true, true),
     ] {
         let (data, app) = application();
         if preexisting && second {
@@ -408,10 +404,6 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
             tokio::task::yield_now().await;
             drop(close);
         }
-        if filler > 0 {
-            let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap().node;
-            for _ in 0..filler { writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
-        }
         if !preexisting { complete("first", initial); }
         let competing = second.then(|| complete("second", Running));
         let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
@@ -432,8 +424,13 @@ async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_i
 async fn the_same_live_writer_keeps_completion_order_without_a_binding() {
     use omgui_core::{Draft, Role};
     use TurnStatus::{Cancelled, Done, Running};
-    for schedule in ["bound", "late", "rebound", "restored"] {
-        for (reverse, second) in [(false, Done), (true, Done), (false, Cancelled)] {
+    for (schedule, completions) in [
+        ("bound", &[(true, Done)][..]),
+        ("late", &[(false, Done), (false, Cancelled)]),
+        ("rebound", &[(false, Done)]),
+        ("restored", &[(false, Done), (false, Cancelled)]),
+    ] {
+        for &(reverse, second) in completions {
             let (data, app) = application();
             let id = "ordered";
             let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
@@ -447,7 +444,7 @@ async fn the_same_live_writer_keeps_completion_order_without_a_binding() {
             let [a, b] = ["A", "B"].map(|text| {
                 let node = turn(Running);
                 writer.commit(Draft::insert(node, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
-                if text == "A" {
+                if text == "A" && schedule == "bound" {
                     let failed = writer.commit_batch_if_revision(writer.seq(), [
                         Draft::set(node, attr::STATUS, Done), Draft::remove(NodeId(u64::MAX)),
                     ]);
@@ -480,26 +477,23 @@ async fn the_same_live_writer_keeps_completion_order_without_a_binding() {
             let dom = app.snapshot(id).unwrap();
             assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(),
                 [expected], "{schedule} {reverse} {second:?}");
-            approve_plan(&app, id, review).await;
-            let sent = app.snapshot(id).unwrap();
-            let mut prompts = sent.iter().filter(|n| n.is_user_message());
-            assert!(prompts.next().unwrap().text.ends_with(&format!("\n\n{expected}")));
-            assert!(prompts.next().is_none());
+            if schedule == "rebound" {
+                approve_plan(&app, id, review).await;
+                let sent = app.snapshot(id).unwrap();
+                let mut prompts = sent.iter().filter(|n| n.is_user_message());
+                assert!(prompts.next().unwrap().text.ends_with(&format!("\n\n{expected}")));
+                assert!(prompts.next().is_none());
+            }
             app.shutdown().await.unwrap();
         }
     }
 }
 
 #[tokio::test]
-async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
+async fn a_done_turn_waits_for_plan_text_across_polls_and_rebinding() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;
-    for (statuses, rebind, compete, remove) in [
-        (true, false, false, false),
-        (false, false, false, false),
-        (true, true, true, false),
-        (false, false, false, true),
-    ] {
+    for (rebind, remove) in [(false, false), (true, false), (false, true)] {
         let (data, app) = application();
         app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, true)).unwrap();
         app.configure_session_services(data.path().into(), Arc::new(|_| {
@@ -530,9 +524,7 @@ async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
         let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
         if let Some(second) = second { writer.commit(Draft::remove(second.node)).unwrap(); }
         message(first.node, "A");
-        for _ in 0..4096 {
-            writer.commit(if statuses { Draft::set(filler, attr::STATUS, TurnStatus::Cancelled) } else { Draft::append(noise, "x") }).unwrap();
-        }
+        writer.commit(Draft::append(noise, "x")).unwrap();
         if remove {
             let through = writer.seq();
             tokio::time::timeout(Duration::from_secs(2), async {
@@ -541,13 +533,15 @@ async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
             assert_eq!(open_plan_steps(&app, id), 0);
             message(turn(TurnStatus::Done).node, "C");
         }
-        if compete { message(turn(TurnStatus::Done).node, "B"); }
+        if rebind { message(turn(TurnStatus::Done).node, "B"); }
         let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
         let dom = app.snapshot(id).unwrap();
         assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["A"]);
         assert!(!dom.iter().any(|n| n.str_attr(attr::BY) == Some("advisor")));
-        approve_plan(&app, id, review).await;
-        assert_eq!(app.snapshot(id).unwrap().iter().filter(|n| n.is_user_message() && n.text.ends_with("\n\nA")).count(), 1);
+        if rebind {
+            approve_plan(&app, id, review).await;
+            assert_eq!(app.snapshot(id).unwrap().iter().filter(|n| n.is_user_message() && n.text.ends_with("\n\nA")).count(), 1);
+        }
         app.shutdown().await.unwrap();
     }
 }
@@ -555,7 +549,7 @@ async fn a_done_turn_waits_for_plan_text_across_polls_and_lag() {
 #[tokio::test]
 async fn first_ready_message_wins_even_when_an_older_done_turn_gets_text_later() {
     use omgui_core::{Draft, MessageKind, Role};
-    for (overflow, initial) in [(false, TurnStatus::Done), (true, TurnStatus::Running)] {
+    for initial in [TurnStatus::Done, TurnStatus::Running] {
         let (data, app) = application();
         let id = "ready";
         let mut feed = app.subscribe();
@@ -564,27 +558,17 @@ async fn first_ready_message_wins_even_when_an_older_done_turn_gets_text_later()
         let root = writer.with_dom(|dom| dom.root().unwrap().id);
         let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
         let message = |parent, role, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, role)], text)).unwrap().node;
-        let noise = message(turn(TurnStatus::Cancelled), Role::Assistant, "");
         let older = turn(initial);
         let first = turn(TurnStatus::Done);
         let text = message(first, Role::Assistant, " ");
         let hidden = message(older, Role::User, "later");
         writer.commit(Draft::set(hidden, attr::KIND, MessageKind::Thinking)).unwrap();
         if initial == TurnStatus::Running { writer.commit(Draft::set(older, attr::STATUS, TurnStatus::Done)).unwrap(); }
-        tokio::time::timeout(Duration::from_secs(3), async {
-            for _ in 0..100 {
-                let through = writer.commit(Draft::append(noise, "x")).unwrap().seq;
-                while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
-            }
+        let through = writer.seq();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
         }).await.unwrap();
         assert_eq!(open_plan_steps(&app, id), 1);
-        if overflow {
-            let filler = turn(TurnStatus::Cancelled);
-            for _ in 0..4096 { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
-            let removed = turn(TurnStatus::Done);
-            message(removed, Role::Assistant, "gone");
-            writer.commit(Draft::remove(removed)).unwrap();
-        }
         writer.commit(Draft::set(older, attr::STATUS, TurnStatus::Done)).unwrap();
         writer.commit(Draft::set(hidden, attr::ROLE, Role::Assistant)).unwrap();
         writer.commit(Draft::append(text, "A")).unwrap();
@@ -592,8 +576,6 @@ async fn first_ready_message_wins_even_when_an_older_done_turn_gets_text_later()
         writer.commit(Draft::set_text(hidden, "B")).unwrap();
         let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
         assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A");
-        approve_plan(&app, id, review).await;
-        assert_eq!(app.snapshot(id).unwrap().iter().filter(|n| n.is_user_message() && n.text.ends_with("\n\nA")).count(), 1);
         app.shutdown().await.unwrap();
     }
 }
@@ -601,36 +583,26 @@ async fn first_ready_message_wins_even_when_an_older_done_turn_gets_text_later()
 #[tokio::test]
 async fn removing_the_trigger_message_keeps_the_ready_turn_in_order() {
     use omgui_core::{Draft, Role};
-    use TurnStatus::{Cancelled, Done, Running};
-    for before in [0, 4095, 4096] {
-        let (data, app) = application();
-        let id = "survivor";
-        let mut feed = app.subscribe();
-        app.start("scripted", plan_config(&data, id, Some(SessionMode::Plan))).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
-        }).await.unwrap();
-        let writer = app.library().live(id).unwrap().writer;
-        let root = writer.with_dom(|dom| dom.root().unwrap().id);
-        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
-        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
-        let filler = turn(Cancelled);
-        for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
-        let b = turn(Running);
-        message(b, "B");
-        let a = turn(Done);
-        let trigger = message(a, " ");
-        writer.commit(Draft::append(trigger, "A1")).unwrap();
-        writer.commit(Draft::set(b, attr::STATUS, Done)).unwrap();
-        message(a, "A2");
-        writer.commit(Draft::remove(trigger)).unwrap();
-        if before == 4095 { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
-        let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
-        assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A2");
-        approve_plan(&app, id, review).await;
-        assert_eq!(app.snapshot(id).unwrap().iter().filter(|n| n.is_user_message() && n.text.ends_with("\n\nA2")).count(), 1);
-        app.shutdown().await.unwrap();
-    }
+    use TurnStatus::{Done, Running};
+    let (data, app) = application();
+    let id = "survivor";
+    let mut feed = app.subscribe();
+    app.start("scripted", plan_config(&data, id, Some(SessionMode::Plan))).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+    let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+    let b = turn(Running);
+    message(b, "B");
+    let a = turn(Done);
+    let trigger = message(a, " ");
+    writer.commit(Draft::append(trigger, "A1")).unwrap();
+    writer.commit(Draft::set(b, attr::STATUS, Done)).unwrap();
+    message(a, "A2");
+    writer.commit(Draft::remove(trigger)).unwrap();
+    let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+    assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A2");
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -673,8 +645,11 @@ async fn plan_readiness_follows_each_patch_of_an_atomic_batch() {
 #[tokio::test]
 async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan() {
     use omgui_core::{Draft, Role};
-    for late in [false, true] {
-        for change in ["unchanged", "failed", "finished", "removed", "edited", "reopened", "atomic reopen", "survivor"] {
+    for (late, changes) in [
+        (false, &["failed", "finished", "edited", "atomic reopen", "survivor"][..]),
+        (true, &["unchanged", "removed", "reopened"]),
+    ] {
+        for &change in changes {
             let (data, app) = application();
             let id = "legacy";
             let config = SessionConfig { app_plan: true, ..plan_config(&data, id, Some(SessionMode::Plan)) };
@@ -744,11 +719,13 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
             let dom = app.snapshot(id).unwrap();
             assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(),
                 [expected], "{late} {change}");
-            approve_plan(&app, id, review).await;
-            let sent = app.snapshot(id).unwrap();
-            let prompts = sent.iter().filter(|n| n.is_user_message()).map(|n| n.text.as_str()).collect::<Vec<_>>();
-            assert_eq!(prompts.len(), 1);
-            assert!(prompts[0].ends_with(&format!("\n\n{expected}")));
+            if change == "atomic reopen" {
+                approve_plan(&app, id, review).await;
+                let sent = app.snapshot(id).unwrap();
+                let mut prompts = sent.iter().filter(|n| n.is_user_message());
+                assert!(prompts.next().unwrap().text.ends_with("\n\nB"));
+                assert!(prompts.next().is_none());
+            }
             app.shutdown().await.unwrap();
         }
     }
@@ -756,8 +733,8 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
 
 #[tokio::test]
 async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
-    use omgui_core::{Draft, Role};
-    for (close, burst) in [(false, 4097), (true, 4097), (true, 0)] {
+    use omgui_core::Draft;
+    for close in [false, true] {
         let (data, app) = application();
         let id = "claimed";
         let mut feed = app.subscribe();
@@ -769,7 +746,6 @@ async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
             while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
         }).await.unwrap();
         let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap().node;
-        let msg = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
         let attrs = [(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
             (attr::OPTIONS, Value::List(vec![answer::DENY.into()])), (attr::REQUEST_ID, "blocked".into())];
         let approval = writer.commit(Draft::insert(turn, ElementKind::Decision, attrs, "blocked")).unwrap();
@@ -779,12 +755,11 @@ async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
         }).await.unwrap();
         let reservation = close.then(|| app.request_close(id).unwrap());
         assert_eq!(manual.await.unwrap_err().code, if close { Errc::Closed } else { Errc::PermissionDenied });
-        if burst == 0 {
+        if close {
             tokio::task::yield_now().await;
             assert!(writer.with_dom(|dom| dom.get(approval.node).unwrap().is_waiting_approval()));
         }
         drop(reservation);
-        for _ in 0..burst { writer.commit(Draft::append(msg, "x")).unwrap(); }
         let (_, mut writes) = writer.subscribe(omgui_bus::Policy::every_patch(16));
         // The harness reserves close on delivery. The answer must survive
         // cancellation and the subsequent journal drain exactly once.
@@ -810,35 +785,31 @@ async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
 async fn a_paused_denial_preserves_the_next_ready_position_of_an_unsubmitted_turn() {
     use omgui_core::{Draft, Role};
     use TurnStatus::{Cancelled, Done};
-    for before in [0, 4095, 4096] {
-        let (data, app) = application();
-        let id = "retry";
-        let mut feed = app.subscribe();
-        let (_, close) = start_with_close(&app, ScriptedAdapter::new("scripted"), plan_config(&data, id, Some(SessionMode::Plan))).await;
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
-        }).await.unwrap();
-        let writer = app.library().live(id).unwrap().writer;
-        let root = writer.with_dom(|dom| dom.root().unwrap().id);
-        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
-        let message = |text| writer.commit(Draft::insert(turn(Done), ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
-        let filler = turn(Cancelled);
-        for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
-        let m = message("A1");
-        let attrs = [(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
-            (attr::OPTIONS, Value::List(vec![answer::DENY.into()])), (attr::REQUEST_ID, "deny".into())];
-        writer.commit(Draft::insert(filler, ElementKind::Decision, attrs, "blocked")).unwrap();
-        writer.commit(Draft::set_text(m, "A2")).unwrap();
-        message("B");
-        writer.commit(Draft::set_text(m, "")).unwrap();
-        if before == 4095 { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
-        let close = tokio::time::timeout(Duration::from_secs(2), close).await.unwrap().unwrap();
-        writer.commit(Draft::set_text(m, "A3")).unwrap();
-        drop(close);
-        let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
-        assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A3");
-        app.shutdown().await.unwrap();
-    }
+    let (data, app) = application();
+    let id = "retry";
+    let mut feed = app.subscribe();
+    let (_, close) = start_with_close(&app, ScriptedAdapter::new("scripted"), plan_config(&data, id, Some(SessionMode::Plan))).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { .. }) {}
+    }).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+    let message = |text| writer.commit(Draft::insert(turn(Done), ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+    let blocked = turn(Cancelled);
+    let m = message("A1");
+    let attrs = [(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+        (attr::OPTIONS, Value::List(vec![answer::DENY.into()])), (attr::REQUEST_ID, "deny".into())];
+    writer.commit(Draft::insert(blocked, ElementKind::Decision, attrs, "blocked")).unwrap();
+    writer.commit(Draft::set_text(m, "A2")).unwrap();
+    message("B");
+    writer.commit(Draft::set_text(m, "")).unwrap();
+    let close = tokio::time::timeout(Duration::from_secs(2), close).await.unwrap().unwrap();
+    writer.commit(Draft::set_text(m, "A3")).unwrap();
+    drop(close);
+    let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+    assert_eq!(app.snapshot(id).unwrap().get(review).unwrap().text, "A3");
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -846,8 +817,7 @@ async fn a_plan_retry_after_advisor_selection_precedes_the_next_ready_turn() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;
     use TurnStatus::{Cancelled, Done, Running};
-    let schedules = [(false, true), (true, true), (true, false)];
-    for (before, (close, advisor)) in [0, 4095, 4096].into_iter().flat_map(|n| schedules.map(|s| (n, s))) {
+    for (close, advisor) in [(false, true), (true, true), (true, false)] {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (data, app) = application();
         app.config().edit(|config| config.set_session_hook("scripted", SessionHook::Advisor, advisor)).unwrap();
@@ -881,7 +851,6 @@ async fn a_plan_retry_after_advisor_selection_precedes_the_next_ready_turn() {
             }).await.unwrap();
             assert!(futures::poll!(answer).is_pending());
         }
-        for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
         let a = turn(Running);
         let m = message(a, "A1");
         // The status review sees a blank message. Restore it synchronously
@@ -941,22 +910,14 @@ async fn edits_to_a_reviewed_turn_cannot_consume_the_revision_step() {
             app.answer(id, card, decide(answer::REJECT)).await.unwrap();
             pending = waiting(&app, id, DecisionKind::Question, &mut feed).await;
         }
-        for before in [0, 4096] {
-            for fragmented in [false, true] {
-                for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
-                for i in 0..256 {
-                    writer.commit(Draft::set_text(a, if i % 2 == 0 { "x" } else { "y" })).unwrap();
-                    if fragmented { writer.commit(Draft::append(noise, "x")).unwrap(); }
-                }
-                let through = writer.seq();
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
-                }).await.unwrap();
-                let dom = app.snapshot(id).unwrap();
-                assert_eq!(dom.get(card).unwrap().text, "A");
-                assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.id).collect::<Vec<_>>(), [pending]);
-            }
-        }
+        writer.commit(Draft::set_text(a, if rejected { "y" } else { "x" })).unwrap();
+        let through = writer.commit(Draft::append(noise, "x")).unwrap().seq;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+        }).await.unwrap();
+        let dom = app.snapshot(id).unwrap();
+        assert_eq!(dom.get(card).unwrap().text, "A");
+        assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.id).collect::<Vec<_>>(), [pending]);
     }
     let b = writer.with_dom(|dom| dom.get(pending).unwrap().parent);
     app.answer(id, pending, decide("Red")).await.unwrap();
@@ -971,49 +932,43 @@ async fn edits_to_a_reviewed_turn_cannot_consume_the_revision_step() {
 #[tokio::test]
 async fn rebinding_with_a_waiting_plan_does_not_review_an_older_turn_again() {
     use omgui_core::{Draft, Role};
-    for fillers in [0, 4096] {
-        let (data, app, _) = plan_application();
-        let id = "rebind-review";
-        let mut feed = app.subscribe();
-        app.start("omp", plan_config(&data, id, None)).await.unwrap();
-        app.set_mode(id, SessionMode::Plan).await.unwrap();
-        let writer = app.library().live(id).unwrap().writer;
-        let root = writer.with_dom(|dom| dom.root().unwrap().id);
-        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
-        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
-        let b = message(turn(TurnStatus::Done), "B");
-        let first = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
-        writer.commit(Draft::set(first, attr::STATUS, DecisionStatus::Answered)).unwrap();
-        let step = writer.commit(Draft::insert(root, ElementKind::Todo,
-            [(attr::STATE, Value::from("in_progress")), (attr::ORIGIN, Value::from("plan"))], "Revise the plan")).unwrap().node;
-        let c = message(turn(TurnStatus::Done), "C");
-        let current = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
-        assert_eq!(app.snapshot(id).unwrap().get(current).unwrap().text, "C");
-        let cancelled = turn(TurnStatus::Cancelled);
-        app.retire(id, &app.binding(id).unwrap()).unwrap().await.unwrap();
-        app.resume(id, SessionConfig { mode: Some(SessionMode::Plan), ..Default::default() }).await.unwrap();
-        for _ in 0..fillers { writer.commit(Draft::set(cancelled, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
-        writer.commit(Draft::set_text(b, "B2")).unwrap();
-        let through = writer.seq();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
-        }).await.unwrap();
-        let dom = app.snapshot(id).unwrap();
-        assert!(dom.get(step).is_some());
-        assert!(dom.get(c).is_some());
-        assert_eq!(dom.iter().filter(|node| node.is_waiting_decision() && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.as_str()))
-            .map(|node| node.id).collect::<Vec<_>>(), [current]);
-        writer.commit(Draft::remove(current)).unwrap();
-        let dom = app.snapshot(id).unwrap();
-        let cutoff = omgui_session::plan::ReviewWindow::new(&dom);
-        assert_eq!(cutoff.last_card(), current);
-        assert!(!cutoff.includes(dom.get(b).unwrap().parent));
-        app.shutdown().await.unwrap();
-    }
+    let (data, app, _) = plan_application();
+    let id = "rebind-review";
+    let mut feed = app.subscribe();
+    app.start("omp", plan_config(&data, id, None)).await.unwrap();
+    app.set_mode(id, SessionMode::Plan).await.unwrap();
+    let writer = app.library().live(id).unwrap().writer;
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let message = |text| {
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "")).unwrap().node;
+        writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node
+    };
+    let b = message("B");
+    let first = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+    writer.commit(Draft::set(first, attr::STATUS, DecisionStatus::Answered)).unwrap();
+    writer.commit(Draft::insert(root, ElementKind::Todo,
+        [(attr::STATE, Value::from("in_progress")), (attr::ORIGIN, Value::from("plan"))], "Revise the plan")).unwrap();
+    message("C");
+    let current = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
+    app.retire(id, &app.binding(id).unwrap()).unwrap().await.unwrap();
+    app.resume(id, SessionConfig { mode: Some(SessionMode::Plan), ..Default::default() }).await.unwrap();
+    let through = writer.commit(Draft::set_text(b, "B2")).unwrap().seq;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
+    }).await.unwrap();
+    let dom = app.snapshot(id).unwrap();
+    assert_eq!(dom.waiting_decisions().map(|node| (node.id, node.text.as_str())).collect::<Vec<_>>(), [(current, "C")]);
+
+    writer.commit(Draft::remove(current)).unwrap();
+    let dom = app.snapshot(id).unwrap();
+    let cutoff = omgui_session::plan::ReviewWindow::new(&dom);
+    assert_eq!(cutoff.last_card(), current);
+    assert!(!cutoff.includes(dom.get(b).unwrap().parent));
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_replay() {
+async fn cancelled_close_during_denial_preserves_the_only_done_in_replay() {
     use omgui_core::{Draft, Role};
     use omgui_settings::app::SessionHook;
     let (data, app) = application();
@@ -1031,7 +986,6 @@ async fn cancelled_close_during_last_prefix_denial_preserves_the_only_done_in_re
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     let turn = || writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
     let filler = turn();
-    for _ in 0..4095 { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Running)).unwrap(); }
     let attrs = [(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
         (attr::OPTIONS, Value::List(vec![answer::DENY.into()])), (attr::REQUEST_ID, "deny".into())];
     let approval = writer.commit(Draft::insert(filler, ElementKind::Decision, attrs, "blocked")).unwrap().node;

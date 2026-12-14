@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 )
@@ -17,27 +18,24 @@ const (
 	testSecret = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 )
 
-func bootstrapLine(t *testing.T, b bootstrap) string {
-	t.Helper()
-	data, err := json.Marshal(b)
+func TestReadBootstrapFraming(t *testing.T) {
+	want := bootstrap{Pipe: testPipe, Secret: testSecret}
+	data, err := json.Marshal(want)
 	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
+		t.Fatal(err)
 	}
-	return string(data) + "\n"
-}
-
-func TestReadBootstrapValid(t *testing.T) {
-	line := bootstrapLine(t, bootstrap{Pipe: testPipe, Secret: testSecret}) + "\r\n"
-	r := bufio.NewReader(strings.NewReader(line))
-	b, err := readBootstrap(r)
-	if err != nil {
-		t.Fatalf("readBootstrap: %v", err)
-	}
-	if b.Pipe != testPipe {
-		t.Errorf("pipe = %q, want %q", b.Pipe, testPipe)
-	}
-	if b.Secret != testSecret {
-		t.Errorf("secret = %q, want %q", b.Secret, testSecret)
+	for _, end := range []string{"\n", "\r\n", ""} {
+		tail := "extra\n"
+		if end == "" {
+			tail = "" // EOF terminates the bootstrap line too.
+		}
+		r := bufio.NewReader(strings.NewReader(string(data) + end + tail))
+		if got, err := readBootstrap(r); err != nil || got != want {
+			t.Fatalf("ending %q: got %+v, %v, want %+v", end, got, err, want)
+		}
+		if rest, err := io.ReadAll(r); err != nil || string(rest) != tail {
+			t.Fatalf("ending %q: watchdog input = %q, %v, want %q", end, rest, err, tail)
+		}
 	}
 }
 
@@ -59,28 +57,6 @@ func TestReadBootstrapErrors(t *testing.T) {
 				t.Fatalf("readBootstrap(%q) succeeded, want error", tt.in)
 			}
 		})
-	}
-}
-
-// readBootstrap consumes exactly one line; anything after it is left for
-// the EOF watchdog, so extra trailing input must not be an error.
-func TestReadBootstrapIgnoresTrailingInput(t *testing.T) {
-	line := bootstrapLine(t, bootstrap{Pipe: testPipe, Secret: testSecret}) + "extra\n"
-	r := bufio.NewReader(strings.NewReader(line))
-	if _, err := readBootstrap(r); err != nil {
-		t.Fatalf("readBootstrap: %v", err)
-	}
-}
-
-func TestReadBootstrapEOFWithoutNewline(t *testing.T) {
-	line := bootstrapLine(t, bootstrap{Pipe: testPipe, Secret: testSecret})
-	r := bufio.NewReader(strings.NewReader(line))
-	b, err := readBootstrap(r)
-	if err != nil {
-		t.Fatalf("readBootstrap: %v", err)
-	}
-	if b.Pipe != testPipe {
-		t.Errorf("pipe = %q", b.Pipe)
 	}
 }
 

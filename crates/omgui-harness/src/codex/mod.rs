@@ -548,3 +548,32 @@ impl HarnessSession for CodexSession {
 pub(crate) fn home(user_home: &Path) -> PathBuf {
     crate::kit::native::tool_home("CODEX_HOME", user_home, ".codex")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_are_applied_and_confirmed_on_each_thread_open() {
+        for (selection, mode, policy, sandbox, kind) in [
+            (None, "auto", "on-request", "workspace-write", "workspaceWrite"),
+            (Some("read-only"), "read-only", "on-request", "read-only", "readOnly"),
+            (Some("ask"), "ask", "untrusted", "workspace-write", "workspaceWrite"),
+            (Some("auto"), "auto", "on-request", "workspace-write", "workspaceWrite"),
+            (Some("full"), "full", "never", "danger-full-access", "dangerFullAccess"),
+        ] {
+            let config = SessionConfig { approval_mode: selection.map(str::to_owned), ..Default::default() };
+            let selected = permission::requested(config.approval_mode.as_deref());
+            let (_, params) = open_request(&config, &Open::Start, selected.unwrap_or(&permission::AUTO));
+            assert_eq!(params["approvalPolicy"], policy, "{selection:?}");
+            assert_eq!(params["sandbox"], sandbox, "{selection:?}");
+            assert_eq!(params["approvalsReviewer"], "user", "{selection:?}");
+            let mut approval = permission::Approval::new(selected);
+            approval.open_id = Some("open".into());
+            approval.opened("open", &json!({
+                "thread": {"id":"source"}, "approvalPolicy":policy, "sandbox":{"type":kind}, "approvalsReviewer":"user",
+            }));
+            assert_eq!((approval.effective, approval.caller), (Some(mode), selection), "{selection:?}");
+        }
+    }
+}

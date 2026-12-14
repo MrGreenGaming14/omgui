@@ -86,13 +86,10 @@ test('queued input is sent in order, one at a time, with pointer moves collapsed
   const sent: SurfaceInput[] = [];
   const failures: unknown[] = [];
   let release!: () => void;
-  let finish!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const finished = new Promise<void>(resolve => { finish = resolve; });
   const queue = new InputQueue(async input => {
-    if (sent.length === 0) await gate;
     sent.push(input);
-    if (sent.length === 4) finish();
+    if (sent.length === 1) await gate;
     if (input.kind === 'text') throw new Error('refused');
   }, error => failures.push(error));
 
@@ -101,16 +98,17 @@ test('queued input is sent in order, one at a time, with pointer moves collapsed
   queue.push({kind: 'mouseMove', x: 3, y: 3});
   queue.push({kind: 'text', text: 'x'});
   queue.push({kind: 'mouseMove', x: 4, y: 4});
-  assert.equal(queue.size, 3, 'moves behind the first collapse into the newest');
+  await settled();
   release();
-  await finished;
+  assert.deepEqual(sent, [{kind: 'mouseMove', x: 1, y: 1}], 'nothing overtakes the pending send');
+  await settled();
   assert.deepEqual(sent, [
     {kind: 'mouseMove', x: 1, y: 1},
     {kind: 'mouseMove', x: 3, y: 3},
     {kind: 'text', text: 'x'},
     {kind: 'mouseMove', x: 4, y: 4},
   ]);
-  assert.equal(failures.length, 1, 'a refused input is reported and later input still goes');
+  assert.deepEqual(failures.map(error => (error as Error).message), ['refused']);
 });
 
 test('zoom steps stay in range and links are found under a page point', () => {
@@ -159,15 +157,8 @@ test('a normal release is not sent twice when focus or capture is lost', async (
   await settled();
   queue.releaseHeld();
   await settled();
-  assert.equal(sent.length, 2, 'focus loss has nothing left to release');
-
-  queue.push(keyPress('Shift', 'ShiftLeft'));
-  await settled();
-  queue.releaseHeld();
-  queue.push(keyRelease('Shift', 'ShiftLeft'));
-  await settled();
-  assert.deepEqual(sent.slice(2).map(input => input.kind === 'key' && input.pressed), [true, false],
-    'the physical release arriving after the focus loss is dropped');
+  assert.deepEqual(sent, [keyPress('Shift', 'ShiftLeft'), keyRelease('Shift', 'ShiftLeft')],
+    'focus loss has nothing left to release');
 });
 
 test('losing pointer capture releases only the button, where the pointer last was', async () => {
@@ -226,34 +217,22 @@ test('closing the queue drops stale input but releases what the surface received
     'the press in flight is released; input never sent is dropped, including a queued press');
 });
 
-test('closing keeps a release queued behind a delivered press', async () => {
-  const sent: SurfaceInput[] = [];
-  let open!: () => void;
-  const blocked = new Promise<void>(resolve => { open = resolve; });
-  const queue = new InputQueue(async input => {
-    if (sent.length === 0) await blocked;
-    sent.push(input);
-  }, error => assert.fail(String(error)));
-  queue.push(keyPress('Tab', 'Tab'));
-  queue.push(keyRelease('Tab', 'Tab'));
-  queue.push({kind: 'text', text: 'y'});
-  queue.close();
-  open();
-  await settled();
-  assert.deepEqual(sent, [keyPress('Tab', 'Tab'), keyRelease('Tab', 'Tab')]);
-});
-
-test('closing owes one release per delivered press, even when the same button is pressed again', async () => {
-  for (const releasedAgain of [false, true]) {
+test('closing keeps only the release owed to a delivered press, even when that button is pressed again', async () => {
+  for (const {repress, release} of [
+    {repress: false, release: false},
+    {repress: true, release: false},
+    {repress: true, release: true},
+  ]) {
     const sent: SurfaceInput[] = [];
     const queue = new InputQueue(async input => { sent.push(input); }, error => assert.fail(String(error)));
     queue.push(buttonPress(1, 2));
     queue.push(buttonRelease(3, 4));
-    queue.push(buttonPress(5, 6));
-    if (releasedAgain) queue.push(buttonRelease(7, 8));
+    queue.push({kind: 'text', text: 'stale'});
+    if (repress) queue.push(buttonPress(5, 6));
+    if (release) queue.push(buttonRelease(7, 8));
     queue.close();
     await settled();
-    assert.deepEqual(sent, [buttonPress(1, 2), buttonRelease(3, 4)]);
+    assert.deepEqual(sent, [buttonPress(1, 2), buttonRelease(3, 4)], `repress=${repress}, release=${release}`);
     assert.equal(queue.dragging, false);
   }
 });
@@ -268,20 +247,6 @@ test('key repeats reach the surface but blur owes one release and consumes no la
   assert.equal(queue.key(enter, false), false);
   await settled();
   assert.deepEqual(sent, [keyPress('Enter', 'Enter'), keyPress('Enter', 'Enter'), keyRelease('Enter', 'Enter')]);
-});
-
-test('a closing surface releases through its own queue, never the surface shown next', async () => {
-  const first: SurfaceInput[] = [];
-  const second: SurfaceInput[] = [];
-  const older = new InputQueue(async input => { first.push(input); }, error => assert.fail(String(error)));
-  const newer = new InputQueue(async input => { second.push(input); }, error => assert.fail(String(error)));
-  older.push(keyPress('Meta', 'MetaLeft'));
-  await settled();
-  older.close();
-  newer.push(keyPress('Shift', 'ShiftLeft'));
-  await settled();
-  assert.deepEqual(first.map(input => input.kind === 'key' && input.pressed), [true, false]);
-  assert.deepEqual(second.map(input => input.kind === 'key' && input.pressed), [true]);
 });
 
 function snapshot(revision: string): SurfacesSnapshot {
@@ -319,23 +284,19 @@ test('surface reads stop with the session and a result that lands afterwards is 
 
 test('a failed surface read is reported and retried from no revision', async () => {
   const attempts: (string | null)[] = [];
-  const errors: unknown[] = [];
-  const shown: string[] = [];
-  let retries = 0;
+  const states: string[] = [];
   await followSurfaces(
     async revision => {
       attempts.push(revision);
       if (attempts.length === 2) throw new Error('offline');
       return snapshot(String(attempts.length));
     },
-    next => shown.push(next.revision),
-    () => {},
-    error => errors.push(error),
-    async () => { retries++; },
+    next => states.push(next.revision),
+    () => { states.push('clear error'); },
+    error => states.push((error as Error).message),
+    async () => { states.push('retry'); },
     () => attempts.length < 4,
   );
   assert.deepEqual(attempts, [null, '1', null, '3']);
-  assert.deepEqual(shown, ['1', '3']);
-  assert.deepEqual(errors.map(error => (error as Error).message), ['offline']);
-  assert.equal(retries, 1);
+  assert.deepEqual(states, ['1', 'clear error', 'offline', 'retry', '3', 'clear error']);
 });

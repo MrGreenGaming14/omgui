@@ -7,17 +7,12 @@ function keyEvent(key: string, overrides: Partial<Parameters<typeof suggestionKe
     repeat: false, nativeEvent: {isComposing: false, keyCode: 0}, ...overrides};
 }
 
-test('arrow navigation reaches every result and wraps in both directions without discarding repeats', () => {
+test('arrow navigation can reach results beyond the old cap and wraps in both directions', () => {
   const rows = Array.from({length: 73}, (_, index) => ({key: `${index}`, label: `file ${index}`}));
-  assert.equal(suggestionKeyAction(keyEvent('ArrowDown', {repeat: true}), 'options'), 'next');
-  assert.equal(suggestionKeyAction(keyEvent('ArrowUp', {repeat: true}), 'options'), 'previous');
-  let selection: Parameters<typeof suggestionIndex>[2] = null;
-  for (let index = 1; index < rows.length; index++) {
-    const next: (typeof rows)[number] = rows[suggestionIndex(rows, 'files', selection, 1)];
-    assert.equal(next.key, `${index}`);
-    selection = {popup: 'files', key: next.key};
-  }
-  assert.equal(suggestionIndex(rows, 'files', selection, 1), 0);
+  const select = (index: number) => ({popup: 'files' as const, key: rows[index].key});
+  assert.equal(suggestionIndex(rows, 'files', select(71), 1), 72);
+  assert.equal(suggestionIndex(rows, 'files', select(72), 1), 0);
+  assert.equal(suggestionIndex(rows, 'files', select(0), -1), 72);
   assert.equal(suggestionIndex(rows, 'files', null, -1), 72);
 });
 
@@ -33,31 +28,27 @@ test('selection follows a key across reorder, but falls back when it disappears 
   assert.equal(suggestionIndex([selected], null, selection), -1);
 });
 
-test('keydown preserves native modified keys and IME, and does not repeat acceptance or dismissal', () => {
-  for (const key of ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown']) {
-    assert.equal(suggestionKeyAction(keyEvent(key), null), undefined, key);
-    for (const flag of ['defaultPrevented', 'ctrlKey', 'shiftKey', 'altKey', 'metaKey'] as const) {
-      assert.equal(suggestionKeyAction(keyEvent(key, {[flag]: true}), 'options'), undefined, `${flag} ${key}`);
-    }
-    assert.equal(suggestionKeyAction(keyEvent(key, {nativeEvent: {isComposing: true, keyCode: 0}}), 'options'), undefined, key);
-    assert.equal(suggestionKeyAction(keyEvent(key, {nativeEvent: {isComposing: false, keyCode: 229}}), 'options'), undefined, key);
+test('popup keys navigate or accept options, but a status-only popup only dismisses', () => {
+  for (const [key, action, repeated] of [
+    ['Enter', 'accept', 'consume'], ['Tab', 'accept', 'consume'], ['Escape', 'dismiss', 'consume'],
+    ['ArrowUp', 'previous', 'previous'], ['ArrowDown', 'next', 'next'],
+  ]) {
+    assert.equal(suggestionKeyAction(keyEvent(key), 'options'), action, key);
+    assert.equal(suggestionKeyAction(keyEvent(key, {repeat: true}), 'options'), repeated, key);
+    assert.equal(suggestionKeyAction(keyEvent(key), 'status'), key === 'Escape' ? 'dismiss' : undefined, key);
   }
-  assert.equal(suggestionKeyAction(keyEvent('Enter'), 'options'), 'accept');
-  assert.equal(suggestionKeyAction(keyEvent('Tab'), 'options'), 'accept');
-  assert.equal(suggestionKeyAction(keyEvent('Escape'), 'options'), 'dismiss');
-  for (const key of ['Enter', 'Tab', 'Escape']) {
-    assert.equal(suggestionKeyAction(keyEvent(key, {repeat: true}), 'options'), 'consume', key);
-  }
+  assert.equal(suggestionKeyAction(keyEvent('Enter'), null), undefined);
+  assert.equal(suggestionKeyAction(keyEvent('Escape', {repeat: true}), 'status'), 'consume');
 });
 
-test('a status-only popup dismisses on Escape without claiming editing or focus navigation', () => {
-  assert.equal(suggestionKeyAction(keyEvent('Escape'), 'status'), 'dismiss');
-  assert.equal(suggestionKeyAction(keyEvent('Escape', {repeat: true}), 'status'), 'consume');
-  assert.equal(suggestionKeyAction(keyEvent('Escape', {shiftKey: true}), 'status'), undefined);
-  for (const key of ['Enter', 'Tab', 'ArrowUp', 'ArrowDown']) {
-    assert.equal(suggestionKeyAction(keyEvent(key), 'status'), undefined, key);
-    assert.equal(suggestionKeyAction(keyEvent(key, {repeat: true}), 'status'), undefined, key);
+test('popup keys do not intercept native shortcuts, handled events or IME input', () => {
+  for (const flag of ['defaultPrevented', 'ctrlKey', 'shiftKey', 'altKey', 'metaKey'] as const) {
+    assert.equal(suggestionKeyAction(keyEvent('Enter', {[flag]: true}), 'options'), undefined, flag);
   }
+  for (const nativeEvent of [{isComposing: true, keyCode: 0}, {isComposing: false, keyCode: 229}]) {
+    assert.equal(suggestionKeyAction(keyEvent('Enter', {nativeEvent}), 'options'), undefined, JSON.stringify(nativeEvent));
+  }
+  assert.equal(suggestionKeyAction(keyEvent('Escape', {shiftKey: true}), 'status'), undefined);
 });
 
 test('keyboard scrolling keeps the selected row in view after the popup shrinks', () => {

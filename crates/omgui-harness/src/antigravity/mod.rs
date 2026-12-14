@@ -178,6 +178,16 @@ mod version_tests {
     use super::*;
 
     #[test]
+    fn interactive_launches_accept_the_minimum_version_and_newer() {
+        for (version, accepted) in [
+            ("v1.5.0", false), ("agy_acp_server_1.5.0", false), (" 1.5.0-beta.1 ", false),
+            ("1.5.1", true), ("1.10.0", true),
+        ] {
+            assert_eq!(check_version(Some(version), false).is_ok(), accepted, "{version}");
+        }
+    }
+
+    #[test]
     fn delegation_and_automatic_approval_have_different_boundaries() {
         for (version, delegated, automatic) in [
             (None, false, false),
@@ -202,7 +212,8 @@ mod version_tests {
     #[test]
     fn ambiguous_versions_cannot_arm_the_policy() {
         for version in [
-            "unknown1.5.25", "1.5.025", "01.5.25", "1.05.25", "1.5.25-rc.1", "1.5.25.0",
+            "", "not-a-version", "1 nonsense 5 nonsense 25", "unknown1.5.25",
+            "1.5.025", "01.5.25", "1.05.25", "1.5.25-rc.1", "1.5.25.0",
             "1.5.25+", "1.5.25+build.", "1.5.25+a..b", "1.5.18446744073709551616",
             "1.6.0-rc.1", "1.6.0-beta.1",
         ] {

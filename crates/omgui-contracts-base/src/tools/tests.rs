@@ -15,7 +15,8 @@ async fn typed_tools_expose_schemas_and_dispatch_calls() {
     })
     .read_only();
     assert_eq!((shout.read_only, shout.destructive), (true, false));
-    assert!(shout.input_schema["properties"]["word"].is_object(), "{}", shout.input_schema);
+    assert_eq!(shout.input_schema["properties"]["word"]["type"], "string");
+    assert_eq!(shout.input_schema["required"], serde_json::json!(["word"]));
     let tools = [shout];
     let missing = "invalid arguments for `shout`: missing field `word`";
     for (tool, args, want) in [

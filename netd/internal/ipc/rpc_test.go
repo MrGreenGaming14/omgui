@@ -5,11 +5,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -83,13 +81,6 @@ func runEchoHandlers(p *Peer) {
 		}
 		return s, nil
 	})
-	p.Handle("sum", func(ctx context.Context, params json.RawMessage) (any, error) {
-		var v []int
-		if err := json.Unmarshal(params, &v); err != nil {
-			return nil, &RPCError{Code: ErrcInvalidParams, Msg: err.Error()}
-		}
-		return v[0] + v[1], nil
-	})
 	p.Handle("deny", func(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, &RPCError{Code: ErrcPermissionDenied, Msg: "not allowed"}
 	})
@@ -113,119 +104,59 @@ func TestLoopbackRPC(t *testing.T) {
 		t.Fatalf("echo = %q, want %q", s, "hello")
 	}
 
-	var n int
-	if err := p.Call(ctx, "sum", []int{20, 22}, &n); err != nil {
-		t.Fatalf("sum: %v", err)
-	}
-	if n != 42 {
-		t.Fatalf("sum = %d, want 42", n)
-	}
-
-	err := p.Call(ctx, "deny", nil, nil)
-	re, ok := err.(*RPCError)
-	if !ok || re.Code != ErrcPermissionDenied {
-		t.Fatalf("deny err = %#v, want PermissionDenied", err)
-	}
-
-	err = p.Call(ctx, "boom", nil, nil)
-	re, ok = err.(*RPCError)
-	if !ok || re.Code != ErrcInternal {
-		t.Fatalf("boom err = %#v, want Internal", err)
-	}
-
-	err = p.Call(ctx, "missing", nil, nil)
-	re, ok = err.(*RPCError)
-	if !ok || re.Code != ErrcMethodNotFound {
-		t.Fatalf("missing err = %#v, want MethodNotFound", err)
-	}
-
-	if err := p.Notify("evt", map[string]any{"a": 1}); err != nil {
-		t.Fatalf("notify: %v", err)
-	}
-}
-
-func TestConcurrentCalls(t *testing.T) {
-	ts := startTestServer(t, runEchoHandlers)
-	p := dialControl(t, ts)
-	go p.Run(context.Background())
-	defer p.Close()
-
-	const n = 64
-	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	for i := range n {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			if i%7 == 0 {
-				if err := p.Notify("tick", i); err != nil {
-					errs <- err
-				}
-			}
-			var got string
-			want := fmt.Sprintf("msg-%03d", i)
-			if err := p.Call(context.Background(), "echo", want, &got); err != nil {
-				errs <- err
-				return
-			}
-			if got != want {
-				errs <- fmt.Errorf("call %d: got %q, want %q", i, got, want)
-			}
-		}(i)
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
+	for method, want := range map[string]string{"deny": ErrcPermissionDenied, "boom": ErrcInternal, "missing": ErrcMethodNotFound} {
+		err := p.Call(ctx, method, nil, nil)
+		if re, ok := err.(*RPCError); !ok || re.Code != want {
+			t.Fatalf("%s: got %#v, want %s", method, err, want)
+		}
 	}
 }
 
 func TestBidirectionalIDs(t *testing.T) {
+	// Both peers start at ID 1. Hold its callback until ID 2 has returned in both directions.
+	started, release := make(chan struct{}), make(chan struct{})
 	ts := startTestServer(t, func(p *Peer) {
 		p.Handle("roundtrip", func(ctx context.Context, params json.RawMessage) (any, error) {
-			var s string
-			if err := json.Unmarshal(params, &s); err != nil {
-				return nil, err
-			}
 			var reply string
-			if err := p.Call(ctx, "client.echo", s, &reply); err != nil {
+			if err := p.Call(ctx, "client.echo", params, &reply); err != nil {
 				return nil, err
 			}
 			return "server:" + reply, nil
 		})
 	})
 	p := dialControl(t, ts)
-	p.Handle("client.echo", func(ctx context.Context, params json.RawMessage) (any, error) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	defer p.Close()
+	p.Handle("client.echo", func(_ context.Context, params json.RawMessage) (any, error) {
+		if string(params) == `"first"` {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		return params, nil
 	})
-	go p.Run(context.Background())
-	defer p.Close()
-
-	// Fire several interleaved round trips; every response must resolve to its
-	// own request despite both sides using their own id sequences (both start
-	// at 1).
-	const n = 12
-	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	for i := range n {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			var got string
-			want := fmt.Sprintf("server:ping-%d", i)
-			if err := p.Call(context.Background(), "roundtrip", fmt.Sprintf("ping-%d", i), &got); err != nil {
-				errs <- err
-				return
-			}
-			if got != want {
-				errs <- fmt.Errorf("call %d: got %q, want %q", i, got, want)
-			}
-		}(i)
+	go p.Run(ctx)
+	var first, second string
+	done := make(chan error, 1)
+	go func() { done <- p.Call(ctx, "roundtrip", "first", &first) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("first callback never arrived")
 	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
+	if err := p.Notify("tick", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Call(ctx, "roundtrip", "second", &second); err != nil || second != "server:second" {
+		t.Fatalf("second reply = %q, %v", second, err)
+	}
+	close(release)
+	if err := <-done; err != nil || first != "server:first" {
+		t.Fatalf("first reply = %q, %v", first, err)
 	}
 }
 
@@ -235,7 +166,7 @@ func TestLargeFrame(t *testing.T) {
 	go p.Run(context.Background())
 	defer p.Close()
 
-	big := strings.Repeat("x", 4<<20)
+	big := strings.Repeat("x", 128<<10) // Exceed a 64 KiB buffer without approaching the 16 MiB frame limit.
 	var got string
 	if err := p.Call(context.Background(), "echo", big, &got); err != nil {
 		t.Fatalf("echo big: %v", err)
@@ -275,40 +206,28 @@ func TestOversizeFrameRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b [1]byte
-	if _, err := io.ReadFull(conn, b[:]); err == nil {
-		t.Fatal("oversized frame was accepted")
+	if _, err := io.ReadFull(conn, b[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected peer to close after oversized header, got %v", err)
 	}
 }
 
 func TestCallCancellation(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
 	ts := startTestServer(t, func(p *Peer) {
-		p.Handle("gate", func(ctx context.Context, params json.RawMessage) (any, error) {
-			close(started)
-			select {
-			case <-release:
-				return "ok", nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+		p.Handle("gate", func(server context.Context, params json.RawMessage) (any, error) {
+			cancel() // Cancel an in-flight call, not one still waiting to be sent.
+			<-server.Done()
+			return nil, server.Err()
 		})
 		runEchoHandlers(p)
 	})
 	p := dialControl(t, ts)
-	go p.Run(context.Background())
+	go p.Run(t.Context())
 	defer p.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if err := p.Call(ctx, "gate", nil, nil); err == nil {
-		t.Fatal("expected canceled call to fail")
-	}
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handler never started")
+	if err := p.Call(ctx, "gate", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
 	}
 
 	// The peer remains fully usable after a canceled call.

@@ -1,28 +1,15 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {SessionControlState} from '../shared/sessionControls';
-import {buildModelControlPlan, humanizeProvider, parseModelId, resolveModelBrand, resolveModelIdentity} from './modelIdentity';
+import {buildModelControlPlan, parseModelId, resolveModelIdentity} from './modelIdentity';
 
-const baseState: SessionControlState = {
-  harness: 'omp',
-  model: null,
-  role: null,
-  roleModels: {},
-  effort: null,
-  effortSupported: true,
-  mode: 'normal',
-  planRequiresAsk: true,
-  planUnavailable: null,
-  permission: null,
-  delegatedAccess: null,
-  models: [],
-  roles: [],
-  permissions: [],
-  bound: false,
-  modelPending: false,
-  permissionOnResume: false,
-  modelUnavailable: null,
-  rolesUnavailable: null,
+const planDefaults: Parameters<typeof buildModelControlPlan>[0] = {
+  state: {harness: 'omp', model: null, role: null, roleModels: {}, models: [], bound: false, modelUnavailable: null},
+  draft: undefined,
+  isDraft: false,
+  needsModel: false,
+  hasReset: false,
+  emptyChoice: '\0',
+  resetChoice: '\0reset-model',
 };
 
 test('parses qualified IDs matching ModelRef::split and extracts proxy author segments', () => {
@@ -52,190 +39,97 @@ test('parses qualified IDs matching ModelRef::split and extracts proxy author se
   });
 });
 
-test('resolves first-party providers and humanizes provider captions', () => {
-  assert.deepEqual(resolveModelIdentity('anthropic/claude-sonnet-4-5', 'omp'), {
-    brand: 'anthropic', provider: 'anthropic', providerLabel: 'Anthropic',
-  });
-  assert.deepEqual(resolveModelIdentity('openai/gpt-5.4', 'omp'), {
-    brand: 'openai', provider: 'openai', providerLabel: 'OpenAI',
-  });
-  assert.deepEqual(resolveModelIdentity('openai-codex/gpt-5.3-codex', 'omp'), {
-    brand: 'openai', provider: 'openai-codex', providerLabel: 'OpenAI Codex',
-  });
-  assert.deepEqual(resolveModelIdentity('google/gemini-2.5-pro', 'omp'), {
-    brand: 'google', provider: 'google', providerLabel: 'Google',
-  });
-  assert.deepEqual(resolveModelIdentity('mistral/mistral-large-latest', 'omp'), {
-    brand: 'mistral', provider: 'mistral', providerLabel: 'Mistral',
-  });
-  assert.equal(humanizeProvider('openrouter'), 'OpenRouter');
-  assert.equal(humanizeProvider('my-custom-gw'), 'my-custom-gw');
-});
-
-test('handles proxies routing branded and unbranded models without branding the proxy itself', () => {
-  assert.deepEqual(resolveModelIdentity('openrouter/anthropic/claude-sonnet-4', 'omp'), {
-    brand: 'anthropic', provider: 'openrouter', providerLabel: 'OpenRouter',
-  });
-  assert.deepEqual(resolveModelIdentity('openrouter/openai/gpt-4o', 'omp'), {
-    brand: 'openai', provider: 'openrouter', providerLabel: 'OpenRouter',
-  });
-  assert.deepEqual(resolveModelIdentity('openrouter/google/gemma-3-27b-it', 'omp'), {
-    brand: 'google', provider: 'openrouter', providerLabel: 'OpenRouter',
-  });
-  assert.deepEqual(resolveModelIdentity('openrouter/mistralai/codestral-2501', 'omp'), {
-    brand: 'mistral', provider: 'openrouter', providerLabel: 'OpenRouter',
-  });
-  assert.deepEqual(resolveModelIdentity('openrouter/meta-llama/llama-3.3-70b-instruct', 'omp'), {
-    brand: null, provider: 'openrouter', providerLabel: 'OpenRouter',
-  });
-  assert.deepEqual(resolveModelIdentity('openrouter/deepseek/deepseek-r1', 'omp'), {
-    brand: null, provider: 'openrouter', providerLabel: 'OpenRouter',
-  });
-  assert.deepEqual(resolveModelIdentity('openrouter/custom-author/claude-lookalike', 'omp'), {
-    brand: null, provider: 'openrouter', providerLabel: 'OpenRouter',
-  });
-  assert.equal(resolveModelBrand('amazon-bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0', 'omp'), 'anthropic');
-  assert.equal(resolveModelBrand('amazon-bedrock/apac.anthropic.claude-sonnet-4-20250514-v1:0', 'omp'), 'anthropic');
-  assert.equal(resolveModelBrand('google-vertex/claude-3-5-sonnet', 'omp'), 'anthropic');
-  assert.deepEqual(resolveModelIdentity('my-proxy/claude-sonnet-4', 'omp'), {
-    brand: 'anthropic', provider: 'my-proxy', providerLabel: 'my-proxy',
-  });
-  assert.deepEqual(resolveModelIdentity('my-proxy/unbranded-model', 'omp'), {
-    brand: null, provider: 'my-proxy', providerLabel: 'my-proxy',
-  });
+test('provider captions identify the router while brands identify the model author', () => {
+  for (const [id, brand, provider, providerLabel] of [
+    ['anthropic/claude-sonnet-4-5', 'anthropic', 'anthropic', 'Anthropic'],
+    ['openai/gpt-5.4', 'openai', 'openai', 'OpenAI'],
+    ['openai-codex/gpt-5.3-codex', 'openai', 'openai-codex', 'OpenAI Codex'],
+    ['google/gemini-2.5-pro', 'google', 'google', 'Google'],
+    ['mistral/mistral-large-latest', 'mistral', 'mistral', 'Mistral'],
+    ['openrouter/anthropic/claude-sonnet-4', 'anthropic', 'openrouter', 'OpenRouter'],
+    ['openrouter/openai/gpt-4o', 'openai', 'openrouter', 'OpenRouter'],
+    ['openrouter/google/gemma-3-27b-it', 'google', 'openrouter', 'OpenRouter'],
+    ['openrouter/mistralai/codestral-2501', 'mistral', 'openrouter', 'OpenRouter'],
+    ['openrouter/custom-author/claude-lookalike', null, 'openrouter', 'OpenRouter'],
+    ['amazon-bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0', 'anthropic', 'amazon-bedrock', 'Amazon Bedrock'],
+    ['google-vertex/claude-3-5-sonnet', 'anthropic', 'google-vertex', 'Google Vertex'],
+    ['my-proxy/claude-sonnet-4', 'anthropic', 'my-proxy', 'my-proxy'],
+    ['my-proxy/unbranded-model', null, 'my-proxy', 'my-proxy'],
+  ] as const) {
+    assert.deepEqual(resolveModelIdentity(id, 'omp'), {brand, provider, providerLabel}, id);
+  }
 });
 
 test('handles bare IDs, harness aliases, Antigravity heterogeneity, and unknown IDs', () => {
-  assert.deepEqual(resolveModelIdentity('claude-sonnet-4-5', 'claude-code'), {
-    brand: 'anthropic', provider: null, providerLabel: 'Anthropic',
-  });
-  assert.deepEqual(resolveModelIdentity('default', 'claude-code'), {
-    brand: 'anthropic', provider: null, providerLabel: 'Anthropic',
-  });
-  assert.deepEqual(resolveModelIdentity('sonnet[1m]', 'claude-code'), {
-    brand: 'anthropic', provider: null, providerLabel: 'Anthropic',
-  });
-  assert.deepEqual(resolveModelIdentity('gpt-5.4', 'codex'), {
-    brand: 'openai', provider: null, providerLabel: 'OpenAI',
-  });
-  assert.deepEqual(resolveModelIdentity('o4-mini', 'codex'), {
-    brand: 'openai', provider: null, providerLabel: 'OpenAI',
-  });
-  assert.deepEqual(resolveModelIdentity('gemini-2.5-pro', 'antigravity'), {
-    brand: 'google', provider: null, providerLabel: 'Google',
-  });
-  assert.deepEqual(resolveModelIdentity('claude-sonnet-4-5', 'antigravity'), {
-    brand: 'anthropic', provider: null, providerLabel: 'Anthropic',
-  });
-  assert.deepEqual(resolveModelIdentity('gpt-oss-120b', 'antigravity'), {
-    brand: 'openai', provider: null, providerLabel: 'OpenAI',
-  });
-  assert.deepEqual(resolveModelIdentity('custom-agy-model', 'antigravity'), {
-    brand: null, provider: null, providerLabel: undefined,
-  });
-  assert.deepEqual(resolveModelIdentity('offline-smoke', 'codex'), {
-    brand: null, provider: null, providerLabel: undefined,
-  });
-  assert.deepEqual(resolveModelIdentity('default', 'omp'), {
-    brand: null, provider: null, providerLabel: undefined,
-  });
+  for (const [id, harness, brand, providerLabel] of [
+    ['default', 'claude-code', 'anthropic', 'Anthropic'],
+    ['sonnet[1m]', 'claude-code', 'anthropic', 'Anthropic'],
+    ['gpt-5.4', 'codex', 'openai', 'OpenAI'],
+    ['o4-mini', 'codex', 'openai', 'OpenAI'],
+    ['gemini-2.5-pro', 'antigravity', 'google', 'Google'],
+    ['claude-sonnet-4-5', 'antigravity', 'anthropic', 'Anthropic'],
+    ['gpt-oss-120b', 'antigravity', 'openai', 'OpenAI'],
+    ['custom-agy-model', 'antigravity', null, undefined],
+    ['default', 'omp', null, undefined],
+  ] as const) {
+    assert.deepEqual(resolveModelIdentity(id, harness), {brand, provider: null, providerLabel}, `${harness}/${id}`);
+  }
 });
 
-test('buildModelControlPlan handles default, inherited, role, manual, uncatalogued, reset, and search filtering', () => {
+test('model picker plans preserve inherited, role, manual and uncatalogued choices', () => {
+  const defaultModel = 'anthropic/claude-sonnet-4-5';
+  const bedrockModel = 'amazon-bedrock/us.anthropic.claude-v1:0';
   const catalog = [
-    {id: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5'},
-    {id: 'openrouter/openai/gpt-4o', name: 'GPT-4o'},
-    {id: 'openrouter/meta-llama/llama-3.3-70b', name: 'Llama 3.3 70B'},
-    {id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro'},
-    {id: 'mistral/mistral-large-latest', name: 'Mistral Large'},
-    {id: 'my-gw/claude-haiku-4-5', name: 'Claude Haiku 4.5'},
-    {id: 'my-gw/custom-7b', name: 'Custom 7B'},
+    {id: defaultModel, name: 'Claude Sonnet 4.5'},
+    {id: bedrockModel, name: 'Long Context'},
     {id: 'openai/o3', name: 'o3'},
-    {id: 'openai/o4-mini', name: 'o4-mini'},
   ];
-
-  // Inherited draft default preserves brand mark and clean label
-  const inherited = buildModelControlPlan({
-    state: {...baseState, model: 'anthropic/claude-sonnet-4-5', models: catalog},
-    draft: undefined,
-    isDraft: true,
-    needsModel: false,
-    hasReset: false,
-    emptyChoice: '\0',
-    resetChoice: '\0reset-model',
-  });
-  assert.equal(inherited.effectiveModel, 'anthropic/claude-sonnet-4-5');
+  const state = {...planDefaults.state, model: defaultModel, models: catalog,
+    roleModels: {review: {model: 'openai/o3', effort: 'high'}}};
+  const inherited = buildModelControlPlan({...planDefaults, state, isDraft: true});
+  assert.equal(inherited.effectiveModel, defaultModel);
   assert.equal(inherited.activeBrand, 'anthropic');
   assert.equal(inherited.inheritedModel, 'Claude Sonnet 4.5');
-  assert.equal(inherited.hasSearch, true);
   assert.equal(inherited.options[0].brand, 'anthropic');
 
-  // Search matches display name, raw ID, and humanized provider while visible displayLabel stays clean
-  const openRouterGpt = inherited.options.find(opt => opt.value === 'openrouter/openai/gpt-4o')!;
-  assert.equal(openRouterGpt.displayLabel, 'GPT-4o');
-  assert.equal(openRouterGpt.description, 'OpenRouter');
-  assert.equal(openRouterGpt.brand, 'openai');
-  assert.equal(openRouterGpt.searchLabel.toLowerCase().includes('openrouter/openai/gpt-4o'), true);
-  assert.equal(openRouterGpt.searchLabel.toLowerCase().includes('openrouter'), true);
-  assert.equal(openRouterGpt.searchLabel.toLowerCase().includes('gpt-4o'), true);
+  const bedrock = inherited.options.find(option => option.value === bedrockModel)!;
+  assert.equal(bedrock.displayLabel, 'Long Context');
+  assert.equal(bedrock.description, 'Amazon Bedrock');
+  assert.equal(bedrock.brand, 'anthropic');
+  assert.deepEqual(bedrock.searchLabel.split('\n'), ['Long Context', bedrockModel, 'Amazon Bedrock']);
 
-  const rawProviderModel = inherited.options.find(opt => opt.value === 'my-gw/custom-7b')!;
-  assert.equal(rawProviderModel.description, 'my-gw');
-  assert.equal(rawProviderModel.brand, null);
+  const role = buildModelControlPlan({...planDefaults, state, isDraft: true, draft: {role: 'review'}});
+  assert.equal(role.effectiveModel, 'openai/o3');
+  assert.equal(role.activeBrand, 'openai');
+  assert.equal(role.inheritedModel, undefined);
+  assert.equal(role.modelDefault, 'From role review (o3)');
 
-  // A role may select a different model from the harness default.
-  const roleDraft = buildModelControlPlan({
-    state: {...baseState, model: 'anthropic/claude-sonnet-4-5', models: catalog,
-      roleModels: {review: {model: 'openai/o3', effort: 'high'}}},
-    draft: {role: 'review'},
-    isDraft: true,
-    needsModel: false,
-    hasReset: false,
-    emptyChoice: '\0',
-    resetChoice: '\0reset-model',
-  });
-  assert.equal(roleDraft.effectiveModel, 'openai/o3');
-  assert.equal(roleDraft.activeBrand, 'openai');
-  assert.equal(roleDraft.inheritedModel, undefined);
-  assert.equal(roleDraft.modelDefault, 'From role review (o3)');
+  for (const [model, label, brand] of [
+    ['openrouter/anthropic/claude-sonnet-4', 'Claude Sonnet 4', 'anthropic'],
+    ['offline-smoke', 'Offline Smoke', null],
+  ] as const) {
+    const manual = buildModelControlPlan({...planDefaults, hasReset: true,
+      state: {...planDefaults.state, model, modelUnavailable: 'Unavailable'}});
+    assert.equal(manual.manualModel, true, model);
+    assert.equal(manual.manualLabel, label, model);
+    assert.equal(manual.activeBrand, brand, model);
+    assert.ok(!manual.options.some(option => option.isAction), model);
+  }
 
-  // Manual ModelEntry derives brand when known and preserves unknown fallback
-  const manualBranded = buildModelControlPlan({
-    state: {...baseState, model: 'openrouter/anthropic/claude-sonnet-4', modelUnavailable: 'No RPC'},
-    draft: undefined,
-    isDraft: false,
-    needsModel: false,
-    hasReset: false,
-    emptyChoice: '\0',
-    resetChoice: '\0reset-model',
-  });
-  assert.equal(manualBranded.manualModel, true);
-  assert.equal(manualBranded.activeBrand, 'anthropic');
-
-  const manualSmoke = buildModelControlPlan({
-    state: {...baseState, harness: 'codex', model: 'offline-smoke', modelUnavailable: 'Offline'},
-    draft: undefined,
-    isDraft: false,
-    needsModel: false,
-    hasReset: true,
-    emptyChoice: '\0',
-    resetChoice: '\0reset-model',
-  });
-  assert.equal(manualSmoke.manualLabel, 'Offline Smoke');
-  assert.equal(manualSmoke.activeBrand, null);
-
-  // Saved uncatalogued model + reset action
-  const uncatalogued = buildModelControlPlan({
-    state: {...baseState, model: 'openrouter/mistralai/mistral-large-latest', models: []},
-    draft: undefined,
-    isDraft: false,
-    needsModel: false,
-    hasReset: true,
-    emptyChoice: '\0',
-    resetChoice: '\0reset-model',
-  });
+  const saved = 'openrouter/mistralai/mistral-large-latest';
+  const uncatalogued = buildModelControlPlan({...planDefaults, hasReset: true, state: {...planDefaults.state, model: saved}});
   assert.equal(uncatalogued.activeBrand, 'mistral');
+  assert.equal(uncatalogued.options[0].value, saved);
   assert.equal(uncatalogued.options[0].description, 'OpenRouter');
-  assert.equal(uncatalogued.options.at(-1)?.isAction, true);
-  assert.equal(uncatalogued.options.at(-1)?.brand, null);
+  const reset = uncatalogued.options.at(-1);
+  assert.equal(reset?.value, planDefaults.resetChoice);
+  assert.equal(reset?.isAction, true);
+  assert.equal(reset?.brand, null);
+});
+
+test('picker search appears only when there are more than eight choices', () => {
+  const models = Array.from({length: 8}, (_, i) => ({id: `provider/model-${i}`, name: `Model ${i}`}));
+  const plan = buildModelControlPlan({...planDefaults, state: {...planDefaults.state, models, model: models[0].id}});
+  assert.equal(plan.hasSearch, false);
+  assert.equal(buildModelControlPlan({...planDefaults, state: {...planDefaults.state, models}, isDraft: true}).hasSearch, true);
 });

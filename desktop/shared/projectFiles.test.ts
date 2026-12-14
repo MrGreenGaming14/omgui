@@ -37,5 +37,7 @@ test('terminal requests accept a handle rather than a path and submit a single c
   const handle = '00000000-0000-4000-8000-000000000001';
   assert.deepEqual(terminalSubmit.parse(['harbor', handle, 'pwd']), ['harbor', handle, 'pwd']);
   assert.throws(() => terminalStart.parse(['harbor', '../bad']), /Invalid terminal handle/);
-  assert.throws(() => terminalSubmit.parse(['harbor', handle, 'one\ntwo']), /Run one line at a time/);
+  for (const separator of ['\n', '\r', '\r\n', '\u2028', '\u2029', '\0']) {
+    assert.throws(() => terminalSubmit.parse(['harbor', handle, `one${separator}two`]), /Run one line at a time/);
+  }
 });

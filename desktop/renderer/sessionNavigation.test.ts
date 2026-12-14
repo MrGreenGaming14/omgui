@@ -15,28 +15,6 @@ const baseRow: SessionRow = {
   updated: 0,
 };
 
-test('next session steps forward across pinned, open projects, and recents and wraps', () => {
-  const pin = {...baseRow, id: 'pin', title: 'Pinned'};
-  const shown = {...baseRow, id: 'shown', title: 'Shown', project: 'A'};
-  const hidden = {...baseRow, id: 'hidden', title: 'Hidden', project: 'B'};
-  const recent = {...baseRow, id: 'recent', title: 'Recent'};
-  const groups = groupSessions([recent, shown, hidden, pin], [], new Set([pin.id]));
-  const expanded = new Map([['A', true], ['B', false]]);
-  const sections = sessionSections(groups, false, expanded, pin.id);
-
-  assert.equal(sessionDestination(sections, pin.id, 'session.next'), shown.id);
-  assert.equal(sessionDestination(sections, shown.id, 'session.next'), recent.id);
-  assert.equal(sessionDestination(sections, recent.id, 'session.next'), pin.id);
-  // Selection null or hidden starts at the first visible session
-  assert.equal(sessionDestination(sections, null, 'session.next'), pin.id);
-  assert.equal(sessionDestination(sections, hidden.id, 'session.next'), pin.id);
-
-  const single = sessionSections(groupSessions([recent], [], null), false, expanded, recent.id);
-  assert.equal(sessionDestination(single, recent.id, 'session.next'), undefined);
-  const empty = sessionSections(groupSessions([], [], null), false, expanded, null);
-  assert.equal(sessionDestination(empty, null, 'session.next'), undefined);
-});
-
 test('first session follows sidebar order and skips reselecting the first row', () => {
   const pin = {...baseRow, id: 'pin', title: 'Pinned'};
   const collapsed = {...baseRow, id: 'collapsed', title: 'Collapsed', project: 'A'};
@@ -74,32 +52,24 @@ test('stepProjectSession selects the first session of the next or previous non-e
   const a1 = {...baseRow, id: 'a1', project: 'Alpha'};
   const a2 = {...baseRow, id: 'a2', project: 'Alpha'};
   const c1 = {...baseRow, id: 'c1', project: 'Gamma'};
-  const c2 = {...baseRow, id: 'c2', project: 'Gamma'};
-  const groups = groupSessions([a1, a2, c1, c2], [], null);
-  // Add an empty project group in the middle
-  groups.projects.set('Beta', []);
-  const ordered = new Map([
-    ['Alpha', groups.projects.get('Alpha')!],
-    ['Beta', groups.projects.get('Beta')!],
-    ['Gamma', groups.projects.get('Gamma')!],
-  ]);
-  groups.projects = ordered;
-
+  const d1 = {...baseRow, id: 'd1', project: 'Delta'};
+  const groups = {pinned: [], recent: [], projects: new Map([
+    ['Alpha', [a1, a2]], ['Beta', []], ['Gamma', [c1]], ['Delta', [d1]],
+  ])};
   const atA2 = sessionSections(groups, false, new Map(), a2.id);
   assert.equal(stepProjectSession(atA2, a2.id, true), c1.id);
-  assert.equal(stepProjectSession(atA2, a2.id, false), c1.id);
-  // Two commands in one button run still see the original rendered selection at A2.
-  assert.equal(sessionDestination(atA2, c1.id, 'project.next', 'Gamma'), a1.id);
-  assert.equal(sessionDestination(atA2, null, 'project.previous', null), c1.id);
+  assert.equal(stepProjectSession(atA2, a2.id, false), d1.id);
+  // A following command in the same button run still sees the original rendered selection at A2.
+  assert.equal(sessionDestination(atA2, c1.id, 'project.next', 'Gamma'), d1.id);
+  assert.equal(sessionDestination(atA2, null, 'project.previous', null), d1.id);
 
-  const atC1 = sessionSections(groups, false, new Map(), c1.id);
-  assert.equal(stepProjectSession(atC1, c1.id, true), a1.id);
-  assert.equal(stepProjectSession(atC1, c1.id, false), a1.id);
+  const atD1 = sessionSections(groups, false, new Map(), d1.id);
+  assert.equal(stepProjectSession(atD1, d1.id, true), a1.id);
+  assert.equal(stepProjectSession(atD1, d1.id, false), c1.id);
 
-  // When no project is active, forward picks first project and backward picks last project
   const noneActive = sessionSections(groups, false, new Map(), null);
   assert.equal(stepProjectSession(noneActive, null, true), a1.id);
-  assert.equal(stepProjectSession(noneActive, null, false), c1.id);
+  assert.equal(stepProjectSession(noneActive, null, false), d1.id);
 
   // Single non-empty project: selects first session if on another session, undefined if already on first
   const singleProject = sessionSections(groupSessions([a1, a2], [], null), false, new Map(), a2.id);

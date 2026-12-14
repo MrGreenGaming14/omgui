@@ -57,10 +57,16 @@ test('focus changes do not announce already visible decisions; settled decisions
   assert.deepEqual(delivered, [], 'refocusing before delivery leaves the card in the UI only');
 
   rows.delete('chat');
-  await update({...changed(), removed: ['chat']});
-  rows.set('chat', [{id: '7', ...question}]);
   await update(changed('chat'));
-  assert.deepEqual(delivered, [question], 'session removal retires its decision IDs');
+  rows.set('chat', [{id: '8', ...approval}]);
+  await update(changed('chat'));
+  assert.deepEqual(delivered, [approval], 'settlement in a live session retires the decision ID');
+
+  rows.delete('chat');
+  await update({...changed(), removed: ['chat']});
+  rows.set('chat', [{id: '8', ...approval}]);
+  await update(changed('chat'));
+  assert.deepEqual(delivered, [approval, approval], 'session removal also retires its decision IDs');
 });
 
 test('a failed snapshot recovers pending requests in other sessions without replaying previous notices', async () => {
@@ -79,14 +85,8 @@ test('a failed snapshot recovers pending requests in other sessions without repl
   assert.deepEqual(delivered, [question, approval]);
 });
 
-test('the system-notifications opt-out blocks both decision and tray delivery', () => {
-  const delivered: (typeof question)[] = [];
-  const show = (notice: typeof question) => delivered.push(notice);
-  const tray = {title: 'OMGUI is still running in the system tray', body: ''};
-  for (const setting of ['1', '0']) {
-    const notify = systemNotifier(show, setting);
-    notify?.(question);
-    notify?.(tray);
-    assert.deepEqual(delivered, setting === '1' ? [] : [question, tray]);
-  }
+test('the system-notifications opt-out disables the notifier', () => {
+  const show = () => assert.fail('checking the policy must not send a notification');
+  assert.equal(systemNotifier(show, '1'), undefined);
+  assert.equal(systemNotifier(show, '0'), show);
 });

@@ -31,10 +31,13 @@ class ElectronSelection(unittest.TestCase):
     def test_desktop_only_keeps_unit_checks_without_the_addon(self):
         paths = ['desktop/renderer/theme.css', 'desktop/host/bridge.ts', 'desktop/shared/ipc.ts',
                  'desktop/smoke.mjs', 'desktop/composer-smoke.mjs', 'desktop/build.mjs']
-        jobs, _, _, native = scope(paths, ci.inventory(), 'pull_request', '', 'select')
-        self.assertEqual(jobs, {'electron'})
-        for platform in electron.PLATFORMS:
-            self.assertEqual(native.command(platform, 'select'), 'none')
+        tests = ci.inventory()
+        for path in paths:
+            with self.subTest(path=path):
+                jobs, _, _, native = scope([path], tests, 'pull_request', '', 'select')
+                self.assertEqual(jobs, {'electron'})
+                for platform in electron.PLATFORMS:
+                    self.assertEqual(native.command(platform, 'select'), 'none')
 
     def test_shared_fixtures_run_every_reader(self):
         for path in ('desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs',
@@ -107,16 +110,19 @@ class ElectronSelection(unittest.TestCase):
         self.assertEqual(native.command('windows', 'select'), 'full')
 
     def test_unregistered_test_or_stale_input_disables_narrowing(self):
-        for inputs in (electron.INPUTS | {'unknown.test.mjs': ()},
+        for inputs in ({k: v for k, v in electron.INPUTS.items() if k != 'test.mjs'},
+                       electron.INPUTS | {'unknown.test.mjs': ()},
                        electron.INPUTS | {'test.mjs': ('desktop/missing-fixture.mjs',)}):
             with patch.object(electron, 'INPUTS', inputs):
                 self.assertEqual(self.select('desktop/renderer/theme.css').command('linux', 'select'), 'full')
 
     def test_summary_explains_platform_decisions_and_escapes_git_paths(self):
         native = self.select('desktop/host/projectDiff.ts')
-        summary = '\n'.join(driver['native_summary'](native, 'select'))
-        self.assertIn('Run: desktop/host/projectDiff.ts | Skip: No enabled Windows cases', summary)
-        self.assertIn('Skip: No changed dependency or input', summary)
+        lines = driver['native_summary'](native, 'select')
+        row = next(line for line in lines if '`project-diff.test.mjs`' in line)
+        self.assertIn('Run: desktop/host/projectDiff.ts', row)
+        self.assertIn('Skip: No enabled Windows cases', row)
+        self.assertTrue(any('Skip: No changed dependency or input' in line for line in lines))
         reason = self.select('desktop/native/odd|<file>\nname')
         self.assertIn('odd&#124;&lt;file&gt; name', '\n'.join(driver['native_summary'](reason, 'select')))
 
@@ -127,24 +133,14 @@ class ElectronSelection(unittest.TestCase):
             self.assertEqual(self.select(*order).command('linux', 'select').split(), [
                 'native/notes.test.mjs', 'native/project-diff.test.mjs', 'native/project-files.test.mjs'])
             self.assertEqual(self.select(*order).command('windows', 'select'), 'native/notes.test.mjs')
-            for shared in ('desktop/package-lock.json', 'desktop/native/build.mjs', 'desktop/native/new.test.mjs',
-                           'crates/omgui-app-node/src/runtime.rs', 'crates/omgui-settings/src/lib.rs',
-                           'scripts/ci_electron.py', '.github/workflows/ci.yml'):
-                with self.subTest(shared=shared):
-                    self.assertEqual(self.select(*order, shared).command('linux', 'select'), 'full')
+        for shared in ('desktop/package-lock.json', 'desktop/native/build.mjs', 'desktop/native/new.test.mjs',
+                       'crates/omgui-app-node/src/runtime.rs', 'crates/omgui-settings/src/lib.rs',
+                       'scripts/ci_electron.py', '.github/workflows/ci.yml'):
+            with self.subTest(shared=shared):
+                self.assertEqual(self.select(*paths, shared).command('linux', 'select'), 'full')
+                self.assertEqual(self.select(shared, *paths).command('linux', 'select'), 'full')
 
-    def test_main_manual_full_and_uncertain_comparisons_force_electron(self):
-        for paths, event, ref, mode in [
-            (['README.md'], 'push', 'refs/heads/main', 'select'),
-            ([], 'workflow_dispatch', '', 'select'),
-            (['README.md'], 'pull_request', '', 'full'),
-            (None, 'pull_request', '', 'select'),
-        ]:
-            with self.subTest(event=event, mode=mode):
-                jobs, _, _, native = scope(paths, ci.inventory(), event, ref, mode)
-                self.assertIn('electron', jobs)
-                for platform in electron.PLATFORMS:
-                    self.assertEqual(native.command(platform, mode), 'full')
+    def test_shadow_runs_all_native_tests_but_reports_platform_selection(self):
         preview = self.select('crates/omgui-app-node/src/voice.rs', mode='shadow')
         self.assertEqual(preview.command('windows', 'shadow'), 'full')
         self.assertEqual(preview.command('linux', 'shadow'), 'full')
@@ -170,9 +166,11 @@ class IntegrationSelection(unittest.TestCase):
         packages, targets = self.build('crates/omgui-harness/src/claude/driver.rs')
         self.assertTrue({'omgui-harness', 'omgui-app', 'omgui-app-node'} <= packages)
         self.assertNotIn('omgui-app:jam_runner', targets)
-        packages, _ = self.build('crates/omgui-models/src/lib.rs')
+        packages, targets = self.build('crates/omgui-models/src/lib.rs')
         self.assertIn('omgui-harness', packages)
+        self.assertIn('omgui-harness:omp', targets)
         self.assertNotIn('omgui-app', packages)
+        self.assertNotIn('omgui-app:jam_runner', targets)
 
     def test_runtime_inputs_and_test_owners_keep_unit_coverage(self):
         for path, owner in [
@@ -316,11 +314,6 @@ class IntegrationSelection(unittest.TestCase):
         self.assertIn('omgui-surfaces:hub', affected)
         self.assertIn('omgui-app:jam_runner', affected)
 
-    def test_dev_edges_stop_at_test_owner(self):
-        affected = self.selected('crates/omgui-models/src/lib.rs')
-        self.assertIn('omgui-harness:omp', affected)
-        self.assertNotIn('omgui-app:jam_runner', affected)
-
     def test_test_file_and_shared_fixture_union(self):
         self.assertEqual(self.selected('crates/omgui-harness/tests/omp.rs'), {'omgui-harness:omp'})
         moved = self.selected('crates/omgui-harness/fixtures/claude/native/old.jsonl',
@@ -350,16 +343,15 @@ class IntegrationSelection(unittest.TestCase):
             ([], 'workflow_dispatch', '', 'select'),
             (['README.md'], 'pull_request', '', 'full'),
             (None, 'pull_request', '', 'select'),
-            (['Cargo.lock'], 'pull_request', '', 'select'),
-            (['scripts/ci_integrations.py'], 'pull_request', '', 'select'),
-            (['crates/removed/src/lib.rs'], 'pull_request', '', 'select'),
-            (['crates/omgui-app/Cargo.toml'], 'pull_request', '', 'select'),
+            (['crates/omgui-harness/src/claude/driver.rs'], 'push', 'refs/heads/main', 'select'),
         ]:
             with self.subTest(paths=paths, event=event, mode=mode):
-                jobs, plan, selected, _ = scope(paths, self.tests, event, ref, mode)
-                self.assertIn('rust', jobs)
+                jobs, plan, selected, native = scope(paths, self.tests, event, ref, mode)
+                self.assertTrue({'rust', 'electron'} <= jobs)
                 self.assertEqual(plan, 'full')
                 self.assertEqual(selected.keys(), self.tests.keys())
+                for platform in electron.PLATFORMS:
+                    self.assertEqual(native.command(platform, mode), 'full')
 
     def test_shadow_reports_subset_without_skipping(self):
         _, plan, selected, _ = scope(['docs/themes.md'], self.tests, 'pull_request', '', 'shadow')
@@ -393,9 +385,11 @@ class IntegrationSelection(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'duplicate'):
                 ci.inventory(registry)
 
-    def test_behavior_policy_cannot_filter_itself_or_main(self):
-        for paths, event, ref in [(['scripts/integration-behaviors.json'], 'pull_request', ''),
-                                  (['crates/omgui-harness/src/claude/driver.rs'], 'push', 'refs/heads/main')]:
-            _, plan, selected, _ = scope(paths, self.tests, event, ref, 'select')
-            self.assertEqual(plan, 'full')
-            self.assertEqual(selected.keys(), self.tests.keys())
+    def test_global_or_unowned_rust_inputs_cannot_filter_the_suite(self):
+        for path in ['Cargo.lock', 'scripts/ci_integrations.py', 'scripts/integration-behaviors.json',
+                     'crates/removed/src/lib.rs', 'crates/omgui-app/Cargo.toml']:
+            with self.subTest(path=path):
+                jobs, plan, selected, _ = scope([path], self.tests, 'pull_request', '', 'select')
+                self.assertIn('rust', jobs)
+                self.assertEqual(plan, 'full')
+                self.assertEqual(selected.keys(), self.tests.keys())

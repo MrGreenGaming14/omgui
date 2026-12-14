@@ -13,14 +13,17 @@ test('editing during a poll never repaints the old selection over a saved choice
   const stale = new Promise<ThemeSnapshot>(resolve => { finish = resolve; });
   let count = 0;
   const store = createThemeStore({themeRead: async () => ++count === 1 ? stale : snapshot('new'), themeEdit: async () => {}}, () => false);
-  const painted: string[] = [];
-  store.subscribe(() => painted.push(store.getSnapshot().snapshot!.revision));
+  const painted: unknown[] = [];
+  store.subscribe(() => {
+    const {active, revision, values} = store.getSnapshot().snapshot!;
+    painted.push([active, revision, values['color.accent']]);
+  });
   const initial = store.refresh();
   const edit = store.edit({kind: 'select', id: 'harbor'});
   await Promise.resolve();
-  finish(snapshot('old'));
+  finish({...snapshot('old'), active: 'old-theme', values: {'color.accent': '#ff0000'}});
   await Promise.all([initial, edit]);
-  assert.deepEqual(painted, ['new']);
+  assert.deepEqual(painted, [['harbor', 'new', '#556677']]);
 });
 
 test('unchanged revisions do not repaint; a failed read retains the last usable theme', async () => {

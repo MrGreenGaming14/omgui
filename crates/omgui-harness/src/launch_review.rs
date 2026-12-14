@@ -110,19 +110,31 @@ mod tests {
         assert!(review(root.path(), FILES).unwrap_err().msg.contains("at most 64 KiB"));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn refuses_linked_settings_files_and_directories() {
-        use std::os::unix::fs::symlink;
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as link_dir, symlink as link_file};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir as link_dir, symlink_file as link_file};
 
         let root = tempfile::tempdir().unwrap();
         let real = root.path().join("real");
         fs::create_dir(&real).unwrap();
         fs::write(real.join("settings.json"), "{}").unwrap();
-        symlink(&real, root.path().join(".claude")).unwrap();
+        let linked_dir = root.path().join(".claude");
+        let linked = link_dir(&real, &linked_dir);
+        #[cfg(windows)]
+        if linked.as_ref().is_err_and(|error| error.raw_os_error() == Some(1314)) {
+            return; // Symlinks require Developer Mode or a privilege on Windows.
+        }
+        linked.unwrap();
         assert!(review(root.path(), FILES).unwrap_err().msg.contains("isn't a plain folder"));
-        fs::remove_file(root.path().join(".claude")).unwrap();
-        symlink(real.join("settings.json"), root.path().join(".mcp.json")).unwrap();
+        #[cfg(unix)]
+        fs::remove_file(linked_dir).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(linked_dir).unwrap();
+        link_file(real.join("settings.json"), root.path().join(".mcp.json")).unwrap();
         assert!(review(root.path(), FILES).unwrap_err().msg.contains("isn't a plain file"));
     }
 }

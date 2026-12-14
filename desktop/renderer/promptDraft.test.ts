@@ -49,14 +49,6 @@ test('removing a tile erases all copies of its token without moving other bindin
   assert.deepEqual(activeImages({text, images}), images);
 });
 
-test('a cancelled launch restores its snapshot without discarding text typed while it was open', () => {
-  const sent = pasteImages({...emptyDraft, text: 'One\nTwo'}, [file('first')], 7, 7).draft!;
-  const newer = changeDraftText(emptyDraft, 'Keep this new text too');
-  const restored = restoreDraft(sent, newer);
-  assert.equal(restored.text, 'One\nTwo [Image #1] \n\nKeep this new text too');
-  assert.deepEqual(activeImages(restored), sent.images);
-});
-
 test('a rejected send restores original numbers and moves conflicting newer tokens and bindings', () => {
   const first = file('first'), second = file('second');
   const sent = {text: 'Earlier [Image #1] and literal [Image #3]', images: [{number: 1, file: first}], lastImage: 1, files: [], lastFile: 0};
@@ -129,36 +121,21 @@ test('PNG detection inspects actual file bytes and ignores spoofed or empty MIME
   assert.equal(await isPngFile(spoofedPng), false);
 });
 
-test('addFiles and removeFile support text, extensionless code, Office, .xslx normalization, and enforce limits', () => {
-  const txt = new File(['hello'], 'notes.txt', {type: 'text/plain'});
-  const makefile = new File(['all:\n\techo hi\n'], 'Makefile', {type: ''});
-  const ppt = new File([Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0)], 'deck.ppt');
-  const pptx = new File([Uint8Array.of(0x50, 0x4b, 0x03, 0x04)], 'slides.pptx');
-  const docx = new File([Uint8Array.of(0x50, 0x4b, 0x03, 0x04)], 'spec.docx');
-  const xlsx = new File([Uint8Array.of(0x50, 0x4b, 0x03, 0x04)], 'model.xlsx');
-  const xslx = new File([Uint8Array.of(0x50, 0x4b, 0x03, 0x04)], 'budget.xslx');
-  const pdf = new File(['%PDF-1.7'], 'paper.pdf');
-
-  assert.equal(describePromptFileType('budget.xslx'), 'Excel spreadsheet (.xlsx)');
+test('file attachments can be removed by ID and enforce safe names, count and aggregate bytes', () => {
+  const makefile = sizedFile('Makefile', 1);
+  const spreadsheet = sizedFile('budget.xslx', MAX_PROMPT_FILE_BYTES - 1);
+  assert.equal(describePromptFileType(spreadsheet.name), 'Excel spreadsheet (.xlsx)');
   assert.equal(describePromptFileType('deck.ppt'), 'Legacy PowerPoint (.ppt)');
-  assert.equal(describePromptFileType('Makefile'), 'Code / text');
+  assert.equal(describePromptFileType(makefile.name), 'Code / text');
 
-  const added = addFiles(emptyDraft, [txt, makefile, ppt, pptx, docx, xlsx, xslx, pdf]);
-  assert.equal(added.warning, undefined);
-  assert.equal(added.draft?.files.length, 8);
-  assert.equal(hasDraftContent(added.draft!), true);
-
-  const removed = removeFile(added.draft!, added.draft!.files[0].id);
-  assert.equal(removed.files.length, 7);
-
-  const unsafe = addFiles(removed, [new File(['x'], 'CON.txt')]);
-  assert.match(unsafe.warning!, /reserved system device name/);
-
-  const tooMany = addFiles(emptyDraft, Array.from({length: MAX_PROMPT_FILES + 1}, (_, i) => new File(['a'], `f${i}.txt`)));
-  assert.match(tooMany.warning!, /at most 16 files/);
-
-  const tooBig = addFiles(emptyDraft, [sizedFile('huge.pdf', MAX_PROMPT_FILE_BYTES + 1)]);
-  assert.match(tooBig.warning!, /32 MiB/);
+  const {draft} = addFiles(emptyDraft, [makefile, spreadsheet]);
+  assert.ok(draft, 'accept exactly the byte limit');
+  assert.deepEqual(draft.files.map(entry => entry.file), [makefile, spreadsheet]);
+  assert.equal(hasDraftContent(draft), true);
+  assert.deepEqual(removeFile(draft, draft.files[0].id).files.map(entry => entry.file), [spreadsheet]);
+  assert.match(addFiles(draft, [sizedFile('extra.pdf', 1)]).warning!, /32 MiB/);
+  assert.match(addFiles(emptyDraft, [sizedFile('CON.txt', 1)]).warning!, /reserved system device name/);
+  assert.match(addFiles(emptyDraft, Array<File>(MAX_PROMPT_FILES + 1).fill(makefile)).warning!, /at most 16 files/);
 });
 
 test('restoreDraft preserves attached files across queued edits and rejections without ID collisions', () => {
@@ -167,7 +144,6 @@ test('restoreDraft preserves attached files across queued edits and rejections w
   const sent = addFiles(pasteImages(emptyDraft, [file('one')], 0, 0).draft!, [sentFile]).draft!;
   const unsent = addFiles({...emptyDraft, text: 'More text'}, [newerFile]).draft!;
   const restored = restoreDraft(sent, unsent);
-  assert.equal(restored.files.length, 2);
   assert.deepEqual(restored.files.map(entry => entry.file), [sentFile, newerFile]);
   assert.notEqual(restored.files[0].id, restored.files[1].id);
 });

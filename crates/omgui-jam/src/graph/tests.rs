@@ -67,33 +67,13 @@ fn unknown_edge_endpoints() {
 }
 
 #[test]
-fn unknown_after_node() {
-    parse_error(&format!("{NODE}after = [\n 'ghost',\n]\n"), 5, "unknown node \"ghost\"");
-}
-
-#[test]
-fn unknown_for_each_node() {
-    parse_error(&format!("{NODE}for_each = 'ghost.items'\n"), 5, "unknown node \"ghost\"");
-}
-
-#[test]
-fn unknown_template_node() {
+fn node_references_report_the_offending_field() {
+    for reference in ["after = [\n 'ghost',\n]", "for_each = 'ghost.items'"] {
+        parse_error(&format!("{NODE}{reference}"), 5, "unknown node \"ghost\"");
+    }
     parse_error("[[node]]\nid = 'a'\nprompt = \"\"\"\nShow {{ghost.summary}}.\n\"\"\"\n", 3, "unknown node \"ghost\"");
-}
-
-#[test]
-fn unknown_template_arg() {
     parse_error("[[node]]\nid = 'a'\nprompt = 'Show {{args.ghost}}.'\n", 3, "unknown argument \"ghost\"");
-}
-
-#[test]
-fn item_outside_fanout() {
     parse_error(&format!("{INSTANCE}args = {{ x = '{{{{ item }}}}' }}\n"), 4, "{{item}} requires for_each");
-}
-
-#[test]
-fn unknown_edge_outcome() {
-    parse_error(&format!("{NODE}[[edge]]\nfrom = 'a'\non = 'missing'\nto = 'a'\nmax_visits = 1\n"), 7, "unknown outcome \"missing\"");
 }
 
 #[test]
@@ -104,43 +84,29 @@ fn unknown_agent() {
 }
 
 #[test]
-fn unbounded_cycle_through_after() {
-    parse_error(&format!("{NODE}[[node]]\nid = 'b'\nprompt = 'review'\nafter = ['a']\noutcomes = ['retry']\n\n[[edge]]\nfrom = 'b'\non = 'retry'\nto = 'a'\n"), 11, "requires max_visits");
-}
-
-#[test]
-fn unbounded_cycle_through_edges() {
-    parse_error(&format!("{NODE}[[node]]\nid = 'b'\nprompt = 'review'\noutcomes = ['retry']\n[[edge]]\nfrom = 'a'\non = 'ok'\nto = 'b'\n[[edge]]\nfrom = 'b'\non = 'retry'\nto = 'a'\n"), 13, "requires max_visits");
-}
-
-#[test]
-fn unsupported_harness() {
-    parse_error(&format!("{NODE}harness = 'claude'\n"), 5, "unsupported harness");
-}
-
-#[test]
-fn unsupported_access() {
-    parse_error(&format!("{NODE}access = 'write'\n"), 5, "unsupported access");
-}
-
-#[test]
-fn canonical_agent_access_levels_load_and_round_trip() {
-    let jams = Jams::new();
-    for level in AccessLevel::ALL {
-        let access = level.as_str();
-        let source = format!("{NODE}access = '{access}'\n");
-        let path = jams.put("agent", &source);
-        let loaded = jams.load("agent").unwrap();
-        let graph = loaded.top();
-        let NodeKind::Agent(agent) = &graph.nodes[0].kind else { panic!("expected agent") };
-        assert_eq!(agent.access.as_deref(), Some(access));
-        assert_eq!(parse(&path, &to_toml(graph)).unwrap(), *graph);
+fn cycles_through_after_or_edges_require_a_visit_limit() {
+    for (forward, line) in [("after = ['a']", 10), ("[[edge]]\nfrom = 'a'\non = 'ok'\nto = 'b'", 13)] {
+        let source = format!("{NODE}[[node]]\nid = 'b'\nprompt = 'review'\noutcomes = ['retry']\n{forward}\n[[edge]]\nfrom = 'b'\non = 'retry'\nto = 'a'");
+        parse_error(&source, line, "requires max_visits");
     }
 }
 
 #[test]
-fn unsupported_isolation() {
-    parse_error(&format!("{NODE}isolation = 'separate'\n"), 5, "unsupported isolation");
+fn unsupported_agent_options_identify_the_field() {
+    for (field, value) in [("harness", "claude"), ("access", "write"), ("isolation", "separate")] {
+        parse_error(&format!("{NODE}{field} = '{value}'"), 5, &format!("unsupported {field}"));
+    }
+}
+
+#[test]
+fn canonical_agent_access_levels_round_trip() {
+    let path = Path::new("agent.toml");
+    for access in ["read-only", "ask", "edits", "full"] {
+        let graph = parse(path, &format!("{NODE}access = '{access}'")).unwrap();
+        let NodeKind::Agent(agent) = &graph.nodes[0].kind else { panic!("expected agent") };
+        assert_eq!(agent.access.as_deref(), Some(access));
+        assert_eq!(parse(path, &to_toml(&graph)).unwrap(), graph);
+    }
 }
 
 #[test]
@@ -201,48 +167,28 @@ fn duplicate_node_id() {
 }
 
 #[test]
-fn root_required_arg() {
-    let jams = Jams::new();
-    let file = jams.put("root", &format!("# root\nargs = {{ x = 'required' }}\n{NODE}"));
-    location(jams.load("root").unwrap_err(), &file, 2, "required argument \"x\"");
-}
-
-#[test]
-fn interface_required_arg_at_root() {
-    let jams = Jams::new();
-    let file = jams.put("root", CHILD);
-    location(jams.load("root").unwrap_err(), &file, 2, "required argument \"x\"");
-}
-
-#[test]
-fn instance_required_arg() {
+fn missing_required_arg_points_to_the_declaration_or_call_site() {
     let jams = Jams::new();
     jams.put("child", CHILD);
-    let file = jams.put("root", &format!("{INSTANCE}args = {{}}\n"));
-    location(jams.load("root").unwrap_err(), &file, 4, "required argument \"x\"");
+    for (source, line) in [
+        (format!("# root\nargs = {{ x = 'required' }}\n{NODE}"), 2),
+        (CHILD.into(), 2),
+        (format!("{INSTANCE}args = {{}}\n"), 4),
+        (format!("# comment\n\n{INSTANCE}"), 3),
+    ] {
+        let file = jams.put("root", &source);
+        location(jams.load("root").unwrap_err(), &file, line, "required argument \"x\"");
+    }
 }
 
 #[test]
-fn instance_without_args_points_to_its_table() {
+fn instance_and_edge_must_use_exported_outcomes() {
     let jams = Jams::new();
     jams.put("child", CHILD);
-    let file = jams.put("root", &format!("# comment\n\n{INSTANCE}"));
-    location(jams.load("root").unwrap_err(), &file, 3, "required argument \"x\"");
-}
-
-#[test]
-fn instance_outcome_not_exported() {
-    let jams = Jams::new();
-    jams.put("child", CHILD);
-    let file = jams.put("root", &format!("{INSTANCE}args = {{ x = '123' }}\noutcomes = ['ghost']\n"));
+    let call = format!("{INSTANCE}args = {{ x = '123' }}\n");
+    let file = jams.put("root", &format!("{call}outcomes = ['ghost']\n"));
     location(jams.load("root").unwrap_err(), &file, 5, "outcome \"ghost\" is not");
-}
-
-#[test]
-fn instance_edge_outcome_not_exported() {
-    let jams = Jams::new();
-    jams.put("child", CHILD);
-    let file = jams.put("root", &format!("{NODE}{INSTANCE}args = {{ x = '123' }}\n[[edge]]\nfrom = 'instance'\non = 'ghost'\nto = 'a'\n"));
+    jams.put("root", &format!("{NODE}{call}[[edge]]\nfrom = 'instance'\non = 'ghost'\nto = 'a'\n"));
     location(jams.load("root").unwrap_err(), &file, 11, "edge outcome \"ghost\" is not");
 }
 
@@ -255,15 +201,10 @@ fn instance_requires_interface() {
 }
 
 #[test]
-fn direct_inclusion() {
+fn recursive_inclusion_points_to_the_cycle_closing_reference() {
     let jams = Jams::new();
     let file = jams.put("child", INSTANCE);
     location(jams.load("child").unwrap_err(), &file, 3, "recursive inclusion");
-}
-
-#[test]
-fn transitive_inclusion() {
-    let jams = Jams::new();
     jams.put("root", INSTANCE);
     let file = jams.put("child", "[interface]\noutcomes = ['ok']\n[[node]]\nid = 'again'\ngraph = 'root'\n");
     location(jams.load("root").unwrap_err(), &file, 5, "recursive inclusion");
@@ -302,16 +243,11 @@ fn depth_is_checked_even_when_child_was_already_loaded() {
 }
 
 #[test]
-fn unknown_instance_graph() {
-    let jams = Jams::new();
-    let file = jams.put("root", INSTANCE);
-    location(jams.load("root").unwrap_err(), &file, 3, "unknown graph \"child\"");
-}
-
-#[test]
-fn unknown_root_graph() {
+fn missing_graph_points_to_the_requested_root_or_instance() {
     let jams = Jams::new();
     location(jams.load("missing").unwrap_err(), &jams.roots.global.join("missing.toml"), 0, "unknown graph \"missing\"");
+    let file = jams.put("root", INSTANCE);
+    location(jams.load("root").unwrap_err(), &file, 3, "unknown graph \"child\"");
 }
 
 #[test]
@@ -321,98 +257,52 @@ fn prompt_and_graph_are_mutually_exclusive() {
 }
 
 #[test]
-fn rtl_slice_and_soc_use_project_override() {
+fn file_and_inline_instances_use_the_project_graph_and_inherit_its_outcomes() {
     let mut jams = Jams::new();
-    jams.roots.agents = ["planner", "rtl", "reviewer"].map(str::to_owned).to_vec();
-    let global_child = jams.put("rtl-slice", NODE);
-    let project_child = jams.roots.project.as_ref().unwrap().join("rtl-slice.toml");
-    std::fs::write(&project_child, r##"
-name = "rtl-slice"
-description = "Model, RTL and review for one hardware slice"
-args = { slice = "required", spec = "optional" }
-concurrency = 4
-
+    jams.roots.agents.push("builder".into());
+    jams.put("child", NODE); // The global version has no interface.
+    let project = jams.roots.project.as_ref().unwrap().join("child.toml");
+    std::fs::write(&project, r#"concurrency = 4
 [interface]
-args = { slice = "required", spec = "optional" }
-outcomes = ["approve", "blocked"]
-items = "list of files changed"
-
+args = { x = "required" }
+outcomes = ["ok", "blocked"]
 [[node]]
 id = "plan"
-agent = "planner"
-prompt = "Break {{args.slice}} into work items. Post the contract to #main."
-outcomes = ["ready", "blocked"]
-
-[[node]]
-id = "impl"
-agent = "rtl"
-for_each = "plan.items"
-channel = "#impl"
-prompt = "Implement {{item}}. Follow the contract on the board."
-outcomes = ["done", "failed"]
-
-[[node]]
-id = "review"
-agent = "reviewer"
-after = ["impl"]
-prompt = "Review the impl work against the contract."
-outcomes = ["approve", "changes"]
-
-[[edge]]
-from = "plan"
-on = "ready"
-to = "impl"
-
-[[edge]]
-from = "review"
-on = "changes"
-to = "impl"
-max_visits = 3
-"##).unwrap();
-    let soc = jams.put("soc", r##"
-[[node]]
-id = "plan"
-prompt = "Write the spec."
+prompt = "Plan {{args.x}}"
 outcomes = ["ready"]
-
 [[node]]
-id = "uart"
-graph = "rtl-slice"
-args = { slice = "uart", spec = "{{plan.summary}}" }
-outcomes = ["approve", "blocked"]
-
-[[node]]
-id = "dma"
-graph = "rtl-slice"
-args = { slice = "dma" }
-
+id = "build"
+agent = "builder"
+for_each = "plan.items"
+prompt = "Build {{item}}"
+outcomes = ["retry", "ok"]
 [[edge]]
 from = "plan"
 on = "ready"
-to = "uart"
-"##);
+to = "build"
+[[edge]]
+from = "build"
+on = "retry"
+to = "build"
+max_visits = 3
+"#).unwrap();
+    let source = format!("{INSTANCE}args = {{ x = 'one' }}\noutcomes = ['ok']\n[[node]]\nid = 'second'\ngraph = 'child'\nargs = {{ x = 'two' }}");
+    let root = jams.put("root", &source);
     std::fs::write(jams.dir.path().join("hidden.toml"), NODE).unwrap();
-    assert_eq!(find("rtl-slice", &jams.roots), Some(project_child.clone()));
-    assert_eq!(find("soc", &jams.roots), Some(soc.clone()));
     assert!(find("../../hidden", &jams.roots).is_none());
-    let loaded = jams.load("soc").unwrap();
-    assert_eq!(loaded.top().name, "soc");
-    assert_eq!(loaded.top().path, soc);
-    let child = loaded.graph(loaded.instance_key(&loaded.root, &loaded.top().nodes[1]).unwrap());
-    assert_eq!(child.path, project_child);
-    assert_ne!(child.path, global_child);
+    let loaded = jams.load("root").unwrap();
+    assert_eq!(loaded.top().path, root);
+    assert_eq!(loaded.top().nodes[0].outcomes, ["ok"]);
+    assert_eq!(loaded.top().nodes[1].outcomes, ["ok", "blocked"]);
+    let child = loaded.graph(loaded.instance_key(&loaded.root, &loaded.top().nodes[0]).unwrap());
+    assert_eq!(child.path, project);
     assert_eq!(child.concurrency, Some(4));
     assert_eq!(child.nodes[1].for_each.as_deref(), Some("plan.items"));
     assert_eq!(child.edges[1].max_visits, Some(3));
-    assert_eq!(loaded.top().nodes[2].outcomes, ["approve", "blocked"]);
-    let source = std::fs::read_to_string(&soc).unwrap();
-    let raw = parse(&soc, &source).unwrap();
-    for graph in [child, loaded.top(), &raw] {
-        assert_eq!(parse(&graph.path, &to_toml(graph)).unwrap(), *graph);
-    }
+    assert_eq!(parse(&project, &to_toml(child)).unwrap(), *child);
     let inline = load_source(&source, &jams.roots, BTreeMap::new()).unwrap();
-    assert_eq!(inline.graph(inline.instance_key(&inline.root, &inline.top().nodes[1]).unwrap()), child);
     assert_eq!(inline.top().nodes, loaded.top().nodes);
+    assert_eq!(inline.graph(inline.instance_key(&inline.root, &inline.top().nodes[0]).unwrap()), child);
 }
 
 #[test]
@@ -509,7 +399,8 @@ fn diagnostics_identify_the_offending_node_and_edge() {
     let path = Path::new("graph.toml");
     let errors = parse(path, &format!("{NODE}after = ['missing']\n[[edge]]\nfrom = 'a'\non = 'bad'\nto = 'a'\nmax_visits = 1")).unwrap_err();
     assert!(errors.iter().any(|e| e.line == 5 && e.node.as_deref() == Some("a")));
-    assert!(errors.iter().any(|e| e.line == 8 && e.edge == Some(("a".into(), "bad".into(), "a".into()))));
+    assert!(errors.iter().any(|e| e.line == 8 && e.edge == Some(("a".into(), "bad".into(), "a".into()))
+        && e.message.contains("unknown outcome \"bad\"")));
     let errors = parse(path, &format!("{NODE}[[edge]]\nfrom = 'a'\non = 'ok'\nto = 'a'")).unwrap_err();
     assert_eq!(errors[0].edge, Some(("a".into(), "ok".into(), "a".into())));
 

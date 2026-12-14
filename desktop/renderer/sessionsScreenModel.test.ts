@@ -36,7 +36,7 @@ test('filterSessions matches title, project, harness and id and puts pinned sess
     ['s3', 's1', 's2'],
   );
   assert.deepEqual(
-    filterSessions(rows, 'orchard claude', null).map(row => row.id),
+    filterSessions(rows, 'gamma orchard claude', null).map(row => row.id),
     ['s3'],
   );
   assert.deepEqual(
@@ -63,11 +63,11 @@ test('sessionStatusLabel and formatSessionMeta prioritize waiting, working, done
 test('canExportNativeSession and resolveExportTarget respect harness support and active selection', () => {
   const omp = makeRow({id: 's1', harness: 'omp'});
   const acp = makeRow({id: 's2', harness: 'acp'});
-  const unstarted = makeRow({id: 's3', harness: null});
+  const omp2 = makeRow({id: 's3', harness: 'omp2'});
 
   assert.equal(canExportNativeSession(omp), true);
   assert.equal(canExportNativeSession(acp), false);
-  assert.equal(canExportNativeSession(unstarted), false);
+  assert.equal(canExportNativeSession(omp2), false);
   assert.equal(canExportNativeSession(undefined), false);
 
   assert.equal(resolveExportTarget([omp, acp], 's1', null)?.id, 's1');

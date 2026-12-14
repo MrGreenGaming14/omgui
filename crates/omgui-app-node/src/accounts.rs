@@ -813,60 +813,29 @@ mod tests {
     }
 
     #[test]
-    fn maps_provider_entries_without_exposing_raw_tokens_or_unsupported_removal() {
-        let login = export_provider(&ProviderEntry {
-            removal: Removal::Listed,
-            key: ProviderKey::new("omp", "anthropic"),
-            name: "Anthropic".into(),
-            harness_name: "omp".into(),
-            auth: Auth::Login {
-                signed_in: true,
-                account: Some("a•••@e•••.org".into()),
-            },
-        });
-        assert_eq!(login.removal, RemovalKind::Listed);
-        assert_eq!(
-            login.auth,
-            ExportAuth::Login {
-                signed_in: true,
-                account: Some("a•••@e•••.org".into()),
-            }
-        );
-
-        let api_key = export_provider(&ProviderEntry {
-            removal: Removal::Unsupported,
-            key: ProviderKey::new("omp", "openai"),
-            name: "openai".into(),
-            harness_name: "omp API keys".into(),
-            auth: Auth::ApiKey {
-                configured_via: Some("OPENAI_API_KEY".into()),
-                instructions: "Configured through OPENAI_API_KEY.".into(),
-            },
-        });
-        assert_eq!(api_key.removal, RemovalKind::Unsupported);
-        assert_eq!(
-            api_key.auth,
-            ExportAuth::ApiKey {
-                configured_via: Some("OPENAI_API_KEY".into()),
-                instructions: "Configured through OPENAI_API_KEY.".into(),
-            }
-        );
-
-        let unavailable = export_provider(&ProviderEntry {
-            removal: Removal::Unsupported,
-            key: ProviderKey::new("codex", "codex"),
-            name: "Codex".into(),
-            harness_name: "Codex".into(),
-            auth: Auth::Unavailable {
-                reason: "codex not found".into(),
-            },
-        });
-        assert_eq!(
-            unavailable.auth,
-            ExportAuth::Unavailable {
-                reason: "codex not found".into(),
-            }
-        );
+    fn provider_rows_expose_auth_and_removal_tags_not_removal_details() {
+        let private = "internal-sign-in-method";
+        let providers = [
+            ("anthropic", Auth::Login { signed_in: true, account: None },
+                Removal::Command(omgui_contracts_account::SignInMethod::Other(private.into())), "login", "command"),
+            ("openai", Auth::ApiKey { configured_via: Some("OPENAI_API_KEY".into()), instructions: String::new() },
+                Removal::Unsupported, "apiKey", "unsupported"),
+            ("offline", Auth::Unavailable { reason: "not installed".into() },
+                Removal::Unsupported, "unavailable", "unsupported"),
+        ];
+        let entries = providers.iter().map(|(id, auth, removal, _, _)| ProviderEntry {
+            key: ProviderKey::new("omp", *id), name: (*id).into(), harness_name: "OMP".into(),
+            auth: auth.clone(), removal: removal.clone(),
+        }).collect::<Vec<_>>();
+        let exported = export_providers(&entries).unwrap();
+        assert!(!exported.contains(private));
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&exported).unwrap();
+        assert_eq!(rows.len(), providers.len());
+        for (row, (provider, _, _, auth, removal)) in rows.iter().zip(providers) {
+            assert_eq!(row["key"]["provider"], provider);
+            assert_eq!(row["auth"]["kind"], auth);
+            assert_eq!(row["removal"], removal);
+        }
     }
 
     #[test]

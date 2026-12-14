@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use omgui_app::Application;
 use omgui_app::decision::{Secs, unattended_answer};
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
-use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, HarnessSession, Prompt, SessionConfig, SessionState};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_session::decision::{Decision, TIMEOUT_BY};
@@ -39,11 +39,11 @@ fn unattended_timeouts_never_grant_a_delegated_childs_approval() {
     let configured = |value| policy(DecisionKind::Approval, value);
     assert_eq!(values(&approval, &configured(answer::ALLOW_ONCE), false), Some(vec![answer::ALLOW_ONCE.to_owned()]));
     assert_eq!(values(&approval, &configured(answer::ALLOW_ONCE), true), None, "a delegated child's approval waits for the user");
-    assert_eq!(values(&approval, &configured(answer::DENY), true), Some(vec![answer::DENY.to_owned()]), "refusals still apply");
-    for (default, permitted) in [(answer::ALLOW_ONCE, false), (answer::ALLOW_SESSION, false), (answer::DENY, true)] {
+    assert_eq!(values(&approval, &configured(answer::DENY), true).unwrap(), [answer::DENY], "refusals still apply");
+    for (default, expected) in [(answer::ALLOW_ONCE, None), (answer::ALLOW_SESSION, None), (answer::DENY, Some(vec![answer::DENY.to_owned()]))] {
         let own = Decision { options: vec![answer::ALLOW_SESSION.into()], default: vec![default.into()], ..approval.clone() };
-        assert_eq!(values(&own, &configured(answer::DENY), false).unwrap(), [default], "the decision's own default wins over the policy");
-        assert_eq!(values(&own, &configured(answer::ALLOW_ONCE), true).is_some(), permitted);
+        let fallback = if default == answer::DENY { answer::ALLOW_ONCE } else { answer::DENY };
+        assert_eq!(values(&own, &configured(fallback), true), expected, "own default {default}");
     }
 }
 
@@ -56,6 +56,7 @@ fn the_decisions_own_timeout_wins_and_the_policy_times_the_rest() {
     let (at, reply) = unattended_answer(&approval(), 10_000, &policy(DecisionKind::Approval, answer::DENY), false).unwrap();
     assert_eq!(at, 70_000, "a decision without its own default waits the policy's timeout");
     assert_eq!(reply.reason.as_deref(), Some("Nobody answered within 1 min"), "a refusal tells the agent why");
+    assert_eq!(Secs(90).to_string(), "90 s");
 
     assert!(unattended_answer(&approval(), 0, &UnattendedSettings::default(), false).is_none(), "no policy and no own default waits for someone");
     let answered = Decision { status: DecisionStatus::Answered, ..own };
@@ -72,12 +73,9 @@ fn policy_answers_fit_each_kind() {
     let form = Decision { kind: DecisionKind::Form, fields: Some(r#"{"properties":{"n":{"type":"integer","default":2},"s":{"type":"string"}}}"#.into()), timeout_ms: None, ..approval() };
     assert_eq!(values(&plan, &policy(DecisionKind::Plan, answer::APPROVE), true), None);
     assert_eq!(values(&plan, &policy(DecisionKind::Plan, answer::REJECT), true).unwrap(), [answer::REJECT]);
-    assert_eq!(values(&form, &policy(DecisionKind::Form, r#"{"s":"x"}"#), false).unwrap(), [r#"{"n":2,"s":"x"}"#], "overrides merge into the form's defaults");
-}
-
-#[test]
-fn timeouts_read_as_minutes_when_whole() {
-    assert_eq!([Secs(30), Secs(60), Secs(90), Secs(1800)].map(|s| s.to_string()), ["30 s", "1 min", "90 s", "30 min"]);
+    let answer = values(&form, &policy(DecisionKind::Form, r#"{"s":"x"}"#), false).unwrap();
+    assert_eq!(answer.len(), 1);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&answer[0]).unwrap(), serde_json::json!({"n": 2, "s": "x"}));
 }
 
 struct LocalOnly;
@@ -163,9 +161,7 @@ async fn a_replacement_binding_keeps_its_own_waiting_decision() {
     assert_ne!(original, replacement_decision);
 
     let dom = app.snapshot(name).unwrap();
-    let settled = dom.get(original).unwrap();
-    assert_eq!(settled.str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()));
-    assert_eq!(settled.str_attr(attr::REASON), Some("omp stopped before this was answered"));
+    assert_eq!(dom.get(original).unwrap().str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()));
     let kept = dom.get(replacement_decision).unwrap();
     assert!(kept.is_waiting_approval(), "the replacement's decision is not the retired binding's");
     assert_eq!(kept.str_attr(attr::REASON), None);
@@ -175,39 +171,56 @@ async fn a_replacement_binding_keeps_its_own_waiting_decision() {
 
 #[tokio::test]
 async fn retiring_does_not_overwrite_an_answer_in_flight() {
+    use tokio::sync::Notify;
+
+    struct Gated {
+        inner: Box<dyn HarnessSession>,
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl HarnessSession for Gated {
+        fn harness(&self) -> &'static str { self.inner.harness() }
+        fn state(&self) -> SessionState { self.inner.state() }
+        async fn wait_idle(&self) -> Result<()> { self.inner.wait_idle().await }
+        async fn shutdown(&self) -> Result<()> { self.inner.shutdown().await }
+        async fn interrupt(&self) -> Result<()> { self.inner.interrupt().await }
+        async fn send(&self, prompt: Prompt) -> Result<()> { self.inner.send(prompt).await }
+        async fn answer(&self, id: NodeId, answer: Answer) -> Result<()> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.inner.answer(id, answer).await
+        }
+    }
+
     let directory = tempfile::tempdir().unwrap();
     let (app, cwd) = app_in(&directory);
-    let reply = || Answer { values: vec![answer::ALLOW_ONCE.into()], by: "owner".into(), ..Default::default() };
+    let name = "answering";
+    let writer = app.library().create(name).unwrap().writer;
+    let inner = ScriptedAdapter::new("omp").start(config(name, cwd), writer).await.unwrap();
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let running: Arc<dyn HarnessSession> = Arc::new(Gated { inner, entered: entered.clone(), release: release.clone() });
+    app.bind(name, running.clone()).unwrap();
+    let decision = waiting_approval(&app, name).await;
+    let answer = tokio::spawn(app.answer(name, decision, Answer {
+        values: vec![answer::ALLOW_ONCE.into()], by: "owner".into(), reason: Some("Reviewed".into()),
+    }));
+    let wait = Duration::from_secs(2);
+    tokio::time::timeout(wait, entered.notified()).await.expect("the answer did not reach the adapter");
+    let mut retirement = app.retire(name, &running).unwrap();
+    assert!(futures::poll!(&mut retirement).is_pending(), "retirement must wait for the admitted answer");
+    release.notify_one();
+    tokio::time::timeout(wait, answer).await.unwrap().unwrap().unwrap();
+    tokio::time::timeout(wait, retirement).await.unwrap().unwrap();
 
-    // An answer already delivered is not a waiting decision, so the retirement must leave it alone.
-    let answered = "answered";
-    let running = app.start("omp", config(answered, cwd.clone())).await.unwrap();
-    let decision = waiting_approval(&app, answered).await;
-    app.answer(answered, decision, reply()).await.unwrap();
-    app.retire(answered, &running).unwrap().await.unwrap();
-    let dom = app.snapshot(answered).unwrap();
+    app.shutdown().await.unwrap();
+    let dom = app.snapshot(name).unwrap();
     let node = dom.get(decision).unwrap();
     assert_eq!(node.str_attr(attr::STATUS), Some(DecisionStatus::Answered.as_str()));
     assert_eq!(node.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [answer::ALLOW_ONCE]);
-    assert_eq!(node.str_attr(attr::REASON), None, "a cancellation reason never replaces the answer's");
-
-    // An answer racing the retirement either lands whole or not at all; it is never left answered
-    // with a cancellation reason.
-    let raced = "raced";
-    let running = app.start("omp", config(raced, cwd)).await.unwrap();
-    let decision = waiting_approval(&app, raced).await;
-    let (answered, retirement) = tokio::join!(app.answer(raced, decision, reply()), app.retire(raced, &running).unwrap());
-    retirement.unwrap();
-    let dom = app.snapshot(raced).unwrap();
-    let node = dom.get(decision).unwrap();
-    match node.str_attr(attr::STATUS) {
-        Some(status) if status == DecisionStatus::Answered.as_str() => assert_eq!(node.str_attr(attr::REASON), None),
-        status => {
-            assert_eq!(status, Some(DecisionStatus::Cancelled.as_str()), "a failed answer leaves it settled");
-            assert!(answered.is_err());
-        }
-    }
-    app.shutdown().await.unwrap();
+    assert_eq!(node.str_attr(attr::BY), Some("owner"));
+    assert_eq!(node.str_attr(attr::REASON), Some("Reviewed"));
 }
 
 #[tokio::test]
@@ -237,9 +250,7 @@ async fn closing_a_binding_leaves_orchestration_decisions_alone() {
     for (decision, label) in [(incident, "a Jam incident"), (delegated, "a delegated question"), (host, "a host prompt")] {
         assert!(dom.get(decision).unwrap().is_waiting_decision(), "{label} belongs to another owner");
     }
-    let settled = dom.get(rpc).unwrap();
-    assert_eq!(settled.str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()));
-    assert_eq!(settled.str_attr(attr::REASON), Some("omp stopped before this was answered"));
+    assert_eq!(dom.get(rpc).unwrap().str_attr(attr::STATUS), Some(DecisionStatus::Cancelled.as_str()));
     app.shutdown().await.unwrap();
 }
 

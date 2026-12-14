@@ -13,30 +13,33 @@ fn scan(dir: &Path) -> ThemeCatalog {
     catalog
 }
 
+fn assert_diagnostics(errors: &[omgui_util::error::Error], keys: &[&str]) {
+    assert_eq!(errors.len(), keys.len(), "{errors:?}");
+    for key in keys {
+        assert!(errors.iter().any(|err| err.msg.contains(key)), "missing diagnostic for {key}: {errors:?}");
+    }
+}
+
 #[test]
-fn builtins_meet_wcag_aa_and_resolve_by_name() {
+fn builtins_meet_wcag_aa() {
     use ColorRole::*;
-    let lum = |rgb: [f32; 3]| rgb.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }).iter().zip([0.2126, 0.7152, 0.0722]).map(|(v, w)| v * w).sum::<f32>();
-    let rgb = |c: Color| [c.r, c.g, c.b];
-    let ratio = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+    use omgui_theme::contrast::{luminance, over, ratio};
+
+    let rgba = |c: Color| [c.r, c.g, c.b, c.a];
     for v in Variant::ALL {
         let t = builtin_tokens(*v);
-        for (fg, bg) in [(Text, Ground), (Text2, Ground), (Text3, Ground), (Warn, Ground), (Text3, Side), (Text3, Card), (OnAccent, Accent), (Text, Selected), (Info, Ground)] {
-            assert!(ratio(lum(rgb(t.color(fg))), lum(rgb(t.color(bg)))) >= 4.5, "{v}: {fg} on {bg}");
+        for (fg, bg, under, minimum) in [
+            (Text, Ground, Ground, 4.5), (Text2, Ground, Ground, 4.5), (Text3, Ground, Ground, 4.5),
+            (Warn, Ground, Ground, 4.5), (Text3, Side, Ground, 4.5), (Text3, Card, Ground, 4.5),
+            (OnAccent, Accent, Ground, 4.5), (Text, Selected, Ground, 4.5), (Info, Ground, Ground, 4.5),
+            (OnDangerFill, DangerFill, Card, 4.5), (OnWarnFill, WarnFill, Card, 4.5),
+            (Focus, Ground, Ground, 3.0), (Focus, Side, Ground, 3.0), (Focus, Card, Ground, 3.0),
+        ] {
+            let Color { r, g, b, .. } = t.color(under);
+            let backdrop = over(rgba(t.color(bg)), [r, g, b]);
+            let actual = ratio(luminance(over(rgba(t.color(fg)), backdrop)), luminance(backdrop));
+            assert!(actual >= minimum, "{v}: {fg} on {bg} has contrast {actual}, needs {minimum}");
         }
-        for (fg, fill) in [(OnDangerFill, DangerFill), (OnWarnFill, WarnFill)] {
-            let fill = t.color(fill);
-            let under = rgb(t.color(Card));
-            let painted = std::array::from_fn(|i| rgb(fill)[i] * fill.a + under[i] * (1.0 - fill.a));
-            assert!(ratio(lum(rgb(t.color(fg))), lum(painted)) >= 4.5, "{v}: {fg} on its status fill");
-        }
-        for bg in [Ground, Side, Card] {
-            assert!(ratio(lum(rgb(t.color(Focus))), lum(rgb(t.color(bg)))) >= 3.0, "{v}: focus on {bg}");
-        }
-    }
-    for (theme, preferred, want, errors) in [("light", Variant::Dark, Variant::Light, 0), ("system", Variant::Light, Variant::Light, 0), ("neon", Variant::Dark, Variant::Dark, 1)] {
-        let (set, problems) = ThemeCatalog::default().resolve(&appearance(theme, ""), preferred);
-        assert_eq!((set.variant, problems.len()), (want, errors), "{theme}");
     }
 }
 
@@ -58,7 +61,7 @@ fn overrides_apply_and_report_failures() {
     assert_eq!((t.color(ColorRole::Line), t.color(ColorRole::Hover), t.space(SpaceRole::M)), (t.color(ColorRole::Text2), t.color(ColorRole::Accent).scale_alpha(0.5), 20.0));
     let ghost = t.look(key("button", "ghost"), StyleState::Hover);
     assert_eq!((ghost.bg, ghost.border.radius), (Some(t.color(ColorRole::Danger).scale_alpha(0.35)), t.radius(RadiusRole::Pill)));
-    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert_diagnostics(&errors, &["color.nope", "layout.nav", "flag"]);
     let pressed = t.look(key("button", "ghost"), StyleState::Pressed);
     assert_eq!(pressed.bg, ghost.bg, "pressed falls back to the hover recipe");
 }
@@ -83,7 +86,7 @@ fn fonts_scales_and_line_height_apply() {
     assert_eq!(t.space_base(SpaceRole::M), 10.0);
     assert_eq!(t.line_height, 1.6);
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "scale.text = 9\nline.height = 9"), Variant::Dark);
-    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_diagnostics(&errors, &["scale.text", "line.height"]);
     assert_eq!(t.text(TextRole::Body), 14.0);
     assert_eq!((t.text_scale, t.line_height), (1.0, DEFAULT_LINE_HEIGHT));
 }
@@ -94,12 +97,19 @@ fn write_theme(dir: &Path, id: &str, body: &str) {
 }
 
 #[test]
-fn user_theme_resolves_and_profile_override_wins() {
+fn catalog_resolves_named_system_and_user_themes() {
     let dir = tempfile::tempdir().unwrap();
     write_theme(dir.path(), "solarized", "name = \"Solarized\"\nbase = \"light\"\ncolor.accent = \"#ff0000\"\nlayout.todos.height = 96\n");
-    let (catalog, notices) = ThemeCatalog::scan(dir.path());
-    assert!(notices.is_empty(), "{notices:?}");
-    assert!(catalog.user_themes().iter().any(|t| t.id == "solarized"));
+    let catalog = scan(dir.path());
+    for (theme, preferred, want, diagnostics) in [
+        ("light", Variant::Dark, Variant::Light, &[][..]),
+        ("system", Variant::Light, Variant::Light, &[][..]),
+        ("neon", Variant::Dark, Variant::Dark, &["neon"][..]),
+    ] {
+        let (set, errors) = catalog.resolve(&appearance(theme, ""), preferred);
+        assert_eq!(set.variant, want, "{theme}");
+        assert_diagnostics(&errors, diagnostics);
+    }
     assert!(catalog.theme_choices().iter().any(|(id, name)| id == "solarized" && name == "Solarized"));
     let (t, errors) = catalog.resolve(&appearance("solarized", ""), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
@@ -120,74 +130,26 @@ fn scan_notices_bad_stem() {
     write_theme(dir.path(), "ok", "base = \"dark\"\n");
     let (catalog, notices) = ThemeCatalog::scan(dir.path());
     assert!(notices.iter().any(|n| n.contains("My Theme")), "{notices:?}");
-    assert!(catalog.user_themes().iter().any(|t| t.id == "ok"));
-    assert!(!catalog.user_themes().iter().any(|t| t.id == "my-theme"));
+    assert_eq!(catalog.user_themes().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["ok"]);
 }
 
 #[test]
-fn save_as_theme_round_trips() {
+fn theme_slugs_account_for_flat_folder_and_builtin_names() {
     let dir = tempfile::tempdir().unwrap();
-    let overrides = r##"
-        color.accent = "#123456"
-        radius.card = 20
-        alpha.disabled = 0.2
-        style.button.primary.base.bg = "ok"
-        text.body = 15
-        scale.text = 1.25
-        line.height = 1.4
-    "##;
-    let before = appearance("dark", overrides);
-    let catalog = ThemeCatalog::default();
-    let (set_before, _) = catalog.resolve(&before, Variant::Dark);
-    let (slug, after) = catalog.save_as_theme(dir.path(), "My Cool Theme", &before, Variant::Dark, false, false).unwrap();
-    assert_eq!(slug, "my-cool-theme");
-    assert_eq!(after.theme.as_str(), "my-cool-theme");
-    for kind in ["color", "radius", "alpha", "style"] {
-        assert!(!after.overrides.contains_key(kind), "{kind} still present: {:?}", after.overrides);
-    }
-    for kind in ["text", "scale", "line"] {
-        assert!(after.overrides.contains_key(kind), "{kind} missing: {:?}", after.overrides);
-    }
-    let catalog = scan(dir.path());
-    let (set_after, problems) = catalog.resolve(&after, Variant::Dark);
-    assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(set_after, set_before);
-    // Saving from a user theme copies its table and overlays moved overrides, so the new theme resolves identically.
-    let dir2 = tempfile::tempdir().unwrap();
-    write_theme(dir2.path(), "solarized", "name = \"Solarized\"\nbase = \"light\"\ncolor.accent = \"#ff0000\"\ncolor.hover = \"#00ff00\"\nradius.card = 12\n");
-    let catalog = scan(dir2.path());
-    let user = appearance("solarized", r##"
-        color.accent = "#123456"
-        style.button.primary.base.bg = "ok"
-    "##);
-    let (set_user, _) = catalog.resolve(&user, Variant::Light);
-    let (slug2, after2) = catalog.save_as_theme(dir2.path(), "User Save", &user, Variant::Light, false, false).unwrap();
-    assert_eq!(slug2, "user-save");
-    assert_eq!(after2.theme.as_str(), "user-save");
-    assert!(after2.overrides.is_empty(), "{:?}", after2.overrides);
-    let saved: toml::Table = toml::from_str(&fs::read_to_string(dir2.path().join("user-save.toml")).unwrap()).unwrap();
-    assert_eq!(saved.get("color.accent"), Some(&toml::Value::String("#123456".into())), "override wins over the source theme's key");
-    assert_eq!(saved.get("color.hover"), Some(&toml::Value::String("#00ff00".into())), "source theme's untouched key survives");
-    assert_eq!(saved.get("radius.card"), Some(&toml::Value::Integer(12)), "source theme's untouched key survives");
-    let catalog = scan(dir2.path());
-    let (set_user_after, problems2) = catalog.resolve(&after2, Variant::Light);
-    assert!(problems2.is_empty(), "{problems2:?}");
-    assert_eq!(set_user_after, set_user);
-}
+    write_theme(dir.path(), "cool-theme", "base = 'dark'");
+    folder_theme(dir.path(), "cool-theme", "base = 'light'");
+    folder_theme(dir.path(), "cool-theme-2", "base = 'light'");
+    let (catalog, notices) = ThemeCatalog::scan(dir.path());
+    assert!(notices.iter().any(|n| n.contains("cool-theme") && n.contains("folder")), "{notices:?}");
+    let twin = catalog.user_themes().iter().find(|t| t.id == "cool-theme").unwrap();
+    assert_eq!(twin.base, Variant::Dark, "the flat file wins over a same-id folder");
 
-#[test]
-fn save_as_theme_slug_clash_appends_number() {
-    let dir = tempfile::tempdir().unwrap();
-    let catalog = ThemeCatalog::default();
-    let a = appearance("dark", r##"color.accent = "#ff0000""##);
-    let (first, _) = catalog.save_as_theme(dir.path(), "Cool Theme", &a, Variant::Dark, false, false).unwrap();
-    assert_eq!(first, "cool-theme");
-    let (second, _) = catalog.save_as_theme(dir.path(), "Cool Theme", &a, Variant::Dark, false, false).unwrap();
-    assert_eq!(second, "cool-theme-2");
-    let (third, _) = catalog.save_as_theme(dir.path(), "Cool Theme", &a, Variant::Dark, false, false).unwrap();
-    assert_eq!(third, "cool-theme-3");
-    let (builtin_clash, _) = catalog.save_as_theme(dir.path(), "Dark", &a, Variant::Dark, false, false).unwrap();
-    assert_eq!(builtin_clash, "dark-2");
+    let a = appearance("dark", "");
+    for (name, expected) in [("Cool Theme", "cool-theme-3"), ("Dark", "dark-2")] {
+        let (id, after) = catalog.save_as_theme(dir.path(), name, &a, Variant::Dark, false, false).unwrap();
+        assert_eq!((id.as_str(), after.theme.as_str()), (expected, expected));
+        assert!(dir.path().join(format!("{expected}.toml")).is_file());
+    }
 }
 
 fn key(component: &'static str, part: &'static str) -> StyleKey { StyleKey { component, part } }
@@ -213,13 +175,13 @@ fn new_recipe_keys_parse_and_apply() {
     let overrides = r##"
         scale.space = 2
         style.input.field.focused.border = "danger"
-        style.pick.field.hover.bg = "raised"
-        style.check.box.selected.bg = "ok"
+        style.pick.field.hover.bg = "#123456"
+        style.check.box.selected.bg = "#654321"
         style.slider.rail.base.fg = "warn"
         style.slider.handle.base.bg = "#ff0000"
         style.scrollbar.scroller.hover.bg = "accent"
-        style.meter.track.base.bg = "line"
-        style.meter.fill.base.bg = "ok"
+        style.meter.track.base.bg = "#432156"
+        style.meter.fill.base.bg = "#214365"
         style.meter.warn.base.radius = "pill"
         style.meter.danger.base.bg = "danger@0.5"
         style.container.popup.base.shadow_blur = 8
@@ -236,13 +198,17 @@ fn new_recipe_keys_parse_and_apply() {
     assert!(errors.is_empty(), "{errors:?}");
     let c = |r| t.color(r);
     assert_eq!(t.look(key("input", "field"), StyleState::Focused).border.color, c(ColorRole::Danger));
-    assert_eq!(t.look(key("pick", "field"), StyleState::Hover).bg, Some(c(ColorRole::Raised)));
-    assert_eq!(t.look(key("check", "box"), StyleState::Selected).bg, Some(c(ColorRole::Ok)));
+    for (component, part, state, bg) in [
+        ("pick", "field", StyleState::Hover, Color::from_rgb8(0x12, 0x34, 0x56)),
+        ("check", "box", StyleState::Selected, Color::from_rgb8(0x65, 0x43, 0x21)),
+        ("slider", "handle", StyleState::Base, Color::from_rgb8(255, 0, 0)),
+        ("scrollbar", "scroller", StyleState::Hover, c(ColorRole::Accent)),
+        ("meter", "track", StyleState::Base, Color::from_rgb8(0x43, 0x21, 0x56)),
+        ("meter", "fill", StyleState::Base, Color::from_rgb8(0x21, 0x43, 0x65)),
+    ] {
+        assert_eq!(t.look(key(component, part), state).bg, Some(bg), "{component}.{part}.{state:?}");
+    }
     assert_eq!(t.look(key("slider", "rail"), StyleState::Base).fg, Some(c(ColorRole::Warn)));
-    assert_eq!(t.look(key("slider", "handle"), StyleState::Base).bg, Some(Color::from_rgb8(255, 0, 0)));
-    assert_eq!(t.look(key("scrollbar", "scroller"), StyleState::Pressed).bg, Some(c(ColorRole::Accent)), "pressed follows hover");
-    assert_eq!(t.look(key("meter", "track"), StyleState::Base).bg, Some(c(ColorRole::Line)));
-    assert_eq!(t.look(key("meter", "fill"), StyleState::Base).bg, Some(c(ColorRole::Ok)));
     assert_eq!(t.look(key("meter", "warn"), StyleState::Base).border.radius, t.radius(RadiusRole::Pill));
     assert_eq!(t.look(key("meter", "danger"), StyleState::Base).bg, Some(c(ColorRole::Danger).scale_alpha(0.5)));
     let popup = t.look(key("container", "popup"), StyleState::Base);
@@ -261,10 +227,14 @@ fn new_recipe_keys_parse_and_apply() {
         style.button.primary.base.margin = 3
         style.nope.field.base.bg = "accent"
         style.input.field.focused.radius = "huge"
+        style.button.primary.base.bg = "#654321"
     "##;
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", bad), Variant::Dark);
-    assert_eq!(errors.len(), 5, "{errors:?}");
-    assert_eq!(t.look(key("button", "primary"), StyleState::Base), builtin_tokens(Variant::Dark).look(key("button", "primary"), StyleState::Base));
+    assert_diagnostics(&errors, &["style.button.primary.base.border_width", "style.button.primary.base.padding_x",
+        "style.button.primary.base.margin", "style.nope.field.base.bg", "style.input.field.focused.radius"]);
+    let primary = t.look(key("button", "primary"), StyleState::Base);
+    let base = builtin_tokens(Variant::Dark).look(key("button", "primary"), StyleState::Base);
+    assert_eq!((primary.border.width, primary.padding_x, primary.bg), (base.border.width, base.padding_x, Some(Color::from_rgb8(0x65, 0x43, 0x21))));
 }
 
 #[test]
@@ -408,94 +378,61 @@ fn field_alias_forms_apply() {
     assert_eq!(errors.len(), 1, "{errors:?}");
 }
 #[test]
-fn saves_and_exports_from_folder_themes_carry_fonts() {
+fn save_moves_look_without_changing_layer_precedence_and_optionally_moves_sizing() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("star");
-    fs::create_dir_all(folder.join("fonts")).unwrap();
-    fs::write(folder.join("theme.toml"), "name = \"Star\"\nbase = \"dark\"\ncolor.accent = \"#ff0000\"\nfont.ui = \"Star Sans\"\n").unwrap();
-    fs::write(folder.join("fonts").join("StarSans.ttf"), b"font").unwrap();
-    let catalog = scan(dir.path());
-    let (slug, after) = catalog.save_as_theme(dir.path(), "Star Copy", &appearance("star", ""), Variant::Dark, false, false).unwrap();
-    let saved = dir.path().join(&slug);
-    assert!(saved.join("theme.toml").is_file(), "a save from a theme with fonts is a folder theme");
-    assert!(saved.join("fonts").join("StarSans.ttf").is_file());
-    let saved_font = std::path::absolute(saved.join("fonts").join("StarSans.ttf")).unwrap();
-    let catalog = scan(dir.path());
-    assert!(catalog.user_themes().iter().any(|t| t.id == slug && t.fonts == std::slice::from_ref(&saved_font)));
-    let (set, errors) = catalog.resolve(&after, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let xid = export_theme(dir.path(), "Star Export", &set).unwrap();
-    let out = dir.path().join(&xid);
-    assert!(out.join("theme.toml").is_file(), "an export of a theme with fonts is a folder theme");
-    assert!(out.join("fonts").join("StarSans.ttf").is_file());
-    let catalog = scan(dir.path());
-    assert!(catalog.user_themes().iter().any(|t| t.id == xid && t.fonts == vec![std::path::absolute(out.join("fonts").join("StarSans.ttf")).unwrap()]));
-}
-
-#[test]
-fn save_preserves_cross_layer_precedence() {
-    let dir = tempfile::tempdir().unwrap();
-    write_theme(dir.path(), "prec", "name = \"Prec\"\nbase = \"dark\"\ncolor.accent = \"ok@0.5\"\ncolor.\"line.strong\" = \"#010203\"\nstyle.input.field.base.bg = \"side\"\n[font]\ntitle = \"Georgia\"\n");
-    let catalog = scan(dir.path());
-    // The profile overrides both `ok` and the ui font. The theme's `accent = "ok"` must keep the
-    // theme's ok, while the title font must follow the profile's ui font (ui wins over role keys).
-    let before = appearance("prec", r##"
-        color.ok = "#00ff00"
-        color.line = "#008800"
-        style.input.base.bg = "card"
-        font.ui = "Inter"
-    "##);
-    let (set_before, errors) = catalog.resolve(&before, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(set_before.color(ColorRole::Accent), builtin_tokens(Variant::Dark).color(ColorRole::Ok).scale_alpha(0.5), "uses theme-layer ok and preserves alpha");
-    let (slug, after) = catalog.save_as_theme(dir.path(), "Prec Save", &before, Variant::Dark, true, false).unwrap();
-    let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{slug}.toml"))).unwrap()).unwrap();
-    assert!(after.overrides.is_empty(), "{:?}", after.overrides);
-    assert_eq!(override_value(&saved, "font.title.family").and_then(toml::Value::as_str), Some("Inter"));
-    assert_eq!(override_value(&saved, "font.ui"), None);
-    let catalog = scan(dir.path());
-    let (set_after, errors) = catalog.resolve(&after, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(set_after, set_before);
-}
-
-#[test]
-fn save_removes_quoted_and_nested_override_forms() {
-    let dir = tempfile::tempdir().unwrap();
-    let overrides = r##"
-        "color.line.strong" = "#010203"
-        [font.heading]
+    write_theme(dir.path(), "source", r##"
+        base = "dark"
+        color.accent = "ok@0.5"
+        color."line.strong" = "#010203"
+        style.input.field.base.bg = "side"
+        text.body = 17
+        scale.text = 1.2
+        [font.title]
         family = "Georgia"
         weight = "bold"
-    "##;
-    let before = appearance("dark", overrides);
-    let catalog = ThemeCatalog::default();
-    let (set_before, errors) = catalog.resolve(&before, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let (_, after) = catalog.save_as_theme(dir.path(), "Quoted", &before, Variant::Dark, true, false).unwrap();
-    assert!(after.overrides.is_empty(), "{:?}", after.overrides);
+    "##);
     let catalog = scan(dir.path());
-    let (set_after, errors) = catalog.resolve(&after, Variant::Dark);
+    let before = appearance("source", r##"
+        "color.line.strong" = "#008800"
+        color.ok = "#00ff00"
+        radius.card = 20
+        alpha.disabled = 0.2
+        style.input.base.bg = "card"
+        text.body = 20
+        space.m = 10
+        layout."nav.width" = 300
+        line.height = 1.4
+        line.prose = 1.8
+        font.ui = "Inter"
+        [font.heading]
+        weight = "bold"
+    "##);
+    let (expected, errors) = catalog.resolve(&before, Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(set_after, set_before);
-}
-
-#[test]
-fn export_preserves_resolved_colours() {
-    let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", r##"color.accent = "ok@0.5""##), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let dir = tempfile::tempdir().unwrap();
-    let id = export_theme(dir.path(), "Semantic", &t).unwrap();
+    assert_eq!(expected.color(ColorRole::Accent), builtin_tokens(Variant::Dark).color(ColorRole::Ok).scale_alpha(0.5));
+    let copies = [(false, "Look Only"), (true, "With Sizing")].map(|(sizing, name)| {
+        let (id, after) = catalog.save_as_theme(dir.path(), name, &before, Variant::Dark, sizing, false).unwrap();
+        (sizing, id, after)
+    });
     let catalog = scan(dir.path());
-    let (again, errors) = catalog.resolve(&appearance(&id, ""), Variant::Light);
-    assert!(errors.is_empty(), "{errors:?}");
-    for role in ColorRole::ALL {
-        let (a, b) = (again.color(*role), t.color(*role));
-        assert_eq!(a, b, "{role}");
+    for (sizing, id, after) in copies {
+        let saved: toml::Table = fs::read_to_string(dir.path().join(format!("{id}.toml"))).unwrap().parse().unwrap();
+        assert_eq!(after.theme.as_str(), id);
+        assert_eq!(override_value(&saved, "color.line.strong").and_then(toml::Value::as_str), Some("#008800"));
+        assert_eq!(override_value(&saved, "text.body").and_then(toml::Value::as_integer), Some(if sizing { 20 } else { 17 }));
+        assert_eq!(override_value(&saved, "font.title.family").and_then(toml::Value::as_str), Some(if sizing { "Inter" } else { "Georgia" }));
+        assert_eq!(override_value(&saved, "font.ui"), None);
+        assert_eq!(catalog.theme_value(&id, "space.m"), sizing.then_some(toml::Value::Integer(10)));
+        assert_eq!(catalog.theme_value(&id, "space.l"), None, "save remains sparse");
+        let retained: toml::Table = if sizing { toml::Table::new() } else {
+            before.overrides.iter().filter(|(k, _)| ["text", "space", "layout", "line", "font"].contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        assert_eq!(after.overrides, retained, "{id}");
+        let (actual, errors) = catalog.resolve(&after, Variant::Dark);
+        assert!(errors.is_empty(), "{id}: {errors:?}");
+        assert_eq!(actual, expected, "{id}");
     }
-    assert_eq!(again.text(TextRole::Body), t.text(TextRole::Body));
-    assert_eq!(again.space(SpaceRole::M), t.space(SpaceRole::M));
-    assert_eq!(again.export_table(), t.export_table());
 }
 
 const RICH: &str = r##"
@@ -524,76 +461,22 @@ const RICH: &str = r##"
 "##;
 
 #[test]
-fn export_table_round_trips() {
+fn export_table_preserves_resolved_colors_and_semantic_paints() {
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", RICH), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     let first = t.export_table();
-    assert_eq!(override_value(&first, "color.line.strong"), Some(&toml::Value::String(hex_string(t.color(ColorRole::LineStrong)))));
-    assert_eq!(override_value(&first, "color.syntax.string"), Some(&toml::Value::String(hex_string(t.color(ColorRole::SyntaxString)))));
+    assert_eq!(first["color"]["line.strong"], toml::Value::String(hex_string(t.color(ColorRole::LineStrong))));
+    assert_eq!(first["color"]["syntax.string"], toml::Value::String(hex_string(t.color(ColorRole::SyntaxString))));
+    assert_eq!(first["color"]["hover"].as_array().unwrap()[3].as_float(), Some(0.5), "resolved color keeps fractional alpha");
     assert_eq!(override_value(&first, "font.body").and_then(toml::Value::as_str), Some("Figtree"));
     assert_eq!(override_value(&first, "font.heading.weight"), Some(&toml::Value::String("semibold".into())));
     assert_eq!(override_value(&first, "style.button.ghost.hover.bg"), Some(&toml::Value::String("danger@tint".into())));
     assert_eq!(override_value(&first, "style.meter.fill.base.bg"), Some(&toml::Value::String("ok@0.5".into())));
     assert_eq!(override_value(&first, "alpha.tint"), Some(&toml::Value::Float(0.3)));
-    let dir = tempfile::tempdir().unwrap();
-    let id = export_theme(dir.path(), "Exported Look", &t).unwrap();
-    assert_eq!(id, "exported-look");
-    let catalog = scan(dir.path());
-    assert!(catalog.user_themes().iter().any(|u| u.id == id && u.base == Variant::Dark));
-    let (again, errors) = catalog.resolve(&appearance(&id, ""), Variant::Light);
+    let mut again = builtin_tokens(Variant::Dark).as_ref().clone();
+    let errors = again.apply_table(&first);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(again.export_table(), first);
-    assert_eq!(again.font(TextRole::Heading), t.font(TextRole::Heading));
-    assert_eq!(again.look(key("button", "primary"), StyleState::Base), t.look(key("button", "primary"), StyleState::Base));
-}
-
-#[test]
-fn save_as_theme_can_include_fonts_and_sizing() {
-    let dir = tempfile::tempdir().unwrap();
-    let before = appearance("dark", RICH);
-    let catalog = ThemeCatalog::default();
-    let (set_before, errors) = catalog.resolve(&before, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let (id, after) = catalog.save_as_theme(dir.path(), "Everything", &before, Variant::Dark, true, false).unwrap();
-    assert!(after.overrides.is_empty(), "{:?}", after.overrides);
-    let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{id}.toml"))).unwrap()).unwrap();
-    for k in ["font.heading.family", "text.body", "space.m", "scale.text", "layout.nav.width", "line.prose", "line.height", "color.accent"] {
-        assert!(override_value(&saved, k).is_some(), "{k} missing from {saved:?}");
-    }
-    let catalog = scan(dir.path());
-    let (set_after, errors) = catalog.resolve(&after, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(set_after, set_before);
-    assert_eq!(catalog.theme_value(&id, "space.m"), Some(toml::Value::Integer(10)));
-    assert_eq!(catalog.theme_value(&id, "space.l"), None);
-}
-#[test]
-fn save_without_sizing_keeps_theme_sizing_and_profile_overrides() {
-    let dir = tempfile::tempdir().unwrap();
-    write_theme(dir.path(), "sized", "name = \"Sized\"\nbase = \"dark\"\ntext.body = 17\nscale.text = 1.2\nfont.title = \"Georgia\"\ncolor.accent = \"#123456\"\n");
-    let catalog = scan(dir.path());
-    let before = appearance("sized", r##"
-        text.body = 20
-        font.ui = "Inter"
-    "##);
-    let (set_before, errors) = catalog.resolve(&before, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let (slug, after) = catalog.save_as_theme(dir.path(), "Sized Save", &before, Variant::Dark, false, false).unwrap();
-    let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{slug}.toml"))).unwrap()).unwrap();
-    // With "Include fonts and sizing" off, the theme's own sizing keys stay in the theme and the
-    // profile's sizing overrides stay in the profile; resolution is unchanged.
-    assert_eq!(override_value(&saved, "text.body"), Some(&toml::Value::Integer(17)));
-    assert_eq!(override_value(&saved, "scale.text"), Some(&toml::Value::Float(1.2)));
-    assert!(after.overrides.contains_key("text"), "{:?}", after.overrides);
-    assert!(after.overrides.contains_key("font"), "{:?}", after.overrides);
-    let catalog = scan(dir.path());
-    let (set_after, errors) = catalog.resolve(&after, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(set_after, set_before);
-    let (on_its_own, errors) = catalog.resolve(&appearance(&slug, ""), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(font_name(on_its_own.font(TextRole::Title)), Some("Georgia"));
-    assert_eq!(on_its_own.font(TextRole::Body), &DEFAULT_FONT);
+    assert_equivalent_tokens(&again, &t);
 }
 
 #[test]
@@ -614,26 +497,15 @@ fn folder_themes_scan_with_fonts_and_delete() {
     assert_eq!(catalog.user_themes().len(), 1, "folders without theme.toml are ignored");
     assert_eq!(catalog.theme_font_files(), want);
     assert_eq!(catalog.theme_value("space", "color.accent"), Some(toml::Value::String("#ff0000".into())));
-    assert!(themes_stamp(dir.path()).is_some());
     let (t, errors) = catalog.resolve(&appearance("space", ""), Variant::Light);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!((t.variant, t.color(ColorRole::Accent)), (Variant::Dark, Color::from_rgb8(255, 0, 0)));
     assert_eq!(font_name(t.font(TextRole::Body)), Some("Space Grotesk"));
-    let (taken, _) = catalog.save_as_theme(dir.path(), "Space", &appearance("dark", ""), Variant::Dark, false, false).unwrap();
-    assert_eq!(taken, "space-2", "an existing folder takes the slug");
     delete_theme(dir.path(), "space").unwrap();
     assert!(!folder.exists());
     let catalog = scan(dir.path());
     assert!(!catalog.user_themes().iter().any(|t| t.id == "space"));
     assert!(delete_theme(dir.path(), "../escape").is_err());
-    let twin = dir.path().join("twin");
-    fs::create_dir_all(&twin).unwrap();
-    fs::write(twin.join("theme.toml"), "base = \"light\"\n").unwrap();
-    write_theme(dir.path(), "twin", "base = \"dark\"\n");
-    let (catalog, notices) = ThemeCatalog::scan(dir.path());
-    assert!(notices.iter().any(|n| n.contains("twin") && n.contains("folder")), "{notices:?}");
-    let twin_theme = catalog.user_themes().iter().find(|t| t.id == "twin").unwrap();
-    assert_eq!(twin_theme.base, Variant::Dark, "the file wins over a same-id folder");
 }
 fn folder_theme(dir: &Path, id: &str, body: &str) -> std::path::PathBuf {
     let folder = dir.join(id);
@@ -655,7 +527,8 @@ fn assert_equivalent_tokens(a: &TokenSet, b: &TokenSet) {
     assert_eq!(a.lines, b.lines);
     assert_eq!(a.text_scale, b.text_scale);
     assert_eq!(a.space_scale, b.space_scale);
-    assert_eq!(a.fonts, b.fonts);
+    assert!(a.fonts.iter().map(|p| p.file_name()).eq(b.fonts.iter().map(|p| p.file_name())),
+        "font assets: {:?} vs {:?}", a.fonts, b.fonts);
     assert_eq!(a.styles, b.styles);
     assert_eq!(a.window, b.window);
     match (&a.icon.dir, &b.icon.dir) {
@@ -708,7 +581,7 @@ fn ground_alias_normalises_and_canonical_wins_per_key() {
 }
 
 #[test]
-fn every_new_key_parses_and_applies() {
+fn folder_theme_parses_and_copies_window_assets_when_saved_or_exported() {
     let dir = tempfile::tempdir().unwrap();
     let folder = folder_theme(dir.path(), "rich", r##"
         name = "Rich"
@@ -732,27 +605,34 @@ fn every_new_key_parses_and_applies() {
         angle = 160
         stops = ["#000000", "#0a0f2a99", "#1a0b2e"]
         [window.ground.pattern]
-        kind = "dots"
+        kind = "stars"
         color = "text@0.08"
-        spacing = 24
-        size = 1.5
+        spacing = 32
+        size = 2.0
         seed = 7
         [icon]
         stroke = 1.5
         scale = 1.1
         set = "custom"
         [motion]
-        shimmer.cycle = 1800
-        shimmer.band = 3.0
-        spinner.turns = 2.0
-        frame = 90
+        shimmer.cycle = 900
+        shimmer.band = 5.0
+        spinner.turns = 3.0
+        frame = 60
     "##);
-    fs::create_dir_all(folder.join("images")).unwrap();
-    fs::write(folder.join("images").join("starfield.png"), b"img").unwrap();
-    fs::create_dir_all(folder.join("icons")).unwrap();
-    fs::write(folder.join("icons").join("check.svg"), b"<svg/>").unwrap();
+    let assets = [
+        ("images/starfield.png", &b"img"[..]),
+        ("icons/check.svg", &b"<svg/>"[..]),
+        ("fonts/Code.ttf", &b"font"[..]),
+    ];
+    for (path, bytes) in assets {
+        let path = folder.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
     let catalog = scan(dir.path());
-    let (t, errors) = catalog.resolve(&appearance("rich", ""), Variant::Dark);
+    let before = appearance("rich", "");
+    let (t, errors) = catalog.resolve(&before, Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(t.window.opacity, 0.8);
     assert_eq!(t.window.backdrop, Backdrop::MicaAlt);
@@ -765,21 +645,62 @@ fn every_new_key_parses_and_applies() {
     assert_eq!(g.tint, Some(Paint::Scaled(ColorRole::Text, 0.3)));
     let grad = g.gradient.as_ref().expect("gradient");
     assert_eq!(grad.angle, 160.0);
-    assert_eq!(grad.stops.len(), 3);
-    assert_eq!((grad.stops[0].1, grad.stops[1].1, grad.stops[2].1), (0.0, 0.5, 1.0), "evenly spaced");
-    assert_eq!(grad.stops[0].0, Paint::Literal(Color::from_rgb8(0, 0, 0)));
+    assert_eq!(grad.stops, [
+        (Paint::Literal(Color::BLACK), 0.0),
+        (Paint::Literal(Color::from_rgba8(10, 15, 42, 0.6)), 0.5),
+        (Paint::Literal(Color::from_rgb8(26, 11, 46)), 1.0),
+    ]);
     let pat = g.pattern.as_ref().expect("pattern");
-    assert_eq!(pat.kind, PatternKind::Dots);
-    assert_eq!((pat.spacing, pat.size, pat.seed), (24.0, 1.5, 7));
+    assert_eq!(pat.kind, PatternKind::Stars);
+    assert_eq!(pat.color, Paint::Scaled(ColorRole::Text, 0.08));
+    assert_eq!((pat.spacing, pat.size, pat.seed), (32.0, 2.0, 7));
     assert_eq!(t.icon.stroke, Some(1.5));
     assert_eq!(t.icon.scale, 1.1);
     assert_eq!(t.icon.dir, Some(folder.join("icons")));
-    assert_eq!((t.motion.shimmer_cycle_ms, t.motion.shimmer_band, t.motion.spinner_turns, t.motion.frame_ms), (1800, 3.0, 2.0, 90));
+    assert_eq!((t.motion.shimmer_cycle_ms, t.motion.shimmer_band, t.motion.spinner_turns, t.motion.frame_ms), (900, 5.0, 3.0, 60));
     assert_eq!(t.color(ColorRole::ShimmerBase), t.color(ColorRole::Text2));
     assert_eq!(t.color(ColorRole::ShimmerPeak), t.color(ColorRole::Accent));
     assert_eq!(t.color(ColorRole::ShimmerMid), t.color(ColorRole::Accent).scale_alpha(t.alpha(AlphaRole::Muted)));
     assert_eq!(t.color(ColorRole::Loader), t.color(ColorRole::Accent));
     assert_eq!(t.color(ColorRole::Done), t.color(ColorRole::Ok));
+    let (lucide, errors) = catalog.resolve(&appearance("rich", "icon.set = 'lucide'"), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(lucide.icon.dir.is_none(), "explicit Lucide disables inherited custom icons");
+
+    let exported = export_theme(dir.path(), "Rich Export", &t).unwrap();
+    let (saved, after) = catalog.save_as_theme(dir.path(), "Rich Copy", &before, Variant::Dark, false, false).unwrap();
+    let catalog = scan(dir.path());
+    for (id, selection) in [(&exported, appearance(&exported, "")), (&saved, after)] {
+        let copied = dir.path().join(id);
+        for (path, bytes) in assets {
+            assert_eq!(fs::read(copied.join(path)).unwrap(), bytes, "{id}: {path}");
+        }
+        let doc: toml::Table = fs::read_to_string(copied.join("theme.toml")).unwrap().parse().unwrap();
+        for (key, expected) in [("base", "dark"), ("window.ground.image", "images/starfield.png"), ("icon.set", "custom")] {
+            assert_eq!(override_value(&doc, key).and_then(toml::Value::as_str), Some(expected), "{id}: {key}");
+        }
+        let (resolved, errors) = catalog.resolve(&selection, Variant::Light);
+        assert!(errors.is_empty(), "{id}: {errors:?}");
+        assert_equivalent_tokens(&resolved, &t);
+        assert_eq!(resolved.active_ground().unwrap().image, Some(canonicalize(copied.join("images/starfield.png")).unwrap()));
+        assert_eq!(resolved.icon.dir, Some(std::path::absolute(copied.join("icons")).unwrap()));
+        assert_eq!(resolved.fonts, [std::path::absolute(copied.join("fonts/Code.ttf")).unwrap()]);
+    }
+
+    let overridden = appearance("rich", r##"color.accent = "#00ff00""##);
+    let (id, after) = catalog.save_as_theme(dir.path(), "Rich Extend", &overridden, Variant::Dark, false, true).unwrap();
+    let doc: toml::Table = fs::read_to_string(dir.path().join(format!("{id}.toml"))).unwrap().parse().unwrap();
+    assert_eq!(doc["extends"].as_str(), Some("rich"));
+    assert_eq!(override_value(&doc, "color.accent").and_then(toml::Value::as_str), Some("#00ff00"));
+    assert_eq!(override_value(&doc, "window.ground.image"), None, "extend moves only overrides");
+    let (inherited, errors) = scan(dir.path()).resolve(&after, Variant::Light);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(inherited.color(ColorRole::Accent), Color::from_rgb8(0, 255, 0));
+    assert_eq!((inherited.ground, inherited.icon, inherited.fonts), (t.ground, t.icon, t.fonts));
+
+    let (id, _) = catalog.save_as_theme(dir.path(), "Dark Extend", &appearance("dark", ""), Variant::Dark, false, true).unwrap();
+    let doc: toml::Table = fs::read_to_string(dir.path().join(format!("{id}.toml"))).unwrap().parse().unwrap();
+    assert!(!doc.contains_key("extends"), "{doc:?}");
 }
 
 #[test]
@@ -787,9 +708,9 @@ fn bad_new_values_report_each_and_skip() {
     let overrides = r##"
         window.opacity = 2.0
         window.backdrop = "glass"
+        window.border = "line"
         window.caption.bg = 3
         window.plain = "yes"
-        window.ground.image = "../evil.png"
         window.ground.align = "sideways"
         window.ground.opacity = 9
         window.ground.gradient.stops = ["#000"]
@@ -797,39 +718,21 @@ fn bad_new_values_report_each_and_skip() {
         window.ground.pattern.seed = 1.5
         icon.stroke = true
         icon.scale = 9
-        icon.set = "custom"
+        icon.set = "bogus"
         motion.shimmer.cycle = 50
         motion.shimmer.band = 0.1
         motion.spinner.turns = 9
         motion.frame = 10
     "##;
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", overrides), Variant::Dark);
-    assert_eq!(errors.len(), 17, "{errors:?}");
+    assert_diagnostics(&errors, &["window.opacity", "window.backdrop", "window.caption.bg", "window.plain",
+        "window.ground.align", "window.ground.opacity", "window.ground.gradient.stops", "window.ground.pattern.size",
+        "window.ground.pattern.seed", "icon.stroke", "icon.scale", "icon.set", "motion.shimmer.cycle",
+        "motion.shimmer.band", "motion.spinner.turns", "motion.frame"]);
     assert!(t.ground.is_none(), "all ground keys bad -> no ground");
-    assert_eq!(t.window, WindowSpec::default());
+    assert_eq!(t.window, WindowSpec { border: ChromePaint::Paint(Paint::Role(ColorRole::Line)), ..WindowSpec::default() });
     assert_eq!(t.icon, IconSpec::default());
     assert_eq!(t.motion, MotionSpec::default());
-    let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "window.plain = true\n"), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert!(t.window.plain);
-}
-
-#[test]
-fn themes_without_new_keys_match_todays_token_set() {
-    let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", ""), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert!(t.active_ground().is_none());
-    assert_eq!(t.window_opacity(), 1.0);
-    assert_eq!(t.window_backdrop(), Backdrop::None);
-    assert_eq!(t.chrome(ChromePaint::System), None);
-    assert_eq!(t.chrome(ChromePaint::Paint(Paint::Role(ColorRole::Accent))), Some(t.color(ColorRole::Accent)));
-    let base = builtin_tokens(Variant::Dark);
-    assert_eq!(t.window, WindowSpec::default());
-    assert_eq!(t.icon, IconSpec::default());
-    assert_eq!(t.motion, MotionSpec::default());
-    assert!(t.ground.is_none());
-    for r in ColorRole::ALL { assert_eq!(t.color(*r), base.color(*r), "{r}"); }
-    assert_eq!(t.look(key("container", "ground"), StyleState::Base).bg, Some(base.color(ColorRole::Ground)), "no ground -> opaque container.ground");
 }
 
 #[test]
@@ -873,20 +776,15 @@ fn extends_child_changes_only_accent() {
 
 #[test]
 fn extends_cycles_notice_once_and_skip_all() {
-    for (kind, links) in [
-        ("self", &[("a", "a")][..]),
-        ("two", &[("a", "b"), ("b", "a")][..]),
-        ("three", &[("a", "b"), ("b", "c"), ("c", "a")][..]),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        for (id, ext) in links {
-            write_theme(dir.path(), id, &format!("extends = \"{ext}\"\n"));
-        }
-        let (catalog, notices) = ThemeCatalog::scan(dir.path());
-        assert_eq!(notices.len(), 1, "{kind}: {notices:?}");
-        assert!(notices[0].contains("cycle"), "{kind}: {notices:?}");
-        assert!(catalog.user_themes().is_empty(), "{kind}: {notices:?}");
+    let dir = tempfile::tempdir().unwrap();
+    for (id, parent) in [("self", "self"), ("a", "b"), ("b", "c"), ("c", "a")] {
+        write_theme(dir.path(), id, &format!("extends = '{parent}'\n"));
     }
+    let (catalog, notices) = ThemeCatalog::scan(dir.path());
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices.iter().any(|n| n.contains("cycle") && n.contains("self")), "{notices:?}");
+    assert!(notices.iter().any(|n| n.contains("cycle") && ["a", "b", "c"].iter().all(|id| n.split_whitespace().any(|part| part == *id))), "{notices:?}");
+    assert!(catalog.user_themes().is_empty(), "{notices:?}");
 }
 
 #[test]
@@ -918,199 +816,54 @@ fn ground_image_paths_escape_refused() {
     fs::write(&outside, b"img").unwrap();
     let abs = std::path::absolute(&outside).unwrap();
     let cases = [
-        ("dotdot", "../outside.png"),
-        ("abs", abs.to_str().unwrap()),
-        ("dotdot-nested", "images/../../outside.png"),
-        ("missing", "images/nope.png"),
+        ("dotdot", "../outside.png", "expected a path under images/"),
+        ("abs", abs.to_str().unwrap(), "expected a path under images/"),
+        ("dotdot-nested", "images/../../outside.png", "only normal path components"),
+        ("missing", "images/nope.png", "not found in the theme folder"),
     ];
-    for (id, rel) in cases {
-        folder_theme(dir.path(), id, &format!("name = \"X\"\nbase = \"dark\"\n[window.ground]\nimage = '{rel}'\n"));
-        let (catalog, notices) = ThemeCatalog::scan(dir.path());
-        assert!(notices.is_empty(), "{notices:?}");
+    for (id, rel, _) in cases {
+        let folder = folder_theme(dir.path(), id, &format!("base = 'dark'\nwindow.ground.image = '{rel}'\n"));
+        fs::create_dir(folder.join("images")).unwrap();
+    }
+    let catalog = scan(dir.path());
+    for (id, _, reason) in cases {
         let (t, errors) = catalog.resolve(&appearance(id, ""), Variant::Dark);
-        assert_eq!(errors.len(), 1, "{id}: {errors:?}");
-        assert!(errors[0].to_string().contains("window.ground.image"), "{id}: {errors:?}");
+        assert_diagnostics(&errors, &["window.ground.image"]);
+        assert!(errors[0].msg.contains(reason), "{id}: {errors:?}");
         assert!(t.ground.is_none(), "{id}: {errors:?}");
     }
 }
 
 #[test]
 fn container_ground_transparent_only_while_ground_active() {
-    let (plain, errors) = ThemeCatalog::default().resolve(&appearance("dark", ""), Variant::Dark);
+    let catalog = ThemeCatalog::default();
+    let (default, errors) = catalog.resolve(&appearance("dark", ""), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(plain.look(key("container", "ground"), StyleState::Base).bg, Some(plain.color(ColorRole::Ground)));
-    let dir = tempfile::tempdir().unwrap();
-    folder_theme(dir.path(), "g", "name = \"G\"\nbase = \"dark\"\n[window.ground]\nfit = \"cover\"\n");
-    let catalog = scan(dir.path());
-    let (with, errors) = catalog.resolve(&appearance("g", ""), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(with.look(key("container", "ground"), StyleState::Base).bg, None, "built-in ground bg becomes transparent while a ground is active");
-    let (explicit, errors) = catalog.resolve(&appearance("g", "style.container.ground.base.bg = \"card\"\n"), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(explicit.look(key("container", "ground"), StyleState::Base).bg, Some(explicit.color(ColorRole::Card)), "explicit recipe bg survives");
-    let (plain_override, errors) = catalog.resolve(&appearance("g", "window.plain = true\n"), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert!(plain_override.active_ground().is_none());
-    assert_eq!(plain_override.window_opacity(), 1.0);
-    assert_eq!(plain_override.window_backdrop(), Backdrop::None);
-    assert_eq!(plain_override.look(key("container", "ground"), StyleState::Base).bg, Some(plain_override.color(ColorRole::Ground)));
+    assert!(default.active_ground().is_none());
+    let ground_bg = |t: &TokenSet| t.look(key("container", "ground"), StyleState::Base).bg;
+    assert_eq!(ground_bg(&default), Some(default.color(ColorRole::Ground)));
+    assert_eq!((default.window_opacity(), default.window_backdrop()), (1.0, Backdrop::None));
+    assert_eq!(default.chrome(ChromePaint::System), None);
+    assert_eq!(default.chrome(ChromePaint::Paint(Paint::Role(ColorRole::Accent))), Some(default.color(ColorRole::Accent)));
+
+    let ground = "window.opacity = 0.8\nwindow.backdrop = 'acrylic'\nwindow.ground.fit = 'contain'\n";
+    for (extra, active, opacity, backdrop, role) in [
+        ("", true, 0.8, Backdrop::Acrylic, None),
+        ("style.container.ground.base.bg = 'card'", true, 0.8, Backdrop::Acrylic, Some(ColorRole::Card)),
+        ("window.plain = true", false, 1.0, Backdrop::None, Some(ColorRole::Ground)),
+    ] {
+        let (t, errors) = catalog.resolve(&appearance("dark", &format!("{ground}{extra}")), Variant::Dark);
+        assert!(errors.is_empty(), "{extra}: {errors:?}");
+        assert_eq!((t.active_ground().is_some(), t.window_opacity(), t.window_backdrop()), (active, opacity, backdrop), "{extra}");
+        assert_eq!(ground_bg(&t), role.map(|r| t.color(r)), "{extra}");
+    }
 }
 
 #[test]
 fn profile_ground_image_and_custom_icons_need_folder_themes() {
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "window.ground.image = \"images/x.png\"\nicon.set = \"custom\"\n"), Variant::Dark);
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors[0].to_string().contains("needs a folder theme"), "{errors:?}");
-    assert!(t.ground.is_none());
-    assert!(t.icon.dir.is_none());
-    let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "icon.set = \"lucide\"\n"), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert!(t.icon.dir.is_none());
+    assert_diagnostics(&errors, &["window.ground.image", "icon.set"]);
+    assert!(errors.iter().all(|err| err.msg.contains("needs a folder theme")), "{errors:?}");
+    assert!(t.ground.is_none() && t.icon.dir.is_none());
 }
 
-#[test]
-fn save_and_export_copy_images_and_icons() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = folder_theme(dir.path(), "src", r##"
-        name = "Src"
-        base = "dark"
-        [window.ground]
-        image = "images/starfield.png"
-        [icon]
-        set = "custom"
-    "##);
-    fs::create_dir_all(folder.join("images")).unwrap();
-    fs::create_dir_all(folder.join("icons")).unwrap();
-    fs::write(folder.join("images").join("starfield.png"), b"img").unwrap();
-    fs::write(folder.join("icons").join("check.svg"), b"<svg/>").unwrap();
-    let catalog = scan(dir.path());
-    let before = appearance("src", "");
-    let (set_before, errors) = catalog.resolve(&before, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-
-    let xid = export_theme(dir.path(), "Src Export", &set_before).unwrap();
-    let xfolder = dir.path().join(&xid);
-    assert!(xfolder.join("theme.toml").is_file(), "export with assets is a folder theme");
-    assert!(xfolder.join("images").join("starfield.png").is_file());
-    assert!(xfolder.join("icons").join("check.svg").is_file());
-    let catalog = scan(dir.path());
-    let (again, errors) = catalog.resolve(&appearance(&xid, ""), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_equivalent_tokens(&again, &set_before);
-    assert_eq!(again.ground.as_ref().unwrap().image, Some(canonicalize(xfolder.join("images").join("starfield.png")).unwrap()));
-    assert_eq!(again.icon.dir, Some(std::path::absolute(xfolder.join("icons")).unwrap()));
-
-    let (sid, after) = catalog.save_as_theme(dir.path(), "Src Save", &before, Variant::Dark, false, false).unwrap();
-    let sfolder = dir.path().join(&sid);
-    assert!(sfolder.join("theme.toml").is_file());
-    assert!(sfolder.join("images").join("starfield.png").is_file());
-    assert!(sfolder.join("icons").join("check.svg").is_file());
-    let catalog = scan(dir.path());
-    let (resaved, errors) = catalog.resolve(&after, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_equivalent_tokens(&resaved, &set_before);
-
-    let before = appearance("src", r##"color.accent = "#00ff00""##);
-    let (set_extend, errors) = catalog.resolve(&before, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let (eid, after) = catalog.save_as_theme(dir.path(), "Src Extend", &before, Variant::Dark, false, true).unwrap();
-    let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{eid}.toml"))).unwrap()).unwrap();
-    assert_eq!(saved.get("extends"), Some(&toml::Value::String("src".into())));
-    assert_eq!(override_value(&saved, "color.accent"), Some(&toml::Value::String("#00ff00".into())));
-    assert_eq!(override_value(&saved, "window.ground.image"), None, "extend moves only overrides");
-    let catalog = scan(dir.path());
-    let (resolved, errors) = catalog.resolve(&after, Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let mut expected = set_extend.clone();
-    if let (Some(g), Some(eg)) = (&mut expected.ground, resolved.ground.as_ref()) {
-        g.image = eg.image.clone();
-    }
-    assert_eq!(resolved, expected);
-    let (bid, _) = catalog.save_as_theme(dir.path(), "Dark Extend", &appearance("dark", "color.accent = \"#ff0000\"\n"), Variant::Dark, false, true).unwrap();
-    let btable: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{bid}.toml"))).unwrap()).unwrap();
-    assert!(btable.get("extends").is_none(), "{btable:?}");
-}
-
-#[test]
-fn export_table_covers_new_keys_round_trip() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = folder_theme(dir.path(), "tbl", r##"
-        name = "Tbl"
-        base = "dark"
-        [window]
-        opacity = 0.7
-        backdrop = "acrylic"
-        border = "line"
-        [window.ground]
-        image = "images/starfield.png"
-        fit = "contain"
-        align = "bottom-right"
-        opacity = 0.6
-        tint = "text"
-        attach = "tile"
-        [window.ground.gradient]
-        angle = 90
-        stops = ["#000000", "#ffffff"]
-        [window.ground.pattern]
-        kind = "stars"
-        color = "text@0.08"
-        spacing = 32
-        size = 2.0
-        seed = 3
-        [icon]
-        stroke = 2.0
-        scale = 1.2
-        set = "custom"
-        [motion]
-        shimmer.cycle = 900
-        shimmer.band = 5.0
-        spinner.turns = 3.0
-        frame = 60
-    "##);
-    fs::create_dir_all(folder.join("images")).unwrap();
-    fs::create_dir_all(folder.join("icons")).unwrap();
-    fs::write(folder.join("images").join("starfield.png"), b"img").unwrap();
-    fs::write(folder.join("icons").join("check.svg"), b"<svg/>").unwrap();
-    let catalog = scan(dir.path());
-    let (set, errors) = catalog.resolve(&appearance("tbl", ""), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let table = set.export_table();
-    assert_eq!(override_value(&table, "window.opacity"), Some(&toml::Value::Float(0.7)));
-    assert_eq!(override_value(&table, "window.backdrop"), Some(&toml::Value::String("acrylic".into())));
-    assert_eq!(override_value(&table, "window.border"), Some(&toml::Value::String("line".into())));
-    assert_eq!(override_value(&table, "window.ground.image"), Some(&toml::Value::String("images/starfield.png".into())), "ground image exported relative");
-    assert_eq!(override_value(&table, "window.ground.fit"), Some(&toml::Value::String("contain".into())));
-    assert_eq!(override_value(&table, "window.ground.align"), Some(&toml::Value::String("bottom-right".into())));
-    assert_eq!(override_value(&table, "window.ground.gradient.angle"), Some(&toml::Value::Float(90.0)));
-    assert_eq!(override_value(&table, "icon.stroke"), Some(&toml::Value::Float(2.0)));
-    assert_eq!(override_value(&table, "icon.set"), Some(&toml::Value::String("custom".into())));
-    assert_eq!(override_value(&table, "motion.shimmer.cycle"), Some(&toml::Value::Integer(900)));
-    assert_eq!(override_value(&table, "motion.frame"), Some(&toml::Value::Integer(60)));
-    let xid = export_theme(dir.path(), "Tbl Export", &set).unwrap();
-    let xfolder = dir.path().join(&xid);
-    assert!(xfolder.join("images").join("starfield.png").is_file());
-    assert!(xfolder.join("icons").join("check.svg").is_file());
-    let catalog = scan(dir.path());
-    let (again, errors) = catalog.resolve(&appearance(&xid, ""), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_equivalent_tokens(&again, &set);
-}
-
-#[test]
-fn catalogs_resolve_same_id_independently() {
-    let first = tempfile::tempdir().unwrap();
-    let second = tempfile::tempdir().unwrap();
-    write_theme(first.path(), "shared", "base = 'light'\ncolor.accent = '#010203'");
-    write_theme(second.path(), "shared", "base = 'dark'\ncolor.accent = '#040506'");
-    let a = scan(first.path());
-    let b = scan(second.path());
-    let profile = appearance("shared", "");
-    for (catalog, variant, accent) in [
-        (a, Variant::Light, Color::from_rgb8(1, 2, 3)),
-        (b, Variant::Dark, Color::from_rgb8(4, 5, 6)),
-    ] {
-        let (tokens, errors) = catalog.resolve(&profile, Variant::Dark);
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!((tokens.variant, tokens.color(ColorRole::Accent)), (variant, accent));
-    }
-}

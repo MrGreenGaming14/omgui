@@ -78,16 +78,20 @@ test('a patch adding work to an earlier group preserves the viewport record; rem
 });
 
 test('keyboard navigation crosses mounted windows and reaches both ends of the timeline', () => {
-  const tree = buildActivityTree(Array.from({length: 101}, (_, i) => row(i + 1, 'turn')));
-  const initial = activityWindow(tree.entries.length, 0, 10);
-  const first = tree.entries[0];
-  const last = moveActivityFocus(tree, first, 'End')!;
-  assert.equal(last.row.id, '101');
+  const tree = buildActivityTree(Array.from({length: 16}, (_, i) => row(i + 1, 'turn')));
+  const initial = activityWindow(tree.entries.length, 0, 3);
+  assert.equal(initial.start, 0);
+  assert.ok(initial.end > 0 && initial.end < tree.entries.length);
+  const boundary = tree.entries[initial.end - 1];
+  const next = moveActivityFocus(tree, boundary, 'ArrowDown')!;
+  assert.equal(next.index, initial.end, 'ArrowDown moves beyond the mounted rows');
+  assert.equal(moveActivityFocus(tree, next, 'ArrowUp')?.row.id, boundary.row.id);
+
+  const last = moveActivityFocus(tree, next, 'End')!;
+  assert.equal(last.row.id, '16');
+  assert.equal(moveActivityFocus(tree, last, 'ArrowDown')?.row.id, '16');
   assert.equal(moveActivityFocus(tree, last, 'Home')?.row.id, '1');
-  assert.equal(moveActivityFocus(tree, last, 'ArrowUp')?.row.id, '100');
-  assert.equal(moveActivityFocus(tree, last, 'ArrowDown')?.row.id, '101');
-  assert.ok(last.index >= initial.end, 'End reaches beyond the initially mounted rows');
-  const final = activityWindow(tree.entries.length, last.index - 9, 10);
+  const final = activityWindow(tree.entries.length, last.index - 2, 3);
   assert.ok(final.start <= last.index && last.index < final.end);
   const largeViewport = activityWindow(10_000, 5000, 1000);
   assert.ok(largeViewport.start <= 5000 && largeViewport.end > 5000);

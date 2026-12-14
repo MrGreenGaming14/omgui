@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import type {DeliveryOutcome, SendOutcome} from '../shared/api';
+import type {DeliveryOutcome, OmguiApi, SendOutcome} from '../shared/api';
 import {createDraftStore} from './draftStore';
 import {emptyDraft} from './promptDraft';
 import {createSessionOperations} from './sessionOperations';
@@ -20,8 +20,10 @@ function delivery() {
   const submitted = {...emptyDraft, text: 'first'};
   drafts.setDraft('a', submitted);
   const calls: string[] = [];
+  const requests: Parameters<OmguiApi['send']>[] = [];
   const api = {
-    async send(): Promise<SendOutcome> {
+    async send(...request: Parameters<OmguiApi['send']>): Promise<SendOutcome> {
+      requests.push(request);
       calls.push('send');
       return {state: 'queued', receipt: 'ticket', rowId: 'row'};
     },
@@ -36,7 +38,7 @@ function delivery() {
   };
   const store = createSessionOperations({api, drafts, navigation, transcripts: {getSnapshot: () => ({id: null})},
     focusEditor: () => calls.push('focus'), invalidateHistory: () => calls.push('refresh')});
-  return {api, store, drafts, submitted, calls, navigation, receipt, queued: queued.promise};
+  return {api, store, drafts, submitted, calls, requests, navigation, receipt, queued: queued.promise};
 }
 
 test('a deleted session drains its receipt without restoring a late rejected draft', async () => {
@@ -58,21 +60,25 @@ test('editing a queued message restores once and never focuses a different sessi
   await store.withdrawQueued('a', 'row', 'edit');
   await store.withdrawQueued('a', 'row', 'cancel');
   navigation.current++;
+  drafts.setDraft('a', {...emptyDraft, text: 'typed while queued'});
   receipt.resolve({state: 'withdrawn'});
   assert.match(String(await sending), /withdrawn/);
-  assert.deepEqual(calls, ['send', 'a:ticket', 'refresh', 'withdraw a:ticket', 'refresh']);
-  assert.equal(drafts.getSnapshot('a').draft.text, 'first');
+  assert.deepEqual(calls.filter(call => call.startsWith('withdraw') || call === 'focus'), ['withdraw a:ticket']);
+  assert.equal(drafts.getSnapshot('a').draft.text, 'first\n\ntyped while queued');
   assert.equal(store.get('a')?.queued, undefined);
   assert.deepEqual(store.get('a')?.outgoing, []);
 });
 
 test('an older receipt cannot end a newer send, and lost confirmation never resubmits', async () => {
-  const {api, store, submitted, drafts, receipt, queued} = delivery();
-  const first = store.send('a', submitted);
+  const {api, store, submitted, drafts, requests, receipt, queued} = delivery();
+  const first = store.send('a', submitted, 'queue');
   await queued;
   const second = deferred<SendOutcome>();
-  api.send = () => second.promise;
-  const sending = store.send('a', {...submitted, text: 'second'});
+  api.send = (...request) => {
+    requests.push(request);
+    return second.promise;
+  };
+  const sending = store.send('a', {...submitted, text: 'second'}, 'steer', '42');
   receipt.reject(new Error('disconnected'));
   assert.match(String(await first), /Could not confirm delivery/);
   assert.equal(store.get('a')?.send, true);
@@ -82,6 +88,9 @@ test('an older receipt cannot end a newer send, and lost confirmation never resu
   assert.equal(store.get('a')?.send, false);
   assert.deepEqual(store.get('a')?.outgoing?.map(item => item.message.text), ['second']);
   assert.equal(drafts.getSnapshot('a').draft, emptyDraft);
+  assert.deepEqual(requests.map(([id, text, , mode, , turn]) => [id, text, mode, turn]), [
+    ['a', 'first', 'queue', undefined], ['a', 'second', 'steer', '42'],
+  ]);
 });
 
 test('a control failure reaches both the composer and the caller that depends on it', async () => {
@@ -94,8 +103,11 @@ test('a control failure reaches both the composer and the caller that depends on
 test('a queued prompt reports dispatch, not admission, and preserves newer text on rejection', async () => {
   for (const accepted of [false, true]) {
     const {store, submitted, drafts, receipt, queued} = delivery();
-    const sending = store.send('a', submitted);
+    let reported = false;
+    const sending = store.send('a', submitted).then(result => { reported = true; return result; });
     await queued;
+    await Promise.resolve();
+    assert.equal(reported, false, 'queue admission must not resolve the send');
     drafts.setDraft('a', {...emptyDraft, text: 'new'});
     receipt.resolve(accepted ? {state: 'accepted'} : {state: 'rejected', message: 'closed'});
     const result = await sending;

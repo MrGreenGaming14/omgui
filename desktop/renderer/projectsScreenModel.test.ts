@@ -12,7 +12,6 @@ import {
   formatProjectSummaryMeta,
   isProjectSettingsDirty,
   removePinnedFile,
-  sessionCountLabel,
 } from './projectsScreenModel';
 
 function makeProject(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
@@ -53,17 +52,13 @@ test('filterProjects filters by name and folder and orders pinned projects first
     ['Gamma', 'Alpha', 'Beta'],
   );
   assert.deepEqual(
-    filterProjects(projects, 'orchard', null).map(p => p.name),
+    filterProjects(projects, 'beta orchard', null).map(p => p.name),
     ['Beta'],
   );
 });
 
 test('project summaries format metadata and deletion prompts', () => {
   const now = 1_800_000_120_000;
-  assert.equal(sessionCountLabel(0), '0 sessions');
-  assert.equal(sessionCountLabel(1), '1 session');
-  assert.equal(sessionCountLabel(5), '5 sessions');
-
   assert.equal(
     formatProjectSummaryMeta(makeProject({cwd: null, sessions: 1, lastActive: 0}), now),
     'No folder · 1 session',
@@ -117,11 +112,10 @@ test('project settings draft tracks dirtiness and pinned file additions/removals
   const matched = projectEditor({...renamed, instructions: edited.instructions}, refreshed);
   assert.equal(matched.draft.revision, renamed.revision);
   assert.equal(projectEditor(renamed, {overview, draft}).draft.instructions, 'Updated on disk');
-  assert.equal(projectEditor(renamed).draft.instructions, 'Updated on disk');
 
   const duplicate = addPinnedFile(draft.pinned, ' README.md ', 'dup');
   assert.equal(duplicate.added, false);
-  assert.equal(duplicate.pinned.length, 1);
+  assert.deepEqual(duplicate.pinned, draft.pinned);
 
   const added = addPinnedFile(draft.pinned, ' src/main.ts ', ' entry ');
   assert.equal(added.added, true);

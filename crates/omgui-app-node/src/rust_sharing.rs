@@ -35,6 +35,8 @@ pub(crate) async fn process_manager_rust_revoke(data_dir: String, workspace: Str
 async fn native_trust_review_and_revocation_round_trip_without_an_open_session() {
     use crate::runtime::test_host::{install_local, response, with_workspace};
     use sha2::{Digest, Sha256};
+    const OVERRIDE: &str = "OMGUI_BROKER_RUST_ANALYZER";
+    let overridden = std::env::var_os(OVERRIDE).is_some();
     with_workspace(async |dir| {
         let status = async || response(process_manager_rust_status(dir.into()).await);
         let name = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
@@ -52,7 +54,7 @@ async fn native_trust_review_and_revocation_round_trip_without_an_open_session()
         let initial = status().await;
         install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
         let result = process_manager_rust_trust(dir.into(), workspace.into(), exe.display().to_string(), digest).await;
-        if std::env::var_os("OMGUI_BROKER_RUST_ANALYZER").is_some() {
+        if overridden {
             assert!(result.is_err());
             assert!(initial["reason"].as_str().unwrap().contains("overrides"));
             return;
@@ -63,4 +65,15 @@ async fn native_trust_review_and_revocation_round_trip_without_an_open_session()
         process_manager_rust_revoke(dir.into(), workspace.into()).await.unwrap();
         assert_eq!(status().await["state"], "off");
     }).await;
+    if overridden {
+        // An ambient override must not skip the approval and revoke round trip.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env_remove(OVERRIDE).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("workspace approval checked"),
+            "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    } else {
+        println!("workspace approval checked");
+    }
 }

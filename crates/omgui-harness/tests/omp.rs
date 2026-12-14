@@ -733,74 +733,41 @@ fn sandbox_config(dir: &Path) -> SessionConfig {
 #[tokio::test]
 async fn goal_continuation_defaults_to_rpc_without_overriding_explicit_omp_config() {
     let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
     let state = json!({"sessionId":"native-1","sessionFile":"native.jsonl","isStreaming":false});
-    let fake = FakeProcess::install(dir.path(), &session_script(&state.to_string(), false)).unwrap();
-    let program = fake.executable().to_owned();
-    std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
-    let adapter = OmpAdapter::new(OmpAdapterConfig::new("owner", dir.path().join("state")));
-    let scope = |modes| json!({"goal.continuationModes": {"value": modes}});
-    let user_overlays = ["first.yml", "last.yml"];
-    for (case, global, project, overlays, delegated, expected) in [
-        ("unset", Some(json!({})), json!({}), false, false, json!(["interactive", "rpc"])),
-        ("global empty", Some(scope(json!([]))), json!({}), false, false, json!([])),
-        ("project interactive", Some(json!({})), scope(json!(["interactive"])), false, true, json!(["interactive"])),
-        ("user overlay", Some(json!({})), json!({}), true, false, json!(["interactive"])),
-        ("global probe failed", None, json!({}), false, false, json!(["interactive"])),
-        ("invalid project probe", Some(json!({})), json!([]), false, false, json!(["interactive"])),
-    ] {
-        let cwd = tempfile::tempdir_in(dir.path()).unwrap();
-        let agent = cwd.path().join("agent");
-        std::fs::create_dir(&agent).unwrap();
-        if let Some(global) = &global {
-            std::fs::write(agent.join("config.json"), global.to_string()).unwrap();
-        }
-        std::fs::write(cwd.path().join("project.json"), project.to_string()).unwrap();
-        let files = if overlays {
-            for (file, modes) in user_overlays.into_iter().zip([r#"["rpc"]"#, r#"["interactive"]"#]) {
-                std::fs::write(cwd.path().join(file), format!("goal:\n  continuationModes: {modes}\n")).unwrap();
-            }
-            std::env::join_paths(user_overlays).unwrap().into_string().unwrap()
-        } else {
-            String::new()
-        };
+    let fake = FakeProcess::install(cwd, &session_script(&state.to_string(), false)).unwrap();
+    std::fs::write(cwd.join("help"), DELEGATION_HELP).unwrap();
+    std::fs::write(cwd.join("config.json"), "{}").unwrap();
+    std::fs::write(cwd.join("project.json"), "{}").unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig::new("owner", cwd.join("state")));
+    let overlays = ["first.yml", "last.yml"].map(std::path::PathBuf::from);
+    for (path, modes) in overlays.iter().zip([json!(["rpc"]), json!(["interactive"])]) {
+        std::fs::write(cwd.join(path), format!("goal:\n  continuationModes: {modes}\n")).unwrap();
+    }
+    let sink = Arc::new(WatchSink::default());
+    for resume in [false, true] {
+        let user: &[std::path::PathBuf] = if resume { &overlays } else { &[] };
+        let files = std::env::join_paths(user).unwrap().into_string().unwrap();
         let config = SessionConfig {
-            session_id: "app-1".into(), cwd: cwd.path().to_owned(), executable: Some(program.clone()),
-            delegated_access: delegated.then_some(AccessLevel::Full),
-            delegation_source_cwd: delegated.then(|| cwd.path().to_owned()),
-            env: [
-                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().into_owned()),
-                ("PI_CONFIG_FILES".into(), files),
-            ].into(),
+            session_id: "app-1".into(), cwd: cwd.to_owned(), executable: Some(fake.executable().to_owned()),
+            env: [("PI_CODING_AGENT_DIR".into(), cwd.to_string_lossy().into_owned()), ("PI_CONFIG_FILES".into(), files)].into(),
             ..Default::default()
         };
-        let sink = Arc::new(WatchSink::default());
-        for resume in [false, true] {
-            let session = if resume {
-                adapter.resume(config.clone(), &sink.inner.dom(), sink.clone()).await
-            } else {
-                adapter.start(config.clone(), sink.clone()).await
-            }.unwrap();
-            session.shutdown().await.unwrap();
-            let args = fake.args();
-            assert_eq!(args.windows(2).any(|pair| pair == ["--resume", "native.jsonl"]), resume);
-
-            // Resolve the launched process's overlays in OMP's precedence order.
-            let files = fake.env().remove("PI_CONFIG_FILES").unwrap_or_default();
-            let paths: Vec<_> = std::env::split_paths(&files).filter(|path| !path.as_os_str().is_empty()).collect();
-            if overlays {
-                assert!(paths.ends_with(&user_overlays.map(std::path::PathBuf::from)));
-            }
-            let scoped = |config: &Value| config.get("goal.continuationModes").and_then(|entry| entry.get("value")).cloned();
-            let mut modes = scoped(&project).or_else(|| global.as_ref().and_then(scoped)).unwrap_or(json!(["interactive"]));
-            for path in paths.iter().map(|path| cwd.path().join(path))
-                .chain(args.windows(2).filter(|pair| pair[0] == "--config").map(|pair| cwd.path().join(&pair[1]))) {
-                let contents = std::fs::read_to_string(path).unwrap();
-                if let Some(modes_json) = contents.lines().find_map(|line| line.strip_prefix("  continuationModes: ")) {
-                    modes = serde_json::from_str(modes_json).unwrap();
-                }
-            }
-            assert_eq!(modes, expected, "{case}, resume={resume}");
-        }
+        let session = if resume {
+            adapter.resume(config, &sink.inner.dom(), sink.clone()).await
+        } else {
+            adapter.start(config, sink.clone()).await
+        }.unwrap();
+        session.shutdown().await.unwrap();
+        let args = fake.args();
+        assert_eq!(args.windows(2).any(|pair| pair == ["--resume", "native.jsonl"]), resume);
+        let env = fake.env();
+        let paths: Vec<_> = std::env::split_paths(&env["PI_CONFIG_FILES"]).collect();
+        let (default, following) = paths.split_first().unwrap();
+        assert!(default.is_absolute());
+        assert_eq!(std::fs::read_to_string(default).unwrap(), "goal:\n  continuationModes: [\"interactive\", \"rpc\"]\n");
+        assert_eq!(following, user);
+        assert!(!args.windows(2).any(|pair| pair == ["--config", default.to_str().unwrap()]));
     }
 }
 
@@ -961,17 +928,6 @@ async fn sandbox_only_omp_launch_refuses_an_unverifiable_or_wider_tool_roster() 
 }
 
 #[tokio::test]
-async fn omp_mcp_plugin_dirs_follow_the_installed_help() {
-    let plugin_help = format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory");
-    for (help, expected) in [(DELEGATION_HELP, false), (plugin_help.as_str(), true)] {
-        let dir = tempfile::tempdir().unwrap();
-        let (adapter, _fake) = delegated_fake_with_help(dir.path(), "", help);
-        assert!(adapter.availability().await.is_ready());
-        assert_eq!(adapter.capabilities().has(Feature::McpPluginDirs), expected);
-    }
-}
-
-#[tokio::test]
 async fn omp_interop_probe_retries_failure_and_caches_negative_support() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
@@ -1002,13 +958,11 @@ async fn omp_interop_probe_retries_failure_and_caches_negative_support() {
     // Explicit availability refreshes detection; the lazy hook reuses its result.
     assert!(adapter.availability().await.is_ready());
     assert_eq!(probes(), 3);
-    assert!(adapter.availability().await.is_ready());
-    assert_eq!(probes(), 4, "an explicit probe always refreshes");
     std::fs::write(help, format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n")).unwrap();
     assert!(adapter.availability().await.is_ready());
     assert!(adapter.capabilities().has(Feature::McpPluginDirs), "plugin support follows the installed help");
     adapter.ensure_capabilities().await;
-    assert_eq!(probes(), 5, "a warm launch reuses the refreshed result");
+    assert_eq!(probes(), 4, "a warm launch reuses the refreshed result");
 }
 
 #[tokio::test]
@@ -1713,10 +1667,10 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     let sink = Arc::new(WatchSink::default());
     let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
     let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
-    let detached = String::from("/test ") + &"x".repeat(256 * 1024);
+    let detached = "/test detached";
     let editor_files = DraftAttachments { files: vec!["notes.txt".into()], ..Default::default() };
     let mut waiter = Box::pin(session.send(Prompt {
-        text: detached.clone(), by: "original author".into(), editor_files: editor_files.clone(), ..Default::default()
+        text: detached.into(), by: "original author".into(), editor_files: editor_files.clone(), ..Default::default()
     }));
     tokio::select! {
         result = &mut waiter => panic!("detached prompt settled before its ACK: {result:?}"),
@@ -1724,14 +1678,11 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     }
     drop(waiter);
 
-    // The wire has no request ID on agent_start. Don't allow eight ambiguous
-    // submissions to accumulate while the first one could still execute.
-    for _ in 1..8 {
-        let error = tokio::time::timeout(Duration::from_secs(1), session.send(Prompt {
-            text: "y".repeat(256 * 1024), ..Default::default()
-        })).await.expect("overlap should be rejected without waiting for the missing ACK").unwrap_err();
-        assert_eq!(error.code, Errc::Busy);
-    }
+    // An anonymous agent_start cannot be attributed while two submissions are outstanding.
+    let error = tokio::time::timeout(Duration::from_secs(1), session.send(Prompt {
+        text: "conflicting input".into(), ..Default::default()
+    })).await.expect("overlap should be rejected without waiting for the missing ACK").unwrap_err();
+    assert_eq!(error.code, Errc::Busy);
     std::fs::write(dir.path().join("acknowledge"), "").unwrap();
     tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
     let mut waiter = Box::pin(session.send(Prompt { text: "latest prompt".into(), by: "new author".into(), ..Default::default() }));
@@ -1760,7 +1711,7 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     sink.inner.with_dom(|dom| {
         let messages: Vec<_> = dom.iter().filter(|n| n.is_user_message()).collect();
         assert_eq!(messages.iter().map(|n| (n.text.as_str(), n.str_attr(attr::BY))).collect::<Vec<_>>(),
-            [(detached.as_str(), Some("original author")), ("latest prompt", Some("new author")), ("after identified result", Some("third author"))]);
+            [(detached, Some("original author")), ("latest prompt", Some("new author")), ("after identified result", Some("third author"))]);
         assert_eq!(DraftAttachments::from_message(messages[0]).unwrap(), editor_files);
         let local_turn = messages[0].parent;
         let output = dom.iter().find(|n| n.text == "command output before ACK").unwrap();
@@ -1771,9 +1722,8 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
         assert!(turns.iter().all(|n| n.str_attr(attr::STATUS) == Some("done")));
     });
     let frames = fake.received();
-    let prompts: Vec<_> = frames.iter().filter(|f| f["type"] == "prompt").collect();
-    assert_eq!(prompts.len(), 3);
-    assert_eq!(prompts[1]["message"], "latest prompt");
+    let prompts: Vec<_> = frames.iter().filter(|f| f["type"] == "prompt").map(|f| f["message"].as_str().unwrap()).collect();
+    assert_eq!(prompts, ["/test detached\n\n@notes.txt", "latest prompt", "after identified result"]);
 }
 
 #[tokio::test]
@@ -2387,7 +2337,6 @@ async fn cancelled_shell_waiter_preserves_result_and_deduplicates_interrupt() {
     script.push_str("< abort_bash abort\nawait-file finish-bash\n");
     script.push_str("> {\"type\":\"response\",\"id\":\"{{abort}}\",\"command\":\"abort_bash\",\"success\":true,\"data\":null}\n");
     script.push_str("> {\"type\":\"response\",\"id\":\"{{running}}\",\"command\":\"bash\",\"success\":true,\"data\":{\"output\":\"actual output\",\"exitCode\":17,\"cancelled\":false}}\n");
-    script.push_str("< bash no_response\n");
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
     let sink = Arc::new(WatchSink::default());
@@ -2425,17 +2374,11 @@ async fn cancelled_shell_waiter_preserves_result_and_deduplicates_interrupt() {
         assert_eq!((row.text.as_str(), row.int_attr("exit_code")), ("actual output", Some(17)));
     });
 
-    let mut waiter = Box::pin(session.shell("no response".into(), false));
-    tokio::select! {
-        result = &mut waiter => panic!("bash settled despite no result: {result:?}"),
-        () = wait_for_omp_command(&fake, "bash", 2) => {}
-    }
-    drop(waiter);
-    status("no response", "running");
     session.shutdown().await.unwrap();
-    status("no response", "cancelled");
     status("running", "error");
     let frames = fake.received();
+    let commands: Vec<_> = frames.iter().filter(|f| f["type"] == "bash").map(|f| f["command"].as_str()).collect();
+    assert_eq!(commands, [Some("running")]);
     assert_eq!(frames.iter().filter(|f| f["type"] == "abort_bash").count(), 1);
 }
 

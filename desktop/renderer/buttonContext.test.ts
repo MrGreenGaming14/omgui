@@ -11,47 +11,23 @@ const layout: LayoutState = {
   root: {
     type: 'split', id: 'split', axis: 'row', ratio: 0.5,
     first: pane('a', ['chat', 'files'], 'files'),
-    second: pane('b', ['chat', 'notes'], 'notes'),
+    second: pane('b', ['terminal', 'notes'], 'notes'),
   },
   focus: 'a',
   locked: false,
   maximized: null,
 };
 
-test('button context reports the active tile of every visible pane once', () => {
+test('button context exposes visible tiles and draft text, not an inferred shell folder', () => {
   assert.deepEqual(shownTileIds(undefined), []);
   assert.deepEqual(shownTileIds(layout), ['files', 'notes']);
-  const duplicated: LayoutState = {
-    ...layout,
-    root: {
-      type: 'split', id: 'split', axis: 'row', ratio: 0.5,
-      first: pane('a', ['chat'], 'chat'),
-      second: pane('b', ['chat', 'files'], 'chat'),
-    },
-  };
-  assert.deepEqual(shownTileIds(duplicated), ['chat']);
-
-  assert.deepEqual(shownTileIds({...layout, maximized: 'b'}), ['notes']);
-  assert.deepEqual(shownTileIds({...layout, maximized: 'missing'}), []);
-});
-
-test('button context carries untrusted workspace values but never a renderer shell folder', () => {
-  assert.deepEqual(buildButtonContext({
-    session: 'local-session',
-    busy: true,
-    project: 'Work',
-    profile: 'work',
-    theme: 'dark',
-    layout,
-    draft: 'hello',
-  }), {
-    session: 'local-session',
-    busy: true,
-    project: 'Work',
-    cwd: '',
-    profile: 'work',
-    theme: 'dark',
-    tiles: ['files', 'notes'],
-    draft: 'hello',
+  const context = buildButtonContext({
+    session: 'local-session', busy: true, profile: 'work', theme: 'dark',
+    project: '/tmp/other-project', draft: 'Review /work/repo',
+    layout: {...layout, focus: 'b', maximized: 'b'},
   });
+  assert.deepEqual(context.tiles, ['notes']);
+  assert.equal(context.project, '/tmp/other-project');
+  assert.equal(context.draft, 'Review /work/repo');
+  assert.equal(context.cwd, '');
 });

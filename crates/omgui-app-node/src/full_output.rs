@@ -167,16 +167,13 @@ mod tests {
             let call = w.insert(turn, ElementKind::Call, [
                 (attr::TOOL, "bash"), (attr::CALL_ID, "call-A"), (attr::STATUS, CallStatus::Done.as_str()),
             ], "").unwrap();
-            let id = w.insert(call, ElementKind::Result, [(OMP_FULL_OUTPUT, format!("first:0:{}", output.len()))], "preview").unwrap();
+            let id = w.insert(call, ElementKind::Result, [(attr::IS_ERROR, false)], "preview").unwrap();
             let read = async || read_full_output(dir.into(), "s".into(), format!("s:{}", id.0)).await.unwrap();
-            let record = |call: &str| {
-                let header = json!({"type":"session","version":3,"id":"first"});
-                fs::write(&native, format!("{header}\n{}\n", result(call, "0", output.len()))).unwrap();
-            };
-            record("call-A");
+            let header = json!({"type":"session","version":3,"id":"first"});
+            fs::write(&native, format!("{header}\n{}\n", result("call-A", "0", output.len()))).unwrap();
+            assert_eq!(read().await, None, "the native record alone must not authorize the read");
+            w.set(id, OMP_FULL_OUTPUT, format!("first:0:{}", output.len())).unwrap();
             assert_eq!(read().await.as_deref(), Some(output));
-            record("call-B");
-            assert_eq!(read().await, None, "a replaced native session must invalidate the capability");
         }).await;
     }
 

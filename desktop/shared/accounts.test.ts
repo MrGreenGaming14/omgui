@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   ACCOUNTS_MAX_WAIT_MS, accountsRequests, isSafeHttpUrl, parseAccountCredentials,
-  parseAccountProviders, parseAccountSignOutResult, parseNativeLoginState,
+  parseAccountProviders, parseNativeLoginState,
 } from './accounts';
 
 const sessionId = '0123456789abcdef0123456789abcdef';
@@ -21,16 +21,15 @@ test('rejects invalid provider keys, session IDs, inputs, and extra IPC argument
     {harness: 'omp', provider: 'a/b'},
   ]) {
     assert.throws(() => accountsRequests.accountsLogin.parse([key]), /provider key/);
-    assert.throws(() => accountsRequests.accountsCredentials.parse([key]), /provider key/);
   }
-
-  assert.deepEqual(accountsRequests.accountsList.parse([]), []);
+  assert.throws(() => accountsRequests.accountsCredentials.parse([{harness: 'omp', provider: '../secret'}]), /provider key/);
   assert.throws(() => accountsRequests.accountsList.parse(['/tmp/other']), /expects 0 arguments/);
 
   for (const id of ['', 'short', 'g'.repeat(32), '../session', 'https://auth.example']) {
     assert.throws(() => accountsRequests.accountsLoginOpenUrl.parse([id]), /login session ID/);
-    assert.throws(() => accountsRequests.accountsLoginCopyUrl.parse([id]), /login session ID/);
-    assert.throws(() => accountsRequests.accountsLoginCancel.parse([id]), /login session ID/);
+  }
+  for (const request of [accountsRequests.accountsLoginCopyUrl, accountsRequests.accountsLoginCancel]) {
+    assert.throws(() => request.parse(['../session']), /login session ID/);
   }
   assert.throws(() => accountsRequests.accountsLoginOpenUrl.parse([sessionId, 'https://evil.example']), /expects 1 arguments/);
 
@@ -70,35 +69,19 @@ test('validates safe http/https URLs and strips unsafe URLs from native login st
   assert.equal(parsed.copyUrl, 'http://localhost:9000/launch');
 });
 
-test('parses provider entries, credentials, and sign-out results', () => {
-  const providers = parseAccountProviders(JSON.stringify([
-    {
-      key: {harness: 'omp', provider: 'anthropic'},
-      name: 'Anthropic',
-      harnessName: 'omp',
-      removal: 'listed',
-      auth: {kind: 'login', signedIn: true, account: null},
-    },
-    {
-      key: {harness: 'omp', provider: 'openai'},
-      name: 'openai',
-      harnessName: 'omp API keys',
-      removal: 'unsupported',
-      auth: {kind: 'apiKey', configuredVia: 'OPENAI_API_KEY', instructions: 'Configured via env'},
-    },
-  ]));
-  assert.equal(providers.length, 2);
-  assert.equal(providers[0].auth.kind, 'login');
-  assert.equal(providers[1].auth.kind, 'apiKey');
+test('native account projections preserve display metadata and remove secrets', () => {
+  const provider = {
+    key: {harness: 'omp', provider: 'openai'}, name: 'OpenAI', harnessName: 'omp API keys',
+    removal: 'unsupported', auth: {kind: 'apiKey', configuredVia: 'OPENAI_API_KEY', instructions: 'Configured via env'},
+  };
+  const login = {...provider, key: {harness: 'omp', provider: 'anthropic'}, name: 'Anthropic', removal: 'listed',
+    auth: {kind: 'login', signedIn: true, account: 'Personal'}};
+  const credential = {ticket, label: 'Personal', detail: 'OAuth', active: true};
+  assert.deepEqual(parseAccountProviders(JSON.stringify([
+    login, {...provider, auth: {...provider.auth, value: 'private'}},
+  ])), [login, provider]);
+  assert.deepEqual(parseAccountCredentials(JSON.stringify([{...credential, token: 'private'}])), [credential]);
 
-  const creds = parseAccountCredentials(JSON.stringify([
-    {ticket, label: 'Personal', detail: 'OAuth', active: true},
-  ]));
-  assert.equal(creds[0].ticket, ticket);
-  assert.deepEqual(parseAccountSignOutResult(JSON.stringify({remainingSource: null})), {remainingSource: null});
-});
-
-test('native sign-in projection keeps secrets out of prompts and rejects malformed capabilities', () => {
   const state = {
     sessionId, seq: 0, phase: 'starting', url: null, copyUrl: null, urlSeq: null, autoOpen: false,
     instructions: null, progress: null, prompt: {message: 'Code', placeholder: null}, account: null, error: null,

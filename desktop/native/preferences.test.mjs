@@ -83,14 +83,19 @@ test('project documents never follow directory or leaf symlinks across the appro
   await assert.rejects(readFile(join(outside, 'rules', 'test.md')), {code: 'ENOENT'});
 });
 
-test('editing app settings preserves unrelated and unknown TOML, including nested interop fields', async t => {
+test('settings edits preserve unknown TOML and private MCP/SSH fields without exposing them in inventory', async t => {
   const dir = await fixture(t);
   const file = join(dir, 'config.toml');
+  const privateConfig = [
+    '[mcp_servers.notes]', 'command = "private-command"', 'args = ["secret-arg"]',
+    'env = { TOKEN = "secret-token" }', 'enabled = false',
+    '[remote_hosts.dev]', 'host = "private.example.org"', 'allowed_paths = ["/secret-path"]',
+  ].join('\n');
   await writeFile(file, [
     'version = 1', '# This comment belongs to the user.', 'chat_line_length = 65', 'future_top = "keep"',
     '[harness]', 'default = "omp"', 'future_harness = "keep"',
     '[interop]', 'enabled = false', 'future_interop = "keep"',
-    '[interop.harness.codex]', 'app_rules = false', 'future_codex = "keep"', '',
+    '[interop.harness.codex]', 'app_rules = false', 'future_codex = "keep"', privateConfig, '',
   ].join('\n'));
   const edit = async (kind, value, other) => JSON.parse(await native.preferencesEditSetting(dir, JSON.stringify({kind, value, ...other})));
   assert.equal((await edit('chatLineLength', 480)).chatLineLength, 480);
@@ -103,6 +108,11 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   for (const key of ['top', 'harness', 'interop', 'codex']) assert.match(onDisk, new RegExp(`future_${key} = "keep"`));
   assert.match(onDisk, /# This comment belongs to the user\./);
   assert.doesNotMatch(onDisk, /app_rules|chat_line_length/);
+  assert.ok(onDisk.includes(privateConfig));
+  assert.deepEqual(JSON.parse(await native.preferencesTools(dir)), {
+    servers: [{name: 'notes', enabled: false}],
+    remoteHosts: ['dev'],
+  });
   await assert.rejects(edit('chatLineLength', 481), /between 20 and 480/);
   assert.equal(await readFile(file, 'utf8'), onDisk);
 });
@@ -111,21 +121,15 @@ test('caller opt-ins persist independently without enabling injection or delegat
   const dir = await fixture(t);
   const file = join(dir, 'config.toml');
   await writeFile(file, 'version = 1\n[interop.harness.codex]\ninject = false\nfuture = "keep"\n');
-  const read = async () => JSON.parse(await native.preferencesSettings(dir)).harnesses;
   const edit = async change => native.preferencesEditSetting(dir, JSON.stringify(change));
   const opt = (harness, value) => edit({kind: 'interopCallerMode', harness, value});
-  const modes = async () => {
-    const rows = await read();
-    return ['claude-code', 'codex'].map(id => rows.find(h => h.id === id).interopCallerMode);
-  };
-  assert.deepEqual(await modes(), [false, false]);
-  await opt('claude-code', true);
-  assert.deepEqual(await modes(), [true, false]);
-  await opt('codex', true);
-  assert.deepEqual(await modes(), [true, true]);
+  const modes = rows => ['claude-code', 'codex'].map(id => rows.find(h => h.id === id).interopCallerMode);
+  assert.deepEqual(modes(JSON.parse(await native.preferencesSettings(dir)).harnesses), [false, false]);
+  assert.deepEqual(modes(JSON.parse(await opt('claude-code', true)).harnesses), [true, false]);
+  assert.deepEqual(modes(JSON.parse(await opt('codex', true)).harnesses), [true, true]);
   await opt('claude-code', false);
-  assert.deepEqual(await modes(), [false, true]);
-  const rows = await read();
+  const rows = JSON.parse(await native.preferencesSettings(dir)).harnesses;
+  assert.deepEqual(modes(rows), [false, true]);
   assert.equal(rows.find(h => h.id === 'codex').interopInject, false);
   const before = await readFile(file, 'utf8');
   assert.match(before, /future = "keep"/);
@@ -176,56 +180,45 @@ test('interop settings retain independent overrides and apply all limits or none
   await writeFile(file, [
     'version = 1', '[interop]', 'future = "keep"', '[interop.harness.omp]', 'future = "keep"', '',
   ].join('\n'));
-  const read = async () => JSON.parse(await native.preferencesSettings(dir));
-  const edit = async change => JSON.parse(await native.preferencesEditSetting(dir, JSON.stringify(change)));
+  const edit = change => native.preferencesEditSetting(dir, JSON.stringify(change));
   await edit({kind: 'interopHarness', harness: 'omp', injection: false, value: false});
-  const omp = (await read()).harnesses.find(h => h.id === 'omp');
-  assert.equal(omp.interopTarget, false);
-  assert.equal(omp.interopInject, true);
   const limits = {depth: '0', children: '2', live: '9007199254740993'};
   await edit({kind: 'interopLimits', value: limits});
-  assert.deepEqual((await read()).interopLimits, limits);
+  const {harnesses, interopLimits} = JSON.parse(await native.preferencesSettings(dir));
+  assert.deepEqual(interopLimits, limits);
   const before = await readFile(file, 'utf8');
-  const opencode = (await read()).harnesses.find(h => h.id === 'opencode');
+  const omp = harnesses.find(h => h.id === 'omp');
+  assert.equal(omp.interopTarget, false);
+  assert.equal(omp.interopInject, true);
+  const opencode = harnesses.find(h => h.id === 'opencode');
   assert.equal(opencode.interopInject, null);
   assert.equal(opencode.interopTarget, null);
   await assert.rejects(edit({kind: 'interopHarness', harness: 'opencode', injection: true, value: true}), /shares MCP/);
-  const claude = (await read()).harnesses.find(h => h.id === 'claude-code');
+  const claude = harnesses.find(h => h.id === 'claude-code');
   assert.equal(claude.interopInject, true);
   await assert.rejects(edit({kind: 'interopLimits', value: {depth: '5', children: '-1', live: '6'}}), /non-negative whole number/);
   assert.equal(await readFile(file, 'utf8'), before);
   assert.match(before, /future = "keep"[\s\S]*future = "keep"/);
 });
 
-test('workspace color scheme survives a fresh read and Follow system removes only the override', async t => {
+test('resetting the color scheme preserves the busy-message override and other settings', async t => {
   const dir = await fixture(t);
   const file = join(dir, 'config.toml');
   await writeFile(file, 'version = 1\nreduce_motion = true\n');
   const read = async () => JSON.parse(await native.preferencesSettings(dir));
-  assert.equal((await read()).colorScheme, null);
-  for (const value of ['light', 'dark', null]) {
-    await native.preferencesEditSetting(dir, JSON.stringify({kind: 'colorScheme', value}));
-    assert.equal((await read()).colorScheme, value);
+  const defaults = await read();
+  assert.equal(defaults.colorScheme, null);
+  assert.equal(defaults.busyMessageMode, 'queue');
+  for (const [kind, value] of [
+    ['colorScheme', 'light'], ['busyMessageMode', 'steer'], ['colorScheme', 'dark'],
+    ['busyMessageMode', 'queue'], ['busyMessageMode', 'steer'], ['colorScheme', null],
+  ]) {
+    const edited = await native.preferencesEditSetting(dir, JSON.stringify({kind, value}));
+    assert.equal(JSON.parse(edited)[kind], value, kind);
+    assert.equal((await read())[kind], value, kind);
   }
   const saved = await readFile(file, 'utf8');
   assert.doesNotMatch(saved, /color_scheme/);
-  assert.match(saved, /reduce_motion = true/);
-});
-
-test('busy messages default to Queue and Settings persist the chosen mode', async t => {
-  const dir = await fixture(t);
-  const file = join(dir, 'config.toml');
-  const read = async () => JSON.parse(await native.preferencesSettings(dir));
-  const save = async value => JSON.parse(await native.preferencesEditSetting(dir,
-    JSON.stringify({kind: 'busyMessageMode', value})));
-  assert.equal((await read()).busyMessageMode, 'queue');
-  await writeFile(file, 'version = 1\nbusy_message_mode = "steer"\nreduce_motion = true\n');
-  assert.equal((await read()).busyMessageMode, 'steer');
-  assert.equal((await save('queue')).busyMessageMode, 'queue');
-  assert.equal((await read()).busyMessageMode, 'queue');
-  assert.equal((await save('steer')).busyMessageMode, 'steer');
-  assert.equal((await read()).busyMessageMode, 'steer');
-  const saved = await readFile(file, 'utf8');
   assert.match(saved, /busy_message_mode = "steer"/);
   assert.match(saved, /reduce_motion = true/);
 });
@@ -302,18 +295,4 @@ test('the first setting writes a valid app config and accepts existing inline se
   const after = JSON.parse(await native.preferencesSettings(dir));
   assert.equal(after.harnesses.find(h => h.id === 'codex').appRules, false);
   assert.match(await readFile(file, 'utf8'), /future = "keep"/);
-});
-
-test('Tools & MCP inventory leaves commands, environment, and connection details in the native store', async t => {
-  const dir = await fixture(t);
-  await writeFile(join(dir, 'config.toml'), [
-    'version = 1',
-    '[mcp_servers.notes]', 'command = \"private-command\"', 'args = [\"secret-arg\"]',
-    'env = { TOKEN = \"secret-token\" }', 'enabled = false',
-    '[remote_hosts.dev]', 'host = \"private.example.org\"', 'allowed_paths = [\"/secret-path\"]', '',
-  ].join('\n'));
-  assert.deepEqual(JSON.parse(await native.preferencesTools(dir)), {
-    servers: [{name: 'notes', enabled: false}],
-    remoteHosts: ['dev'],
-  });
 });

@@ -3,13 +3,19 @@ use super::*;
 fn config(text: &str) -> Config { text.parse::<Table>().unwrap().try_into().unwrap() }
 
 #[test]
-fn jam_permissions_save_only_a_nondefault_mode() {
-    let defaults = Config::default();
-    assert_eq!(defaults.jam.permissions, "ask");
-    assert!(!toml::to_string(&defaults).unwrap().contains("[jam]"));
-    let loaded = config("[jam]\npermissions = 'tools'");
-    let saved = toml::to_string(&loaded).unwrap();
-    assert_eq!(config(&saved).jam.permissions, "tools");
+fn jam_permissions_and_digest_save_independently() {
+    for (text, permissions, interval) in [
+        ("", "ask", 600),
+        ("[jam]\npermissions = 'tools'", "tools", 600),
+        ("[jam]\ndigest_interval_secs = 86400", "ask", 86_400),
+    ] {
+        let loaded = config(text);
+        loaded.jam.validate().unwrap();
+        let saved = Table::try_from(&loaded).unwrap();
+        assert_eq!(saved.contains_key("jam"), !text.is_empty(), "{text}");
+        let reloaded: Config = saved.try_into().unwrap();
+        assert_eq!((reloaded.jam.permissions.as_str(), reloaded.jam.digest_interval_secs), (permissions, interval), "{text}");
+    }
 }
 
 #[test]
@@ -35,30 +41,10 @@ fn jam_project_overrides_replace_app_values_without_overriding_permissions() {
 }
 
 #[test]
-fn jam_digest_interval_round_trips_when_it_is_the_only_nondefault_setting() {
-    let loaded = config("[jam]\ndigest_interval_secs = 86400");
-    loaded.jam.validate().unwrap();
-    let saved = toml::to_string(&loaded).unwrap();
-    assert_eq!(config(&saved).jam.digest_interval_secs, 86_400);
-}
-
-#[test]
-fn jam_defaults_keep_existing_execution_policy() {
-    let defaults = Config::default().jam;
-    assert_eq!(defaults.project_dir, Path::new(".omp/jams"));
-    assert!(defaults.graph_dirs.is_empty());
-    assert_eq!((defaults.model, defaults.effort, defaults.concurrency, defaults.max_live), (None, None, None, None));
-    assert_eq!((defaults.program_timeout_secs, defaults.max_depth, defaults.digest_items, defaults.first_prompt_titles), (600, 4, 10, 20));
-    assert_eq!(defaults.digest_interval_secs, 600);
-}
-
-#[test]
 fn reduce_motion_is_system_unless_set_and_only_saved_when_set() {
-    assert_eq!(Config::default().reduce_motion, None);
-    assert!(!toml::to_string(&Config::default()).unwrap().contains("reduce_motion"));
-    for (text, expected) in [("reduce_motion = true", Some(true)), ("reduce_motion = false", Some(false))] {
+    for (text, expected) in [("", None), ("reduce_motion = true", Some(true)), ("reduce_motion = false", Some(false))] {
         let loaded = config(text);
-        assert_eq!(loaded.reduce_motion, expected);
-        assert!(toml::to_string(&loaded).unwrap().contains(text), "{text} survives a save");
+        assert_eq!(loaded.reduce_motion, expected, "{text}");
+        assert_eq!(Table::try_from(&loaded).unwrap().get("reduce_motion"), expected.map(toml::Value::Boolean).as_ref(), "{text}");
     }
 }

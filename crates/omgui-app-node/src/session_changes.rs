@@ -418,7 +418,7 @@ mod tests {
 
         start();
         let before = writer.seq();
-        for _ in 0..300 { w.append(thought, "x").unwrap(); }
+        writer.commit_batch_if_revision(before, (0..257).map(|_| omgui_core::Draft::append(thought, "x"))).unwrap();
         feed.journal("s", Some(before), writer.seq());
         let lagged = read(&feed, hidden["cursor"].as_str()).await;
         assert_eq!(lagged["changed"], json!(["s"]));
@@ -447,7 +447,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_delegated_tab_and_parent_stream_independently() {
+    async fn rebinding_one_session_does_not_invalidate_the_other_stream() {
         use omgui_core::{DomWriter, ElementKind, NodeId, TurnStatus, Value as Attr, attr};
 
         let dir = tempfile::tempdir().unwrap();
@@ -464,7 +464,7 @@ mod tests {
             let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant"), (attr::STATUS, "streaming")], id).unwrap();
             (writer, message, token, snapshot.seq())
         };
-        let (parent, _, parent_token, parent_seq) = start("parent");
+        let (parent, parent_message, parent_token, parent_seq) = start("parent");
         let (child, message, child_token, child_seq) = start("child");
         let first = read(&feed, None).await;
         feed.journal("parent", Some(parent_seq), parent.seq());
@@ -472,12 +472,19 @@ mod tests {
         let both = read(&feed, first["cursor"].as_str()).await;
         assert_eq!(both["deltas"][0]["stream"], parent_token);
         assert_eq!(both["deltas"][1]["stream"], child_token);
+
         feed.binding_changed("parent".into());
-        let before = child.seq();
-        DomWriter::new(&*child).at(2).append(message, " still working").unwrap();
-        feed.journal("child", Some(before), child.seq());
-        let after = read(&feed, both["cursor"].as_str()).await;
-        assert_eq!(after["deltas"][0]["text"], " still working");
+        let invalidated = read(&feed, both["cursor"].as_str()).await;
+        assert_eq!(invalidated["changed"], json!(["parent"]));
+        for (id, writer, message) in [("parent", parent, parent_message), ("child", child, message)] {
+            let before = writer.seq();
+            DomWriter::new(&*writer).at(2).append(message, " still working").unwrap();
+            feed.journal(id, Some(before), writer.seq());
+        }
+        let after = read(&feed, invalidated["cursor"].as_str()).await;
+        assert_eq!(after["deltas"], json!([
+            {"session":"child","stream":child_token,"from":1,"to":2,"id":message.to_string(),"role":"assistant","text":" still working"}
+        ]));
     }
 
     #[tokio::test]
@@ -510,14 +517,16 @@ mod tests {
         tokio::pin!(waiting);
         assert!(futures::poll!(&mut waiting).is_pending());
         feed.reconcile([Change::Resync]);
-        let batch: Value = serde_json::from_str(&waiting.await.unwrap()).unwrap();
+        let std::task::Poll::Ready(Ok(reply)) = futures::poll!(&mut waiting) else { panic!("setup did not wake the reader") };
+        let batch: Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(batch["resync"], true);
         let waiting = feed.watch(batch["cursor"].as_str(), Duration::from_secs(1));
         tokio::pin!(waiting);
         assert!(futures::poll!(&mut waiting).is_pending());
         feed.close();
         feed.reconcile([Change::Resync]);
-        assert!(waiting.await.unwrap_err().to_string().contains("shut down"));
+        let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut waiting) else { panic!("shutdown did not wake the reader") };
+        assert!(error.to_string().contains("shut down"));
     }
 
     #[tokio::test]

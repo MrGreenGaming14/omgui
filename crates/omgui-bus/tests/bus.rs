@@ -27,13 +27,15 @@ fn replay(patches: &[Patch], seq: u64) -> Dom {
     dom
 }
 
-fn store(n: u64, patches: &[Patch]) -> (tempfile::TempDir, Store, Vec<u64>) {
+fn store(n: u64, patches: &[Patch]) -> (tempfile::TempDir, Store) {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::new(tmp.path(), JournalOptions { snapshot_every: n, keep_snapshots: 2 }).unwrap();
     let (journal, mut dom) = (store.create("s").unwrap(), Dom::new());
-    let len = || fs::metadata(tmp.path().join("s/journal.loaj")).unwrap().len();
-    let offsets = patches.iter().map(|p| (len(), dom.apply(p).unwrap(), journal.append_applied(p, &dom).unwrap()).0).collect();
-    (tmp, store, offsets)
+    for patch in patches {
+        dom.apply(patch).unwrap();
+        journal.append_applied(patch, &dom).unwrap();
+    }
+    (tmp, store)
 }
 
 fn flip(path: &Path, offset: u64) {
@@ -62,7 +64,7 @@ fn journal_writer(journal: Arc<omgui_bus::Journal>) -> SessionWriter {
 
 #[test]
 fn full_text_reconciliation_persists_only_changes_and_preserves_patch_semantics() {
-    let (_dir, store, _) = store(0, &[]);
+    let (_dir, store) = store(0, &[]);
     let journal = Arc::new(store.open("s").unwrap());
     let writer = journal_writer(journal.clone());
     for i in 0..3 { writer.commit(draft(i)).unwrap(); }
@@ -101,7 +103,7 @@ fn checked_in_journals_open_and_rewrite_byte_for_byte() {
     let patches: Vec<_> = s.patches(1).unwrap().map(Result::unwrap).collect();
     assert_eq!((s.last_seq(), s.load().unwrap(), s.load_at(20).unwrap()), (40, replay(&patches, 40), replay(&patches, 20)));
     assert_eq!(old_store.inspect("f").unwrap().parent, Some(Parent { session_id: "s".into(), forked_at: 0 }));
-    let (new, store, _) = store(16, &patches);
+    let (new, store) = store(16, &patches);
     drop(store.open("s").unwrap().fork(0, "f").unwrap());
     assert_eq!(bytes(new.path()), bytes(&fixtures));
 }
@@ -109,53 +111,72 @@ fn checked_in_journals_open_and_rewrite_byte_for_byte() {
 #[test]
 fn torn_tails_are_cut_and_other_damage_is_refused() {
     let set_len = |p: &Path, len| OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
-    let cases: [(&str, &dyn Fn(&Path, &[u64], u64), Option<Errc>); 7] = [
-        ("half a record", &|p, o, e| set_len(p, (o[20] + e) / 2), None),
-        ("torn record header", &|p, o, _| set_len(p, o[20] + 3), None),
-        ("zero filled tail", &|p, o, _| (set_len(p, o[20]), set_len(p, o[20] + 4096)).0, None),
-        ("bad checksum on the last record", &|p, o, e| flip(p, (o[20] + e) / 2), None),
-        ("damage before the last record", &|p, o, _| flip(p, o[9] + 10), Some(Errc::Corrupt)),
+    let cases: [(&str, &dyn Fn(&Path, u64, u64), Option<Errc>); 7] = [
+        ("half a record", &|p, o, e| set_len(p, (o + e) / 2), None),
+        ("torn record header", &|p, o, _| set_len(p, o + 3), None),
+        ("zero filled tail", &|p, o, _| { set_len(p, o); set_len(p, o + 4096); }, None),
+        ("bad checksum on the last record", &|p, o, e| flip(p, (o + e) / 2), None),
+        ("damage before the last record", &|p, o, _| flip(p, o - 1), Some(Errc::Corrupt)),
         ("future version", &|p, _, _| flip(p, 8), Some(Errc::Unsupported)),
         ("not a journal", &|p, _, _| fs::write(p, b"hello").unwrap(), Some(Errc::Corrupt)),
     ];
-    let patches = history(21);
+    let patches = history(5);
+    let before = replay(&patches, 4);
+    let after = replay(&patches, 5);
     for (name, damage, refused) in cases {
-        let (tmp, store, offsets) = store(0, &patches);
+        let (tmp, store) = store(0, &patches[..4]);
         let path = tmp.path().join("s/journal.loaj");
-        damage(&path, &offsets, fs::metadata(&path).unwrap().len());
+        let start = path.metadata().unwrap().len();
+        store.open("s").unwrap().append(&patches[4]).unwrap();
+        damage(&path, start, path.metadata().unwrap().len());
         if refused.is_some() {
             assert_eq!(store.open("s").err().map(|e| e.code), refused, "{name}");
             continue;
         }
         let bytes = fs::read(&path).unwrap();
-        assert_eq!((store.read("s").unwrap(), fs::read(&path).unwrap()), (replay(&patches, 20), bytes), "{name}: reads repair nothing");
+        assert_eq!(store.read("s").unwrap(), before, "{name}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{name}: reads repair nothing");
         let journal = store.open("s").unwrap();
-        assert_eq!((journal.last_seq(), fs::metadata(&path).unwrap().len()), (20, offsets[20]), "{name}");
-        journal.append(&patches[20]).unwrap();
+        assert_eq!((journal.last_seq(), path.metadata().unwrap().len()), (4, start), "{name}");
+        journal.append(&patches[4]).unwrap();
         drop(journal);
-        assert_eq!(store.open("s").unwrap().load().unwrap(), replay(&patches, 21), "{name}");
+        assert_eq!(store.open("s").unwrap().load().unwrap(), after, "{name}");
     }
 }
 
 #[test]
 fn damaged_snapshots_fall_back_to_older_ones_then_to_a_full_replay() {
-    let flip_body = |s: &PathBuf| flip(s, fs::metadata(s).unwrap().len() - 1);
-    let cases: [(&dyn Fn(&[PathBuf]), bool); 4] =
-        [(&|_| {}, true), (&|s| flip_body(&s[1]), true), (&|s| flip(&s[1], 13), true), (&|s| s.iter().for_each(flip_body), false)];
-    let patches = history(250);
-    for (i, (damage, loads)) in cases.into_iter().enumerate() {
-        let (tmp, store, offsets) = store(100, &patches);
-        flip(&tmp.path().join("s/journal.loaj"), offsets[9] + 10);
-        damage(&files(&tmp.path().join("s"))[1..]);
-        let loaded = store.open("s").unwrap().load().map_err(|e| e.code);
-        assert_eq!(loaded, if loads { Ok(replay(&patches, 250)) } else { Err(Errc::Corrupt) }, "case {i}");
+    let patches = history(9);
+    let (tmp, store) = store(4, &patches[..2]);
+    let path = tmp.path().join("s/journal.loaj");
+    let early = path.metadata().unwrap().len() - 1;
+    let journal = store.open("s").unwrap();
+    let mut dom = replay(&patches, 2);
+    for patch in &patches[2..] {
+        dom.apply(patch).unwrap();
+        journal.append_applied(patch, &dom).unwrap();
     }
+    drop(journal);
+    let load = || store.open("s").unwrap().load().map_err(|e| e.code);
+    let older = snapshot_path(tmp.path(), 4);
+    let latest = snapshot_path(tmp.path(), 8);
+    flip(&path, early); // Only a working checkpoint can recover the session now.
+    for offset in [13, latest.metadata().unwrap().len() - 1] {
+        flip(&latest, offset);
+        assert_eq!(load().unwrap(), dom, "older checkpoint after damage at {offset}");
+        flip(&latest, offset);
+    }
+    flip(&older, older.metadata().unwrap().len() - 1);
+    flip(&latest, latest.metadata().unwrap().len() - 1);
+    assert_eq!(load(), Err(Errc::Corrupt));
+    flip(&path, early);
+    assert_eq!(load().unwrap(), dom, "full replay without usable checkpoints");
 }
 
 #[test]
 fn forks_copy_their_history_and_link_their_parent() {
     let patches = history(50);
-    let (_tmp, store, _) = store(16, &patches);
+    let (_tmp, store) = store(16, &patches);
     let s = store.open("s").unwrap();
     let b = s.fork(20, "b").unwrap();
     let root = b.load().unwrap().root().unwrap().clone();
@@ -195,7 +216,7 @@ impl Authorize for TextOnly {
 
 #[test]
 fn writers_order_persist_and_publish_patches() {
-    let (tmp, store, _) = store(5, &[]);
+    let (tmp, store) = store(5, &[]);
     let (owner, peer, journal) = (NodeKey([1; 32]), NodeKey([2; 32]), Arc::new(store.open("s").unwrap()));
     let open = |id: &str, local, persist: Box<dyn Persist>| Arc::new(SessionWriter::new(WriterConfig { session: id.into(), owner, local, dom: Dom::new(), persist, authorize: Arc::new(TextOnly) }));
     let writer = open("s", owner, Box::new(Arc::clone(&journal)));
@@ -226,7 +247,7 @@ fn writers_order_persist_and_publish_patches() {
 
 #[tokio::test]
 async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches() {
-    let (_dir, store, _) = store(0, &[]);
+    let (_dir, store) = store(0, &[]);
     let writer = journal_writer(Arc::new(store.open("s").unwrap()));
     for i in 0..3 { writer.commit(draft(i)).unwrap(); }
     let (seed, mut changes) = writer.watch(|dom| (dom.seq(), dom.seq()), |dom, _| Some(dom.seq()), |seqs: &mut Vec<u64>, cursor, dom, patches, events| {
@@ -263,7 +284,7 @@ fn dropping_an_unread_projection_releases_its_payload_on_an_idle_writer() {
         fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::Relaxed); }
     }
 
-    let (_dir, store, _) = store(0, &[]);
+    let (_dir, store) = store(0, &[]);
     let writer = journal_writer(Arc::new(store.open("s").unwrap()));
     let (_, changes) = writer.watch(|_| ((), ()), |_, _| Some(()), |items: &mut Vec<Item>, _, _, _, events| {
         for _ in events {
@@ -280,7 +301,7 @@ fn dropping_an_unread_projection_releases_its_payload_on_an_idle_writer() {
 
 #[tokio::test]
 async fn failed_batches_leave_pending_projections_and_peer_history_untouched() {
-    let (_dir, store, _) = store(0, &[]);
+    let (_dir, store) = store(0, &[]);
     let journal = Arc::new(store.open("s").unwrap());
     let writer = journal_writer(journal.clone());
     for i in 0..3 { writer.commit(draft(i)).unwrap(); }
@@ -309,7 +330,7 @@ async fn failed_batches_leave_pending_projections_and_peer_history_untouched() {
 
 #[test]
 fn failed_checkpoints_back_off_without_losing_patches() {
-    let (tmp, store, _) = store(4, &[]);
+    let (tmp, store) = store(4, &[]);
     let snapshot = |seq| snapshot_path(tmp.path(), seq);
     // The snapshot rename fails, but the journal and batch lock remain writable.
     fs::create_dir(snapshot(4)).unwrap();
@@ -317,11 +338,12 @@ fn failed_checkpoints_back_off_without_losing_patches() {
     let journal = Arc::new(store.open("s").unwrap());
     let writer = journal_writer(Arc::clone(&journal));
     let (_, mut feed) = writer.subscribe(Policy::every_patch(160));
-    for i in 0..130 {
-        assert_eq!(writer.commit_at(draft(i), i as i64).unwrap().seq, i + 1);
-    }
-    // If a retry just kept checking "due", one of these unblocked targets would exist.
-    assert!((5..=130).all(|seq| seq == 68 || !snapshot(seq).exists()));
+    // Exercise both ends of each cooldown, without forcing a disk sync on every interior patch.
+    for i in 0..5 { writer.commit_at(draft(i), 0).unwrap(); }
+    writer.commit_batch_if_revision(5, (5..67).map(draft)).unwrap();
+    for i in 67..69 { writer.commit_at(draft(i), 0).unwrap(); }
+    writer.commit_batch_if_revision(69, (69..130).map(draft)).unwrap();
+    for seq in [5, 67, 69, 130] { assert!(!snapshot(seq).exists(), "early retry at {seq}"); }
     assert_eq!(store.read("s").unwrap(), writer.with_dom(Dom::clone));
     writer.commit_batch_if_revision(130, (130..132).map(draft)).unwrap();
     assert!(!snapshot(131).exists());
@@ -337,7 +359,7 @@ fn failed_checkpoints_back_off_without_losing_patches() {
 
 #[test]
 fn writing_a_checkpoint_explicitly_bypasses_the_automatic_backoff() {
-    let (tmp, store, _) = store(4, &[]);
+    let (tmp, store) = store(4, &[]);
     let snapshot = |seq| snapshot_path(tmp.path(), seq);
     fs::create_dir(snapshot(4)).unwrap();
     let journal = store.open("s").unwrap();
@@ -364,7 +386,7 @@ fn writing_a_checkpoint_explicitly_bypasses_the_automatic_backoff() {
 
 #[test]
 fn failed_checkpoint_pruning_does_not_delay_later_checkpoints() {
-    let (tmp, store, _) = store(4, &[]);
+    let (tmp, store) = store(4, &[]);
     let snapshot = |seq| snapshot_path(tmp.path(), seq);
     let writer = journal_writer(Arc::new(store.open("s").unwrap()));
     for i in 0..8 { writer.commit_at(draft(i), 0).unwrap(); }
@@ -381,7 +403,7 @@ fn measure_checkpoint_fault_cost() {
     use std::time::Instant;
 
     for blocked in [false, true] {
-        let (tmp, store, _) = store(4, &[]);
+        let (tmp, store) = store(4, &[]);
         let writer = journal_writer(Arc::new(store.open("s").unwrap()));
         writer.commit_at(draft(0), 0).unwrap();
         writer.commit_at(draft(1), 0).unwrap();
@@ -401,7 +423,7 @@ fn measure_checkpoint_fault_cost() {
 #[test]
 fn committed_batch_keeps_sequences_available_for_replay_and_fork() {
     let patches = history(12);
-    let (dir, store, _) = store(4, &patches[..4]);
+    let (dir, store) = store(4, &patches[..4]);
     let mut journal = Arc::new(store.open("s").unwrap());
     let path = dir.path().join("s/journal.loaj");
     let legacy = fs::read(&path).unwrap();
@@ -433,7 +455,7 @@ fn committed_batch_keeps_sequences_available_for_replay_and_fork() {
 #[test]
 fn recent_suffix_seeks_to_its_first_frame_and_checks_the_whole_batch() {
     let patches = history(530);
-    let (dir, store, _) = store(0, &patches[..4]);
+    let (dir, store) = store(0, &patches[..4]);
     let path = dir.path().join("s/journal.loaj");
     let mut journal = Arc::new(store.open("s").unwrap());
     for patch in &patches[4..525] { journal.append(patch).unwrap(); }

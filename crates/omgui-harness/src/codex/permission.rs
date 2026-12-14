@@ -78,3 +78,32 @@ impl Approval {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unconfirmed_and_mismatched_reports_cannot_grant_authority() {
+        let full = json!({"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"},"approvalsReviewer":"user"});
+        let ask = json!({"approvalPolicy":"untrusted","sandbox":{"type":"workspaceWrite"},"approvalsReviewer":"user"});
+        for (selection, mut report, effective, caller) in [
+            (Some("unknown"), full.clone(), Some("full"), None),
+            (Some("ask"), full, Some("full"), None),
+            (Some("full"), ask, Some("ask"), Some("ask")),
+            (Some("full"), json!({}), None, None),
+            (Some("full"), json!({"approvalPolicy":"never","sandbox":"danger-full-access","approvalsReviewer":"user"}), None, None),
+            (Some("full"), json!({"approvalPolicy":"never","sandbox":{"type":"workspaceWrite"},"approvalsReviewer":"user"}), None, None),
+            (Some("full"), json!({"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}}), None, None),
+            (Some("ask"), json!({"approvalPolicy":"untrusted","sandbox":{"type":"workspaceWrite"},"approvalsReviewer":"auto_review"}), None, None),
+            (Some("auto"), json!({"approvalPolicy":"on-request","sandbox":{"type":"workspaceWrite","networkAccess":"yes"},"approvalsReviewer":"user"}), None, None),
+        ] {
+            let mut approval = Approval::new(requested(selection));
+            approval.open_id = Some("open".into());
+            report["thread"] = json!({"id":"source"});
+            approval.opened("open", &report);
+            assert_eq!((approval.effective, approval.caller), (effective, caller), "{selection:?}: {report}");
+        }
+    }
+}

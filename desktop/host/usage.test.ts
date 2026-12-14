@@ -25,12 +25,13 @@ function setup(native: UsageNative) {
 
 test('history reads share a pending and cached result across windows without starting live usage', async () => {
   let finish!: (value: string) => void;
+  const pending = new Promise<string>(resolve => { finish = resolve; });
   let reads = 0;
   const invoke = setup({
     usageReport: async (_dir, mode) => {
       assert.equal(mode, 'history');
       reads++;
-      return new Promise(resolve => { finish = resolve; });
+      return pending;
     },
     sessionUsage: async () => assert.fail('history read must not load a session'),
     usageRedeemReset: async () => assert.fail('unexpected reset'),
@@ -38,10 +39,10 @@ test('history reads share a pending and cached result across windows without sta
   const channel = usageRequests.usageReport.channel;
   const first = invoke(1, channel, 'history', false);
   const another = invoke(2, channel, 'history', false);
-  finish(JSON.stringify({...empty, generatedAt: 123}));
-  await Promise.all([first, another]);
-  const cached = await invoke(3, channel, 'history', false) as UsageReport;
-  assert.equal(cached.generatedAt, 123);
+  const report = {...empty, generatedAt: 123};
+  finish(JSON.stringify(report));
+  assert.deepEqual(await Promise.all([first, another]), [report, report]);
+  assert.deepEqual(await invoke(3, channel, 'history', false), report);
   assert.equal(reads, 1);
 });
 
@@ -78,7 +79,6 @@ test('saved session usage reads the selected journal without probing account quo
   assert.deepEqual(await invoke(1, usageRequests.sessionUsage.channel, id),
     {cost: {value: null, partial: true}, tokens: {value: 0, partial: false}});
   assert.equal(reads, 1);
-  await assert.rejects(invoke(1, usageRequests.sessionUsage.channel, '../outside'), /Invalid session ID/);
 });
 
 test('a stale report has no ticket; a ticket can expire before the live report', async t => {

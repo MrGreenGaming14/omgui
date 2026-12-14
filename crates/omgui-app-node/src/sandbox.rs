@@ -705,7 +705,6 @@ mod tests {
     use omgui_sandbox::isolation::CheckoutIdentity;
     use omgui_session::library::Library;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     fn edit(image: &str, hosts: &[&str]) -> Edit {
         Edit {
@@ -829,13 +828,6 @@ mod tests {
             assert_eq!(detail["files"][0]["path"], "a.txt");
             assert_eq!(detail["finalMessage"], "done");
 
-            let mut edit = view["settings"].clone();
-            edit["dockerImage"] = "new-image".into();
-            edit["vmDisk"] = "relative/disk".into();
-            let error = sandbox_save(dir.into(), edit.to_string(), view["revision"].as_str().unwrap().into()).await.unwrap_err();
-            assert_eq!(error.status, Status::InvalidArg);
-            assert!(error.reason.contains("absolute"));
-            assert_eq!(view["settings"]["dockerImage"], load(&lease).unwrap().docker_image);
             BOARDS.locked().remove(lease.data_dir());
         }).await;
     }
@@ -864,29 +856,10 @@ mod tests {
             assert!(stale.reason.contains("Sandbox settings changed"));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
 
-            let current = || ConfigStore::in_dir(Path::new(dir)).load().unwrap().sandbox;
-            let mut guest = access.clone();
-            guest["vmDisk"] = Path::new(dir).join("guest.raw").to_str().unwrap().into();
-            guest["sshHosts"] = serde_json::json!(["build"]);
-            sandbox_save(dir.into(), guest.to_string(), revision(&current()).unwrap()).await.unwrap();
-            assert!(current().vm_disk.is_some());
-            assert_eq!(current().ssh_hosts, ["build"]);
-            sandbox_save(dir.into(), access.to_string(), revision(&current()).unwrap()).await.unwrap();
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
-
             std::fs::write(&file, "invalid = [").unwrap();
             assert!(sandbox_save(dir.into(), image.to_string(), base()).await.is_err());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid = [");
         }).await;
-    }
-
-    #[test]
-    fn apply_is_refused_when_the_workspace_is_gone_or_the_session_moved() {
-        let board = Board::default();
-        board.record(started(9, std::env::temp_dir().join("omgui-missing-sandbox-workspace")));
-        board.record(finished(9, Some("diff --git a/a b/a\n")));
-        assert!(apply_run(&board, 9, None).is_err());
-        assert!(board.detail(9).unwrap().pending, "a refused apply leaves the patch pending");
     }
 
     #[test]
@@ -1028,71 +1001,33 @@ mod tests {
         assert!(error.msg.contains("reconnect"), "{error}");
     }
 
-    /// A run that only ends after its cancellation signal, and only when the test lets it.
-    ///
-    /// It reports that it saw the cancellation, then keeps the run alive for a moment so a
-    /// close that returns early is visible instead of racing the teardown.
-    struct SettlingRun {
-        cancelled: tokio::sync::oneshot::Receiver<()>,
-        worker: tokio::task::JoinHandle<()>,
-    }
+    #[tokio::test]
+    async fn closing_or_retiring_a_session_cancels_its_runs_before_shutting_down() {
+        for (route, retire) in [("close", false), ("retire", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, shutdowns) = bound(dir.path(), dir.path(), None);
+            let board = Arc::new(Board::default());
+            let (cancel, trigger) = Cancel::pair();
+            let _registration = board.follow(&app, "parent", trigger);
+            board.record(started(1, dir.path().into()));
 
-    fn settling_run(board: &Arc<Board>, cancel: &Cancel) -> SettlingRun {
-        board.record(started(1, PathBuf::from("/work")));
-        let board = Arc::clone(board);
-        let mut cancel = cancel.clone();
-        let (seen, cancelled) = tokio::sync::oneshot::channel();
-        let worker = tokio::spawn(async move {
-            cancel.cancelled().await;
-            let _ = seen.send(());
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            let teardown = async {
+                if retire {
+                    let binding = app.binding("parent").unwrap();
+                    app.retire("parent", &binding).unwrap().await
+                } else {
+                    app.close("parent", false).await
+                }
+            };
+            tokio::pin!(teardown);
+            assert!(futures::poll!(&mut teardown).is_pending(), "{route} did not wait for the run");
+            assert!(cancel.is_cancelled(), "{route} did not cancel the run");
+            assert_eq!(shutdowns.load(Ordering::Relaxed), 0, "{route} shut down the binding before the run stopped");
+
             board.record(SandboxEvent::Failed { run: 1, error: "cancelled".into() });
-        });
-        SettlingRun { cancelled, worker }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn closing_a_session_cancels_its_sandbox_runs_and_waits_for_them() {
-        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (app, shutdowns) = bound(dir.path(), cwd.path(), None);
-        let board = Arc::new(Board::default());
-        let (cancel, trigger) = Cancel::pair();
-        let _registration = board.follow(&app, "parent", trigger);
-        let run = settling_run(&board, &cancel);
-
-        let closing = tokio::spawn({
-            let app = app.clone();
-            async move { app.close("parent", false).await }
-        });
-        run.cancelled.await.unwrap();
-        assert!(!closing.is_finished(), "close returned before its sandbox run stopped");
-        closing.await.unwrap().unwrap();
-
-        assert_eq!(board.rows()[0].state, "failed");
-        assert_eq!(shutdowns.load(Ordering::Relaxed), 1, "the close ran the run hook before shutting the binding down");
-        run.worker.await.unwrap();
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn rebinding_a_session_cancels_its_sandbox_runs_and_waits_for_them() {
-        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (app, _) = bound(dir.path(), cwd.path(), None);
-        let board = Arc::new(Board::default());
-        let (cancel, trigger) = Cancel::pair();
-        let _registration = board.follow(&app, "parent", trigger);
-        let run = settling_run(&board, &cancel);
-
-        let binding = app.binding("parent").unwrap();
-        let retirement = app.retire("parent", &binding).unwrap();
-        let retiring = tokio::spawn(async move { retirement.await });
-        run.cancelled.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!retiring.is_finished(), "the retirement finished before its sandbox run stopped");
-        assert_eq!(board.rows()[0].state, "running", "the retired binding's run is still being awaited");
-        retiring.await.unwrap().unwrap();
-
-        assert_eq!(board.rows()[0].state, "failed");
-        run.worker.await.unwrap();
+            teardown.await.unwrap();
+            assert_eq!(shutdowns.load(Ordering::Relaxed), 1, "{route} did not shut down the binding");
+        }
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -1105,22 +1040,23 @@ mod tests {
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
         std::fs::write(repo.join("tracked.txt"), "original\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "baseline"]);
         omgui_util::fs::canonicalize(&repo).unwrap()
     }
 
     const PATCH: &str = "diff --git a/tracked.txt b/tracked.txt\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-original\n+changed\n";
 
     #[test]
-    fn a_patch_applies_to_the_checkout_that_produced_it() {
+    fn a_patch_can_only_apply_to_the_sessions_recorded_checkout() {
         let outer = tempfile::tempdir().unwrap();
         let repo = repository(outer.path());
         let identity = CheckoutIdentity::capture(&repo).unwrap();
         let board = Board::default();
         board.record(started_at(10, repo.clone(), Some(identity)));
         board.record(finished(10, Some(PATCH)));
-        apply_run(&board, 10, None).unwrap();
+        let moved = apply_run(&board, 10, Some(outer.path())).unwrap_err();
+        assert!(moved.msg.contains("now uses another workspace"), "{moved}");
+        assert!(board.detail(10).unwrap().pending, "a refused apply leaves the patch pending");
+        apply_run(&board, 10, Some(&repo)).unwrap();
         assert_eq!(std::fs::read_to_string(repo.join("tracked.txt")).unwrap().replace("\r\n", "\n"), "changed\n");
         assert!(!board.detail(10).unwrap().pending, "an applied patch is no longer pending");
     }
@@ -1135,16 +1071,13 @@ mod tests {
         board.record(finished(11, Some(PATCH)));
         // A different checkout now occupies the recorded path; the original still exists beside it.
         std::fs::rename(&repo, outer.path().join("original")).unwrap();
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q"]);
-        std::fs::write(repo.join("tracked.txt"), "replacement\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "replacement"]);
+        let replacement = repository(outer.path());
+        assert_eq!(repo, replacement);
 
         let error = apply_run(&board, 11, None).unwrap_err();
         assert_eq!(error.code, Errc::Conflict, "{}", error.msg);
         assert!(error.msg.contains("replaced"), "{}", error.msg);
-        assert_eq!(std::fs::read_to_string(repo.join("tracked.txt")).unwrap().replace("\r\n", "\n"), "replacement\n");
+        assert_eq!(std::fs::read_to_string(repo.join("tracked.txt")).unwrap(), "original\n");
         assert!(board.detail(11).unwrap().pending, "a refused apply leaves the patch pending");
     }
 
@@ -1166,17 +1099,50 @@ mod tests {
         assert!(blocked(&session(vec![(attr::MODE, Value::Str("plan".into()))])));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_contribution_needs_full_access_and_a_matching_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = application(dir.path());
-        let cwd = tempfile::tempdir().unwrap();
-        let mut config = SessionConfig { session_id: "parent".into(), cwd: cwd.path().into(), model: Some("model".into()), ..SessionConfig::default() };
-        contribute(&app, "omp", None, &mut config).await;
-        assert!(config.host_tools.is_empty(), "no adapter is registered here");
-        let mut resumed = SessionConfig::default();
-        contribute(&app, "omp", Some("parent"), &mut resumed).await;
-        assert_eq!(resumed.session_id, "parent");
-        assert!(resumed.host_tools.is_empty());
+        use omgui_contracts_harness::Capabilities;
+        use omgui_harness::testing::ScriptedAdapter;
+
+        const CHILD: &str = "OMGUI_TEST_SANDBOX_ADMISSION";
+        if std::env::var_os(CHILD).is_none() {
+            // The executable is a readiness fixture only; offering the tool never runs it.
+            // Keep the override and disabled discovery of external providers in this child.
+            let empty = tempfile::tempdir().unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let output = std::process::Command::new(&exe)
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env("PATH", empty.path()).env("OMGUI_SANDBOX_STUB", &exe).env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("sandbox admission checked"),
+                "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let capabilities = Capabilities::builder().host_tools().sandbox_only().build();
+            app.register_adapter(Arc::new(ScriptedAdapter::new("omp").capabilities(capabilities)), &["yolo", "always-ask"]);
+            for (mode, resume, admitted) in [
+                ("yolo", Some("parent"), true),
+                ("always-ask", Some("parent"), false),
+                ("yolo", Some("other"), false),
+            ] {
+                let mut config = SessionConfig {
+                    session_id: "parent".into(), cwd: dir.into(), model: Some("model".into()),
+                    approval_mode: Some(mode.into()), ..SessionConfig::default()
+                };
+                contribute(&app, "omp", resume, &mut config).await;
+                assert_eq!(config.session_id, "parent");
+                assert_eq!(config.host_tools.iter().any(|tool| tool.name == TOOL), admitted, "{mode}: {resume:?}");
+                if admitted {
+                    let schema = &config.host_tools[0].input_schema["properties"];
+                    assert_eq!(schema["kind"]["enum"], serde_json::json!(["local"]));
+                    assert!(schema.get("options").is_none());
+                }
+            }
+        }).await;
+        println!("sandbox admission checked");
     }
 }

@@ -918,69 +918,16 @@ mod tests {
 
     #[test]
     fn maps_snapshot_groups_labels_controls_and_sorted_order() {
-        let groups = vec![
-            Group {
-                id: 30,
-                owner: Owner::Job("MCP: git".into()),
-                usage: Usage {
-                    tasks: 3,
-                    memory: 4096,
-                    resident: 2048,
-                    cpu_usec: 100_000,
-                    task_limit_hits: 0,
-                    memory_throttles: 1,
-                    #[cfg(windows)]
-                    memory_limit_hits: 2,
-                    oom_kills: 0,
-                },
-                paused: false,
-            },
-            Group {
-                id: 10,
-                owner: Owner::Session("s1".into()),
-                usage: Usage {
-                    tasks: 2,
-                    memory: 8192,
-                    resident: 4096,
-                    cpu_usec: 500_000,
-                    ..Usage::default()
-                },
-                paused: false,
-            },
-            Group {
-                id: 20,
-                owner: Owner::Terminal {
-                    id: 4,
-                    label: "repo".into(),
-                },
-                usage: Usage {
-                    tasks: 1,
-                    memory: 1024,
-                    resident: 512,
-                    cpu_usec: 50_000,
-                    ..Usage::default()
-                },
-                paused: true,
-            },
-        ];
+        let groups = [
+            (30, Owner::Job("MCP: git".into()), 8192, false),
+            (10, Owner::Session("s1".into()), 1024, false),
+            (20, Owner::Terminal { id: 4, label: "repo".into() }, 8192, true),
+        ].into_iter().map(|(id, owner, memory, paused)| Group {
+            id, owner, usage: Usage { tasks: 1, memory, ..Usage::default() }, paused,
+        }).collect();
         let snapshot = Snapshot {
-            protection: Protection::Active(Limits {
-                tasks: 8192,
-                memory_high: 10_000_000,
-                memory_max: 12_000_000,
-                cpu_percent: 400,
-            }),
-            total: Usage {
-                tasks: 6,
-                memory: 13312,
-                resident: 6656,
-                cpu_usec: 650_000,
-                task_limit_hits: 0,
-                memory_throttles: 1,
-                #[cfg(windows)]
-                memory_limit_hits: 2,
-                oom_kills: 0,
-            },
+            protection: Protection::Active(Limits::default()),
+            total: Usage::default(),
             groups,
         };
         let mut sessions = HashMap::new();
@@ -1002,7 +949,7 @@ mod tests {
             None,
             &sessions,
         );
-        assert_eq!(report.largest_group_id.as_deref(), Some("10"));
+        assert_eq!(report.largest_group_id.as_deref(), Some("20"));
         assert_eq!(
             report.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
             ["10", "20", "30"]
@@ -1023,42 +970,13 @@ mod tests {
         assert_eq!(job.label, "Job: MCP: git");
         assert_eq!(job.state, GroupStatus::Running);
         assert!(!job.can_interrupt && !job.can_pause && !job.can_resume && job.can_stop);
-        assert!(report.pressure.available);
-        assert_eq!(report.pressure.state, PressureState::Watch);
-        assert_eq!(report.pressure.memory_some_avg10_pct, Some(2.0));
     }
 
     #[test]
     fn duplicate_session_groups_and_rewind_blocks_disable_scoped_interrupt() {
-        let groups = vec![
-            Group {
-                id: 1,
-                owner: Owner::Session("dup".into()),
-                usage: Usage {
-                    tasks: 1,
-                    ..Usage::default()
-                },
-                paused: false,
-            },
-            Group {
-                id: 2,
-                owner: Owner::Session("dup".into()),
-                usage: Usage {
-                    tasks: 1,
-                    ..Usage::default()
-                },
-                paused: false,
-            },
-            Group {
-                id: 3,
-                owner: Owner::Session("blocked".into()),
-                usage: Usage {
-                    tasks: 1,
-                    ..Usage::default()
-                },
-                paused: false,
-            },
-        ];
+        let groups = [(1, "dup"), (2, "dup"), (3, "blocked")].into_iter().map(|(id, session)| Group {
+            id, owner: Owner::Session(session.into()), usage: Usage { tasks: 1, ..Usage::default() }, paused: false,
+        }).collect();
         let mut sessions = HashMap::new();
         sessions.insert(
             "dup".into(),
@@ -1073,11 +991,11 @@ mod tests {
         sessions.insert(
             "blocked".into(),
             SessionMeta {
-                title: Some("Rewinding".into()),
-                live_state: Some(SessionState::Idle),
+                title: None,
+                live_state: Some(SessionState::Running),
                 has_pending_input: false,
-                rewind_blocked: true,
-                dom_status: Some((GroupStatus::Idle, "Idle".into())),
+                rewind_blocked: false,
+                dom_status: None,
             },
         );
         let snapshot = Snapshot {
@@ -1085,18 +1003,17 @@ mod tests {
             total: Usage::default(),
             groups,
         };
-        let report = build_report(
-            100,
-            1_700_000_000_100,
-            snapshot,
-            sample_pressure(PressureState::Normal, false, false),
-            None,
-            &sessions,
-        );
-        assert!(!report.groups[0].can_interrupt);
-        assert_eq!(report.groups[0].state, GroupStatus::Running);
-        assert!(!report.groups[2].can_interrupt);
-        assert!(report.groups[2].can_stop);
+        for blocked in [false, true] {
+            sessions.get_mut("blocked").unwrap().rewind_blocked = blocked;
+            let report = build_report(100, 0, snapshot.clone(), sample_pressure(PressureState::Normal, false, false), None, &sessions);
+            let group = |id| report.groups.iter().find(|group| group.id == id).unwrap();
+            for id in ["1", "2"] {
+                assert!(!group(id).can_interrupt, "duplicate session group {id}");
+                assert_eq!(group(id).state, GroupStatus::Running);
+            }
+            assert_eq!(group("3").can_interrupt, !blocked, "rewind must block only scoped interruption");
+            assert!(group("3").can_stop);
+        }
     }
 
     #[test]

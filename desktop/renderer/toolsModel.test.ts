@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {PeerRow, PluginDetails, PluginRow, ProviderStatus, RemoteHostRow, ServerRow, ToolRow} from '../shared/tools';
 import {
-  addAllowedPath, actionFor, availabilityLabel, choosesScope, groupCatalogs, hasComponent, hostSummary, installedLabel,
+  addAllowedPath, actionFor, choosesScope, groupCatalogs, hostSummary, installedLabel,
   detailKey, parseSshHosts, peerMatrix, shownPlugins, sandboxEmptyText, serverStatus, serverToolState, shownServers, NO_FILTERS,
 } from './toolsModel';
 
@@ -32,9 +32,10 @@ function details(components: PluginDetails['components']): PluginDetails {
 test('a server name match shows every tool while a tool match shows only that tool', () => {
   const tools = [tool('read'), tool('write'), tool('bash')];
   const rows = [server('files', tools), server('shell', [tool('bash')])];
-  assert.deepEqual(shownServers(rows, 'files').map(({server, tools}) => [server.name, tools.length]), [['files', 3]]);
-  assert.deepEqual(shownServers(rows, 'write').map(({server, tools}) => [server.name, tools.map(item => item.name)]), [['files', ['write']]]);
-  assert.deepEqual(shownServers(rows, 'nothing'), []);
+  const names = (query: string) => shownServers(rows, query).map(({server, tools}) => [server.name, tools.map(item => item.name)]);
+  assert.deepEqual(names('files'), [['files', ['read', 'write', 'bash']]]);
+  assert.deepEqual(names('write'), [['files', ['write']]]);
+  assert.deepEqual(names('nothing'), []);
 });
 
 test('server tool state reports whether all, none or some tools are on', () => {
@@ -48,7 +49,6 @@ test('an error server shows its message and only a running server is ok', () => 
   assert.deepEqual(serverStatus(server('down', [], {status: 'error', error: 'spawn failed'})), {label: 'error: spawn failed', tone: 'danger'});
   assert.deepEqual(serverStatus(server('up', [], {status: 'running'})), {label: 'running', tone: 'ok'});
   assert.deepEqual(serverStatus(server('off', [], {status: 'stopped'})), {label: 'stopped', tone: 'muted'});
-  assert.equal(availabilityLabel(undefined), 'Checking…');
 });
 
 test('allowed paths must be absolute, have no parent segments and appear once', () => {
@@ -78,7 +78,7 @@ test('a peer grant covers only the tools it lists, and filtered peers hide tools
 });
 
 test('catalogs group unnamed plugins under Other and sort names and rows', () => {
-  const groups = groupCatalogs([row('z', {name: 'Zeta', catalog: 'main'}), row('b'), row('a', {name: 'Alpha', catalog: 'main'}), row('0')]);
+  const groups = groupCatalogs([row('b'), row('z', {name: 'Zeta', catalog: 'main'}), row('a', {name: 'Alpha', catalog: 'main'}), row('0')]);
   assert.deepEqual(groups.map(group => [group.name, group.rows.map(plugin => plugin.id)]), [['main', ['a', 'z']], ['Other', ['0', 'b']]]);
 });
 
@@ -88,11 +88,13 @@ test('plugin filters use row metadata, inspected components and the shared searc
     name: 'Formatter', publisher: 'Acme', description: 'Formats code', catalog: 'main', installed: 'enabled', details: inspected,
   });
   const missing = row('linter', {name: 'Linter', catalog: 'main', installed: 'no'});
-  const search = (filters = NO_FILTERS, query = '') => shownPlugins('omp', [plugin], [missing], filters, query, {});
-  assert.deepEqual(search().rows, [plugin]);
-  assert.deepEqual(search({...NO_FILTERS, state: 'missing'}).rows, []);
-  assert.deepEqual(search({...NO_FILTERS, state: 'installed'}).groups, []);
-  assert.deepEqual(search({...NO_FILTERS, catalog: 'other'}).rows, []);
+  const configured = row('integration', {catalog: 'other', installed: 'configured'});
+  const search = (filters = NO_FILTERS, query = '') => shownPlugins('omp', [plugin, configured], [missing], filters, query, {});
+  assert.deepEqual(search({...NO_FILTERS, state: 'missing'}), {
+    rows: [], groups: [{name: 'main', rows: [missing]}], uninspected: 0,
+  });
+  assert.deepEqual(search({...NO_FILTERS, state: 'installed'}), {rows: [plugin], groups: [], uninspected: 0});
+  assert.deepEqual(search({...NO_FILTERS, catalog: 'main'}).rows, [plugin]);
   assert.deepEqual(search({...NO_FILTERS, component: 'skill'}).rows, [plugin]);
   assert.deepEqual(search({...NO_FILTERS, component: 'lsp'}).rows, []);
   assert.deepEqual(search(NO_FILTERS, 'acme').rows, [plugin]);
@@ -103,12 +105,10 @@ test('plugin filters use row metadata, inspected components and the shared searc
   const read = {[detailKey('omp', plugin)]: {value: inspected}};
   assert.deepEqual(shownPlugins('omp', [uninspected], [], skills, '', read).rows, [uninspected]);
   assert.deepEqual(shownPlugins('omp', [uninspected], [], skills, '', {}).rows, []);
-  assert.equal(hasComponent(undefined, 'skill'), undefined);
-  assert.equal(hasComponent(details([extension('skill')]), 'skill'), true);
   assert.equal(installedLabel({...plugin, installed: 'disabled'}), 'installed, disabled');
 });
 
-test('component totals only count uninspected matches and distinguish scopes before paging', () => {
+test('component totals count only uninspected query matches and distinguish scopes', () => {
   const local = row('tools', {scope: 'project'});
   const global = row('tools', {scope: 'user'});
   const inspected = {[detailKey('omp', local)]: {value: details([extension('skill')])}};

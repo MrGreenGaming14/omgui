@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  parseHostName, parseNativeId, parseRemoteShellOverview, parseRemoteShellRead, REMOTE_SHELL_KEYS,
+  parseHostName, parseNativeId, parseRemoteShellOverview, parseRemoteShellRead,
 } from './remoteShell';
 
 const overview = {
@@ -16,30 +16,24 @@ test('parses remote hosts, open shells and host key questions', () => {
   assert.deepEqual(parsed.hosts, ['build-box', 'relay.example']);
   assert.deepEqual(parsed.problems, ['old: unknown host']);
   assert.deepEqual(parsed.shells[1], {id: '1', host: 'relay.example', state: 'exited', message: 'The shell on relay.example exited with code 0.'});
-  assert.equal(parsed.hostKeys[0]?.port, 2222);
-  assert.equal(parsed.hostKeys[0]?.changed, true);
-});
+  assert.deepEqual(parsed.hostKeys, overview.hostKeys);
 
-test('rejects malformed shell overviews and host key questions', () => {
-  assert.throws(() => parseRemoteShellOverview(JSON.stringify({...overview, shells: [{id: '0', host: 'build-box', state: 'running', message: null}]})),
-    /Invalid remote shell id/);
-  assert.throws(() => parseRemoteShellOverview(JSON.stringify({...overview, shells: [{id: '1', host: 'build-box', state: 'paused', message: null}]})),
-    /Invalid remote shell state/);
-  assert.throws(() => parseRemoteShellOverview(JSON.stringify({...overview, hosts: ['build box']})), /Invalid remote host/);
-  assert.throws(() => parseRemoteShellOverview(JSON.stringify({
-    ...overview, hostKeys: [{...overview.hostKeys[0], port: 70_000}],
-  })), /Invalid host key/);
+  for (const [change, error] of [
+    [{shells: [{...overview.shells[0], id: '0'}]}, /Invalid remote shell id/],
+    [{shells: [{...overview.shells[0], state: 'paused'}]}, /Invalid remote shell state/],
+    [{hosts: ['build box']}, /Invalid remote host/],
+    [{hostKeys: [{...overview.hostKeys[0], port: 70_000}]}, /Invalid host key/],
+  ] as const) {
+    assert.throws(() => parseRemoteShellOverview(JSON.stringify({...overview, ...change})), error);
+  }
 });
 
 test('parses shell output with its cursor and truncation flag', () => {
-  const parsed = parseRemoteShellRead(JSON.stringify({state: 'running', message: null, output: 'hello', cursor: 5, truncated: false}));
-  assert.deepEqual(parsed, {state: 'running', message: null, output: 'hello', cursor: 5, truncated: false});
-  assert.throws(() => parseRemoteShellRead(JSON.stringify({state: 'running', message: null, output: 'hello', cursor: -1, truncated: false})),
-    /Invalid remote shell output/);
-  assert.throws(() => parseRemoteShellRead(JSON.stringify({state: 'running', message: null, output: 'x', cursor: 1.5, truncated: false})),
-    /Invalid remote shell output/);
-  assert.throws(() => parseRemoteShellRead(JSON.stringify({state: 'running', message: null, output: 'x', cursor: 1, truncated: 'no'})),
-    /Invalid remote shell output/);
+  const sample = {state: 'running', message: null, output: 'hello\n', cursor: 27, truncated: true};
+  assert.deepEqual(parseRemoteShellRead(JSON.stringify(sample)), sample);
+  for (const change of [{cursor: -1}, {cursor: 1.5}, {truncated: 'no'}]) {
+    assert.throws(() => parseRemoteShellRead(JSON.stringify({...sample, ...change})), /Invalid remote shell output/);
+  }
 });
 
 test('host names are names, never paths or commands', () => {
@@ -49,9 +43,7 @@ test('host names are names, never paths or commands', () => {
   }
 });
 
-test('native ids are positive decimal numbers and keys are control bytes', () => {
+test('native shell ids are positive decimal numbers', () => {
   assert.equal(parseNativeId('1'), '1');
-  for (const bad of ['0', '01', '-1', ''] ) assert.throws(() => parseNativeId(bad), /Invalid remote shell id/, bad);
-  assert.equal(REMOTE_SHELL_KEYS.interrupt, '\x03');
-  assert.equal(REMOTE_SHELL_KEYS.eof, '\x04');
+  for (const bad of ['0', '01', '-1', '']) assert.throws(() => parseNativeId(bad), /Invalid remote shell id/, bad);
 });

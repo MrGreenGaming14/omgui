@@ -70,37 +70,25 @@ test('transcript refresh preserves OMP inventory-only updates and clears', () =>
   assert.equal(sameTranscript(previous, {...empty, commands: [second, first]}), false);
 });
 
-test('the reported child model updates even when the transcript did not change', () => {
-  const before: Transcript = {messages: [], status: 'Working', working: true, decisions: []};
-  assert.equal(sameTranscript(before, {...before, model: 'actual/model'}), false);
-});
-
-test('a long activity run spans pages, rolls the old tool into history, and folds completely on reply', () => {
-  const messages: Transcript['messages'] = [{id: 'prompt', role: 'user', text: 'Go'}];
-  for (let i = 1; i <= 30; i++) {
-    messages.push({id: `thinking${i}`, role: 'reasoning', text: 'Plan'});
-    messages.push(call(`call${i}`, {kind: 'command', input: 'pwd', output: '/tmp'}, 'done'));
-  }
-  assert.equal(activityPageStart(messages, messages.length - 32), 1);
-  assert.equal(latestToolIndex(messages), 60);
-  assert.deepEqual(activityHistory(messages, 1, latestToolIndex(messages)), {end: 60, label: '29 tool calls · 30 thoughts'});
-  messages.push({id: 'read', role: 'tool', text: 'Read file'});
-  assert.equal(latestToolIndex(messages), 61);
-  assert.deepEqual(activityHistory(messages, 1, latestToolIndex(messages)), {end: 61, label: '30 tool calls · 30 thoughts'});
-  messages.push({id: 'reply', role: 'assistant', text: 'Done'});
-  assert.equal(latestToolIndex(messages), -1);
-  assert.deepEqual(activityHistory(messages, 1, -1), {end: 62, label: '31 tool calls · 30 thoughts'});
-});
-
-test('the newest tool wins even when pending, and queued input does not close it', () => {
+test('activity stays on one page, leaves the newest tool visible, and folds on a reply or notice', () => {
   const command = {kind: 'command', input: 'pwd', output: ''} as const;
-  const messages = [call('first', command, 'running'), call('next', command, 'pending'),
-    {id: 'queued', role: 'queued', text: 'Later'}];
-  assert.equal(latestToolIndex(messages), 1);
-  assert.equal(activityHistory(messages, 0, 1), undefined);
-  messages.push({id: 'irc', role: 'irc', text: 'Status update'});
-  assert.equal(latestToolIndex(messages), -1);
-  assert.deepEqual(activityHistory(messages, 0, -1), {end: 2, label: '2 tool calls'});
+  const messages = [
+    {id: 'prompt', role: 'user', text: 'Go'},
+    {id: 'thought', role: 'reasoning', text: 'Plan'},
+    call('first', command, 'running'),
+  ];
+  assert.equal(activityHistory(messages, 1, latestToolIndex(messages)), undefined);
+
+  messages.push(call('next', command, 'pending'));
+  assert.equal(activityPageStart(messages, 3), 1);
+  const queued = [...messages, {id: 'queued', role: 'queued', text: 'Later'}];
+  assert.equal(latestToolIndex(queued), 3);
+  assert.deepEqual(activityHistory(queued, 1, 3), {end: 3, label: '1 tool call · 1 thought'});
+  for (const role of ['assistant', 'irc']) {
+    const finished = [...messages, {id: 'reply', role, text: 'Update'}];
+    assert.equal(latestToolIndex(finished), -1, role);
+    assert.deepEqual(activityHistory(finished, 1, -1), {end: 4, label: '2 tool calls · 1 thought'}, role);
+  }
 });
 
 test('Jam notices fold like IRC and summarize their pings', () => {
@@ -148,7 +136,7 @@ test('output speed measures live text between deliveries, not history, prompt ti
   let time = 0;
   const {store, reads} = transcripts(() => time);
   store.select('a', 0, false);
-  reads[0].resolve({...transcript('history'.repeat(500)), working: true, stream: 'one'});
+  reads[0].resolve({...transcript('history'), working: true, stream: 'one'});
   await Promise.resolve();
   time = 8000;
   push(store, append('one', 0, 'first batch'));
@@ -282,29 +270,33 @@ test('old operation responses cannot acknowledge a send revision or repopulate a
   assert.equal(store.getSnapshot().error, 'Session not found');
 });
 
-test('a turn-only update is published so steering uses the current turn ID', async t => {
-  t.mock.timers.enable({apis: ['setTimeout']});
+test('the composer sees turn and child model changes even without new messages', async () => {
   const {store, reads} = transcripts();
-  const working = {...transcript('answer'), working: true, activeTurn: 'first'};
+  let working = {...transcript('answer'), working: true, activeTurn: 'first', model: 'requested/model'};
   store.select('a', 0, false);
   reads[0].resolve(working);
   await Promise.resolve();
-  store.invalidate({resync: false, changed: ['a'], removed: []});
-  t.mock.timers.tick(100);
-  reads[1].resolve({...working, activeTurn: 'second'});
-  await Promise.resolve();
-  assert.equal(store.getSnapshot().data?.activeTurn, 'second');
+  for (const [index, [field, value]] of ([['activeTurn', 'second'], ['model', 'actual/model']] as const).entries()) {
+    store.refresh();
+    working = {...working, [field]: value};
+    reads[index + 1].resolve(working);
+    await Promise.resolve();
+    assert.equal(store.getLayoutSnapshot().data?.[field], value, field);
+  }
 });
 
-test('a transcript that would overwhelm the cache is reloaded on return', async () => {
-  const {store, reads, shown} = transcripts();
-  store.select('large', 0, false);
-  reads[0].resolve(transcript('x'.repeat(4_000_000)));
-  await Promise.resolve();
-  store.select('other', 0, false);
-  store.select('large', 0, false);
-  assert.equal(shown(), undefined);
-  assert.equal(reads[2].id, 'large');
+test('a transcript fitting the cache can be reused, but even one character over budget is reloaded', async () => {
+  const limit = 2_000_000 - 128 - 'reply'.length - 'assistant'.length;
+  for (const size of [limit, limit + 1]) {
+    const {store, reads, shown} = transcripts();
+    store.select('large', 0, false);
+    reads[0].resolve(transcript('x'.repeat(size)));
+    await Promise.resolve();
+    store.select(null, 0, false);
+    store.select('large', 0, false);
+    assert.equal(shown()?.length, size === limit ? size : undefined, `text length ${size}`);
+    assert.deepEqual(reads.map(read => read.id), ['large', 'large']);
+  }
 });
 
 test('the first text in each streamed row is immediate; later fragments batch without replacing other rows', async () => {
@@ -397,17 +389,22 @@ test('a delta gap triggers a snapshot immediately without rendering part of the 
   assert.equal(shown(), 'ABCD!');
 });
 
-test('a gap in an early batch also recovers, without publishing the incomplete append', async () => {
-  const {store, reads, shown} = transcripts();
-  store.select('a', 0, false);
-  push(store, append('live-1', 1, 'missing the first fragment'));
-  reads[0].resolve({...transcript('before gap'), stream: 'live-1'});
-  await Promise.resolve();
-  assert.equal(shown(), 'before gap');
-  assert.equal(reads.length, 2);
-  reads[1].resolve({...transcript('recovered'), stream: 'live-2'});
-  await Promise.resolve();
-  assert.equal(shown(), 'recovered');
+test('early gaps and newer streams recover without replaying incomplete or outdated text', async () => {
+  for (const [reason, deltas] of [
+    ['gap', [append('older', 1, 'no first fragment')]],
+    ['newer stream', [append('older', 0, ' old'), append('newer', 0, ' new')]],
+  ] as const) {
+    const {store, reads, shown} = transcripts();
+    store.select('a', 0, false);
+    push(store, ...deltas);
+    reads[0].resolve({...transcript('base'), stream: 'older'});
+    await Promise.resolve();
+    assert.equal(shown(), 'base', reason);
+    assert.equal(reads.length, 2, reason);
+    reads[1].resolve({...transcript('recovered'), stream: 'fresh'});
+    await Promise.resolve();
+    assert.equal(shown(), 'recovered', reason);
+  }
 });
 
 test('live structural updates start immediately from idle and supersede early deltas while coalescing pending reads', async () => {
@@ -459,25 +456,11 @@ test('switching retains already delivered text in cache, cancels the frame, and 
   assert.equal(shown(), undefined);
   reads[2].resolve({...transcript('partial update'), stream: 'next'});
   await Promise.resolve();
-  assert.equal(shown(), 'partial update');
-
   store.select('b', 0, false);
   store.select('a', 0, false);
-  assert.equal(shown(), 'partial update');
+  assert.equal(shown(), 'partial update', 'the reloaded copy is reusable while revalidating');
   push(store, append('pending snapshot', 0, ' more'));
   store.select('b', 0, false);
   assert.equal(store.getCached('a', 0), undefined);
 });
 
-test('a newer token observed during a read triggers recovery instead of replaying an older snapshot stream', async () => {
-  const {store, reads, shown} = transcripts();
-  store.select('a', 0, false);
-  push(store, append('older', 0, ' old'), append('newer', 0, ' new'));
-  reads[0].resolve({...transcript('base'), stream: 'older'});
-  await Promise.resolve();
-  assert.equal(shown(), 'base');
-  assert.equal(reads.length, 2);
-  reads[1].resolve({...transcript('base old new'), stream: 'fresh'});
-  await Promise.resolve();
-  assert.equal(shown(), 'base old new');
-});

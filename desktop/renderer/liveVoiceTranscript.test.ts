@@ -12,16 +12,17 @@ function block(token: string, after?: string, turns: VoiceTurn[] = [], ended = f
 }
 
 test('live voice keeps one row per role and exact turn ID, replacing partials but not completed speech', () => {
-  const large = '18446744073709551615';
+  const large = '18446744073709551614', next = '18446744073709551615';
   const previous = updateVoiceTranscript([], block('first', 'typed', [
     turn('assistant', large, 'First words…', false), turn('user', '10', 'A question'),
   ]));
   const completed = updateVoiceTranscript(previous, block('first', 'later', [
-    turn('assistant', large, 'A completed answer'), turn('user', large, 'A second question'),
-    turn('user', '9', 'An earlier question'), turn('assistant', large, 'Stale partial', false),
+    turn('assistant', next, 'A later answer'), turn('assistant', large, 'A completed answer'),
+    turn('user', large, 'A second question'), turn('user', '9', 'An earlier question'),
+    turn('assistant', large, 'Stale partial', false),
   ]));
   assert.deepEqual(completed[0].turns.map(line => line.text), [
-    'An earlier question', 'A question', 'A second question', 'A completed answer',
+    'An earlier question', 'A question', 'A second question', 'A completed answer', 'A later answer',
   ]);
   assert.equal(completed[0].after, 'typed');
 });

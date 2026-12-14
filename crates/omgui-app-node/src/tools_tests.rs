@@ -7,32 +7,39 @@ use serde_json::json;
 async fn tool_edits_are_atomic_and_visible_in_the_next_snapshot() {
     with_workspace(async |dir| {
         let tool = json!({"server": "", "tool": omgui_sandbox::TOOL});
-        let enabled = async || {
-            let view = response(tools_snapshot(dir.into(), String::new(), None).await);
+        let folder = Path::new(dir).join("web");
+        std::fs::create_dir(&folder).unwrap();
+        let project = omgui_projects::FileSettingsStore::in_data_dir(Path::new(dir)).register_folder(&folder, &BTreeSet::new()).unwrap();
+        let enabled = async |project: &str| {
+            let view = response(tools_snapshot(dir.into(), project.into(), None).await);
             let app = view["groups"].as_array().unwrap().iter().find(|group| group["key"] == "app").unwrap();
             let row = app["tools"].as_array().unwrap().iter().find(|row| row["name"] == omgui_sandbox::TOOL).unwrap();
             row["enabled"].as_bool().unwrap()
         };
         let batch = json!([tool, {"server": "", "tool": ""}]);
-        let error = tools_set_enabled(dir.into(), String::new(), batch.to_string(), false).await.unwrap_err();
+        let error = tools_set_enabled(dir.into(), project.clone(), batch.to_string(), false).await.unwrap_err();
         assert_eq!(error.status, NapiStatus::InvalidArg);
-        assert!(enabled().await, "the valid prefix of a rejected batch must not be applied");
+        assert!(enabled(&project).await, "the valid prefix of a rejected batch must not be applied");
 
+        let mcp = json!({"server": "git", "tool": "push"});
         for expected in [false, true] {
-            tools_set_enabled(dir.into(), String::new(), json!([tool]).to_string(), expected).await.unwrap();
-            assert_eq!(enabled().await, expected);
+            tools_set_enabled(dir.into(), project.clone(), json!([tool, mcp]).to_string(), expected).await.unwrap();
+            assert_eq!(enabled(&project).await, expected);
+            let saved = load_config(Path::new(dir)).unwrap();
+            assert_eq!(saved.project_tools(&project).mcp_tool_enabled("git", "push"), expected);
+            if !expected {
+                assert!(enabled("").await, "the project edit must not disable the global tool");
+                assert!(saved.project_tools("").mcp_tool_enabled("git", "push"));
+            }
         }
     }).await;
 }
 
 #[tokio::test]
-async fn previewing_an_mcp_server_neither_registers_it_nor_reserves_its_name() {
+async fn previewing_an_mcp_server_leaves_the_registry_unchanged() {
     with_workspace(async |dir| {
         let form = json!({"name": "docs", "http": true, "url": "https://docs.invalid/mcp", "command": ""});
-        for _ in 0..2 {
-            let preview = response(tools_add_server(dir.into(), form.to_string(), false).await);
-            assert_eq!(preview, json!({}));
-        }
+        assert_eq!(response(tools_add_server(dir.into(), form.to_string(), false).await), json!({}));
         let view = response(tools_snapshot(dir.into(), String::new(), None).await);
         assert!(view["serversError"].is_null());
         assert!(!view["servers"].as_array().unwrap().iter().any(|server| server["name"] == "docs"));
@@ -127,24 +134,22 @@ fn new_hosts_start_read_only_and_reject_bad_fields() {
     assert!(host_entry(&host_form("x", "-oProxyCommand=evil", "", ""), &BTreeMap::new()).unwrap_err().contains_key("hostname"));
 }
 
-#[test]
-fn remote_host_edits_only_persist_absolute_paths_without_parent_segments() {
-    let dir = tempfile::tempdir().unwrap();
-    let (alias, mut host) = host_entry(&host_form("build", "build.internal", "", ""), &BTreeMap::new()).unwrap();
-    host.allowed_paths = vec!["/srv".into()];
-    check_paths(&host.allowed_paths).unwrap();
-    crate::preferences::edit_app_config(dir.path(), |config| {
-        config.remote_hosts.insert(alias.clone(), host);
-    }).unwrap();
-    for path in ["srv", "~/work", "/srv/../foo"] {
-        let paths = vec![path.to_owned()];
-        check_paths(&paths).unwrap();
-        let error = crate::preferences::edit_app_config(dir.path(), |config| {
-            config.remote_hosts.get_mut(&alias).unwrap().allowed_paths = paths;
-        }).unwrap_err();
-        assert!(error.reason.contains("remote_hosts.build.allowed_paths"), "{error}");
-        assert_eq!(load_config(dir.path()).unwrap().remote_hosts[&alias].allowed_paths, ["/srv"]);
-    }
+#[tokio::test]
+async fn rejected_remote_host_limits_leave_the_saved_host_unchanged() {
+    with_workspace(async |dir| {
+        let root = Path::new(dir);
+        let (alias, mut host) = host_entry(&host_form("build", "build.internal", "", ""), &BTreeMap::new()).unwrap();
+        host.allowed_paths = vec!["/srv".into()];
+        crate::preferences::edit_app_config(root, |config| config.remote_hosts.insert(alias.clone(), host)).unwrap();
+        let file = root.join("config.toml");
+        let before = std::fs::read(&file).unwrap();
+        for path in ["srv", "~/work", "/srv/../foo"] {
+            let limits = json!({"readOnly":false, "commands":true, "autoApprove":false, "allowedPaths":[path]});
+            let error = tools_save_limits(dir.into(), alias.clone(), limits.to_string()).await.unwrap_err();
+            assert!(error.reason.contains("remote_hosts.build.allowed_paths"), "{path}: {error}");
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+        }
+    }).await;
 }
 
 #[test]
@@ -170,19 +175,6 @@ fn reserved_and_duplicate_server_names_are_refused() {
     assert!(matches!(spec.transport, McpTransport::Stdio { ref command, .. } if command == "npx"));
     let http = ServerForm { name: "web".into(), http: true, command: String::new(), url: "ftp://host".into() };
     assert!(server_spec(&http, &existing).unwrap_err().contains_key("url"));
-}
-
-#[test]
-fn toggles_record_disabled_tools_per_project() {
-    let mut config = Config::default();
-    let ids = |pairs: &[(&str, &str)]| pairs.iter().map(|(server, tool)| ToolId { server: (*server).into(), tool: (*tool).into() }).collect();
-    set_tools(&mut config, "web".into(), ids(&[("", "bash"), ("git", "push")]), false);
-    let settings = config.project_tools("web");
-    assert!(settings.disabled_tools.contains("bash"));
-    assert!(!settings.mcp_tool_enabled("git", "push"));
-    set_tools(&mut config, "web".into(), ids(&[("git", "push")]), true);
-    assert!(config.project_tools("web").disabled_mcp_tools.is_empty());
-    assert!(config.project_tools("").disabled_tools.is_empty());
 }
 
 fn record(holder: u8, scopes: Vec<Scope>, until_ms: Option<i64>, revoked_ms: Option<i64>) -> IssuedRecord {

@@ -17,6 +17,22 @@ fn account_and_rate_triggers_match_the_wrapper() {
 }
 
 #[test]
+fn rpc_error_messages_choose_their_shared_marker() {
+    for (message, expected, absent) in [
+        ("your account is locked", STOP, COOLDOWN_FILE),
+        ("resource has been exhausted", COOLDOWN_FILE, STOP),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = RateGuard::new(dir.path());
+        guard.rpc_error(&RpcError::Command {
+            command: "session/new".into(), message: message.into(), code: Some("-32001".into()), data: None,
+        });
+        assert!(dir.path().join(expected).is_file(), "{message}");
+        assert!(!dir.path().join(absent).exists(), "{message}");
+    }
+}
+
+#[test]
 fn the_state_folder_is_an_absolute_env_override_or_the_omp_home() {
     let home = std::env::temp_dir().join("omp-home");
     let shared = std::env::temp_dir().join("shared-agy");

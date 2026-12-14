@@ -260,13 +260,6 @@ async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     Ok(surfaces)
 }
 
-/// The workspace's hub, started on first use. Runs under a caller's lease, never its own.
-/// Tests start it without a launch hook, so it gets no shared MCP manager.
-#[cfg(test)]
-async fn workspace(path: &Path) -> Result<Arc<Surfaces>> {
-    workspace_with(path, None).await
-}
-
 /// Start the hub with the workspace's one MCP manager, so declared servers are not opened twice.
 async fn workspace_with(path: &Path, manager: Option<Manager>) -> Result<Arc<Surfaces>> {
     let cell = WORKSPACES.locked().entry(path.to_owned()).or_default().clone();

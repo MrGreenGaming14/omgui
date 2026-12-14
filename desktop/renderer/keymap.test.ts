@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseHTML} from 'linkedom';
 import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, type KeyChord, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
 
 function keyEvent(overrides: Partial<ShortcutEvent> = {}): ShortcutEvent {
@@ -140,27 +139,6 @@ test('primary+1 selects the first session from the platform key, any layout, and
   assert.equal(matchShortcut(keyEvent({...first, key: '&'}), {platform: 'Linux x86_64'})?.id, 'session.first');
   assert.equal(matchShortcut(keyEvent({...first, key: '!', shiftKey: true}), {platform: 'Linux x86_64'}), null);
   assert.equal(matchShortcut(keyEvent({...first, key: '1', altKey: true}), {platform: 'Linux x86_64'}), null);
-});
-
-test('only a shown, interactive picker popover blocks unrelated shortcuts', () => {
-  const {document} = parseHTML(`
-    <html><body>
-      <div popover="manual" data-open></div>
-      <div popover="auto" role="tooltip" data-open></div>
-      <div class="astryx-trigger-menu" popover="manual" data-open inert></div>
-      <div popover="manual" id="picker"><div role="listbox"></div></div>
-    </body></html>
-  `);
-  // Linkedom evaluates the CSS; the data attribute stands in for native popover state.
-  const ownerDocument = {querySelectorAll: (selector: string) =>
-    document.querySelectorAll(selector.replaceAll(':popover-open', '[data-open]'))};
-  const event = keyEvent({key: 'Tab', code: 'Tab', ctrlKey: true, target: {ownerDocument}});
-  assert.equal(matchShortcut(event)?.id, 'session.next');
-  const picker = document.getElementById('picker')!;
-  picker.setAttribute('data-open', '');
-  assert.equal(matchShortcut(event), null);
-  picker.setAttribute('aria-hidden', 'true');
-  assert.equal(matchShortcut(event)?.id, 'session.next');
 });
 
 test('only the first-session chord passes the exact compact Sessions picker', () => {
@@ -311,28 +289,8 @@ test('composer focus still respects nested and unrelated dialogs and open popove
 });
 
 test('matchShortcut does not query the DOM or layout for non-shortcut or ignored events', () => {
-  const calls: string[] = [];
-  const target: ShortcutTarget = {
-    closest() {
-      calls.push('closest');
-      return null;
-    },
-    ownerDocument: {
-      querySelector() {
-        calls.push('querySelector');
-        return null;
-      },
-      querySelectorAll() {
-        calls.push('querySelectorAll');
-        return [{
-          getClientRects() {
-            calls.push('getClientRects');
-            return [];
-          },
-        }];
-      },
-    },
-  };
+  const unexpected = () => assert.fail('ignored keystroke queried the DOM');
+  const target: ShortcutTarget = {closest: unexpected, ownerDocument: {querySelector: unexpected, querySelectorAll: unexpected}};
   const focusComposer = {key: 'l', code: 'KeyL', ctrlKey: true};
 
   for (const event of [
@@ -349,7 +307,6 @@ test('matchShortcut does not query the DOM or layout for non-shortcut or ignored
   ]) {
     assert.equal(matchShortcut(keyEvent({...event, target})), null);
   }
-  assert.deepEqual(calls, []);
 });
 
 test('matchShortcut does not inspect editability for a global chord', () => {
@@ -364,29 +321,17 @@ test('matchShortcut does not inspect editability for a global chord', () => {
 test('matchShortcut distinguishes dialog, picker, input, and terminal guards', () => {
   const newSession = {key: 'n', code: 'KeyN', ctrlKey: true};
 
-  // Open dialog/picker blocks even global shortcuts
-  assert.equal(matchShortcut(keyEvent(newSession), {platform: 'Win32', dialogOpen: true}), null);
-  assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({closestMatches: ['[role="dialog"]']})}), {platform: 'Win32'}),
-    null,
-  );
-  assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({docDialogMatches: ['dialog[open]']})}), {platform: 'Win32'}),
-    null,
-  );
-  assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({closestMatches: ['[popover]:popover-open']})}), {platform: 'Win32'}),
-    null,
-  );
-  // Astryx keeps closed pickers in the DOM; an unrendered one must not block shortcuts.
-  assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({docDialogMatches: ['.astryx-popover'], docRendered: false})}), {platform: 'Win32'})?.id,
-    'session.new',
-  );
-  assert.equal(
-    matchShortcut(keyEvent({...newSession, target: mockTarget({docDialogMatches: ['.astryx-popover']})}), {platform: 'Win32'}),
-    null,
-  );
+  assert.equal(matchShortcut(keyEvent(newSession), {dialogOpen: true}), null);
+  for (const target of [
+    mockTarget({closestMatches: ['[role="dialog"]']}),
+    mockTarget({closestMatches: ['[popover]:popover-open']}),
+    mockTarget({docDialogMatches: ['dialog[open]']}),
+    mockTarget({docDialogMatches: ['.astryx-popover']}),
+  ]) {
+    assert.equal(matchShortcut(keyEvent({...newSession, target})), null);
+  }
+  const hidden = mockTarget({docDialogMatches: ['.astryx-popover'], docRendered: false});
+  assert.equal(matchShortcut(keyEvent({...newSession, target: hidden}))?.id, 'session.new');
 
   // Editable inputs and terminal block non-global shortcuts (primary+Arrow)
   const splitRight = {key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true};

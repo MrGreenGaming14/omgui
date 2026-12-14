@@ -8,7 +8,8 @@ fn migrates_data_dir_once() {
     std::fs::create_dir(base.join("old")).unwrap();
     std::fs::write(base.join("old/f"), b"x").unwrap();
     assert!(migrate_data_dir(base, "old", "new").unwrap());
-    assert!(base.join("new/f").exists() && !base.join("old").exists());
+    assert_eq!(fs::read(base.join("new/f")).unwrap(), b"x");
+    assert!(!base.join("old").exists());
     std::fs::create_dir(base.join("old")).unwrap();
     assert!(!migrate_data_dir(base, "old", "new").unwrap());
     assert!(base.join("old").exists());
@@ -22,6 +23,7 @@ fn writes_snapshots_and_confinement() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let mut snap = Snapshot::load(&link).unwrap();
     assert!(snap.save(b"b").unwrap());
+    assert_eq!(fs::read(&real).unwrap(), b"b");
     assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     fs::write(&real, b"other").unwrap();
     assert!(!snap.save(b"c").unwrap());

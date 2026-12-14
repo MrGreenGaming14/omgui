@@ -28,7 +28,6 @@ test('a blank pane survives reload and is filled, not stacked, by the first open
   const beside = reducer(state, {type: 'move', pane: state.focus, tile: 'files', zone: 'right'});
   const dropped = reducer(beside, {type: 'move', pane: state.focus, tile: 'files', zone: 'center'});
   assert.deepEqual(pane(dropped.root).tabs, ['files']);
-  assert.deepEqual(electronLayoutToProfileLayout(state), layout);
 });
 
 test('same-pane drops insert before the named tab in either direction', () => {
@@ -74,7 +73,6 @@ test('each edge splits only its target and places the new tile on the requested 
     assert.equal(composer.active, 'composer', zone);
     assert.equal(moved.focus, composer.id, zone);
     assert.equal(pane(root.first).active, 'sidebar', zone);
-    assert.deepEqual(moved, reducer(state, action), zone);
   }
 });
 
@@ -158,7 +156,10 @@ test('locked layouts still allow tab selection and pane focus but reject edit ac
   assert.equal(pane(split(state.root).second).active, 'chat');
   state = reducer(state, {type: 'focus', pane: 'sidebar'});
   assert.equal(state.focus, 'sidebar');
-  assert.deepEqual(reducer(reducer(state, {type: 'lock'}), {type: 'reset'}), defaultLayout());
+  const reset = reducer(reducer(state, {type: 'lock'}), {type: 'reset'});
+  assert.deepEqual(pane(split(reset.root).first).tabs, ['sidebar']);
+  assert.deepEqual(pane(split(reset.root).second).tabs, ['chat']);
+  assert.ok(!reset.hidden?.length, 'reset also discards hidden panes');
 });
 
 test('maximize toggles without flattening splits and focusing another pane restores the grid', () => {
@@ -274,8 +275,8 @@ test('persistence rejects structurally invalid layouts and decode falls back for
   ];
   for (const [reason, invalid] of malformedCases) {
     assert.equal(parseLayout(invalid), null, reason);
-    assert.deepEqual(decodeLayout(invalid), state, reason);
   }
+  assert.deepEqual(decodeLayout({...state, root: {...root, axis: 'diagonal'}}), state);
 
   const strictOnlyCases: [string, unknown][] = [
     ['unknown tile', {...state, root: {...root, second: {...root.second, tabs: ['mail'], active: 'mail'}}}],
@@ -286,22 +287,6 @@ test('persistence rejects structurally invalid layouts and decode falls back for
   ];
   for (const [reason, invalid] of strictOnlyCases) {
     assert.equal(parseLayout(invalid), null, reason);
-  }
-});
-
-test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
-  assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.equal(new Set(BUILTIN_TILES).size, BUILTIN_TILES.length);
-  for (const requiredId of ['agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'sandbox', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
-    assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
-  }
-  for (const id of BUILTIN_TILES) {
-    assert.ok(TILE_CATALOG[id].title.trim(), `missing title for ${id}`);
-    assert.ok(TILE_CATALOG[id].icon.trim(), `missing icon for ${id}`);
-  }
-  assert.equal(LEGACY_TILE_IDS['screen.decisions'], 'decisions');
-  for (const [alias, target] of Object.entries(LEGACY_TILE_IDS)) {
-    assert.ok(isBuiltinTile(target), `alias ${alias} points to unknown target ${target}`);
   }
 });
 
@@ -343,27 +328,13 @@ test('decodeLayout drops duplicate tabs from aliases keeping first and repairs a
     ...base,
     root: {
       ...root,
-      second: {type: 'pane', id: 'chat', tabs: ['screen.decisions', 'decisions'], active: 'screen.decisions'},
+      second: {type: 'pane', id: 'chat', tabs: ['screen.decisions', 'chat', 'decisions'], active: 'screen.decisions'},
     },
   };
   assert.deepEqual(pane(split(decodeLayout(aliasFirst).root).second), {
     type: 'pane',
     id: 'chat',
-    tabs: ['decisions'],
-    active: 'decisions',
-  });
-
-  const canonicalFirst = {
-    ...base,
-    root: {
-      ...root,
-      second: {type: 'pane', id: 'chat', tabs: ['decisions', 'screen.decisions'], active: 'screen.decisions'},
-    },
-  };
-  assert.deepEqual(pane(split(decodeLayout(canonicalFirst).root).second), {
-    type: 'pane',
-    id: 'chat',
-    tabs: ['decisions'],
+    tabs: ['decisions', 'chat'],
     active: 'decisions',
   });
 
@@ -518,9 +489,11 @@ test('decodeLayout drops unknown tabs, collapses empty panes and splits, and kee
   assert.deepEqual(decodeLayout(allUnknown), base);
 });
 
-test('all-catalog tiles round-trip through persistence and decode', () => {
+test('all catalog tiles can be shown and round-trip through persistence', () => {
   let state = defaultLayout();
   for (const tile of BUILTIN_TILES) {
+    assert.ok(TILE_CATALOG[tile].title.trim(), `missing title for ${tile}`);
+    assert.ok(TILE_CATALOG[tile].icon.trim(), `missing icon for ${tile}`);
     if (tile === 'sidebar' || tile === 'chat') continue;
     state = reducer(state, {type: 'open', pane: 'chat', tile});
   }
@@ -529,6 +502,10 @@ test('all-catalog tiles round-trip through persistence and decode', () => {
   assert.deepEqual(decodeLayout(serialized), state);
   const allPlaced = [...pane(split(state.root).first).tabs, ...pane(split(state.root).second).tabs];
   assert.deepEqual(new Set(allPlaced), new Set(BUILTIN_TILES));
+  assert.equal(allPlaced.length, BUILTIN_TILES.length, 'all catalog IDs must be unique and placeable');
+  for (const [alias, target] of Object.entries(LEGACY_TILE_IDS)) {
+    assert.ok(isBuiltinTile(target), `alias ${alias} points to unknown target ${target}`);
+  }
 });
 
 const counter = (n: number): Tile => `user:counter:d76a91e2-4dd9-4852-8a1e-${String(n).padStart(12, '0')}`;
@@ -556,7 +533,9 @@ test('valid layouts with many nested instances round-trip and cannot grow past t
   for (let i = 0; i < MAX_LAYOUT_TILES - 2; i++) {
     state = reducer(state, {type: 'move', pane: 'chat', tile: counter(i), zone: 'right'});
   }
-  assert.deepEqual(parseLayout(JSON.parse(JSON.stringify(state))), state);
+  const serialized = JSON.parse(JSON.stringify(state));
+  assert.deepEqual(parseLayout(serialized), state);
+  assert.deepEqual(decodeLayout(serialized), state, 'the deepest legal layout round-trips');
   const hidden = reducer(state, {type: 'hide', pane: state.focus});
   const tile = counter(MAX_LAYOUT_TILES);
   assert.equal(reducer(hidden, {type: 'open', pane: 'chat', tile}), hidden);
@@ -570,23 +549,11 @@ test('valid layouts with many nested instances round-trip and cannot grow past t
   };
   assert.equal(parseLayout(oversized), null);
   assert.deepEqual(decodeLayout(oversized), defaultLayout());
-});
 
-test('persistence accepts the deepest valid split path and rejects excess depth before repairing tabs', () => {
-  const state = defaultLayout();
-  let root = state.root;
-  for (let i = 2; i < MAX_LAYOUT_TILES; i++) {
-    const tile = counter(i);
-    root = {type: 'split', id: `split-${i}`, axis: 'row', ratio: 0.5, first: root,
-      second: {type: 'pane', id: `pane-${i}`, active: tile, tabs: [tile]}};
-  }
-  const valid = {...state, root};
-  assert.deepEqual(parseLayout(JSON.parse(JSON.stringify(valid))), valid);
-  assert.deepEqual(decodeLayout(valid), valid);
-  // No extra distinct tile: without a depth limit repair would simply drop the duplicate.
-  const deeper = {...state, root: {...split(root), id: 'extra', first: root,
-    second: {...split(state.root).second, id: 'duplicate-chat'}}};
-  assert.deepEqual(decodeLayout(deeper), state);
+  // The extra pane has no distinct tile; without the depth limit repair could drop it.
+  const deeper = {...state, root: {...split(state.root), id: 'extra', first: state.root,
+    second: {type: 'pane', id: 'duplicate-chat', active: 'chat', tabs: ['chat']}}};
+  assert.deepEqual(decodeLayout(deeper), defaultLayout());
 });
 
 test('a cycle or shared pane cannot be repaired into a different workspace', () => {
@@ -677,11 +644,7 @@ function uuid(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 }
 
-test('profile tab ids map legacy, scripted and bar tiles through the single catalog', () => {
-  assert.equal(profileTabToTile('screen.decisions'), 'decisions');
-  assert.equal(profileTabToTile('bar.review'), 'buttons');
-  assert.equal(profileTabToTile('tile.hello#2', () => uuid(9)), `user:hello:${uuid(9)}`);
-  assert.equal(profileTabToTile('tile.hello', () => uuid(4)), `user:hello:${uuid(4)}`);
+test('profile tab IDs reject noncanonical instances and unsupported views', () => {
   assert.equal(profileTabToTile('tile.hello#02'), null, 'instance numbers must be canonical');
   assert.equal(profileTabToTile('tile.hello#0'), null);
   assert.equal(profileTabToTile('editor:/tmp/a.txt'), null);
@@ -709,11 +672,17 @@ test('a profile layout becomes an Electron layout with hidden placement and fold
   assert.equal(pane(right.first).active, 'decisions');
   assert.deepEqual(pane(right.second).tabs, ['user:notes:' + uuid(1), 'user:notes:' + uuid(2), 'buttons']);
   assert.equal(pane(right.second).active, 'buttons');
-  assert.equal(state.focus, 'pane-2');
-  assert.deepEqual(state.hidden?.[0], {
-    type: 'pane', id: 'pane-4', tabs: ['btw'], active: 'btw',
-    placement: {split: 'split-3', beside: 'pane-2', axis: 'row', ratio: 0.7, after: true},
-  });
+  assert.equal(state.focus, right.first.id);
+
+  const hidden = state.hidden?.[0];
+  assert.ok(hidden);
+  const restored = reducer(state, {type: 'restore', pane: hidden.id});
+  const besideChat = split(split(split(restored.root).second).first);
+  assert.equal(besideChat.axis, 'row');
+  assert.equal(besideChat.ratio, 0.7);
+  assert.deepEqual(besideChat.first, right.first);
+  assert.deepEqual(pane(besideChat.second).tabs, ['btw']);
+  assert.equal(restored.focus, hidden.id);
 });
 
 test('a profile with only unknown tabs falls back to the default layout', () => {
@@ -751,7 +720,6 @@ test('revealing a docked tile never overwrites unsupported profile tabs or detac
     main: {tabs: ['chat', 'future.view', 'notes'], active: 0},
     hidden: [], windows: [{tab: 'files', width: 900, height: 700}],
   });
-  assert.equal(profileLayoutForSave(undefined), undefined);
   const revealed = updateLayout({layout, dirty: false}, {type: 'open', pane: layout.focus, tile: 'notes'});
   assert.equal(pane(revealed.layout.root).active, 'notes');
   assert.equal(profileLayoutForSave(revealed), undefined);

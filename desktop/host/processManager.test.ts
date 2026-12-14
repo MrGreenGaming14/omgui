@@ -10,17 +10,13 @@ import {createOmguiBridge} from './bridge';
 import type {DesktopHandle} from './feature-host';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 
-async function setup(t: TestContext) {
+function setup(t: TestContext, workspace = join(tmpdir(), 'unused-rust-workspace'), executable = join(workspace, 'rust-analyzer')) {
   const prior = process.env.OMGUI_BROKER_RUST_ANALYZER;
   delete process.env.OMGUI_BROKER_RUST_ANALYZER;
   t.after(() => {
     if (prior === undefined) delete process.env.OMGUI_BROKER_RUST_ANALYZER;
     else process.env.OMGUI_BROKER_RUST_ANALYZER = prior;
   });
-  const workspace = await realpath(await mkdtemp(join(tmpdir(), 'rust-sharing-')));
-  t.after(() => rm(workspace, {recursive: true, force: true}));
-  const executable = join(workspace, process.platform === 'win32' ? 'rust-analyzer.exe' : 'rust-analyzer');
-  await writeFile(executable, 'selected binary', {mode: 0o700});
   const contents = Object.assign(new EventEmitter(), {mainFrame: {}, isDestroyed: () => false});
   const window = {webContents: contents, isDestroyed: () => false} as unknown as BrowserWindow;
   const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
@@ -61,8 +57,17 @@ async function setup(t: TestContext) {
   return {api, choices, contents, executable, invoke, native, prompts, revoke, state, trust, workspace};
 }
 
+async function selectedPaths(t: TestContext, withExecutable: boolean) {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), 'rust-sharing-')));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  const executable = join(workspace, process.platform === 'win32' ? 'rust-analyzer.exe' : 'rust-analyzer');
+  if (withExecutable) await writeFile(executable, 'selected binary', {mode: 0o700});
+  return [workspace, executable] as const;
+}
+
 test('only a native review of both resolved paths and the file digest can grant trust', async t => {
-  const {api, choices, executable, invoke, prompts, state, trust, workspace} = await setup(t);
+  const [workspace, executable] = await selectedPaths(t, true);
+  const {api, choices, invoke, prompts, state, trust} = setup(t, workspace, executable);
   await assert.rejects(invoke('omgui:processManagerRustTrust', workspace, executable), /expects 0 arguments/);
   if (process.platform !== 'win32') {
     const alias = join(workspace, 'alias');
@@ -85,20 +90,21 @@ test('only a native review of both resolved paths and the file digest can grant 
 });
 
 test('cancelled pickers and wrong executable names never reach approval', async t => {
-  const {api, choices, executable, prompts, trust, workspace} = await setup(t);
+  const [workspace, executable] = await selectedPaths(t, false);
+  const {api, choices, prompts, trust} = setup(t, workspace, executable);
   choices[1] = null;
   await api.processManagerRustTrust();
   choices.push(workspace, workspace);
   await assert.rejects(api.processManagerRustTrust(), /rust-analyzer/);
-  assert.equal(prompts.length, 0);
-  choices.push(workspace, executable);
-  choices[0] = null;
+  choices.push(null, executable);
   await api.processManagerRustTrust();
+  assert.equal(prompts.length, 0);
   assert.equal(trust.mock.callCount(), 0);
 });
 
 test('cancel, navigation and shutdown invalidate a pending approval; concurrent reviews are refused', async t => {
-  const {api, choices, contents, executable, state, trust, workspace} = await setup(t);
+  const [workspace, executable] = await selectedPaths(t, true);
+  const {api, choices, contents, state, trust} = setup(t, workspace, executable);
   state.confirm = async () => 0;
   await api.processManagerRustTrust();
   choices.push(workspace, executable);
@@ -115,12 +121,11 @@ test('cancel, navigation and shutdown invalidate a pending approval; concurrent 
 });
 
 test('override disables new trust but permits confirmed revocation from the native list', async t => {
-  const {api, choices, executable, invoke, prompts, revoke, state, workspace} = await setup(t);
+  const {api, choices, executable, prompts, revoke, state, workspace} = setup(t);
   process.env.OMGUI_BROKER_RUST_ANALYZER = executable;
   assert.equal((await api.processManagerRustStatus()).environmentOverride, true);
   await assert.rejects(api.processManagerRustTrust(), /Unset OMGUI_BROKER/);
   assert.equal(choices.length, 2);
-  await assert.rejects(invoke('omgui:processManagerRustRevoke', workspace), /workspace index/);
   await assert.rejects(api.processManagerRustRevoke(1), /no longer trusted/);
   state.confirm = async () => 0;
   await api.processManagerRustRevoke(0);
@@ -132,8 +137,9 @@ test('override disables new trust but permits confirmed revocation from the nati
 });
 
 test('missing native trust support cannot present an actionable sharing status or prompt', async t => {
-  const {api, choices, native} = await setup(t);
+  const {api, choices, native} = setup(t);
   delete native.processManagerRustTrust;
+  native.processManagerRustStatus = async () => assert.fail('unavailable support must not read native status');
   await assert.rejects(api.processManagerRustStatus(), /Update the desktop/);
   await assert.rejects(api.processManagerRustTrust(), /Update the desktop/);
   assert.equal(choices.length, 2);

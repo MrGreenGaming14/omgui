@@ -411,11 +411,12 @@ mod tests {
             let query = async |ids| response(pending_decision_notices(dir.into(), ids).await);
             assert_eq!(query(Either::B(Null)).await, json!([first, other]));
             assert_eq!(query(Either::A(Vec::new())).await, json!([]));
+            let history = || Either::A(vec!["history".into()]);
+            assert_eq!(query(history()).await, json!([]), "an open journal is not a binding");
             app.library().close("history").unwrap();
             assert_eq!(query(Either::A(vec![
                 "first".into(), "first".into(), "peer:elsewhere:first".into(), "history".into(),
-            ])).await, json!([first]));
-            assert!(app.library().live("history").is_none());
+            ])).await, json!([first]), "closed history stays excluded even when selected");
 
             answer(&app, "first", &first_id, vec!["Blue".into()], String::new()).await.unwrap();
             assert_eq!(query(Either::B(Null)).await, json!([other]));
@@ -454,98 +455,76 @@ mod tests {
         }
     }
 
-    #[test]
-    fn approval_description_preserves_arguments_from_the_linked_call() {
-        let mut approval = card(NodeId(2), DecisionKind::Approval, &[
-            (attr::CALL, NodeId(4).into()),
-            ("x-claude-blocked-path", "/workspace/output".into()),
-        ]);
+    fn linked_approval(tool: &str, text: &str, arguments: &str, attrs: &[(&str, Attr)]) -> [Node; 4] {
+        let mut approval = card(NodeId(2), DecisionKind::Approval, attrs);
+        approval.attrs.insert(attr::CALL.into(), NodeId(4).into());
         approval.parent = NodeId(3);
-        approval.text = "Show the current branch".into();
+        approval.text = text.into();
         let turn = Node {
             id: NodeId(3), kind: ElementKind::Turn, parent: NodeId(1), children: vec![NodeId(2), NodeId(4)],
             attrs: [(attr::STATUS.into(), "waiting".into())].into(), text: String::new(), created: 1,
         };
         let call = Node {
             id: NodeId(4), kind: ElementKind::Call, parent: NodeId(3), children: vec![NodeId(5)],
-            attrs: [(attr::TOOL.into(), "Bash".into())].into(), text: String::new(), created: 1,
+            attrs: [(attr::TOOL.into(), tool.into())].into(), text: String::new(), created: 1,
         };
         let input = Node {
             id: NodeId(5), kind: ElementKind::Input, parent: NodeId(4), children: Vec::new(),
-            attrs: Default::default(), text: r#"{"command":"git branch --show-current"}"#.into(), created: 1,
+            attrs: Default::default(), text: arguments.into(), created: 1,
         };
-        let dom = journal("claude-code", vec![approval, turn, call, input]);
-        assert_eq!(pending(&dom)[0]["body"], concat!(
-            "Show the current branch\n\nTool: Bash\n\nBlocked path: /workspace/output",
-            "\n\nTool arguments:\n{\"command\":\"git branch --show-current\"}"
-        ));
+        [approval, turn, call, input]
+    }
+
+    #[test]
+    fn approval_description_preserves_arguments_from_the_linked_call() {
+        let args = r#"{"command":"git branch --show-current"}"#;
+        let nodes = linked_approval("Bash", "Show the current branch", args, &[
+            ("x-claude-blocked-path", "/workspace/output".into()),
+        ]);
+        let dom = journal("claude-code", nodes.into());
+        let cards = pending(&dom);
+        let body = cards[0]["body"].as_str().unwrap();
+        assert!(body.starts_with("Show the current branch"));
+        for detail in ["Tool: Bash", "Blocked path: /workspace/output", args] {
+            assert!(body.contains(detail), "{body}");
+        }
     }
 
     #[test]
     fn a_linked_file_call_names_the_target_and_an_exited_card_keeps_its_reason() {
-        let mut approval = card(NodeId(2), DecisionKind::Approval, &[
-            (attr::CALL, NodeId(4).into()),
-            (attr::SESSION_SCOPE, "directory: /workspace/proj".into()),
+        let description = "Allow tool: read\nPath: /workspace/proj";
+        let args = r#"{"path":"/workspace/proj/src/main.rs:1"}"#;
+        let target = "/workspace/proj/src/main.rs:1";
+        let scope = "directory: /workspace/proj";
+        let mut nodes = linked_approval("read", description, args, &[
+            (attr::SESSION_SCOPE, scope.into()), (attr::OPTIONS, Attr::List(vec![value::ALLOW_ONCE.into()])),
         ]);
-        approval.parent = NodeId(3);
-        approval.text = "Allow tool: read\nPath: /workspace/proj".into();
-        let turn = Node {
-            id: NodeId(3), kind: ElementKind::Turn, parent: NodeId(1), children: vec![NodeId(2), NodeId(4)],
-            attrs: [(attr::STATUS.into(), "waiting".into())].into(), text: String::new(), created: 1,
-        };
-        let call = Node {
-            id: NodeId(4), kind: ElementKind::Call, parent: NodeId(3), children: vec![NodeId(5)],
-            attrs: [(attr::TOOL.into(), "read".into())].into(), text: String::new(), created: 1,
-        };
-        let input = Node {
-            id: NodeId(5), kind: ElementKind::Input, parent: NodeId(4), children: Vec::new(),
-            attrs: Default::default(), text: r#"{"path":"/workspace/proj/src/main.rs:1"}"#.into(), created: 1,
-        };
-        let dom = journal("omp", vec![approval, turn, call, input]);
+        let dom = journal("omp", nodes.to_vec());
         let cards = pending(&dom);
-        assert_eq!(cards[0]["target"], "/workspace/proj/src/main.rs:1", "the exact argument is shown verbatim");
-        assert_eq!(cards[0]["body"], concat!(
-            "Allow tool: read\nPath: /workspace/proj",
-            "\n\nTool arguments:\n{\"path\":\"/workspace/proj/src/main.rs:1\"}"
-        ), "the File row is separate from the grant scope and arguments");
-        assert_eq!(cards[0]["sessionScope"], "directory: /workspace/proj");
-        assert_eq!((cards[0]["status"].clone(), cards[0]["reason"].clone()), (json!("waiting"), Value::Null));
+        assert_eq!(cards[0]["target"], target);
+        assert_eq!(cards[0]["sessionScope"], scope);
+        assert_eq!(cards[0]["status"], "waiting");
+        assert!(cards[0]["reason"].is_null());
+        let body = cards[0]["body"].as_str().unwrap();
+        assert!(body.starts_with(description) && body.contains(args), "{body}");
+        assert!(validate_in(&dom, "2", vec![value::ALLOW_ONCE.into()], String::new()).is_ok());
 
-        let mut cancelled = card(NodeId(12), DecisionKind::Approval, &[
-            (attr::CALL, NodeId(14).into()),
-            (attr::STATUS, "cancelled".into()),
-            (attr::REASON, "omp stopped before this was answered".into()),
-        ]);
-        cancelled.parent = NodeId(13);
-        cancelled.text = "Allow tool: read\nPath: /workspace/proj".into();
-        let mut earlier = card(NodeId(8), DecisionKind::Approval, &[
-            (attr::STATUS, "cancelled".into()),
-            (attr::REASON, "omp stopped before this was answered".into()),
-        ]);
-        earlier.parent = NodeId(3);
+        let reason = "omp stopped before this was answered";
+        let cancelled = [(attr::STATUS, "cancelled".into()), (attr::REASON, reason.into())];
+        nodes[0].attrs.extend(cancelled.clone().map(|(key, value)| (key.into(), value)));
+        let mut earlier = card(NodeId(7), DecisionKind::Approval, &cancelled);
+        earlier.parent = NodeId(6);
         let old_turn = Node {
-            id: NodeId(3), kind: ElementKind::Turn, parent: NodeId(1), children: vec![NodeId(8)],
-            attrs: [(attr::STATUS.into(), "cancelled".into())].into(), text: String::new(), created: 1,
+            id: NodeId(6), kind: ElementKind::Turn, parent: NodeId(1), children: vec![earlier.id],
+            attrs: [(attr::STATUS.into(), "cancelled".into())].into(), text: String::new(), created: 0,
         };
-        let turn = Node {
-            id: NodeId(13), kind: ElementKind::Turn, parent: NodeId(1), children: vec![NodeId(12), NodeId(14)],
-            attrs: [(attr::STATUS.into(), "waiting".into())].into(), text: String::new(), created: 2,
-        };
-        let call = Node {
-            id: NodeId(14), kind: ElementKind::Call, parent: NodeId(13), children: vec![NodeId(15)],
-            attrs: [(attr::TOOL.into(), "read".into())].into(), text: String::new(), created: 2,
-        };
-        let input = Node {
-            id: NodeId(15), kind: ElementKind::Input, parent: NodeId(14), children: Vec::new(),
-            attrs: Default::default(), text: r#"{"path":"/workspace/proj/README.md"}"#.into(), created: 2,
-        };
-        let dom = journal("omp", vec![earlier, cancelled, old_turn, turn, call, input]);
+        let dom = journal("omp", [old_turn, earlier].into_iter().chain(nodes).collect());
         let cards = pending(&dom);
         assert_eq!(cards.len(), 1, "an earlier turn's cancellation is history");
         assert_eq!(cards[0]["status"], "cancelled");
-        assert_eq!(cards[0]["reason"], "omp stopped before this was answered");
-        assert_eq!(cards[0]["target"], "/workspace/proj/README.md");
-        assert!(validate_in(&dom, "12", vec![value::ALLOW_ONCE.into()], String::new()).is_err(), "a settled card cannot be answered");
+        assert_eq!(cards[0]["reason"], reason);
+        assert_eq!(cards[0]["target"], target);
+        assert!(validate_in(&dom, "2", vec![value::ALLOW_ONCE.into()], String::new()).is_err(), "a settled card cannot be answered");
     }
 
     #[test]

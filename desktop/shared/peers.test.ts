@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  CHOSEN_FOLDER, isPeerKeyShape, parseFolderFileText, parseFolderPath, parseGrantRequest, parsePeersFork,
-  parsePeersScan, parsePeersSnapshot, parsePeerKey, peersRequests, PERMISSIONS, type PeersSnapshot,
+  CHOSEN_FOLDER, parseFolderFileText, parseFolderPath, parseGrantRequest, parsePeersFork,
+  parsePeersScan, parsePeersSnapshot, parsePeerKey, peersRequests,
 } from './peers';
 
 const key = 'a'.repeat(64);
 const other = 'b'.repeat(64);
 
-function snapshot(): Record<string, unknown> {
+function snapshot() {
   return {
     now: 1_700_000_000_000,
     node: {
@@ -65,7 +65,7 @@ test('parses a peer snapshot and each screen shape', () => {
 
 test('rejects malformed peer snapshots instead of passing them to the renderer', () => {
   const missingKey = snapshot();
-  delete (missingKey.node as Record<string, unknown>).key;
+  delete (missingKey.node as Partial<typeof missingKey.node>).key;
   assert.throws(() => parsePeersSnapshot(JSON.stringify(missingKey)), /Invalid node key/);
 
   assert.throws(() => parsePeersSnapshot(JSON.stringify({...snapshot(), screen: {kind: 'browser'}})), /Invalid Peers screen/);
@@ -74,30 +74,27 @@ test('rejects malformed peer snapshots instead of passing them to the renderer',
     screen: {kind: 'folder', id: '0', peer: other, peerName: 'peer', folder: '/srv/share', canWrite: true, path: '', entries: [], file: null},
   })), /Invalid folder screen/);
   assert.throws(() => parsePeersSnapshot(JSON.stringify({...snapshot(), peers: {}})), /Invalid peers/);
-  assert.throws(() => parsePeersSnapshot(JSON.stringify({...snapshot(), tailscale: {...(snapshot().tailscale as object), mode: 'custom'}})),
+  assert.throws(() => parsePeersSnapshot(JSON.stringify({...snapshot(), tailscale: {...snapshot().tailscale, mode: 'custom'}})),
     /Invalid Tailscale mode/);
   const badRelation = snapshot();
-  (badRelation.peers as Record<string, unknown>[])[0]!.relation = 'older';
+  badRelation.peers[0].relation = 'older';
   assert.throws(() => parsePeersSnapshot(JSON.stringify(badRelation)), /Invalid peer version/);
 });
 
 test('parses the scan and fork wrappers', () => {
-  const scan = parsePeersScan(JSON.stringify({found: 2, snapshot: snapshot()}));
-  assert.equal(scan.found, 2);
-  assert.equal(scan.snapshot.peers.length, 1);
-
-  const fork = parsePeersFork(JSON.stringify({sessionId: 'fork-1', snapshot: snapshot()}));
-  assert.equal(fork.sessionId, 'fork-1');
-  assert.equal(fork.snapshot.node.running, true);
-  assert.throws(() => parsePeersScan(JSON.stringify({found: -1, snapshot: snapshot()})), /Invalid Tailscale scan/);
+  const valid = snapshot();
+  assert.equal(parsePeersScan(JSON.stringify({found: 2, snapshot: valid})).found, 2);
+  assert.equal(parsePeersFork(JSON.stringify({sessionId: 'fork-1', snapshot: valid})).sessionId, 'fork-1');
+  assert.throws(() => parsePeersScan(JSON.stringify({found: -1, snapshot: valid})), /Invalid Tailscale scan/);
+  const invalid = {...valid, screen: {kind: 'browser'}};
+  assert.throws(() => parsePeersScan(JSON.stringify({found: 0, snapshot: invalid})), /Invalid Peers screen/);
+  assert.throws(() => parsePeersFork(JSON.stringify({sessionId: 'fork-1', snapshot: invalid})), /Invalid Peers screen/);
 });
 
 test('accepts hex and base32 peer keys and trims whitespace', () => {
-  assert.equal(isPeerKeyShape(key), true);
-  assert.equal(isPeerKeyShape(`ed25519/${key.toUpperCase()}`), true);
-  assert.equal(isPeerKeyShape('A'.repeat(52)), true);
-  assert.equal(isPeerKeyShape('not a key'), false);
-  assert.equal(parsePeerKey(` ${key} `), key);
+  for (const valid of [key, `ed25519/${key.toUpperCase()}`, 'A'.repeat(52)]) {
+    assert.equal(parsePeerKey(` ${valid} `), valid);
+  }
   assert.throws(() => parsePeerKey('not a key'), /Invalid public key/);
 });
 
@@ -114,26 +111,20 @@ test('folder paths stay inside the share', () => {
   assert.throws(() => parseFolderFileText(1), /Invalid file text/);
 });
 
-test('grant requests carry every field and check their bounds', () => {
-  const grant = parseGrantRequest({
-    peer: other, resource: CHOSEN_FOLDER, permission: 'view', ttlHours: 24, reshare: false, futureSessions: false, sshConfirmed: false,
-  });
-  assert.deepEqual(grant, {
-    peer: other, resource: CHOSEN_FOLDER, permission: 'view', ttlHours: 24, reshare: false, futureSessions: false, sshConfirmed: false,
-  });
-  assert.throws(() => parseGrantRequest({
-    peer: other, resource: CHOSEN_FOLDER, permission: 'view', ttlHours: 0, reshare: false, futureSessions: false, sshConfirmed: false,
-  }), /between 1 and 87600 hours/);
-  assert.throws(() => parseGrantRequest({
-    peer: other, resource: CHOSEN_FOLDER, permission: 'admin', ttlHours: 1, reshare: false, futureSessions: false, sshConfirmed: false,
-  }), /Invalid permission/);
-  assert.throws(() => parseGrantRequest({
-    peer: other, resource: CHOSEN_FOLDER, permission: 'view', ttlHours: 1, reshare: false, futureSessions: false, sshConfirmed: false, extra: 1,
-  }), /Invalid grant/);
-});
-
-test('snapshot types stay aligned with the four permissions', () => {
-  const parsed: PeersSnapshot = parsePeersSnapshot(JSON.stringify(snapshot()));
-  assert.deepEqual(PERMISSIONS, ['view', 'suggest', 'drive', 'fork']);
-  assert.deepEqual(parsed.resources[0]?.permissions, ['suggest', 'drive', 'fork']);
+test('grants and advertised resources accept only the supported permissions', () => {
+  const grant = {peer: other, resource: CHOSEN_FOLDER, permission: 'view', ttlHours: 24,
+    reshare: false, futureSessions: true, sshConfirmed: false};
+  const state = snapshot();
+  const permissions = ['view', 'suggest', 'drive', 'fork'];
+  const readPermissions = (values: string[]) => parsePeersSnapshot(JSON.stringify({
+    ...state, resources: [{...state.resources[0], permissions: values}],
+  })).resources[0]?.permissions;
+  assert.deepEqual(readPermissions(permissions), permissions);
+  for (const permission of permissions) {
+    assert.deepEqual(parseGrantRequest({...grant, permission}), {...grant, permission});
+  }
+  assert.throws(() => readPermissions(['admin']), /Invalid permission/);
+  assert.throws(() => parseGrantRequest({...grant, permission: 'admin'}), /Invalid permission/);
+  assert.throws(() => parseGrantRequest({...grant, ttlHours: 0}), /between 1 and 87600 hours/);
+  assert.throws(() => parseGrantRequest({...grant, extra: 1}), /Invalid grant/);
 });

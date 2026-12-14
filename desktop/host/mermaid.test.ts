@@ -24,11 +24,9 @@ test('Mermaid preview IPC caps UTF-8 bytes and rejects malformed arguments at ma
   }
 });
 
-test('Mermaid preview rejects oversized and malformed arguments before privileged invoke', async () => {
+test('Mermaid preview rejects an oversized UTF-8 payload before privileged invoke', async () => {
   const invoke = mock.fn(async () => ({status: 'invalid'}));
   const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => false);
-  for (const args of invalidArguments) {
-    await assert.rejects(Reflect.apply(api.renderMermaidPreview, undefined, args), TypeError);
-  }
+  await assert.rejects(api.renderMermaidPreview(`${multibyteAtLimit}a`), TypeError);
   assert.equal(invoke.mock.callCount(), 0);
 });

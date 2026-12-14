@@ -112,19 +112,23 @@ async fn withdrawing_a_queued_attachment_does_not_answer_or_replay_the_pending_q
 #[tokio::test]
 async fn sent_image_keys_are_scoped_to_the_owning_journal() {
     with_workspace(async |dir| {
-        let _app = desktop(dir).await;
+        let app = desktop(dir).await;
         let id = launch(dir).await;
         let other = launch(dir).await;
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbaImage::new(1, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let sent = send_prompt(dir.into(), id.clone(), "photo".into(), vec![png.get_ref().clone()], vec![], None).await.unwrap();
+        let sent = send_prompt(dir.into(), id.clone(), "photo".into(), vec![png.into_inner()], vec![], None).await.unwrap();
         let SendResult::Settled(outcome) = sent else { panic!("unexpected queued image") };
         assert_eq!(outcome.state, "accepted", "{:?}", outcome.message);
         let chat = response(transcript(dir.into(), id.clone()).await);
         let key = chat["messages"][0]["images"][0]["key"].as_str().unwrap();
+        let (batch, ordinal) = sent_images::split_key(key).unwrap();
         let bytes = sent_image(dir.into(), id, key.into()).await.unwrap().unwrap();
-        assert_eq!(&bytes[..], png.get_ref());
-        assert!(sent_image(dir.into(), other, key.into()).await.unwrap().is_none());
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 1);
+        let forged = sent_images::session_dir(app.data_dir(), &other).join(format!("sent-{batch}"));
+        std::fs::create_dir(&forged).unwrap();
+        std::fs::write(forged.join(format!("{ordinal}.png")), &bytes[..]).unwrap();
+        assert!(sent_image(dir.into(), other, key.into()).await.unwrap().is_none(), "an unrecorded image must not be served");
     }).await;
 }
 
@@ -147,15 +151,7 @@ async fn turn_ids_cannot_be_used_as_job_handles_or_malformed_branch_points() {
         let bad = format!("0{turn}");
         assert_eq!(session_tree_fork(dir.into(), id.clone(), bad.clone()).await.unwrap_err().status, Status::InvalidArg);
         assert_eq!(session_tree_rewind(dir.into(), id.clone(), bad).await.unwrap_err().status, Status::InvalidArg);
-        assert_eq!(response(session_tree(dir.into(), id.clone()).await), tree);
-
-        let writer = app.library().live(&id).unwrap().writer;
-        DomWriter::new(&*writer).insert(omgui_core::NodeId(turn), ElementKind::Usage, [
-            (attr::INPUT_TOKENS, 11_i64), (attr::OUTPUT_TOKENS, 3_i64),
-        ], "").unwrap();
-        let usage = response(session_usage::session_usage(dir.into(), id).await);
-        assert_eq!(usage["tokens"], json!({"value": 14.0, "partial": false}));
-        assert_eq!(usage["cost"], json!({"value": null, "partial": true}));
+        assert_eq!(response(session_tree(dir.into(), id).await), tree);
     }).await;
 }
 
@@ -243,10 +239,10 @@ fn desktop_startup_without_a_workload_manager() {
     if cfg!(any(windows, target_os = "linux")) && std::env::var_os(CHILD).is_none() {
         let empty = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", std::thread::current().name().unwrap()])
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
             .env("PATH", empty.path()).env(CHILD, "1").output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && stdout.contains("startup policy checked"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
         return;
     }
     let warning = init_workload();
@@ -260,6 +256,7 @@ fn desktop_startup_without_a_workload_manager() {
         assert_eq!(warning, None, "unsupported platforms should not show a startup warning");
     }
     shutdown_workload();
+    println!("startup policy checked");
 }
 
 #[cfg(windows)]

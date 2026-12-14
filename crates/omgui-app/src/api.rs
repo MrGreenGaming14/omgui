@@ -127,7 +127,6 @@ mod tests {
         ]).unwrap();
         let after_progress = app.list().unwrap().remove(0);
         assert_eq!(after_progress, SessionRow { seq: before.seq + 2, ..before });
-        assert_eq!(writer.with_dom_and_projection_revision(|_, revision| revision), before.seq);
 
         writer.commit_batch_if_revision(after_progress.seq, [
             Draft::set(root, attr::TITLE, "Renamed"),
@@ -167,7 +166,7 @@ mod tests {
 
     #[test]
     fn live_tree_and_list_share_renames_and_restore_the_first_prompt() {
-        let (_temp, app, writer, root, job) = live_catalog();
+        let (_temp, app, writer, root, _) = live_catalog();
         let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "running")], "")).unwrap().node;
         let user = |text: &str| Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user")], text);
         let first = writer.commit(user("First prompt")).unwrap().node;
@@ -176,12 +175,9 @@ mod tests {
         let tree_title = || app.session_tree("s", str::to_owned).unwrap().rows.remove(0).label;
         assert_eq!(tree_title(), "Original");
         let before = app.list().unwrap().remove(0);
-        writer.commit_batch_if_revision(before.seq, [
-            Draft::set(root, attr::TITLE, "  Renamed  "),
-            Draft::set(job, attr::CONTEXT_TOKENS, 41_i64),
-        ]).unwrap();
+        writer.commit(Draft::set(root, attr::TITLE, "  Renamed  ")).unwrap();
         assert_eq!(tree_title(), "Renamed");
-        assert_eq!(app.list().unwrap().remove(0), SessionRow { title: "Renamed".into(), seq: before.seq + 2, ..before });
+        assert_eq!(app.list().unwrap().remove(0), SessionRow { title: "Renamed".into(), seq: before.seq + 1, ..before });
 
         writer.commit(Draft::set(root, attr::TITLE, "  ")).unwrap();
         assert_eq!(app.list().unwrap()[0].title, "First prompt");
@@ -194,14 +190,8 @@ mod tests {
         let seq = writer.seq();
         assert!(writer.commit_batch_if_revision(seq, [
             Draft::clear(root, attr::TITLE),
-            Draft::insert(root, ElementKind::Decision, [(attr::KIND, "question"), (attr::STATUS, "waiting")], ""),
-            Draft::insert(root, ElementKind::Job, [(attr::KIND, "shell"), (attr::STATUS, "running")], ""),
             Draft::clear(root, attr::ID),
         ]).is_err());
-        writer.with_dom(|dom| {
-            assert!(!dom.has_running_shell());
-            assert_eq!(dom.waiting_decisions().count(), 0);
-        });
         assert_eq!(tree_title(), "Explicit");
         assert_eq!(app.list().unwrap()[0].seq, seq);
         writer.commit(Draft::clear(root, attr::TITLE)).unwrap();

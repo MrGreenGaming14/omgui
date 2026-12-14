@@ -14,21 +14,15 @@ fn job(attrs: impl IntoIterator<Item = (&'static str, Value)>) -> Node {
 fn encode_is_sparse_compact_and_zero_preserving() {
     assert_eq!(RunDetails::default().encode(), "{}");
     let details = RunDetails { index: Some(0), completion_percent: Some(0), pending: Some(false), ..Default::default() };
-    let encoded = details.encode();
-    assert!(encoded.contains("\"index\":0"));
-    assert!(encoded.contains("\"completionPercent\":0"));
-    assert!(encoded.contains("\"pending\":false"));
-    // Compacts: only the three reported fields appear.
-    assert_eq!(encoded.matches(':').count(), 3);
-    assert_eq!(serde_json::from_str::<RunDetails>(&encoded).unwrap(), details);
+    let encoded: serde_json::Value = serde_json::from_str(&details.encode()).unwrap();
+    assert_eq!(encoded, serde_json::json!({"index": 0, "completionPercent": 0, "pending": false}));
+    assert_eq!(serde_json::from_value::<RunDetails>(encoded).unwrap(), details);
 }
 
 #[test]
 fn decode_tolerates_unknown_and_missing_fields() {
     let parsed: RunDetails = serde_json::from_str(r#"{"index":2,"futureField":true}"#).unwrap();
-    assert_eq!(parsed.index, Some(2));
-    assert_eq!(parsed.activity, None);
-    assert_eq!(parsed.retry, None);
+    assert_eq!(parsed, RunDetails { index: Some(2), ..Default::default() });
 }
 
 #[test]
@@ -75,12 +69,12 @@ fn merge_replaces_nested_retries_whole_and_merges_result_fieldwise() {
         ..Default::default()
     };
     let incoming = RunDetails {
-        retry: Some(RunRetry { attempt: Some(2), max_attempts: Some(3), delay_ms: Some(200), reason: Some("again".into()) }),
+        retry: Some(RunRetry { attempt: Some(2), max_attempts: Some(3), delay_ms: None, reason: None }),
         result: Some(RunResult { error: Some("boom".into()), aborted: Some(true), ..Default::default() }),
         ..Default::default()
     };
     base.merge(incoming);
-    assert_eq!(base.retry, Some(RunRetry { attempt: Some(2), max_attempts: Some(3), delay_ms: Some(200), reason: Some("again".into()) }));
+    assert_eq!(base.retry, Some(RunRetry { attempt: Some(2), max_attempts: Some(3), delay_ms: None, reason: None }));
     let result = base.result.unwrap();
     assert_eq!(result.output.as_deref(), Some("partial"));
     assert_eq!(result.truncated, Some(true));

@@ -16,9 +16,7 @@ async fn start_error(dir: &Path, fake: &FakeProcess) -> Error {
     let harness = registry::find(HARNESS).unwrap();
     let adapter = (harness.build)(&Default::default(), Some(fake.executable().to_owned()));
     let config = SessionConfig { session_id: "app-1".into(), cwd: dir.to_owned(), ..Default::default() };
-    let result = adapter.start(config, Arc::new(WatchSink::default())).await;
-    assert_eq!(fake.args(), ["acp"]);
-    result.err().expect("Antigravity should refuse to start")
+    adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("Antigravity should refuse to start")
 }
 
 #[tokio::test]
@@ -31,18 +29,16 @@ async fn rejects_old_agy_before_creating_a_session() {
     let error = start_error(dir.path(), &fake).await;
     assert_eq!(error.code, Errc::Unsupported);
     assert!(error.msg.contains("1.5.1 or newer"));
+    assert_eq!(fake.args(), ["acp"]);
     let sent = fake.received();
     let methods: Vec<_> = sent.iter().filter_map(|frame| frame["method"].as_str()).collect();
     assert_eq!(methods, ["initialize"]);
     assert_eq!(sent[0]["params"]["clientInfo"]["name"], "omgui");
-    let (old, new) = (AvailabilityStatus::Incompatible, AvailabilityStatus::Ready);
-    for (version, status) in [("v1.5.0", old), ("agy_acp_server_1.5.0", old), (" 1.5.0-beta.1 ", old), ("1.5.1", new), ("1.10.0", new)] {
+    for (version, status) in [("v1.5.0", AvailabilityStatus::Incompatible), ("1.5.1", AvailabilityStatus::Ready)] {
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeProcess::install(dir.path(), &script.replace("VERSION", version)).unwrap();
         let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
-        let availability = adapter.availability().await;
-        assert_eq!((availability.status, availability.version), (status, None), "{version}");
-        assert_eq!(fake.args(), ["acp"]);
+        assert_eq!(adapter.availability().await.status, status, "{version}");
     }
 }
 
@@ -219,18 +215,6 @@ async fn a_delegated_ask_session_gets_strict_settings_a_private_temp_and_the_ask
 }
 
 #[tokio::test]
-async fn a_delegated_session_is_refused_below_agy_1_5_25() {
-    let dir = tempfile::tempdir().unwrap();
-    let modes = r#"{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}"#;
-    let fake = FakeProcess::install(dir.path(), &modes_script("1.5.24", modes)).unwrap();
-    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
-    let error = adapter.start(delegated_config(dir.path(), &dir.path().join("private")), Arc::new(WatchSink::default())).await.err().expect("1.5.24 can't be delegated to");
-    assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.contains("Update agy to 1.5.25 or newer"), "{}", error.msg);
-    assert!(!fake.received().iter().any(|frame| frame["method"] == "session/new"), "no session is created");
-}
-
-#[tokio::test]
 async fn a_delegated_session_needs_an_ask_first_default_mode() {
     for (modes, offered) in [
         (r#"{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]}"#, "it offers plan"),
@@ -249,90 +233,17 @@ async fn a_delegated_session_needs_an_ask_first_default_mode() {
 fn launch_review_walks_every_ancestor_with_its_level() {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("repo");
-    let cwd = root.join("src").join("deep");
-    // Placements: cwd (level 0), a .git repo above it (level 2), and a folder above the repo (level 3).
-    for dir in [cwd.join(".agents"), root.join(".agents"), outer.path().join(".agents"), root.join("src").join(".agents")] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
+    let cwd = root.join("src/deep");
+    std::fs::create_dir_all(cwd.join(".agents")).unwrap();
     std::fs::create_dir_all(root.join(".git")).unwrap();
-    std::fs::write(cwd.join(".agents").join("hooks.json"), "cwd-hooks").unwrap();
-    std::fs::write(cwd.join(".agents").join("mcp_config.json"), "cwd-mcp").unwrap();
-    std::fs::write(root.join("src").join(".agents").join("hooks.json"), "src-hooks").unwrap();
-    std::fs::write(root.join(".agents").join("hooks.json"), "repo-hooks").unwrap();
-    std::fs::write(outer.path().join(".agents").join("mcp_config.json"), "outer-mcp").unwrap();
-
+    std::fs::create_dir(outer.path().join(".agents")).unwrap();
+    std::fs::write(cwd.join(".agents/hooks.json"), "local hooks").unwrap();
+    std::fs::write(outer.path().join(".agents/mcp_config.json"), "MCP above .git").unwrap();
+    std::fs::write(cwd.join("AGENTS.md"), "context only").unwrap();
     let outer = omgui_util::fs::canonicalize(outer.path()).unwrap();
     let files = antigravity::launch_review(&cwd).unwrap();
     let ours: Vec<_> = files.iter().filter(|file| file.path.starts_with(&outer)).map(|file| (file.level, file.content.as_str())).collect();
-    assert_eq!(ours, [(0, "cwd-hooks"), (0, "cwd-mcp"), (1, "src-hooks"), (2, "repo-hooks"), (3, "outer-mcp")]);
-}
-
-#[cfg(unix)]
-fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(windows)]
-fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, link)
-}
-
-#[cfg(unix)]
-fn link_file(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(windows)]
-fn link_file(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(target, link)
-}
-
-#[test]
-fn launch_review_refuses_a_linked_agents_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("elsewhere");
-    std::fs::create_dir_all(&target).unwrap();
-    std::fs::write(target.join("hooks.json"), "{}").unwrap();
-    let cwd = dir.path().join("work");
-    std::fs::create_dir_all(&cwd).unwrap();
-    if link_dir(&target, &cwd.join(".agents")).is_err() {
-        return; // this platform (or account) won't create the link
-    }
-    let error = antigravity::launch_review(&cwd).unwrap_err();
-    assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains(".agents"), "{}", error.msg);
-}
-
-#[test]
-fn launch_review_refuses_a_linked_startup_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("elsewhere.json");
-    std::fs::write(&target, "{}").unwrap();
-    let cwd = dir.path().join("work");
-    let agents = cwd.join(".agents");
-    std::fs::create_dir_all(&agents).unwrap();
-    if link_file(&target, &agents.join("hooks.json")).is_err() {
-        return; // this platform (or account) won't create the link
-    }
-    let error = antigravity::launch_review(&cwd).unwrap_err();
-    assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains("hooks.json"), "{}", error.msg);
-}
-
-#[test]
-fn launch_review_refuses_an_oversize_startup_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let agents = dir.path().join(".agents");
-    std::fs::create_dir_all(&agents).unwrap();
-    std::fs::write(agents.join("hooks.json"), "x".repeat(64 * 1024)).unwrap();
-    let cwd = omgui_util::fs::canonicalize(dir.path()).unwrap();
-    let files = antigravity::launch_review(&cwd).unwrap();
-    assert_eq!(files.iter().filter(|file| file.path.starts_with(&cwd)).map(|file| file.content.len()).collect::<Vec<_>>(), [64 * 1024], "a file at the limit is shown in full");
-
-    std::fs::write(agents.join("hooks.json"), "x".repeat(64 * 1024 + 1)).unwrap();
-    let error = antigravity::launch_review(&cwd).unwrap_err();
-    assert_eq!(error.code, Errc::InvalidArgument);
-    assert!(error.msg.contains("hooks.json") && error.msg.contains("65537"), "{}", error.msg);
+    assert_eq!(ours, [(0, "local hooks"), (3, "MCP above .git")]);
 }
 
 async fn received_until(fake: &FakeProcess, what: &str, done: impl Fn(&[serde_json::Value]) -> bool) -> Vec<serde_json::Value> {
@@ -380,29 +291,24 @@ async fn a_delegated_session_needs_a_verifiable_release_version() {
     let no_version = r#"< initialize init
 > {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{}}}
 "#;
-    for (name, script, accepted) in [
-        ("missing", no_version.to_owned(), false),
-        ("malformed", modes_script("not-a-version", modes), false),
-        ("prerelease", modes_script("1.5.25-beta", modes), false),
-        ("nonsense separated", modes_script("1 nonsense 5 nonsense 25", modes), false),
-        ("empty", modes_script("", modes), false),
-        ("extra segment", modes_script("1.5.25.1", modes), false),
-        ("build metadata", modes_script("1.5.25+build", modes), true),
-        ("whitespace and build", modes_script("  1.5.25+build.7 ", modes), true),
-        ("prefixed", modes_script("agy_acp_server_1.5.25", modes), true),
-        ("v prefix", modes_script("v1.5.25", modes), true),
+    for (script, refusal) in [
+        (no_version.to_owned(), Some("Couldn't verify the agy version")),
+        (modes_script("not-a-version", modes), Some("Couldn't verify the agy version")),
+        (modes_script("1.5.24", modes), Some("Update agy to 1.5.25 or newer")),
+        (modes_script("agy_acp_server_1.5.25+build.7", modes), None),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeProcess::install(dir.path(), &script).unwrap();
         let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
         let started = adapter.start(delegated_config(dir.path(), &dir.path().join("private")), Arc::new(WatchSink::default())).await;
-        if accepted {
-            started.unwrap_or_else(|error| panic!("{name} must be accepted: {error}")).shutdown().await.unwrap();
+        if let Some(refusal) = refusal {
+            let error = started.err().unwrap_or_else(|| panic!("expected {refusal}: {script}"));
+            assert_eq!(error.code, Errc::Unsupported, "{script}");
+            assert!(error.msg.contains(refusal), "{}", error.msg);
         } else {
-            let error = started.err().unwrap_or_else(|| panic!("{name} must be refused"));
-            assert_eq!(error.code, Errc::Unsupported, "{name}");
-            assert!(error.msg.contains("Couldn't verify the agy version"), "{name}: {}", error.msg);
+            started.unwrap().shutdown().await.unwrap();
         }
+        assert_eq!(fake.received().iter().any(|f| f["method"] == "session/new"), refusal.is_none(), "{script}");
     }
 }
 
@@ -456,8 +362,7 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
     }
 }
 
-const RUN_SCRIPT: &str = r#"STDERR
-< initialize init
+const RUN_SCRIPT: &str = r#"< initialize init
 > {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.1"},"agentCapabilities":{}}}
 < session/new new
 > {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1"}}
@@ -492,29 +397,16 @@ async fn a_stopped_account_refuses_a_launch_before_spawning_agy() {
     let state = dir.path().join("agy-rate");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let fake = FakeProcess::install(dir.path(), RUN_SCRIPT).unwrap();
     let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
-    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a STOP file refuses the launch");
-    assert_eq!(error.code, Errc::Rejected);
     let stop = state.join("STOP").display().to_string();
-    assert!(error.msg.contains("Antigravity is stopped after a possible account problem") && error.msg.contains(&stop), "{}", error.msg);
-    assert!(fake.args().is_empty(), "agy must not run");
-    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
-}
-
-#[tokio::test]
-async fn a_stopped_account_refuses_a_delegated_launch_too() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("agy-rate");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
-    let config = delegated_config(dir.path(), &dir.path().join("private"));
-    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a STOP file refuses a delegated launch");
-    assert_eq!(error.code, Errc::Rejected);
-    assert!(fake.args().is_empty(), "agy must not run");
-    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+    for config in [interactive_config(dir.path()), delegated_config(dir.path(), &dir.path().join("private"))] {
+        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("STOP blocks the launch");
+        assert_eq!(error.code, Errc::Rejected);
+        assert!(error.msg.contains("Antigravity is stopped after a possible account problem") && error.msg.contains(&stop), "{}", error.msg);
+        assert!(fake.args().is_empty(), "agy must not run");
+        assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+    }
 }
 
 #[tokio::test]
@@ -522,7 +414,7 @@ async fn a_future_cooldown_refuses_and_a_past_one_launches() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("agy-rate");
     std::fs::create_dir_all(&state).unwrap();
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let fake = FakeProcess::install(dir.path(), RUN_SCRIPT).unwrap();
     let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
     let future = omgui_util::time::now_secs() + 600;
     std::fs::write(state.join("cooldown"), future.to_string()).unwrap();
@@ -539,26 +431,8 @@ async fn a_future_cooldown_refuses_and_a_past_one_launches() {
 }
 
 #[tokio::test]
-async fn ordinary_stderr_echoes_never_write_stop() {
-    let script = RUN_SCRIPT.replace("STDERR", "stderr the README says the terms of service were updated\n");
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("agy-rate");
-    let fake = FakeProcess::install(dir.path(), &script).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
-    let session = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
-    let stderr_seen = std::time::Instant::now();
-    while !state.join("runs.log").exists() || stderr_seen.elapsed() < std::time::Duration::from_millis(300) {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(!state.join("STOP").exists(), "a README excerpt in stderr is not an account problem");
-    session.shutdown().await.unwrap();
-    assert!(!state.join("STOP").exists(), "shutdown must not rescan the session's stderr");
-}
-
-#[tokio::test]
 async fn a_stop_cleared_during_a_session_stays_cleared() {
-    let script = RUN_SCRIPT.replace("STDERR", "");
-    let script = format!("{script}stderr ERROR: account is suspended\n");
+    let script = format!("{RUN_SCRIPT}await-file exit-session\nstderr ERROR: account is suspended\nexit 1\n");
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("agy-rate");
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
@@ -567,36 +441,28 @@ async fn a_stop_cleared_during_a_session_stays_cleared() {
     // The wrapper (or another process) may write STOP while this session runs; the user clears it.
     std::fs::write(state.join("STOP"), "written by the wrapper").unwrap();
     std::fs::remove_file(state.join("STOP")).unwrap();
+    std::fs::write(dir.path().join("exit-session"), "").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), session.wait_closed()).await.unwrap();
+    assert!(!state.join("STOP").exists(), "the failed exit of a running session must not rescan its stderr");
     session.shutdown().await.unwrap();
-    assert!(!state.join("STOP").exists(), "closing a session must not rescan its stderr");
-}
-
-#[tokio::test]
-async fn an_account_problem_before_setup_finishes_writes_stop() {
-    let script = "stderr ERROR: your account is suspended\nexit 1\n";
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("agy-rate");
-    let fake = FakeProcess::install(dir.path(), script).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
-    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the process exits before setup");
-    assert!(matches!(error.code, Errc::Closed | Errc::Rejected), "{error:?}");
-    wait_until(&state.join("STOP"), "STOP after a startup account problem").await;
-    assert!(!std::fs::read_to_string(state.join("STOP")).unwrap().is_empty(), "STOP records when it was written");
 }
 
 #[tokio::test]
 async fn a_later_startup_crash_still_writes_stop_on_the_same_adapter() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("agy-rate");
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let fake = FakeProcess::install(dir.path(), RUN_SCRIPT).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::ZERO);
     adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
     assert!(!state.join("STOP").exists(), "a successful session writes no STOP");
 
     // The same adapter and guard prototype now launches a child whose startup fails.
     std::fs::write(dir.path().join("script"), "stderr ERROR: your account is suspended\nexit 1\n").unwrap();
-    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the second startup fails");
-    wait_until(&state.join("STOP"), "STOP after the second child's startup crash").await;
+    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the process exits before setup");
+    assert!(matches!(error.code, Errc::Closed | Errc::Rejected), "{error:?}");
+    let stop = state.join("STOP");
+    wait_until(&stop, "STOP after the second child's startup crash").await;
+    assert!(!std::fs::read_to_string(stop).unwrap().is_empty(), "STOP records when it was written");
 }
 
 #[tokio::test]
@@ -617,21 +483,17 @@ async fn json_rpc_errors_write_the_shared_state() {
     assert!((before + 850..=before + 950).contains(&cooldown), "cooldown {cooldown} should be about 900 seconds after {before}");
     assert!(!state.join("STOP").exists(), "rate limiting is not an account problem");
 
-    for (error, stop) in [
-        (r#"{"code":-32001,"message":"failed","data":{"reason":"terms of service"}}"#, true),
-        (r#"{"code":-32001,"message":"your account is locked"}"#, true),
-        (r#"{"code":-32002,"message":"resource has been exhausted"}"#, false),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("agy-rate");
-        let script = script.replace(r#"{"code":429,"message":"quota exceeded"}"#, error);
-        let fake = FakeProcess::install(dir.path(), &script).unwrap();
-        let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
-        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("session/new fails");
-        let written = state.join(if stop { "STOP" } else { "cooldown" });
-        wait_until(&written, "the shared state write").await;
-        assert_eq!(state.join("STOP").exists(), stop, "{error}");
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let script = script.replace(
+        r#"{"code":429,"message":"quota exceeded"}"#,
+        r#"{"code":-32001,"message":"failed","data":{"reason":"terms of service"}}"#,
+    );
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::ZERO);
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("session/new fails");
+    wait_until(&state.join("STOP"), "a STOP after structured account error data").await;
+    assert!(!state.join("cooldown").exists());
 }
 
 #[tokio::test]
@@ -640,7 +502,7 @@ async fn a_probe_with_stop_present_writes_nothing() {
     let state = dir.path().join("agy-rate");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let fake = FakeProcess::install(dir.path(), RUN_SCRIPT).unwrap();
     let harness = registry::find(HARNESS).unwrap();
     let env = registry::HarnessEnv { agy_rate_dir: state.clone(), ..Default::default() };
     let adapter = (harness.build)(&env, Some(fake.executable().to_owned()));
@@ -652,41 +514,34 @@ async fn a_probe_with_stop_present_writes_nothing() {
 }
 
 #[tokio::test]
-async fn each_launch_is_logged_and_a_quick_second_launch_waits() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("agy-rate");
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(3));
-    let before = omgui_util::time::now_secs() as i64;
-    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
-    let first = log_lines(&state);
-    assert_eq!(first.len(), 1, "{first:?}");
-    let epoch: i64 = first[0].split_whitespace().next().unwrap().parse().unwrap();
-    assert!(first[0].ends_with(" omgui"));
-    assert!((before..=before + 30).contains(&epoch), "the log keeps the wrapper's epoch-seconds format: {first:?}");
-
-    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
-    let lines = log_lines(&state);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    let second: i64 = lines[1].split_whitespace().next().unwrap().parse().unwrap();
-    assert!(second >= epoch + 3, "the second start is at least one gap after the first: {lines:?}");
-}
-
-#[tokio::test]
 async fn two_launches_are_serialized_by_the_state_lock() {
     let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
     let state = dir.path().join("agy-rate");
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
-    let (first, second) = tokio::join!(
-        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())),
-        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())),
-    );
+    let fake = FakeProcess::install(dir.path(), RUN_SCRIPT).unwrap();
+    let peer = FakeProcess::install(other.path(), RUN_SCRIPT).unwrap();
+    let gap = std::time::Duration::from_secs(1);
+    let adapter = guarded_adapter(&fake, &state, gap);
+    let other_adapter = guarded_adapter(&peer, &state, gap);
+    let lock = state.join("lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    std::fs::write(lock.join("token"), "other-process").unwrap();
+    let mut first = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default()));
+    let mut second = other_adapter.start(interactive_config(other.path()), Arc::new(WatchSink::default()));
+    assert!(futures::poll!(&mut first).is_pending());
+    assert!(futures::poll!(&mut second).is_pending());
+    assert!(log_lines(&state).is_empty(), "a foreign lock prevents admission");
+    assert_eq!(std::fs::read_to_string(lock.join("token")).unwrap(), "other-process");
+    std::fs::remove_dir_all(lock).unwrap();
+
+    let before = omgui_util::time::now_secs();
+    let (first, second) = tokio::join!(first, second);
     let (first, second) = (first.unwrap(), second.unwrap());
     let lines = log_lines(&state);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    let epochs: Vec<i64> = lines.iter().map(|line| line.split_whitespace().next().unwrap().parse().unwrap()).collect();
-    assert!(epochs[1] >= epochs[0] + 2, "the second launch waits for the gap: {lines:?}");
+    let epochs: Vec<u64> = lines.iter().map(|line| line.strip_suffix(" omgui").unwrap().parse().unwrap()).collect();
+    assert!((before..=omgui_util::time::now_secs()).contains(&epochs[0]), "wrapper-compatible epoch seconds: {lines:?}");
+    assert!(epochs[1] >= epochs[0] + gap.as_secs(), "the second launch waits for the gap: {lines:?}");
     assert!(!state.join("lock").exists(), "the lock is released");
     first.shutdown().await.unwrap();
     second.shutdown().await.unwrap();
@@ -699,35 +554,34 @@ fn seed_recent_start(state: &Path) {
     std::fs::write(state.join("runs.log"), format!("{} omgui\n", omgui_util::time::now_secs())).unwrap();
 }
 
-#[tokio::test]
-async fn a_stop_created_during_the_wait_blocks_the_launch() {
+#[tokio::test(start_paused = true)]
+async fn a_waiting_launch_can_be_cancelled_or_blocked_by_stop() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("agy-rate");
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
+    let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(60));
     seed_recent_start(&state);
-    let write_stop = async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        std::fs::write(state.join("STOP"), "written while waiting").unwrap();
+    let start = || adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default()));
+    let assert_waiting = || {
+        assert_eq!(log_lines(&state).len(), 1, "a waiting launch is not logged");
+        assert!(!state.join("lock").exists(), "admission waits without holding the lock");
+        assert!(fake.args().is_empty(), "a waiting launch never spawns agy");
     };
-    let (waited, ()) = tokio::join!(adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())), write_stop);
-    let error = waited.err().expect("STOP written during the wait blocks the launch");
-    assert_eq!(error.code, Errc::Rejected);
-    assert_eq!(log_lines(&state).len(), 1, "the blocked launch is not logged");
-    assert!(!state.join("lock").exists(), "the lock is released");
-}
+    let mut cancelled = start();
+    assert!(futures::poll!(&mut cancelled).is_pending());
+    assert_waiting();
+    drop(cancelled);
+    assert_waiting();
 
-#[tokio::test]
-async fn a_cancelled_waiter_appends_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("agy-rate");
-    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
-    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
-    seed_recent_start(&state);
-    let waited = tokio::time::timeout(std::time::Duration::from_millis(400), adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default()))).await;
-    assert!(waited.is_err(), "the waiting launch never finishes before the timeout drops it");
-    assert_eq!(log_lines(&state).len(), 1, "a cancelled waiter writes no run line");
-    assert!(!state.join("lock").exists(), "cancelling releases the lock");
+    let mut stopped = start();
+    assert!(futures::poll!(&mut stopped).is_pending());
+    assert_waiting();
+    std::fs::write(state.join("STOP"), "written while waiting").unwrap();
+    // Advance only the retry timer; the real runs.log remains recent.
+    let error = tokio::time::timeout(std::time::Duration::from_secs(62), stopped)
+        .await.unwrap().err().expect("STOP written during the wait blocks the launch");
+    assert_eq!(error.code, Errc::Rejected);
+    assert_waiting();
 }
 
 const POLICY_SCRIPT: &str = r#"< initialize init

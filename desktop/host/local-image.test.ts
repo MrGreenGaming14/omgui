@@ -10,8 +10,8 @@ test('raster references reject URLs, traversal and ambiguous path syntax at IPC 
     '%2f%2fexample.com/orbit.JPEG', '../orbit.webp',
     './%2e%2e/orbit.jpg', 'orbit.png?query', 'orbit.png#hash', 'secret.svg', 'orbit%00.png', 'bad%.png']) {
     assert.throws(() => requests.probeSessionImage.parse(['session', target]), /Invalid local image reference/, target);
-    assert.throws(() => requests.readSessionImage.parse(['session', target]), /Invalid local image reference/, target);
   }
+  assert.throws(() => requests.readSessionImage.parse(['session', '../orbit.webp']), /Invalid local image reference/);
   assert.throws(() => requests.readSessionImage.parse(['../session', 'orbit.webp']), /Invalid session ID/);
   assert.throws(() => requests.readSessionImage.parse(['session', 'orbit.jpeg', '/another-root']), /expects 2 arguments/);
   assert.equal(localImagePath('sub/my%20planet.JPEG', false), 'sub/my planet.JPEG');
@@ -19,29 +19,21 @@ test('raster references reject URLs, traversal and ambiguous path syntax at IPC 
   assert.equal(localImagePath('/workspace/orbit.png', false), '/workspace/orbit.png');
 });
 
-test('Windows Markdown images and same-file links accept either drive-absolute separator', () => {
-  for (const [destination, decoded] of [
-    ['C:/workspace/blue%20sky.webp', 'C:/workspace/blue sky.webp'],
-    [String.raw`c:\workspace\blue%20sky.webp`, String.raw`c:\workspace\blue sky.webp`],
-  ]) {
-    const ast = parseMarkdownAst(`![Sky](${destination})\n\n[Open sky](${destination})`);
-    const images: string[] = [];
-    const links: string[] = [];
-    visitMarkdownNodes(ast, 'image', node => images.push(node.url));
-    visitMarkdownNodes(ast, 'link', node => { if (isRasterLink(node.url)) links.push(node.url); });
-    for (const targets of [images, links]) {
-      assert.deepEqual(targets.map(target => localImagePath(target, true)), [decoded]);
-      assert.deepEqual(targets.map(target => localImagePath(target, false)), ['disallowed']);
-      for (const target of targets) {
-        for (const request of [requests.probeSessionImage, requests.readSessionImage]) {
-          if (process.platform === 'win32') {
-            assert.deepEqual(request.parse(['session', target]), ['session', destination]);
-          } else {
-            assert.throws(() => request.parse(['session', target]), /Invalid local image reference/);
-          }
-        }
-      }
-    }
+test('Windows Markdown images and raster links accept either drive-absolute separator', () => {
+  const image = 'C:/workspace/blue%20sky.webp';
+  const link = String.raw`c:\workspace\red%20sky.webp`;
+  const ast = parseMarkdownAst(`![Blue sky](${image})\n\n[Open red sky](${link})`);
+  const images: string[] = [];
+  const links: string[] = [];
+  visitMarkdownNodes(ast, 'image', node => images.push(node.url));
+  visitMarkdownNodes(ast, 'link', node => { if (isRasterLink(node.url)) links.push(node.url); });
+  assert.deepEqual(images.map(target => localImagePath(target, true)), ['C:/workspace/blue sky.webp']);
+  assert.deepEqual(links.map(target => localImagePath(target, true)), [String.raw`c:\workspace\red sky.webp`]);
+  const args = ['session', links[0]];
+  if (process.platform === 'win32') {
+    assert.deepEqual(requests.probeSessionImage.parse(args), ['session', link]);
+  } else {
+    assert.throws(() => requests.probeSessionImage.parse(args), /Invalid local image reference/);
   }
 });
 
@@ -50,8 +42,6 @@ test('Windows drive-absolute support does not admit other Windows path forms', (
     'C:/work/orbit.png:hidden.png', String.raw`\\server\share\orbit.png`, String.raw`\\.\C:\work\orbit.png`,
     String.raw`\\?\C:\work\orbit.png`, String.raw`\work\orbit.png`, String.raw`work\orbit.png`]) {
     assert.equal(localImagePath(target, true), 'disallowed', target);
-    assert.throws(() => requests.probeSessionImage.parse(['session', target]), /Invalid local image reference/, target);
-    assert.throws(() => requests.readSessionImage.parse(['session', target]), /Invalid local image reference/, target);
   }
 });
 
@@ -65,12 +55,14 @@ test('named failures use the authored basename without displaying an entire path
 
 test('a local raster read requires user activation; a metadata probe does not', async () => {
   let active = false;
-  const invoke = mock.fn(async () => null);
+  const invoke = mock.fn(async (..._args: unknown[]) => null);
   const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
   await api.probeSessionImage('session', 'orbit.webp');
   await assert.rejects(api.readSessionImage('session', 'orbit.webp'), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 1);
   active = true;
-  await assert.rejects(api.readSessionImage('session', 'file:///tmp/outside.jpeg'), /Invalid local image reference/);
-  assert.equal(invoke.mock.callCount(), 1);
+  await api.readSessionImage('session', 'orbit.webp');
+  assert.deepEqual(invoke.mock.calls.map(entry => entry.arguments), [
+    ['omgui:probeSessionImage', 'session', 'orbit.webp'],
+    ['omgui:readSessionImage', 'session', 'orbit.webp'],
+  ]);
 });

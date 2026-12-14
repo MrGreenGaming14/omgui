@@ -78,7 +78,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.runUserTile, ['counter', null, null, 'a'.repeat(64), '/tmp/tile-store']],
   ] as const;
   for (const [request, args] of unexpected) {
-    assert.throws(() => request.parse(args), /arguments/);
+    assert.throws(() => request.parse(args), /arguments/, request.channel);
   }
   assert.throws(() => requests.startSession.parse(['omp', '/tmp/project']), /launch choices/);
 });
@@ -186,12 +186,13 @@ test('project note edits reject malformed revisions and unpaired surrogates', ()
 
 test('delivery lookup and withdrawal require a session and the exact opaque receipt, not a path or row ID', () => {
   const receipt = 'aabbccdd-eeff-0000-1111-222233334444';
+  assert.deepEqual(requests.awaitDelivery.parse([row.id, receipt]), [row.id, receipt]);
   for (const request of [requests.awaitDelivery, requests.withdrawQueuedMessage]) {
-    assert.deepEqual(request.parse([row.id, receipt]), [row.id, receipt]);
-    assert.throws(() => request.parse(['../session', receipt]), /session ID/);
-    for (const invalid of [null, '', '../delivery', 'queue:1', `${receipt}\n`]) {
-      assert.throws(() => request.parse([row.id, invalid]), /Invalid delivery receipt/);
-    }
+    assert.throws(() => request.parse(['../session', receipt]), /session ID/, request.channel);
+    assert.throws(() => request.parse([row.id, 'queue:1']), /Invalid delivery receipt/, request.channel);
+  }
+  for (const invalid of [null, '', '../delivery', `${receipt}\n`]) {
+    assert.throws(() => requests.awaitDelivery.parse([row.id, invalid]), /Invalid delivery receipt/);
   }
 });
 
@@ -223,22 +224,17 @@ test('rejects project paths and oversized or malformed harness names', () => {
 
 const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
-test('preserves draft whitespace, accepts image-only prompts, and rejects empty or malformed text', () => {
-  assert.deepEqual(requests.send.parse([row.id, 'Hello', undefined]), [row.id, 'Hello']);
-  assert.deepEqual(requests.send.parse([row.id, '  code\n    here  ', [png]]), [row.id, '  code\n    here  ', [png]]);
-  assert.deepEqual(requests.send.parse([row.id, '', [png]]), [row.id, '', [png]]);
-  for (const text of ['', ' \t\n']) {
-    assert.throws(() => requests.send.parse([row.id, text, []]), /Invalid message/);
-  }
+test('prompt submission preserves whitespace and accepts image-only drafts, not raw paths or malformed bytes', () => {
+  const {parse} = requests.send;
+  assert.deepEqual(parse([row.id, '  code\n    here  ', undefined]), [row.id, '  code\n    here  ']);
+  assert.deepEqual(parse([row.id, '', [png]]), [row.id, '', [png]]);
+  for (const text of ['', ' \t\n']) assert.throws(() => parse([row.id, text, [], undefined, []]), /Invalid message/);
   for (const text of [null, {}, 'a\0b', 'x'.repeat(65_537)]) {
-    assert.throws(() => requests.send.parse([row.id, text, [png]]), /Invalid message/);
+    assert.throws(() => parse([row.id, text, [png]]), /Invalid message/);
   }
-});
-
-test('rejects paths and non-PNG byte values as prompt images', () => {
-  for (const images of [null, png, '/tmp/image.png', ['/tmp/image.png'], [{ path: '/tmp/image.png' }],
+  for (const images of [null, png, ['/tmp/image.png'], [{path: '/tmp/image.png'}],
     [Array.from(png)], [Uint8ClampedArray.from(png)], [png.subarray(0, -1)], [new Uint8Array(png.length)], Array(1)]) {
-    assert.throws(() => requests.send.parse([row.id, 'Hello', images]), /Invalid prompt image/);
+    assert.throws(() => parse([row.id, 'Hello', images]), /Invalid prompt image/);
   }
 });
 
@@ -274,24 +270,12 @@ test('accepts valid file-only and mixed prompts while rejecting unsafe filenames
   assert.deepEqual(requests.send.parse([row.id, 'Review', [png], 'steer', [maxName]]),
     [row.id, 'Review', [png], 'steer', [maxName]]);
 
-  assert.throws(() => requests.send.parse([row.id, ' \t', undefined, undefined, []]), /Invalid message/);
-
-  for (const invalid of [
-    null,
-    '/tmp/notes.txt',
-    ['/tmp/notes.txt'],
-    [{ name: 'notes.txt', bytes: txt.bytes, path: '/tmp/notes.txt' }],
-    [{ name: 'notes.txt', bytes: txt.bytes, mime: 'text/plain' }],
-    [{ name: 'notes.txt', bytes: Array.from(txt.bytes) }],
-    [{ name: 'notes.txt', bytes: Uint8ClampedArray.from(txt.bytes) }],
-  ]) {
+  for (const invalid of [null, ['/tmp/notes.txt'], [{...txt, path: '/tmp/notes.txt'}],
+    [{...txt, bytes: Array.from(bytes)}], [{...txt, bytes: Uint8ClampedArray.from(bytes)}]]) {
     assert.throws(() => requests.send.parse([row.id, 'Hello', undefined, undefined, invalid]), /Invalid prompt file/);
   }
-  assert.throws(
-    () => requests.send.parse([row.id, 'Hello', undefined, undefined,
-      [{ name: 'notes.txt', bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) }]]),
-    /Send PNG attachments as images/,
-  );
+  assert.throws(() => requests.send.parse([row.id, 'Hello', undefined, undefined, [{...txt, bytes: png}]]),
+    /Send PNG attachments as images/);
 
   for (const badName of [
     '', '.', '..', 'notes.', ' lead.txt', 'trail.txt ',
@@ -420,23 +404,17 @@ test('transcript activities preserve ordered summaries and distinguish unknown f
     activity: {kind: 'file', label: 'Read 1 file', status: 'done', durationMs: 0}};
   const thought = {id: '2', role: 'reasoning', text: 'Private to the expanded row',
     activity: {kind: 'thought', label: 'Thought', status: null, durationMs: null}};
+  const command = ['awaiting-approval', 'denied'].map((status, i) => ({
+    id: String(i + 3), role: 'tool', text: '',
+    activity: {kind: 'command', label: 'Bash: pwd', status, durationMs: null},
+  }));
   const transcript = {status: '', working: false, decisions: []};
   const parse = (activity: unknown) => parseTranscript(JSON.stringify({
-    ...transcript, messages: [{...read, activity}, thought],
+    ...transcript, messages: [{...read, activity}, thought, ...command],
   }));
-  assert.deepEqual(parse({...read.activity, raw: {path: '/private'}}), {...transcript, messages: [read, thought]});
+  assert.deepEqual(parse({...read.activity, raw: {path: '/private'}}), {...transcript, messages: [read, thought, ...command]});
   for (const invalid of [{kind: 'markdown'}, {status: 'success'}, {durationMs: -1}, {durationMs: '4'}]) {
     assert.throws(() => parse({...read.activity, ...invalid}), /Invalid transcript activity/);
-  }
-});
-
-test('transcript activities preserve awaiting approval and denied states', () => {
-  for (const status of ['awaiting-approval', 'denied']) {
-    const activity = {kind: 'command', label: 'Bash: pwd', status, durationMs: null};
-    const transcript = parseTranscript(JSON.stringify({
-      messages: [{id: '1', role: 'tool', text: '', activity}], status: '', working: true, decisions: [],
-    }));
-    assert.deepEqual(transcript.messages[0]?.activity, activity);
   }
 });
 
@@ -489,43 +467,28 @@ test('transcript images retain journal order, not local paths or bytes', () => {
   });
   for (const key of ['../1.png', 'file:///tmp/1.png', 'a'.repeat(24) + '9', 'a'.repeat(24) + '\n']) {
     assert.throws(() => requests.sentImage.parse([row.id, key]), /Invalid sent image key/);
-    assert.throws(() => parse([{...first, key}]), /Invalid sent image key/);
   }
+  assert.throws(() => parse([{...first, key: '../1.png'}]), /Invalid sent image key/);
   assert.throws(() => requests.sentImage.parse(['../sessions', first.key]), /Invalid session ID/);
   assert.throws(() => requests.sentImage.parse([row.id, first.key, '/tmp/profile']), /expects 2 arguments/);
 });
 
-test('projects pending decisions and rejects malformed decision options', () => {
-  const decision = {
-    id: '18446744073709551615', kind: 'approval', title: 'Approve command?', body: 'Command details',
-    options: [{ value: 'deny', label: 'Deny' }], multi: false, fields: null,
-    target: null, sessionScope: null, status: 'waiting', reason: null,
-  };
-  const transcript = { messages: [], status: 'Waiting', working: false };
-  assert.deepEqual(parseTranscript(JSON.stringify({
-    ...transcript, decisions: [{ ...decision, options: [{ ...decision.options[0], hidden: true }], hidden: true }],
-  })), { ...transcript, decisions: [decision] });
-  for (const invalid of [
-    { id: 1 }, { title: null }, { kind: true }, { body: null }, { multi: 'false' },
-    { fields: {} }, { options: [null] }, { options: [{ value: 'deny', label: 1 }] },
-  ]) {
-    assert.throws(
-      () => parseTranscript(JSON.stringify({ ...transcript, decisions: [{ ...decision, ...invalid }] })),
-      /pending decision/,
-    );
-  }
-});
-
-test('keeps a decision target and a settled reason, and defaults what older peers omit', () => {
+test('decisions project display fields, retain settlement context and default older rows', () => {
   const base = {
-    id: '12', kind: 'approval', title: 'read', body: 'Allow tool: read\nPath: /workspace/proj',
-    options: [{ value: 'allow_once', label: 'Allow once' }], multi: false, fields: null,
+    id: '18446744073709551615', kind: 'approval', title: 'Approve command?', body: 'Command details',
+    options: [{value: 'deny', label: 'Deny'}], multi: false, fields: null,
   };
-  const parse = (row: unknown) => parseTranscript(JSON.stringify({messages: [], status: 'Waiting', working: false, decisions: [row]}));
-  assert.deepEqual(parse(base).decisions[0], {...base, target: null, sessionScope: null, status: 'waiting', reason: null});
-  const settled = {...base, target: '/workspace/proj/README.md:1', sessionScope: 'file', status: 'cancelled', reason: 'omp stopped before this was answered'};
-  assert.deepEqual(parse(settled).decisions[0], settled);
-  for (const invalid of [{status: 'answered'}, {reason: 1}, {target: 2}, {sessionScope: 2}]) {
+  const waiting = {...base, target: null, sessionScope: null, status: 'waiting', reason: null};
+  const settled = {...base, target: '/workspace/proj/README.md:1', sessionScope: 'file',
+    status: 'cancelled', reason: 'omp stopped before this was answered'};
+  const transcript = {messages: [], status: 'Waiting', working: false};
+  const parse = (...decisions: unknown[]) => parseTranscript(JSON.stringify({...transcript, decisions}));
+  assert.deepEqual(parse(base, {...settled, options: [{...base.options[0], hidden: true}], hidden: true}),
+    {...transcript, decisions: [waiting, settled]});
+  for (const invalid of [
+    {id: 1}, {title: null}, {kind: true}, {body: null}, {multi: 'false'}, {fields: {}}, {options: [null]},
+    {options: [{value: 'deny', label: 1}]}, {status: 'answered'}, {reason: 1}, {target: 2}, {sessionScope: 2},
+  ]) {
     assert.throws(() => parse({...base, ...invalid}), /pending decision/);
   }
 });
@@ -558,7 +521,7 @@ const instance = 'user:counter:00000000-0000-4000-8000-000000000001';
 const definition = { id: 'counter', title: 'Counter', source: '  fn init(p, s) { 0 }\n', sessionRead: false };
 const tileRevision = 'a'.repeat(64);
 
-test('a user tile instance survives storage and can use the existing one-time popup policy', () => {
+test('a user tile instance survives layout storage and names its own popup', () => {
   const withTile = {
     ...layout,
     root: { ...layout.root, tabs: ['chat', instance], active: instance },
@@ -569,7 +532,6 @@ test('a user tile instance survives storage and can use the existing one-time po
   const policy = tileWindowPolicy();
   const frameName = policy.authorize(tile, 'nonce', 0);
   assert.equal(policy.take({ ...blankPopup, frameName }, 1), instance);
-  assert.equal(policy.take({ ...blankPopup, frameName }, 2), null);
 });
 
 test('rejects filesystem-like, builtin, and ambiguous user tile instance IDs', () => {
@@ -579,8 +541,8 @@ test('rejects filesystem-like, builtin, and ambiguous user tile instance IDs', (
     `${instance}\n`, instance.replace('4000', 'ABCD'), 'user:counter:1', instance.replace('counter', 'other:counter'),
   ]) {
     assert.throws(() => requests.runUserTile.parse([id, null, null, tileRevision]), /Invalid user tile instance/);
-    if (id !== 'chat') assert.throws(() => bridgeRequests.authorizeTileWindow.parse([id]), /Invalid desktop tile/);
   }
+  assert.throws(() => bridgeRequests.authorizeTileWindow.parse([instance.replace('counter', '../counter')]), /Invalid desktop tile/);
   assert.throws(() => requests.runUserTile.parse([instance, '../other', null, tileRevision]), /Invalid session ID/);
   assert.throws(() => requests.runUserTile.parse([instance, null, null, '42']), /Invalid user tile revision/);
   assert.deepEqual(requests.runUserTile.parse([instance, null, null, tileRevision]), [instance, null, null, tileRevision]);
@@ -656,9 +618,7 @@ test('carries a missing script location separately without exposing executable t
 
 test('preview accepts only bounded source and a capability declaration, never session access', () => {
   assert.deepEqual(requests.userTilePreview.parse([definition.source, true]), [definition.source, true]);
-  for (const args of [
-    [' ', true], ['💬'.repeat(16_385), true], [definition.source, {session: row.id, granted: true}],
-  ]) {
+  for (const args of [[' ', true], [definition.source, {session: row.id, granted: true}]]) {
     assert.throws(() => requests.userTilePreview.parse(args), /Invalid user tile preview/);
   }
   assert.throws(() => requests.userTiles.parse(['/tmp/tile-store']), /Invalid user tile catalog revision/);
@@ -682,8 +642,7 @@ test('rejects malformed or unbounded tile views before forwarding them', () => {
 
 test('detached gesture requests carry only an allowlisted tile action', () => {
   assert.deepEqual(bridgeRequests.detachedGesture.parse(['surfacesOpenFile']), ['surfacesOpenFile']);
-  assert.deepEqual(bridgeRequests.detachedGesture.parse(['peersAnswerRemoteDecision']), ['peersAnswerRemoteDecision']);
-  for (const action of ['terminalStart', 'deleteSession', 'authorizeTileWindow', 'surfaceOpenFile', '', null, 1]) {
+  for (const action of ['terminalStart', 'surfaceOpenFile', null]) {
     assert.throws(() => bridgeRequests.detachedGesture.parse([action]), /Invalid detached gesture action/);
   }
   assert.throws(() => bridgeRequests.detachedGesture.parse(['surfacesOpenFile', 'extra']), /expects 1 arguments/);

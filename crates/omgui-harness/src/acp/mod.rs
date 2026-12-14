@@ -495,3 +495,25 @@ fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
 
 #[cfg(test)]
 mod mcp_tests;
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn option_selection_reports_unknown_and_ambiguous_values() {
+        let models = json!({"options":[
+            {"value":"a","name":"Gemini Flash"}, {"value":"b","name":"gemini-flash"}, {"value":"c","name":"Gemini Pro"},
+        ]});
+        let efforts = json!({"options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]});
+        for (option, label, wanted, diagnostic) in [
+            (&models, "model", "gemini-9", "the agent doesn't offer model gemini-9; available: a (Gemini Flash), b (gemini-flash), c (Gemini Pro)"),
+            (&models, "model", "GEMINI flash", "model GEMINI flash is ambiguous, the agent offers a (Gemini Flash), b (gemini-flash)"),
+            (&efforts, "effort", "extreme", "the agent doesn't offer effort extreme; available: low (Low), high (High)"),
+        ] {
+            let error = resolve_choice(option, label, wanted).unwrap_err();
+            assert_eq!(error.code, Errc::Protocol);
+            assert_eq!(error.msg, diagnostic);
+        }
+    }
+}

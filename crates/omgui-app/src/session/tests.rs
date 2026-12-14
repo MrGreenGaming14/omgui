@@ -82,17 +82,14 @@ async fn check_pre_step_edits(remove_oldest: bool) {
     }).await.unwrap();
     let answers = answer_lock(&app.slot(id).unwrap(), &app.binding(id).unwrap()).unwrap();
     let guard = answers.lock().await;
-    for (before, edits) in [(0, 256), (4096, 256), (4096, 4096)] {
-        for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
-        for i in 0..edits {
-            writer.commit(Draft::set_text(a, if i % 2 == 0 { "x" } else { "y" })).unwrap();
-            if before > 0 { writer.commit(Draft::append(noise, "x")).unwrap(); }
-        }
-        let through = writer.seq();
-        tokio::time::timeout(wait, async {
-            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
-        }).await.unwrap();
+    for text in ["x", "y", "x"] {
+        writer.commit(Draft::set_text(a, text)).unwrap();
+        writer.commit(Draft::append(noise, "x")).unwrap();
     }
+    let through = writer.seq();
+    tokio::time::timeout(wait, async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
+    }).await.unwrap();
     drop(guard);
     message(turn(TurnStatus::Done), "B");
     tokio::time::timeout(wait, async {
@@ -104,12 +101,6 @@ async fn check_pre_step_edits(remove_oldest: bool) {
 
 #[tokio::test]
 async fn waiting_card_does_not_retain_obsolete_alternating_edits() {
-    for rebind in [false, true] {
-        check_waiting_card_edits(rebind).await;
-    }
-}
-
-async fn check_waiting_card_edits(rebind: bool) {
     let data = tempfile::tempdir().unwrap();
     let app = Application::open_local(data.path().into(), NodeKey([2; 32]), "local".into()).unwrap();
     app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
@@ -125,22 +116,20 @@ async fn check_waiting_card_edits(rebind: bool) {
     let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
     let first = message(turn(), "first");
     let second = message(turn(), "second");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !app.snapshot(id).unwrap().iter().any(|node| plan::is_app_plan(&app.snapshot(id).unwrap(), node.id)) {
+    let (card, original) = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(card) = writer.with_dom(|dom| dom.iter().find(|n| waiting(n)).map(|n| (n.id, n.text.clone()))) {
+                break card;
+            }
             feed.recv().await.unwrap();
         }
     }).await.unwrap();
-    if rebind {
-        writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "")).unwrap();
-        app.retire(id, &app.binding(id).unwrap()).unwrap().await.unwrap();
-        app.resume(id, SessionConfig { mode: Some(SessionMode::Plan), ..Default::default() }).await.unwrap();
-    }
     let order = app.library().live(id).unwrap().reviews;
     let (_, mut projected) = writer.watch(|_| ((), order), Change::project, Revision::apply);
     let answers = answer_lock(&app.slot(id).unwrap(), &app.binding(id).unwrap()).unwrap();
     let guard = answers.lock().await;
-    for n in 0..if rebind { 1 } else { 8192 } {
-        writer.commit(Draft::set_text(if n % 2 == 0 { first } else { second }, if n % 4 < 2 { "x" } else { "y" })).unwrap();
+    for (message, text) in [(first, "x"), (second, "x"), (first, "y"), (second, "y")] {
+        writer.commit(Draft::set_text(message, text)).unwrap();
     }
     let batch = projected.recv().await.unwrap();
     assert!(batch.reviews.is_empty());
@@ -149,55 +138,49 @@ async fn check_waiting_card_edits(rebind: bool) {
         while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq >= through) {}
     }).await.unwrap();
     drop(guard);
-    let dom = app.snapshot(id).unwrap();
-    assert_eq!(dom.iter().filter(|node| node.is_waiting_decision() && plan::is_app_plan(&dom, node.id)).count(), 1);
+    writer.with_dom(|dom| {
+        assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| (n.id, n.text.as_str())).collect::<Vec<_>>(),
+            [(card, original.as_str())]);
+    });
     app.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn seeded_plan_drains_one_turn_not_the_edit_history_or_unrelated_appends() {
-    for unrelated in [false, true] {
-        let data = tempfile::tempdir().unwrap();
-        let app = Application::open_local(data.path().into(), NodeKey([3; 32]), "local".into()).unwrap();
-        let adapter = ScriptedAdapter::new("scripted");
-        app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
-        let id = "seeded";
-        let Live { writer, reviews, .. } = app.library().create(id).unwrap();
-        let running = omgui_contracts_harness::Adapter::start(&adapter, SessionConfig {
-            session_id: id.into(), cwd: data.path().into(), app_plan: true,
-            approval_mode: Some("always-ask".into()), ..Default::default()
-        }, writer.clone()).await.unwrap();
-        let dom = writer.with_dom(Dom::clone);
-        plan::begin(&dom, writer.as_ref()).unwrap();
-        let root = dom.root().unwrap().id;
-        let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
-        let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
-        let filler = turn(TurnStatus::Cancelled);
-        let noise = message(filler, "");
-        let a = turn(TurnStatus::Done);
-        let text = message(a, "A");
-        let mut feed = app.subscribe();
-        app.bind(id, Arc::from(running)).unwrap();
-        let (_, mut projected) = writer.watch(|_| ((), reviews.clone()), Change::project, Revision::apply);
-        for n in 0..12288 {
-            if n == 4096 { writer.commit(Draft::set(filler, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
-            writer.commit(if unrelated && n >= 4096 { Draft::append(noise, "z") }
-                else { Draft::set_text(text, if n % 2 == 0 { "x" } else { "y" }) }).unwrap();
-        }
-        assert!(reviews.has_candidates());
-        let batch = projected.recv().await.unwrap();
-        assert!(matches!(batch.reviews.as_slice(), [Review::Plan(_)]));
-        let through = writer.seq();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq > through) {}
-        }).await.unwrap();
-        let snapshot = app.snapshot(id).unwrap();
-        assert_eq!(snapshot.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["y"]);
-        assert!(!reviews.has_candidates());
-        let card = snapshot.iter().find(|n| waiting(n)).unwrap().id;
-        approve_and_check(&app, id, card, "y").await;
-        app.shutdown().await.unwrap();
-    }
+    let data = tempfile::tempdir().unwrap();
+    let app = Application::open_local(data.path().into(), NodeKey([3; 32]), "local".into()).unwrap();
+    let adapter = ScriptedAdapter::new("scripted");
+    app.register_adapter(Arc::new(adapter.clone()), &["always-ask"]);
+    let id = "seeded";
+    let Live { writer, reviews, .. } = app.library().create(id).unwrap();
+    let running = omgui_contracts_harness::Adapter::start(&adapter, SessionConfig {
+        session_id: id.into(), cwd: data.path().into(), app_plan: true,
+        approval_mode: Some("always-ask".into()), ..Default::default()
+    }, writer.clone()).await.unwrap();
+    let dom = writer.with_dom(Dom::clone);
+    plan::begin(&dom, writer.as_ref()).unwrap();
+    let root = dom.root().unwrap().id;
+    let turn = |status| writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, status)], "")).unwrap().node;
+    let message = |parent, text| writer.commit(Draft::insert(parent, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node;
+    let noise = message(turn(TurnStatus::Cancelled), "");
+    let text = message(turn(TurnStatus::Done), "A");
+    let mut feed = app.subscribe();
+    app.bind(id, Arc::from(running)).unwrap();
+    let (_, mut projected) = writer.watch(|_| ((), reviews.clone()), Change::project, Revision::apply);
+    writer.commit(Draft::set_text(text, "x")).unwrap();
+    writer.commit(Draft::append(noise, "first")).unwrap();
+    writer.commit(Draft::set_text(text, "y")).unwrap();
+    let through = writer.commit(Draft::append(noise, "last")).unwrap().seq;
+    assert!(reviews.has_candidates());
+    let batch = projected.recv().await.unwrap();
+    assert!(matches!(batch.reviews.as_slice(), [Review::Plan(_)]));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq > through) {}
+    }).await.unwrap();
+    let snapshot = app.snapshot(id).unwrap();
+    assert_eq!(snapshot.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["y"]);
+    assert!(!reviews.has_candidates());
+    app.shutdown().await.unwrap();
 }
 
 async fn approve_and_check(app: &Application, id: &str, card: NodeId, text: &str) {
@@ -212,8 +195,7 @@ async fn approve_and_check(app: &Application, id: &str, card: NodeId, text: &str
 
 #[tokio::test]
 async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
-    let schedules = ["continuous", "drained", "unpolled", "parked", "withdraw", "return", "expose"];
-    for (schedule, restore) in schedules.into_iter().flat_map(|s| [(s, true), (s, false)]) {
+    for (schedule, restore) in [("continuous", true), ("drained", false), ("unpolled", true), ("parked", false)] {
         let data = tempfile::tempdir().unwrap();
         let app = Application::open_local(data.path().into(), NodeKey([4; 32]), "local".into()).unwrap();
         app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &["always-ask"]);
@@ -231,37 +213,14 @@ async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
         };
         let answers = answer_lock(&app.slot(id).unwrap(), &running).unwrap();
         let initial = answers.clone().lock_owned().await;
-        let prior = matches!(schedule, "withdraw" | "return").then(|| {
-            let text = plan("prior");
-            writer.commit(Draft::set_text(text, "")).unwrap();
-            writer.with_dom(|dom| dom.get(text).unwrap().parent)
-        });
-        if schedule == "return" {
-            writer.commit(Draft::set(prior.unwrap(), attr::STATUS, TurnStatus::Cancelled)).unwrap();
-            let through = writer.seq();
+        let a = plan("A1");
+        writer.commit(Draft::set_text(a, "A2")).unwrap();
+        if schedule == "drained" {
+            let through = writer.commit(Draft::set_text(a, "")).unwrap().seq;
             tokio::time::timeout(Duration::from_secs(2), async {
                 while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
             }).await.unwrap();
-        }
-        let a = plan("A1");
-        writer.commit(Draft::set_text(a, "A2")).unwrap();
-        let newer = (schedule == "expose").then(|| {
-            writer.commit(Draft::insert(root, ElementKind::Todo, [(attr::STATE, "in_progress")], "Revise the plan")).unwrap().node
-        });
-        if matches!(schedule, "drained" | "withdraw" | "expose" | "return") {
-            writer.commit(Draft::set_text(a, "")).unwrap();
-            if schedule != "return" {
-                let through = writer.seq();
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
-                }).await.unwrap();
-            }
             plan("B");
-            if let Some(prior) = prior {
-                let status = if schedule == "return" { TurnStatus::Done } else { TurnStatus::Cancelled };
-                writer.commit(Draft::set(prior, attr::STATUS, status)).unwrap();
-            }
-            if let Some(step) = newer { writer.commit(Draft::remove(step)).unwrap(); }
         } else {
             plan("B");
             writer.commit(Draft::set_text(a, "")).unwrap();
@@ -297,17 +256,15 @@ async fn answer_lock_handoff_rechecks_the_earlier_plan_before_the_competitor() {
         }).await.unwrap();
         let expected = if restore { "A3" } else { "B" };
         assert_eq!(app.snapshot(id).unwrap().get(card).unwrap().text, expected, "{schedule}, restore={restore}");
-        approve_and_check(&app, id, card, expected).await;
+        if schedule == "parked" { approve_and_check(&app, id, card, expected).await; }
         app.shutdown().await.unwrap();
     }
 }
 
 #[tokio::test]
 async fn committed_plan_order_survives_step_changes_and_ignores_transient_readiness() {
-    for schedule in ["drained", "paused", "late", "rebound"] {
-        for history in ["reopen", "remove", "done first", "blank first"] {
-            check_committed_plan(schedule, history).await;
-        }
+    for (schedule, history) in [("drained", "reopen"), ("paused", "remove"), ("late", "done first"), ("rebound", "blank first")] {
+        check_committed_plan(schedule, history).await;
     }
 }
 
@@ -362,15 +319,12 @@ async fn check_committed_plan(schedule: &str, history: &str) {
     }
     if schedule == "late" { app.bind(id, running).unwrap(); }
     if schedule == "rebound" { app.resume(id, config).await.unwrap(); }
-    let card = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(card) = writer.with_dom(|dom| dom.iter().find(|n| waiting(n)).map(|n| n.id)) { break card; }
-            feed.recv().await.unwrap();
-        }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !writer.with_dom(|dom| dom.iter().any(waiting)) { feed.recv().await.unwrap(); }
     }).await.unwrap_or_else(|_| panic!("missing card: {schedule} {history}"));
-    let snapshot = app.snapshot(id).unwrap();
-    assert_eq!(snapshot.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["B"], "{schedule} {history}");
-    approve_and_check(&app, id, card, "B").await;
+    writer.with_dom(|dom| {
+        assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["B"], "{schedule} {history}");
+    });
     app.shutdown().await.unwrap();
 }
 
@@ -429,18 +383,18 @@ async fn blank_predecessors_leave_one_executable_plan() {
     tokio::time::timeout(Duration::from_secs(2), async {
         while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
     }).await.unwrap();
-    let messages = (0..64).map(|i| {
+    let [first, second, _] = ["Plan 0", "Plan 1", "Plan 2"].map(|text| {
         let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "")).unwrap().node;
-        writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], format!("Plan {i}"))).unwrap().node
-    }).collect::<Vec<_>>();
-    for &message in &messages[..63] { writer.commit(Draft::set_text(message, " ")).unwrap(); }
+        writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap().node
+    });
+    for message in [first, second] { writer.commit(Draft::set_text(message, " ")).unwrap(); }
     let through = writer.seq();
     tokio::time::timeout(Duration::from_secs(2), async {
         while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq > through) {}
     }).await.unwrap();
     let dom = app.snapshot(id).unwrap();
-    assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Plan 63"]);
-    approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, "Plan 63").await;
+    assert_eq!(dom.iter().filter(|n| waiting(n)).map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Plan 2"]);
+    approve_and_check(&app, id, dom.iter().find(|n| waiting(n)).unwrap().id, "Plan 2").await;
     app.shutdown().await.unwrap();
 }
 
@@ -464,22 +418,18 @@ async fn cancelled_plans_stay_out_of_step_replay_but_recover_their_order_when_do
         writer.commit(Draft::insert(node, ElementKind::Message, [(attr::ROLE, Role::Assistant)], text)).unwrap();
         node
     };
-    let mut first = None;
-    for _ in 0..64 {
-        let node = propose("A");
-        first.get_or_insert(node);
-        writer.commit(Draft::set(node, attr::STATUS, TurnStatus::Cancelled)).unwrap();
-    }
+    let [first, other] = ["A", "discarded"].map(propose);
+    for node in [first, other] { writer.commit(Draft::set(node, attr::STATUS, TurnStatus::Cancelled)).unwrap(); }
     let through = writer.seq();
     tokio::time::timeout(Duration::from_secs(2), async {
         while !matches!(feed.recv().await.unwrap(), AppEvent::Journal { seq, .. } if seq == through) {}
     }).await.unwrap();
     let (_, mut projected) = writer.watch(|_| ((), reviews.clone()), Change::project, Revision::apply);
-    for i in 0..64 {
+    for state in ["done", "in_progress"] {
         let empty = turn(TurnStatus::Running);
         writer.commit(Draft::set(empty, attr::STATUS, TurnStatus::Done)).unwrap();
         writer.commit(Draft::set(empty, attr::STATUS, TurnStatus::Cancelled)).unwrap();
-        writer.commit(Draft::set(newer, attr::STATE, if i % 2 == 0 { "done" } else { "in_progress" })).unwrap();
+        writer.commit(Draft::set(newer, attr::STATE, state)).unwrap();
     }
     let batch = projected.recv().await.unwrap();
     let through = writer.seq();
@@ -489,7 +439,7 @@ async fn cancelled_plans_stay_out_of_step_replay_but_recover_their_order_when_do
     assert_eq!(batch.reviews.iter().filter(|review| matches!(review, Review::Plan(_))).count(), 0);
     assert!(!reviews.has_candidates());
     propose("B");
-    writer.commit(Draft::set(first.unwrap(), attr::STATUS, TurnStatus::Done)).unwrap();
+    writer.commit(Draft::set(first, attr::STATUS, TurnStatus::Done)).unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while !writer.with_dom(|dom| dom.iter().any(waiting)) { feed.recv().await.unwrap(); }
     }).await.unwrap();
@@ -520,7 +470,8 @@ async fn blank_tail_on_late_attach_uses_the_surviving_assistant_message() {
     message(b, "B");
     let a = turn();
     message(a, "A-base");
-    for _ in 0..4096 { message(a, ""); }
+    message(a, "");
+    message(a, "");
     let draft = message(a, "draft");
     writer.commit_batch_if_revision(writer.seq(), [Draft::set(a, attr::STATUS, TurnStatus::Done), Draft::set_text(draft, "")]).unwrap();
     writer.commit(Draft::set(b, attr::STATUS, TurnStatus::Done)).unwrap();

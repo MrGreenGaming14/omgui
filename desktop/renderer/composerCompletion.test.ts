@@ -6,21 +6,13 @@ test('command browse and alias filtering retain rows beyond the historic cap', (
   const commands = Array.from({length: 73}, (_, index) => ({name: `task${index + 1}`, aliases: [`run${index + 1}`]}));
   assert.equal(commandSuggestions(commands, '', true).at(-1)?.label, '/task73');
   assert.deepEqual(commandSuggestions(commands, 'run73', true).map(row => row.label), ['/task73']);
-  assert.deepEqual(commandSuggestions([{name: 'resume'}, {name: 'branch'}, {name: 'branching'}, {name: 'two words'}], '', true)
-    .map(row => row.label), ['/branching']);
-  assert.deepEqual(commandSuggestions([{name: 'resume-project'}], 'resume', true), []);
 });
 
-test('an ACP session offers every advertised command, including the omp session controls', () => {
-  const commands = [
-    {name: 'modern-web-guidance', description: 'Modern web guidance'},
-    {name: 'chrome-extensions', description: 'Chrome extensions'},
-    {name: 'resume'},
-  ];
-  assert.deepEqual(commandSuggestions(commands, 'modern', false).map(row => row.label), ['/modern-web-guidance']);
-  assert.deepEqual(commandSuggestions(commands, '', false).map(row => row.label),
-    ['/modern-web-guidance', '/chrome-extensions', '/resume']);
-  assert.deepEqual(commandSuggestions(commands, 'resume', false).map(row => row.label), ['/resume']);
+test('only OMP hides advertised session controls from completion', () => {
+  const commands = [{name: 'resume'}, {name: 'branch'}, {name: 'branching'}, {name: 'two words'}];
+  assert.deepEqual(commandSuggestions(commands, '', true).map(row => row.label), ['/branching']);
+  assert.deepEqual(commandSuggestions(commands, '', false).map(row => row.label), ['/resume', '/branch', '/branching']);
+  assert.deepEqual(commandSuggestions([{name: 'resume-project'}], 'resume', true), []);
 });
 
 test('completion replaces only the leading command token, not its arguments or a path', () => {
@@ -46,11 +38,13 @@ const choices = {
 
 test('an empty model argument browses models without falling back to the command token', () => {
   for (const text of ['/model ', '/model  ', '  /model\t']) {
-    const token = slashCompletion(text, text.length, text.length)!;
-    assert.deepEqual(token, {start: text.length, end: text.length, query: '', argument: 'model'});
-    assert.deepEqual(modelArgumentSuggestions(token, choices).map(row => row.label), ['example/reasoner', 'other/plain']);
-    assert.equal(text + completionInsertion(text, token, 'example/reasoner'), `${text}example/reasoner `);
+    assert.deepEqual(slashCompletion(text, text.length, text.length),
+      {start: text.length, end: text.length, query: '', argument: 'model'}, text);
   }
+  const text = '/model ';
+  const token = slashCompletion(text, text.length, text.length)!;
+  assert.deepEqual(modelArgumentSuggestions(token, choices).map(row => row.label), ['example/reasoner', 'other/plain']);
+  assert.equal(text + completionInsertion(text, token, 'example/reasoner'), '/model example/reasoner ');
   assert.equal(slashCompletion('/model ', 7, 7, []), null, 'a live session may not advertise a command');
 });
 

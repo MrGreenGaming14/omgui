@@ -46,26 +46,22 @@ async fn edits_rewrite_only_their_section() {
     let hand = |text: &str| Some(Rules::HandWritten { text: text.into() });
     let mention = "outside `DEEP`\n\n## Deep Mode\nWhen the active model role is `DEEP`, mention `DEEP`.\n\n## Other\noutside `DEEP`\n";
     let crlf = DEEP.replace('\n', "\r\n");
-    let mut cases: Vec<(String, &str, Option<Rules>, String)> = vec![
+    let section = "## Deep Mode\n\nWhen the active model role is `DEEP`, follow this.\n\n### Nested\ntext\n\n";
+    let around = |body: &str| format!("# Rules\n\nBefore\n\n{body}## Other\n\nAfter\n");
+    let nested = section.replace("text", "changed");
+    let other = "## Other Mode\r\nWhen the active model role is `OTHER`, other.\r\n";
+    let adjacent = "## Deep Mode\r\nWhen the active model role is `DEEP`, changed.";
+    let body = "Custom preamble\n\nWhen the active model role is `DEEP`, use custom instructions.\nText changed outside.  \n\n";
+    let external = |body: &str| format!("before\n  {START}DEEP -->\n{body}  {END}\nafter\n");
+    let edited = body.replace("outside", "inside");
+    for (original, role, rules, expected) in [
         (mention.into(), "STUDY", None, mention.replacen("`DEEP`, mention `DEEP`", "`STUDY`, mention `STUDY`", 1)),
         (format!("# Rules\r\n\r\n{crlf}"), "DEEP", hand(&format!("{}Typed line.\n", DEEP.replacen('\n', "\r\n", 1))), format!("# Rules\r\n\r\n{crlf}Typed line.\r\n")),
-    ];
-    for eol in ["\n", "\r\n"] {
-        let n = |s: &str| s.replace('\n', eol);
-        let section = "## Deep Mode\n\nWhen the active model role is `DEEP`, follow this.\n\n### Nested\ntext\n\n";
-        let around = |s: &str| n(&format!("# Rules\n\nBefore\n\n{s}## Other\n\nAfter\n"));
-        let changed = section.replace("text", "changed");
-        cases.push((around(section), "DEEP", hand(&n(&changed)), around(&changed)));
-        let other = n("## Other Mode\nWhen the active model role is `OTHER`, other.\n");
-        let changed = n("## Deep Mode\nWhen the active model role is `DEEP`, changed.");
-        cases.push((format!("{}{eol}{other}", n(DEEP)), "DEEP", hand(&changed), format!("{changed}{eol}{other}")));
-        let body = "Custom preamble\n\nWhen the active model role is `DEEP`, use custom instructions.\nText changed outside.  \n\n";
-        let external = |body: &str| n(&format!("before\n  {START}DEEP -->\n{body}  {END}\nafter\n"));
-        let edited = body.replace("outside", "inside");
-        cases.push((external(body), "DEEP", None, external(body)));
-        cases.push((external(body), "DEEP", Some(Rules::External { text: n(&edited) }), external(&edited)));
-    }
-    for (original, role, rules, expected) in cases {
+        (around(section), "DEEP", hand(&nested), around(&nested)),
+        (format!("{crlf}\r\n{other}"), "DEEP", hand(adjacent), format!("{adjacent}\r\n{other}")),
+        (external(body), "DEEP", None, external(body)),
+        (external(body), "DEEP", Some(Rules::External { text: edited.clone() }), external(&edited)),
+    ] {
         let (_dir, files) = setup(&original, CONFIG);
         let (mut workflow, snapshot) = find(&files, "DEEP");
         workflow.role = role.into();
@@ -84,28 +80,33 @@ async fn create_rename_delete_restores_both_files() {
         steps: vec!["Read sources.".into(), "Summarize findings.".into()],
         blocks: vec![RuleBlock { heading: "Guidance".into(), text: "First paragraph.\n\n#### Detail\nKeep context.\n".into() }],
     };
-    let marked = format!("{ALLOWED}this is notes\n{FIELD}\n{NOTES_FIELD}\nKeep this.");
-    let created = [research("RESEARCH"), managed("RESEARCH", "  \nKeep this indentation.", fields.clone()), managed("RESEARCH", &marked, fields)];
-    for (original, workflow) in [("# Rules\n\nUser text.\n\n", &created[0]), ("# Rules\r\n\r\n\r\nkeep\r\n\r\n\r\n", &created[2]), ("", &created[1]), (DEEP, &created[0])] {
-        let (_dir, files) = setup(original, CONFIG);
-        let (_, snapshot) = files.load().unwrap();
-        files.save(workflow, None, &snapshot, &Omp(true)).await.unwrap();
-        let text = read(&files.rules);
-        let crlf = if original.contains('\r') { text.matches('\n').count() } else { 0 };
-        assert!(text.starts_with(original) && text.matches("\r\n").count() == crlf, "{text:?}");
-        let (mut loaded, snapshot) = find(&files, "RESEARCH");
-        assert_eq!((&loaded.models, &loaded.rules), (&vec![Selector::parse("vendor/default").unwrap()], &workflow.rules));
-        files.save(&loaded, Some("RESEARCH"), &snapshot, &Omp(true)).await.unwrap();
-        assert_eq!(read(&files.rules), text, "an unchanged save keeps the bytes");
-        let (_, snapshot) = files.load().unwrap();
-        let Rules::Managed { notes, .. } = &mut loaded.rules else { unreachable!() };
-        *notes = "Changed".into();
-        loaded.role = "STUDY".into();
-        files.save(&loaded, Some("RESEARCH"), &snapshot, &Omp(true)).await.unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        files.delete("STUDY", &snapshot, &Omp(true)).await.unwrap();
-        assert_eq!((read(&files.rules), read(&files.config)), (original.to_owned(), CONFIG.to_owned()));
-    }
+    let original = "# Rules\r\n\r\n\r\nkeep\r\n\r\n\r\n";
+    let (_dir, files) = setup(original, CONFIG);
+    let marked = format!("  \n{ALLOWED}this is notes\n{FIELD}\n{NOTES_FIELD}\nKeep this.");
+    let workflow = managed("RESEARCH", &marked, fields);
+    let (_, snapshot) = files.load().unwrap();
+    files.save(&workflow, None, &snapshot, &Omp(true)).await.unwrap();
+    let text = read(&files.rules);
+    assert!(text.starts_with(original) && text.matches("\r\n").count() == text.matches('\n').count(), "{text:?}");
+    let (mut loaded, snapshot) = find(&files, "RESEARCH");
+    assert_eq!(loaded.models, [Selector::parse("vendor/default").unwrap()]);
+    assert_eq!(loaded.rules, workflow.rules);
+    files.save(&loaded, Some("RESEARCH"), &snapshot, &Omp(true)).await.unwrap();
+    assert_eq!(read(&files.rules), text, "an unchanged save keeps the bytes");
+
+    let Rules::Managed { notes, .. } = &mut loaded.rules else { unreachable!() };
+    *notes = "Changed".into();
+    loaded.role = "STUDY".into();
+    files.save(&loaded, Some("RESEARCH"), &snapshot, &Omp(true)).await.unwrap();
+    let (renamed, snapshot) = find(&files, "STUDY");
+    assert_eq!(renamed, loaded);
+    assert!(!read(&files.config).contains("RESEARCH:"));
+    files.delete("STUDY", &snapshot, &Omp(true)).await.unwrap();
+    assert_eq!((read(&files.rules), read(&files.config)), (original.to_owned(), CONFIG.to_owned()));
+}
+
+#[tokio::test]
+async fn model_only_edits_keep_missing_rules_missing() {
     let (_dir, files) = setup("", CONFIG);
     std::fs::remove_file(&files.rules).unwrap();
     let (mut workflow, snapshot) = find(&files, "DEEP");

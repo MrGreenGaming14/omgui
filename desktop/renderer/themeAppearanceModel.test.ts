@@ -10,16 +10,12 @@ const choices = [
   {id: 'unrelated', name: 'Unrelated', extends: 'monochrome-2'},
 ];
 
-test('derive valid IDs from display names without overwriting themes', () => {
+test('derive valid IDs without colliding with user or built-in themes', () => {
   assert.equal(availableThemeId(' Mónochrome! ', choices), 'monochrome-3');
   assert.equal(availableThemeId('Dark', []), 'dark-2');
   assert.equal(availableThemeId('星空', [{id: 'theme', name: '星空'}]), 'theme-2');
-});
-
-test('Aurora Glass is a built-in, not a deletable or extendable user theme', () => {
-  assert.equal(isUserTheme('omgui-aurora-glass'), false);
-  assert.equal(isUserTheme('aurora-glass'), true);
   assert.equal(availableThemeId('Omgui Aurora Glass', []), 'omgui-aurora-glass-2');
+  assert.equal(isUserTheme('aurora-glass'), true, 'a similar name is not reserved');
 });
 
 test('deleting a parent warns about direct and transitive children only', () => {
@@ -29,10 +25,11 @@ test('deleting a parent warns about direct and transitive children only', () => 
 test('the inspector can apply unset recipe fields and reset fields missing from resolved data', () => {
   const groups = keyGroups({'style.button.new_session.base.bg': '#fff000', 'color.accent': '#ffffff'}, {
     'style.button.new_session.hover.cut.top_right': '8',
-    'window.ground.pattern.seed': '42',
+    'color.warning': '#cc9900',
   });
   assert.ok(groups.tokens.get('window.ground')?.includes('window.ground.gradient.stops'));
   assert.ok(groups.tokens.get('font')?.includes('font.ui.weight'));
+  assert.ok(groups.tokens.get('color')?.includes('color.warning'), 'an override without a resolved value can be reset');
   const fields = recipeKeys('style.button.new_session', 'hover', groups.recipes.get('style.button.new_session') ?? []);
   assert.ok(fields.includes('style.button.new_session.hover.cut.top_right'));
   assert.ok(fields.includes('style.button.new_session.hover.border'));

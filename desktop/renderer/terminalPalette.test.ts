@@ -9,9 +9,10 @@ test('theme ANSI foreground and background survive independent resets', () => {
   const runs = terminalRuns('plain \x1b[91;44mcolored\x1b[39m background\x1b[49m plain');
   assert.notEqual(typeof runs, 'string');
   if (typeof runs === 'string') return;
-  assert.deepEqual(runs.map(({text, fg, bg}) => [text, fg?.match(/^var\(--omgui-term-\d+/)?.[0], bg?.match(/^var\(--omgui-term-\d+/)?.[0]]), [
-    ['plain ', undefined, undefined], ['colored', 'var(--omgui-term-9', 'var(--omgui-term-4'],
-    [' background', undefined, 'var(--omgui-term-4'], [' plain', undefined, undefined],
+  const slot = (color?: string) => color?.match(/^var\(--omgui-term-(\d+),\s*#[\da-f]{6}\)$/i)?.[1];
+  assert.deepEqual(runs.map(({text, fg, bg}) => [text, slot(fg), slot(bg)]), [
+    ['plain ', undefined, undefined], ['colored', '9', '4'],
+    [' background', undefined, '4'], [' plain', undefined, undefined],
   ]);
 });
 
@@ -56,7 +57,8 @@ test('clipped output paints only the visible slice, including styles active befo
   const markup = renderToStaticMarkup(createElement(Fragment, null, paintTerminalRange(output, start, start + 11)));
   assert.match(markup, /color:var\(--omgui-term-1,/);
   assert.match(markup, /-webkit-text-fill-color:currentColor/);
-  assert.match(markup, /font-style:italic;text-decoration-line:underline/);
+  assert.match(markup, /font-style:italic[;"]/);
+  assert.match(markup, /text-decoration-line:underline[;"]/);
   assert.match(markup, />&lt;tag&gt;<\/span> plain$/);
   assert.doesNotMatch(markup, /earlier|remainder|<tag>/);
 });

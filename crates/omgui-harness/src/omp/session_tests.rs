@@ -5,6 +5,41 @@ fn overlays(args: &[OsString]) -> Vec<String> {
     args.windows(2).filter(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).collect()
 }
 
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn explicit_or_unknown_goal_continuation_leaves_user_overlays_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let fake = crate::testing::FakeProcess::install(cwd, "exit 88\n").unwrap();
+    std::fs::write(cwd.join("help"), "").unwrap(); // Enable config probes in the fake.
+    let adapter = OmpAdapterConfig { executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("test", cwd.join("state")) };
+    let session = SessionConfig {
+        cwd: cwd.to_owned(), env: [("PI_CODING_AGENT_DIR".into(), cwd.to_string_lossy().into_owned())].into(),
+        ..Default::default()
+    };
+    let user = std::env::join_paths(["first.yml", "last.yml"]).unwrap();
+    let global_path = cwd.join("config.json");
+    let project_path = cwd.join("project.json");
+    for (global, project) in [
+        (None, "{}"),
+        (Some(r#"{"goal.continuationModes":{"value":[]}}"#), "{}"),
+        (Some("{}"), r#"{"goal.continuationModes":{"value":["interactive"]}}"#),
+        (Some("{}"), "[]"),
+    ] {
+        if let Some(global) = global { std::fs::write(&global_path, global).unwrap(); }
+        std::fs::write(&project_path, project).unwrap();
+        let mut options = adapter.spawn_options(&session, None).unwrap();
+        options.env.push(("PI_CONFIG_FILES".into(), user.clone()));
+        adapter.add_goal_default(&session, &mut options).await.unwrap();
+        assert_eq!(
+            options.env.iter().filter(|(key, _)| key == "PI_CONFIG_FILES").map(|(_, value)| value).collect::<Vec<_>>(),
+            [&user],
+            "global={global:?}, project={project}",
+        );
+        assert!(!adapter.state_dir.join("goal-continuation.yml").exists(), "an explicit or unknown setting must not become the default");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_access_probe_is_unknown_and_preserves_verified_support() {

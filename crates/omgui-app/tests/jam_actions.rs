@@ -168,11 +168,16 @@ async fn dragging_nodes_persists_only_the_target_runs_layout() {
         "[[node]]\nid='prep'\nprompt='Prepare'\noutcomes=['ok']\n[[node]]\nid='check'\nafter=['prep']\nprompt='Verify'\noutcomes=['ok']",
         &Roots::default(), BTreeMap::new(),
     ).unwrap();
-    let run = Run::new("review", graph, 1);
+    let run = Run::new("review", graph.clone(), 1);
+    let archived = Run::new("previous", graph, 0);
     let data = app.data_dir().join("jam-runs");
     let runs = RunStore::open(&data).unwrap();
-    runs.save("lead", &run).unwrap();
-    boards.index_run("lead", &run.id, "Review", run.status.as_str()).unwrap();
+    for record in [&archived, &run] {
+        runs.save("lead", record).unwrap();
+        boards.index_run("lead", &record.id, "Review", record.status.as_str()).unwrap();
+    }
+    let previous = r#"{"prep":[6.0,7.0]}"#;
+    runs.save_layout("lead", &archived.id, previous).unwrap();
     let state_path = data.join("lead/review/state.json");
     let state = fs::read(&state_path).unwrap();
     let snapshot = serde_json::to_value(app.session_jam_snapshot("lead").unwrap()).unwrap();
@@ -186,13 +191,16 @@ async fn dragging_nodes_persists_only_the_target_runs_layout() {
     let positions = serde_json::json!({"prep":[-0.25,0.0],"check":[2.5,3.0]});
     assert_eq!(layout(), positions);
     let moved = serde_json::to_value(app.session_jam_snapshot_since("lead", revision, None).unwrap().unwrap()).unwrap();
-    assert_eq!(moved["runs"][0]["positions"], positions);
+    let positions_of = |snapshot: &serde_json::Value| snapshot["runs"].as_array().unwrap()
+        .iter().find(|run| run["id"] == "review").unwrap()["positions"].clone();
+    assert_eq!(positions_of(&moved), positions);
     assert_eq!(fs::read(&state_path).unwrap(), state);
     app.session_jam_action("lead", JamAction::ResetLayout { run: "review".into() }).unwrap();
     assert_eq!(layout(), serde_json::json!({}));
     let reset = app.session_jam_snapshot_since("lead", moved["revision"].as_str(), None).unwrap().unwrap();
-    assert_eq!(serde_json::to_value(reset).unwrap()["runs"][0]["positions"], serde_json::json!({}));
+    assert_eq!(positions_of(&serde_json::to_value(reset).unwrap()), serde_json::json!({}));
     assert_eq!(fs::read(&state_path).unwrap(), state);
+    assert_eq!(runs.layout("lead", &archived.id).unwrap().as_deref(), Some(previous));
     app.shutdown().await.unwrap();
 }
 

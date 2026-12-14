@@ -169,10 +169,9 @@ test('an ordinary link definition does not let a note claim detached indented pr
     '    Detached prose.',
   ].join('\n'));
   assert.equal(nodes(root, 'link')[0].url, '/docs');
-  for (const note of nodes(root, 'extension')) {
-    if (note.name === 'note' && note.data.number !== undefined) assert.doesNotMatch(note.data.content, /Detached prose/);
-  }
-  assert.match(root.children.flatMap(node => node.type === 'extension'
-    ? [node.source ?? '']
-    : nodes(node, 'text').map(text => text.value)).join(''), /Detached prose/);
+  // A discontinuous definition stays literal rather than becoming a numbered footnote.
+  const extensions = nodes(root, 'extension');
+  assert.deepEqual(extensions.map(node => [node.name, node.data.number]), [['reference', undefined], ['note', undefined]]);
+  assert.equal(extensions[0].source, '[^sample]');
+  assert.match(extensions[1].source ?? '', /^\[\^sample\]: A note\.[\s\S]*Detached prose\./);
 });

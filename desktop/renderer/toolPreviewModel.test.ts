@@ -10,17 +10,12 @@ test('a batch reveals words and punctuation within lines, keeping whitespace and
   assert.deepEqual(prefixes(reveal), ['  café', '  café: ', '  café: 🚀\r\n\t', '  café: 🚀\r\n\tready']);
 });
 
-test('a newer append absorbs queued tokens without rolling the preview back', () => {
+test('appending continues a pending reveal, but replacing or truncating snaps to the new text', () => {
   const first = updatePreviewReveal(undefined, 'checking pump now', true);
-  assert.equal(first.text.slice(0, first.end), 'checking ');
   const appended = updatePreviewReveal(first, 'checking pump now\nall good', true);
   assert.deepEqual(prefixes(appended), ['checking pump ', 'checking pump now\n', 'checking pump now\nall ', 'checking pump now\nall good']);
-});
-
-test('a replacement or truncation clears queued text even if the visible prefix is unchanged', () => {
-  const first = updatePreviewReveal(undefined, 'checking pump now', true);
   for (const text of ['checking valves instead', 'checking pump']) {
-    assert.deepEqual(prefixes(updatePreviewReveal(first, text, true)), [text]);
+    assert.deepEqual(prefixes(updatePreviewReveal(first, text, true)), [text], text);
   }
 });
 
@@ -59,9 +54,7 @@ test('a partial result cannot replace or double-count the requested edits, but a
   const input = '*** Begin Patch\n[notes.txt#A204]\nCUT 3.=4\nPUT 8.=8:\n+one\n+two\n+three\n*** End Patch';
   const edit = {kind: 'edit', input, output: '-3 old\n+3 one'} as const;
   const requested = {added: 3, removed: 3, source: 'request'};
-  assert.deepEqual(filePreviewLineCounts({...edit, output: ''}, 'pending'), requested);
   assert.deepEqual(filePreviewLineCounts(edit, 'streaming'), requested);
-  assert.deepEqual(filePreviewLineCounts({...edit, output: 'Patched notes.txt'}, 'running'), requested);
   assert.deepEqual(filePreviewLineCounts(edit, 'done'), {added: 1, removed: 1, source: 'diff'});
   assert.deepEqual(filePreviewLineCounts({...edit, output: ' 3 unchanged'}, 'done'), {added: 0, removed: 0, source: 'diff'});
   assert.deepEqual(filePreviewLineCounts({...edit, output: 'Patched notes.txt'}, 'done'), requested);

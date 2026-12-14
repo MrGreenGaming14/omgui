@@ -223,58 +223,45 @@ mod tests {
         }
     }
 
-    #[test]
-    fn project_disables_cover_builtin_and_mcp_names() {
-        let settings = ProjectTools {
-            disabled_tools: BTreeSet::from(["remote_bash".to_owned()]),
-            disabled_mcp_tools: BTreeMap::from([("git".to_owned(), BTreeSet::from(["push".to_owned()]))]),
-        };
-        let names = omgui_mcp::session_disabled_tools(&settings);
-        assert!(names.contains(&"remote_bash".to_owned()));
-        assert!(names.contains(&"mcp__git__push".to_owned()));
-        assert!(settings.mcp_tool_enabled("git", "pull"));
-        assert!(!settings.mcp_tool_enabled("git", "push"));
-    }
-
     #[tokio::test]
-    async fn contributed_tools_cannot_run_until_the_session_is_bound() {
+    async fn contributed_tools_run_only_for_the_matching_bound_session() {
+        use crate::runtime::test_host::{install_local, with_workspace};
+        use omgui_harness::testing::ScriptedAdapter;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
-        use omgui_session::library::Library;
 
-        struct OnlyLocal;
-        impl Authorize for OnlyLocal {
-            fn authorize(&self, _: &SessionId, _: &NodeKey, _: &omgui_core::Draft, _: &omgui_core::Dom) -> Result<()> {
-                Err(Error::new(Errc::PermissionDenied, "local only"))
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap();
-        let library = Arc::new(Library::new(store, NodeKey([4; 32]), Arc::new(OnlyLocal)));
-        let app = Application::new(library, dir.path().to_owned(), "node".into());
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut tool = spec("workspace_tool");
-        let count = Arc::clone(&calls);
-        tool.run = Arc::new(move |_, _| {
-            count.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async { Ok(ToolOutput { blocks: Vec::new(), is_error: false }) })
-        });
-        scope_tools(std::slice::from_mut(&mut tool), Arc::new(ToolScope {
-            app, session: "one".into(), harness: "omp".into(), project: None, policy: ProjectTools::default(),
-        }));
-        for session in ["one", "other"] {
-            let error = (tool.run)(CallCtx { session_id: session.into(), ..CallCtx::default() }, serde_json::json!({})).await.unwrap_err();
-            assert_eq!(error.code, Errc::PermissionDenied);
-        }
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut tool = spec("workspace_tool");
+            let count = Arc::clone(&calls);
+            tool.run = Arc::new(move |_, _| {
+                count.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(ToolOutput { blocks: Vec::new(), is_error: false }) })
+            });
+            scope_tools(std::slice::from_mut(&mut tool), Arc::new(ToolScope {
+                app: app.clone(), session: "one".into(), harness: "omp".into(), project: None, policy: ProjectTools::default(),
+            }));
+            let invoke = |id: &str| (tool.run)(CallCtx { session_id: id.into(), ..CallCtx::default() }, serde_json::json!({}));
+            assert_eq!(invoke("one").await.unwrap_err().code, Errc::PermissionDenied);
+            app.register_adapter(Arc::new(ScriptedAdapter::new("omp")), &[]);
+            app.start("omp", SessionConfig { session_id: "one".into(), cwd: dir.into(), ..SessionConfig::default() }).await.unwrap();
+            invoke("one").await.unwrap();
+            assert_eq!(invoke("other").await.unwrap_err().code, Errc::PermissionDenied);
+            app.close("one", false).await.unwrap();
+            assert_eq!(invoke("one").await.unwrap_err().code, Errc::PermissionDenied);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }).await;
     }
 
     #[test]
     fn disabled_names_remove_host_tools_by_their_harness_name() {
-        let mut tools = vec![spec("remote_bash"), spec("remote_file"), spec("git__push")];
-        retain_allowed(&mut tools, &["remote_bash".to_owned()]);
+        let settings = ProjectTools {
+            disabled_tools: BTreeSet::from(["remote_bash".to_owned()]),
+            disabled_mcp_tools: BTreeMap::from([("git".to_owned(), BTreeSet::from(["push".to_owned()]))]),
+        };
+        let mut tools = ["remote_bash", "remote_file", "mcp__git__push", "mcp__git__pull", "git__push"].into_iter().map(spec).collect();
+        retain_allowed(&mut tools, &omgui_mcp::session_disabled_tools(&settings));
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(names, ["remote_file", "git__push"]);
+        assert_eq!(names, ["remote_file", "mcp__git__pull", "git__push"]);
     }
 }

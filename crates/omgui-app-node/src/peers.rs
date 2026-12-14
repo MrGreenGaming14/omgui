@@ -1257,20 +1257,27 @@ mod tests {
             let error = peers_save_folder_file(dir.into(), "2".into(), "a".into(), "edit".into()).await.unwrap_err();
             assert_eq!(error.reason, "Studio shared this folder read only");
             assert_eq!(peers_folder_file_text(dir.into(), "2".into(), "a".into()).await.unwrap().as_deref(), Some("secret"));
-            let closed = response(peers_close_folder_file(dir.into(), "2".into()).await);
-            assert!(closed["screen"]["file"].is_null());
-            let panel = response(peers_close_screen(dir.into(), "2".into()).await);
-            assert_eq!(panel["screen"]["kind"], "panel");
+            let lease = Lease::acquire(dir.into()).await.unwrap();
+            {
+                let mut inner = lease.peers().inner.lock().await;
+                let Screen::Folder(folder) = &mut inner.screen else { panic!("expected a folder screen") };
+                folder.id = "3".into();
+                folder.file.as_mut().unwrap().text = Some("replacement".into());
+            }
+            drop(lease);
             let stale = "This Peers screen is no longer open";
-            assert_eq!(peers_list_folder(dir.into(), "2".into(), String::new()).await.unwrap_err().reason, stale);
-            assert_eq!(peers_open_folder_file(dir.into(), "2".into(), "a".into()).await.unwrap_err().reason, stale);
+            assert_eq!(peers_folder_file_text(dir.into(), "2".into(), "a".into()).await.unwrap_err().reason, stale);
+            assert_eq!(peers_folder_file_text(dir.into(), "3".into(), "a".into()).await.unwrap().as_deref(), Some("replacement"));
+            assert!(response(peers_close_folder_file(dir.into(), "3".into()).await)["screen"]["file"].is_null());
+            assert_eq!(response(peers_close_screen(dir.into(), "3".into()).await)["screen"]["kind"], "panel");
+            assert_eq!(peers_list_folder(dir.into(), "3".into(), String::new()).await.unwrap_err().reason, stale);
+            assert_eq!(peers_open_folder_file(dir.into(), "3".into(), "a".into()).await.unwrap_err().reason, stale);
         }).await;
     }
 
     #[tokio::test]
     async fn remote_session_actions_reject_invalid_ids_and_stale_screens() {
         with_workspace(async |dir| {
-            offline_node(dir).await;
             let peer = NodeIdentity::generate().unwrap().public_key().to_string();
             let error = peers_open_remote_session(dir.into(), peer.clone(), String::new()).await.unwrap_err();
             assert_eq!(error.reason, "Invalid remote session id");

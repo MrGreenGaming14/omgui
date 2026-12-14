@@ -15,7 +15,8 @@ async fn unpack_keeps_git_and_refuses_escapes() {
     let base = manifest(&workspace, LIMITS).unwrap();
     unpack(&workspace, &tar(&source, &["-cf", "-", "./.git", "./new.txt"], &[]).await.unwrap(), &base).await.unwrap();
     assert_eq!(std::fs::read_to_string(workspace.join(".git/config")).unwrap(), "host");
-    assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 2, "new.txt and .git; stale.txt is gone");
+    assert_eq!(std::fs::read(workspace.join("new.txt")).unwrap(), b"new");
+    assert!(!workspace.join("stale.txt").exists());
     // A hostile guest can name a member anything; `set_path` refuses `..`, so write the raw name.
     let mut escape = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();

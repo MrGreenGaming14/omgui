@@ -287,12 +287,15 @@ mod tests {
     #[test]
     fn closing_the_workspace_cancels_everything() {
         let plans = ButtonPlans::default();
-        let (id, plan) = plans.insert(spec(&[Some("echo one")])).unwrap();
+        let first = plans.insert(spec(&[Some("echo one")])).unwrap();
+        let second = plans.insert(named(spec(&[Some("echo two")]), "other")).unwrap();
+        let subscribers = [first.1.cancel_receiver(), second.1.cancel_receiver()];
         plans.close_all();
-        assert!(plan.is_cancelled());
-        let late = plan.cancel_receiver();
-        assert!(*late.borrow(), "cancellation is sticky for a late subscriber");
-        assert!(error(plans.get(&id)).contains("no longer waiting"));
+        assert!(subscribers.iter().all(|stop| *stop.borrow()), "both pending approvals must stop");
+        for (id, plan) in [first, second] {
+            assert!(*plan.cancel_receiver().borrow(), "cancellation is sticky for a late subscriber");
+            assert!(error(plans.get(&id)).contains("no longer waiting"));
+        }
         assert!(error(plans.insert(named(spec(&[None]), "new"))).contains("shut down"));
     }
 }

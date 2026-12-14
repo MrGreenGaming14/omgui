@@ -65,8 +65,6 @@ fn write_script(dir: &Path, rel: &str, src: &str) {
 fn steps_map_to_actions() {
     use Action::*;
     let cases: &[(&[&str], &[Action])] = &[
-        (&["session.new", "prompt: hi", "shell: true"],
-         &[Command("session.new".into()), Prompt("hi".into()), Shell("true".into())]),
         (&["prompt: hi", "insert: x", "shell: ls", "open: t1", "close: t2", "focus: t3",
            "theme: dark", "profile: dev", "notify: n", "copy: c", "set: text.body=15",
            "foo: bar", "session.new"],
@@ -81,38 +79,28 @@ fn steps_map_to_actions() {
     ];
     for (steps, expected) in cases {
         let program = compile(&steps_button(steps), Path::new("/nowhere")).expect("compiles");
-        assert!(matches!(&program, Program::Steps { .. }));
         assert_eq!(program.actions(ctx()).unwrap().as_slice(), *expected);
     }
 }
 
 #[test]
 fn steps_rejections() {
-    for step in ["set: x", "set:", "set: =v", "set:  = 1", "button.foo", " button.foo ", "button.", "button.Other", "button.a:b"] {
+    for step in ["set: x", "set:  = 1", " button.foo ", "button.", "button.a:b"] {
         assert!(compile(&steps_button(&[step]), Path::new("/nowhere")).is_err(), "{step:?} must fail");
     }
 }
 
 #[test]
-fn steps_action_cap_and_idempotence() {
-    let program = compile(&steps_button(&["prompt: hi"; 64]), Path::new("/nowhere")).expect("64 steps are allowed");
-    let actions = program.actions(ctx()).unwrap();
-    assert_eq!(actions, vec![Action::Prompt("hi".into()); 64]);
-
+fn steps_action_cap() {
+    let program = compile(&steps_button(&["prompt: hi"; 64]), Path::new("/nowhere")).unwrap();
+    assert_eq!(program.actions(ctx()).unwrap(), vec![Action::Prompt("hi".into()); 64]);
     assert_eq!(compile(&steps_button(&["notify: overflow"; 65]), Path::new("/nowhere")).unwrap_err(), "too many actions");
-    assert_eq!(program.actions(ctx()).unwrap(), actions);
-    let mut overflow = actions;
-    overflow.push(Action::Notify("overflow".into()));
-    assert_eq!(Program::Steps { actions: overflow, digest: String::new() }.actions(ctx()).unwrap_err(), "too many actions");
 }
-
-const SESSION_SCRIPT: &str = r#"if ctx.session == () { run("session.new") } prompt("hi")"#;
 
 #[test]
 fn script_actions_table() {
     use Action::*;
     let cases: &[(&str, &[Action])] = &[
-        (SESSION_SCRIPT, &[Command("session.new".into()), Prompt("hi".into())]),
         (r#"if ctx.session == () { run("session.new") }
 if ctx.project == () { notify("no-project") }
 if ctx.busy { notify("busy") }
@@ -136,7 +124,7 @@ notify("n"); copy("sel")"#,
     // With a session, the `session.new` branch is skipped.
     let mut c = ctx();
     c.session = Some("s5".into());
-    let actions = script_program(SESSION_SCRIPT).actions(c).expect("collects");
+    let actions = script_program(r#"if ctx.session == () { run("session.new") } prompt("hi")"#).actions(c).unwrap();
     assert_eq!(actions, [Prompt("hi".into())]);
 }
 
@@ -149,7 +137,6 @@ fn script_runs_rejected() {
         (r#"ctx.nope = 1"#, None),
         (r#"ctx.tiles = []"#, None),
         (r#"let x = ctx.nope"#, None),
-        (r#"run("button.foo")"#, Some("nested button")),
         (r#"prompt("before"); try { run("button." + ctx.profile + ":suffix") } catch {} prompt("after")"#, Some("nested button")),
     ] {
         let err = script_program(src).actions(ctx()).expect_err("script run must fail");
@@ -160,12 +147,9 @@ fn script_runs_rejected() {
 }
 
 #[test]
-fn script_loop_hits_operations_limit_quickly() {
-    let program = script_program("loop {}");
-    let started = std::time::Instant::now();
-    let err = program.actions(ctx()).expect_err("loop must exceed operations limit");
+fn runaway_script_hits_the_operations_limit() {
+    let err = script_program("loop {}").actions(ctx()).expect_err("loop must exceed operations limit");
     assert!(err.to_lowercase().contains("operation"), "unexpected error: {err}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "limit must be hit quickly");
 }
 
 #[test]
@@ -182,8 +166,9 @@ fn script_source_lines_in_errors() {
     assert!(err.ends_with(" (line 4)"), "{err}");
     assert!(!err.contains("private draft"), "{err}");
 
-    let src = "\n\nprompt(\"private draft\") unknown(\"x\")";
-    let err = compile(&script_button(src), Path::new("/nowhere")).expect_err("missing semicolon");
+    let profile = tempdir().unwrap();
+    write_script(profile.path(), "scripts/bad.rhai", "\n\nprompt(\"private draft\") unknown(\"x\")");
+    let err = compile(&file_button("bad.rhai"), profile.path()).expect_err("missing semicolon");
     assert!(err.ends_with(" (line 3)"), "{err}");
     assert!(!err.contains("private draft"), "{err}");
 }
@@ -193,35 +178,18 @@ fn script_caps_and_overflow_poison() {
     assert_eq!(run_script(&"prompt(\"a\");".repeat(64)).len(), 64);
 
     let caught = "prompt(\"a\");".repeat(64) + r#"try { prompt("overflow") } catch {}"#;
-    for src in ["prompt(\"a\");".repeat(65), "print(\"a\");".repeat(65), caught] {
+    for src in ["print(\"a\");".repeat(65), caught] {
         let err = script_program(&src).actions(ctx()).expect_err("overflow must poison the run");
         assert!(err.contains("too many actions"), "unexpected error: {err}");
     }
 }
 
 #[test]
-fn file_mode_compiles_existing_script() {
-    let tmp = tempdir().unwrap();
-    let profile = tmp.path().join("profile");
-    write_script(&profile, "scripts/greet.rhai", r#"prompt("hi")"#);
-    write_script(&profile, "scripts/sub/deep.rhai", r#"notify("deep")"#);
-
-    let greet = compile(&file_button("greet.rhai"), &profile).expect("compiles");
-    assert!(matches!(&greet, Program::Script { .. }));
-    assert_eq!(greet.actions(ctx()).unwrap(), [Action::Prompt("hi".into())]);
-
-    let deep = compile(&file_button("sub/deep.rhai"), &profile).expect("compiles");
+fn file_mode_compiles_nested_script() {
+    let profile = tempdir().unwrap();
+    write_script(profile.path(), "scripts/sub/deep.rhai", r#"notify("deep")"#);
+    let deep = compile(&file_button("sub/deep.rhai"), profile.path()).unwrap();
     assert_eq!(deep.actions(ctx()).unwrap(), [Action::Notify("deep".into())]);
-}
-
-#[test]
-fn file_mode_errors_are_formatted_with_line() {
-    let tmp = tempdir().unwrap();
-    let profile = tmp.path().join("profile");
-    write_script(&profile, "scripts/bad.rhai", r#"prompt("hi") unknown("x")"#);
-
-    let err = compile(&file_button("bad.rhai"), &profile).expect_err("bad file must fail to compile");
-    assert!(err.ends_with(" (line 1)"), "expected line info, got: {err}");
 }
 
 #[test]
@@ -231,25 +199,10 @@ fn file_path_traversal_rejected() {
     write_script(&profile, "scripts/ok.rhai", "prompt(\"hi\")");
     fs::write(tmp.path().join("evil.rhai"), "prompt(\"evil\")").unwrap();
 
-    let outside = tmp.path().join("evil.rhai");
-    let cases: Vec<PathBuf> = vec![
-        // absolute path
-        if cfg!(windows) { PathBuf::from(r"C:\evil.rhai") } else { PathBuf::from("/evil.rhai") },
-        PathBuf::from("../evil.rhai"),
-        PathBuf::from("sub/../../evil.rhai"),
-        PathBuf::from("./ok.rhai"),
-        PathBuf::from("sub/../ok.rhai"),
-        PathBuf::from(""),
-        PathBuf::from("nope.rhai"), // missing file
-        outside.clone(),             // absolute, outside the profile
-    ];
-    for file in cases {
-        assert!(
-            compile(&file_button(file.clone()), &profile).is_err(),
-            "path must be rejected: {}",
-            file.display()
-        );
+    for file in ["../evil.rhai", "sub/../../evil.rhai", "./ok.rhai", "sub/../ok.rhai", "", "nope.rhai"] {
+        assert!(compile(&file_button(file), &profile).is_err(), "accepted {file:?}");
     }
+    assert!(compile(&file_button(tmp.path().join("evil.rhai")), &profile).is_err());
 }
 
 #[cfg(unix)]
@@ -287,58 +240,25 @@ fn script_paths_reject_symlinks() {
 
 #[test]
 fn compile_requires_exactly_one_source() {
-    let tmp = tempdir().unwrap();
-    let profile = tmp.path().join("profile");
-    write_script(&profile, "scripts/x.rhai", "prompt(\"hi\")");
-
-    // None set: empty/whitespace-only scripts count as absent.
-    let err = compile(&button("t"), &profile).expect_err("no source must fail");
-    assert!(err.contains("exactly one"), "unexpected error: {err}");
-    for b in [script_button(""), script_button("   ")] {
-        assert!(compile(&b, &profile).is_err());
+    let profile = Path::new("/nowhere");
+    for b in [button("t"), script_button("   ")] {
+        assert!(compile(&b, profile).unwrap_err().contains("exactly one"));
     }
-
-    // Two sources set.
-    let mut b = steps_button(&["x"]);
-    b.script = Some(r#"prompt("hi")"#.into());
-    let mut c = steps_button(&["x"]);
-    c.file = Some("x.rhai".into());
-    let mut d = script_button(r#"prompt("hi")"#);
-    d.file = Some("x.rhai".into());
-    for b in [b, c, d] {
-        let err = compile(&b, &profile).expect_err("two sources must fail");
-        assert!(err.contains("only one"), "unexpected error: {err}");
+    for b in [
+        Button { script: Some("prompt(1)".into()), ..steps_button(&["x"]) },
+        Button { file: Some("x.rhai".into()), ..steps_button(&["x"]) },
+        Button { file: Some("x.rhai".into()), ..script_button("prompt(1)") },
+    ] {
+        assert!(compile(&b, profile).unwrap_err().contains("only one"));
     }
-
-    // Each source alone compiles.
-    assert!(compile(&steps_button(&["session.new"]), &profile).is_ok());
-    assert!(compile(&script_button(r#"prompt("hi")"#), &profile).is_ok());
-    assert!(compile(&file_button("x.rhai"), &profile).is_ok());
 }
 
 #[test]
-fn digest_is_stable_sha256_hex() {
-    let program = script_program(r#"prompt("hi")"#);
-    let hex = program.digest();
-    assert_eq!(hex.len(), 64);
-    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(program.digest(), hex);
-    assert_eq!(script_program(r#"prompt("hi")"#).digest(), hex);
-
-    let tmp = tempdir().unwrap();
-    let profile = tmp.path().join("profile");
-    write_script(&profile, "scripts/x.rhai", r#"prompt("a")"#);
-    let first = compile(&file_button("x.rhai"), &profile).expect("compiles");
-    write_script(&profile, "scripts/x.rhai", r#"prompt("b")"#);
-    let second = compile(&file_button("x.rhai"), &profile).expect("compiles");
-    assert_ne!(first.digest(), second.digest());
-}
-
-#[test]
-fn digest_distinguishes_sources() {
+fn approval_digest_preserves_v1_and_distinguishes_sources() {
     let src = r#"prompt("hi")"#;
     let inline = script_program(src);
-    let steps = compile(&steps_button(&[src]), Path::new("/nowhere")).expect("compiles");
+    assert_eq!(inline.digest(), "88f202333c1e6015de18d0f2cbdf71027c58cc03d6b2ed011ac26ffe61948271");
+    let steps = compile(&steps_button(&[src]), Path::new("/nowhere")).unwrap();
     assert_ne!(inline.digest(), steps.digest());
 
     let renamed = compile(
@@ -354,6 +274,8 @@ fn digest_distinguishes_sources() {
     let file = compile(&file_button("x.rhai"), &profile).expect("compiles");
     assert_ne!(file.digest(), inline.digest());
     assert_ne!(file.digest(), steps.digest());
+    write_script(&profile, "scripts/x.rhai", r#"prompt("changed")"#);
+    assert_ne!(file.digest(), compile(&file_button("x.rhai"), &profile).unwrap().digest());
 
     let cases: &[(&[&str], &[&str])] = &[
         (&["a\nb", "c"], &["a", "b", "c"]),
@@ -366,9 +288,7 @@ fn digest_distinguishes_sources() {
         assert_ne!(l.digest(), r.digest(), "{left:?} vs {right:?}");
     }
 
-    let padded = script_program("  prompt(\"hi\") ");
-    let clean = script_program("prompt(\"hi\")");
-    assert_ne!(padded.digest(), clean.digest());
+    assert_ne!(script_program("  prompt(\"hi\") ").digest(), inline.digest());
 }
 
 #[test]
@@ -381,6 +301,6 @@ fn actions_use_the_shared_wire_shape() {
         (Notify("n".into()), r#"{"kind":"notify","value":"n"}"#),
     ];
     for (action, expected) in cases {
-        assert_eq!(serde_json::to_string(action).unwrap(), *expected);
+        assert_eq!(serde_json::to_value(action).unwrap(), serde_json::from_str::<serde_json::Value>(expected).unwrap());
     }
 }

@@ -2,8 +2,6 @@ use super::*;
 
 #[test]
 fn invalid_persisted_jam_settings_name_the_setting() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ConfigStore::in_dir(dir.path());
     for (key, value, reason) in [
         ("project_dir", "'nested/../jams'", "relative"),
         ("project_dir", "'/jams'", "relative"),
@@ -20,9 +18,9 @@ fn invalid_persisted_jam_settings_name_the_setting() {
         ("digest_interval_secs", "86401", "1 and 86400"),
         ("first_prompt_titles", "101", "0 and 100"),
     ] {
-        std::fs::write(store.path(), format!("version = 1\n[jam]\n{key} = {value}\n")).unwrap();
-        let error = store.load().unwrap_err();
-        assert_eq!(error.code, Errc::InvalidArgument);
-        assert!(error.msg.contains(&format!("jam.{key}")) && error.msg.contains(reason), "{}", error.msg);
+        let text = format!("version = 1\n[jam]\n{key} = {value}\n");
+        let err = ConfigStore::decode(text.as_bytes()).unwrap_err();
+        let path = if key == "graph_dirs" { "graph_dirs[1]" } else { key };
+        assert!(err.code == Errc::InvalidArgument && err.msg.starts_with(&format!("`jam.{path}` ")) && err.msg.contains(reason), "{text}: {err:?}");
     }
 }

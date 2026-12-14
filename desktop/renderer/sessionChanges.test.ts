@@ -3,24 +3,6 @@ import {test} from 'node:test';
 import type {SessionChanges} from '../shared/api';
 import {createSessionChangeFeed, type SessionInvalidation} from './sessionChanges';
 
-test('text-only IDs do not hide a removal, resync or later structural change from the sidebar', () => {
-  const feed = createSessionChangeFeed(async () => assert.fail());
-  const updates: SessionInvalidation[] = [];
-  feed.subscribe(change => updates.push(change));
-  const batch: SessionInvalidation = {resync: false, removed: [], changed: ['a'], deltas: [
-    {session: 'a', stream: 'live', from: 0, to: 1, role: 'assistant', text: 'answer', id: 'reply'},
-  ]};
-  feed.publish(batch);
-  feed.publish({...batch, removed: ['b']});
-  feed.publish({...batch, resync: true});
-  feed.publish({resync: false, removed: [], changed: ['a']});
-  assert.deepEqual(updates, [
-    {resync: false, removed: ['b'], changed: []},
-    {resync: true, removed: [], changed: []},
-    {resync: false, removed: [], changed: ['a']},
-  ]);
-});
-
 test('the fallback resyncs during outages and stops after the feed recovers', t => {
   t.mock.timers.enable({apis: ['setInterval']});
   const feed = createSessionChangeFeed(async () => assert.fail());
@@ -80,8 +62,15 @@ test('only transcripts see streaming text, even alongside another session finish
   assert.equal(feed.activity('a'), pending);
   feed.publish(mixed);
   assert.deepEqual(transcripts, [text, mixed]);
-  assert.deepEqual(catalog, [{changed: ['b'], removed: ['c'], resync: false}]);
-  assert.deepEqual(refreshed, ['b', 'c']);
+  assert.deepEqual(catalog.splice(0), [{changed: ['b'], removed: ['c'], resync: false}]);
+  assert.deepEqual(refreshed.splice(0), ['b', 'c']);
+  feed.publish({...text, resync: true});
+  feed.publish({changed: ['a'], removed: [], resync: false});
+  assert.deepEqual(catalog, [
+    {changed: [], removed: [], resync: true},
+    {changed: ['a'], removed: [], resync: false},
+  ]);
+  assert.deepEqual(refreshed, ['a', 'b', 'c', 'a']);
   await pending;
 });
 

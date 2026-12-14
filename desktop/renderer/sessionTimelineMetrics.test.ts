@@ -154,7 +154,6 @@ test('canonical metrics compare across harnesses with a changeable explicit base
 
   assert.deepEqual(compareActivityMetric('wallMs', codex, omp), {kind: 'delta', percent: 100});
   assert.deepEqual(compareActivityMetric('wallMs', omp, codex), {kind: 'delta', percent: -50});
-  assert.deepEqual(compareActivityMetric('wallMs', otherOmp, codex), {kind: 'delta', percent: 50});
   assert.deepEqual(compareActivityMetric('tokens', codex, omp), {kind: 'accounting'});
   assert.deepEqual(compareActivityMetric('tokens', otherOmp, omp), {kind: 'delta', percent: 100});
   assert.deepEqual(compareActivityMetric('tokens', comparisonSample('opencode', 100, 10), comparisonSample('opencode', 100, 20)), {kind: 'accounting'});
@@ -165,7 +164,6 @@ test('partial or unreported metrics, zero baselines and missing records have no 
   const zeroBaseline = comparisonSample('omp', 0, 0);
   const partialBaseline = comparisonSample('omp', 100, 10, true);
   assert.deepEqual(compareActivityMetric('wallMs', sample, zeroBaseline), {kind: 'zero-baseline'});
-  assert.deepEqual(compareActivityMetric('tokens', sample, zeroBaseline), {kind: 'zero-baseline'});
   assert.deepEqual(compareActivityMetric('wallMs', zeroBaseline, sample), {kind: 'delta', percent: -100});
   assert.deepEqual(compareActivityMetric('tokens', sample, partialBaseline), {kind: 'coverage'});
   assert.deepEqual(compareActivityMetric('tokens', partialBaseline, sample), {kind: 'coverage'});

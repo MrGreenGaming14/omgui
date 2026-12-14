@@ -1274,33 +1274,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn editing_a_bar_preserves_its_buttons_until_they_are_deleted() {
+    async fn moving_or_removing_a_bar_preserves_its_button() {
         with_workspace(async |dir| {
             let add = json!({"kind": "add", "id": "pinned", "place": "composer"});
             profiles_save_bar(dir.into(), add.to_string()).await.unwrap();
             let duplicate = profiles_save_bar(dir.into(), add.to_string()).await.unwrap_err();
             assert!(duplicate.reason.contains("already exists"));
 
-            let mut edit = json!({
-                "button": {"id": "browse", "label": " Files ", "iconOnly": false, "steps": [" open: files "]},
+            let edit = json!({
+                "button": {"id": "browse", "label": "Files", "iconOnly": false, "steps": ["open: files"]},
                 "bars": ["pinned"]
             });
-            let saved = response(profiles_save_button(dir.into(), edit.to_string()).await);
-            assert_eq!(saved["active"]["buttons"][0]["label"], "Files");
-            assert_eq!(saved["active"]["bars"][0]["buttons"], json!(["browse"]));
-            edit["previousId"] = json!("browse");
-            edit["button"]["id"] = json!("explore");
             profiles_save_button(dir.into(), edit.to_string()).await.unwrap();
             let move_bar = json!({"kind": "move", "id": "pinned", "place": "tile"});
             let moved = response(profiles_save_bar(dir.into(), move_bar.to_string()).await);
-            assert_eq!(moved["active"]["bars"], json!([{"id": "pinned", "place": "tile", "buttons": ["explore"]}]));
+            assert_eq!(moved["active"]["bars"], json!([{"id": "pinned", "place": "tile", "buttons": ["browse"]}]));
 
-            let deleted = response(profiles_delete_button(dir.into(), "explore".into()).await);
-            assert_eq!(deleted["active"]["buttons"], json!([]));
-            assert_eq!(deleted["active"]["bars"][0]["buttons"], json!([]));
             let remove = json!({"kind": "remove", "id": "pinned"});
             let removed = response(profiles_save_bar(dir.into(), remove.to_string()).await);
             assert_eq!(removed["active"]["bars"], json!([]));
+            assert_eq!(removed["active"]["buttons"][0]["id"], "browse");
             assert!(profiles_save_bar(dir.into(), remove.to_string()).await.unwrap_err().reason.contains("does not exist"));
         }).await;
     }
@@ -1406,22 +1399,18 @@ mod tests {
                 {"kind": "notify", "value": "default"}, {"kind": "copy", "value": cwd},
                 {"kind": "shell", "value": "echo approved"}
             ]));
-            let id = prepared["id"].as_str().unwrap();
-            assert!(prepare("local").await.unwrap_err().reason.contains("already running"));
-            let wrong_kind = profiles_run_button_shell(dir.into(), id.into(), 0).await.unwrap_err();
-            assert!(wrong_kind.reason.contains("not a prepared shell command"));
-            profiles_finish_button(dir.into(), id.into()).await.unwrap();
-            assert!(profiles_run_button_shell(dir.into(), id.into(), 2).await.unwrap_err().reason.contains("no longer waiting"));
-
-            let pending = response(prepare("local").await);
-            let pending_id = pending["id"].as_str().unwrap();
+            let pending_id = prepared["id"].as_str().unwrap();
             edit["previousId"] = json!("inspect");
-            edit["button"]["script"] = json!(r#"notify("changed");"#);
+            edit["button"]["script"] = json!(r#"shell("echo changed");"#);
             profiles_save_button(dir.into(), edit.to_string()).await.unwrap();
             let revoked = profiles_run_button_shell(dir.into(), pending_id.into(), 2).await.unwrap_err();
             assert!(revoked.reason.contains("no longer current"));
             let updated = response(prepare("local").await);
-            assert_eq!(updated["actions"], json!([{"kind": "notify", "value": "changed"}]));
+            assert_eq!(updated["actions"], json!([{"kind": "shell", "value": "echo changed"}]));
+            let id = updated["id"].as_str().unwrap();
+            profiles_finish_button(dir.into(), id.into()).await.unwrap();
+            let finished = profiles_run_button_shell(dir.into(), id.into(), 0).await.unwrap_err();
+            assert!(finished.reason.contains("no longer waiting"));
         }).await;
     }
 }

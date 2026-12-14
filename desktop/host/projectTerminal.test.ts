@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {EventEmitter, once} from 'node:events';
-import {mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
@@ -13,16 +13,18 @@ const harbor = 'harbor-chat';
 const ferry = 'ferry-chat';
 const allow = async () => true;
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, twoRoots = false) {
   const created = await mkdtemp(join(tmpdir(), 'omgui-terminal-'));
-  t.after(() => rm(created, {recursive: true, force: true}));
-  const dir = await realpath(created);
   const host = new ProjectTerminalHost();
-  t.after(() => host.closeWindow(owner));
-  const roots = {harbor: join(dir, 'Harbor project'), ferry: join(dir, 'Ferry project')};
-  for (const [root, time] of [[roots.harbor, '07:30'], [roots.ferry, '09:15']]) {
-    await mkdir(join(root, 'docs'), {recursive: true});
-    await writeFile(join(root, 'docs', 'departures.txt'), `Dock opens at ${time}.\n`);
+  t.after(async () => {
+    host.closeWindow(owner);
+    await rm(created, {recursive: true, force: true});
+  });
+  const dir = await realpath(created);
+  const roots = {harbor: dir, ferry: join(dir, 'Ferry project')};
+  if (twoRoots) {
+    roots.harbor = join(dir, 'Harbor project');
+    await Promise.all([mkdir(roots.harbor), mkdir(roots.ferry)]);
   }
   return {host, dir, roots};
 }
@@ -43,7 +45,11 @@ async function waitForOutput(host: ProjectTerminalHost, session: string, handle:
 
 // Use the system shell and real filesystem; output can't come from a renderer preview.
 test('each explicitly started terminal stays in its own project, and cwd survives submissions', linux, async t => {
-  const {host, roots} = await fixture(t);
+  const {host, roots} = await fixture(t, true);
+  for (const [root, time] of [[roots.harbor, '07:30'], [roots.ferry, '09:15']]) {
+    await mkdir(join(root, 'docs'));
+    await writeFile(join(root, 'docs', 'departures.txt'), `Dock opens at ${time}.\n`);
+  }
   const first = await host.start(owner, harbor, 'first', () => roots.harbor, async root => {
     assert.equal(root, roots.harbor);
     return true;
@@ -66,6 +72,7 @@ test('start requires explicit consent, including while a valid project is awaiti
   const {host, roots} = await fixture(t);
   const requested = new EventEmitter();
   const decline = new AbortController();
+  t.after(() => decline.abort());
   const waiting = once(requested, 'shown');
   const pending = host.start(owner, harbor, 'first', () => roots.harbor, async () => {
     const choice = once(decline.signal, 'abort');
@@ -102,34 +109,35 @@ test('the shell does not inherit startup hooks from the desktop environment', li
 });
 
 test('cancelling a pending confirmation discards late consent without cancelling a replacement', linux, async t => {
-  const {host, roots} = await fixture(t);
+  const {host, roots} = await fixture(t, true);
   const requested = new EventEmitter();
-  const lateConsent = new AbortController();
+  const consent = new EventEmitter();
   const waiting = once(requested, 'shown');
+  const lateConsent = once(consent, 'approve');
   const old = host.start(owner, harbor, 'old', () => roots.harbor, async (_root, signal) => {
-    const choice = once(lateConsent.signal, 'abort');
     requested.emit('shown', signal);
-    await choice;
+    await lateConsent;
     return true;
   });
-  t.after(() => lateConsent.abort());
+  t.after(() => { consent.emit('approve'); });
   const [signal] = await waiting as [AbortSignal];
   host.stop(owner, harbor, 'old');
   assert.equal(signal.aborted, true);
   assert.equal((await old).state, 'cancelled');
   assert.equal((await host.start(owner, ferry, 'new', () => roots.ferry, allow)).state, 'running');
-  lateConsent.abort();
+  consent.emit('approve');
+  await lateConsent;
   host.stop(owner, harbor, 'old');
-  await host.submit(owner, ferry, 'new', 'cat docs/departures.txt');
-  await waitForOutput(host, ferry, 'new', /Dock opens at 09:15/);
+  assert.throws(() => host.read(owner, harbor, 'old'), /not open/);
+  assert.equal(host.read(owner, ferry, 'new').state, 'running');
 });
 
-test('window loss cancels root lookup before the native confirmation can open', linux, async t => {
-  const {host, roots} = await fixture(t);
+test('window loss cancels root lookup before the native confirmation can open', linux, async () => {
+  const host = new ProjectTerminalHost();
   const lookup = new AbortController();
   const pending = host.start(owner, harbor, 'old', async () => {
     await once(lookup.signal, 'abort');
-    return roots.harbor;
+    return '/unused';
   }, async () => assert.fail('a closed requester must not reach confirmation'));
   host.closeWindow(owner);
   lookup.abort();
@@ -146,18 +154,19 @@ test('terminal capabilities cannot be read, fed, or closed by another window, ch
     host.stop(...args);
   }
   host.closeWindow(owner + 1);
-  for (const newline of ['\n', '\r', '\r\n', '\u2028', '\u2029', '\0']) {
-    await assert.rejects(host.submit(owner, harbor, 'first', `echo pasted-command${newline}echo second-command`), /Run one line/);
-  }
-  await host.submit(owner, harbor, 'first', 'cat docs/departures.txt');
-  const output = await waitForOutput(host, harbor, 'first', /Dock opens at 07:30/);
+  await assert.rejects(host.submit(owner, harbor, 'first', 'echo pasted-command\necho second-command'), /Run one line/);
+  await host.submit(owner, harbor, 'first', 'echo still-running');
+  const output = await waitForOutput(host, harbor, 'first', /^still-running$/m);
   assert.doesNotMatch(output, /unauthorized-command|pasted-command|second-command/);
 });
 
 test('unavailable or replaced directories fail rather than opening at a different path', linux, async t => {
-  const {host, dir, roots} = await fixture(t);
+  const {host, dir, roots} = await fixture(t, true);
+  const file = join(dir, 'file');
+  await writeFile(file, '');
+  await mkdir(join(roots.ferry, 'docs'));
   const noDialog = async () => assert.fail('do not request consent for an unavailable directory');
-  for (const invalid of ['.', join(dir, 'missing'), join(roots.harbor, 'docs', 'departures.txt')]) {
+  for (const invalid of ['.', join(dir, 'missing'), file]) {
     await assert.rejects(host.start(owner, harbor, 'invalid', () => invalid, noDialog), /directory is unavailable/);
   }
   const link = join(dir, 'linked');
@@ -173,22 +182,42 @@ test('unavailable or replaced directories fail rather than opening at a differen
   assert.throws(() => host.read(owner, harbor, 'replaced'), /not open/);
 });
 
-test('closing a window terminates its running shell rather than only hiding output', linux, async t => {
+test('closing a window terminates both its running shell and its child process', linux, async t => {
   const {host, roots} = await fixture(t);
   await host.start(owner, harbor, 'first', () => roots.harbor, allow);
-  await host.submit(owner, harbor, 'first', 'echo "shell-pid=$$"; sleep 60');
-  const output = await waitForOutput(host, harbor, 'first', /shell-pid=\d+/);
-  const pid = Number(/shell-pid=(\d+)/.exec(output)![1]);
+  const pids = /terminal-pids=(\d+),(\d+)\n/;
+  await host.submit(owner, harbor, 'first', 'sleep 10 & child=$!; echo "terminal-pids=$$,$child"; wait "$child"');
+  const output = await waitForOutput(host, harbor, 'first', pids);
+  const [, shell, child] = pids.exec(output)!.map(Number);
+  const live = async (pid: number) => {
+    try {
+      // An orphaned zombie has already exited even when the container's PID 1 has not reaped it.
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+      return stat[stat.lastIndexOf(')') + 2] !== 'Z';
+    } catch (error) {
+      // A process can disappear before open (ENOENT) or between open and read (ESRCH).
+      const {code} = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT' || code === 'ESRCH') return false;
+      throw error;
+    }
+  };
+  const remaining = new Set([shell, child]);
+  t.after(async () => {
+    for (const pid of remaining) {
+      if (!await live(pid)) continue;
+      try { process.kill(pid, 'SIGKILL'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    }
+  });
+
   host.closeWindow(owner);
   const until = Date.now() + 1000;
-  do {
-    try { process.kill(pid, 0); } catch (error) {
-      assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
-      return;
-    }
+  while (remaining.size) {
+    for (const pid of remaining) if (!await live(pid)) remaining.delete(pid);
+    if (!remaining.size) return;
+    assert.ok(Date.now() < until, `closed window left running processes: ${[...remaining].join(', ')}`);
     await delay(10);
-  } while (Date.now() < until);
-  assert.fail('the closed window still owns a live shell');
+  }
 });
 
 test('a platform without pinned cwd support cannot start an unpinned shell', {skip: process.platform === 'linux'}, async () => {

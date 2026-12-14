@@ -80,17 +80,12 @@ test('tailLines truncates to the requested tail lines and formatDurationMs forma
 });
 
 test('runningJobCount counts only running background jobs', () => {
-  const jobs: BackgroundJobItem[] = [
-    {
-      nodeId: 1, title: 'watch', statusLabel: 'Running', tone: 'accent', running: true,
-      detached: false, waitingOn: false, canStop: true, output: '',
-    },
-    {
-      nodeId: 2, title: 'build', statusLabel: 'Done', tone: 'ok', running: false,
-      exitCode: 0, detached: false, waitingOn: false, canStop: false, output: '',
-    },
-  ];
-  assert.equal(runningJobCount(jobs), 1);
+  const running: BackgroundJobItem = {
+    nodeId: 1, title: 'watch', statusLabel: 'Waiting', tone: 'accent', running: true,
+    detached: false, waitingOn: true, canStop: true, output: '',
+  };
+  const stopped = {...running, nodeId: 2, running: false};
+  assert.equal(runningJobCount([running, stopped]), 1, 'the running flag controls the tally, not the display status');
 });
 
 test('visibleTreeRows collapses entire session subtrees including fork points and child sessions', () => {
@@ -124,7 +119,7 @@ test('visibleTreeRows collapses entire session subtrees including fork points an
   );
 
   collapsed = toggleSessionCollapsed(collapsed, 'child');
-  assert.equal(visibleTreeRows(rows, collapsed).length, 5);
+  assert.deepEqual(visibleTreeRows(rows, collapsed).map(row => row.rowId), rows.map(row => row.rowId));
 });
 
 test('btw state helpers detect busy records, unavailability copy, and record upserts', () => {
