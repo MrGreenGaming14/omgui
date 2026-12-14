@@ -182,8 +182,16 @@ async fn jam_action(data_dir: String, session_id: String, action: String) -> Res
 
 /// Only the registered local folder can grant access. The recorded cwd must
 /// agree with it, but neither a journal path nor renderer input grants access.
+/// A caller that is presenting a checkout may name the project it selected;
+/// a chat that has since moved to another project is then refused instead of
+/// silently reading the newly registered folder.
 #[napi]
-async fn session_project_root(data_dir: String, id: String, protect_data: Option<bool>) -> Result<String> {
+async fn session_project_root(
+    data_dir: String,
+    id: String,
+    protect_data: Option<bool>,
+    project: Option<String>,
+) -> Result<String> {
     use omgui_core::attr;
 
     validate_session_id(&id)?;
@@ -196,8 +204,11 @@ async fn session_project_root(data_dir: String, id: String, protect_data: Option
         if root.str_attr(attr::ID) != Some(id.as_str()) || root.str_attr(attr::NODE) != Some(app.node()) {
             return Err(unavailable());
         }
-        let project = root.str_attr(attr::PROJECT).filter(|p| !p.is_empty()).ok_or_else(unavailable)?;
-        let folder = FileSettingsStore::in_data_dir(lease.data_dir()).load(project)
+        let registered = root.str_attr(attr::PROJECT).filter(|p| !p.is_empty()).ok_or_else(unavailable)?;
+        if project.as_deref().is_some_and(|selected| selected != registered) {
+            return Err(Error::from_reason("This chat no longer belongs to the selected project"));
+        }
+        let folder = FileSettingsStore::in_data_dir(lease.data_dir()).load(registered)
             .map_err(|_| unavailable())?.folder.ok_or_else(unavailable)?;
         if !registered_folder_available(&folder) {
             return Err(unavailable());

@@ -17,7 +17,7 @@ CODEX = ('desktop/smoke-codex.mjs', 'desktop/image-smoke.mjs', 'desktop/chat-smo
 
 # Whole files with no normally enabled Windows cases. The second usage test
 # requires OMGUI_TEST_OMP, which neither Electron runner sets.
-LINUX_ONLY = {'domain-screens.test.mjs', 'local-image.test.mjs', 'project-diff.test.mjs',
+LINUX_ONLY = {'domain-screens.test.mjs', 'local-image.test.mjs',
               'project-root.test.mjs', 'usage.test.mjs', 'voice.test.mjs'}
 PLATFORMS = ('linux', 'windows')
 
@@ -31,7 +31,7 @@ INPUTS = {
     'notes.test.mjs': (),
     'preferences.test.mjs': (),
     'project-diff.test.mjs': ('desktop/host/projectDiff.ts', 'desktop/shared/projectDiff.ts',
-                              ADDON + 'project_diff.rs', FILES + 'lib.rs', FILES + 'linux.rs'),
+                              ADDON + 'project_diff.rs', FILES + 'lib.rs', FILES + 'linux.rs', FILES + 'windows.rs'),
     'project-files.test.mjs': (ADDON + 'project_files.rs', FILES),
     'project-root.test.mjs': CODEX,
     'session-activity.test.mjs': (

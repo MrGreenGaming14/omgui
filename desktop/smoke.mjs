@@ -111,7 +111,7 @@ async function childRun(name, executable, args, env, timeout, {processGroup = fa
 const shellQuote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
 async function launch() {
-  const windows = process.platform === 'win32' && (processManagerOnly || sessionActivityOnly);
+  const windows = process.platform === 'win32' && (processManagerOnly || sessionActivityOnly || projectWorkspaceOnly);
   if (!windows) assert.equal(process.platform, 'linux', 'This isolated desktop smoke uses Linux (run under Xvfb)');
   // The installed distribution is a prerequisite; requiring Electron's npm
   // entry instead could download it when the local binary is missing.
@@ -355,10 +355,10 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       return;
     }
     if (projectWorkspaceOnly) {
-      await seedProjectWorktrees(root);
+      await seedProjectWorktrees(root, electronEnv);
       await writeFile(protocolLog(root), '');
       const args = ['--disable-background-networking', script, '--project-workspace-only'];
-      await childRun('Desktop first project and workspace routing', electron, args, electronEnv, 30_000);
+      await childRun('Desktop first project and workspace routing', electron, args, electronEnv, 60_000);
       await rename(join(root, 'orchard'), projectReplacement(root));
       await childRun('Desktop missing project after restart', electron, [...args, '--project-workspace-restart'], electronEnv, 25_000);
       console.log('Desktop project workspace smoke passed: first-run project, Recents, Files and Diff, missing folder cancellation and repair, and harness process cwd');

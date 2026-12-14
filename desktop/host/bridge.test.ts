@@ -136,10 +136,12 @@ test('project tools reject paths, extra arguments and implicit shell actions bef
   active = true;
   await assert.rejects(api.terminalStart('harbor', '../bad'));
   await assert.rejects(api.terminalSubmit('harbor', handle, 'one\ntwo'));
-  await assert.rejects(api.projectDiff('/tmp'));
-  await assert.rejects(Reflect.apply(api.projectDiff, null, ['harbor', '/tmp']));
-  await assert.rejects(api.readProjectFile('harbor', []));
-  await assert.rejects(api.listProjectFiles('harbor', ['..']));
+  await assert.rejects(api.projectDiff('/tmp', 'Alpha'));
+  await assert.rejects(Reflect.apply(api.projectDiff, null, ['harbor', 'Alpha', '/tmp']));
+  await assert.rejects(Reflect.apply(api.projectDiff, null, ['harbor', ['Alpha']]), /Invalid project name/);
+  await assert.rejects(api.readProjectFile('harbor', [], undefined));
+  await assert.rejects(api.listProjectFiles('harbor', ['..'], 'Alpha'));
+  await assert.rejects(Reflect.apply(api.listProjectFiles, null, ['harbor', [], 'Alpha', '/tmp']));
   await assert.rejects(api.searchProjectFiles('/tmp', 'calc.py'));
   await assert.rejects(api.searchProjectFiles('harbor', 'src/../calc.py'));
   await assert.rejects(Reflect.apply(api.searchProjectFiles, null, ['harbor', 'calc.py', '/tmp']));
