@@ -42,9 +42,24 @@ if (process.versions.electron) {
     assert.equal(await run(`paint('.astryx-button').fontSize`), '21px');
     assert.match(await run(`paint('.astryx-button').fontFamily`), /Theme Test Font/);
     assert.equal(await run(`document.fonts.size > 0 && [...document.fonts].some(font => font.family.includes('Theme Test Font'))`), true);
-    assert.equal(await run(`paint('.astryx-spinner [aria-hidden] + span').animationName`), 'omgui-theme-spin');
+    const spinner = `paint('.astryx-spinner [aria-hidden] + span')`;
+    const shimmer = `paint('.composer-working-label')`;
+    assert.equal(await run(`${spinner}.animationName`), 'omgui-theme-spin');
+    assert.equal(await run(`${spinner}.animationDuration`), '1.3s');
+    assert.equal(await run(`${spinner}.animationTimingFunction`), 'linear');
+    assert.equal(await run(`${shimmer}.animationName`), 'omgui-theme-shimmer');
+    assert.equal(await run(`${shimmer}.animationTimingFunction`), 'linear');
+    await run(`motion({'motion.frame': '80'})`);
+    assert.match(await run(`${shimmer}.animationTimingFunction`), /^steps\(16[,)]/);
+    assert.equal(await run(`${spinner}.animationTimingFunction`), 'linear');
+    await run(`motion({'motion.frame': '16', 'motion.spinner.turns': '0'})`);
+    assert.equal(await run(`${shimmer}.animationTimingFunction`), 'linear');
+    assert.equal(await run(`${spinner}.animationName`), 'none');
+    await run(`motion({'motion.frame': 'bogus'})`);
+    assert.equal(await run(`${shimmer}.animationTimingFunction`), 'linear');
+    assert.equal(await run(`${spinner}.animationName`), 'omgui-theme-spin');
     await run(`document.documentElement.setAttribute('data-omgui-reduce-motion', 'true')`);
-    assert.ok(await run(`parseFloat(paint('.astryx-spinner [aria-hidden] + span').animationDuration) < 0.01`));
+    assert.ok(await run(`parseFloat(${spinner}.animationDuration) < 0.01`));
     await run(`document.documentElement.removeAttribute('data-omgui-reduce-motion')`);
     assert.equal(await run(`paint('.workspace', '::before').opacity`), '0.45');
     assert.match(await run(`paint('.workspace', '::before').backgroundImage`), /^url\("data:image\/png;base64,/);
@@ -163,6 +178,7 @@ if (process.versions.electron) {
         import {Spinner} from '@astryxdesign/core/Spinner';
         import {TextInput} from '@astryxdesign/core/TextInput';
         import {applyTheme} from './renderer/applyTheme';
+        import {ComposerStatus} from './renderer/ComposerStatus';
         import {ComposerTextarea} from './renderer/ComposerTextarea';
         import './renderer/workspace.css';
         import './renderer/preferences.css';
@@ -178,6 +194,7 @@ if (process.versions.electron) {
               value={'Check @"a path/ultrathink" for me'} className="composer-input" readOnly />} />
           </section>
           <section className="chat-layout"><ChatMessageList>Message</ChatMessageList></section>
+          <ComposerStatus phase="working" canInterrupt={false} />
           <code className="ascii-fallback-probe" style={{fontFamily: "'OMGUI Emoji', monospace"}}>c0f180de #* 123</code>
           <span className="emoji-fallback-probe" style={{fontFamily: "'OMGUI Emoji', sans-serif"}}>🙂</span>
           <span className="keycap-fallback-probe" style={{fontFamily: "'OMGUI Emoji', sans-serif"}}>1️⃣</span>
@@ -240,6 +257,7 @@ if (process.versions.electron) {
         };
         window.glass = plain => applyTheme({...snapshot, values: {...snapshot.values, 'window.glass': 'true',
           'window.plain': String(plain)}}, root);
+        window.motion = extra => applyTheme({...snapshot, values: {...snapshot.values, ...extra}}, root);
         window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true',
           'color.ground': '#ffffff', 'color.warn': '#836700'},
           assets: [{kind: 'icon', name: 'search', url: 'https://invalid.test/glyph.png'}],

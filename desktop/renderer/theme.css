@@ -394,7 +394,7 @@
 
 /* The explicit preference takes precedence over OS motion; neither is a theme value. */
 [data-omgui-theme]:not([data-omgui-reduce-motion='true']) :is(.astryx-spinner:not(:has(.astryx-text)), .astryx-spinner > span:first-child) > span:has(> svg) {
-  animation: var(--omgui-motion-rotor, omgui-theme-spin) var(--omgui-motion-cycle, 1800ms) steps(var(--omgui-motion-steps, 20)) infinite;
+  animation: var(--omgui-motion-rotor, omgui-theme-spin) var(--omgui-motion-cycle, 1800ms) linear infinite;
 }
 [data-omgui-theme]:not([data-omgui-reduce-motion='true']) .composer-status[data-phase='working'] .composer-working-label {
   background-image: linear-gradient(90deg, var(--omgui-color-shimmer-base, currentColor), var(--omgui-color-shimmer-mid, currentColor),
@@ -404,7 +404,7 @@
   background-color: var(--omgui-color-shimmer-base, var(--color-text-secondary));
   background-clip: text;
   color: transparent;
-  animation: omgui-theme-shimmer var(--omgui-motion-cycle, 1800ms) steps(var(--omgui-motion-steps, 20)) infinite;
+  animation: omgui-theme-shimmer var(--omgui-motion-cycle, 1800ms) var(--omgui-motion-shimmer-timing, linear) infinite;
 }
 [data-omgui-theme][data-omgui-reduce-motion='true'] .composer-working-label { color: var(--omgui-color-shimmer-base, var(--color-text-secondary)); }
 @media (prefers-reduced-motion: reduce) {

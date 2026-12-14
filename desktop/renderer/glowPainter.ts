@@ -50,6 +50,33 @@ function palette(settings: ComposerGlowSettings) {
 
 interface Point {x: number; y: number; t: number; taper: number; direction: number}
 
+export class GlowCadence {
+  private readonly period: number;
+  private previous = 0;
+  private next = 0;
+
+  constructor(state: GlowState) {
+    this.period = 1000 / (state === 'waiting' ? 30 : 60);
+  }
+
+  reset(now: number) {
+    this.previous = now;
+    this.next = now + this.period;
+  }
+
+  due(now: number) {
+    const interval = now - this.previous;
+    if (interval <= 0) return false;
+    this.previous = now;
+    // Pick the nearest display frame, allowing for rounded rAF timestamps.
+    const halfFrame = Math.min(interval, this.period) / 2;
+    if (now + halfFrame + 0.1 < this.next) return false;
+    // Keep fractional deadlines across refreshes, but never replay missed draws.
+    this.next = (now - this.next >= this.period / 2 ? now : this.next) + this.period;
+    return true;
+  }
+}
+
 export interface GlowPainter {
   refresh(bounds: GlowBounds, reduced: boolean): void;
   pause(): void;
@@ -175,14 +202,13 @@ export function painter(canvas: HTMLCanvasElement | OffscreenCanvas, state: Glow
     ctx.globalAlpha = 0.78;
     ctx.fill(edge);
   }
-  const interval = 1000 / (state === 'waiting' ? 12 : state === 'working' ? 30 : 60);
-  let frame = 0, next = 0, last = 0, time = 0;
+  const cadence = new GlowCadence(state);
+  let frame = 0, lastDraw = 0, time = 0;
   function animate(now: number) {
-    if (now >= next - 1) {
-      const elapsed = (now - last) / 1000;
+    if (cadence.due(now)) {
+      const elapsed = (now - lastDraw) / 1000;
+      lastDraw = now;
       time += elapsed;
-      last = now;
-      next = Math.max(next + interval, now + interval / 2);
       draw(time, elapsed, false);
     }
     frame = clock.requestAnimationFrame(animate);
@@ -195,8 +221,8 @@ export function painter(canvas: HTMLCanvasElement | OffscreenCanvas, state: Glow
     resize(bounds);
     draw(time, 0, reduced);
     if (!reduced) {
-      last = clock.performance.now();
-      next = last + interval;
+      lastDraw = clock.performance.now();
+      cadence.reset(lastDraw);
       frame = clock.requestAnimationFrame(animate);
     }
   }};
