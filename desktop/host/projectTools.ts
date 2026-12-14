@@ -6,19 +6,24 @@ import {readProjectDiff, type DiffProjectFs} from './projectDiff';
 import {ProjectTerminalHost} from './projectTerminal';
 
 export interface ProjectToolsNative extends DiffProjectFs, ProjectFilesNative {
-  sessionProjectRoot(dataDir: string, session: string, protectData?: boolean): Promise<string>;
+  sessionProjectRoot(dataDir: string, session: string, protectData?: boolean, project?: string): Promise<string>;
 }
 
 export function registerProjectTools(handle: DesktopHandle, native: ProjectToolsNative, dataDir: string) {
   const terminals = new ProjectTerminalHost();
-  const root = (session: string) => native.sessionProjectRoot(dataDir, session);
-  handle(requests.listProjectFiles, async (_, session, segments) => listProjectFiles(native, await root(session), segments));
-  handle(requests.readProjectFile, async (_, session, segments) => readProjectFile(native, await root(session), segments));
+  // Files and Diff name the checkout they are showing so a chat that moved to
+  // another project is refused instead of resolving the newly registered folder.
+  const root = (session: string, project?: string) =>
+    native.sessionProjectRoot(dataDir, session, undefined, project);
+  handle(requests.listProjectFiles, async (_, session, segments, project) =>
+    listProjectFiles(native, await root(session, project), segments));
+  handle(requests.readProjectFile, async (_, session, segments, project) =>
+    readProjectFile(native, await root(session, project), segments));
   handle(requests.searchProjectFiles, async (_, session, query) => {
     const folder = await native.sessionProjectRoot(dataDir, session, true).catch(() => null);
     return folder === null ? {status: 'unavailable'} as const : searchProjectFiles(native, folder, query);
   });
-  handle(requests.projectDiff, async (_, session) => readProjectDiff(await root(session), native));
+  handle(requests.projectDiff, async (_, session, project) => readProjectDiff(await root(session, project), native));
   handle(requests.terminalStart, async (window, session, id) => terminals.start(window.webContents.id, session, id,
     () => root(session), async (folder, signal) => {
       if (signal.aborted || window.isDestroyed()) return false;

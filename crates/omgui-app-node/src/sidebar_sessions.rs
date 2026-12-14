@@ -269,23 +269,47 @@ mod tests {
             let root = app.snapshot("s").unwrap().root().unwrap().id;
             app.library().commit("s", Draft::set(root, attr::CWD, path.as_str())).unwrap();
             // A matching cwd in history from another node is not local authorization.
-            let access = || session_project_root(dir.into(), "s".into(), Some(true));
+            let access = || session_project_root(dir.into(), "s".into(), Some(true), None);
             assert!(access().await.unwrap_err().reason.contains("unavailable"));
             app.library().commit("s", Draft::set(root, attr::NODE, app.node())).unwrap();
             assert_eq!(access().await.unwrap(), path);
+            // A caller that presents this checkout is accepted; any other project is refused
+            // before the registry is consulted.
+            assert_eq!(
+                session_project_root(dir.into(), "s".into(), None, Some(project.clone())).await.unwrap(),
+                path,
+            );
+            let selected = session_project_root(dir.into(), "s".into(), None, Some("elsewhere".into()))
+                .await.unwrap_err();
+            assert_eq!(selected.reason, "This chat no longer belongs to the selected project");
+            assert_eq!(session_project_root(dir.into(), "s".into(), None, None).await.unwrap(), path);
 
             let nested = tempfile::tempdir_in(dir).unwrap();
             let other = store.register_folder(nested.path(), &Default::default()).unwrap();
-            move_session(dir.into(), "s".into(), Some(other)).await.unwrap();
+            move_session(dir.into(), "s".into(), Some(other.clone())).await.unwrap();
             assert!(access().await.unwrap_err().reason.contains("no longer matches"));
+            // The panel still showing the old checkout is refused, while a caller that
+            // names the new project reaches the cwd guard.
+            assert_eq!(
+                session_project_root(dir.into(), "s".into(), None, Some(project.clone())).await.unwrap_err().reason,
+                "This chat no longer belongs to the selected project",
+            );
+            assert!(
+                session_project_root(dir.into(), "s".into(), None, Some(other.clone()))
+                    .await.unwrap_err().reason.contains("no longer matches"),
+            );
             let nested = omgui_util::fs::canonicalize(nested.path()).unwrap();
             app.library().commit("s", Draft::set(root, attr::CWD, nested.to_str().unwrap())).unwrap();
-            assert_eq!(session_project_root(dir.into(), "s".into(), None).await.unwrap(), nested.to_str().unwrap());
+            assert_eq!(session_project_root(dir.into(), "s".into(), None, None).await.unwrap(), nested.to_str().unwrap());
+            assert_eq!(
+                session_project_root(dir.into(), "s".into(), None, Some(other)).await.unwrap(),
+                nested.to_str().unwrap(),
+            );
             assert!(access().await.unwrap_err().reason.contains("unavailable"));
 
             move_session(dir.into(), "s".into(), None).await.unwrap();
             assert!(response(crate::list_sessions(dir.into()).await)[0]["project"].is_null());
-            assert!(session_project_root(dir.into(), "s".into(), None).await.unwrap_err().reason.contains("unavailable"));
+            assert!(session_project_root(dir.into(), "s".into(), None, None).await.unwrap_err().reason.contains("unavailable"));
             checkout.close().unwrap();
             let missing = project_session_folder(dir.into(), project).await.unwrap();
             assert_eq!(missing.folder, Some(path));

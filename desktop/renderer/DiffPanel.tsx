@@ -12,7 +12,7 @@ export function DiffPanel({session, project}: {session: string; project: string}
   useEffect(() => {
     let cancelled = false;
     setResult(undefined);
-    void window.omgui.projectDiff(session).then(diff => {
+    void window.omgui.projectDiff(session, project).then(diff => {
       if (!cancelled) setResult(diff);
     }, error => {
       if (!cancelled) setResult({status: 'error', message: error instanceof Error ? error.message : String(error)});
@@ -32,16 +32,24 @@ export function DiffPanel({session, project}: {session: string; project: string}
       </VStack>
       : result.status === 'not-repository' ? <Text as="p" color="secondary">This project is not a Git repository.</Text>
       : result.status === 'clean' ? <Text as="p" color="secondary">Working tree is clean.</Text>
-      : result.status === 'changed' && <>
-        <ul aria-label="Changed files" style={{margin: 0, paddingInlineStart: '1.5em'}}>
-          {result.files.map(file => <li key={file.path}>
-            <Text>{file.path}</Text>{' '}
-            <Text type="supporting" color="secondary">
-              {'untracked' in file ? 'Untracked' : file.added === null ? 'Binary file' : `+${file.added}/−${file.removed}`}
-            </Text>
-          </li>)}
-        </ul>
-        {result.patch && <CodeBlock code={result.patch} isDiff className="project-patch" />}
-      </>}
+      : result.status === 'changed' && <VStack as="section" aria-label="Changed files" gap={3}>
+        {(['staged', 'unstaged', 'untracked'] as const).map(key => {
+          const label = {staged: 'Staged', unstaged: 'Unstaged', untracked: 'Untracked'}[key];
+          const group = key === 'untracked' ? undefined : result[key];
+          const count = group ? group.files.length : result.untracked.length;
+          return <VStack as="section" key={key} aria-label={label} gap={2}>
+            <Text as="h3" type="label">{label} ({count})</Text>
+            {count > 0 && <ul style={{margin: 0, paddingInlineStart: '1.5em'}}>
+              {group ? group.files.map(file => <li key={file.path}>
+                <Text>{file.previousPath ? `Renamed: ${file.previousPath} → ${file.path}` : file.path}</Text>{' '}
+                <Text type="supporting" color="secondary">
+                  {file.added === null ? 'Binary file' : `+${file.added}/−${file.removed}`}
+                </Text>
+              </li>) : result.untracked.map(path => <li key={path}><Text>{path}</Text></li>)}
+            </ul>}
+            {group?.patch && <CodeBlock code={group.patch} isDiff className="project-patch" />}
+          </VStack>;
+        })}
+      </VStack>}
   </VStack>;
 }

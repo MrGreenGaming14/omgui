@@ -23,18 +23,21 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
 
-use super::{EntryKind, Listing};
+use super::{EntryKind, Listing, valid_path};
 
 // ntdef.h OBJECT_ATTRIBUTES flags. OBJ_DONT_REPARSE is enforced during the open.
 const OBJ_CASE_INSENSITIVE: u32 = 0x0040;
 const OBJ_DONT_REPARSE: u32 = 0x1000;
 const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 const NOT_ORDINARY: u32 = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE;
+// ntstatus.h: an absent name is absence, not a redirect, so the diff viewer can tell them apart.
+const NAME_NOT_FOUND: i32 = 0xC000_0034u32 as i32;
+const PATH_NOT_FOUND: i32 = 0xC000_003Au32 as i32;
 
-pub(super) struct Root(Vec<File>);
+pub struct Root(Vec<File>);
 
 impl Root {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path) -> io::Result<Self> {
         let mut components = path.components();
         let Some(Component::Prefix(prefix)) = components.next() else { return invalid() };
         let (Prefix::Disk(disk) | Prefix::VerbatimDisk(disk)) = prefix.kind() else { return invalid() };
@@ -84,8 +87,47 @@ impl Root {
         self.target(segments, false)
     }
 
+    /// Opens a descendant for the addon's Git diff snapshot, which cannot reopen a handle by name.
+    /// Links are refused at every component, as for browsing, and the whole path is validated first.
+    pub fn open_relative(&self, segments: &[String], directory: bool) -> io::Result<File> {
+        if !valid_path(segments, !directory) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.target(segments, directory)
+    }
+
     pub(super) fn list(&self, segments: &[String], remaining: &mut usize) -> io::Result<Listing> {
-        list(self.target(segments, true)?, remaining)
+        let mut listing = Listing::default();
+        enumerate(self.target(segments, true)?, |name, directory, redirect| {
+            if !listing.visit(remaining) {
+                return Ok(false);
+            }
+            if let Some(name) = name.filter(|_| !redirect) {
+                listing.add(&name, if directory { EntryKind::Directory } else { EntryKind::File });
+            }
+            Ok(true)
+        })?;
+        Ok(listing)
+    }
+
+    /// Diff needs to distinguish redirected entries from ordinary directories and files.
+    pub fn diff_entries(&self, segments: &[String], limit: usize) -> io::Result<Vec<(String, bool, bool)>> {
+        let mut entries = Vec::new();
+        enumerate(self.open_relative(segments, true)?, |name, directory, redirect| {
+            let name = name.ok_or(io::ErrorKind::InvalidData)?;
+            if name == "." || name == ".." {
+                return Ok(true);
+            }
+            if entries.len() >= limit {
+                return Err(io::Error::other("This project exceeds the diff viewer’s traversal limit."));
+            }
+            if !super::valid_segment(&name) || name.ends_with([' ', '.']) {
+                return invalid();
+            }
+            entries.push((name, directory, redirect));
+            Ok(true)
+        })?;
+        Ok(entries)
     }
 }
 
@@ -131,7 +173,11 @@ fn open_child(parent: &File, name: &OsStr, directory: bool, list: bool) -> io::R
     let result = unsafe { NtCreateFile(&mut handle, access, &attrs, &mut status, null(), 0, SHARE,
         FILE_OPEN, options, null(), 0) };
     if result < 0 || handle.is_null() || handle == INVALID_HANDLE_VALUE {
-        return invalid();
+        return if matches!(result, NAME_NOT_FOUND | PATH_NOT_FOUND) {
+            Err(io::ErrorKind::NotFound.into())
+        } else {
+            invalid()
+        };
     }
     // SAFETY: NtCreateFile succeeded and transferred ownership of its handle.
     let file = unsafe { File::from_raw_handle(handle) };
@@ -139,11 +185,10 @@ fn open_child(parent: &File, name: &OsStr, directory: bool, list: bool) -> io::R
     Ok(file)
 }
 
-fn list(file: File, remaining: &mut usize) -> io::Result<Listing> {
+fn enumerate(file: File, mut visit: impl FnMut(Option<String>, bool, bool) -> io::Result<bool>) -> io::Result<()> {
     const NAME: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
     const NAME_LEN: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength);
     const ATTRS: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes);
-    let mut listing = Listing::default();
     // FILE_ID_BOTH_DIR_INFO requires 8-byte aligned storage.
     let mut buffer = [0u64; 2048];
     let size = size_of_val(&buffer);
@@ -152,16 +197,13 @@ fn list(file: File, remaining: &mut usize) -> io::Result<Listing> {
         if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileIdBothDirectoryInfo,
             buffer.as_mut_ptr().cast(), size as u32) } == 0 {
             let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(listing) } else { Err(error) };
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(()) } else { Err(error) };
         }
         // SAFETY: the buffer is initialized and may be read as bytes until the next system call.
         let mut entry = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size) };
         loop {
             if entry.len() < NAME {
                 return invalid();
-            }
-            if !listing.visit(remaining) {
-                return Ok(listing);
             }
             let field = |offset| u32::from_ne_bytes(entry[offset..offset + 4].try_into().unwrap());
             let next = field(0) as usize;
@@ -171,12 +213,10 @@ fn list(file: File, remaining: &mut usize) -> io::Result<Listing> {
             if length % 2 != 0 || NAME.checked_add(length).is_none_or(|end| end > limit) {
                 return invalid();
             }
-            if attrs & NOT_ORDINARY == 0 {
-                let units = entry[NAME..NAME + length].chunks_exact(2).map(|pair| u16::from_ne_bytes([pair[0], pair[1]]));
-                if let Ok(name) = char::decode_utf16(units).collect::<Result<String, _>>() {
-                    let kind = if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 { EntryKind::Directory } else { EntryKind::File };
-                    listing.add(&name, kind);
-                }
+            let units = entry[NAME..NAME + length].chunks_exact(2).map(|pair| u16::from_ne_bytes([pair[0], pair[1]]));
+            let name = char::decode_utf16(units).collect::<Result<String, _>>().ok();
+            if !visit(name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs & NOT_ORDINARY != 0)? {
+                return Ok(());
             }
             if next == 0 {
                 break;

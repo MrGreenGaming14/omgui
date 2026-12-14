@@ -55,7 +55,14 @@ test('project launches and tool roots stay tied to a canonical cwd across folder
       const b = await native.startSession(data, 'codex', station);
       assert.equal(await native.sessionProjectRoot(data, a), orchard);
       assert.equal(await native.sessionProjectRoot(data, a, true), orchard);
+      assert.equal(await native.sessionProjectRoot(data, a, undefined, orchardProject), orchard);
+      await assert.rejects(native.sessionProjectRoot(data, a, undefined, 'Station'), /no longer belongs/);
+      // A Recents row carries the project name; presenting it resolves the same checkout.
+      const rows = JSON.parse(await native.listSessions(data));
+      assert.equal(rows.find(row => row.id === a)?.project, orchardProject);
+      assert.equal(rows.find(row => row.id === b)?.project, null);
       await assert.rejects(native.sessionProjectRoot(data, b), /unavailable/);
+      await assert.rejects(native.sessionProjectRoot(data, b, undefined, orchardProject), /unavailable/);
       await assert.rejects(native.sessionProjectRoot(data, '../orchard'), /Invalid local session id/);
       await assert.rejects(native.startSession(data, 'codex', station, undefined, orchardProject), /uses .*orchard/);
       process.stdout.write(JSON.stringify({orchardProject, a, b}));
@@ -69,6 +76,9 @@ test('project launches and tool roots stay tied to a canonical cwd across folder
         error => /unavailable/.test(error.message) && error.message.includes(orchard));
       await assert.rejects(native.repairProjectFolder(data, orchardProject, station, replacement), /changed/);
       await assert.rejects(native.sessionProjectRoot(data, a), /unavailable/);
+      await assert.rejects(native.sessionProjectRoot(data, a, undefined, orchardProject), /unavailable/);
+      // The checkout a panel is showing is checked before its missing folder is.
+      await assert.rejects(native.sessionProjectRoot(data, a, undefined, 'Station'), /no longer belongs/);
       await symlink(station, orchard, 'dir');
       assert.deepEqual(await native.projectSessionFolder(data, orchardProject), {folder: orchard, available: false});
       await assert.rejects(native.startSession(data, 'codex', orchard, undefined, orchardProject), /unavailable/);
@@ -77,9 +87,13 @@ test('project launches and tool roots stay tied to a canonical cwd across folder
       const broad = await native.createProject(data, 'Broad workspace', root, '');
       await native.moveSession(data, b, broad);
       await assert.rejects(native.sessionProjectRoot(data, b), /no longer matches/);
+      await assert.rejects(native.sessionProjectRoot(data, b, undefined, broad), /no longer matches/);
+      await assert.rejects(native.sessionProjectRoot(data, b, undefined, orchardProject), /no longer belongs/);
       const stationProject = await native.createProject(data, 'Station', station, '');
       await native.moveSession(data, b, stationProject);
       assert.equal(await native.sessionProjectRoot(data, b), station);
+      assert.equal(await native.sessionProjectRoot(data, b, undefined, stationProject), station);
+      await assert.rejects(native.sessionProjectRoot(data, b, undefined, broad), /no longer belongs/);
       await assert.rejects(native.sessionProjectRoot(data, b, true), /unavailable/);
 
       assert.equal(await native.repairProjectFolder(data, orchardProject, orchard, replacement), replacement);
@@ -90,11 +104,16 @@ test('project launches and tool roots stay tied to a canonical cwd across folder
       const [orchardProject, a] = args;
       assert.deepEqual(await native.projectSessionFolder(data, orchardProject), {folder: replacement, available: true});
       await assert.rejects(native.sessionProjectRoot(data, a), /no longer matches/);
+      await assert.rejects(native.sessionProjectRoot(data, a, undefined, orchardProject), /no longer matches/);
       // The offline process asserts thread/start's cwd equals process.cwd().
       const repaired = await native.startSession(data, 'codex', replacement, undefined, orchardProject);
       assert.equal(JSON.parse(await native.transcript(data, repaired)).cwd, replacement);
       assert.equal(await native.sessionProjectRoot(data, repaired), replacement);
-      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === repaired)?.project, orchardProject);
+      const reopened = JSON.parse(await native.listSessions(data)).find(row => row.id === repaired);
+      assert.equal(reopened?.project, orchardProject);
+      // Reopening the chat from Recents presents that row's project and resolves the repaired checkout.
+      assert.equal(await native.sessionProjectRoot(data, repaired, undefined, reopened.project), replacement);
+      await assert.rejects(native.sessionProjectRoot(data, repaired, undefined, 'Station'), /no longer belongs/);
       process.stdout.write(repaired);
   `, orchardProject, a);
 

@@ -20,11 +20,11 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
-// Linux's Root also confines the Git diff snapshot in the addon. Elsewhere it stays private: on macOS
-// only the sandboxed helper reads through it.
-#[cfg(target_os = "linux")]
+// Linux's and Windows' Root also confine the Git diff snapshot in the addon. On macOS it stays
+// private: only the sandboxed helper reads through it.
+#[cfg(any(target_os = "linux", windows))]
 pub use platform::Root;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 use platform::Root;
 
 #[cfg(target_os = "macos")]

@@ -189,9 +189,11 @@ Use **Add tile → Peers** to run this node's peer endpoint and manage who can r
 
 Use **Add tile → Remote shell** for a login shell on a host already configured under remote hosts in the omp config (listed in **Configs → Tools & MCP**). The tile never starts a local shell: it opens the configured host over the SSH transport, shows the host key for you to trust or reject, and keeps the shell open across a renderer reload or a detached window. Enter one command line at a time, or use **Interrupt (Ctrl+C)** and **End input (Ctrl+D)**. Unconfigured or unreachable hosts report an error; there is no local fallback.
 
-From a project conversation, open **Files**, **Diff** or **Terminal** in the same menus. Files previews text without sending it to Chat. In Electron, hover over a truncated file or folder name, or move keyboard focus to its row with Tab, to see the full name before opening it. Diff shows the selected project’s working-tree changes. Terminal starts only after you request a shell and confirm its folder. Commands you submit run locally with your user permissions. Close the project tile to return to your draft.
+From a project conversation, open **Files**, **Diff** or **Terminal** in the same menus. Files previews text without sending it to Chat. In Electron, hover over a truncated file or folder name, or move keyboard focus to its row with Tab, to see the full name before opening it. Close the project tile to return to your draft.
 
-The project shell and diff viewer currently require Linux. The shell accepts one submitted line at a time (no full-screen terminal programs); the diff viewer needs local Git metadata inside the project, not a linked worktree. Files supports local Windows folders and Linux. Unsupported targets report an error rather than falling back to another folder.
+On Windows and Linux, **Diff** shows read-only changes in the selected chat’s registered folder. **Staged** compares the last commit with the index. **Unstaged** compares the index with the working files, so a file you edited again after staging appears in both groups. Git-detected renames show both names, binary changes show a label instead of line counts, and **Untracked** lists new paths without a patch. Choose **Refresh diff** after editing. You need Git on the app’s PATH and Git metadata inside the project, not a linked worktree. If the chat’s folder is missing or no longer matches its registration, Files and Diff report an error rather than opening another folder.
+
+The local **Terminal** requires Linux. It starts only after you request a shell and confirm its folder. Commands run locally with your user permissions, one submitted line at a time (no full-screen terminal programs).
 
 Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS.
 
