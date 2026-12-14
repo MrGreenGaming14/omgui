@@ -41,7 +41,7 @@ test('reopened local history only inspects verified rasters in its recorded work
     import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
     import {join} from 'node:path';
-    import {writeFile} from 'node:fs/promises';
+    import {writeFile, symlink, link} from 'node:fs/promises';
     const [addon, data, folder, root, id, fixtures, outside] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
   `;
@@ -57,6 +57,17 @@ test('reopened local history only inspects verified rasters in its recorded work
       assert.equal(JSON.parse(await native.transcript(data, id)).messages[0].text, ${JSON.stringify(orchard.prompt)});
       assert.equal(await native.probeSessionImage(data, id, join(root, outside)), 'disallowed');
       assert.equal((await native.readSessionImage(data, id, '../' + outside)) ?? null, null);
+      const preview = (kind, value) => native.surfacesPreview(data, id, kind, value);
+      const open = async file => JSON.parse(await native.surfacesOpenSessionFile(data, id, file));
+      const tabs = async () => JSON.parse(await native.surfacesSnapshot(data, id)).open;
+      assert.equal(await preview('url', 'https://example.invalid/'), null);
+      assert.equal((await tabs()).length, 0);
+      await symlink(join(root, outside), join(folder, 'link.webp'));
+      await link(join(root, outside), join(folder, 'linked.webp'));
+      for (const file of ['../' + outside, join(root, outside), 'link.webp', 'linked.webp']) {
+        assert.equal(await preview('file', file), null);
+        await assert.rejects(open(file));
+      }
       for (const {file, base64, format, width, height} of JSON.parse(fixtures)) {
         assert.equal(await native.probeSessionImage(data, id, file), 'missing');
         const absolute = join(folder, file);
@@ -66,7 +77,27 @@ test('reopened local history only inspects verified rasters in its recorded work
           const image = await native.readSessionImage(data, id, path);
           assert.deepEqual([image.format, image.width, image.height, image.bytes.toString('base64')], [format, width, height, base64]);
         }
+        const count = (await tabs()).length;
+        const card = await preview('file', file);
+        assert.deepEqual([card.width, card.height, card.data.readUInt32BE(0)], [width, height, 0x89504e47]);
+        assert.equal((await tabs()).length, count, 'rendering a preview does not open a tab');
+        const entry = await open(file);
+        assert.equal(entry.shared, false);
+        assert.equal((await open(absolute)).uri, entry.uri);
+        assert.equal((await tabs()).length, count + 1);
+        assert.equal((await preview('surface', entry.uri)).uri, entry.uri);
+        assert.equal(await native.surfacesPreview(data, 'other', 'surface', entry.uri), null);
+        await native.surfacesClose(data, id, entry.uri);
+        assert.equal(await preview('surface', entry.uri), null);
       }
+      // An agent may show a file outside the session folder by absolute path. Its
+      // card previews and focuses that tab; nothing else outside the folder opens.
+      const shown = JSON.parse(await native.surfacesOpenFile(data, id, join(root, outside)));
+      assert.equal((await preview('file', join(root, outside))).uri, shown.uri);
+      assert.equal((await open(join(root, outside))).uri, shown.uri);
+      assert.equal(await native.surfacesPreview(data, 'other', 'file', join(root, outside)).catch(() => null), null);
+      await native.surfacesClose(data, id, shown.uri);
+      await assert.rejects(open(join(root, outside)));
       await writeFile(join(folder, 'active.jpg'), '<svg xmlns="http://www.w3.org/2000/svg" onload="doNotRun()"/>');
       assert.equal(await native.probeSessionImage(data, id, 'active.jpg'), 'unsupported');
       assert.equal((await native.readSessionImage(data, id, 'active.jpg')) ?? null, null);

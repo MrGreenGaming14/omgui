@@ -310,6 +310,15 @@ impl SurfaceHub {
         Ok(self.register(Opened::new(Arc::new(document), Origin::Document, owner)))
     }
 
+    /// Opens a document from bytes the caller already read safely, with no path behind it: `name` is a
+    /// basename that only labels the surface and hints the format. It is never reloaded from disk and
+    /// each call is a new surface; deduplication is the caller's.
+    pub async fn open_document_bytes(&self, name: &str, bytes: Vec<u8>, owner: Option<String>) -> Result<Opened> {
+        let _admitted = self.admit(owner.as_deref())?;
+        let document = self.docs.open_bytes(name, bytes).await?;
+        Ok(self.register(Opened::new(Arc::new(document), Origin::Document, owner)))
+    }
+
     /// Re-reads a document, or reloads a browser page, after the file behind it changed.
     pub async fn reload(&self, uri: &SurfaceUri) -> Result<()> {
         let origin = self.open.locked().iter().find(|o| &o.info.uri == uri).map(|o| o.origin.clone());

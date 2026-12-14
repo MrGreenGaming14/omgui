@@ -3,6 +3,7 @@ import {
   parseSurfaceDocument,
   parseSurfaceEntry,
   parseSurfaceFrame,
+  parseSurfacePreview,
   parseSurfacesSnapshot,
   surfacesRequests,
 } from '../shared/surfaces';
@@ -15,6 +16,14 @@ interface NativeSurfaceFrame {
   mime: string;
   data?: Buffer | null;
   problem?: string | null;
+}
+
+interface NativeSurfacePreview {
+  data: Buffer;
+  width: number;
+  height: number;
+  pages: number;
+  uri?: string | null;
 }
 
 export interface SurfacesNative {
@@ -31,6 +40,8 @@ export interface SurfacesNative {
   surfacesInput(dataDir: string, session: string | null, uri: string, input: string): Promise<void>;
   surfacesDocument(dataDir: string, session: string | null, uri: string): Promise<string>;
   surfacesPage(dataDir: string, session: string | null, uri: string, version: number, page: number, scale: number): Promise<Buffer>;
+  surfacesPreview(dataDir: string, session: string, kind: string, value: string): Promise<NativeSurfacePreview | null | undefined>;
+  surfacesOpenSessionFile(dataDir: string, session: string, path: string): Promise<string>;
   surfacesLinkUrl(dataDir: string, session: string | null, uri: string, version: number, page: number, link: number):
     Promise<string | null | undefined>;
 }
@@ -68,6 +79,16 @@ export function registerSurfaces(handle: DesktopHandle, native: SurfacesNative, 
       choosing = false;
     }
   });
+
+  // A preview only reads: the native side decides which file or open surface the target may name.
+  handle(surfacesRequests.surfacesPreview, async (_window, session, target) => {
+    const preview = await native.surfacesPreview(dataDir, session, target.kind, target.value);
+    if (!preview) return null;
+    const data = new Uint8Array(preview.data.buffer, preview.data.byteOffset, preview.data.byteLength);
+    return parseSurfacePreview({...preview, data, uri: preview.uri ?? null});
+  });
+  handle(surfacesRequests.surfacesOpenSessionFile, async (_window, session, path) =>
+    parseSurfaceEntry(await native.surfacesOpenSessionFile(dataDir, session, path)));
 
   handle(surfacesRequests.surfacesConnect, async (_window, session, address, password) =>
     parseSurfaceEntry(await native.surfacesConnect(dataDir, session, address, password || null)));

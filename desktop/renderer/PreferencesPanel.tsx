@@ -24,9 +24,35 @@ const utf8 = new TextEncoder();
 const settingsFeed = remoteFeed(() => window.omgui.preferencesSettings(), 'focus');
 const rolesFeed = remoteFeed<RoleInventory | null>(previous => window.omgui.preferencesModelRoles(previous?.revision ?? null));
 let chosenProject: PreferencesProject | null = null;
+let appliedChatSize: number | undefined;
+let requestedChatSize: number | undefined;
+
+export async function stepChatTextSize(direction: 1 | -1): Promise<void> {
+  const current = requestedChatSize ?? appliedChatSize;
+  if (current === undefined) return;
+  const next = Math.min(CHAT_TEXT_SIZE_MAX, Math.max(CHAT_TEXT_SIZE_MIN, current + direction * CHAT_TEXT_SIZE_STEP));
+  if (next === current) return;
+  const saving = requestedChatSize !== undefined;
+  requestedChatSize = next;
+  if (saving) return;
+  try {
+    // Coalesce repeated presses while the host is saving without losing their requested size.
+    let size: number;
+    do {
+      size = requestedChatSize;
+      const started = settingsFeed.version;
+      const settings = await window.omgui.preferencesEditSetting({kind: 'chatTextSize', value: size});
+      if (!settings) return;
+      await settingsFeed.commit(started, settings);
+    } while (requestedChatSize !== size);
+  } finally {
+    requestedChatSize = undefined;
+  }
+}
 
 function applyPreferences(settings: PreferencesSettings) {
   const {reduceMotion, chatLineLength, chatTextSize} = settings;
+  appliedChatSize = chatTextSize;
   const root = document.documentElement;
   if (reduceMotion === null) delete root.dataset.omguiReduceMotion;
   else root.dataset.omguiReduceMotion = String(reduceMotion);
@@ -546,7 +572,7 @@ export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<Setting
               {size === CHAT_TEXT_SIZE_DEFAULT ? `${size}% (default)` : `${size}%`}
             </option>)}
           </select></label>
-          <Text as="p" id={textSizeHelpId} type="supporting">Scales chat and composer text in this app only.</Text>
+          <Text as="p" id={textSizeHelpId} type="supporting">Scales text and inline previews in Chat. Use Ctrl + or Ctrl − with Chat focused.</Text>
           <Actions><Button type="button" size="sm" variant="ghost" label="Reset text size"
             isDisabled={busy || value.chatTextSize === CHAT_TEXT_SIZE_DEFAULT}
             onClick={event => {

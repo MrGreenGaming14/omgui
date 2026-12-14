@@ -33,7 +33,7 @@ await Promise.all([
   build({
     ...browser,
     define: {...common.define, 'process.platform': '"win32"'},
-    entryPoints: {index: 'renderer/web/main.tsx'},
+    entryPoints: {index: 'renderer/web/main.tsx', 'composerGlow.worker': 'renderer/composerGlow.worker.ts'},
     outdir: 'dist/web',
   }),
 ]);

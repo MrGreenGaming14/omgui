@@ -80,6 +80,12 @@ test('each detached tile owns only its narrowed gesture actions', () => {
   }
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenLink'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesFrame'), false);
+  assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenSessionFile'), true);
+  assert.equal(allowsDetachedGesture('chat', 'surfacesOpenSessionFile'), true);
+  for (const action of ['surfacesOpenUrl', 'surfacesOpenFile', 'surfacesOpenAvailable', 'surfacesConnect', 'surfacesClose', 'surfacesPreview']) {
+    assert.equal(allowsDetachedGesture('chat', action), false, action);
+  }
+  assert.equal(allowsDetachedGesture('terminal', 'surfacesOpenSessionFile'), false);
   for (const tile of ['peers', 'screen.peers']) {
     assert.equal(allowsDetachedGesture(tile, 'peersRenewGrant'), true);
     assert.equal(allowsDetachedGesture(tile, 'peersAnswerRemoteDecision'), true);

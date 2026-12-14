@@ -41,7 +41,7 @@ const activationRequired: GestureReasons = {
 const gestureRequired: GestureReasons = {
   processManagerRustTrust: 'Changing Rust sharing trust requires a user gesture.',
   processManagerRustRevoke: 'Changing Rust sharing trust requires a user gesture.',
-  surfacesOpenUrl: surface, surfacesOpenFile: surface, surfacesConnect: surface, surfacesOpenAvailable: surface,
+  surfacesOpenUrl: surface, surfacesOpenFile: surface, surfacesOpenSessionFile: surface, surfacesConnect: surface, surfacesOpenAvailable: surface,
   surfacesClose: surface, surfacesSetCapture: surface, surfacesOpenLink: surface,
   toolsAddServer: tools, toolsImportSubmit: tools, toolsServerAction: tools, toolsSaveLimits: tools,
   sandboxSave: tools, sandboxRunApply: tools, toolsPluginRun: tools, toolsOpenAgyMarketplace: tools,

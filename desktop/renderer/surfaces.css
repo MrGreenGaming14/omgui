@@ -3,6 +3,10 @@
   overflow: hidden;
 }
 
+.surfaces-tile:not([data-document]) {
+  zoom: calc(var(--omgui-tile-zoom, 100) / 100);
+}
+
 .surfaces-strip {
   min-inline-size: 0;
   border-block-end: thin solid var(--color-border);

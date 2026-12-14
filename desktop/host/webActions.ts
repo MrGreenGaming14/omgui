@@ -31,6 +31,7 @@ const available = new Set<Request<unknown[]>>([
   features.surfacesSnapshot, features.surfacesOpenUrl, features.surfacesConnect,
   features.surfacesOpenAvailable, features.surfacesClose, features.surfacesSetCapture, features.surfacesFrame,
   features.surfacesRelease, features.surfacesInput, features.surfacesDocument, features.surfacesPage,
+  features.surfacesPreview, features.surfacesOpenSessionFile,
   features.processManagerSnapshot, features.toolsSnapshot, features.toolsAudit, features.toolsPlugins, features.toolsPluginDetails,
   features.sandboxSnapshot, features.sandboxRunDetail, features.updatesOverview, features.voiceAvailable,
   features.peersSnapshot, features.peersCheckPresence, features.peersOpenFolder, features.peersListFolder,

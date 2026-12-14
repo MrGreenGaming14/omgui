@@ -35,6 +35,8 @@ use tokio::task::AbortHandle;
 use crate::runtime::{Lease, blocking};
 use crate::{operation_error, validate_session_id};
 
+mod preview;
+
 const MAX_WAIT: Duration = Duration::from_secs(30);
 /// A picture nobody asked for in this long stops following its surface.
 const VIEWER_IDLE: Duration = Duration::from_secs(30);
@@ -85,6 +87,8 @@ struct Surfaces {
     viewers: Mutex<HashMap<SurfaceUri, Arc<Viewer>>>,
     files: Mutex<HashMap<SurfaceUri, File>>,
     papers: Mutex<HashMap<SurfaceUri, Arc<Paper>>>,
+    snapshots: Mutex<HashMap<SurfaceUri, preview::SnapshotFile>>,
+    snapshot_open: tokio::sync::Mutex<()>,
     pump: OnceLock<AbortHandle>,
     mcp: OnceLock<AbortHandle>,
     closed: AtomicBool,
@@ -378,6 +382,8 @@ impl Surfaces {
             viewers: Mutex::default(),
             files: Mutex::default(),
             papers: Mutex::default(),
+            snapshots: Mutex::default(),
+            snapshot_open: tokio::sync::Mutex::new(()),
             pump: OnceLock::new(),
             mcp: OnceLock::new(),
             closed: AtomicBool::new(false),
@@ -432,6 +438,7 @@ impl Surfaces {
         self.viewers.locked().retain(|uri, _| is_open(uri));
         self.files.locked().retain(|uri, _| is_open(uri));
         self.papers.locked().retain(|uri, _| is_open(uri));
+        self.snapshots.locked().retain(|uri, _| is_open(uri));
     }
 
     /// The surface, if it is open and the session may see it.

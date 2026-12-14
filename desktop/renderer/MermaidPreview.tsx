@@ -58,7 +58,8 @@ export function MermaidPreview({source}: {source: string}) {
         isScrollable={ready} tabIndex={ready ? 0 : undefined}
         style={expanded ? {contain: 'inline-size'} : {display: 'none'}}>
         {preview && <Text type="supporting" role="status">{statusText[preview.status]}</Text>}
-        {ready && <img src={preview.src} alt="Mermaid diagram" style={{display: 'block', maxWidth: 'none', height: 'auto'}}
+        {ready && <img src={preview.src} alt="Mermaid diagram"
+          style={{display: 'block', maxWidth: 'none', height: 'auto', zoom: 'var(--omgui-chat-preview-scale, 1)'}}
           onError={() => setPreview(current => current === preview ? {status: 'failed'} : current)} />}
       </VStack>
     </VStack>

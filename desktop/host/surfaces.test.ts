@@ -68,3 +68,42 @@ test('frames and pages reach the renderer as bytes, input as validated JSON, and
   await call('surfacesConnect', null, ' localhost:5900 ', '');
   assert.deepEqual(surfacesConnect.mock.calls[0]!.arguments, ['/data', null, 'localhost:5900', null]);
 });
+
+const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+
+test('previews pass the checked target to the host without opening anything and return only a valid thumbnail', async () => {
+  let reply: unknown = {data: png, width: 9_000, height: 700, pages: 2, uri: null};
+  const surfacesPreview = mock.fn(async (_dir: string, _session: string, _kind: string, _value: string) => reply as never);
+  const surfacesOpenFile = mock.fn(async () => entry);
+  const {call} = setup({surfacesPreview, surfacesOpenFile}, async () => assert.fail('A preview never asks for a file'));
+
+  const preview = await call('surfacesPreview', 'local-session', {kind: 'file', value: 'out/a.pdf'}) as {data: Uint8Array; width: number; pages: number; uri: unknown};
+  assert.deepEqual(surfacesPreview.mock.calls[0]!.arguments, ['/data', 'local-session', 'file', 'out/a.pdf']);
+  assert.deepEqual([...preview.data], [...png]);
+  assert.deepEqual([preview.width, preview.pages, preview.uri], [9_000, 2, null]);
+
+  reply = {data: png, width: 1, height: 1, pages: 0, uri: 'surface://docs/1'};
+  assert.equal((await call('surfacesPreview', 'local-session', {kind: 'surface', value: 'surface://docs/1'}) as {uri: string}).uri, 'surface://docs/1');
+  reply = null;
+  assert.equal(await call('surfacesPreview', 'local-session', {kind: 'url', value: 'https://example.com'}), null);
+  reply = {data: Buffer.from('not a picture'), width: 1, height: 1, pages: 0};
+  await assert.rejects(call('surfacesPreview', 'local-session', {kind: 'file', value: 'a.png'}), /Invalid surface preview/);
+
+  const calls = surfacesPreview.mock.callCount();
+  await assert.rejects(call('surfacesPreview', null, {kind: 'file', value: 'a.png'}), /Invalid session ID/);
+  await assert.rejects(call('surfacesPreview', 'local-session', {kind: 'file', value: '../a.png'}), /Invalid file path/);
+  await assert.rejects(call('surfacesPreview', 'local-session', {kind: 'url', value: 'file:///etc/passwd'}), /Only http and https/);
+  assert.equal(surfacesPreview.mock.callCount(), calls);
+  assert.equal(surfacesOpenFile.mock.callCount(), 0);
+});
+
+test('session files open by their checked path and the answer must be a surface entry', async () => {
+  const surfacesOpenSessionFile = mock.fn(async (_dir: string, _session: string, _path: string) => entry);
+  const {call} = setup({surfacesOpenSessionFile}, async () => assert.fail('A session file needs no dialog'));
+
+  assert.equal((await call('surfacesOpenSessionFile', 'local-session', './out/a.pdf') as {uri: string}).uri, 'surface://docs/1');
+  assert.deepEqual(surfacesOpenSessionFile.mock.calls[0]!.arguments, ['/data', 'local-session', './out/a.pdf']);
+  await assert.rejects(call('surfacesOpenSessionFile', 'local-session', '/tmp/../etc/passwd'), /Invalid file path/);
+  await assert.rejects(call('surfacesOpenSessionFile', null, 'a.pdf'), /Invalid session ID/);
+  assert.equal(surfacesOpenSessionFile.mock.callCount(), 1);
+});

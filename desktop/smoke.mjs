@@ -658,6 +658,7 @@ function inPage(action, args) {
   const nav = [...document.querySelectorAll(':is(nav, [role="navigation"])[aria-label="Sessions"]')].find(visible);
   const notes = [...document.querySelectorAll('section[aria-label="Project notes"]')].find(visible);
   const dialog = document.querySelector('dialog[open][aria-label="Sessions"]');
+  const attachmentDialog = document.querySelector('dialog[open][aria-label="Attach files"]');
   const notesCloseDialog = document.querySelector('dialog[open][aria-label="Unsaved project notes"]');
   const projectDialog = document.querySelector('dialog[open][aria-label="Projects"]');
   const settings = document.querySelector('dialog[open][aria-label="Settings"]');
@@ -702,7 +703,7 @@ function inPage(action, args) {
     const y = Math.round(rect.top + rect.height / 2);
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
-  return action({author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
+  return action({attachmentDialog, author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
     notes, notesCloseDialog, paneFor, paneIds, paneRect, point, projectDialog, ready, resetDialog, sessionPicker, settings, settingsField, tabFor, tileCatalog,
     transcript, userTileFor, visible}, ...args);
 }
@@ -2772,8 +2773,18 @@ function runInElectron() {
         contents.focus();
         window.setContentSize(1280, 800);
         await selectSession(contents, orchard, station, {expected: localImageTurn.heading});
-        return exerciseLocalImages(contents, join(root, 'orchard'), theme => { nativeTheme.themeSource = theme; },
-          {clickButton, chooseByKeyboard, expectPage, pressKey, screenshot});
+        return exerciseLocalImages(contents, join(root, 'orchard'), theme => { nativeTheme.themeSource = theme; }, {
+          clickButton, clickTab, chooseByKeyboard, expectPage, focusButtonByKeyboard, mouseClick, pressKey, screenshot,
+          resize: (w, h) => window.setContentSize(w, h),
+          async detachSidebar() {
+            await clickButton(contents, 'Open in a window', {pane: 'sidebar'});
+            const detached = await waitFor(() => BrowserWindow.getAllWindows().find(candidate => candidate !== window),
+              () => 'Sidebar did not open in a native Electron window');
+            detached.focus();
+            detached.webContents.focus();
+            return detached.webContents;
+          },
+        });
       }
       if (usageOnly) {
         const contents = window.webContents;

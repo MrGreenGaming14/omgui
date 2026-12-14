@@ -51,6 +51,7 @@ import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
 import {webActions} from './webActions';
 import {WebServer, type WebNative} from './webServer';
+import {WebServing} from './webServing';
 import {features} from '../shared/features';
 
 interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
@@ -240,7 +241,7 @@ async function start(): Promise<void> {
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
-    "surfacesLinkUrl",
+    "surfacesLinkUrl", "surfacesOpenSessionFile", "surfacesPreview",
     ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
     ...TOOLS_NATIVE_EXPORTS,
   ] as const) {
@@ -292,12 +293,13 @@ async function start(): Promise<void> {
   });
   actions.register(requests.copyFullOutput, async (_, session, call) => (await native.readFullOutput(dataDir, session, call)) ?? null);
   actions.register(features.themeRead, async (_, ...args) => JSON.parse(await native.themeRead(dataDir, ...args)));
+  function webChanged() {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('web:changed');
+  }
   const web = new WebServer(native, dataDir, join(__dirname, 'web'), {
     invoke: actions.invoke,
     release: actions.release,
-    changed() {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('web:changed');
-    },
+    changed: webChanged,
     async confirm(label, code, signal) {
       const window = hostWindow();
       window.show();
@@ -309,6 +311,8 @@ async function start(): Promise<void> {
       return response === 1 && !signal.aborted && window === mainWindow && quitState === 'running';
     },
   });
+  // Restoring the saved choice waits for Tailscale in the background, never for this window.
+  const serving = new WebServing(web, dataDir, webChanged);
   let notificationFailed = false;
   function reportNotificationFailure(error: unknown) {
     if (notificationFailed) return;
@@ -358,7 +362,7 @@ async function start(): Promise<void> {
     sessionChanges.stop();
     void (async () => {
       try {
-        await web.setEnabled(false).catch(error => console.warn('Unable to stop web access:', error));
+        await serving.shutdown().catch(error => console.warn('Unable to stop web access:', error));
         await saved;
         await shutdown?.(dataDir);
       } catch (error) {
@@ -394,17 +398,18 @@ async function start(): Promise<void> {
   }
   ipcMain.handle('web:state', event => {
     requireMainWindow(event);
-    return web.state();
+    return serving.state();
   });
   ipcMain.handle('web:enable', (event, enabled: unknown) => {
     requireMainWindow(event);
     if (typeof enabled !== 'boolean') throw new TypeError('Invalid web app setting.');
-    return web.setEnabled(enabled);
+    return serving.setEnabled(enabled);
   });
-  ipcMain.handle('web:revoke', (event, id: unknown) => {
+  ipcMain.handle('web:revoke', async (event, id: unknown) => {
     requireMainWindow(event);
     if (typeof id !== 'string') throw new TypeError('Invalid device.');
-    return web.revoke(id);
+    await web.revoke(id);
+    return serving.state();
   });
   ipcMain.handle('web:copy', event => {
     requireMainWindow(event);
@@ -434,10 +439,8 @@ async function start(): Promise<void> {
     ipcMain.handle(request.channel, async (event, ...args: unknown[]) => {
       const window = requireMainWindow(event);
       const parsed = request.parse(args);
-      if (resetsNetwork.has(request)) {
-        await web.setEnabled(false);
-        requireMainWindow(event);
-      }
+      // Tailscale changes stop serving for their duration without changing the saved choice.
+      if (resetsNetwork.has(request)) return serving.pauseFor(async () => execute(requireMainWindow(event), ...parsed));
       return execute(window, ...parsed);
     });
   };
@@ -511,6 +514,7 @@ async function start(): Promise<void> {
   // Start the peer node at launch so peers can reach
   // what this node shares before anyone opens a Peers tile.
   void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
+  serving.restore();
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.

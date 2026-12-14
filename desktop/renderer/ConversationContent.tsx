@@ -16,6 +16,9 @@ import {parseTranscriptFileLink} from '../shared/transcriptFileLink';
 import {FullOutputAction} from './FullOutputAction';
 import {ImageInspector} from './ImageInspector';
 import {MermaidPreview} from './MermaidPreview';
+import {groupPreviews, isSettledPreview, mayGroupPreviews, type PreviewItem} from './previewGalleryModel';
+import {SurfaceReference} from './SurfacePreviews';
+import {surfaceTarget} from './surfaceTarget';
 import {ProjectFileLink} from './ProjectFileLink';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
@@ -75,8 +78,9 @@ function ImageReference({session, target, description}: {session: string; target
 
   if (status === 'ready') {
     return <Text as="span" type="inherit" ref={control}>
-      <ImageInspector label={`Open ${label}`} alt={description || name}
-        load={() => window.omgui.readSessionImage(session, target)} />
+      <SurfaceReference session={session} target={{kind: 'file', value: path}} description={description}
+        fallback={<ImageInspector label={`Open ${label}`} alt={description || name}
+          load={() => window.omgui.readSessionImage(session, target)} />} />
     </Text>;
   }
   return <>
@@ -152,6 +156,14 @@ const markdownComponents: MarkdownComponents = {
   math: TranscriptMath,
   link: function Link({href, children}) {
     const session = useContext(SessionContext);
+    if (session && !containsImage(children)) {
+      const target = surfaceTarget(href);
+      if (target) {
+        const path = target.kind === 'file' && parseTranscriptFileLink(href);
+        return <SurfaceReference key={`${session}\0${href}`} session={session} target={target} description={textLabel(children).trim()}
+          fallback={path ? <ProjectFileLink session={session} path={path}>{children}</ProjectFileLink> : children} />;
+      }
+    }
     if (session && isRasterLink(href)) {
       return <ImageReference key={`${session}\0${href}`} session={session} target={href} description={textLabel(children).trim()} />;
     }
@@ -166,11 +178,42 @@ const markdownComponents: MarkdownComponents = {
   },
   image: function Image({src, alt}) {
     const session = useContext(SessionContext);
+    const target = surfaceTarget(src);
+    if (session && target && target.kind !== 'url') {
+      return <SurfaceReference key={`${session}\0${src}`} session={session} target={target} description={alt}
+        fallback={<ImageReference session={session} target={src} description={alt} />} />;
+    }
     return session
       ? <ImageReference key={`${session}\0${src}`} session={session} target={src} description={alt} />
       : <Text type="inherit">{alt ? `[Image: ${alt}]` : '[Image]'}</Text>;
   },
 };
+
+type Gallery = MarkdownExtensionNode<'surfaces', 'gallery', PreviewItem[], 'block'>;
+
+// Collect runs of adjacent blocks made entirely of previews and separators,
+// whether one paragraph or several. Prose, headings, lists, nested links,
+// code, footnotes and ordinary or remote links retain Astryx's rendering.
+const galleries = [createMarkdownPlugin<'surfaces', Gallery>({
+  name: 'surfaces', apiVersion: 1,
+  transform(document) {
+    const children = groupPreviews(document.children, navigator.platform.startsWith('Win'),
+      (data): Gallery => ({type: 'extension', plugin: 'surfaces', name: 'gallery', display: 'block', data}));
+    return children ? {...document, children} : document;
+  },
+  renderers: {gallery: {
+    render: ({node}) => {
+      const Image = markdownComponents.image!;
+      const Link = markdownComponents.link!;
+      return <Text as="span" type="inherit" className="surface-preview-gallery">
+        {node.data.map(({url, label, image}, index) => <Text as="span" type="inherit" className="surface-preview-item" key={`${index}:${url}`}>
+          {image ? <Image src={url} alt={label} /> : <Link href={url}>{label}</Link>}
+        </Text>)}
+      </Text>;
+    },
+    toText: node => node.data.map(item => item.label).join('\n'),
+  }},
+})];
 
 type MermaidFence = MarkdownExtensionNode<'mermaid', 'diagram', string, 'block'>;
 
@@ -240,10 +283,22 @@ const footnotePlugins = [createTranscriptFootnotes({
   },
 })] as const;
 const footnoteAndMermaidPlugins = [...footnotePlugins, ...mermaidPlugins];
+const galleryMermaid = [...galleries, ...mermaidPlugins];
+const galleryNotes = [...galleries, ...footnotePlugins];
+const galleryBoth = [...galleries, ...footnoteAndMermaidPlugins];
+function messagePlugins(text: string, session: boolean, notes = false) {
+  const mermaid = mermaidFence.test(text);
+  // Without a session nothing previews, so text-only rendering stays ungrouped.
+  if (session && mayGroupPreviews(text)) {
+    return notes ? (mermaid ? galleryBoth : galleryNotes) : (mermaid ? galleryMermaid : galleries);
+  }
+  return notes ? (mermaid ? footnoteAndMermaidPlugins : footnotePlugins) : (mermaid ? mermaidPlugins : undefined);
+}
 
 const MarkdownSection = memo(function MarkdownSection({text}: {text: string}) {
+  const session = Boolean(useContext(SessionContext));
   return <Markdown headingLevelStart={4} components={markdownComponents}
-    plugins={mermaidFence.test(text) ? mermaidPlugins : undefined}>{text}</Markdown>;
+    plugins={messagePlugins(text, session)}>{text}</Markdown>;
 });
 
 // The Markdown component's animated reveal starts at character zero, even
@@ -255,12 +310,15 @@ function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}
   const sections = useMemo(() => {
     parseMarkdownIncremental(completeLines, parser, {math: true, sourceRanges: true});
     const settled = parser.settledBlocks;
+    const windows = navigator.platform.startsWith('Win');
     const parts: ReactNode[] = [];
     let start = 0;
     // Leave the last block with the tail: consecutive list items may merge.
     for (let i = 1; i < settled.length; i++) {
       const end = settled[i].range?.start;
       if (end === undefined || end - start < 1024) continue;
+      // Adjacent previews share one gallery, so keep them in one section.
+      if (isSettledPreview(settled[i - 1], windows) && isSettledPreview(settled[i], windows)) continue;
       parts.push(<MarkdownSection key={start} text={completeLines.slice(start, end)} />);
       start = end;
     }
@@ -277,8 +335,7 @@ function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}
 function AssistantMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
   const scope = useId();
   const footnotes = text.includes('[^');
-  const mermaid = mermaidFence.test(text);
-  const plugins = footnotes ? (mermaid ? footnoteAndMermaidPlugins : footnotePlugins) : (mermaid ? mermaidPlugins : undefined);
+  const plugins = messagePlugins(text, Boolean(sessionId), footnotes);
   return <SessionContext.Provider value={sessionId}>
     <FootnoteScopeContext.Provider value={scope}>
       <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="" plugins={plugins}>

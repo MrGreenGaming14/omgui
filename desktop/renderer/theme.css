@@ -92,6 +92,7 @@
   --omgui-chat-heading-6-size: var(--text-heading-6-size);
 }
 .chat-layout .astryx-chat-message-list {
+  --omgui-chat-preview-scale: var(--omgui-chat-text-scale, 1);
   --text-body-size: calc(var(--omgui-chat-body-size) * var(--omgui-chat-text-scale, 1));
   --text-supporting-size: calc(var(--omgui-chat-supporting-size) * var(--omgui-chat-text-scale, 1));
   --text-code-size: calc(var(--omgui-chat-code-size) * var(--omgui-chat-text-scale, 1));

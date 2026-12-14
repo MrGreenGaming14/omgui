@@ -623,6 +623,23 @@ body,
   object-fit: contain;
 }
 
+.composer-image-file {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.composer-image-file:not([data-preview]) {
+  display: contents;
+}
+
+.composer-image-file .composer-image-preview {
+  inline-size: min(100%, calc(7 * var(--spacing-4)));
+}
+
+.conversation .composer-image-preview {
+  block-size: calc(2 * var(--spacing-6) * var(--omgui-chat-text-scale, 1));
+}
+
 .sent-image-border {
   max-inline-size: 100%;
   min-inline-size: 0;
@@ -638,17 +655,17 @@ body,
 
 .sent-image-preview {
   display: block;
-  inline-size: 18rem;
+  inline-size: calc(18rem * var(--omgui-chat-preview-scale, 1));
   max-inline-size: 100%;
-  block-size: 11rem;
+  block-size: calc(11rem * var(--omgui-chat-preview-scale, 1));
   object-fit: contain;
   border-radius: var(--radius-inner);
   background: var(--color-background-body);
 }
 
 .sent-images:has(> :nth-child(2)) .sent-image-preview {
-  inline-size: 14rem;
-  block-size: 9rem;
+  inline-size: calc(14rem * var(--omgui-chat-preview-scale, 1));
+  block-size: calc(9rem * var(--omgui-chat-preview-scale, 1));
 }
 
 .chat-empty {

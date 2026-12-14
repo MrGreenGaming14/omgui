@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
 import {extname, join} from 'node:path';
 import type {SessionChangesMessage} from '../shared/ipc';
-import type {WebState} from '../shared/webAccess';
+import type {WebServerState} from '../shared/webAccess';
 import {decodeWire, encodeWire} from '../shared/webWire';
 
 export interface WebNative {
@@ -19,11 +19,14 @@ interface WebHost {
   release(client: object): void;
 }
 
-type Grant = WebState['devices'][number] & {digest: string; origin: string; expires: number};
+type Grant = WebServerState['devices'][number] & {digest: string; origin: string; expires: number};
 type Client = {grant: Grant; streams: Set<ServerResponse>; pending?: {code: string; abort: AbortController}};
 const cookie = '__Host-omgui';
 const lifetime = 30 * 24 * 60 * 60;
 const maxBody = 65 * 1024 * 1024;
+const heartbeat = 10_000;
+const maxStalls = 3;
+const maxStreams = 12;
 const contentTypes = new Map(Object.entries({
   '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json',
   '.png': 'image/png', '.ico': 'image/x-icon', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff',
@@ -51,12 +54,15 @@ export class WebServer {
   private saving = Promise.resolve();
   private transition = Promise.resolve();
   private pendingBytes = 0;
+  private pulse?: ReturnType<typeof setInterval>;
+  private streams = 0;
+  private readonly stalls = new WeakMap<ServerResponse, number>();
 
   constructor(private readonly native: WebNative, private readonly dataDir: string, private readonly assets: string, private readonly host: WebHost) {
     this.store = join(dataDir, 'web-browsers.json');
   }
 
-  state(): WebState {
+  state(): WebServerState {
     const devices = [];
     for (const {grant, pending} of this.devices.values()) {
       if (!pending && grant.expires > Date.now()) devices.push({id: grant.id, label: grant.label, lastSeen: grant.lastSeen});
@@ -152,6 +158,8 @@ export class WebServer {
 
   private async stop() {
     this.origin = null;
+    clearInterval(this.pulse);
+    this.pulse = undefined;
     const server = this.server;
     this.server = undefined;
     for (const client of this.devices.values()) this.close(client, client.pending ? 'denied' : undefined);
@@ -160,6 +168,25 @@ export class WebServer {
       server?.closeAllConnections();
     });
     this.host.changed();
+  }
+
+  private beat() {
+    for (const client of this.devices.values()) {
+      if (!client.pending && client.grant.expires <= Date.now()) {
+        this.close(client, 'revoked');
+        continue;
+      }
+      for (const stream of client.streams) {
+        if (!stream.writableNeedDrain) {
+          this.stalls.delete(stream);
+          event(stream, 'heartbeat');
+          continue;
+        }
+        const stalls = (this.stalls.get(stream) ?? 0) + 1;
+        if (stalls >= maxStalls) stream.destroy();
+        else this.stalls.set(stream, stalls);
+      }
+    }
   }
 
   workspaceChanged() {
@@ -229,16 +256,23 @@ export class WebServer {
       return json({approved: !client.pending, code: client.pending?.code});
     }
     if (req.method === 'GET' && path === '/events') {
+      if (client && client.streams.size >= maxStreams) return res.writeHead(503, {'Retry-After': '10'}).end();
       res.writeHead(200, {'Content-Type': 'text/event-stream'});
-      if (!client || client.streams.size >= 12) {
+      if (!client) {
         event(res, 'revoked');
         return res.end();
       }
       client.streams.add(res);
+      this.streams++;
+      this.pulse ??= setInterval(() => this.beat(), heartbeat);
       const active = client;
       res.once('close', () => {
         active.streams.delete(res);
         if (!active.streams.size && this.devices.get(active.grant.digest) === active) this.host.release(active);
+        if (!--this.streams) {
+          clearInterval(this.pulse);
+          this.pulse = undefined;
+        }
       });
       event(res, client.pending ? 'pending' : 'approved');
       return;

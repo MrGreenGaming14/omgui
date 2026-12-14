@@ -52,14 +52,14 @@ export function AttachFiles({isNonlocal = false, insert, mention}: {
           maxFiles={MAX_PROMPT_FILES}
           isDisabled={isNonlocal || busy}
           disabledMessage={isNonlocal ? 'File attachments are only supported in local sessions.' : undefined}
-          description="Supports PNG images, .txt and UTF-8 code (including extensionless), .ppt, .pptx, .docx, .xlsx, .pdf, and other local files."
+          description="Supports images, .txt and UTF-8 code (including extensionless), Office documents, PDF, and other local files."
           onChange={value => {
             setError(undefined);
             setFiles(Array.isArray(value) ? value : value ? [value] : []);
           }}
         />
         <Text type="supporting" color="secondary">
-          PNG images preview inline. Text and code files are included inline within limits; documents and other binary files (.ppt, .pptx, .docx, .xlsx, .pdf) are staged as local file references that the harness can read using its tools and permissions.
+          Images preview inline when supported. Text and code are included inline within limits; documents and other binary files are staged as local file references.
         </Text>
         <HStack gap={2} hAlign="end">
           <Button label="Cancel" variant="secondary" size="sm" onClick={() => setOpen(false)} />

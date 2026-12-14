@@ -45,7 +45,9 @@ import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
 import {ProcessManagerTile} from './ProcessManagerTile';
 import {SurfacesTile} from './SurfacesTile';
-import {MobileNav} from './MobileNav';
+import {MobileInbox} from './MobileNav';
+import {ChatSurfaces} from './SurfacePreviews';
+import {useCompact, useTabletSidebar} from './responsive';
 import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
 import {PeersTile} from './PeersPanel';
@@ -81,18 +83,6 @@ const manageTilesIcon = (
   </svg>
 );
 
-function useCompact() {
-  // The native chat-first cutoff is the sidebar width plus 80% of the composer width.
-  const [media] = useState(() => matchMedia('(width < 52rem)'));
-  const [compact, setCompact] = useState(media.matches);
-  useEffect(() => {
-    const change = () => setCompact(media.matches);
-    media.addEventListener('change', change);
-    return () => media.removeEventListener('change', change);
-  }, [media]);
-  return compact;
-}
-
 const projectPanels = {files: FilesPanel, terminal: TerminalPanel, diff: DiffPanel};
 
 function ProjectTool({tile, active, detached, projectsRevision}: {
@@ -110,6 +100,9 @@ type WorkspacePage = {name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageS
 
 export function Workspace() {
   const compact = useCompact();
+  const mobileWeb = compact && !window.omgui.webAccess;
+  const tabletSidebar = useTabletSidebar();
+  const phone = mobileWeb && !tabletSidebar;
   const busyMessageMode = useDesktopPreferences();
   const notesCloseRequest = useRef<((id: number) => void) | null>(null);
   useLayoutEffect(() => window.omgui.onNotesCloseRequested(id => {
@@ -329,8 +322,8 @@ export function Workspace() {
 
   const select = useCallback((session: SessionKey, project?: string) => {
     activateSession(session, project);
-    focusEditor();
-  }, [activateSession, focusEditor]);
+    if (!mobileWeb) focusEditor();
+  }, [activateSession, focusEditor, mobileWeb]);
 
   const refreshHistory = useCallback(() => { void refresh({background: true}); }, [refresh]);
   const newSession = useCallback(() => select(null), [select]);
@@ -382,8 +375,9 @@ export function Workspace() {
   }, [history.status, harnessRequest]);
 
   useEffect(() => {
-    if (!compact) setPicker(false);
-  }, [compact]);
+    if (!compact || tabletSidebar) setPicker(false);
+    if (!mobileWeb) setInboxOpen(false);
+  }, [compact, mobileWeb, tabletSidebar]);
 
   const historyRows = history.status === 'loading' ? noRows : history.rows ?? noRows;
   const rows = useMemo(() => created && !historyRows.some(row => row.id === created.id)
@@ -430,13 +424,23 @@ export function Workspace() {
   }, [groups, searching, expanded, id, projectPins, selectedProject]);
 
   const showPicker = useCallback(() => setPicker(true), []);
-  const mobileWeb = compact && !window.omgui.webAccess;
   const inbox = useMemo(() => mobileWeb ? historyRows.filter(row => row.waiting) : noRows, [mobileWeb, historyRows]);
 
-  const otherDialogOpen = Boolean(picker || projectsOpen || inboxOpen || tileAuthor || shortcutsOpen || templateName !== undefined);
+  const [surfaceRequest, setSurfaceRequest] = useState<{session: string; uri: string; overlay: boolean}>();
+  const [visibleSurface, setVisibleSurface] = useState<string | null>(null);
+  const request = surfaceRequest?.session === id ? surfaceRequest : undefined;
+  const otherDialogOpen = Boolean(request?.overlay || picker || projectsOpen || inboxOpen || tileAuthor || shortcutsOpen || templateName !== undefined);
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
   const workbench = useRef<TileWorkbenchCommands>(null);
+  useEffect(() => { setSurfaceRequest(undefined); }, [id]);
+  const chatSurfaces = useMemo(() => ({
+    session: id, active: visibleSurface,
+    reveal(session: string, uri: string) {
+      if (selection.current !== session) return;
+      setSurfaceRequest({session, uri, overlay: !workbench.current?.openSurfaces()});
+    },
+  }), [id, visibleSurface]);
   const activitySessions = useMemo(() => visibleRows.map(row => ({
     id: row.id, title: sessionTitle(row), harness: row.harness ?? '',
   })), [visibleRows]);
@@ -483,8 +487,8 @@ export function Workspace() {
         });
         break;
       case 'sidebar.search':
-        if (compact) showPicker();
-        else setRevealSidebarRequest(request => request + 1);
+        if (!compact) setRevealSidebarRequest(request => request + 1);
+        else if (!tabletSidebar) showPicker();
         setSearchFocusRequest(request => request + 1);
         break;
       case 'keymap.show':
@@ -499,7 +503,7 @@ export function Workspace() {
         return destination;
       }
     }
-  }, [changePage, compact, focusEditor, id, rows, sections, select, showPicker]);
+  }, [changePage, compact, focusEditor, id, rows, sections, select, showPicker, tabletSidebar]);
 
   const actionHost = useRef(createActionHost);
   actionHost.current = createActionHost;
@@ -681,7 +685,7 @@ export function Workspace() {
     if (id) void send(id, drafts.getSnapshot(id).draft, mode, turn);
   }, [id, drafts, send]);
   const sendBlocked = useCallback((reason?: string) => operations.blocked(id, reason), [id, operations]);
-  const reconnect = useCallback(() => { if (id) void control(id, 'reconnect'); }, [id, control]);
+  const reconnect = useCallback(async () => Boolean(id && await control(id, 'reconnect') === true), [id, control]);
   const interrupt = useCallback(() => { if (id) void control(id, 'interrupt'); }, [id, control]);
   const answer = useCallback(async (decision: string, values: string[], reason: string) => {
     if (!id) return;
@@ -751,6 +755,10 @@ export function Workspace() {
     onRetry: refreshHistory,
     onOpenPage: openPage,
   };
+  const mobileTools = useMemo(() => ({
+    waiting: inbox.length,
+    onInbox: () => setInboxOpen(true),
+  }), [inbox.length]);
 
   const conversationOptions = {
     id,
@@ -788,14 +796,18 @@ export function Workspace() {
       onClick={event => workbench.current?.openCommandPalette(event.currentTarget.ownerDocument)} />,
     composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
     topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,
-    compactNav: compact && (
+    mobileActions: mobileWeb ? {openPage, openRules, manageTiles: () => showTileAuthor(),
+      openCommands: () => workbench.current?.openCommandPalette(document)} : undefined,
+    compactNav: mobileWeb ? phone && (
+      <Button label="Sessions" aria-haspopup="dialog" aria-expanded={picker} isIconOnly variant="ghost"
+        className={inbox.length ? 'mobile-sessions-pending' : undefined}
+        aria-description={inbox.length ? `Inbox: ${inbox.length} waiting` : undefined}
+        icon={<Icon icon="menu" />} onClick={showPicker} />
+    ) : compact && (
       <HStack className="compact-navigation" gap={1} vAlign="center">
-        {!mobileWeb && <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />}
+        <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
         <Button label="Manage tiles" tooltip="Manage tiles" size="sm" variant="ghost" isIconOnly
           icon={manageTilesIcon} onClick={() => showTileAuthor()} />
-        <Dialog ref={sessionsPicker} aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
-          <Sidebar {...sidebarProps} onClose={closePicker} />
-        </Dialog>
       </HStack>
     ),
     compactNew: compact && (
@@ -826,7 +838,8 @@ export function Workspace() {
     terminal: view => view.shown && projectTool('terminal')(view),
     diff: projectTool('diff'),
     'process-manager': ({shown, detached}) => <ProcessManagerTile isVisible={shown} isDetached={detached} />,
-    surfaces: ({shown, detached}) => <SurfacesTile sessionId={id} isVisible={shown} isDetached={detached} />,
+    surfaces: ({shown, detached}) => <SurfacesTile sessionId={id} isVisible={shown} isDetached={detached}
+      request={request?.overlay ? undefined : request} onActive={setVisibleSurface} />,
     usage: () => <section className="standalone-usage" aria-label="Usage"><UsagePanel session={id} revision={operation?.revision} /></section>,
     'screen.updates': () => <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>,
     appearance: () => <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>,
@@ -920,15 +933,30 @@ export function Workspace() {
   return (
     <div className="workspace" data-mobile-nav={mobileWeb || undefined}>
       <SessionFeed value={sessionChanges}>
-        <ConversationTilesProvider options={conversationOptions}>{workbenchView}</ConversationTilesProvider>
+        {tabletSidebar && <Sidebar {...sidebarProps} mobile={mobileTools} />}
+        <ChatSurfaces.Provider value={chatSurfaces}>
+          <ConversationTilesProvider options={conversationOptions}>{workbenchView}</ConversationTilesProvider>
+        </ChatSurfaces.Provider>
+        {request?.overlay && <Dialog aria-label="Surfaces" isOpen variant="fullscreen" padding={0}
+          onOpenChange={open => { if (!open) setSurfaceRequest(undefined); }}>
+          <VStack gap={0} height="100%" minHeight={0}>
+            <HStack gap={2} align="center" padding={2}>
+              <Button label="Back to chat" variant="ghost" onClick={() => setSurfaceRequest(undefined)} />
+              <Text weight="semibold">Surfaces</Text>
+            </HStack>
+            <SurfacesTile sessionId={id} isVisible isDetached={false} request={request} />
+          </VStack>
+        </Dialog>}
+        {compact && !tabletSidebar && <Dialog ref={sessionsPicker} aria-label="Sessions" isOpen={picker} onOpenChange={setPicker}
+          variant={phone ? 'fullscreen' : 'standard'} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
+          <Sidebar {...sidebarProps} mobile={phone ? mobileTools : undefined} onClose={closePicker} />
+        </Dialog>}
       </SessionFeed>
-      {mobileWeb && <MobileNav inbox={inbox} inboxOpen={inboxOpen}
-        onProjects={() => setProjectsOpen(true)} onChat={showPicker}
-        onInbox={() => setInboxOpen(true)} onSettings={() => openPage('Settings')}
-        onInboxOpenChange={setInboxOpen}
+      {mobileWeb && inboxOpen && <MobileInbox inbox={inbox} onClose={() => setInboxOpen(false)}
         onSelect={session => { setInboxOpen(false); select(session); }} />}
       {page && (page.name === 'Settings' || page.name === 'Configs' ? (
-        <Dialog ref={workspacePage} aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
+        <Dialog ref={workspacePage} aria-label={page.name} className="preferences-dialog" isOpen variant={phone ? 'fullscreen' : 'standard'}
+          width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
           onOpenChange={open => { if (!open) changePage(null); }}>
           <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
             onOpenChange={open => { if (!open) changePage(null); }} />
@@ -938,7 +966,7 @@ export function Workspace() {
             initialSettings={page.accounts ? 'Accounts' : undefined} leaveRef={settingsLeave} />
         </Dialog>
       ) : (
-        <Dialog ref={workspacePage} aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+        <Dialog ref={workspacePage} aria-label={page.name} isOpen variant={phone ? 'fullscreen' : 'standard'} width="min(90vw, 48rem)" maxHeight="85dvh"
           onOpenChange={open => { if (!open) setPage(null); }}>
           <div className="page-dialog-body">
             {page.name === 'Usage' ? <UsagePanel selection={page.selection} session={id} revision={operation?.revision} /> : <UpdatesPanel />}
@@ -948,7 +976,7 @@ export function Workspace() {
       ))}
       {templateName !== undefined && <LayoutTemplates initialName={templateName} switchProfile={switchProfile}
         onClose={() => setTemplateName(undefined)} />}
-      {projectsOpen && <Dialog aria-label="Projects" isOpen width="min(92dvw, 56rem)" maxHeight="85dvh" padding={0}
+      {projectsOpen && <Dialog aria-label="Projects" isOpen variant={phone ? 'fullscreen' : 'standard'} width="min(92dvw, 56rem)" maxHeight="85dvh" padding={0}
         onOpenChange={setProjectsOpen}>
         <DialogHeader title="Projects" hasDivider className="preferences-dialog-header" onOpenChange={setProjectsOpen} />
         <ProjectsScreen {...projectsProps}

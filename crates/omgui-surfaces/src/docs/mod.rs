@@ -2,12 +2,14 @@ pub mod docx;
 mod images;
 mod ooxml;
 pub mod pdf;
+mod preview;
 pub mod pptx;
 pub mod raster;
 pub mod source;
 mod server;
 pub mod xlsx;
 
+pub use preview::{DocPreview, MAX_PREVIEW_EDGE, preview_bytes, preview_page};
 pub use raster::{DocPalette, DocTypography, Fonts, RenderOpts};
 pub use server::{DataQuery, DocSurface, DocsServer, SERVER_NAME};
 

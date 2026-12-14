@@ -17,6 +17,8 @@ import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
 import {createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
 import {sessionStateChanged, useSessionFeed} from './sessionChanges';
+import {MobileModelSheet} from './MobileModelSheet';
+import {useMobileWeb} from './responsive';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
@@ -96,7 +98,9 @@ function ControlPicker({label, icon, inheritedLabel, renderValue, ...props}: Pic
   icon?: ComponentProps<typeof Selector>['startIcon'];
   inheritedLabel?: string;
 }) {
+  const mobile = useMobileWeb();
   return <Selector {...props} label={label} isLabelHidden size="sm" variant="ghost" placement="above"
+    presentation={mobile ? 'adaptive' : undefined}
     containerClassName="session-control-picker" controlClassName="session-control-trigger" startIcon={icon}
     renderValue={props.value === emptyChoice && inheritedLabel
       ? () => <Text as="span" type="inherit" className="session-control-value" maxLines={1}>{inheritedLabel}</Text>
@@ -180,6 +184,9 @@ interface ControlsProps {
   onControlAccess?: (access: ComposerControlAccess | undefined) => void;
   onModelReady: (ready: boolean) => void;
   chooseProjectModel?: () => void;
+  resume?: () => Promise<boolean>;
+  resuming: boolean;
+  sending: boolean;
   settingsHost: HTMLElement;
 }
 
@@ -189,11 +196,13 @@ export function SessionControls(props: ControlsProps) {
   return <Controls key={JSON.stringify([session, harness, session ? null : project])} {...props} />;
 }
 
-function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, settingsHost}: ControlsProps) {
+function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel,
+  resume, resuming, sending, settingsHost}: ControlsProps) {
   const feed = useSessionFeed();
+  const mobile = useMobileWeb();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
-  const [readError, setReadError] = useState('');
+  const [readError, setReadError] = useState<{text: string; needsResume?: boolean}>();
   const [watchError, setWatchError] = useState('');
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
   const [changing, setChanging] = useState(false);
@@ -221,7 +230,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     let pending: boolean | undefined;
 
     async function read(catalog: boolean) {
-      if (disposed || (!catalog && !activeRequest && !lastRead.current)) return;
+      if (disposed) return;
       if (activeRequest || mutating.current) {
         pending ||= catalog;
         return;
@@ -254,11 +263,16 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         lastRead.current = value;
         setState(value);
         if (catalog) {
-          setReadError(next.harness === 'omp' ? next.modelUnavailable || next.rolesUnavailable || '' : '');
+          const needsResume = Boolean(session && !next.bound && next.modelUnavailable);
+          const unavailable = next.modelUnavailable || next.rolesUnavailable;
+          setReadError(unavailable && (session || next.harness === 'omp') ? {
+            text: needsResume ? 'Resume this session to load its model choices.' : `Could not refresh model choices. ${unavailable}`,
+            needsResume,
+          } : undefined);
         }
       } catch (error) {
         if (!disposed && started === epoch.current && catalog && !pending) {
-          setReadError(isOmp ? modelErrorText(error) : errorText(error));
+          setReadError({text: `Could not load session controls. ${isOmp ? modelErrorText(error) : errorText(error)}`});
         }
       } finally {
         activeRequest = false;
@@ -300,9 +314,12 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     ? state.models.find(row => row.id === effectiveModel)?.efforts ?? noEfforts : noEfforts;
   const shownEffort = isDraft ? draft?.effort ?? (role ? roleModel?.effort : effectiveModel === state?.model ? state?.effort : undefined) : state?.effort;
   const effort = shownEffort && efforts.includes(shownEffort) ? shownEffort : null;
-  const disabled = changing || waiting;
-  const controlsError = readError && isOmp && state
-    ? `Could not refresh model choices. ${readError}` : (!state && readError) || watchError;
+  const disabled = changing || waiting || resuming;
+  const controlsError = readError?.text || watchError;
+
+  async function resumeControls() {
+    if (await resume?.()) await refreshControls.current?.(true);
+  }
 
   const applySelection = useCallback(async (id: string, selection: SessionControlSelection) => {
     if (mutating.current) return false;
@@ -449,6 +466,22 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       disabledMessage={savedEffort ? 'Resume the session to change effort' : undefined} onChange={value => void change('effort', value)} />
   );
 
+  const mobileModelSheet = mobile && state && modelControls && !modelControls.plan.manualModel && (showModel || effortOptions.length > 0) ? (() => {
+    const {plan} = modelControls;
+    const modelValue = model ?? emptyChoice;
+    const inheritedLabel = isDraft && role ? plan.manualLabel : plan.inheritedModel;
+    const effortValue = savedEffort ?? effort ?? emptyChoice;
+    return <MobileModelSheet key="model-sheet"
+      modelLabel={showModel ? modelValue === emptyChoice && inheritedLabel ? inheritedLabel : plan.displayLabels.get(modelValue) ?? modelValue : null}
+      effortLabel={effortOptions.length > 0 ? effortOptions.find(option => option.value === effortValue)?.label ?? 'Default' : null}
+      models={showModel ? plan.options : []}
+      hasSearch={showModel && plan.hasSearch} model={modelValue} feedback={actionMessage}
+      onModel={value => value === resetChoice ? resetModel?.() : void change('model', value)}
+      efforts={effortOptions} effort={effortValue} onEffort={value => void change('effort', value)}
+      effortNote={savedEffort ? 'Resume the session to change effort' : undefined}
+      isDisabled={disabled || (showModel && !plan.hasModels && !resetModel)} isEffortDisabled={disabled || Boolean(savedEffort)} />;
+  })() : undefined;
+
   const permissionsControl = state && modelControls ? (
     state.delegatedAccess ? (
       <HStack key="permissions" gap={1} vAlign="center" className="session-control-delegated">
@@ -477,8 +510,9 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     <VStack gap={1} className="session-controls" role="group" aria-label="Session controls" aria-busy={disabled}>
       {state && createPortal(
         <HStack gap={1} vAlign="center" wrap="wrap" className="session-controls-fields" aria-busy={disabled}>
+          {mobile && permissionsControl}
           {modeControl}
-          {permissionsControl}
+          {!mobile && permissionsControl}
         </HStack>, settingsHost)}
       {confirmFull && <Dialog aria-label="Allow Full access for Codex?" isOpen purpose="info" width="min(90vw, 28rem)"
         onOpenChange={setConfirmFull}>
@@ -496,14 +530,16 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         </VStack>
       </Dialog>}
       <HStack key="fields" gap={3} vAlign="center" wrap="wrap" className="session-controls-fields">
-        {modelControl}
-        {effortControl}
+        {mobileModelSheet ?? <>{modelControl}{effortControl}</>}
       </HStack>
       {controlsError && (
         <VStack key="read-error" gap={2} hAlign="start" className="session-controls-error">
           <Text role="status" type="supporting" wordBreak="break-word">{controlsError}</Text>
-          <Button label="Retry session controls" size="sm" variant="ghost" isLoading={loading}
-            onClick={() => { void refreshControls.current?.(true); }} />
+          {readError?.needsResume && resume
+            ? <Button label="Resume session" size="sm" variant="ghost" isLoading={resuming}
+                isDisabled={loading || sending || changing} onClick={() => void resumeControls()} />
+            : <Button label="Retry session controls" size="sm" variant="ghost" isLoading={loading}
+                isDisabled={changing || resuming} onClick={() => { void refreshControls.current?.(true); }} />}
         </VStack>
       )}
       <VStack key="message" role="status" gap={1} className="session-controls-message">

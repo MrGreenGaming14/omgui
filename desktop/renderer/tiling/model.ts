@@ -330,3 +330,20 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
   }
   return state;
 }
+
+/** Reveals `tile`, splitting right of `beside` when it is absent or tabbed with it so both stay visible; otherwise opens it. */
+export function revealTileAction(state: LayoutState, tile: Tile, beside: Tile): LayoutAction {
+  if (state.locked) return {type: 'open', tile};
+  const besidePane = findTile(state.root, beside);
+  if (!besidePane) return {type: 'open', tile};
+  const source = findTile(state.root, tile);
+  if (source) {
+    return source === besidePane && source.tabs.length > 1
+      ? {type: 'move', tile, pane: besidePane.id, zone: 'right'}
+      : {type: 'open', tile};
+  }
+  const isHidden = state.hidden?.some(pane => pane.tabs.includes(tile));
+  return !isHidden && hasRoom(state)
+    ? {type: 'move', tile, pane: besidePane.id, zone: 'right'}
+    : {type: 'open', tile};
+}

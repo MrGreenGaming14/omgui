@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useState, useSyncExternalStore} from 'react';
+import {useLayoutEffect, useState, useSyncExternalStore} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -10,11 +10,35 @@ import {Text} from '@astryxdesign/core/Text';
 import {Workspace} from '../index';
 import {attachTheme} from '../liveTheme';
 import {projectChoice, type ProjectChoice} from './api';
-import {connection, pair, revalidate, type WebConnection} from './connection';
+import {connection, pair, retry, type WebConnection} from './connection';
+import {useMobileWeb} from '../responsive';
+import {WebConnected} from '../MobileNav';
 
 const standalone = matchMedia('(display-mode: standalone)');
 
 function MountedWorkspace() {
+  const mobile = useMobileWeb();
+  useLayoutEffect(() => {
+    // Safari keeps the layout viewport behind the keyboard. Follow only the
+    // unzoomed visual viewport; pinch zoom must still pan the full workspace.
+    const view = window.visualViewport;
+    if (!mobile || !view) return;
+    const style = document.documentElement.style;
+    const fit = () => {
+      if (view.scale !== 1) return;
+      style.setProperty('--web-height', `${view.height}px`);
+      style.setProperty('--web-top', `${view.offsetTop}px`);
+    };
+    fit();
+    view.addEventListener('resize', fit);
+    view.addEventListener('scroll', fit);
+    return () => {
+      view.removeEventListener('resize', fit);
+      view.removeEventListener('scroll', fit);
+      style.removeProperty('--web-height');
+      style.removeProperty('--web-top');
+    };
+  }, [mobile]);
   useLayoutEffect(() => {
     const detach = attachTheme(document.documentElement);
     return () => {
@@ -73,8 +97,8 @@ function Access({state}: {state: WebConnection}) {
       </>;
     default:
       return <>
-        <Text as="p">Make sure Oh My GUI is running on your computer and this device is connected to your tailnet.</Text>
-        <Button label="Try again" variant="primary" onClick={() => void revalidate()} />
+        <Text as="p">Make sure Oh My GUI is running on your computer and this device is connected to your tailnet. This page keeps trying while it is open.</Text>
+        <Button label="Try again" variant="primary" onClick={() => void retry()} />
       </>;
   }
 }
@@ -107,22 +131,10 @@ function ProjectChooser({choice}: {choice: ProjectChoice}) {
 
 export function WebApp() {
   const state = useSyncExternalStore(connection.subscribe, connection.get);
-  useEffect(() => {
-    const wake = () => {
-      const {phase} = connection.get();
-      if (!document.hidden && (phase === 'offline' || phase === 'reconnecting')) void revalidate();
-    };
-    window.addEventListener('focus', wake);
-    document.addEventListener('visibilitychange', wake);
-    return () => {
-      window.removeEventListener('focus', wake);
-      document.removeEventListener('visibilitychange', wake);
-    };
-  }, []);
   const choice = useSyncExternalStore(projectChoice.subscribe, projectChoice.get);
   const blocked = state.phase !== 'connected' && state.phase !== 'reconnecting';
   return <>
-    {state.workspace && <MountedWorkspace />}
+    {state.workspace && <WebConnected value={state.phase === 'connected'}><MountedWorkspace /></WebConnected>}
     {state.workspace && choice && <ProjectChooser key={choice.id} choice={choice} />}
     {state.phase === 'reconnecting' &&
       <div className="web-status"><Banner status="warning" role="status" title="Reconnecting to Oh My GUI…" /></div>}
