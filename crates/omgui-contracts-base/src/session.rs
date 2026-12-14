@@ -52,21 +52,61 @@ pub struct SessionSummary {
 
 impl SessionSummary {
     pub fn from_dom(dom: &Dom) -> Option<Self> {
+        Self::project(dom).map(|(summary, _)| summary)
+    }
+
+    /// Retain the first prompt's identity for renames, even when an explicit
+    /// title currently hides it. The activity scan already visits every node.
+    pub fn project(dom: &Dom) -> Option<(Self, TitleSource)> {
         let root = dom.root().filter(|n| n.kind == ElementKind::Session)?;
-        let (mut updated, mut waiting) = (root.int_attr(attr::CREATED).unwrap_or(0), false);
+        let mut updated = root.int_attr(attr::CREATED).unwrap_or(0);
+        let waiting = dom.waiting_decisions().len() != 0;
+        let mut first = None;
         for e in dom.iter() {
             // A follow-up can arrive mid-turn. Tool and job endings aren't chat completions.
             let activity = match e.kind {
                 ElementKind::Turn => e.int_attr(attr::ENDED),
-                _ if e.is_user_message() => Some(e.created),
+                _ if e.is_user_message() => {
+                    first.get_or_insert(e);
+                    Some(e.created)
+                }
                 _ => None,
             };
             if let Some(at) = activity { updated = updated.max(at); }
-            waiting |= e.is_waiting_decision();
         }
         let (id, node) = (root.str_attr(attr::ID)?.to_owned(), root.str_attr(attr::NODE)?.to_owned());
-        Some(Self { id, title: title_of(dom), project: root.str_attr(attr::PROJECT).map(str::to_owned), node, waiting, updated })
+        let name = explicit_title(dom);
+        let title = name.map_or_else(|| prompt_title(first), str::to_owned);
+        let source = TitleSource { prompt: first.map(|e| e.id), named: name.is_some() };
+        Some((Self { id, title, project: root.str_attr(attr::PROJECT).map(str::to_owned), node, waiting, updated }, source))
     }
+}
+
+/// Valid until a change other than a title or neutral progress edit.
+#[derive(Default)]
+pub struct TitleSource {
+    prompt: Option<NodeId>,
+    named: bool,
+}
+
+impl TitleSource {
+    pub fn refresh(&mut self, dom: &Dom, title: &mut String) {
+        if let Some(name) = explicit_title(dom) {
+            if name != title.as_str() { name.clone_into(title); }
+            self.named = true;
+        } else if self.named {
+            *title = prompt_title(self.prompt.and_then(|id| dom.get(id)));
+            self.named = false;
+        }
+    }
+}
+
+fn explicit_title(dom: &Dom) -> Option<&str> {
+    dom.root()?.str_attr(attr::TITLE).map(str::trim).filter(|t| !t.is_empty())
+}
+
+fn prompt_title(first: Option<&omgui_core::Node>) -> String {
+    first.and_then(|prompt| prompt_line(&prompt.text)).unwrap_or_else(|| UNTITLED.to_owned())
 }
 
 /// Known model, run and usage updates do not affect the session-list or tree
@@ -79,17 +119,13 @@ pub fn is_summary_neutral_progress(patch: &Patch) -> bool {
 }
 
 pub fn title(dom: &Dom) -> Option<String> {
-    match dom.root()?.str_attr(attr::TITLE).map(str::trim) {
-        Some(t) if !t.is_empty() => Some(t.to_owned()),
-        _ => dom.iter().find(|e| e.is_user_message()).and_then(|prompt| prompt_line(&prompt.text)),
-    }
+    explicit_title(dom).map(str::to_owned)
+        .or_else(|| dom.iter().find(|e| e.is_user_message()).and_then(|prompt| prompt_line(&prompt.text)))
 }
 
 pub fn turn_prompt(dom: &Dom, turn: NodeId) -> Option<String> {
     dom.children_of_kind(turn, ElementKind::Message).find(|m| m.is_user_message()).and_then(|m| prompt_line(&m.text))
 }
-
-fn title_of(dom: &Dom) -> String { title(dom).unwrap_or_else(|| UNTITLED.to_owned()) }
 
 pub fn prompt_line(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with(ROLE_NOTE))?;

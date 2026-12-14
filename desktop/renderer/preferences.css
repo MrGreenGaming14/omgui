@@ -327,14 +327,123 @@
   overflow-wrap: anywhere;
 }
 
+.preferences-panel.models-screen {
+  container: models / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.models-screen .models-nav {
+  padding-block-end: var(--spacing-3);
+  border-block-end: thin solid var(--color-border);
+}
+
+.models-screen .models-nav button[aria-pressed='false'] {
+  color: var(--color-text-secondary);
+}
+
+.models-screen .models-search > :first-child,
+.models-screen .models-rows li > :not(input, svg, button),
+.models-screen .models-fields > label {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.models-screen .models-rows {
+  gap: 0;
+}
+
+.models-screen .models-rows li {
+  flex-wrap: nowrap;
+  padding-block: var(--spacing-3);
+  padding-inline: var(--spacing-1);
+}
+
+.models-screen .models-rows li > svg,
+.models-screen .models-preview svg {
+  color: var(--color-info);
+  flex-shrink: 0;
+}
+
+.models-screen .models-rows li:hover {
+  background: var(--color-background-card);
+}
+
+.models-screen .preferences-fields.models-editor {
+  gap: var(--spacing-4);
+  max-inline-size: 52rem;
+  justify-self: center;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.models-screen .models-editor .models-fields {
+  display: grid;
+  inline-size: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.models-screen .models-wide {
+  grid-column: 1 / -1;
+}
+
+.models-screen .models-editor label {
+  font-weight: var(--text-label-weight);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-2);
+}
+
+.models-screen .models-editor label :is(input, select, textarea) {
+  inline-size: 100%;
+  font-weight: normal;
+}
+
+.models-screen .models-preview {
+  background: var(--color-background-card);
+  border-radius: var(--radius-element);
+  inline-size: 100%;
+}
+
+.models-screen .models-editor .models-actions {
+  border-block-start: thin solid var(--color-border);
+}
+
+.models-screen .models-actions > :last-child {
+  margin-inline-start: auto;
+}
+
+.models-screen .models-actions > button {
+  color: var(--color-text-error);
+}
+
+.models-screen .models-section {
+  border-block-start: thin solid var(--color-border);
+  padding-block-start: var(--spacing-3);
+  min-inline-size: 0;
+}
+
+.models-screen .models-section summary {
+  cursor: pointer;
+  font-weight: var(--text-label-weight);
+}
+
+.models-screen .models-section[open] summary {
+  margin-block-end: var(--spacing-3);
+}
+
+@container models (inline-size < 30rem) {
+  .models-screen .models-editor .models-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .models-screen .models-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Shared appearance settings apply to the Electron workspace as well as this panel. */
 :root:not([data-theme]) {
   color-scheme: light dark;
-}
-
-:root .chat-layout .astryx-chat-message-list {
-  inline-size: min(calc(100% - 2 * var(--omgui-gutter, var(--spacing-3))),
-    var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
 }
 
 :root[data-omgui-reduce-motion='true'] :is(#root, .preferences-panel) *,

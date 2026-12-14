@@ -5,6 +5,7 @@ use omgui_settings::models::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{GOAL_CONTINUATION, HARNESS, MEMORY_OFF};
 use super::todo::{self, CurrentTodos};
+use crate::kit::proc::ExitCause;
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
@@ -142,9 +143,20 @@ impl OmpAdapterConfig {
 
     fn spawn_options_with_mcp(&self, session: &SessionConfig, resume: Option<&str>) -> Result<(SpawnOptions, Option<PluginDir>)> {
         let mut options = self.spawn_options(session, resume)?;
-        let route = session.lsp_broker.as_ref().filter(|_| !session.app_plan && !session.sandbox_only && session.delegated_access.is_none());
+        let route = session.lsp_broker.as_ref().filter(|_| {
+            !session.app_plan && !session.sandbox_only
+                && !session.disabled_tools.iter().any(|name| matches!(name.as_str(), "read" | "lsp"))
+                && match session.delegated_access {
+                    Some(AccessLevel::Full) => session.delegation_source_cwd.is_some(),
+                    None => self.ordinary_approval(session) == Some("yolo"),
+                    _ => false,
+                }
+        });
         if route.is_none() {
             super::lsp_broker::clear_route(&mut options);
+            if session.lsp_broker.is_some() && !options.args.iter().any(|arg| arg == "--no-lsp") {
+                options.args.push("--no-lsp".into());
+            }
             if session.mcp_servers.is_empty() { return Ok((options, None)); }
         }
         let plugin = PluginDir::create(&self.state_dir, &session.mcp_servers)?;
@@ -446,9 +458,10 @@ impl From<ProbeFailure> for Error {
 }
 
 async fn access_probe(mut command: tokio::process::Command, stage: &'static str, args: &[&str]) -> Result<Vec<u8>, ProbeFailure> {
+    for key in super::lsp_broker::ROUTE_ENV { command.env_remove(key); }
     command.arg(stage).args(args);
     let failed_to_run = || ProbeFailure { stage, status: None, stderr: String::new() };
-    track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
+    let mut command = track_tokio(command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
     let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command))
         .await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
     if result.status.success() {
@@ -731,6 +744,11 @@ impl OmpAdapter {
             }
         } else { None };
         self.config.add_goal_default(&config, &mut options).await?;
+        // Never load extensions in restricted, delegated or sandbox launches.
+        if !config.app_plan && !config.sandbox_only && config.delegated_access.is_none() {
+            let extension = write_state_file(&self.config.state_dir, "model-refresh.ts", include_str!("model-refresh.ts"))?;
+            options.args.extend(["--extension".into(), std::path::absolute(extension)?.into_os_string()]);
+        }
         #[cfg(unix)]
         if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
             config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty() {
@@ -738,7 +756,8 @@ impl OmpAdapter {
             // The launcher uses the native worker executor of this stock release.
             // An unknown release must not be trusted to enforce its tool policy.
             if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(super::jam::compatible) {
-                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", include_str!("jam-launcher.ts"))
+                let launcher = concat!(include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
+                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
                     .ok().and_then(|path| std::path::absolute(path).ok());
             }
         }
@@ -746,9 +765,9 @@ impl OmpAdapter {
         let (client, mut events) = loop {
             match RpcClient::start(options.clone()).await {
                 Ok(spawned) => break spawned,
-                Err(StartFailure { error: RpcError::Exited { stderr, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
+                Err(StartFailure { error: RpcError::Exited { stderr, cause: ExitCause::Other, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
                 #[cfg(unix)]
-                Err(StartFailure { stage: "ready", error: RpcError::Exited { .. } }
+                Err(StartFailure { stage: "ready", error: RpcError::Exited { cause: ExitCause::Other, .. } }
                     | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension.is_some() => {
                     options.jam_extension = None;
                 }
@@ -887,7 +906,7 @@ impl OmpAdapter {
                 }
                 if let Err(error) = reader.feed(Input::Frame(incoming)) {
                     if let Some(client) = reader.client.upgrade() { client.kill(); }
-                    break format!("omp event handling failed: {error}");
+                    break format!("OMGUI requested shutdown because omp event handling failed: {error}");
                 }
             };
             drop(events);

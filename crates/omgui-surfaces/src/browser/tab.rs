@@ -1,3 +1,4 @@
+use crate::browser::chrome::JPEG_QUALITY;
 use crate::browser::input::{Command, InputMapper};
 use crate::browser::screencast;
 use crate::browser::server::Instance;
@@ -17,8 +18,6 @@ use omgui_contracts_base::surface::{Document, Frame, Input, InputEvent, Surface,
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, OrCode, Result};
 use omgui_util::time::now_us;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{Semaphore, broadcast};
@@ -29,64 +28,15 @@ use tokio::task::JoinHandle;
 pub(super) const WHEEL_WINDOW: u32 = 2;
 
 pub(crate) enum Capture {
-    Screencast { pump: JoinHandle<()>, quality: u8 },
+    Screencast { feed: Arc<FrameFeed>, pump: JoinHandle<()> },
     #[cfg(target_os = "linux")]
-    Display { target: Arc<CaptureTarget>, screen: (u32, u32) },
-}
-
-impl Capture {
-    fn fit(&self, width: u32, height: u32) -> (u32, u32) {
-        match self {
-            Self::Screencast { .. } => (width, height),
-            #[cfg(target_os = "linux")]
-            Self::Display { screen, .. } => (width.min(screen.0), height.min(screen.1)),
-        }
-    }
-
-    async fn resize(&self, page: &Page, width: u32, height: u32) -> Result<()> {
-        match self {
-            Self::Screencast { quality, .. } => {
-                screencast::stop(page).await?;
-                set_viewport(page, width, height).await?;
-                screencast::start(page, width, height, *quality).await
-            }
-            #[cfg(target_os = "linux")]
-            Self::Display { target, .. } => {
-                set_viewport(page, width, height).await?;
-                *target.size.locked() = (width, height);
-                target.keyframe.store(true, Ordering::Relaxed);
-                Ok(())
-            }
-        }
-    }
-
-    fn keyframe(&self, feed: &FrameFeed, subscribe: bool) {
-        match self {
-            Self::Screencast { .. } => feed.republish_keyframe(),
-            #[cfg(target_os = "linux")]
-            Self::Display { target, .. } => {
-                if !subscribe {
-                    target.keyframe.store(true, Ordering::Relaxed);
-                }
-            }
-        }
-        let _ = subscribe;
-    }
-
-    fn stop(&self) {
-        match self {
-            Self::Screencast { pump, .. } => pump.abort(),
-            #[cfg(target_os = "linux")]
-            Self::Display { target, .. } => target.stop.store(true, Ordering::Relaxed),
-        }
-    }
+    Display { target: Arc<CaptureTarget>, screen: (u32, u32), thread: Mutex<Option<std::thread::JoinHandle<()>>> },
 }
 
 pub struct Tab {
     pub(crate) uri: SurfaceUri,
     pub(crate) page: Page,
     pub(crate) instance: Arc<Instance>,
-    pub(crate) feed: Arc<FrameFeed>,
     pub(crate) log: Arc<Mutex<InputLog>>,
     pub(crate) size: Arc<Mutex<(u32, u32)>>,
     pub(crate) mapper: Mutex<InputMapper>,
@@ -134,6 +84,31 @@ impl Tab {
         *self.size.locked()
     }
 
+    async fn resize(&self, width: u32, height: u32) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let (width, height) = match &self.capture {
+            Capture::Display { screen, .. } => (width.min(screen.0), height.min(screen.1)),
+            Capture::Screencast { .. } => (width, height),
+        };
+        if (width, height) == self.size() {
+            return Ok(());
+        }
+        match &self.capture {
+            Capture::Screencast { .. } => {
+                screencast::stop(&self.page).await?;
+                set_viewport(&self.page, width, height).await?;
+                screencast::start(&self.page, width, height, JPEG_QUALITY).await?;
+                *self.size.locked() = (width, height);
+            }
+            #[cfg(target_os = "linux")]
+            Capture::Display { target, .. } => {
+                set_viewport(&self.page, width, height).await?;
+                target.resize(width, height);
+            }
+        }
+        Ok(())
+    }
+
     async fn dispatch(&self, event: &InputEvent) -> Result<()> {
         // A click, drag, key or resize takes the whole window, including across viewers.
         let slots = if matches!(event.input, Input::Scroll { .. }) { 1 } else { WHEEL_WINDOW };
@@ -143,20 +118,18 @@ impl Tab {
             Command::Mouse(params) => drop(self.page.execute(params).await.map_err(cdp)?),
             Command::Key(params) => drop(self.page.execute(params).await.map_err(cdp)?),
             Command::Text(params) => drop(self.page.execute(params).await.map_err(cdp)?),
-            Command::Resize { width, height } => {
-                let (width, height) = self.capture.fit(width, height);
-                if (width, height) != self.size() {
-                    self.capture.resize(&self.page, width, height).await?;
-                    *self.size.locked() = (width, height);
-                }
-            }
+            Command::Resize { width, height } => self.resize(width, height).await?,
         }
         self.log.locked().record(event.seq, now_us());
         Ok(())
     }
 
     pub(crate) fn stop_feed(&self) {
-        self.capture.stop();
+        match &self.capture {
+            Capture::Screencast { pump, .. } => pump.abort(),
+            #[cfg(target_os = "linux")]
+            Capture::Display { target, .. } => target.stop(),
+        }
     }
 }
 
@@ -180,13 +153,23 @@ impl Surface for Tab {
     }
 
     fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
-        let receiver = self.feed.subscribe();
-        self.capture.keyframe(&self.feed, true);
-        Ok(receiver)
+        match &self.capture {
+            Capture::Screencast { feed, .. } => {
+                let receiver = feed.subscribe();
+                feed.republish_keyframe();
+                Ok(receiver)
+            }
+            #[cfg(target_os = "linux")]
+            Capture::Display { target, .. } => target.subscribe(),
+        }
     }
 
     async fn request_keyframe(&self) -> Result<()> {
-        self.capture.keyframe(&self.feed, false);
+        match &self.capture {
+            Capture::Screencast { feed, .. } => feed.republish_keyframe(),
+            #[cfg(target_os = "linux")]
+            Capture::Display { target, .. } => target.request_keyframe()?,
+        }
         Ok(())
     }
 

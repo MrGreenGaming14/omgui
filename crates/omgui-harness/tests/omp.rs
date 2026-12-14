@@ -9,7 +9,7 @@ use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
 use omgui_harness::omp::mapper::{Input, Mapper};
-use omgui_harness::omp::rpc::Incoming;
+use omgui_harness::omp::rpc::{Incoming, RpcClient, SpawnOptions};
 use omgui_harness::omp::{MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
 use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, round_trip};
 use omgui_settings::models::login::OmpProviderAccount;
@@ -375,6 +375,76 @@ fn native_import_times_calls_from_omp_start_and_result_stamps() {
 }
 
 #[test]
+fn omp_narration_is_visible_in_place_but_replays_as_signed_thinking() {
+    let update = |event: Value| json!({"type":"message_update","messageId":"m",
+        "message":{"role":"assistant"},"assistantMessageEvent":event});
+    let (mut mapper, sink) = feed_into(Mapper::new, &[
+        json!({"$":"send","id":"p","text":"Check the scores"}),
+        update(json!({"type":"thinking_start","contentIndex":0})),
+        update(json!({"type":"thinking_end","contentIndex":0,"content":"Check the totals.",
+            "block":{"type":"thinking","narration":false}})),
+        update(json!({"type":"thinking_start","contentIndex":1})),
+        update(json!({"type":"thinking_delta","contentIndex":1,"delta":"Wave 3 is done."})),
+    ]);
+    let id = sink.with_dom(|dom| dom.iter().find(|n| n.text == "Wave 3 is done." && n.is_thinking()).unwrap().id);
+    let w = DomWriter::new(&sink);
+    let end = update(json!({"type":"thinking_end","contentIndex":1,"content":"Wave 3 is done.",
+        "block":{"type":"thinking","narration":true,"thinkingSignature":"signed-update"}}));
+    mapper.apply(Input::Frame(Incoming::from_json(end)), &w).unwrap();
+    sink.with_dom(|dom| assert!(!dom.get(id).unwrap().is_thinking()));
+    for frame in [
+        json!({"type":"message_end","messageId":"m","message":{"role":"assistant"}}),
+        json!({"type":"tool_execution_start","toolCallId":"run","toolName":"read","args":{}}),
+        json!({"type":"tool_execution_end","toolCallId":"run","toolName":"read","result":{"content":[]}}),
+        json!({"type":"prompt_result","id":"p","agentInvoked":true,"status":"completed"}),
+    ] {
+        mapper.apply(Input::Frame(Incoming::from_json(frame)), &w).unwrap();
+    }
+    let check = |dom: &Dom| {
+        let turn = dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap();
+        let rows: Vec<_> = dom.children(turn.id).filter(|n| n.str_attr(attr::ROLE) == Some("assistant") || n.kind == ElementKind::Call)
+            .map(|n| (n.kind, n.text.as_str(), n.is_thinking())).collect();
+        assert_eq!(rows, [(ElementKind::Message, "Check the totals.", true),
+            (ElementKind::Message, "Wave 3 is done.", false), (ElementKind::Call, "", false)]);
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let reopened = reopen_journal(&sink, dir.path());
+    check(&reopened);
+    let path = dir.path().join("live.jsonl");
+    OmpNative::export(&reopened, &path).unwrap();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let answer = raw.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["message"]["role"] == "assistant").unwrap();
+    assert_eq!(answer["message"]["content"][1], json!({"type":"thinking","thinking":"Wave 3 is done.",
+        "narration":true,"thinkingSignature":"signed-update"}));
+    let imported = MemorySink::new();
+    OmpNative::import(&path, &imported).unwrap();
+    imported.with_dom(check);
+    OmpNative::export(&imported.dom(), &path).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+}
+
+#[test]
+fn omp_narration_uses_the_matching_full_update_or_unfinished_message_block() {
+    let update = |event: Value| json!({"type":"message_update","messageId":"m",
+        "message":{"role":"assistant"},"assistantMessageEvent":event});
+    let (_, dom) = feed(Mapper::new, &[
+        update(json!({"type":"thinking_start","contentIndex":0})),
+        update(json!({"type":"thinking_end","contentIndex":0,"content":"Ordinary thought"})),
+        update(json!({"type":"thinking_start","contentIndex":1})),
+        update(json!({"type":"thinking_end","contentIndex":1,"content":"First update",
+            "partial":{"content":[{"type":"thinking"},{"type":"thinking","narration":true}]}})),
+        update(json!({"type":"thinking_start","contentIndex":2})),
+        update(json!({"type":"thinking_delta","contentIndex":2,"delta":"Second update"})),
+        json!({"type":"message_end","messageId":"m","message":{"role":"assistant","content":[
+            {"type":"thinking"},{"type":"thinking","narration":true},{"type":"thinking","narration":true}]}}),
+    ]);
+    for (text, thinking) in [("Ordinary thought", true), ("First update", false), ("Second update", false)] {
+        assert_eq!(dom.iter().find(|n| n.text == text).unwrap().is_thinking(), thinking, "{text}");
+    }
+}
+
+#[test]
 fn omp_exported_live_history_keeps_the_response_and_resume_models() {
     let (_, dom) = feed(Mapper::new, &[
         json!({"$":"send", "id":"p", "text":"What is two plus two?"}),
@@ -536,15 +606,9 @@ fn project_history_lists_titles_newest_first_once_and_deletes_with_sidecars() {
 #[tokio::test]
 async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     let dir = tempfile::tempdir().unwrap();
-    let d = dir.path().display().to_string().replace('\\', "/");
-    let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/args'\ncat > '{d}/stdin'\n\
-         while [ $# -gt 0 ]; do if [ \"$1\" = --config ]; then cp \"$2\" '{d}/overlay'; fi; shift; done\n\
-         if grep -q fail '{d}/stdin'; then echo 'no smol model configured' >&2; exit 2; fi\n\
-         if grep -q echo '{d}/stdin'; then cat '{d}/stdin'; exit 0; fi\nprintf answer\n"
-    );
-    omgui_util::exec::write_executable(&dir.path().join("omp"), script).unwrap();
-    let omp = OneShot::new(omgui_util::exec::resolve(&dir.path().join("omp")), dir.path());
+    let fake = FakeProcess::install(dir.path(), "").unwrap();
+    std::fs::write(dir.path().join("answer"), "answer").unwrap();
+    let omp = OneShot::new(fake.executable().to_owned(), dir.path());
     assert_eq!((omp.summarize())("Summarize: ".into(), "the input".into()).await.unwrap(), "answer");
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
     let args = read("args");
@@ -564,9 +628,11 @@ async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
 async fn an_existing_summarizer_follows_omp_activation_and_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let install = |name: &str| {
-        let path = dir.path().join(name);
-        omgui_util::exec::write_executable(&path, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{name}'\n")).unwrap();
-        omgui_util::exec::resolve(&path)
+        let root = dir.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let fake = FakeProcess::install(&root, "").unwrap();
+        std::fs::write(root.join("answer"), name).unwrap();
+        fake.executable().to_owned()
     };
     let program = omgui_harness::omp::OmpProgram::from(install("configured"));
     let summarize = OneShot::with_program(program.clone(), dir.path()).summarize();
@@ -669,17 +735,8 @@ async fn goal_continuation_defaults_to_rpc_without_overriding_explicit_omp_confi
     let dir = tempfile::tempdir().unwrap();
     let state = json!({"sessionId":"native-1","sessionFile":"native.jsonl","isStreaming":false});
     let fake = FakeProcess::install(dir.path(), &session_script(&state.to_string(), false)).unwrap();
-    let program = dir.path().join("omp");
-    omgui_util::exec::write_executable(&program, format!(r#"#!/bin/sh
-case "$*" in
-    'config list --scope global --json') exec cat "$PI_CODING_AGENT_DIR/config.json" ;;
-    'config list --scope project --json') exec cat project.json ;;
-    --help) printf '%s\n' '{DELEGATION_HELP}'; exit 0 ;;
-esac
-printf '%s' "$PI_CONFIG_FILES" > overlay-paths
-exec bash "$OMP_GOAL_RPC_FIXTURE" "$@"
-"#)).unwrap();
-    let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
+    let program = fake.executable().to_owned();
+    std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
     let adapter = OmpAdapter::new(OmpAdapterConfig::new("owner", dir.path().join("state")));
     let scope = |modes| json!({"goal.continuationModes": {"value": modes}});
     let user_overlays = ["first.yml", "last.yml"];
@@ -711,8 +768,7 @@ exec bash "$OMP_GOAL_RPC_FIXTURE" "$@"
             delegated_access: delegated.then_some(AccessLevel::Full),
             delegation_source_cwd: delegated.then(|| cwd.path().to_owned()),
             env: [
-                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().replace('\\', "/")),
-                ("OMP_GOAL_RPC_FIXTURE".into(), child.to_string_lossy().replace('\\', "/")),
+                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().into_owned()),
                 ("PI_CONFIG_FILES".into(), files),
             ].into(),
             ..Default::default()
@@ -729,7 +785,7 @@ exec bash "$OMP_GOAL_RPC_FIXTURE" "$@"
             assert_eq!(args.windows(2).any(|pair| pair == ["--resume", "native.jsonl"]), resume);
 
             // Resolve the launched process's overlays in OMP's precedence order.
-            let files = std::fs::read_to_string(cwd.path().join("overlay-paths")).unwrap();
+            let files = fake.env().remove("PI_CONFIG_FILES").unwrap_or_default();
             let paths: Vec<_> = std::env::split_paths(&files).filter(|path| !path.as_os_str().is_empty()).collect();
             if overlays {
                 assert!(paths.ends_with(&user_overlays.map(std::path::PathBuf::from)));
@@ -755,25 +811,9 @@ fn delegated_fake(dir: &Path, script: &str) -> (OmpAdapter, FakeProcess) {
 fn delegated_fake_with_help(dir: &Path, script: &str, help: &str) -> (OmpAdapter, FakeProcess) {
     let fake = FakeProcess::install(dir, script).unwrap();
     native_policy(dir, "yolo", json!({}), json!([]));
-    let program = dir.join("omp");
-    let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
-    let body = format!(r#"#!/bin/sh
-if [ "$1" = --help ]; then
-    printf '%s\n' '{help}'
-    exit 0
-fi
-if [ "$1" = --version ]; then
-    printf '%s\n' '19.4.1'
-    exit 0
-fi
-if [ "$1" = config ] && [ "$2" = list ] && [ "$3" = --json ]; then
-    exec cat native-policy.json
-fi
-exec bash '{}' "$@"
-"#, child.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
-    omgui_util::exec::write_executable(&program, body).unwrap();
+    std::fs::write(dir.join("help"), help).unwrap();
+    std::fs::write(dir.join("version"), "19.4.1\n").unwrap();
     let mut adapter = adapter(dir, &fake);
-    adapter.config.executable = program;
     adapter.config.approval_mode = Some("yolo".into());
     (adapter, fake)
 }
@@ -931,33 +971,19 @@ async fn omp_mcp_plugin_dirs_follow_the_installed_help() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn omp_interop_probe_retries_failure_and_caches_negative_support() {
     let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("omp");
-    std::fs::write(dir.path().join("help-plain"), format!("{DELEGATION_HELP}\n")).unwrap();
-    std::fs::write(dir.path().join("help-plugin"), format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n")).unwrap();
-    let root = dir.path().display().to_string().replace('\\', "/").replace('\'', "'\\''");
-    omgui_util::exec::write_executable(&program, format!(r#"#!/bin/sh
-dir='{root}'
-case "$1" in
-    --version) printf '%s\n' '19.5.0' ;;
-    --help)
-        printf 'x' >> "$dir/help-count"
-        case "$(cat "$dir/help-mode")" in
-            fail) printf '%s\n' 'probe failed' >&2; exit 1 ;;
-            plugin) exec cat "$dir/help-plugin" ;;
-            *) exec cat "$dir/help-plain" ;;
-        esac
-        ;;
-    *) exit 88 ;;
-esac
-"#)).unwrap();
-    let mode = dir.path().join("help-mode");
-    let probes = || std::fs::read_to_string(dir.path().join("help-count")).map_or(0, |text| text.len());
-    std::fs::write(&mode, "fail").unwrap();
-    let adapter = OmpAdapter::new(OmpAdapterConfig { executable: program, ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
+    let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
+    let help = dir.path().join("help");
+    let failure = dir.path().join("help-stderr");
+    let count = dir.path().join("help-count");
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    std::fs::write(&help, DELEGATION_HELP).unwrap();
+    std::fs::write(&failure, "probe failed\n").unwrap();
+    std::fs::write(&count, "").unwrap();
+    let probes = || std::fs::metadata(&count).unwrap().len();
+    let adapter = adapter(dir.path(), &fake);
 
     // Concurrent launch preparations wait for one detection instead of spawning their own.
     futures::join!(adapter.ensure_capabilities(), adapter.ensure_capabilities());
@@ -965,7 +991,7 @@ esac
     assert!(!adapter.capabilities().has(Feature::McpPluginDirs));
 
     // A later launch retries a failed probe; successful support (including none) is cached.
-    std::fs::write(&mode, "plain").unwrap();
+    std::fs::remove_file(failure).unwrap();
     adapter.ensure_capabilities().await;
     assert_eq!(probes(), 2, "a failed probe is retried on the next launch");
     assert!(!adapter.delegation_access().is_empty(), "a successful probe records delegation support");
@@ -978,7 +1004,7 @@ esac
     assert_eq!(probes(), 3);
     assert!(adapter.availability().await.is_ready());
     assert_eq!(probes(), 4, "an explicit probe always refreshes");
-    std::fs::write(&mode, "plugin").unwrap();
+    std::fs::write(help, format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n")).unwrap();
     assert!(adapter.availability().await.is_ready());
     assert!(adapter.capabilities().has(Feature::McpPluginDirs), "plugin support follows the installed help");
     adapter.ensure_capabilities().await;
@@ -1280,6 +1306,113 @@ async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
             sink.inner.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::NATIVE_ID), Some("native-1")));
         }
     }
+}
+
+#[tokio::test]
+async fn omp_reopens_pending_calls_for_inspection_and_accepts_an_explicit_new_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.jsonl");
+    std::fs::write(&path, concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"native-1\"}\n",
+        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"Earlier prompt\"}}\n",
+        "{\"type\":\"message\",\"id\":\"a\",\"parentId\":\"u\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"stale\",\"name\":\"fixture_tool\",\"arguments\":{\"path\":\"/private/fixture-stale\"}}]}}\n",
+        "{\"type\":\"custom\",\"id\":\"started\",\"parentId\":\"a\",\"customType\":\"tool_execution_start\",\"data\":{\"toolCallId\":\"stale\",\"toolName\":\"fixture_tool\",\"startedAt\":\"2026-01-01T00:00:00Z\"}}\n",
+    )).unwrap();
+    let mut script = String::from("stderr Previous session ended while 1 tool call remained pending: fixture_tool stale path `/private/fixture-stale`. The prior OMP process exited before recording tool result(s).\n");
+    script.push_str(&handshake_v2());
+    for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
+        script.push_str(&reply(command, "{}"));
+    }
+    script.push_str(r#"< set_host_tools tools
+> {"type":"host_tool_call","id":"stale","toolName":"fixture_tool","arguments":{"path":"/private/fixture-stale"}}
+< host_tool_result
+> {"type":"response","id":"{{tools}}","command":"set_host_tools","success":true,"data":{}}
+"#);
+    script.push_str(&reply("get_state", r#"{"sessionId":"native-1","sessionFile":"native.jsonl","isStreaming":false}"#));
+    script.push_str(&failure("live_stop", "Unknown command: live_stop"));
+    script.push_str(r#"< prompt fresh
+> {"type":"response","id":"{{fresh}}","command":"prompt","success":true,"data":{"agentInvoked":true}}
+> {"type":"host_tool_call","id":"fresh-tool","toolName":"fixture_tool","arguments":{"path":"new-work"}}
+< host_tool_result
+> {"type":"prompt_result","id":"{{fresh}}","status":"completed","agentInvoked":true}
+"#);
+
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    DomWriter::new(&sink.inner).insert(NodeId::DOCUMENT, ElementKind::Session, vec![
+        (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+        (attr::CREATED, 1_i64.into()), (attr::TITLE, "Named".into()), ("x-omp-session-file", "native.jsonl".into()),
+    ], "").unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let tool = ToolSpec {
+        name: "fixture_tool".into(), description: "Record an explicit tool request".into(),
+        input_schema: json!({"type":"object"}), read_only: false, destructive: false,
+        run: Arc::new({
+            let calls = calls.clone();
+            move |_: CallCtx, args: Value| {
+                let calls = calls.clone();
+                async move {
+                    calls.lock().unwrap().push(args);
+                    Ok(ToolOutput::text("fresh tool ran"))
+                }.boxed()
+            }
+        }),
+    };
+    let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), host_tools: vec![tool], ..Default::default() };
+    let session = tokio::time::timeout(
+        Duration::from_secs(5), adapter(dir.path(), &fake).resume(config, &sink.inner.dom(), sink.clone()),
+    ).await.expect("reopening must not wait for a stale tool to run").unwrap();
+    assert!(fake.args().windows(2).any(|args| args[0] == "--resume" && args[1] == "native.jsonl"));
+    let before = fake.received();
+    let rejected = before.iter().find(|frame| frame["type"] == "host_tool_result" && frame["id"] == "stale").unwrap();
+    assert_eq!(rejected["isError"], true);
+    let reason = rejected["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(reason.contains("while reopening a session") && !reason.contains("fixture-stale"), "{reason}");
+    assert!(calls.lock().unwrap().is_empty(), "reopening ran the previously pending tool");
+    assert!(!before.iter().any(|frame| matches!(frame["type"].as_str(), Some("prompt" | "resume"))));
+
+    sink.until("a safe pending-call recovery notice", |dom| dom.iter().any(|node| {
+        node.str_attr(attr::BY) == Some("recovery") && node.text.contains("OMGUI did not resubmit them")
+            && node.text.contains("Check the transcript and any changes before retrying")
+    })).await;
+    sink.inner.with_dom(|dom| assert!(!omgui_core::xml::to_string(dom).contains("/private/fixture-stale")));
+    tokio::time::timeout(Duration::from_secs(3), session.send(Prompt { text: "New work".into(), by: "owner".into(), ..Default::default() }))
+        .await.expect("the explicit prompt should be acknowledged").unwrap();
+    sink.until("the new turn to finish", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && node.int_attr(attr::ENDED).is_some())).await;
+    session.shutdown().await.unwrap();
+    assert_eq!(*calls.lock().unwrap(), [json!({"path":"new-work"})]);
+    let frames = fake.received();
+    let prompts: Vec<_> = frames.iter().filter(|frame| frame["type"] == "prompt").collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["message"], "New work");
+    assert!(frames.iter().any(|frame| frame["id"] == "fresh-tool"
+        && frame["result"]["content"][0]["text"] == "fresh tool ran" && frame["isError"].is_null()));
+}
+
+#[tokio::test]
+async fn omp_pending_call_warning_is_redacted_from_an_exit_before_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    // The command argument is unescaped: a convincing footer can itself be
+    // followed by sensitive content. Neither reaches the retained diagnostics.
+    let fake = FakeProcess::install(dir.path(), concat!(
+        "stderr earlier diagnostic\n",
+        "stderr \x1b[33mPrevious session ended while 1 tool call remained pending: bash old command `private-first-line\x1b[39m\n",
+        "stderr \x1b[33mThe prior OMP process exited before recording tool result(s).\x1b[39m\n",
+        "stderr \x1b[33mprivate-continuation`. The prior OMP process exited before recording tool result(s).\x1b[39m\n",
+        "exit 7\n",
+    )).unwrap();
+    let mut options = SpawnOptions::new(fake.executable());
+    options.cwd = Some(dir.path().to_owned());
+    options.args.extend(["--resume".into(), "native.jsonl".into()]);
+    let result = tokio::time::timeout(Duration::from_secs(3), RpcClient::start(options)).await
+        .expect("the child exit should complete startup without waiting for ready");
+    let Err(failure) = result else { panic!("fixture never sends ready") };
+    assert_eq!(failure.stage, "ready");
+    let omgui_harness::kit::RpcError::Exited { status, stderr, .. } = failure.error else {
+        panic!("expected the child exit diagnostic");
+    };
+    assert_eq!(status.and_then(|status| status.code()), Some(7));
+    assert_eq!(stderr, "earlier diagnostic");
 }
 
 #[tokio::test]
@@ -2614,12 +2747,10 @@ async fn the_service_logs_in_lists_models_logs_out_and_dismisses_stray_dialogs()
 #[test]
 fn the_account_edits_the_default_role_without_losing_other_candidates() {
     let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("omp");
-    let body = "#!/bin/sh\nif [ \"$1 $2\" = 'config path' ]; then printf '%s\\n' \"$TEST_AGENT_DIR\"; exit 0; fi\nexit 64\n";
-    omgui_util::exec::write_executable(&program, body).unwrap();
+    let fake = FakeProcess::install(dir.path(), "exit 64\n").unwrap();
     let config = dir.path().join("config.yml");
     std::fs::write(&config, "# keep\nmodelRoles:\n  default: old/model:low,other/model\n").unwrap();
-    let launch = OmpLaunch { executable: omgui_util::exec::resolve(&program).into(), cwd: None, env: vec![("TEST_AGENT_DIR".into(), dir.path().as_os_str().into())] };
+    let launch = OmpLaunch { executable: fake.executable().to_owned().into(), cwd: None, env: vec![("PI_CODING_AGENT_DIR".into(), dir.path().as_os_str().into())] };
     let account = OmpAccount { rpc: Arc::new(OmpService::new(launch.clone())), opener: Arc::new(Opener::default()), launch };
     assert_eq!(account.read_model().unwrap(), ModelSettings { model: Some("old/model".into()), effort: Some("low".into()) });
     let after = ModelSettings { model: Some("new/model".into()), effort: Some("high".into()) };
@@ -2633,11 +2764,9 @@ fn the_account_edits_the_default_role_without_losing_other_candidates() {
 async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() {
     use omgui_settings::models::files::SettingsValidator;
     let dir = tempfile::tempdir().unwrap();
-    let body = "#!/bin/sh\n[ -d \"$PI_CODING_AGENT_DIR\" ] || exit 9\n\
-                if grep -q bad config.yml 2>/dev/null; then echo 'bad key' >&2; exit 1; fi\n\
-                printf '{\"modelRoles\":{\"value\":{\"smol\":\"openai/gpt\"}}}'\n";
-    omgui_util::exec::write_executable(&dir.path().join("omp"), body).unwrap();
-    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(omgui_util::exec::resolve(&dir.path().join("omp")).into());
+    let fake = FakeProcess::install(dir.path(), "").unwrap();
+    std::fs::write(dir.path().join("config-response"), r#"{"modelRoles":{"value":{"smol":"openai/gpt"}}}"#).unwrap();
+    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(fake.executable().to_owned().into());
     let roles = |smol: &str| [("modelRoles".to_owned(), json!({"smol": smol}))];
     validator.check_config("modelRoles:\n  smol: openai/gpt\n", &roles("openai/gpt")).await.unwrap();
     assert_eq!(validator.check_config("", &roles("x/y")).await.unwrap_err().code, Errc::Rejected);
@@ -3208,9 +3337,21 @@ fn run_details_unrelated_tool_end_enriches_nothing_and_opens_no_turn() {
     assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 0, "an unrelated result must not synthesize a blank turn");
 }
 
+fn reopen_journal(sink: &MemorySink, path: &Path) -> Dom {
+    use omgui_bus::{JournalOptions, Store};
+    let store = Store::new(path, JournalOptions { snapshot_every: 2, keep_snapshots: 2 }).unwrap();
+    let journal = store.create("s").unwrap();
+    let mut saved = Dom::new();
+    for patch in sink.patches() {
+        saved.apply(&patch).unwrap();
+        journal.append_applied(&patch, &saved).unwrap();
+    }
+    journal.close().unwrap();
+    store.open("s").unwrap().load().unwrap()
+}
+
 #[test]
 fn run_details_and_sparse_final_usage_reopen_from_the_gui_journal() {
-    use omgui_bus::{JournalOptions, Store};
     let frames = [
         lifecycle("observed", "started", &[]),
         progress(0, "observed", "running", &[], &[("currentTool", json!("read"))]),
@@ -3221,16 +3362,7 @@ fn run_details_and_sparse_final_usage_reopen_from_the_gui_journal() {
     sink.commit(Draft::insert(mapper.session(), ElementKind::Job,
         [(attr::KIND, "subagent"), (attr::ID, "legacy"), (attr::STATUS, "done")], "")).unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::new(temp.path(), JournalOptions { snapshot_every: 2, keep_snapshots: 2 }).unwrap();
-    let journal = store.create("s").unwrap();
-    let mut saved = Dom::new();
-    for patch in sink.patches() {
-        saved.apply(&patch).unwrap();
-        journal.append_applied(&patch, &saved).unwrap();
-    }
-    journal.close().unwrap();
-
-    let dom = store.open("s").unwrap().load().unwrap();
+    let dom = reopen_journal(&sink, temp.path());
     let (observed, detail) = details(&dom, "observed");
     assert_eq!(observed.str_attr(attr::STATUS), Some("done"));
     assert_eq!(detail.assignment.as_deref(), Some("Check reported totals"));

@@ -27,15 +27,20 @@ The session schema and shared harness, account and tool types are independent of
 | `omgui-harness` | adapters | Harness implementations, accounts, launch configuration and native session discovery |
 | `omgui-session` | sessions | Journal-backed session library, plan gate and turn hooks |
 | `omgui-app` | sessions | Headless application logic: session lifecycle, delegation, decisions, branching, rewind and activity |
+| `omgui-jam` | jams | Shared board per root session, saved agent graphs and the pure scheduler that runs them; `omgui-app` drives the runtime |
 | `omgui-mcp` | tools | rmcp client, server registry, config import |
-| `omgui-remote` | tools | `remote` MCP server: `remote_bash`, `remote_file` over russh |
+| `omgui-remote` | tools | `remote` MCP server: `remote_bash`, `remote_file` over SSH through `omgui-net` and the Go `omgui-netd` daemon |
 | `omgui-surfaces` | surfaces | Browser, document and remote surfaces |
+| `omgui-tile-api` | tiles | Frozen, versioned contract, validation and Rhai binding for scripted tiles |
+| `omgui-button-script` | tools | Compiler and shell runner for profile button steps and Rhai scripts |
 | `omgui-models` | models | Model catalogs, provider sign-in and settings |
 | `omgui-projects` | projects | Digests, context ranking, `project_search`, `project_read` and project settings |
-| `omgui-trust` | p2p | One ed25519 node key (`PublicKey` converts to iroh, Biscuit and bus keys) behind the `KeyStore` port (OS keychain, with a private key file fallback: `0600` on Unix, a protected current-user DACL on Windows); Biscuit grants whose scope kinds (sessions, prompts, projects, future sessions, SSH hosts, surfaces, sandbox, folders) come from one `KINDS` table; renewal, narrowing |
-| `omgui-net`, `omgui-p2p` | p2p | Network companion integration, discovery, grants and peer sharing. `omgui-netd` handles QUIC, TCP fallback and mDNS; Rust retains the signing key and authorizes peers. |
+| `omgui-project-files` | projects | Files tile browsing, previews and search confined to the project folder; on macOS the `omgui-files` helper serves each request inside a Seatbelt sandbox |
+| `omgui-trust` | p2p | One ed25519 node key (`PublicKey` converts to Biscuit and bus keys) behind the `KeyStore` port (OS keychain, with a private key file fallback: `0600` on Unix, a protected current-user DACL on Windows); Biscuit grants whose scope kinds (sessions, prompts, projects, future sessions, SSH hosts, surfaces, sandbox, folders) come from one `KINDS` table; renewal, narrowing |
+| `omgui-net`, `omgui-p2p` | p2p | Network companion integration, discovery, grants and peer sharing. `omgui-net` is the supervised client of the Go `omgui-netd` daemon over IPC; netd runs the QUIC/TCP transport (TLS 1.3, self-signed Ed25519 certificates) and mDNS/Tailscale discovery. Rust keeps the signing key — it signs handshakes over the control channel, so the seed never enters Go — and authorizes peers. |
 | `omgui-sandbox`, `omgui-sandbox-stub` | sandbox | `sandbox_task`, providers, exec stub |
 | `omgui-updater` | updater | Release feeds, staging, gate checks against the installed omp, swap and rollback; `Updater` service for the Updates screen. Its status types live in `omgui_settings::updates` |
+| `omgui-ci-features` | CI | Workspace feature union (hakari) selected only for scoped CI tests; not part of the product |
 
 ### Desktop and native boundary
 
@@ -117,7 +122,7 @@ Imports produce the same shapes with `commit_at` and the original timestamps. Na
 | Control ALPN | `omp/control/1` | `omgui-net` |
 | Session ALPN | `omp/session/1` | `omgui-p2p` |
 | Surface ALPN | `omp/surface/1` | `omgui-surfaces` |
-| Port | 31415, UDP (iroh) and TCP fallback | `omgui-net` |
+| Port | 31415, QUIC over UDP and TCP fallback | `omgui-net` |
 
 The desktop bridge exchanges structured data, separate from the protobuf formats used for peer traffic and journals.
 

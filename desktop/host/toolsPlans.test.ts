@@ -64,13 +64,11 @@ test('a late confirmation cannot run a plugin twice or consume the next preview'
   assert.deepEqual(await claimPlan(pending, 2, 0, async () => true), {status: 'ready', value: 'install in garden'});
 });
 
-test('declining keeps the plan, expiry refuses it, and the window cap evicts the oldest', async () => {
+test('declining consumes the plan, expiry refuses it, and the window cap evicts the oldest', async () => {
   const future = Date.now() + 60_000;
   const pending = plans([1, 'first', future]);
   assert.deepEqual(await claimPlan(pending, 1, 0, async () => false), {status: 'declined'});
-  assert.equal(pending.has(1), true, 'a declined plan stays available');
-  assert.deepEqual(await claimPlan(pending, 1, future + 1, async () => true), {status: 'stale'});
-  assert.equal(pending.has(1), false);
+  assert.deepEqual(await claimPlan(pending, 1, 0, async () => assert.fail('the declined plan must not prompt again')), {status: 'stale'});
 
   const capped = new Map<number, PendingPlan<string>>();
   assert.deepEqual(addPlan(capped, 1, 'a', 0, 100, 2), []);

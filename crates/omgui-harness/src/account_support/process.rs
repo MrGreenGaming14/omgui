@@ -11,18 +11,18 @@ pub struct ProcessOutput {
 }
 
 pub async fn output(spec: &CommandSpec) -> Result<ProcessOutput> {
-    let mut command = spec.command();
+    let command = spec.command();
     let context = || format!("running {}", spec.program_name());
-    track_tokio(&mut command, Owner::Job(format!("{} account command", spec.program_name()))).with_context(context)?;
+    let mut command = track_tokio(command, Owner::Job(format!("{} account command", spec.program_name()))).with_context(context)?;
     let out = omgui_util::exec::output(&mut command).await.with_context(context)?;
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     Ok(ProcessOutput { code: out.status.code(), stdout: text(out.stdout), stderr: text(out.stderr) })
 }
 
 pub fn spawn(spec: &CommandSpec) -> Result<Child> {
-    let mut command = spec.command();
+    let command = spec.command();
     let context = || format!("starting {}", spec.program_name());
-    track_tokio(&mut command, Owner::Job(format!("{} sign-in", spec.program_name()))).with_context(context)?;
+    let mut command = track_tokio(command, Owner::Job(format!("{} sign-in", spec.program_name()))).with_context(context)?;
     crate::kit::proc::spawn(&mut command).with_context(context)
 }
 

@@ -9,6 +9,7 @@ Issue bodies historically named a tab like "Tai > GUI". The table below maps eac
 | --- | --- | --- |
 | Overview | [overview.md](overview.md) | Architecture map, patterns, engineering practices, tech stack |
 | Sessions | [sessions.md](sessions.md) | Session DOM, patch journal, harness support and adapters |
+| Session Activity | [session-activity.md](session-activity.md) | Native timeline, recording and grant boundaries, harness coverage and release fixture |
 | GUI | [gui.md](gui.md) | Claude Code style layout, decision prompts |
 | Tools and MCP panel | [tools-and-mcp.md](tools-and-mcp.md) | Tools panel, MCP servers, remote hosts (SSH) |
 | Proposed tools | [proposed-tools.md](proposed-tools.md) | New app tools, app hosted remote MCP server, MCP exposed tools |

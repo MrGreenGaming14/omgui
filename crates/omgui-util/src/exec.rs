@@ -224,7 +224,7 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
     let mut command = Command::new(exe);
     command.args(args);
     let name = exe.file_name().unwrap_or(exe.as_os_str()).to_string_lossy();
-    crate::workload::track_tokio(&mut command, crate::workload::Owner::Job(format!("{name} version probe")))?;
+    let mut command = crate::workload::track_tokio(command, crate::workload::Owner::Job(format!("{name} version probe")))?;
     match tokio::time::timeout(timeout, output(&mut command)).await {
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("`{shown}` didn't answer {}", args.join(" ")))),
         Ok(Err(err)) => Err(io::Error::new(err.kind(), format!("`{shown}` didn't run: {err}"))),
@@ -235,14 +235,14 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
     }
 }
 
-pub async fn run_checked(mut cmd: Command) -> Result<String> {
-    let out = output(&mut cmd).await?;
+pub async fn run_checked(cmd: impl Into<crate::workload::Tracked>) -> Result<String> {
+    let out = output(&mut cmd.into()).await?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     out.status.success().then_some(stdout).ok_or_else(|| Error::new(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
 }
 
-pub async fn output(cmd: &mut Command) -> io::Result<std::process::Output> {
-    cmd.no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+pub async fn output(cmd: &mut crate::workload::Tracked) -> io::Result<std::process::Output> {
+    cmd.command_mut().no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     retry_busy(|| cmd.spawn())?.wait_with_output().await
 }
 
@@ -256,13 +256,21 @@ pub struct StderrTail(Arc<Mutex<VecDeque<String>>>, tokio::sync::watch::Receiver
 
 impl StderrTail {
     pub fn spawn(r: impl AsyncRead + Unpin + Send + 'static, lines: usize) -> Self {
+        Self::spawn_filtered(r, lines, |_| true)
+    }
+
+    /// Inspect complete lines before they enter the diagnostic ring. A filter
+    /// can consume sensitive protocol notices without retaining their payloads.
+    pub fn spawn_filtered(
+        r: impl AsyncRead + Unpin + Send + 'static, lines: usize, mut keep: impl FnMut(&[u8]) -> bool + Send + 'static,
+    ) -> Self {
         let (done, closed) = tokio::sync::watch::channel(false);
         let tail = Self(Arc::default(), closed);
         let ring = tail.0.clone();
         tokio::spawn(async move {
             let (mut reader, mut line) = (BufReader::new(r), Vec::new());
             while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-                push(&ring, &line, lines);
+                if keep(&line) { push(&ring, &line, lines); }
                 line.clear();
             }
             done.send_replace(true);

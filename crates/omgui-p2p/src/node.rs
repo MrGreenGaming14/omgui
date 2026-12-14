@@ -8,7 +8,7 @@ use crate::protocols::{PROTOCOLS, control, extra, folder, handler, session};
 use crate::sessions::Sessions;
 use crate::transport::{Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
-use crate::{DEFAULT_PORT, NetdSlot, NodeId, projection};
+use crate::{DEFAULT_PORT, NetdSlot, NodeId};
 use futures::FutureExt;
 use omgui_bus::SessionWriter;
 use omgui_session::library::Library;
@@ -625,12 +625,11 @@ impl Node {
     pub async fn open_remote(&self, peer: &str, session: &str) -> Result<RemoteView> { session::open(self, Self::parse_key(peer)?, session).await }
 
     pub async fn fork_remote(&self, peer: &str, session: &str) -> Result<String> {
-        let view = self.open_remote(peer, session).await?;
-        if !view.can(Action::Fork) {
-            return fail(Errc::PermissionDenied, "the grant does not allow forking this session");
-        }
+        let peer = Self::parse_key(peer)?;
+        let (conn, _, seed) = session::subscribe(self, peer, session).await?;
+        conn.close(0, b"closed");
         let new_id = omgui_util::text::unique(&format!("{session}-fork"));
-        projection::fork(self.0.sessions.library.store(), &view.patches(), &new_id, &self.0.key.to_string())?;
+        seed.fork(self.0.sessions.library.store(), &new_id, peer, self.key())?;
         Ok(new_id)
     }
 }

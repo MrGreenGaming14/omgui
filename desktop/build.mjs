@@ -29,7 +29,7 @@ await Promise.all([
     format: 'cjs',
     external: ['electron', '*.node'],
   }),
-  build({...browser, entryPoints: {index: 'renderer/bootstrap.tsx'}, outdir: 'dist/renderer'}),
+  build({...browser, entryPoints: {index: 'renderer/bootstrap.tsx', 'composerGlow.worker': 'renderer/composerGlow.worker.ts'}, outdir: 'dist/renderer'}),
   build({
     ...browser,
     define: {...common.define, 'process.platform': '"win32"'},

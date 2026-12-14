@@ -49,7 +49,6 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     export: None,
     probe: Probe::Handshake,
     delegation_access: &[],
-    interop_restriction: None,
     launch_review: |_| Ok(Vec::new()),
 };
 
@@ -76,10 +75,10 @@ fn launch(_: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<
 
 fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM is empty"))?;
-    let model = config.model.clone().or_else(|| root.str_attr(attr::MODEL).map(str::to_owned));
-    let mut mapper = AcpMapper::new(root.id, model, Host::new(&config.cwd)?);
-    mapper.delegated = config.delegated_access.is_some();
-    mapper.policy = Policy::before_setup(config);
+    let mut mapper = (DIALECT.new_mapper)(root.id, config)?;
+    if mapper.model.is_none() {
+        mapper.model = root.str_attr(attr::MODEL).map(str::to_owned);
+    }
     mapper.adopt(dom);
     Ok(mapper)
 }
@@ -126,22 +125,28 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 });
             }
             let info = &init["agentInfo"];
+            let verified_policy = agy && config.delegated_access.is_some() && info["version"].as_str().is_some_and(antigravity::policy_verified);
+            // The app records the original grant. A child downgraded to Ask must
+            // not receive a session bearer that can delegate the higher grant.
+            let downgraded = agy && config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !verified_policy;
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
-                if read_only && !antigravity::auto_approval_verified(info["version"].as_str()) {
-                    return fail(Errc::Unsupported, "target_access_unsupported: read-only Antigravity needs a verified agy release (1.5.25 to below 1.6.0)");
+                if read_only && !verified_policy {
+                    return fail(Errc::Unsupported, format!("target_access_unsupported: read-only Antigravity needs a verified agy release ({})", antigravity::verified_range()));
                 }
-                e.with(|m, _| {
-                    m.usage_version(info["version"].as_str());
+                e.with(|m, w| {
+                    let version = info["version"].as_str();
+                    if let Some(usage) = &mut m.usage {
+                        usage.set_version(version);
+                    }
+                    if downgraded {
+                        let version = version.unwrap_or_default();
+                        let notice = format!("agy {version} isn't verified for automatic approvals. Edits and Full use Ask without app session tools; Read-only delegation is unavailable.");
+                        w.ext(m.root(), HARNESS, "notice", &notice)?;
+                    }
                     Ok(())
                 })?;
-                if config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !antigravity::auto_approval_verified(info["version"].as_str()) {
-                    let version = info["version"].as_str().unwrap_or("newer than verified");
-                    let notice = format!("agy {version} is newer than the app's auto-approval policy was verified against; every write and command asks you first");
-                    e.with(|m, w| m.unverified_notice(w, &notice))?;
-                }
             }
-            let version = info["version"].as_str().map(str::to_owned);
             let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
             if let Start::Probe = start {
                 return Ok(Some(name.unwrap_or_else(|| "ACP agent".to_owned())));
@@ -153,7 +158,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
                 Ok(m.host.root().to_string_lossy().into_owned())
             })?;
-            let servers = if read_only { Vec::new() } else { mcp_servers(config, &agent)? };
+            let servers = if read_only { Vec::new() } else { mcp_servers(config, &agent, !downgraded)? };
             if read_only { antigravity::check_read_only_startup(&config.cwd)?; }
             let mut params = json!({ "cwd": cwd, "mcpServers": servers });
             let (offered, native) = match start.native() {
@@ -172,10 +177,10 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             };
             adopt(&e, config, &offered).await.map_err(|error| Error::new(error.code, format!("Could not start {label} (config): {}", error.msg)))?;
             // Automatic approvals need a verified version, default mode and an established native session.
-            if agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(version.as_deref()) {
+            if verified_policy {
                 e.with(|m, _| {
                     if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
-                        m.arm_policy(config);
+                        m.policy = Policy::for_config(config);
                     } else if read_only {
                         return fail(Errc::Unsupported, "target_access_unsupported: could not establish default mode for a read-only Antigravity session");
                     }
@@ -205,15 +210,12 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         }
     }
     let model = config.model.as_deref().filter(|_| models.is_null());
-    if let Some(model) = model
-        && e.with(|m, _| Ok(select_option(&m.config_options, "model").is_none()))?
-    {
-        return fail(Errc::Unsupported, format!("the agent offers no way to select model {model}"));
-    }
     for (category, value) in [("model", model), ("thought_level", config.effort.as_deref())] {
         let Some(value) = value else { continue };
         if e.with(|m, _| Ok(select_option(&m.config_options, category).is_some()))? {
             set_config_option(e, category, value).await?;
+        } else if category == "model" {
+            return fail(Errc::Unsupported, format!("the agent offers no way to select model {value}"));
         }
     }
     let delegated = config.delegated_access.is_some();
@@ -365,20 +367,16 @@ fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>
         }
         Frame::Note(..) => Vec::new(),
         Frame::Request(id, "session/request_permission", params) => m.permission(w, id.clone(), params)?,
-        Frame::Request(_, method, params) => {
+        Frame::Request(id, method, params) => {
             if m.delegated && (client_action_refused(method) || (m.policy.is_read_only() && method == "fs/read_text_file")) {
                 let refused = RpcError::Command { command: "request".into(), message: format!("`{method}` is not available to a delegated session"), code: Some(METHOD_NOT_FOUND.to_string()), data: None };
-                return Ok(vec![Out::Answer(Box::pin(std::future::ready(Err(refused))))]);
+                return Ok(vec![Out::Frame(DIALECT.framing.response(id.clone(), method, Err(refused)))]);
             }
             let (host, method, params) = (m.host.clone(), method.to_owned(), params.clone());
             return Ok(vec![Out::Answer(Box::pin(async move { host.serve(&method, params).await }))]);
         }
         Frame::Response(id, result) => m.response(w, id, result.as_ref().map_err(ToString::to_string))?,
-        Frame::Closed(shutdown) => {
-            m.scratch = None;
-            m.host.release_all();
-            m.closed(w, shutdown)?
-        }
+        Frame::Closed(shutdown) => m.closed(w, shutdown)?,
     };
     Ok(frames.into_iter().map(Out::Frame).collect())
 }
@@ -392,7 +390,7 @@ fn prompt(e: Engine<AcpMapper>, prompt: Prompt) -> Fut<'static, (), DeliveryErro
             }
             m.prompt(w, id.to_string(), &prompt)?;
             let params = json!({ "sessionId": m.native(), "prompt": prompt_blocks(&prompt) });
-            Ok(e.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params })))
+            Ok(e.send(&DIALECT.framing.request(&id.into(), "session/prompt", params)))
         }).map_err(DeliveryError::Rejected)?;
         if let Err(error) = sent {
             e.feed(|m, w| m.response(w, &id.to_string(), Err(error.msg.clone()))).map_err(DeliveryError::Uncertain)?;
@@ -406,7 +404,10 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     Box::pin(async move {
         match cmd {
             Cmd::Interrupt => e.feed(|m, w| m.interrupt(w))?,
-            Cmd::Answer(decision, answer) => e.feed(|m, w| Ok(vec![m.answer(decision, &answer, w)?]))?,
+            Cmd::Answer(decision, answer) => {
+                let frame = e.with(|m, w| m.answer(decision, &answer, w))?;
+                e.send(&frame)?;
+            }
             Cmd::SetModel(selection) => {
                 let offered = e.with(|m, _| Ok(m.models.as_ref().map(|models| legacy_model_values(models).any(|m| m["modelId"] == selection.model))))?;
                 match (offered, &selection.role) {
@@ -439,11 +440,12 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     })
 }
 
-fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
+fn mcp_servers(config: &SessionConfig, agent: &Json, allow_session_tools: bool) -> Result<Vec<Json>> {
     let pairs = |map: &BTreeMap<String, String>| map.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
     let http = agent["mcpCapabilities"]["http"] == true;
     let mut servers = Vec::new();
     for server in &config.mcp_servers {
+        if !allow_session_tools && server.name == "loa" { continue; }
         let entry = match &server.transport {
             McpTransport::Stdio { command, args, env } => json!({ "name": server.name, "command": command, "args": args, "env": pairs(env) }),
             McpTransport::Http { url, headers } if http => json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }),

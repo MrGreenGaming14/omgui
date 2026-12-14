@@ -2,8 +2,10 @@ import {useEffect, useState} from 'react';
 import {HStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
+import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {Transcript} from '../shared/api';
+import type {TranscriptStore} from './transcriptModel';
 
 const labels = {
   starting: 'Starting session…',
@@ -11,6 +13,26 @@ const labels = {
   waiting: 'Waiting for your decision…',
   interrupting: 'Interrupting…',
 };
+
+function OutputRate({store}: {store: TranscriptStore}) {
+  const [rate, setRate] = useState(store.getOutputRate);
+  useEffect(() => {
+    const timer = window.setInterval(() => setRate(store.getOutputRate()), 500);
+    return () => window.clearInterval(timer);
+  }, [store]);
+
+  if (rate === undefined) return null;
+  return <Tooltip content="Estimated output tokens per second from streamed text" hasHoverIndication={false}>
+    <Text type="supporting" color="secondary" hasTabularNumbers textWrap="nowrap">≈{rate.toFixed(1)} tok/s</Text>
+  </Tooltip>;
+}
+
+export function WorkingIndicator({store, stream}: {store: TranscriptStore; stream?: string}) {
+  return <HStack gap={2} vAlign="center" className="composer-activity">
+    <Spinner size="md" aria-label="Working" />
+    {stream !== undefined && <OutputRate key={stream} store={store} />}
+  </HStack>;
+}
 
 export function Elapsed({startedAt}: {startedAt: number}) {
   const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - startedAt) / 1000));

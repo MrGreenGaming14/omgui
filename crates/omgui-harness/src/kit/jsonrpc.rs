@@ -21,23 +21,29 @@ impl JsonRpc2 {
 
 impl Framing for JsonRpc2 {
     fn request(&self, id: &Json, method: &str, params: Json) -> Json {
-        self.frame(json!({ "id": id, "method": method, "params": params }))
+        let mut frame = json!({ "id": id, "method": method });
+        frame["params"] = params;
+        self.frame(frame)
     }
 
     fn notification(&self, method: &str, params: Json) -> Json {
-        match params {
-            Json::Null => self.frame(json!({ "method": method })),
-            params => self.frame(json!({ "method": method, "params": params })),
-        }
+        let mut frame = json!({ "method": method });
+        if !params.is_null() { frame["params"] = params; }
+        self.frame(frame)
     }
 
     fn response(&self, id: Json, _method: &str, result: Result<Json, RpcError>) -> Json {
-        let error = |code: i64, message: String| self.frame(json!({ "id": id, "error": { "code": code, "message": message } }));
+        let mut frame = json!({});
+        frame["id"] = id;
         match result {
-            Ok(result) => self.frame(json!({ "id": id, "result": result })),
-            Err(RpcError::Command { message, code, .. }) => error(code.and_then(|c| c.parse().ok()).unwrap_or(INTERNAL), message),
-            Err(err) => error(INTERNAL, err.to_string()),
+            Ok(result) => frame["result"] = result,
+            Err(RpcError::Command { message, code, .. }) => {
+                let code = code.and_then(|c| c.parse().ok()).unwrap_or(INTERNAL);
+                frame["error"] = json!({ "code": code, "message": message });
+            }
+            Err(err) => frame["error"] = json!({ "code": INTERNAL, "message": err.to_string() }),
         }
+        self.frame(frame)
     }
 
     fn classify(&self, mut msg: Json) -> Option<Incoming> {

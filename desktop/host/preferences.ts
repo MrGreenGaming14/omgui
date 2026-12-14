@@ -1,7 +1,7 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {randomUUID} from 'node:crypto';
 import {realpath} from 'node:fs/promises';
-import {preferencesRequests as requests, type ConfiguredTools, type DocumentRow, type ModelRole,
+import {preferencesRequests as requests, type ConfiguredTools, type DocumentRow, type RoleInventory,
   type PreferencesDocument, type PreferencesProject, type PreferencesSettings} from '../shared/preferences';
 import type {DesktopHandle} from './feature-host';
 
@@ -9,7 +9,7 @@ export interface PreferencesNative {
   preferencesDocuments(dataDir: string, project: string | null, tab: string): Promise<string>;
   preferencesReadDocument(dataDir: string, project: string | null, key: string): Promise<string>;
   preferencesEditRule(dataDir: string, project: string | null, edit: string): Promise<string>;
-  preferencesModelRoles(dataDir: string): Promise<string>;
+  preferencesModelRoles(dataDir: string, revision: string | null): Promise<string>;
   preferencesEditModelRole(dataDir: string, edit: string): Promise<void>;
   preferencesTools(dataDir: string): Promise<string>;
   preferencesSettings(dataDir: string): Promise<string>;
@@ -73,17 +73,25 @@ export function registerPreferences(handle: DesktopHandle, native: PreferencesNa
     }
     return nativeJson<PreferencesDocument>(await native.preferencesEditRule(dataDir, projectPath(window, project), JSON.stringify(edit)));
   });
-  handle(requests.preferencesModelRoles, async () => nativeJson<ModelRole[]>(await native.preferencesModelRoles(dataDir)));
+  handle(requests.preferencesModelRoles, async (_window, revision) =>
+    nativeJson<RoleInventory | null>(await native.preferencesModelRoles(dataDir, revision)));
   handle(requests.preferencesEditModelRole, (_window, change) => native.preferencesEditModelRole(dataDir, JSON.stringify(change)));
   handle(requests.preferencesTools, async () => nativeJson<ConfiguredTools>(await native.preferencesTools(dataDir)));
   handle(requests.preferencesSettings, async () => nativeJson<PreferencesSettings>(await native.preferencesSettings(dataDir)));
   handle(requests.preferencesEditSetting, async (window, change) => {
-    if (change.kind === 'appRules' && change.harness === 'antigravity' && change.value) {
+    if ((change.kind === 'appRules' || change.kind === 'interopHarness' || change.kind === 'interopCallerMode') &&
+        change.harness === 'antigravity' && change.value) {
+      const [action, message] = change.kind === 'appRules'
+        ? ['Enable App rules', 'This sends app instructions to Antigravity sessions.']
+        : change.kind === 'interopCallerMode'
+          ? ['Use Antigravity permissions', 'With session tools enabled, Auto can grant children Full access to edit files and run commands without asking.']
+          : change.injection
+            ? ['Enable session tools', 'New Antigravity sessions can call app tools and delegate work to enabled targets.']
+            : ['Allow delegation', 'Other sessions can start Antigravity tasks using your signed-in CLI and plan quota.'];
       const answer = await prompt(window, () => dialog.showMessageBox(window, {
-        type: 'warning', title: 'Enable App rules for Antigravity?',
-        message: 'This sends app instructions to Antigravity sessions.',
-        detail: 'Review the Antigravity terms, §6: https://antigravity.google/terms',
-        buttons: ['Cancel', 'Enable App rules'], defaultId: 0, cancelId: 0, noLink: true,
+        type: 'warning', title: `${action} for Antigravity?`, message,
+        detail: 'Use the official, unmodified agy CLI with your own account. Antigravity terms, §6: https://antigravity.google/terms',
+        buttons: ['Cancel', action], defaultId: 0, cancelId: 0, noLink: true,
       }));
       if (answer?.response !== 1) return null;
     }

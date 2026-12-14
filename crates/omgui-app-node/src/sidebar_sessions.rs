@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
@@ -222,8 +222,176 @@ async fn import_session(data_dir: String, native_path: String) -> Result<String>
 }
 
 #[cfg(test)]
+pub(crate) use tests::seed_project_history;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_host::{install_local, response, with_workspace};
+    use serde_json::json;
+    use std::path::Path;
+
+    fn seed_history(dir: &str) -> PathBuf {
+        let session = Path::new(dir).join("sessions/s");
+        std::fs::create_dir_all(&session).unwrap();
+        let journal = session.join("journal.loaj");
+        std::fs::write(&journal, include_bytes!("../../omgui-bus/tests/fixtures/journal/s/journal.loaj")).unwrap();
+        journal
+    }
+
+    pub(crate) async fn seed_project_history(dir: &str, project: &str) {
+        seed_history(dir);
+        let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+        let root = app.snapshot("s").unwrap().root().unwrap().id;
+        app.library().commit("s", Draft::set(root, attr::PROJECT, project)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn moving_history_only_grants_access_to_a_matching_local_folder() {
+        use crate::session_project_root;
+
+        with_workspace(async |dir| {
+            seed_history(dir);
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let store = FileSettingsStore::in_data_dir(Path::new(dir));
+            let checkout = tempfile::tempdir().unwrap();
+            let project = store.register_folder(checkout.path(), &Default::default()).unwrap();
+            let folder = project_session_folder(dir.into(), project.clone()).await.unwrap();
+            assert!(folder.available);
+            let path = folder.folder.unwrap();
+            assert_eq!(Path::new(&path), omgui_util::fs::canonicalize(checkout.path()).unwrap());
+
+            let error = move_session(dir.into(), "s".into(), Some("missing".into())).await.unwrap_err();
+            assert_eq!(error.reason, "Project not found");
+            move_session(dir.into(), "s".into(), Some(project.clone())).await.unwrap();
+            assert_eq!(response(crate::list_sessions(dir.into()).await)[0]["project"], project);
+
+            let root = app.snapshot("s").unwrap().root().unwrap().id;
+            app.library().commit("s", Draft::set(root, attr::CWD, path.as_str())).unwrap();
+            // A matching cwd in history from another node is not local authorization.
+            let access = || session_project_root(dir.into(), "s".into(), Some(true));
+            assert!(access().await.unwrap_err().reason.contains("unavailable"));
+            app.library().commit("s", Draft::set(root, attr::NODE, app.node())).unwrap();
+            assert_eq!(access().await.unwrap(), path);
+
+            let nested = tempfile::tempdir_in(dir).unwrap();
+            let other = store.register_folder(nested.path(), &Default::default()).unwrap();
+            move_session(dir.into(), "s".into(), Some(other)).await.unwrap();
+            assert!(access().await.unwrap_err().reason.contains("no longer matches"));
+            let nested = omgui_util::fs::canonicalize(nested.path()).unwrap();
+            app.library().commit("s", Draft::set(root, attr::CWD, nested.to_str().unwrap())).unwrap();
+            assert_eq!(session_project_root(dir.into(), "s".into(), None).await.unwrap(), nested.to_str().unwrap());
+            assert!(access().await.unwrap_err().reason.contains("unavailable"));
+
+            move_session(dir.into(), "s".into(), None).await.unwrap();
+            assert!(response(crate::list_sessions(dir.into()).await)[0]["project"].is_null());
+            assert!(session_project_root(dir.into(), "s".into(), None).await.unwrap_err().reason.contains("unavailable"));
+            checkout.close().unwrap();
+            let missing = project_session_folder(dir.into(), project).await.unwrap();
+            assert_eq!(missing.folder, Some(path));
+            assert!(!missing.available);
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn imported_history_exports_native_ids_and_local_xml_without_launching_a_session() {
+        use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
+        use std::sync::Arc;
+
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let input = Path::new(dir).join("chat.jsonl");
+            std::fs::write(&input, concat!(
+                "{\"type\":\"session\",\"version\":3,\"id\":\"original\"}\n",
+                "{\"type\":\"message\",\"id\":\"first\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"A & B\"}}\n",
+            )).unwrap();
+            let input = input.to_str().unwrap();
+            assert!(import_session(dir.into(), input.into()).await.unwrap_err().reason.contains("can't import"));
+            let config = OmpAdapterConfig::new(app.node(), app.data_dir().join("omp"));
+            app.register_adapter(Arc::new(OmpAdapter::new(config)), &[]);
+            let id = import_session(dir.into(), input.into()).await.unwrap();
+            let rows = response(crate::list_sessions(dir.into()).await);
+            assert_ne!(id, "original");
+            assert_eq!(rows[0]["id"], id);
+            assert_eq!(rows[0]["bound"], false);
+            assert_eq!(response(crate::transcript(dir.into(), id.clone()).await)["messages"][0]["text"], "A & B");
+
+            let folder = Path::new(dir).join("exports");
+            let native = folder.join("chat.jsonl");
+            assert_eq!(session_export_extension(dir.into(), id.clone(), false).await.unwrap(), "jsonl");
+            export_session(dir.into(), id.clone(), native.to_str().unwrap().into(), false).await.unwrap();
+            let text = std::fs::read_to_string(native).unwrap();
+            let mut entries = text.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+            assert_eq!(entries.next().unwrap()["id"], "original");
+            assert_eq!(entries.next().unwrap()["message"]["content"], "A & B");
+
+            let xml = folder.join("chat.xml");
+            assert_eq!(session_export_extension(dir.into(), id.clone(), true).await.unwrap(), "xml");
+            export_session(dir.into(), id.clone(), xml.to_str().unwrap().into(), true).await.unwrap();
+            let text = std::fs::read_to_string(xml).unwrap();
+            let doc = roxmltree::Document::parse(&text).unwrap();
+            assert_eq!(doc.root_element().attribute("id"), Some(id.as_str()));
+            assert!(doc.descendants().any(|node| node.has_tag_name("message") && node.text() == Some("A & B")));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn history_discovered_after_empty_read_is_not_a_running_session() {
+        with_workspace(async |dir| {
+            assert_eq!(response(crate::list_sessions(dir.into()).await), json!([]));
+            assert!(crate::transcript(dir.into(), "s".into()).await.unwrap_err().reason.contains("doesn't exist"));
+            assert!(std::fs::read_dir(dir).unwrap().next().is_none());
+
+            seed_history(dir);
+            let rows = response(crate::list_sessions(dir.into()).await);
+            assert_eq!(rows[0]["id"], "s");
+            assert_eq!(rows[0]["bound"], false);
+            let chat = response(crate::transcript(dir.into(), "s".into()).await);
+            assert!(chat["messages"].as_array().unwrap().iter().any(|message| {
+                message["role"] == "assistant" && message["text"] == "tok0-0 tok0-1 tok0-2 tok0-3 tok0-4 "
+            }));
+            assert_eq!(chat["working"], false);
+            assert!(crate::interrupt(dir.into(), "s".into()).await.unwrap_err().reason.contains("isn't running"));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_journal_is_skipped_without_hiding_valid_history_or_serving_stale_rows() {
+        with_workspace(async |dir| {
+            let journal = seed_history(dir);
+            let broken = Path::new(dir).join("sessions/broken");
+            std::fs::create_dir(&broken).unwrap();
+            std::fs::write(broken.join("journal.loaj"), b"not a journal").unwrap();
+            let rows = response(crate::list_sessions(dir.into()).await);
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["id"], "s");
+
+            std::fs::write(journal, b"not a journal").unwrap();
+            assert_eq!(response(crate::list_sessions(dir.into()).await), json!([]));
+            assert!(crate::transcript(dir.into(), "s".into()).await.unwrap_err().reason.contains("Read transcript"));
+            seed_history(dir);
+            assert_eq!(response(crate::list_sessions(dir.into()).await)[0]["id"], "s");
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_renamed_history_removes_its_pin_but_keeps_other_pins() {
+        use crate::preferences::{list_session_pins, set_session_pinned};
+
+        with_workspace(async |dir| {
+            seed_history(dir);
+            install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            rename_session(dir.into(), "s".into(), "  Review  ".into()).await.unwrap();
+            assert_eq!(response(crate::list_sessions(dir.into()).await)[0]["title"], "Review");
+            for id in ["s", "other"] {
+                set_session_pinned(dir.into(), id.into(), true).await.unwrap();
+            }
+            assert!(list_session_pins(dir.into()).await.unwrap().iter().any(|id| id == "s"));
+            delete_session(dir.into(), "s".into()).await.unwrap();
+            assert_eq!(response(crate::list_sessions(dir.into()).await), json!([]));
+            assert_eq!(list_session_pins(dir.into()).await.unwrap(), ["other"]);
+        }).await;
+    }
 
     #[test]
     fn maps_export_extensions_by_format_and_harness() {

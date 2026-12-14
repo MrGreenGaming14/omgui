@@ -1,4 +1,5 @@
-import {parseSessionId, type Request} from './ipc';
+import {parseSessionId} from './sessionId';
+import {requestsFor} from './request';
 
 export interface ModelCatalog {
   models: {selector: string; name: string; provider: string}[];
@@ -6,10 +7,18 @@ export interface ModelCatalog {
 }
 export type ModelField = string | number | boolean;
 export interface ModelOverride {selector: string; fields: Record<string, ModelField>}
-export interface CustomProvider {id: string; baseUrl: string; api: string; models: string[]}
+interface ProviderEndpoint {id: string; baseUrl: string; api: string; models: string[]}
+export interface CustomProvider extends ProviderEndpoint {
+  auth: 'none' | 'apiKey' | 'oauth';
+  /** null means an existing private credential; never send its contents to the renderer. */
+  apiKeyEnv: string | null;
+}
+type ProviderEdit = ProviderEndpoint & {auth: CustomProvider['auth'] | 'keep'; apiKeyEnv: string};
 export interface HarnessDefault {harness: string; name: string; configPath: string; model: string; effort: string; efforts: string[]}
 export interface ModelSettings {
   revision: string;
+  stamp: string;
+  catalogError: string | null;
   models: {selector: string; enabled: boolean}[];
   providers: {id: string; name: string; enabled: boolean}[];
   overrides: ModelOverride[];
@@ -22,14 +31,14 @@ export type ModelSettingsChange =
   | {kind: 'model' | 'provider'; id: string; enabled: boolean}
   | {kind: 'override'; value: ModelOverride}
   | {kind: 'removeOverride' | 'removeCustomProvider'; id: string}
-  | {kind: 'customProvider'; value: CustomProvider}
+  | {kind: 'customProvider'; value: ProviderEdit}
   | {kind: 'harness'; id: string; beforeModel: string; beforeEffort: string; model: string; effort: string};
 
 export interface AgentDraft {
   name: string; description: string; model: string[]; thinking: string; tools: string[]; spawns: string[]; body: string;
 }
 export interface AgentRef {id: string; revision: string}
-export interface AgentDefinition extends AgentDraft, AgentRef {scope: 'user' | 'project'; enabled: boolean}
+export interface AgentDefinition extends AgentRef {name: string; scope: 'user' | 'project'; enabled: boolean}
 export interface AgentDefinitions {agents: AgentDefinition[]; problems: string[]}
 export interface AgentChoices {tools: string[]; thinking: string[]; toolNotice: string | null}
 export interface AgentTarget {session: string | null; projectToken: string | null}
@@ -49,13 +58,16 @@ export type WorkflowChange = {kind: 'save'; previousRole: string | null; workflo
 
 export interface DomainScreensApi {
   modelsCatalog(): Promise<ModelCatalog>;
+  modelsRefresh(): Promise<void>;
   modelsSettings(): Promise<ModelSettings>;
   modelsSettingsStamp(): Promise<string>;
   modelsEdit(revision: string, change: ModelSettingsChange): Promise<ModelSettings | null>;
   agentDefinitions(target: AgentTarget): Promise<AgentDefinitions>;
+  agentDefinitionDraft(target: AgentTarget, agent: AgentRef): Promise<AgentDraft>;
   agentDefinitionChoices(target: AgentTarget): Promise<AgentChoices>;
-  agentDefinitionEdit(target: AgentTarget, change: AgentChange): Promise<{listing: AgentDefinitions; selected: string | null} | null>;
-  workflowDefinitions(): Promise<Workflows>;
+  agentDefinitionEdit(target: AgentTarget, change: AgentChange): Promise<{listing: AgentDefinitions; selected: string | null; draft: AgentDraft | null} | null>;
+  workflowAgents(session: string | null, stamp: string | null): Promise<{stamp: string | null; agents: Pick<AgentDefinition, 'name' | 'enabled'>[]} | null>;
+  workflowDefinitions(revision: string | null): Promise<Workflows | null>;
   workflowEdit(revision: string, change: WorkflowChange): Promise<Workflows | null>;
 }
 
@@ -105,8 +117,12 @@ function modelChange(value: unknown): ModelSettingsChange {
       }))}};
     }
     case 'customProvider': {
-      const {id, baseUrl, api, models} = record(record(value, 'kind', 'value').value, 'id', 'baseUrl', 'api', 'models');
-      return {kind, value: {id: text(id, 128), baseUrl: text(baseUrl, 2048), api: text(api, 64), models: list(models)}};
+      const {id, baseUrl, api, models, auth, apiKeyEnv} = record(record(value, 'kind', 'value').value, 'id', 'baseUrl', 'api', 'models', 'auth', 'apiKeyEnv');
+      if (auth !== 'none' && auth !== 'apiKey' && auth !== 'oauth' && auth !== 'keep') throw new TypeError('Invalid provider authentication mode');
+      if (typeof apiKeyEnv !== 'string' || (auth === 'apiKey' ? !/^[A-Z_][A-Z0-9_]*$/.test(apiKeyEnv) : apiKeyEnv !== '')) {
+        throw new TypeError('API key: enter only an environment variable name such as LOCAL_API_KEY, and only for API key authentication.');
+      }
+      return {kind, value: {id: text(id, 128), baseUrl: text(baseUrl, 2048), api: text(api, 64), models: list(models), auth, apiKeyEnv: text(apiKeyEnv)}};
     }
     case 'harness': {
       const {id, beforeModel, beforeEffort, model, effort} = record(value, 'kind', 'id', 'beforeModel', 'beforeEffort', 'model', 'effort');
@@ -161,17 +177,20 @@ function workflowChange(value: unknown): WorkflowChange {
   return {kind, previousRole: nullable(previousRole, role => text(role, 128)), workflow: {role: text(role, 128), models: list(models), rules: parsed}};
 }
 
-function request<A extends unknown[]>(name: keyof DomainScreensApi, arity: number, parse: (args: readonly unknown[]) => A): Request<A> {
-  return {channel: `omgui:${name}`, parse: args => args.length === arity ? parse(args) : invalid()};
-}
+const request = requestsFor<DomainScreensApi>();
+
 export const domainScreensRequests = {
   modelsCatalog: request('modelsCatalog', 0, (): [] => []),
+  modelsRefresh: request('modelsRefresh', 0, (): [] => []),
   modelsSettings: request('modelsSettings', 0, (): [] => []),
   modelsSettingsStamp: request('modelsSettingsStamp', 0, (): [] => []),
   modelsEdit: request('modelsEdit', 2, ([revision, change]): [string, ModelSettingsChange] => [digest(revision), modelChange(change)]),
   agentDefinitions: request('agentDefinitions', 1, ([value]): [AgentTarget] => [target(value)]),
+  agentDefinitionDraft: request('agentDefinitionDraft', 2, ([value, agent]): [AgentTarget, AgentRef] => [target(value), ref(agent)]),
   agentDefinitionChoices: request('agentDefinitionChoices', 1, ([value]): [AgentTarget] => [target(value)]),
   agentDefinitionEdit: request('agentDefinitionEdit', 2, ([value, change]): [AgentTarget, AgentChange] => [target(value), agentChange(change)]),
-  workflowDefinitions: request('workflowDefinitions', 0, (): [] => []),
+  workflowAgents: request('workflowAgents', 2, ([session, stamp]): [string | null, string | null] =>
+    [nullable(session, parseSessionId), nullable(stamp, digest)]),
+  workflowDefinitions: request('workflowDefinitions', 1, ([revision]): [string | null] => [nullable(revision, digest)]),
   workflowEdit: request('workflowEdit', 2, ([revision, change]): [string, WorkflowChange] => [digest(revision), workflowChange(change)]),
 };

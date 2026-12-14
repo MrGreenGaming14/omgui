@@ -10,7 +10,7 @@ All app data is under one folder, called `<data>` on this page. `<data>` is the 
 2. otherwise `~/.local/share/omgui` on every OS, including Windows and macOS (for example `C:\Users\you\.local\share\omgui`),
 3. `%APPDATA%\omgui` only when there is no home directory.
 
-See the `<data>` note in [themes.md](themes.md). On the very first run after a rename, the app moves an older `loa` folder in the same parent location to `omgui` once (`omgui_util::fs::migrate_data_dir`, used in `omgui/src/services.rs`). After that the folder is always `omgui`.
+See the `<data>` note in [themes.md](themes.md). On the very first run after a rename, the app moves an older `loa` folder in the same parent location to `omgui` once (`omgui_util::fs::migrate_data_dir` is called by `migrate_legacy_data` in `omgui-app-node/src/lib.rs`). After that the folder is always `omgui`.
 
 ### What is in `<data>`
 
@@ -18,7 +18,6 @@ The paths below are relative to `<data>`; for example `config.toml` is `<data>/c
 | Path | Contents |
 | --- | --- |
 | `config.toml` | The app's settings, TOML, schema version 1 (`omgui-settings/src/app`). Includes Jam defaults (`[jam]`), MCP server definitions, remote hosts, update settings, approved script digests, theme/profile pointers and network settings. |
-| `logs/omgui.log`, `logs/omgui.1.log` | Log file plus the previous run's log (rotated at startup). Set `OMGUI_LOG=debug` before launching for debug-level logging (`omgui/src/main.rs`). |
 | `sessions/<id>/` | One folder per session: `journal.loaj` (append-only patch journal, protobuf on disk — [`omgui-bus/src/journal.rs`]) plus snapshot files written every 1,000 patches, keeping the two newest. XML export is a debug aid only; the journal is the real format. |
 | `boards/<root id>/` | One jam board per root session, stored like a session journal: channels, posts, replies, member status lines and graph run records. Boards are separate from `sessions/`, so they don't appear in session lists and forks or rewinds don't change them. |
 | `jams/<name>.toml` | Your own saved jam graphs, usable in every project. The project graph folder (default `.omp/jams/`) and configured extra graph folders are searched first. |
@@ -30,7 +29,9 @@ The paths below are relative to `<data>`; for example `config.toml` is `<data>/c
 | `grants.db` | SQLite with issued grants, received grants and revocations (`omgui-trust/src/store.rs`). |
 | `remote-audit.db` | Local audit log for SSH terminal/remote sessions (`omgui-remote/src/audit.rs`). |
 | `omp/` | App-managed helper files for omp sessions (e.g. a temporary memory-off config and appended system-prompt files, `omgui-harness/src/omp/session.rs`). omp's own real settings stay in omp's own store. |
-| `updates/` | Staged update payloads (`updates/versions/app/active.json` records the active and previous managed app version). Managed builds are kept side by side here (`omgui-updater/src/service.rs`). |
+| `electron-updates/` | Staged update payloads (`electron-updates/versions/app/active.json` records the current managed app version and, once a second managed install has run, the previous one; `omgui-updater/src/service.rs`). Managed builds are kept side by side here. Older pre-Electron launchers kept this state in `updates/versions/app/active.json` instead. |
+
+Log files: the desktop does not write a rotating `logs/omgui.log` file as older builds did. Errors print to stderr when the app is launched from a terminal; see [Troubleshooting](troubleshooting.md) for how to capture them.
 
 Images sent from the desktop composer stay with the local session so you can reopen them in chat. The same local files are used for sending and viewing; the journal records references, not another copy of the images. These files are not included in peer session sharing and are removed when you delete the session. The harness you send them to may keep its own history.
 

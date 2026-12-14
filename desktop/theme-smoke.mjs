@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdir, rename, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
 async function openAppearance(window, clickButton) {
@@ -121,10 +121,135 @@ export async function exerciseAurora(window, ui) {
   ui.pressKey(main, 'Escape');
   await ui.expectPage(main, 'frosted panes with a clear transcript', () =>
     !document.querySelector('dialog[open]') &&
-    [...document.querySelectorAll('.tile-pane')].every(pane => getComputedStyle(pane).backdropFilter.includes('blur')) &&
+    [...document.querySelectorAll('.tile-pane')].every(pane =>
+      getComputedStyle(pane, pane.dataset.activeTile === 'chat' ? '::before' : null).backdropFilter.includes('blur')) &&
     getComputedStyle(document.querySelector('.astryx-chat-message-list')).backdropFilter === 'none');
   await settledPaint(main);
   await ui.screenshot(main, 'aurora');
+
+  const wheel = await ui.expectPage(main, 'scrollable chat with session todos', ({main}) => {
+    const layout = main.querySelector('.chat-layout');
+    if (!layout.querySelector('.session-todos[open]') || layout.scrollHeight <= layout.clientHeight) return null;
+    const {left, top, width} = layout.getBoundingClientRect();
+    return {x: Math.round(left + width / 2), y: Math.round(top + 40)};
+  });
+  main.sendInputEvent({type: 'mouseWheel', ...wheel, deltaX: 0, deltaY: 480});
+  for (const open of [true, false]) {
+    // Sample the empty gap between labels and controls, not the foreground.
+    // A computed blur alone doesn't prove Chromium actually frosted the text.
+    const {rect, toggle} = await ui.expectPage(main, 'text behind the glass dock', ({main, transcript, point}, open) => {
+      const todos = main.querySelector('.session-todos');
+      if (todos.open !== open) return null;
+      const band = (open ? todos : main.querySelector('.composer-toolbar')).getBoundingClientRect();
+      const reply = [...transcript.querySelectorAll('[data-transcript-message]')].at(-1).getBoundingClientRect();
+      if (reply.top > band.top || reply.bottom < band.bottom) return null;
+      const rect = {x: Math.round(band.left + band.width / 2) - 40, y: Math.ceil(band.top),
+        width: 80, height: Math.floor(band.height)};
+      return {rect, toggle: point(todos.querySelector('summary'))};
+    }, open);
+    await settledPaint(main);
+    await ui.screenshot(main, open ? 'aurora-todos' : 'aurora-toolbar');
+    const pixels = (await main.capturePage(rect)).toBitmap();
+    let low = 1, high = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const light = luminance(pixels.readUInt32LE(i));
+      low = Math.min(low, light);
+      high = Math.max(high, light);
+    }
+    assert.ok(pixels.length && contrast(low, high) < 2, `Sharp transcript behind ${open ? 'todos' : 'toolbar'}`);
+    if (open) ui.mouseClick(main, toggle);
+  }
+}
+
+export async function exerciseThemeFallback(window, data, draft, ui) {
+  const main = window.webContents;
+  const folder = join(data, 'themes');
+  const parent = join(folder, 'copper.toml');
+  const movedParent = join(data, 'copper.toml');
+  const manifest = manifestFor(data, 'default');
+  const copper = 'name = "Copper"\nbase = "dark"\n[style.container.side.base]\nbg = "#202c38"\n';
+  const inherited = 'rgb(32, 44, 56)';
+  const missing = 'theme `apricot` skipped: extends `copper` not found';
+  const malformed = `theme file \`${parent}\` has invalid TOML:`;
+  await mkdir(folder, {recursive: true});
+  await writeFile(parent, copper);
+  await writeFile(join(folder, 'apricot.toml'), 'name = "Apricot"\nextends = "copper"\n');
+  await openAppearance(window, ui.clickButton);
+  const pid = main.getOSProcessId();
+  const sidebarColor = (_page, expected) => {
+    const sidebar = document.querySelector('.session-sidebar');
+    const color = sidebar && getComputedStyle(sidebar).backgroundColor;
+    return color && (!expected || color === expected) && color;
+  };
+  await expectTheme(main, 'System', ui.expectPage);
+  const system = await ui.expectPage(main, 'painted System sidebar', sidebarColor);
+  assert.notEqual(system, inherited);
+
+  const saved = 'Theme saved.';
+  const themeSaved = ({settings}, text) => [...settings.querySelectorAll('p[role="status"]')]
+    .some(status => status.textContent.trim() === text);
+  const capture = async (variant, text) => {
+    if (!process.env.OMGUI_SCREENSHOT) return;
+    await ui.expectPage(main, `visible screenshot target ${text}`, ({point, settings}, label) => {
+      const marker = [...settings.querySelectorAll('p[role="status"], h3, [role="combobox"]')]
+        .find(element => element.textContent.trim() === label);
+      const target = label === 'Theme notices' ? marker?.closest('[role="status"]') : marker;
+      if (!point(target)) return false;
+      const {left, right, top, bottom} = target.getBoundingClientRect();
+      const x = (left + right) / 2;
+      return [top + 1, bottom - 1].every(y => target.contains(document.elementFromPoint(x, y)));
+    }, text);
+    await settledPaint(main);
+    await ui.screenshot(main, `theme-fallback-${variant}`);
+  };
+  const saveTheme = async (name, id, color) => {
+    await selectTheme(main, name, ui);
+    if (color) await ui.expectPage(main, `${name}’s inherited sidebar`, sidebarColor, color);
+    await ui.expectPage(main, `${name} save confirmation`, themeSaved, saved);
+    const preference = await readFile(manifest, 'utf8');
+    assert.match(preference, new RegExp(`^theme\\s*=\\s*"${id}"$`, 'm'));
+    return preference;
+  };
+  const inspect = async (phase, name, color) => {
+    await expectTheme(main, name, ui.expectPage);
+    await ui.expectPage(main, `${name} sidebar color`, sidebarColor, color);
+    await settledPaint(main);
+    assert.equal(main.getOSProcessId(), pid);
+    assert.equal(await ui.evaluate(main, themeSaved, saved), false, `${phase}: stale save confirmation`);
+    return ui.evaluate(main, ({settings}) =>
+      [...settings.querySelectorAll('h3')].find(heading => heading.textContent.trim() === 'Theme notices')
+        ?.closest('[role="status"]')?.innerText ?? '');
+  };
+
+  let preference = await saveTheme('Apricot', 'apricot', inherited);
+  await capture('initial-save', saved);
+  for (const broken of ['missing', 'malformed']) {
+    if (broken === 'missing') await rename(parent, movedParent);
+    else await replace(parent, 'name = "Copper"\nbase = "dark"\n[style.container.side.base\n');
+
+    const fallback = await inspect(`${broken} parent`, 'System', system);
+    assert.ok(fallback.includes(missing), `${broken} parent: Theme notices must identify Apricot and Copper`);
+    if (broken === 'malformed') {
+      assert.ok(fallback.includes(malformed), 'Theme notices must identify the file with invalid TOML');
+    }
+    assert.equal(await readFile(manifest, 'utf8'), preference, 'fallback must not rewrite the saved theme');
+    await capture(`${broken}-notice`, 'Theme notices');
+
+    if (broken === 'missing') await rename(movedParent, parent);
+    else await replace(parent, copper);
+    const restored = await inspect(`restored ${broken} parent`, 'Apricot', inherited);
+    assert.ok(!restored.includes(missing) && !restored.includes(malformed), 'repair must clear obsolete notices');
+    assert.equal(await readFile(manifest, 'utf8'), preference);
+    if (broken === 'malformed') await capture('restored', 'Apricot');
+
+    await saveTheme('Dark', 'dark');
+    preference = await saveTheme('Apricot', 'apricot', inherited);
+  }
+  await capture('reselected', saved);
+  ui.pressKey(main, 'Escape');
+  await ui.expectPage(main, 'original unsent draft after both recoveries and reselection',
+    ({composer, settings}, text) => !settings && composer?.value === text, draft);
+  console.log(`Theme fallback smoke: sidebar ${inherited} → ${system} → ${inherited} for both failures; no stale success; notices, unchanged preference, retained draft and new saves confirmed`);
 }
 
 // Runs inside the isolated smoke profile with a live draft in a detached Composer.

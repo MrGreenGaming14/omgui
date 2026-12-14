@@ -24,7 +24,10 @@ Choose the page that matches what you are doing. User docs describe shipped beha
 | Page | What it covers |
 | --- | --- |
 | [Contributing](contributing.md) | Building, testing, code style, and contribution workflow |
-| [Release runbook](release-runbook.md) | Version/tag/channel policy, staging and publishing, verification, release notes, and rollback/withdrawal criteria |
+| [Release runbook](release-runbook.md) | Version/tag/channel policy, staging and publishing, verification, release notes, and withdrawal/recovery criteria |
+| [Release readiness](release-readiness.md) | Candidate acceptance record: SHA, run, digests, open checks, and evidence links |
+| [Technical debt](TECH-DEBT.md) | Register of baseline findings, release-polish items, and dispositions |
+| [Audit evidence](tech-debt-evidence.md) | Dated audit evidence: historical release, version snapshot, compiler evidence, and #990 decisions |
 
 ## References
 

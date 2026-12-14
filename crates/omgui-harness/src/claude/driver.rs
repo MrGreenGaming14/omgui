@@ -14,7 +14,7 @@ use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
@@ -105,6 +105,9 @@ impl ClaudeAdapter {
         // Claude Code has no verified launch that runs a sandbox worker without host tools,
         // extensions or project settings, so it must not start one with the caller's policy.
         refuse_sandbox_launch(HARNESS, &config)?;
+        if config.delegated_access.is_some() {
+            return fail(Errc::Unsupported, "target_access_unsupported");
+        }
         mapper.restore_effort(&mut config);
         let retry_config = (!config.mcp_servers.is_empty()).then(|| config.clone());
         let (error, retry) = match self.launch_once(config, mapper, resume, false).await {
@@ -142,14 +145,13 @@ impl ClaudeAdapter {
             command.env_remove("CLAUDE_CODE_RESUME_INTERRUPTED_TURN");
         }
         let mut mapper = mapper.with_endpoint(&config).await;
+        mapper.caller.launch(&config, requested.as_deref());
         mapper.configure_context(&config);
-        track_tokio(&mut command, Owner::Session(config.session_id.clone()))
+        let command = track_tokio(command, Owner::Session(config.session_id.clone()))
             .map_err(|error| (startup_error(RpcError::Io(error), !resume.is_empty(), None), None))?;
-        let shared = Shared::new(config, mapper);
-        let rpc = Arc::new(StdioRpc::spawn(command, ClaudeControl::default(), shared.clone())
-            .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);
-        let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession::new(shared, rpc);
+        let (rpc, shared) = StdioRpc::spawn_bound(command, ClaudeControl::default(), |writer| Shared::new(config, mapper, writer))
+            .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?;
+        let mut session = ClaudeSession::new(shared, Arc::new(rpc));
         let (init, revision) = match tokio::time::timeout(self.boot_limit, session.request_permission("initialize", json!({"hooks": null}))).await {
             Ok((Ok(init), revision)) => (init, revision),
             Ok((Err(error), _)) => {
@@ -193,6 +195,7 @@ impl ClaudeAdapter {
             session.abort_startup().await;
             return Err((Error::new(Errc::Protocol, "Claude did not confirm the recovery fork's destination session"), None));
         }
+        session.shared.mapper.locked().caller.observe(init["current_permission_mode"].as_str());
         let settings = session.settings().await;
         let finished = (|| {
             if let Some(effective) = native_mode(&init["current_permission_mode"])
@@ -270,13 +273,16 @@ fn mode_name(mode: &str) -> &str {
     }
 }
 
-fn policy_source(reply: &Value, mode: &str) -> Option<&'static str> {
-    let disables = |settings: &Value| match mode {
-        "bypassPermissions" => settings.pointer("/permissions/disableBypassPermissionsMode").is_some_and(|value| value == "disable"),
+fn disables(settings: &Value, mode: &str) -> bool {
+    match mode {
+        "bypassPermissions" => settings["permissions"]["disableBypassPermissionsMode"] == "disable",
         "auto" => settings["disableAutoMode"] == "disable" || settings["permissions"]["disableAutoMode"] == "disable",
         _ => false,
-    };
-    if !disables(&reply["effective"]) {
+    }
+}
+
+fn policy_source(reply: &Value, mode: &str) -> Option<&'static str> {
+    if !disables(&reply["effective"], mode) {
         return None;
     }
     let sources = reply["sources"].as_array()?;
@@ -286,7 +292,7 @@ fn policy_source(reply: &Value, mode: &str) -> Option<&'static str> {
         ("localSettings", "Your local project settings"),
         ("projectSettings", "This project's Claude settings"),
     ].into_iter().find_map(|(key, label)| {
-        sources.iter().any(|source| source["source"] == key && disables(&source["settings"])).then_some(label)
+        sources.iter().any(|source| source["source"] == key && disables(&source["settings"], mode)).then_some(label)
     })
 }
 
@@ -434,6 +440,10 @@ fn rewind_checkpoint(prefix: &Dom) -> Option<(Uuid, Uuid)> {
 impl Adapter for ClaudeAdapter {
     fn harness(&self) -> &'static str {
         HARNESS
+    }
+
+    fn launch_review(&self, cwd: &Path) -> Result<Vec<omgui_contracts_harness::LaunchReviewFile>> {
+        crate::launch_review::review(cwd, &[".claude/settings.json", ".claude/settings.local.json", ".mcp.json"])
     }
 
     fn launch_session_mode(&self, _projected: Option<SessionMode>) -> Option<SessionMode> { None }
@@ -739,7 +749,7 @@ struct Shared {
     app_gate: Arc<tokio::sync::Mutex<()>>,
     capture_epoch: Mutex<u64>,
     app_permissions: apps::Permissions,
-    writer: OnceLock<Writer<ClaudeControl>>,
+    writer: Writer<ClaudeControl>,
     reset: Mutex<Option<Reset>>,
     delivery: Mutex<Option<PromptReceipt>>,
     mode_switch: tokio::sync::Mutex<()>,
@@ -763,10 +773,10 @@ struct Reset {
 }
 
 impl Shared {
-    fn new(config: SessionConfig, mapper: Mapper) -> Arc<Self> {
+    fn new(config: SessionConfig, mapper: Mapper, writer: Writer<ClaudeControl>) -> Arc<Self> {
         let state = watch::Sender::new(mapper.state());
         Arc::new_cyclic(|me| Self {
-            me: me.clone(), mapper: Mutex::new(mapper), state, apps: watch::Sender::new(Vec::new()), app_gate: Default::default(), capture_epoch: Default::default(), app_permissions: Default::default(), writer: OnceLock::new(), config,
+            me: me.clone(), mapper: Mutex::new(mapper), state, apps: watch::Sender::new(Vec::new()), app_gate: Default::default(), capture_epoch: Default::default(), app_permissions: Default::default(), writer, config,
             reset: Mutex::default(), delivery: Mutex::default(), mode_switch: Default::default(), permission_request: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
         })
     }
@@ -828,7 +838,7 @@ impl Shared {
     }
 
     fn write(&self, line: &Value) -> Result<()> {
-        Ok(self.writer.get().ok_or_else(|| Error::new(Errc::Closed, "the session is closed"))?.send(line)?)
+        Ok(self.writer.send(line)?)
     }
 }
 
@@ -845,8 +855,8 @@ impl Inbound for Shared {
         let request = &msg["request"];
         let id = msg["request_id"].as_str();
         if msg["type"] == "control_request" && request["subtype"] == "can_use_tool" && apps::is_direct_tool_use(request) {
-            if let (Some(id), Some(writer)) = (id, self.writer.get())
-                && let Err(error) = self.app_permissions.ask(writer, id, request)
+            if let Some(id) = id
+                && let Err(error) = self.app_permissions.ask(&self.writer, id, request)
             {
                 tracing::debug!(code = ?error.code, "Claude MCP app permission request could not be answered");
             }
@@ -915,9 +925,8 @@ impl Inbound for Shared {
             Ok(Some(Output::Apps(candidates))) => {
                 let Some(shared) = self.me.upgrade() else { return };
                 tokio::spawn(async move {
-                    let Some(writer) = shared.writer.get() else { return };
                     for candidate in candidates {
-                        let Some(app) = apps::capture(writer, candidate).await else { continue };
+                        let Some(app) = apps::capture(&shared.writer, candidate).await else { continue };
                         shared.publish_app(epoch, app);
                     }
                 });
@@ -1073,8 +1082,14 @@ impl ClaudeSession {
     }
 
     async fn settings(&self) -> Value {
-        tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
-            .await.ok().and_then(|reply| reply.ok()).unwrap_or(Value::Null)
+        let reply = tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
+            .await.ok().and_then(|reply| reply.ok()).unwrap_or(Value::Null);
+        if let Some(mode) = self.shared.config.approval_mode.as_deref()
+            && disables(&reply["effective"], mode)
+        {
+            self.shared.mapper.locked().caller.disable(mode);
+        }
+        reply
     }
 
     fn record_effort(&self, preference: Option<&str>, settings: &Value) -> Result<()> {
@@ -1135,6 +1150,7 @@ impl ClaudeSession {
     async fn switch_permission_mode(&self, requested: &str) -> Result<()> {
         let _gate = self.shared.app_gate.try_lock().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
         let _switch = self.shared.mode_switch.lock().await;
+        self.shared.mapper.locked().caller.begin_switch(requested);
         let (response, revision) = self.request_permission("set_permission_mode", json!({ "mode": requested })).await;
         let (response, revision, fallback, rejected) = match response {
             Ok(response) => (response, revision, requested, None),
@@ -1148,7 +1164,11 @@ impl ClaudeSession {
         // effective mode, only infer the requested mode if no native update arrived.
         let (applied, revision) = native_mode(&response["mode"])
             .map_or((fallback, revision.sent), |mode| (mode, revision.at_reply()));
-        let current = self.shared.mapped(|mapper| mapper.acknowledge_permission(revision, applied))?;
+        let current = self.shared.mapped(|mapper| {
+            let reported = response.get("mode").map_or(Some(fallback), Value::as_str);
+            mapper.caller.acknowledge_switch(fallback, reported);
+            mapper.acknowledge_permission(revision, applied)
+        })?;
         if current && applied != requested {
             let settings = if matches!(requested, "auto" | "bypassPermissions")
                 && matches!(rejected.as_deref(), None | Some("auto_mode_settings" | "bypass_disabled"))
@@ -1616,10 +1636,9 @@ impl HarnessSession for ClaudeSession {
         if !capabilities.direct_call || in_plan {
             return fail(Errc::Rejected, "Claude cannot run MCP app tools in this session mode");
         }
-        let writer = self.shared.writer.get().ok_or_else(|| Error::new(Errc::Closed, "The session is closed"))?;
         let permissions = capabilities.check_permissions.then_some((&self.shared.app_permissions, view));
         let gate = Arc::new(gate);
-        apps::call(writer, &app, tool, arguments, &self.shared.config.disabled_tools, permissions,
+        apps::call(&self.shared.writer, &app, tool, arguments, &self.shared.config.disabled_tools, permissions,
             |params| self.dispatch_app_call(params, gate.clone())).await
     }
 
@@ -1628,8 +1647,7 @@ impl HarnessSession for ClaudeSession {
     }
 
     fn answer_mcp_app_permission(&self, view: u64, result: NodeId, id: &str, allow: bool) -> Result<()> {
-        let writer = self.shared.writer.get().ok_or_else(|| Error::new(Errc::Closed, "The session is closed"))?;
-        self.shared.app_permissions.answer(writer, view, result, id, allow)
+        self.shared.app_permissions.answer(&self.shared.writer, view, result, id, allow)
     }
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
@@ -1839,6 +1857,10 @@ impl HarnessSession for ClaudeSession {
     }
 
     fn effective_approval_mode(&self) -> Option<String> { self.shared.mapper.locked().effective_approval_mode() }
+
+    fn delegation_approval_mode(&self) -> Option<String> {
+        self.shared.mapper.locked().caller.mode().map(str::to_owned)
+    }
 
     async fn rename(&self, name: String) -> Result<()> {
         self.rename_title(name.trim(), Rename::Live).await.map_err(DeliveryError::into_error)

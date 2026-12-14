@@ -67,15 +67,16 @@ impl Application {
         let harness = running.harness();
         let Some(settings) = self.turn_settings(harness).filter(|settings| settings.hook(harness, SessionHook::Advisor)) else { return; };
         let Some(policy) = self.turn_policy(id, running) else { return; };
-        let Some(dom) = writer.with_dom(|dom| {
-            (!dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) && dom.get(turn).is_some()).then(|| dom.clone())
-        }) else { return; };
-        let (epoch, rules) = {
+        let (epoch, review) = {
             let mut state = policy.locked();
             if state.latest_review == Some(turn) { return; }
+            let rules = state.hooks.rules().filter(|_| settings.hook(harness, SessionHook::Rules));
+            let Some(review) = writer.with_dom(|dom| {
+                if dom.root()?.attr(attr::DELEGATED_ACCESS).is_some() { return None; }
+                Advisor::prepare(dom, turn, rules)
+            }) else { return; };
             state.latest_review = Some(turn);
-            let rules = if settings.hook(harness, SessionHook::Rules) { state.hooks.rules().map(str::to_owned) } else { None };
-            (state.epoch, rules)
+            (state.epoch, review)
         };
         let client = self.0.session_services.locked().as_ref().map(|(_, client)| client.clone());
         let model = client.map_or_else(|| self.small_model(), |client| client(Some(SMALL_MODEL)).0);
@@ -84,7 +85,7 @@ impl Application {
         let running = Arc::downgrade(running);
         let id = id.to_owned();
         tokio::spawn(async move {
-            let result = Advisor::new(model).review(&dom, turn, rules.as_deref()).await;
+            let result = review.review(model).await;
             let (Some(app), Some(writer), Some(running)) = (app.upgrade().map(Application), writer.upgrade(), running.upgrade()) else { return; };
             let Some(current) = app.turn_policy(&id, &running) else { return; };
             if !Arc::ptr_eq(&current, &policy) || !app.turn_settings(harness).is_some_and(|settings| settings.hook(harness, SessionHook::Advisor)) { return; }

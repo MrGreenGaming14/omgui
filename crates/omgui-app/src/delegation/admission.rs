@@ -2,9 +2,8 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use omgui_core::NodeId;
-use omgui_jam::run::{Exec, Start};
 use omgui_util::workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
-use serde_json::{Value as Json, json};
+use serde::Serialize;
 
 use super::{Delegate, Effects, Runtime, jam, launch_review};
 use crate::Application;
@@ -18,28 +17,38 @@ pub(crate) type JamKey = (String, String);
 pub(crate) enum Entry {
     Delegate { id: String, parent: String, call: NodeId, args: Box<Delegate> },
     Review(String),
-    Agent { key: JamKey, start: Start },
-    Program { key: JamKey, exec: Exec },
+    Agent { key: JamKey, path: String },
+    Program { key: JamKey, path: String },
 }
 
 impl Entry {
     fn jam_address(&self) -> Option<(&JamKey, &str)> {
         match self {
-            Self::Agent { key, start } => Some((key, &start.path)),
-            Self::Program { key, exec } => Some((key, &exec.path)),
+            Self::Agent { key, path } | Self::Program { key, path } => Some((key, path)),
             _ => None,
         }
     }
 }
 
 pub(crate) enum Attempt {
-    Done { effects: Effects, launched: bool },
-    Retry(Entry, Effects),
+    Done(Effects),
+    Launched(Effects),
+    Retry(Effects),
 }
 
-impl Attempt {
-    pub fn done(effects: Effects) -> Self { Self::Done { effects, launched: false } }
-    pub fn launched(effects: Effects) -> Self { Self::Done { effects, launched: true } }
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct LaunchQueueCounts {
+    pub delegates: usize,
+    pub launch_reviews: usize,
+    pub jam_agents: usize,
+    pub jam_programs: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct LaunchAdmissionStatus {
+    pub queued: LaunchQueueCounts,
+    pub recovering: bool,
+    pub shadow_would_defer: u64,
 }
 
 #[derive(Default)]
@@ -58,7 +67,7 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
-    fn read(&self) -> PressureStatus {
+    pub(super) fn read(&self) -> PressureStatus {
         #[cfg(test)]
         if let Some(reading) = self.reading { return reading; }
         pressure_status()
@@ -135,18 +144,19 @@ impl Queue {
 
     pub fn retain(&mut self, keep: impl FnMut(&Entry) -> bool) { self.entries.retain(keep); }
 
-    pub fn status(&self) -> Json {
-        let mut queued = [0; 4];
+    pub(super) fn status(&self, pressure: PressureStatus) -> LaunchAdmissionStatus {
+        let mut queued = LaunchQueueCounts::default();
         for entry in &self.entries {
-            queued[match entry { Entry::Delegate { .. } => 0, Entry::Review(_) => 1, Entry::Agent { .. } => 2, Entry::Program { .. } => 3 }] += 1;
+            match entry {
+                Entry::Delegate { .. } => queued.delegates += 1,
+                Entry::Review(_) => queued.launch_reviews += 1,
+                Entry::Agent { .. } => queued.jam_agents += 1,
+                Entry::Program { .. } => queued.jam_programs += 1,
+            }
         }
-        let pressure = self.read();
         let recovering = self.recovering && (pressure.state == PressureState::Hold
             || self.last_launch == Some(pressure.sample_seq) || !self.entries.is_empty());
-        json!({"pressure": pressure, "admission": {
-            "queued": {"delegates": queued[0], "launch_reviews": queued[1], "jam_agents": queued[2], "jam_programs": queued[3]},
-            "recovering": recovering, "shadow_would_defer": self.would_defer,
-        }})
+        LaunchAdmissionStatus { queued, recovering, shadow_would_defer: self.would_defer }
     }
 }
 
@@ -161,26 +171,27 @@ pub(crate) fn drive(app: &mut Runtime) -> Effects {
         let reading = app.state.admission.read();
         let queue = &mut app.state.admission;
         if index >= queue.entries.len() || queue.blocked(reading) { break; }
-        let entry = queue.entries.remove(index).unwrap();
-        let attempt = match entry {
-            Entry::Delegate { id, parent, call, args } => super::resume_delegate(app, id, parent, call, args),
+        let mut entry = queue.entries.remove(index).unwrap();
+        let attempt = match &mut entry {
+            Entry::Delegate { id, parent, call, args } => super::resume_delegate(app, id, parent, *call, args),
             Entry::Review(id) => launch_review::resume(app, id),
-            Entry::Agent { key, start } => jam::runner::launch_queued(app, key, start),
-            Entry::Program { key, exec } => jam::exec::launch_queued(app, key, exec),
+            Entry::Agent { key, path } => jam::runner::launch_queued(app, key, path),
+            Entry::Program { key, path } => jam::exec::launch_queued(app, key, path),
         };
         match attempt {
-            Attempt::Done { effects: effect, launched } => {
-                if launched { app.state.admission.launched(reading); }
+            Attempt::Launched(effect) => {
+                app.state.admission.launched(reading);
                 effects.push(effect);
-                // An attempt can remove other queued entries (e.g. a failed Jam run).
-                index = index.min(app.state.admission.entries.len());
             }
-            Attempt::Retry(entry, effect) => {
+            Attempt::Done(effect) => effects.push(effect),
+            Attempt::Retry(effect) => {
                 app.state.admission.entries.insert(index, entry);
                 index += 1;
                 effects.push(effect);
             }
         }
+        // An attempt can remove other queued entries (e.g. a failed Jam run).
+        index = index.min(app.state.admission.entries.len());
     }
     app.state.admission.driving = false;
     effects.push(wake(app));

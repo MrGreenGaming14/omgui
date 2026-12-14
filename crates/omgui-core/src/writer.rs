@@ -1,5 +1,5 @@
 use crate::schema::{DecisionStatus, ElementKind, attr};
-use crate::sink::PatchSink;
+use crate::sink::{PatchSink, TextUpdate};
 use omgui_util::time::now_ms;
 use crate::value::{IntoAttrs, Value};
 use crate::{Draft, NodeId};
@@ -56,6 +56,10 @@ impl<'a> DomWriter<'a> {
 
     pub fn set_text(&self, node: NodeId, text: impl Into<String>) -> Result<()> {
         self.commit(Draft::set_text(node, text)).map(drop)
+    }
+
+    pub fn reconcile_text(&self, node: NodeId, update: TextUpdate<'_>) -> Result<()> {
+        self.sink.reconcile_text_at(node, update, self.now()).map(drop)
     }
 
     pub fn close(&self, node: NodeId, status: impl Into<Value>) -> Result<()> {

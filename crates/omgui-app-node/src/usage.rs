@@ -246,6 +246,23 @@ mod tests {
     use super::*;
     use antigravity::usage::QuotaLimit;
 
+    #[tokio::test]
+    async fn usage_requests_validate_before_consulting_the_configured_program() {
+        crate::runtime::test_host::with_workspace(async |dir| {
+            std::fs::write(Path::new(dir).join("config.toml"), "[").unwrap();
+            let invalid = usage_report(dir.into(), "cached".into()).await.unwrap_err();
+            assert_eq!(invalid.status, Status::InvalidArg);
+            let invalid = usage_redeem_reset(dir.into(), "example/0".into()).await.unwrap_err();
+            assert_eq!(invalid.status, Status::InvalidArg);
+
+            let message = "Could not read the workspace configuration.";
+            for mode in ["live", "history"] {
+                assert_eq!(usage_report(dir.into(), mode.into()).await.unwrap_err().reason, message);
+            }
+            assert_eq!(usage_redeem_reset(dir.into(), "example/1".into()).await.unwrap_err().reason, message);
+        }).await;
+    }
+
     fn agy_sample() -> Vec<QuotaLimit> {
         vec![QuotaLimit {
             label: "Gemini Models · 5h".into(),

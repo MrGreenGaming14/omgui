@@ -1,5 +1,5 @@
 use omgui_bus::{Authorize, Event, JournalOptions, Listing, NodeKey, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, Role, Value, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, NodeId, Op, Patch, PatchSink, Role, TextUpdate, Value, attr};
 use omgui_util::error::{Errc, Result, fail};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,30 @@ fn journal_writer(journal: Arc<omgui_bus::Journal>) -> SessionWriter {
         session: "s".into(), owner, local: owner, dom: Dom::new(),
         persist: Box::new(journal), authorize: Arc::new(TextOnly),
     })
+}
+
+#[test]
+fn full_text_reconciliation_persists_only_changes_and_preserves_patch_semantics() {
+    let (_dir, store, _) = store(0, &[]);
+    let journal = Arc::new(store.open("s").unwrap());
+    let writer = journal_writer(journal.clone());
+    for i in 0..3 { writer.commit(draft(i)).unwrap(); }
+    let w = DomWriter::new(&writer).at(42);
+    w.append(MSG, "hé").unwrap();
+    w.reconcile_text(MSG, TextUpdate::Growing("hé")).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Growing("héllo")).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Final("héllo".into())).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Final("héllo!".into())).unwrap();
+    w.reconcile_text(MSG, TextUpdate::Growing("hello!")).unwrap();
+    assert_eq!(writer.seq(), 7);
+    let patches = journal.patches(5).unwrap().collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(patches[0].op, Op::Append { text: "llo".into() });
+    assert!(matches!(patches[1].op, Op::Set { .. }));
+    assert!(patches.iter().all(|patch| patch.ts == 42));
+    assert_eq!(journal.load().unwrap().get(MSG).unwrap().text, "hello!");
+    assert_eq!(w.reconcile_text(NodeId(99), TextUpdate::Growing("")).unwrap_err().code, Errc::NotFound);
+    writer.close();
+    assert_eq!(w.reconcile_text(MSG, TextUpdate::Growing("hello!")).unwrap_err().code, Errc::Closed);
 }
 
 #[test]
@@ -200,6 +224,89 @@ fn writers_order_persist_and_publish_patches() {
     assert_eq!(store.open("s").unwrap().load().unwrap(), writer.with_dom(Dom::clone));
 }
 
+#[tokio::test]
+async fn projections_keep_the_subscription_cut_and_never_consume_a_peers_patches() {
+    let (_dir, store, _) = store(0, &[]);
+    let writer = journal_writer(Arc::new(store.open("s").unwrap()));
+    for i in 0..3 { writer.commit(draft(i)).unwrap(); }
+    let (seed, mut changes) = writer.watch(|dom| (dom.seq(), dom.seq()), |dom, _| Some(dom.seq()), |seqs: &mut Vec<u64>, cursor, dom, patches, events| {
+        assert_eq!(*cursor + 1, patches[0].seq);
+        assert_eq!(dom.seq(), patches.last().unwrap().seq);
+        *cursor = dom.seq();
+        for &(seq, projected) in events.iter() {
+            assert_eq!(seq, projected);
+            seqs.push(projected);
+        }
+    });
+    let (mut replica, mut peer) = writer.subscribe(Policy::every_patch(4));
+    assert_eq!(seed, replica.seq());
+    writer.commit_batch_if_revision(seed, [draft(3), draft(4)]).unwrap();
+    assert_eq!(writer.commit_if_revision(seed, draft(5)).unwrap_err().code, Errc::Conflict);
+    assert_eq!(changes.recv().await.unwrap(), [4, 5]);
+    writer.commit(draft(5)).unwrap();
+    writer.close();
+    assert_eq!(changes.recv().await.unwrap(), [6]);
+    assert!(changes.recv().await.is_none());
+    while let Some(event) = peer.recv().await {
+        let Event::Patch(patch) = event else { panic!("missing peer patch") };
+        replica.apply(&patch).unwrap();
+    }
+    assert_eq!(replica, writer.with_dom(Dom::clone));
+}
+
+#[test]
+fn dropping_an_unread_projection_releases_its_payload_on_an_idle_writer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    struct Item;
+    impl Drop for Item {
+        fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::Relaxed); }
+    }
+
+    let (_dir, store, _) = store(0, &[]);
+    let writer = journal_writer(Arc::new(store.open("s").unwrap()));
+    let (_, changes) = writer.watch(|_| ((), ()), |_, _| Some(()), |items: &mut Vec<Item>, _, _, _, events| {
+        for _ in events {
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            items.push(Item);
+        }
+    });
+    writer.commit(draft(0)).unwrap();
+    writer.commit_batch_if_revision(1, [draft(1), draft(2)]).unwrap();
+    assert_eq!(LIVE.load(Ordering::Relaxed), 3);
+    drop(changes);
+    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn failed_batches_leave_pending_projections_and_peer_history_untouched() {
+    let (_dir, store, _) = store(0, &[]);
+    let journal = Arc::new(store.open("s").unwrap());
+    let writer = journal_writer(journal.clone());
+    for i in 0..3 { writer.commit(draft(i)).unwrap(); }
+    let (_, mut peer) = writer.subscribe(Policy::every_patch(8));
+    let (_, mut changes) = writer.watch(|dom| ((), dom.seq()), |dom, _| Some(dom.get(MSG)?.text.clone()),
+        |texts: &mut Vec<String>, cursor, dom, patches, events| {
+            assert_eq!(*cursor + 1, patches[0].seq);
+            *cursor = dom.seq();
+            texts.extend(events.iter_mut().map(|(_, text)| std::mem::take(text)));
+        });
+    writer.commit(Draft::append(MSG, "kept")).unwrap();
+    assert_eq!(writer.commit_batch_if_revision(4, [draft(4), Draft::remove(NodeId(99))]).unwrap_err().code, Errc::NotFound);
+    writer.commit_batch_if_revision(4, [Draft::append(MSG, "!")]).unwrap();
+    assert_eq!(changes.recv().await.unwrap(), ["kept", "kept!"]);
+    journal.close().unwrap();
+    assert_eq!(writer.commit_batch_if_revision(5, [draft(5), draft(6)]).unwrap_err().code, Errc::Closed);
+    assert_eq!(writer.with_dom_and_projection_revision(|dom, seq| (dom.seq(), seq)), (5, 5));
+    assert_eq!(store.read("s").unwrap(), writer.with_dom(Dom::clone));
+    for seq in [4, 5] {
+        assert!(matches!(peer.try_recv(), Some(Event::Patch(p)) if p.seq == seq));
+    }
+    assert!(peer.try_recv().is_none());
+    writer.close();
+    assert!(changes.recv().await.is_none());
+}
+
 #[test]
 fn failed_checkpoints_back_off_without_losing_patches() {
     let (tmp, store, _) = store(4, &[]);
@@ -321,4 +428,35 @@ fn committed_batch_keeps_sequences_available_for_replay_and_fork() {
     let repaired = store.open("s").unwrap();
     assert_eq!(repaired.load().unwrap(), replay(&patches, 4));
     assert_eq!(path.metadata().unwrap().len(), legacy.len() as u64);
+}
+
+#[test]
+fn recent_suffix_seeks_to_its_first_frame_and_checks_the_whole_batch() {
+    let patches = history(530);
+    let (dir, store, _) = store(0, &patches[..4]);
+    let path = dir.path().join("s/journal.loaj");
+    let mut journal = Arc::new(store.open("s").unwrap());
+    for patch in &patches[4..525] { journal.append(patch).unwrap(); }
+    let batch = path.metadata().unwrap().len();
+    journal.append_batch(&patches[525..529]).unwrap();
+    journal.append(&patches[529]).unwrap();
+    journal.sync().unwrap();
+
+    for reopen in [false, true] {
+        if reopen {
+            journal.close().unwrap();
+            journal = Arc::new(store.open("s").unwrap());
+        }
+        let suffix = |seq| journal.patches(seq)?.collect::<Result<Vec<_>>>();
+        assert_eq!(suffix(19).unwrap(), patches[18..]);
+        // Damage outside the requested frames must not be read to find the suffix.
+        flip(&path, batch - 1);
+        assert_eq!(suffix(529).unwrap(), patches[528..]);
+        assert_eq!(suffix(525).unwrap_err().code, Errc::Corrupt);
+        flip(&path, batch - 1);
+        // Starting inside the batch must still validate its prefix.
+        flip(&path, batch + 8);
+        assert_eq!(suffix(529).unwrap_err().code, Errc::Corrupt);
+        flip(&path, batch + 8);
+    }
 }

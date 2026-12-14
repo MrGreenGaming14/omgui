@@ -1,3 +1,4 @@
+pub mod activity_timeline;
 pub mod agent_run;
 pub mod delegation;
 pub mod session;

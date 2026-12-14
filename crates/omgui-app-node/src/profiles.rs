@@ -1137,6 +1137,9 @@ mod tests {
     use std::fs;
 
     use omgui_core::IntoAttrs;
+    use serde_json::json;
+
+    use crate::runtime::test_host::{install_local, response, with_workspace};
 
     struct Allow;
     impl omgui_bus::Authorize for Allow {
@@ -1270,16 +1273,36 @@ mod tests {
         assert!(profile.bars[1].buttons.is_empty());
     }
 
-    #[test]
-    fn bar_edits_add_move_and_remove() {
-        let mut profile = Profile::default();
-        apply_bar_edit(&mut profile, BarEditInput::Add { id: "pinned".into(), place: Place::Composer }).unwrap();
-        assert!(apply_bar_edit(&mut profile, BarEditInput::Add { id: "pinned".into(), place: Place::Tile }).is_err());
-        apply_bar_edit(&mut profile, BarEditInput::Move { id: "pinned".into(), place: Place::Tile }).unwrap();
-        assert_eq!(profile.bars[0].place, Place::Tile);
-        assert!(apply_bar_edit(&mut profile, BarEditInput::Remove { id: "other".into() }).is_err());
-        apply_bar_edit(&mut profile, BarEditInput::Remove { id: "pinned".into() }).unwrap();
-        assert!(profile.bars.is_empty());
+    #[tokio::test]
+    async fn editing_a_bar_preserves_its_buttons_until_they_are_deleted() {
+        with_workspace(async |dir| {
+            let add = json!({"kind": "add", "id": "pinned", "place": "composer"});
+            profiles_save_bar(dir.into(), add.to_string()).await.unwrap();
+            let duplicate = profiles_save_bar(dir.into(), add.to_string()).await.unwrap_err();
+            assert!(duplicate.reason.contains("already exists"));
+
+            let mut edit = json!({
+                "button": {"id": "browse", "label": " Files ", "iconOnly": false, "steps": [" open: files "]},
+                "bars": ["pinned"]
+            });
+            let saved = response(profiles_save_button(dir.into(), edit.to_string()).await);
+            assert_eq!(saved["active"]["buttons"][0]["label"], "Files");
+            assert_eq!(saved["active"]["bars"][0]["buttons"], json!(["browse"]));
+            edit["previousId"] = json!("browse");
+            edit["button"]["id"] = json!("explore");
+            profiles_save_button(dir.into(), edit.to_string()).await.unwrap();
+            let move_bar = json!({"kind": "move", "id": "pinned", "place": "tile"});
+            let moved = response(profiles_save_bar(dir.into(), move_bar.to_string()).await);
+            assert_eq!(moved["active"]["bars"], json!([{"id": "pinned", "place": "tile", "buttons": ["explore"]}]));
+
+            let deleted = response(profiles_delete_button(dir.into(), "explore".into()).await);
+            assert_eq!(deleted["active"]["buttons"], json!([]));
+            assert_eq!(deleted["active"]["bars"][0]["buttons"], json!([]));
+            let remove = json!({"kind": "remove", "id": "pinned"});
+            let removed = response(profiles_save_bar(dir.into(), remove.to_string()).await);
+            assert_eq!(removed["active"]["bars"], json!([]));
+            assert!(profiles_save_bar(dir.into(), remove.to_string()).await.unwrap_err().reason.contains("does not exist"));
+        }).await;
     }
 
     #[test]
@@ -1309,25 +1332,96 @@ mod tests {
         assert!(convert_layout(layout(crowded)).is_err(), "too many tabs");
     }
 
-    #[test]
-    fn switching_and_editing_use_the_active_profile_on_disk() {
-        let data = tempfile::tempdir().unwrap();
-        let dir = data.path();
+    #[tokio::test]
+    async fn profile_edits_survive_an_archive_round_trip_without_replacing_the_active_profile() {
+        with_workspace(async |dir| {
+            let initial = response(profiles_snapshot(dir.into()).await);
+            assert_eq!(initial["active"]["slug"], "default");
+            assert!(!Path::new(dir).join("profiles").exists(), "reading never writes");
+            let create = json!({"name": "Desk", "sourceSlug": "default", "chatFirstPreview": false});
+            let created = response(profiles_create(dir.into(), create.to_string()).await);
+            assert_eq!(created["createdSlug"], "desk");
+            assert_eq!(created["snapshot"]["activeSlug"], "default");
+            profiles_switch(dir.into(), "desk".into()).await.unwrap();
+            let renamed = response(profiles_rename(dir.into(), "desk".into(), "  Work Desk  ".into()).await);
+            assert_eq!(renamed["active"]["name"], "Work Desk");
+            let folder = PathBuf::from(profiles_active_folder(dir.into()).await.unwrap());
+            assert_eq!(folder, Path::new(dir).join("profiles").join("desk"));
+            assert!(folder.join("profile.toml").is_file());
+            assert!(profiles_delete(dir.into(), "desk".into()).await.unwrap_err().reason.contains("is active"));
 
-        let fresh = snapshot_locked(dir).unwrap();
-        assert_eq!(fresh.active_slug, "default");
-        assert!(fresh.active.is_some(), "a missing default profile is seeded in memory");
-        assert!(!dir.join("profiles").exists(), "reading never writes");
+            let layout = json!({
+                "main": {"split": "row", "ratio": 0.5, "a": {"tabs": ["chat"]}, "b": {"tabs": ["files"]}},
+                "hidden": [{"tabs": ["diff"], "beside": "chat", "besideEnd": "files", "axis": "column", "after": true, "ratio": 0.25}],
+                "windows": [{"tab": "terminal", "width": 800, "height": 600}]
+            });
+            let saved = response(profiles_save_layout(dir.into(), layout.to_string()).await);
+            assert_eq!(saved["active"]["layout"]["hidden"][0]["besideEnd"], "files");
+            assert_eq!(saved["active"]["layout"]["windows"][0]["tab"], "terminal");
+            let mut invalid = layout;
+            invalid["windows"][0]["width"] = json!(0);
+            assert_eq!(profiles_save_layout(dir.into(), invalid.to_string()).await.unwrap_err().status, Status::InvalidArg);
 
-        let snapshot = edit_active(dir, "Save", |profile| apply_bar_edit(profile, BarEditInput::Add { id: "top".into(), place: Place::Topbar })).unwrap();
-        assert_eq!(snapshot.active.unwrap().bars.len(), 1);
+            let path = Path::new(dir).join("desk.omgui-profile");
+            let exported = response(profiles_export(dir.into(), "desk".into(), native_display(&path)).await);
+            let imported = response(profiles_import(dir.into(), exported["path"].as_str().unwrap().into()).await);
+            assert_eq!(imported["snapshot"]["activeSlug"], "desk");
+            assert_eq!(imported["snapshot"]["active"]["origin"], "local");
+            let slug = imported["slug"].as_str().unwrap();
+            let switched = response(profiles_switch(dir.into(), slug.into()).await);
+            assert_eq!(switched["active"]["origin"], "imported");
+            assert_eq!(switched["active"]["name"], "Work Desk");
+            assert_eq!(switched["active"]["layout"], saved["active"]["layout"]);
+            let deleted = response(profiles_delete(dir.into(), "desk".into()).await);
+            assert!(!folder.exists());
+            assert_eq!(deleted["profiles"].as_array().unwrap().iter().filter(|row| row["isActive"] == true).count(), 1);
+            let original = response(profiles_switch(dir.into(), "default".into()).await);
+            assert_eq!(original["active"], initial["active"]);
+        }).await;
+    }
 
-        let store = ProfileStore::new(dir.join("profiles"));
-        let work = store.create("Work", &Profile::default()).unwrap();
-        preferences::set_active_profile(dir, &work).unwrap();
-        let switched = snapshot_locked(dir).unwrap();
-        assert_eq!(switched.active_slug, work);
-        assert!(switched.active.unwrap().bars.is_empty());
-        assert_eq!(switched.profiles.iter().filter(|row| row.is_active).count(), 1);
+    #[tokio::test]
+    async fn button_approval_uses_native_context_and_expires_on_edit_or_finish() {
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let cwd = omgui_util::fs::canonicalize(dir).unwrap().join("work");
+            fs::create_dir(&cwd).unwrap();
+            insert_session(&app, "local", root_attrs("local", app.node(), &cwd));
+            let mut edit = json!({
+                "button": {"id": "inspect", "label": "Inspect", "iconOnly": false, "steps": [],
+                           "script": r#"notify(ctx.profile); copy(ctx.cwd); shell("echo approved");"#},
+                "bars": []
+            });
+            profiles_save_button(dir.into(), edit.to_string()).await.unwrap();
+            let prepare = |session: &str| {
+                let context = json!({"session": session, "busy": false, "cwd": dir, "profile": "fake",
+                                     "theme": "dark", "tiles": ["chat"], "draft": ""});
+                profiles_prepare_button(dir.into(), "default".into(), "inspect".into(), context.to_string())
+            };
+            let missing = prepare("missing").await.unwrap_err();
+            assert!(missing.reason.contains("needs an active local session"), "renderer cwd cannot authorize a shell");
+            let prepared = response(prepare("local").await);
+            assert_eq!(prepared["shellCwd"], native_display(&cwd));
+            assert_eq!(prepared["actions"], json!([
+                {"kind": "notify", "value": "default"}, {"kind": "copy", "value": cwd},
+                {"kind": "shell", "value": "echo approved"}
+            ]));
+            let id = prepared["id"].as_str().unwrap();
+            assert!(prepare("local").await.unwrap_err().reason.contains("already running"));
+            let wrong_kind = profiles_run_button_shell(dir.into(), id.into(), 0).await.unwrap_err();
+            assert!(wrong_kind.reason.contains("not a prepared shell command"));
+            profiles_finish_button(dir.into(), id.into()).await.unwrap();
+            assert!(profiles_run_button_shell(dir.into(), id.into(), 2).await.unwrap_err().reason.contains("no longer waiting"));
+
+            let pending = response(prepare("local").await);
+            let pending_id = pending["id"].as_str().unwrap();
+            edit["previousId"] = json!("inspect");
+            edit["button"]["script"] = json!(r#"notify("changed");"#);
+            profiles_save_button(dir.into(), edit.to_string()).await.unwrap();
+            let revoked = profiles_run_button_shell(dir.into(), pending_id.into(), 2).await.unwrap_err();
+            assert!(revoked.reason.contains("no longer current"));
+            let updated = response(prepare("local").await);
+            assert_eq!(updated["actions"], json!([{"kind": "notify", "value": "changed"}]));
+        }).await;
     }
 }

@@ -4,6 +4,8 @@ struct InventoryRpc { discovery_fails: bool }
 
 #[async_trait::async_trait]
 impl OmpRpc for InventoryRpc {
+    async fn invalidate_catalog(&self) { unreachable!() }
+
     async fn get_login_providers(&self) -> Result<Vec<LoginProvider>> {
         if self.discovery_fails {
             return fail(Errc::Io, "synthetic discovery failure");

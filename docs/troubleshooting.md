@@ -8,14 +8,14 @@
 2. **Platform.** Record OS and architecture, and whether you launched an extracted archive or a source build. For graphics issues, include the GPU, driver, and, on Linux, X11 or Wayland.
 3. **Harness and installed version.** Name the harness (for example OMP) and record its installed version — `omp --version` output or the harness's own version command — and how you launched it.
 4. **Reproducible steps.** List the steps in order, ideally from an empty test project with a harmless prompt. Change one thing at a time; don't rerun commands that might modify files or affect another machine just to reproduce a bug.
-5. **Expected versus actual.** Note what you expected, what happened, and the first error or status message. Record the time and time zone so you can find the matching log lines.
-6. **Sanitized logs.** Save your work and collect the current log before relaunching (see [Collect logs and escalate safely](#collect-logs-and-escalate-safely)), then copy only the relevant lines and redact anything identifying. Keep your original data and configuration; see [Local data](data.md) before making changes or restoring a backup.
+5. **Expected versus actual.** Note what you expected, what happened, and the first error or status message. Record the time and time zone so you can find the matching output lines.
+6. **Sanitized logs.** Save your work and capture the current output before relaunching (see [Collect logs and escalate safely](#collect-logs-and-escalate-safely)), then copy only the relevant lines and redact anything identifying. Keep your original data and configuration; see [Local data](data.md) before making changes or restoring a backup.
 
 ## The app doesn't start or show a window
 
-- Extract the complete archive into a normal user-writable directory. On Linux, launch `omgui` from a terminal in that directory so you can see early startup errors on stderr. The Windows binary is a GUI-subsystem build with no console, so launching `omgui.exe` from a terminal adds nothing there; launch it normally (`.\omgui.exe` in PowerShell — see [Install](install.md)) and read the app log or the native launch-error dialog instead. Check that you chose the correct OS and architecture. See [Install](install.md) for archive verification and source-build prerequisites.
+- Extract the complete archive into a normal user-writable directory. Launch `omgui` from a terminal in that directory (`.\omgui.exe` in PowerShell — see [Install](install.md)). If startup fails, the app tries to write the error to stderr and exits with code 1, but on Windows that output may be unavailable; capture it only if it appears. Check that you chose the correct OS and architecture. See [Install](install.md) for archive verification and source-build prerequisites.
 - On Linux, run the interactive app from a local graphical X11 or Wayland session, not a headless SSH shell. Check that the GPU driver and Vulkan runtime are installed; on Ubuntu, the install guide lists the Mesa/Vulkan packages. Xvfb in CI is for tests, not an interactive desktop setup.
-- On Windows, graphics initialization or adapter errors appear in the app log or the native launch-error dialog — not terminal stderr, which this build doesn't emit. Retry from a local desktop session with the graphics driver installed and up to date. If the error persists, record it and the GPU/driver details instead of changing system-wide graphics or security settings.
+- On Windows, graphics initialization or adapter errors may appear on terminal stderr when the app is launched from a terminal, but the output is not guaranteed; capture it only if present. Retry from a local desktop session with the graphics driver installed and up to date. If the error persists, record the exact error line and the GPU/driver details instead of changing system-wide graphics or security settings.
 
 ## A companion or harness is unavailable
 
@@ -37,7 +37,7 @@ Check the line beside the composer. Thinking and tool activity mean the current 
 
 ## A session journal reports a checkpoint failure
 
-A checkpoint is a shortcut for reopening a session. A checkpoint warning alone does not mean the chat was lost: the app continues recording changes in the journal and retries the checkpoint as the session changes. Check for free space and whether the app can still write to its [data directory](data.md). Keep the session files intact. If the warning recurs after fixing storage, capture the revision and error from the app log or from the terminal used to launch Electron.
+A checkpoint is a shortcut for reopening a session. A checkpoint warning alone does not mean the chat was lost: the app continues recording changes in the journal and retries the checkpoint as the session changes. Check for free space and whether the app can still write to its [data directory](data.md). Keep the session files intact. If the warning recurs after fixing storage, capture the revision and error from the terminal used to launch the app.
 
 ## A request was declined, timed out, or blocked
 
@@ -55,7 +55,7 @@ Use **Check for updates** from the command palette. Check the channel (nightly b
 
 ## Collect logs and escalate safely
 
-When file logging initializes, the app writes `logs/omgui.log` under its [data directory](data.md) and attempts to move the previous log to `logs/omgui.1.log`. If startup fails before logging, on Linux use the terminal stderr; on Windows use the native launch-error dialog or, for a crash, the application event log in Event Viewer. For a short, safe reproduction only, launch with `OMGUI_LOG=debug` in the launch shell (`OMGUI_LOG=debug ./omgui` in Bash, or set `$env:OMGUI_LOG = 'debug'` before `.\omgui.exe` in PowerShell). Remove the setting afterwards (`Remove-Item Env:OMGUI_LOG` in PowerShell). Debug logs can contain more sensitive data.
+The desktop does not write a rotating `logs/omgui.log` file as older builds did; on startup failure the app tries to write the error to stderr and exits with code 1, but that output may be unavailable, especially on Windows. Launch the app from a terminal and keep that terminal open. Capture the stderr lines only if they appear, along with the app version or build (source commit if you built it yourself), the time and time zone, and the OS. If there is no output, those details plus the reproduction steps are still useful for a report. On Windows, a hard crash of the app (not a clean startup failure) may also produce an entry in the application event log in Event Viewer. Copy only the relevant lines and redact anything identifying, as below.
 
 Copy only the relevant lines into a separate file. Review the copy and any screenshots for secrets, OAuth links and codes, prompts, source code, file paths, account names, peer IDs and addresses, and other identifying details. Replace them with labels such as `<project>` or `<peer-A>`. Don't upload a full data directory, raw session, profile bundle, credential store, or private key. Keep the originals local.
 

@@ -9,7 +9,6 @@ use omgui_util::text::clip;
 use serde::Serialize;
 
 pub(crate) const MAX_FILES: u32 = 16;
-pub(crate) const MAX_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_NAME_BYTES: usize = 255;
 pub(crate) const MAX_INLINE_PER_FILE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_INLINE_TOTAL_BYTES: usize = 256 * 1024;

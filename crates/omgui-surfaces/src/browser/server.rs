@@ -221,32 +221,41 @@ impl BrowserServer {
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let uri = SurfaceUri::new(SERVER_NAME, &format!("tab{id}"))?;
-        let tab = Arc::new(match &self.config.xvfb {
-            None => self.open_screencast_tab(uri).await?,
-            Some(xvfb) => self.open_display_tab(uri, xvfb).await?,
-        });
-        if let Err(error) = tab.navigate(url).await {
-            self.close(&tab).await;
-            return Err(error);
-        }
-        self.tabs.locked().insert(id, tab.clone());
-        Ok(tab)
-    }
-
-    fn tab_of(uri: SurfaceUri, page: Page, instance: Arc<Instance>, feed: Arc<FrameFeed>, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>, capture: Capture) -> Tab {
+        let log = Arc::new(Mutex::new(InputLog::default()));
+        let size = Arc::new(Mutex::new(TAB_SIZE));
+        let (instance, page, capture) = match &self.config.xvfb {
+            None => self.open_screencast_tab(log.clone()).await?,
+            #[cfg(target_os = "linux")]
+            Some(xvfb) => self.open_display_tab(xvfb, log.clone(), size.clone()).await?,
+            #[cfg(not(target_os = "linux"))]
+            Some(_) => return fail(Errc::Unsupported, format!("virtual display: {}", crate::browser::VIRTUAL_DISPLAY_UNAVAILABLE)),
+        };
         let label = Mutex::new(uri.name().to_owned());
         let input_slots = tokio::sync::Semaphore::new(super::tab::WHEEL_WINDOW as usize);
-        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), input_slots, label, capture }
+        let tab = Arc::new(Tab { uri, page, instance, log, size, mapper: Default::default(), input_slots, label, capture });
+        let opened = tab.navigate(url).await.and_then(|_| {
+            // Shutdown may have drained the registry while this tab was opening.
+            let mut tabs = self.tabs.locked();
+            if self.closed.load(Ordering::Acquire) {
+                return Err(closed());
+            }
+            tabs.insert(id, tab.clone());
+            Ok(())
+        });
+        if opened.is_err() {
+            self.close(&tab).await;
+        }
+        opened.map(|_| tab)
     }
 
-    async fn open_screencast_tab(&self, uri: SurfaceUri) -> Result<Tab> {
+    async fn open_screencast_tab(&self, log: Arc<Mutex<InputLog>>) -> Result<(Arc<Instance>, Page, Capture)> {
         let instance = self.shared.clone().ok_or_else(closed)?;
-        let ((width, height), quality) = (TAB_SIZE, JPEG_QUALITY);
+        let (width, height) = TAB_SIZE;
         let page = instance.new_page().await?;
         let started = async {
             set_viewport(&page, width, height).await?;
             let events = page.event_listener::<EventScreencastFrame>().await.map_err(cdp)?;
-            screencast::start(&page, width, height, quality).await?;
+            screencast::start(&page, width, height, JPEG_QUALITY).await?;
             Ok::<_, Error>(events)
         };
         let events = match started.await {
@@ -257,14 +266,12 @@ impl BrowserServer {
             }
         };
         let feed = Arc::new(FrameFeed::new(FRAME_BACKLOG));
-        let log = Arc::new(Mutex::new(InputLog::default()));
-        let pump = tokio::spawn(screencast::pump(page.clone(), events, feed.clone(), log.clone()));
-        let size = Arc::new(Mutex::new((width, height)));
-        Ok(Self::tab_of(uri, page, instance, feed, log, size, Capture::Screencast { pump, quality }))
+        let pump = tokio::spawn(screencast::pump(page.clone(), events, feed.clone(), log));
+        Ok((instance, page, Capture::Screencast { feed, pump }))
     }
 
     #[cfg(target_os = "linux")]
-    async fn open_display_tab(&self, uri: SurfaceUri, xvfb: &Path) -> Result<Tab> {
+    async fn open_display_tab(&self, xvfb: &Path, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>) -> Result<(Arc<Instance>, Page, Capture)> {
         let (width, height) = TAB_SIZE;
         let display = VirtualDisplay::start(xvfb, width, height).await?;
         let socket = display.socket().to_owned();
@@ -288,25 +295,11 @@ impl BrowserServer {
                 return Err(error);
             }
         };
-        let feed = Arc::new(FrameFeed::new(FRAME_BACKLOG));
-        let log = Arc::new(Mutex::new(InputLog::default()));
-        let size = Arc::new(Mutex::new((width, height)));
         let screen = capture.screen_size();
-        let target = Arc::new(CaptureTarget {
-            feed: feed.clone(),
-            log: log.clone(),
-            size: size.clone(),
-            stop: AtomicBool::new(false),
-            keyframe: AtomicBool::new(true),
-            interval: Duration::from_secs(1) / DISPLAY_FPS,
-        });
-        drop(spawn_capture(capture, target.clone()));
-        Ok(Self::tab_of(uri, page, instance, feed, log, size, Capture::Display { target, screen }))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    async fn open_display_tab(&self, _uri: SurfaceUri, _xvfb: &Path) -> Result<Tab> {
-        fail(Errc::Unsupported, format!("virtual display: {}", crate::browser::VIRTUAL_DISPLAY_UNAVAILABLE))
+        let target = Arc::new(CaptureTarget::new(FrameFeed::new(FRAME_BACKLOG), size));
+        let thread = spawn_capture(capture, target.clone(), log, Duration::from_secs(1) / DISPLAY_FPS);
+        let capture = Capture::Display { target, screen, thread: Mutex::new(Some(thread)) };
+        Ok((instance, page, capture))
     }
 
     pub fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
@@ -329,13 +322,21 @@ impl BrowserServer {
         Ok(())
     }
 
-    fn shares(&self, tab: &Tab) -> bool {
-        self.shared.as_ref().is_some_and(|shared| Arc::ptr_eq(shared, &tab.instance))
+    async fn shutdown_instance(tab: &Tab) -> Result<()> {
+        let result = tab.instance.shutdown().await;
+        #[cfg(target_os = "linux")]
+        if let Capture::Display { thread, .. } = &tab.capture {
+            let handle = thread.locked().take();
+            if let Some(handle) = handle {
+                let _ = tokio::task::spawn_blocking(move || handle.join()).await;
+            }
+        }
+        result
     }
 
     async fn close(&self, tab: &Tab) {
         tab.stop_feed();
-        let result = if self.shares(tab) { tab.page.clone().close().await.map_err(cdp) } else { tab.instance.shutdown().await };
+        let result = if self.shared.is_some() { tab.page.clone().close().await.map_err(cdp) } else { Self::shutdown_instance(tab).await };
         if let Err(error) = result {
             tracing::warn!(%error, uri = %tab.uri(), "closing tab");
         }
@@ -346,8 +347,8 @@ impl BrowserServer {
         let tabs = std::mem::take(&mut *self.tabs.locked());
         for tab in tabs.values() {
             tab.stop_feed();
-            if !self.shares(tab) {
-                tab.instance.shutdown().await?;
+            if self.shared.is_none() {
+                Self::shutdown_instance(tab).await?;
             }
         }
         if let Some(shared) = &self.shared {

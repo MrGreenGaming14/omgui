@@ -128,7 +128,7 @@ impl OneShot {
         }
         cmd.current_dir(&self.cwd);
         let shown = executable.display();
-        track_tokio(&mut cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
+        let mut cmd = track_tokio(cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
         let mut stdin = child.stdin.take().ok_or_else(|| Error::new(Errc::Io, "no stdin pipe"))?;
         let feed = async move {

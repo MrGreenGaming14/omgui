@@ -1,6 +1,7 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
 import {Button} from '@astryxdesign/core/Button';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Popover} from '@astryxdesign/core/Popover';
 import {Selector, SelectorOption} from '@astryxdesign/core/Selector';
@@ -11,13 +12,16 @@ import {createPortal} from 'react-dom';
 import type {SessionChatMode, SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
 import {ComposerIcon} from './ComposerIcons';
 import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
+import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
+import {createSessionCatalogWatch, mergeSessionCatalog} from './sessionCatalog';
+import {sessionStateChanged, useSessionFeed} from './sessionChanges';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
 const resetChoice = '\0reset-model';
-const fallbackIntervalMs = 4_000;
+const watchCatalog = createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp());
 const draftChoices = new Map<string, SessionLaunchChoices>();
 const draftListeners = new Set<() => void>();
 const subscribe = (callback: () => void) => {
@@ -72,9 +76,17 @@ const permissionCopy: Record<string, [string, string]> = {
   bypassPermissions: ['Bypass permissions', 'Run tools without interactive approval'],
   auto: ['Automatic', "Let Claude's classifier review tool calls"],
 };
+const codexPermissionCopy: Record<string, [string, string]> = {
+  'read-only': ['Read only', 'Codex needs approval to write files'],
+  ask: ['Ask', 'Ask before running commands outside the trusted set'],
+  auto: ['Auto', 'Allow workspace edits and ask when broader access is needed'],
+  full: ['Full access', 'Edit files and run commands without a sandbox or approval'],
+};
+const codexRestart = 'Close the session to change the Codex preset, then resume.';
 const ceilingLabels: Record<string, string> = {'read-only': 'Read-only', ask: 'Ask', edits: 'Edits', full: 'Full'};
 
-type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue'> & {
+type PickerProps = Pick<ComponentProps<typeof Selector>,
+  'options' | 'isDisabled' | 'disabledMessage' | 'hasSearch' | 'renderOption' | 'renderValue' | 'onKeyDownCapture'> & {
   value: string;
   onChange: (value: string) => void;
 };
@@ -130,12 +142,17 @@ function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
   );
 }
 
-function permissionLabel(id: string) { return permissionCopy[id]?.[0] ?? id; }
-function permissionOption(id: string, harness: string) {
-  const description = harness === 'antigravity' && id === 'auto'
-    ? 'Antigravity’s most permissive mode; tools can run without asking'
-    : permissionCopy[id]?.[1];
-  return {value: id, label: permissionLabel(id), description};
+function permissionOption(id: string, harness: string, isDraft: boolean) {
+  const copy = (harness === 'codex' ? codexPermissionCopy : permissionCopy)[id];
+  const label = copy?.[0] ?? (harness === 'codex' ? 'Unverified' : id);
+  let description = copy?.[1];
+  if (harness === 'omp' && id === 'yolo') {
+    const applies = isDraft ? 'For this new chat only.' : 'For this chat only, from your next message.';
+    description = `${description}. ${applies} The default for other existing and future OMP chats is unchanged.`;
+  } else if (harness === 'antigravity' && id === 'auto') {
+    description = 'Antigravity’s most permissive mode; tools can run without asking';
+  }
+  return {value: id, label, description};
 }
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
@@ -173,18 +190,24 @@ export function SessionControls(props: ControlsProps) {
 }
 
 function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel, settingsHost}: ControlsProps) {
+  const feed = useSessionFeed();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState('');
+  const [watchError, setWatchError] = useState('');
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
   const [changing, setChanging] = useState(false);
+  const [confirmFull, setConfirmFull] = useState(false);
   const [loading, setLoading] = useState(true);
   const mutating = useRef(false);
   const epoch = useRef(0);
   const refreshControls = useRef<(catalog: boolean) => Promise<void>>(undefined);
+  const lastRead = useRef<SessionControlState>(undefined);
+  const isOmp = (harness ?? state?.harness) === 'omp';
+  const waiting = loading && (!isOmp || !state);
   const missingDefault = !session && missingOmpDefault(harness, state?.modelUnavailable);
   const needsModel = missingDefault && !hasOmpModelChoice(draft);
-  const ready = !loading && !needsModel;
+  const ready = !waiting && !needsModel;
   useLayoutEffect(() => {
     if (session || harness !== 'omp') return;
     onModelReady(ready);
@@ -194,25 +217,26 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   useEffect(() => {
     let disposed = false;
     let activeRequest = false;
-    let current: SessionControlState | undefined;
-    let catalogBound: boolean | undefined;
+    let catalogBound = lastRead.current?.bound;
     let pending: boolean | undefined;
-    let fallback: ReturnType<typeof setInterval> | undefined;
 
     async function read(catalog: boolean) {
-      if (disposed || mutating.current) return;
-      if (activeRequest) {
+      if (disposed || (!catalog && !activeRequest && !lastRead.current)) return;
+      if (activeRequest || mutating.current) {
         pending ||= catalog;
         return;
       }
-      catalog ||= !current;
+      // An edit during a selection must survive even a lightweight (effort
+      // or mode) refresh when the mutation finishes.
+      catalog ||= pending || !lastRead.current;
+      pending = undefined;
       activeRequest = true;
       const started = epoch.current;
       if (catalog) setLoading(true);
       try {
-        const next = await window.omgui.sessionControls(session, harness, catalog, session ? null : project);
-        if (disposed || started !== epoch.current) return;
-        const previous = current;
+        let next = await window.omgui.sessionControls(session, harness, catalog, session ? null : project);
+        if (disposed || started !== epoch.current || pending) return;
+        const previous = lastRead.current;
         if (catalog) catalogBound = next.bound;
         else if (catalogBound !== next.bound || (previous && next.bound && previous.model !== next.model &&
             !previous.models.some(model => model.id === next.model))) pending = true;
@@ -220,50 +244,51 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
             previous.effort === next.effort && previous.mode === next.mode && previous.planUnavailable === next.planUnavailable &&
             previous.permission === next.permission && previous.delegatedAccess === next.delegatedAccess &&
             previous.modelPending === next.modelPending && previous.permissionOnResume === next.permissionOnResume) return;
-        const value = !catalog && previous ? {...next, models: previous.models, roles: previous.roles, roleModels: previous.roleModels,
-          modelUnavailable: previous.modelUnavailable, rolesUnavailable: previous.rolesUnavailable} : next;
-        current = value;
+        // These messages also reach the composer's slash-command suggestions.
+        if (catalog && next.harness === 'omp' && (next.modelUnavailable || next.rolesUnavailable)) {
+          next = {...next,
+            modelUnavailable: next.modelUnavailable && modelErrorText(next.modelUnavailable),
+            rolesUnavailable: next.rolesUnavailable && modelErrorText(next.rolesUnavailable)};
+        }
+        const value = mergeSessionCatalog(previous, next, catalog, !session);
+        lastRead.current = value;
         setState(value);
-        setReadError('');
+        if (catalog) {
+          setReadError(next.harness === 'omp' ? next.modelUnavailable || next.rolesUnavailable || '' : '');
+        }
       } catch (error) {
-        if (!disposed && started === epoch.current && catalog) setReadError(errorText(error));
+        if (!disposed && started === epoch.current && catalog && !pending) {
+          setReadError(isOmp ? modelErrorText(error) : errorText(error));
+        }
       } finally {
         activeRequest = false;
         if (!disposed && catalog) setLoading(false);
-        const queued = pending;
-        pending = undefined;
-        if (queued !== undefined) void read(queued);
+        if (catalog && started !== epoch.current) pending = true;
+        if (pending !== undefined && !mutating.current) void read(pending);
       }
     }
     const refresh = () => void read(!session);
     refreshControls.current = read;
-    void read(true);
-    const unwatch = session ? window.omgui.watchSessionChanges(changes => {
-      if (disposed) return;
-      if (!changes) {
-        fallback ??= setInterval(() => {
-          if (!document.hidden) refresh();
-        }, fallbackIntervalMs);
-        return;
-      }
-      const recovered = fallback !== undefined;
-      clearInterval(fallback);
-      fallback = undefined;
-      // Text-only edits cannot change model, role or permission controls.
-      const changed = changes.changed.includes(session) && !changes.deltas?.some(delta => delta.session === session);
-      if (recovered || changes.resync || changed || changes.removed.includes(session)) refresh();
+    const unwatchCatalog = isOmp ? watchCatalog(settingsHost.ownerDocument, error => {
+      setWatchError(error);
+      void read(true);
     }) : undefined;
-    window.addEventListener('focus', refresh);
+    if (!isOmp) void read(true);
+    const unwatch = session ? feed.subscribe(changes => {
+      if (sessionStateChanged(changes, session)) refresh();
+    }) : undefined;
+    if (!session) window.addEventListener('focus', refresh);
     return () => {
       disposed = true;
       unwatch?.();
-      clearInterval(fallback);
-      window.removeEventListener('focus', refresh);
+      unwatchCatalog?.();
+      if (!session) window.removeEventListener('focus', refresh);
       refreshControls.current = undefined;
     };
-  }, [session, harness, project, workspaceRevision]);
+  }, [feed, session, harness, project, workspaceRevision, isOmp, settingsHost]);
 
   const isDraft = session === null;
+  const lockedPreset = !isDraft && state?.harness === 'codex' && state.bound;
   const model = isDraft ? draft?.model : state?.model;
   const role = (isDraft ? draft?.role : state?.role) ?? null;
   const roleModel = isDraft && role && state && Object.hasOwn(state.roleModels, role) ? state.roleModels[role] : undefined;
@@ -275,7 +300,9 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     ? state.models.find(row => row.id === effectiveModel)?.efforts ?? noEfforts : noEfforts;
   const shownEffort = isDraft ? draft?.effort ?? (role ? roleModel?.effort : effectiveModel === state?.model ? state?.effort : undefined) : state?.effort;
   const effort = shownEffort && efforts.includes(shownEffort) ? shownEffort : null;
-  const disabled = changing || loading;
+  const disabled = changing || waiting;
+  const controlsError = readError && isOmp && state
+    ? `Could not refresh model choices. ${readError}` : (!state && readError) || watchError;
 
   const applySelection = useCallback(async (id: string, selection: SessionControlSelection) => {
     if (mutating.current) return false;
@@ -288,17 +315,18 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       if (warning) setActionMessage({text: warning, error: false});
       return true;
     } catch (error) {
-      setActionMessage({text: errorText(error), error: true});
+      setActionMessage({text: isOmp ? modelErrorText(error) : errorText(error), error: true});
       return false;
     } finally {
       mutating.current = false;
       setChanging(false);
       void refreshControls.current?.(selection.kind !== 'effort' && selection.kind !== 'mode');
     }
-  }, []);
+  }, [isOmp]);
 
-  const change = useCallback(async (kind: ControlKind, value = emptyChoice, modelEffort?: string) => {
+  const commitChange = useCallback(async (kind: ControlKind, value = emptyChoice, modelEffort?: string) => {
     if (disabled) return false;
+    if (kind === 'permission' && (lockedPreset || state?.delegatedAccess)) return false;
     if (kind === 'effort' && value !== emptyChoice && !efforts.includes(value)) return false;
     if (kind === 'mode' && (value !== 'normal' && value !== 'plan' || value === 'plan' && planUnavailable)) return false;
     if (!session) {
@@ -329,7 +357,15 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     }
     if (kind === 'mode') return applySelection(session, {kind, value: value as SessionChatMode});
     return value !== emptyChoice && applySelection(session, {kind, value});
-  }, [session, harness, project, disabled, efforts, effectiveModel, planUnavailable, mode, state, applySelection]);
+  }, [session, harness, project, disabled, lockedPreset, efforts, effectiveModel, planUnavailable, mode, state, applySelection]);
+
+  const change = useCallback(async (kind: ControlKind, value = emptyChoice, modelEffort?: string) => {
+    if (kind === 'permission' && state?.harness === 'codex' && value === 'full') {
+      if (!disabled && !lockedPreset && !state.delegatedAccess) setConfirmFull(true);
+      return false;
+    }
+    return commitChange(kind, value, modelEffort);
+  }, [state, disabled, lockedPreset, commitChange]);
 
   const controlAccess = useMemo((): ComposerControlAccess | undefined => state && ({
     session, project, state, model: effectiveModel, role, effort, efforts, disabled, select: change,
@@ -351,17 +387,25 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const permissionList = useMemo(() => {
     if (!state) return;
     const permission = isDraft ? draft?.permission : state.permission;
-    const inheritedPermission = isDraft && state.permission ? permissionLabel(state.permission) : undefined;
-    const permissionDefault = inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
-    const permissions = state.permissions.map(id => permissionOption(id, state.harness));
-    if (permission && !state.permissions.includes(permission)) permissions.unshift(permissionOption(permission, state.harness));
-    if (isDraft || !permission) permissions.unshift({value: emptyChoice, label: permissionDefault, description: ''});
+    const optionFor = (id: string) => permissionOption(id, state.harness, isDraft);
+    const permissions = state.permissions.map(optionFor);
+    const inheritedPermission = isDraft && state.permission
+      ? permissions.find(option => option.value === state.permission)?.label ?? optionFor(state.permission).label
+      : undefined;
+    const permissionDefault = lockedPreset ? 'Unverified' : inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
+    if (permission && !state.permissions.includes(permission)) permissions.unshift(optionFor(permission));
+    if (isDraft || !permission) permissions.unshift({
+      value: emptyChoice, label: permissionDefault,
+      description: state.harness === 'omp'
+        ? 'The saved OMP default applies to existing and future OMP chats without a chat-specific choice.'
+        : '',
+    });
     return {permission, inheritedPermission, permissions};
-  }, [state, draft?.permission, isDraft]);
+  }, [state, draft?.permission, isDraft, lockedPreset]);
 
   const resetModel = session && state?.modelPending ? () => void applySelection(session, {kind: 'resetModel'}) : undefined;
   const showModel = Boolean(state && modelControls && (modelControls.plan.hasModels || state.modelUnavailable || resetModel));
-  const showPermissions = Boolean(state && (state.delegatedAccess || state.permissions.length > 0));
+  const showPermissions = Boolean(state && (state.delegatedAccess || lockedPreset || state.permissions.length > 0));
 
   const modelControl = state && modelControls ? (
     modelControls.plan.manualModel ? (
@@ -413,7 +457,18 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       </HStack>
     ) : showPermissions && permissionList ? (
       <ControlPicker key="permissions" label="Permissions" icon={<ComposerIcon name="shield" />} options={permissionList.permissions}
-        inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice} isDisabled={disabled}
+        inheritedLabel={permissionList.inheritedPermission} value={permissionList.permission ?? emptyChoice}
+        isDisabled={disabled || lockedPreset} disabledMessage={lockedPreset ? codexRestart : undefined}
+        renderOption={state.harness === 'omp' ? option => <SelectorOption label={option.label ?? option.value}
+          description={option.description && <Text as="span" type="inherit" textWrap="wrap">{option.description}</Text>} /> : undefined}
+        onKeyDownCapture={state.harness === 'omp' ? event => {
+          // Closed typeahead commits immediately, bypassing the scope disclosure.
+          if (event.currentTarget.getAttribute('aria-expanded') === 'false' && event.key.length === 1 &&
+              event.key !== ' ' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        } : undefined}
         onChange={value => void change('permission', value ?? undefined)} />
     ) : null
   ) : null;
@@ -425,13 +480,28 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
           {modeControl}
           {permissionsControl}
         </HStack>, settingsHost)}
+      {confirmFull && <Dialog aria-label="Allow Full access for Codex?" isOpen purpose="info" width="min(90vw, 28rem)"
+        onOpenChange={setConfirmFull}>
+        <VStack gap={3}>
+          <DialogHeader title="Allow Full access for Codex?" />
+          <Text as="p">Codex can edit files outside the workspace and run commands without a sandbox or your approval.
+            Only allow this if you trust the project and its instructions.</Text>
+          <HStack gap={2} hAlign="end">
+            <Button label="Cancel" variant="ghost" onClick={() => setConfirmFull(false)} />
+            <Button label="Allow Full access" isDisabled={disabled || lockedPreset} onClick={() => {
+              setConfirmFull(false);
+              void commitChange('permission', 'full');
+            }} />
+          </HStack>
+        </VStack>
+      </Dialog>}
       <HStack key="fields" gap={3} vAlign="center" wrap="wrap" className="session-controls-fields">
         {modelControl}
         {effortControl}
       </HStack>
-      {readError && !state && (
+      {controlsError && (
         <VStack key="read-error" gap={2} hAlign="start" className="session-controls-error">
-          <Text role="status" type="supporting" wordBreak="break-word">{readError}</Text>
+          <Text role="status" type="supporting" wordBreak="break-word">{controlsError}</Text>
           <Button label="Retry session controls" size="sm" variant="ghost" isLoading={loading}
             onClick={() => { void refreshControls.current?.(true); }} />
         </VStack>

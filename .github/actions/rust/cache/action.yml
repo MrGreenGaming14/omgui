@@ -1,0 +1,27 @@
+name: Rust build caches
+description: Restore third-party dependencies and configure sccache for workspace crates.
+inputs:
+  cache-key:
+    description: rust-cache shared key for the build.
+    required: true
+  save-cache:
+    description: "'true' saves the rust-cache entry after the job."
+    required: true
+  trusted:
+    description: "'true' lets this run write sccache entries."
+    required: true
+  sccache:
+    description: "'false' skips sccache (repository variable SCCACHE_DISABLE)."
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        cache-on-failure: true
+        save-if: ${{ inputs.save-cache }}
+    - if: inputs.sccache == 'true'
+      uses: ./.github/actions/sccache
+      with:
+        write: ${{ inputs.trusted }}

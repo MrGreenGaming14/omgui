@@ -243,6 +243,39 @@ fn import_rejects_archives_over_the_limits() {
 }
 
 #[test]
+fn export_charges_only_written_entries_across_the_profile_and_theme() {
+    let (tmp, store) = store();
+    let mut p = portable_profile("Budget");
+    p.buttons.clear();
+    p.bars.clear();
+    let slug = store.create("Budget", &p).unwrap();
+    let scripts = store.dir(&slug).join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    // A skipped first file must not consume the last available media slot.
+    fs::File::create(scripts.join("000.rhai")).unwrap().set_len(50 * 1024 * 1024).unwrap();
+    for n in 1..=497 {
+        fs::write(scripts.join(format!("{n:03}.rhai")), []).unwrap();
+    }
+    folder_theme(&tmp, "nord", b"name='Nord'", &[("tail.ttf", b"font")]);
+    let theme = themes_dir(&tmp).join("nord");
+    for name in ["images", "icons"] {
+        fs::create_dir(theme.join(name)).unwrap();
+        fs::write(theme.join(name).join("last.png"), b"last").unwrap();
+    }
+    let dest = tmp.path().join("budget.omgui-profile");
+    let notices = store.export(&slug, &dest).unwrap();
+    assert_eq!(notices.len(), 3);
+    for (notice, asset) in notices.iter().zip(["Script `000.rhai`", "Icon `last.png`", "Font `tail.ttf`"]) {
+        assert!(notice.starts_with(asset) && notice.contains("limits"), "{notice}");
+    }
+    let mut zip = zip::ZipArchive::new(fs::File::open(dest).unwrap()).unwrap();
+    assert_eq!(zip.len(), 500);
+    assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "profile.toml");
+    assert_eq!(zip.by_index(498).unwrap().name().unwrap(), "themes/nord/theme.toml");
+    assert_eq!(zip.by_index(499).unwrap().name().unwrap(), "themes/nord/images/last.png");
+}
+
+#[test]
 fn import_ignores_unknown_entries_with_notices() {
     let (tmp, store) = store();
     let zip_path = tmp.path().join("clean.omgui-profile");
@@ -675,6 +708,44 @@ fn folder_theme_chain_collision_suffixes_and_rewrites() {
     // The originals are untouched.
     assert_eq!(fs::read(themes.join("nord/theme.toml")).unwrap(), b"name = \"Other Nord\"\nbase = \"dark\"\n");
     assert_eq!(fs::read(themes.join("base-dark/theme.toml")).unwrap(), b"name = \"Other Base\"\nbase = \"dark\"\n");
+}
+
+#[test]
+fn theme_collision_retargets_only_the_parsed_parent() {
+    let (source, exporter) = store();
+    let mut profile = portable_profile("Portable");
+    profile.buttons.clear();
+    profile.bars.clear();
+    let slug = exporter.create("Portable", &profile).unwrap();
+    let zip = source.path().join("theme.omgui-profile");
+    let themes = themes_dir(&source);
+    fs::create_dir_all(&themes).unwrap();
+    fs::write(themes.join("base-dark.toml"), "base = 'dark'\n").unwrap();
+
+    for (line, expected) in [
+        ("  extends='base-dark'", "  extends='base-dark-portable'"),
+        (r#""extends" = "base\u002Ddark""#, r#""extends" = "base\u002Ddark-portable""#),
+        ("extends = '''base-dark'''", "extends = '''base-dark-portable'''"),
+    ] {
+        let child = |line: &str| format!("name = 'Nord'\r\n{line} # parent\r\n[nested]\r\nextends='base-dark'");
+        fs::write(themes.join("nord.toml"), child(line)).unwrap();
+        assert!(exporter.export(&slug, &zip).unwrap().is_empty());
+
+        let (dest, importer) = store();
+        let installed = themes_dir(&dest);
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("base-dark.toml"), "base = 'light'\n").unwrap();
+        let (imported, notices) = importer.import(&zip).unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        let id = importer.load(&imported).unwrap().appearance.theme.0;
+        let text = fs::read_to_string(installed.join(format!("{id}.toml"))).unwrap();
+        assert_eq!(text, child(expected));
+        let doc: toml::Table = text.parse().unwrap();
+        let parent = doc["extends"].as_str().unwrap();
+        let inherited = fs::read_to_string(installed.join(format!("{parent}.toml"))).unwrap();
+        assert_eq!(inherited, "base = 'dark'\n");
+        assert_eq!(fs::read_to_string(installed.join("base-dark.toml")).unwrap(), "base = 'light'\n");
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@ mod services;
 pub mod session_activity;
 mod turn_policy;
 pub use api::{AppEvent, Command, SessionRow, keeps_history};
+pub use delegation::admission::{LaunchAdmissionStatus, LaunchQueueCounts};
 pub use policy::{ACCESS_DEFAULT, effective_access, launch_session, plan_access_block};
 pub use omgui_session::decision::TIMEOUT_BY;
 pub use session::{CloseSession, OpenSession, PromptDelivery, PromptMode, QueuedDelivery, Retirement};
@@ -42,7 +43,6 @@ pub(crate) struct Inner {
     pub(crate) remote: remote::RemoteSessions,
     pub(crate) host_prompts: host_prompts::HostPrompts,
     library: Arc<Library>,
-    session_catalog: Mutex<api::SessionCatalog>,
     config: ConfigStore,
     data: PathBuf,
     node: String,
@@ -93,12 +93,11 @@ impl Application {
 
     pub fn with_peer_slot(library: Arc<Library>, data: PathBuf, node: String, peer: omgui_p2p::NodeSlot) -> Self {
         Self(Arc::new(Inner {
-            orchestration: Default::default(),
+            orchestration: delegation::Orchestration::new(&data),
             decisions: Default::default(),
             remote: remote::RemoteSessions::new(peer),
             host_prompts: Default::default(),
             library,
-            session_catalog: Mutex::default(),
             config: ConfigStore::in_dir(&data),
             data,
             node,

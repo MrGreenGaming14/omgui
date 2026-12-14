@@ -12,18 +12,12 @@
 //! database or TokenMunchers' file. The worker remembers the last reported step index per conversation in a
 //! small cursor file, so a resumed session doesn't report earlier calls again with a fresh timestamp.
 
-use super::parse_version;
 use crate::kit::usage::{self, Call};
 use omgui_contracts_harness::{SessionConfig, UsageParent};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
-
-/// The first agy release whose conversation database this reader understands.
-pub(crate) const VERIFIED: (u64, u64, u64) = (1, 5, 25);
-/// The first release that may have changed the format; from here on nothing is reported.
-pub(crate) const UNVERIFIED: (u64, u64, u64) = (1, 6, 0);
 
 /// How long a read waits for agy's write lock before giving up; a turn must not stall on its own usage.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
@@ -98,9 +92,10 @@ impl Recorder {
         self.version = version.map(str::to_owned);
     }
 
-    /// Whether this session's agy writes the database format the reader was verified against.
+    /// Whether this session's agy writes the database format the reader was verified against, using the usage
+    /// ceiling rather than the policy one.
     fn verified(&self) -> bool {
-        self.version.as_deref().and_then(parse_version).is_some_and(|version| version >= VERIFIED && version < UNVERIFIED)
+        self.version.as_deref().is_some_and(super::usage_verified)
     }
 
     fn worker(&mut self) -> Option<&Worker> {
@@ -509,8 +504,8 @@ pub async fn fetch_live(program: &Path) -> Result<Vec<QuotaLimit>, String> {
 async fn fetch_live_with_timeout(program: &Path, timeout: Duration) -> Result<Vec<QuotaLimit>, String> {
     let args = ["usage".to_owned(), "--json".to_owned()];
     let env = [("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned())];
-    let mut command = omgui_util::exec::command(program, &args, &env, None);
-    omgui_util::workload::track_tokio(&mut command, omgui_util::workload::Owner::Job("Antigravity usage".into()))
+    let command = omgui_util::exec::command(program, &args, &env, None);
+    let command = omgui_util::workload::track_tokio(command, omgui_util::workload::Owner::Job("Antigravity usage".into()))
         .map_err(|err| format!("Could not track Antigravity usage command: {err}"))?;
     let stdout = tokio::time::timeout(timeout, omgui_util::exec::run_checked(command))
         .await

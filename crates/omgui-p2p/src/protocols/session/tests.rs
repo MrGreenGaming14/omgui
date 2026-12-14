@@ -65,3 +65,57 @@ async fn legacy_subscription_keeps_decisions_and_updates_after_call_link_changes
     }).await.unwrap();
     assert_eq!(answered, decision);
 }
+
+#[tokio::test]
+async fn a_fork_uses_only_its_own_filtered_seed_even_while_an_older_view_updates() {
+    let (peer, local) = (PublicKey([1; 32]), PublicKey([2; 32]));
+    let mut source = Dom::new();
+    let attrs = [(attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "owner".into()), (attr::CREATED, 1i64.into())];
+    let root = source.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
+    let message = source.commit(Draft::insert(root.node, ElementKind::Message, [(attr::ROLE, "user")], "start"), 2).unwrap();
+    let seed = |action: Action| Seed {
+        source_seq: 8, patches: vec![(&root).into(), (&message).into()], actions: vec![action.as_str().into()],
+    };
+    let view = Arc::new(seed(Action::Fork).replica("s", peer, local, ReplicaLog(None)).unwrap());
+    let (_, mut events) = view.subscribe(Policy::every_patch(4));
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path(), Default::default()).unwrap();
+    let fork = |cut: Seed| cut.fork(&store, "copy", peer, local);
+    assert_eq!(fork(seed(Action::View)).err().unwrap().code, Errc::PermissionDenied);
+    let mut invalid = seed(Action::Fork);
+    invalid.patches[1].seq += 1;
+    assert_eq!(fork(invalid).err().unwrap().code, Errc::Conflict);
+    assert!(store.list().unwrap().is_empty());
+
+    let private = source.commit(Draft::set(message.node, attr::EDITOR_FILES, "private"), 3).unwrap();
+    let append = source.commit(Draft::append(message.node, " next"), 4).unwrap();
+    let (tx, rx) = tokio::io::duplex(4096);
+    let mut tx: SendHalf = Box::new(tx);
+    for (source_seq, patch, more) in [(9, None, false), (10, Some(&private), true), (10, Some(&append), false), (12, None, false)] {
+        send(&mut tx, Body::Update(WireUpdate { source_seq, patch: patch.map(Into::into), more })).await.unwrap();
+    }
+    drop(tx);
+    let seq = Arc::new(AtomicU64::new(8));
+    let ended = Arc::new(Mutex::new(None));
+    pump(Box::new(rx), view.clone(), seq.clone(), Pending::default(), ended.clone()).await;
+    assert_eq!(seq.load(Ordering::Acquire), 10);
+    assert_eq!(ended.locked().as_deref(), Some("patch 12 is not next after 10"));
+    for expected in [3, 4] {
+        assert!(matches!(events.try_recv(), Some(Event::Patch(p)) if p.seq == expected));
+    }
+    assert_eq!(events.recv().await, None);
+    view.with_dom(|dom| assert_eq!(dom.get(message.node).unwrap().text, "start next"));
+
+    let mut fresh = seed(Action::Fork);
+    fresh.patches.push((&private).into());
+    let journal = fork(fresh).unwrap();
+    let dom = journal.load().unwrap();
+    assert_eq!(dom.get(message.node).unwrap().text, "start");
+    assert_eq!(dom.root().unwrap().int_attr(attr::FORKED_AT), Some(3));
+    assert_eq!(dom.root().unwrap().str_attr(attr::PARENT_SESSION), Some("s"));
+    assert_eq!(dom.root().unwrap().str_attr(attr::NODE), Some(local.to_string().as_str()));
+    assert!(journal.patches(1).unwrap().all(|p| !format!("{:?}", p.unwrap()).contains("private")));
+    assert_eq!(fork(seed(Action::Fork)).err().unwrap().code, Errc::AlreadyExists);
+    assert_eq!(store.read("copy").unwrap(), dom);
+}

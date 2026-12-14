@@ -165,13 +165,7 @@ impl Envelope for FolderReply {
     fn into_ack(self) -> Result<Self> { if self.error.is_empty() { Ok(self) } else { Err(refused(self.error)) } }
 }
 
-impl Seed {
-    pub fn new(source_seq: u64, patches: &[omgui_core::Patch], actions: &[Action]) -> Self {
-        Self { source_seq, patches: patches.iter().map(Into::into).collect(), actions: actions.iter().map(|a| a.as_str().to_owned()).collect() }
-    }
-}
-
-/// Filter older owners' frames before the replica and fork recorder see them.
+/// Filter older owners' frames before the replica or a staged fork sees them.
 /// Preserve their sequence numbers even when an update only clears private state.
 pub fn replica_patch(dom: &omgui_core::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core::Patch> {
     use omgui_contracts_base::session::{is_opencode_record, shared_text};

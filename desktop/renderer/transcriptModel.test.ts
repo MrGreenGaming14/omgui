@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Transcript, TranscriptActivityPreview, TranscriptDelta} from '../shared/api';
-import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, sameTranscript, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, isLatestNotice, jamNoticeLabel, latestToolIndex, sameTranscript, type TranscriptStore} from './transcriptModel';
 
 function call(id: string, preview: TranscriptActivityPreview, status: 'pending' | 'running' | 'done'): Transcript['messages'][number] {
   return {id, role: 'tool', text: '', activity: {kind: 'tool', label: id, status, durationMs: null, preview}};
@@ -103,6 +103,18 @@ test('the newest tool wins even when pending, and queued input does not close it
   assert.deepEqual(activityHistory(messages, 0, -1), {end: 2, label: '2 tool calls'});
 });
 
+test('Jam notices fold like IRC and summarize their pings', () => {
+  const pings = 'Jam board pings:\n- #main p1 @a mentioned you: One\n- #main p2/r3 @b replied: Two';
+  const messages = [{id: 'ping', role: 'jam', text: pings}];
+  assert.equal(isLatestNotice(messages, 0), true);
+  messages.push({id: 'reply', role: 'assistant', text: 'On it'});
+  assert.equal(isLatestNotice(messages, 0), false);
+  assert.equal(jamNoticeLabel(pings), 'Jam board · 2 pings');
+  assert.equal(jamNoticeLabel('Jam board pings:\n- #main p1 @a mentioned you: One'), 'Jam board · 1 ping');
+  assert.equal(jamNoticeLabel('Jam incident run#4: chat worker exited'), 'Jam incident');
+  assert.equal(jamNoticeLabel('Node review finished'), 'Jam notice');
+});
+
 function transcript(text: string): Transcript {
   return {messages: [{id: 'reply', role: 'assistant', text}], status: '', working: false, decisions: []};
 }
@@ -131,6 +143,53 @@ function append(stream: string, from: number, text: string, id = 'reply', role: 
 function push(store: TranscriptStore, ...deltas: TranscriptDelta[]) {
   store.invalidate({resync: false, changed: [...new Set(deltas.map(delta => delta.session))], removed: [], deltas});
 }
+
+test('output speed measures live text between deliveries, not history, prompt time or other sessions', async () => {
+  let time = 0;
+  const {store, reads} = transcripts(() => time);
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript('history'.repeat(500)), working: true, stream: 'one'});
+  await Promise.resolve();
+  time = 8000;
+  push(store, append('one', 0, 'first batch'));
+  assert.equal(store.getOutputRate(), undefined);
+  time += 200;
+  push(store, append('one', 1, 'abcd'));
+  assert.equal(store.getOutputRate(), undefined);
+  time += 300;
+  push(store, {...append('one', 0, 'other session'), session: 'b'}, append('one', 2, '界'), append('one', 3, '!'));
+  assert.equal(store.getOutputRate(), 4); // 8 UTF-8 bytes over 500 ms
+  time += 500;
+  push(store, append('one', 4, 'abcdefghijklmnop'));
+  assert.equal(store.getOutputRate(), 6);
+  time += 2000;
+  assert.equal(store.getOutputRate(), undefined);
+  push(store, append('one', 5, 'resumed'));
+  assert.equal(store.getOutputRate(), undefined);
+  time += 1000;
+  push(store, append('one', 6, 'abcd'));
+  assert.equal(store.getOutputRate(), 1);
+  store.select('b', 0, false);
+  assert.equal(store.getOutputRate(), undefined);
+});
+
+test('reasoning counts as output, but gap recovery and a new turn start with no rate', async () => {
+  let time = 0;
+  const {store, reads} = transcripts(() => time);
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript(''), working: true, activeTurn: '1', stream: 'one'});
+  await Promise.resolve();
+  push(store, append('one', 0, 'plan', 'thought', 'reasoning'));
+  time = 1000;
+  push(store, append('one', 1, 'thinking', 'thought', 'reasoning'));
+  assert.equal(store.getOutputRate(), 2);
+  push(store, append('one', 3, 'gap'));
+  assert.equal(store.getOutputRate(), undefined);
+  reads[1].resolve({...transcript('completed'), working: true, activeTurn: '2', stream: 'two'});
+  await Promise.resolve();
+  push(store, append('two', 0, 'new reply'));
+  assert.equal(store.getOutputRate(), undefined);
+});
 
 test('an invalidation during a transcript read requests the latest transcript without reading unrelated sessions', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
@@ -274,6 +333,27 @@ test('the first text in each streamed row is immediate; later fragments batch wi
   assert.equal(messages[2], immediate.messages[2]);
   assert.equal(messages[3], queued);
   assert.equal(reads.length, 1);
+});
+
+test('the chat receives appends without invalidating controls until layout or activity changes', async () => {
+  const {store, reads, flushFrame} = transcripts();
+  store.select('a', 0, false);
+  reads[0].resolve({...transcript('first'), stream: 'live', working: true});
+  await Promise.resolve();
+  const initial = store.getLayoutSnapshot();
+  push(store, append('live', 0, ' second'));
+  flushFrame();
+  assert.equal(store.getSnapshot().streamingId, 'reply');
+  assert.equal(store.getSnapshot().data!.messages[0].text, 'first second');
+  assert.equal(store.getLayoutSnapshot(), initial);
+  push(store, append('live', 1, 'reason', 'thought', 'reasoning'));
+  assert.equal(store.getLayoutSnapshot().data!.composerActivity?.kind, 'thinking');
+  assert.equal(store.getSnapshot().streamingId, undefined);
+  store.refresh();
+  reads[1].resolve(transcript('final'));
+  await Promise.resolve();
+  assert.equal(store.getLayoutSnapshot().data!.working, false);
+  assert.equal(store.getSnapshot().data!.messages[0].text, 'final');
 });
 
 test('snapshot reconciliation uses only its own early deltas and accepts a new cursor even when the projection is unchanged', async () => {

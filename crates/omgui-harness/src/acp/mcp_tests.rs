@@ -13,10 +13,10 @@ fn loa_transport_negotiates_http_or_stdio() {
         }],
         ..Default::default()
     };
-    let http = mcp_servers(&config, &json!({"mcpCapabilities":{"http":true}})).unwrap();
+    let http = mcp_servers(&config, &json!({"mcpCapabilities":{"http":true}}), true).unwrap();
     assert_eq!(http[0]["type"], "http");
     assert_eq!(http[0]["headers"][0]["value"], "Bearer fixture");
-    let stdio = mcp_servers(&config, &json!({})).unwrap();
+    let stdio = mcp_servers(&config, &json!({}), true).unwrap();
     assert_eq!(stdio[0]["args"], json!(["mcp-bridge"]));
     assert_eq!(stdio[0]["env"][1], json!({"name":"OMGUI_LOA_AUTH","value":"Bearer fixture"}));
 }

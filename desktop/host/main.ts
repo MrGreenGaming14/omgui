@@ -2,27 +2,32 @@ import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
 import {createDetachedGestureGate} from './detachedGesture';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import type { LayoutState, Tile } from "../renderer/tiling/model";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {allowRendererRequest} from './rendererRequests';
+import type {LayoutState, Tile} from '../shared/layout';
 import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
+import type {DesktopHandle} from './feature-host';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout,
-  parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
-  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy, type Request,
+  bridgeRequests, parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
+  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
 } from "../shared/ipc";
+import type {AsyncApi} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
 import {registerSessionActivity, type SessionActivityNative} from './sessionActivity';
 import {startSessionChanges, type SessionChangesNative} from './sessionChanges';
+import {decisionNotices, systemNotifier, type DecisionNoticesNative} from './notifications';
 import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
@@ -48,7 +53,7 @@ import {webActions} from './webActions';
 import {WebServer, type WebNative} from './webServer';
 import {features} from '../shared/features';
 
-interface NativeBinding extends WebNative, AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -87,17 +92,6 @@ interface NativeBinding extends WebNative, AccountsNative, SessionActivityNative
   initWorkload(): string | null;
   shutdownWorkload(): void;
   shutdown?(dataDir: string): Promise<void>;
-}
-
-function isRendererAsset(rawURL: string, rendererDir: string): boolean {
-  try {
-    const url = new URL(rawURL);
-    if (url.protocol !== "file:" || url.hostname) return false;
-    const path = relative(rendererDir, fileURLToPath(url));
-    return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-  } catch {
-    return false;
-  }
 }
 
 function restrictNavigation(contents: WebContents, reloadURL?: () => string | undefined): void {
@@ -217,11 +211,21 @@ async function start(): Promise<void> {
   const backgroundFlag = join(dataDir, "electron-keep-running");
   let background = existsSync(backgroundFlag);
   let tray: Tray | undefined;
+  let trayHintShown = false;
   let saved = Promise.resolve();
   const requireNative = createRequire(__filename);
+  // Local Electron builds keep the companion with the addon, not with the Electron runtime.
+  const bridgePath = join(__dirname, '..', 'native', process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge');
+  if (!process.env.OMGUI_LSP_BRIDGE && existsSync(bridgePath)) process.env.OMGUI_LSP_BRIDGE = bridgePath;
+  // macOS confines file browsing to a sandboxed helper process; see omgui-project-files.
+  const filesHelperPath = join(__dirname, '..', 'native', 'omgui-files');
+  if (process.platform === 'darwin' && !process.env.OMGUI_FILES_HELPER && existsSync(filesHelperPath)) {
+    process.env.OMGUI_FILES_HELPER = filesHelperPath;
+  }
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "watchSessionChanges", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
+    "sessionTimeline",
     "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
@@ -232,6 +236,7 @@ async function start(): Promise<void> {
     "profilesExport", "profilesImport", "profilesActiveFolder", "profilesSaveButton", "profilesDeleteButton", "profilesSaveBar",
     "profilesPrepareButton", "profilesRunButtonShell", "profilesFinishButton",
     "interrupt", "answer",
+    "pendingDecisionNotices",
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
@@ -304,13 +309,36 @@ async function start(): Promise<void> {
       return response === 1 && !signal.aborted && window === mainWindow && quitState === 'running';
     },
   });
+  let notificationFailed = false;
+  function reportNotificationFailure(error: unknown) {
+    if (notificationFailed) return;
+    notificationFailed = true;
+    console.warn("System notifications are unavailable:", error);
+  }
+  const notify = systemNotifier(({title, body}) => {
+    try {
+      if (!Notification.isSupported()) return;
+      const notification = new Notification({title, body});
+      notification.on("failed", (_event, error) => reportNotificationFailure(error));
+      notification.on("click", reopen);
+      notification.show();
+    } catch (error) {
+      reportNotificationFailure(error);
+    }
+  });
+  const updateDecisionNotices = notify && decisionNotices(native, dataDir, () => {
+    if (quitState !== "running" || !mainWindow || mainWindow.isDestroyed()) return false;
+    return (background && !mainWindow.isVisible()) || !BrowserWindow.getFocusedWindow();
+  }, notify, error => console.warn("Unable to read pending decision notifications:", error));
   const sessionChanges = startSessionChanges(native, dataDir, message => {
     web.publish(message);
-    if (!mainWindow || mainWindow.isDestroyed() || quitState !== "running") return;
-    const contents = mainWindow.webContents;
-    if (!contents.isDestroyed() && contents.mainFrame?.url === expectedURL) {
-      contents.send(SESSION_CHANGES_CHANNEL, message);
+    if (mainWindow && !mainWindow.isDestroyed() && quitState === "running") {
+      const contents = mainWindow.webContents;
+      if (!contents.isDestroyed() && contents.mainFrame?.url === expectedURL) {
+        contents.send(SESSION_CHANGES_CHANNEL, message);
+      }
     }
+    if (quitState === "running") return updateDecisionNotices?.(message.changes);
   });
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
@@ -350,16 +378,8 @@ async function start(): Promise<void> {
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
-  rendererSession.webRequest.onBeforeRequest(({ url, resourceType, webContentsId }, callback) => {
-    const isMainWindow = webContentsId !== undefined && webContentsId === mainWindow?.webContents.id;
-    const allowed = resourceType === "mainFrame"
-      ? url === expectedURL && (webContentsId === undefined || isMainWindow)
-      : (isMainWindow ? resourceType !== "subFrame" : resourceType === "stylesheet" || resourceType === "font") &&
-        (devHost
-          ? url.startsWith(`http://${devHost}/`) ||
-            (resourceType === "webSocket" && url.startsWith(`ws://${devHost}/`))
-          : isRendererAsset(url, rendererDir));
-    callback({ cancel: !allowed });
+  rendererSession.webRequest.onBeforeRequest((request, callback) => {
+    callback({cancel: !allowRendererRequest(request, mainWindow?.webContents.id, expectedURL, rendererDir, devHost)});
   });
 
   function requireMainWindow(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): BrowserWindow {
@@ -402,10 +422,9 @@ async function start(): Promise<void> {
     requests.setSessionPinned, requests.setProjectPinned,
   ]);
 
-  function handle<Args extends unknown[]>(
-    request: Request<Args>,
-    run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
-  ): void {
+  const handle: DesktopHandle = <Args extends unknown[]>(
+    request: Request<Args>, run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
+  ) => {
     const execute = changesWorkspace.has(request) ? async (window: BrowserWindow, ...args: Args) => {
       const result = await run(window, ...args);
       web.workspaceChanged();
@@ -421,9 +440,9 @@ async function start(): Promise<void> {
       }
       return execute(window, ...parsed);
     });
-  }
+  };
   if (source) {
-    handle(requests.toggleFastRefresh, async window => {
+    handle(bridgeRequests.toggleFastRefresh, async window => {
       if (switching) throw new Error('Fast Refresh is already switching.');
       switching = true;
       try {
@@ -472,7 +491,7 @@ async function start(): Promise<void> {
     showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
     showMessageBox: (window, options) => dialog.showMessageBox(window, options),
   }, () => quitState !== "running");
-  registerProcessManager(handle, native, dataDir);
+  registerProcessManager(handle, native, dataDir, dialog, () => quitState !== 'running');
   registerTools(handle, native, dataDir, url => shell.openExternal(url));
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);
@@ -496,7 +515,7 @@ async function start(): Promise<void> {
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
   handle(requests.probeSessionImage, async (_window, id, destination) =>
-    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed'));
+    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed' as const));
   handle(requests.readSessionImage, async (_window, id, destination) =>
     (await native.readSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => null)) ?? null);
 
@@ -530,7 +549,7 @@ async function start(): Promise<void> {
   });
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
-  handle(requests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
+  handle(bridgeRequests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
@@ -548,16 +567,18 @@ async function start(): Promise<void> {
   handle(requests.renderMermaidPreview, (_window, source) => native.renderMermaidPreview(source));
   handle(requests.copyFullOutput, async (_window, id, callId) => {
     const text = await native.readFullOutput(dataDir, id, callId);
-    if (text == null) return {status: 'unavailable'};
+    if (text == null) return {status: 'unavailable'} as const;
     await clipboard.writeText(text);
-    return {status: 'copied'};
+    return {status: 'copied'} as const;
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   // Share only an in-flight probe; later calls must see settings and executable changes.
   let harnesses: Promise<HarnessChoice[]> | undefined;
   handle(requests.harnesses, () => harnesses ??= native.harnesses(dataDir).then(parseHarnesses).finally(() => { harnesses = undefined; }));
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
-  function delivery<A extends unknown[]>(request: Request<A>, run: (client: object, ...args: A) => Promise<unknown>) {
+  function delivery<Name extends 'send' | 'awaitDelivery' | 'withdrawQueuedMessage', A extends unknown[]>(
+    request: Request<A, Name>, run: (client: object, ...args: A) => ReturnType<AsyncApi[NoInfer<Name>]>,
+  ) {
     handle(request, run);
     actions.register(request, run);
   }
@@ -801,6 +822,10 @@ async function start(): Promise<void> {
         event.preventDefault();
         dismissed = true;
         window.hide();
+        if (background && tray && notify && !trayHintShown) {
+          trayHintShown = true;
+          notify({title: "OMGUI is still running in the system tray", body: ""});
+        }
         return;
       }
       if (quitState === "stopping" || notesClose.request('close', id => sendNotesClose(window, id))) {
@@ -828,7 +853,7 @@ async function start(): Promise<void> {
     contents.on("did-start-navigation", details => {
       if (details.isMainFrame && !details.isSameDocument) resetNotesClose();
     });
-    const readiness = requests.notesCloseReady;
+    const readiness = bridgeRequests.notesCloseReady;
     contents.ipc.on(readiness.channel, (event, ...args: unknown[]) => {
       let registered = false;
       try {
@@ -846,7 +871,7 @@ async function start(): Promise<void> {
     const detached = new Set<Tile>();
     const detachedGesture = createDetachedGestureGate();
     let detachedUserTiles = 0;
-    const authorize = requests.authorizeTileWindow;
+    const authorize = bridgeRequests.authorizeTileWindow;
     contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
       let frameName: string | null = null;
       try {
@@ -858,7 +883,7 @@ async function start(): Promise<void> {
       }
       event.returnValue = frameName;
     });
-    const detachedGestureRequest = requests.detachedGesture;
+    const detachedGestureRequest = bridgeRequests.detachedGesture;
     contents.ipc.on(detachedGestureRequest.channel, (event, ...args: unknown[]) => {
       let granted = false;
       try {

@@ -1,4 +1,4 @@
-use super::{append_context, turn_transcript};
+use super::{append_context, push_turn};
 use omgui_contracts_base::Summarize;
 use omgui_contracts_harness::SessionConfig;
 use omgui_core::{Dom, Draft, ElementKind, MessageStatus, NodeId, PatchSink, Role, Value, attr};
@@ -135,17 +135,14 @@ impl TurnHooks {
     }
 }
 
-#[derive(Clone)]
 pub struct Advisor {
-    model: Summarize,
+    prompt: String,
 }
 
 impl Advisor {
-    pub fn new(model: Summarize) -> Self {
-        Self { model }
-    }
-
-    pub async fn review(&self, dom: &Dom, turn: NodeId, rules: Option<&str>) -> Result<Option<String>> {
+    /// Capture just this turn while the writer can lend its DOM.
+    pub fn prepare(dom: &Dom, turn: NodeId, rules: Option<&str>) -> Option<Self> {
+        let turn = dom.get(turn)?;
         let mut prompt = String::from(
             "You are the advisor of a coding agent. Check the agent's last turn against the project rules and \
              the user's request: broken rules, bugs, missed parts of the request, risky actions, wrong \
@@ -162,8 +159,14 @@ impl Advisor {
         if let Some(rules) = rules {
             prompt.push_str(&format!("\nProject rules:\n{}\n", rules.trim_end()));
         }
-        prompt.push_str(&format!("\nThe agent's last turn:\n{}\nEnd of the turn. Now give your note to the agent, or the single word OK.\n", turn_transcript(dom, turn)));
-        let answer = (self.model)(String::new(), prompt).await?;
+        prompt.push_str("\nThe agent's last turn:\n");
+        push_turn(dom, turn, &mut prompt);
+        prompt.push_str("\nEnd of the turn. Now give your note to the agent, or the single word OK.\n");
+        Some(Self { prompt })
+    }
+
+    pub async fn review(self, model: Summarize) -> Result<Option<String>> {
+        let answer = model(String::new(), self.prompt).await?;
         let note = answer.trim().trim_end_matches('.').trim();
         Ok((!note.is_empty() && !note.eq_ignore_ascii_case("OK")).then(|| answer.trim().to_owned()))
     }

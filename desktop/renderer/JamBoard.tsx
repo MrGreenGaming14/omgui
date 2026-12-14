@@ -10,6 +10,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import {Lock, Plus} from 'lucide-react';
 import type {JamAction, JamSnapshot} from '../shared/jam';
+import {utf8Length} from '../shared/validation';
 import './jamBoard.css';
 
 type Props = {snapshot: JamSnapshot; act: (action: JamAction) => Promise<void>};
@@ -41,15 +42,6 @@ function age(now: number, updated: number) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
   return `${Math.floor(seconds / 86400)}d`;
-}
-
-function utf8Length(text: string) {
-  let bytes = 0;
-  for (const char of text) {
-    const point = char.codePointAt(0)!;
-    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-  }
-  return bytes;
 }
 
 function sendShortcut(event: KeyboardEvent<HTMLFormElement>) {

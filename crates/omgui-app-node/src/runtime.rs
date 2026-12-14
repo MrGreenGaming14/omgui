@@ -16,6 +16,9 @@ use crate::remote_shell;
 use crate::updates;
 use crate::user_tile_store::Catalog;
 
+#[cfg(test)]
+pub(crate) mod test_host;
+
 #[derive(Default)]
 struct State {
     app: OnceCell<Application>,
@@ -108,15 +111,19 @@ impl Lease {
     }
 
     pub(crate) fn with_history<T>(&self, read: impl FnOnce(Option<&Application>) -> Result<T>) -> Result<T> {
+        read(self.history_app()?.as_ref())
+    }
+
+    /// The loaded workspace, else a history-only view of its sessions, or nothing when none were ever saved.
+    pub(crate) fn history_app(&self) -> Result<Option<Application>> {
         if let Some(app) = self.app() {
-            return read(Some(app));
+            return Ok(Some(app.clone()));
         }
         if !self.data_dir.join("sessions").try_exists().map_err(|error| operation_error("Inspect session store", error))? {
-            return read(None);
+            return Ok(None);
         }
         // Reading history must work without starting adapters or loading the user's identity.
-        let app = self.open_history()?;
-        read(Some(&app))
+        self.open_history().map(Some)
     }
 
     pub(crate) fn open_history(&self) -> Result<Application> {
@@ -151,6 +158,25 @@ impl Lease {
             operation(&self)
         }).await
     }
+}
+
+/// Read from an already loaded workspace without creating a slot or opening history.
+pub(crate) async fn with_loaded_app<T: Send + 'static>(
+    data_dir: String,
+    read: impl FnOnce(&Application) -> Result<T> + Send + 'static,
+) -> Result<Option<T>> {
+    let slot = blocking(move || {
+        let path = workspace_path(Path::new(&data_dir))?;
+        Ok(WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path).cloned())
+    }).await?;
+    let Some(slot) = slot else { return Ok(None); };
+    let state = slot.read_owned().await;
+    let Some(app) = state.app.get().cloned() else { return Ok(None); };
+    blocking(move || {
+        // Keep the read lease until projection is complete, as with other workspace reads.
+        let _state = state;
+        read(&app).map(Some)
+    }).await
 }
 
 /// Stop new desktop operations from admitting a harness launch until activation finishes.
@@ -197,13 +223,17 @@ async fn workspace(data_dir: String) -> Result<(PathBuf, Slot)> {
 }
 
 fn workspace_at(path: &Path) -> Result<(PathBuf, Slot)> {
-    if !path.is_absolute() {
-        return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
-    }
-    let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
+    let path = workspace_path(path)?;
     let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let slot = workspaces.entry(path.clone()).or_default().clone();
     Ok((path, slot))
+}
+
+fn workspace_path(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
+    }
+    canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))
 }
 
 // Resolve aliases without creating a fresh data directory just to read history.

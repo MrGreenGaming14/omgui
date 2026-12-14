@@ -11,6 +11,15 @@ use serde_json::{Map, Value};
 use crate::{sent_files, sent_images};
 
 pub(crate) fn project(dom: &Dom) -> Value {
+    project_transcript(dom, false)
+}
+
+/// Compaction summaries are navigable in local Chat, not a new peer or preview surface.
+pub(crate) fn project_local_chat(dom: &Dom) -> Value {
+    project_transcript(dom, true)
+}
+
+fn project_transcript(dom: &Dom, include_compactions: bool) -> Value {
     let root = dom.root();
     let approvals = collect_approvals(dom);
     let mut latest_turn = None;
@@ -48,7 +57,7 @@ pub(crate) fn project(dom: &Dom) -> Value {
         Some(TurnStatus::Error) => "Error",
         _ => root.and_then(|root| root.str_attr(attr::STATUS)).unwrap_or_default().trim(),
     };
-    let messages = dom.iter().filter_map(|node| project_node(dom, &approvals, node)).collect();
+    let messages = project_rows(dom, &approvals, include_compactions);
     let mut view = Map::from_iter([
         ("messages".into(), Value::Array(messages)),
         ("status".into(), Value::String(status.to_owned())),
@@ -79,6 +88,42 @@ pub(crate) fn project(dom: &Dom) -> Value {
         }
     }
     Value::Object(view)
+}
+
+const PREVIEW_LINES: usize = 5;
+
+/// The last [`PREVIEW_LINES`] lines of the conversation in reading order. A tool disclosure occupies
+/// one line and keeps its structured preview, not a second copy of the command or patch in its text.
+pub(crate) fn preview(dom: &Dom) -> Value {
+    let approvals = collect_approvals(dom);
+    tail_lines(project_rows(dom, &approvals, false), PREVIEW_LINES)
+}
+
+fn tail_lines(messages: Vec<Value>, mut remaining: usize) -> Value {
+    let mut rows = Vec::new();
+    for message in messages.iter().rev() {
+        if remaining == 0 {
+            break;
+        }
+        let (id, role, activity) = (&message["id"], &message["role"], message.get("activity"));
+        let text = message["text"].as_str().unwrap_or_default();
+        if role == "tool" && let Some(activity) = activity.filter(|activity| activity.get("preview").is_some() || !text.is_empty()) {
+            let text = if activity.get("preview").is_some() { "" } else { text };
+            rows.push(serde_json::json!({ "id": id, "role": role, "text": text, "activity": activity }));
+            remaining -= 1;
+            continue;
+        }
+        let content = if text.is_empty() { activity.and_then(|activity| activity["label"].as_str()).unwrap_or_default() } else { text };
+        if content.is_empty() {
+            continue;
+        }
+        let lines: Vec<&str> = content.strip_suffix('\n').unwrap_or(content).rsplit('\n').take(remaining).collect();
+        remaining -= lines.len();
+        let text = lines.iter().rev().map(|line| line.strip_suffix('\r').unwrap_or(line)).collect::<Vec<_>>().join("\n");
+        rows.push(serde_json::json!({ "id": id, "role": role, "text": text }));
+    }
+    rows.reverse();
+    Value::Array(rows)
 }
 
 /// The commands a live binding advertises. The session root records the adapter
@@ -261,10 +306,45 @@ fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mu
     }
 }
 
-fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node) -> Option<Value> {
+// A turn keeps its own order, but a job or notice the turn starts is a root
+// sibling appended after it. Merge those into the turn by start time: otherwise
+// every reply and steered prompt of a long turn, such as a Jam lead's, lands
+// above the jobs it started. Rows placed before a turn keep their place.
+fn project_rows(dom: &Dom, approvals: &ApprovalLookup<'_>, include_compactions: bool) -> Vec<Value> {
+    let Some(root) = dom.root() else { return Vec::new() };
+    let mut messages = Vec::new();
+    let (mut turn, mut trailing) = (Vec::new(), Vec::new());
+    // Rows without a start time keep their place in journal order.
+    let mut last = 0;
+    for child in dom.children(root.id) {
+        let is_turn = child.kind == ElementKind::Turn;
+        if is_turn { merge_turn(&mut messages, &mut turn, &mut trailing); }
+        for node in dom.descendants(child.id) {
+            let Some(row) = project_node(dom, approvals, node, include_compactions) else { continue };
+            last = last.max(node.created);
+            let at = if node.created > 0 { node.created } else { last };
+            if is_turn { turn.push((at, row)); } else if turn.is_empty() { messages.push(row); } else { trailing.push((at, row)); }
+        }
+    }
+    merge_turn(&mut messages, &mut turn, &mut trailing);
+    messages
+}
+
+fn merge_turn(messages: &mut Vec<Value>, turn: &mut Vec<(i64, Value)>, trailing: &mut Vec<(i64, Value)>) {
+    let mut trailing = trailing.drain(..).peekable();
+    for (at, row) in turn.drain(..) {
+        while let Some((_, row)) = trailing.next_if(|(started, _)| *started < at) { messages.push(row); }
+        messages.push(row);
+    }
+    messages.extend(trailing.map(|(_, row)| row));
+}
+
+fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node, include_compactions: bool) -> Option<Value> {
     match node.kind {
         ElementKind::Message => project_message(node),
         ElementKind::Call => Some(project_call(dom, approvals, node)),
+        ElementKind::Compaction if include_compactions && !node.text.trim().is_empty() =>
+            Some(row(node, "system", format!("Context compacted\n\n{}", node.text))),
         ElementKind::Job if !mirrors_shell_call(dom, node) => Some(project_job(node)),
         ElementKind::Ext => project_notice(node),
         _ => None,
@@ -275,7 +355,8 @@ fn project_message(node: &Node) -> Option<Value> {
     let role = match node.str_attr(attr::ROLE).and_then(Role::parse)? {
         _ if node.is_thinking() => "reasoning",
         Role::System if node.str_attr(attr::BY) == Some("irc") => "irc",
-        Role::User if matches!(node.str_attr(attr::BY), Some("delegate" | "jam")) => Role::System.as_str(),
+        Role::User if node.str_attr(attr::BY) == Some("jam") => "jam",
+        Role::User if node.str_attr(attr::BY) == Some("delegate") => Role::System.as_str(),
         role => role.as_str(),
     };
     let text = node.text.as_str();
@@ -701,10 +782,33 @@ mod tests {
         let text = "[pool Team → Team-1]\n\n[Team#1] Inspect the project";
         let irc = w.insert(root, ElementKind::Message, [(attr::ROLE, "system"), (attr::BY, "irc")], text).unwrap();
         let notice = w.insert(root, ElementKind::Message, [(attr::ROLE, Role::System)], text).unwrap();
+        let pings = "Jam board pings:\n- #main p1 @worker mentioned you: Build finished";
+        let jam = w.insert(root, ElementKind::Message, [(attr::ROLE, "user"), (attr::BY, "jam")], pings).unwrap();
+        let delegate = w.insert(root, ElementKind::Message, [(attr::ROLE, "user"), (attr::BY, "delegate")], "Child finished").unwrap();
         assert_eq!(sink.with_dom(project)["messages"], json!([
             {"id":irc.to_string(), "role":"irc", "text":text},
-            {"id":notice.to_string(), "role":"system", "text":text}
+            {"id":notice.to_string(), "role":"system", "text":text},
+            {"id":jam.to_string(), "role":"jam", "text":pings},
+            {"id":delegate.to_string(), "role":"system", "text":"Child finished"}
         ]));
+    }
+
+    #[test]
+    fn root_jobs_take_their_place_inside_a_long_running_turn() {
+        let sink = MemorySink::new();
+        let at = |ts| DomWriter::new(&sink).at(ts);
+        let root = at(1).insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = at(2).insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        let start = at(3).insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Starting workers").unwrap();
+        let worker = at(4).insert(root, ElementKind::Job, [(attr::KIND, Attr::from("subagent")), (attr::TITLE, "worker".into()), (attr::STATUS, JobStatus::Running.into())], "").unwrap();
+        let question = at(5).insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "Are you there?").unwrap();
+        let reply = at(6).insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Yes").unwrap();
+        let ids: Vec<_> = sink.with_dom(project)["messages"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
+        assert_eq!(ids, [start, worker, question, reply].map(|id| json!(id.to_string())));
+        let preview = sink.with_dom(preview);
+        assert!(preview.as_array().unwrap().iter().map(|row| &row["id"]).eq(&ids));
     }
 
     #[test]
@@ -720,6 +824,29 @@ mod tests {
         w.ext(turn, "codex", "error", "  ").unwrap();
         assert_eq!(sink.with_dom(project)["messages"], json!([
             {"id":failure.to_string(), "role":"system", "text":"Session error: Quota exceeded; try again tomorrow"}
+        ]));
+    }
+
+    #[test]
+    fn activity_chat_anchor_names_each_recorded_compaction_summary() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let first = w.insert(root, ElementKind::Compaction, std::iter::empty::<(&str, Attr)>(), "First summary").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "Continue").unwrap();
+        w.insert(root, ElementKind::Compaction, std::iter::empty::<(&str, Attr)>(), " ").unwrap();
+        let second = w.insert(root, ElementKind::Compaction, std::iter::empty::<(&str, Attr)>(), "Second summary").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"], json!([
+            {"id": message.to_string(), "role": "user", "text": "Continue"},
+        ]));
+        assert_eq!(sink.with_dom(preview), sink.with_dom(project)["messages"]);
+        assert_eq!(sink.with_dom(project_local_chat)["messages"], json!([
+            {"id": first.to_string(), "role": "system", "text": "Context compacted\n\nFirst summary"},
+            {"id": message.to_string(), "role": "user", "text": "Continue"},
+            {"id": second.to_string(), "role": "system", "text": "Context compacted\n\nSecond summary"},
         ]));
     }
 
@@ -1377,5 +1504,89 @@ mod tests {
     #[test]
     fn empty_journal_has_no_live_state() {
         assert_eq!(project(&Dom::new()), json!({"messages": [], "status": "", "working": false, "decisions": []}));
+    }
+
+    fn tail(messages: Value) -> Value {
+        let Value::Array(messages) = messages else { unreachable!() };
+        tail_lines(messages, PREVIEW_LINES)
+    }
+
+    #[test]
+    fn preview_keeps_the_last_five_lines_across_messages_in_reading_order() {
+        assert_eq!(tail(json!([
+            {"id":"1", "role":"user", "text":"old\r\none\r\ntwo\r\n", "images":[{"key":null, "label":"Image 1"}]},
+            {"id":"2", "role":"assistant", "text":"three\n\nfive\n"},
+            {"id":"3", "role":"assistant", "text":""},
+        ])), json!([
+            {"id":"1", "role":"user", "text":"one\ntwo"},
+            {"id":"2", "role":"assistant", "text":"three\n\nfive"},
+        ]));
+        assert_eq!(tail(json!([{"id":"1", "role":"assistant", "text":"old\n1\n2\n3\n4\r\n5\r"}])),
+            json!([{"id":"1", "role":"assistant", "text":"1\n2\n3\n4\n5"}]));
+        assert_eq!(tail(json!([{"id":"1", "role":"assistant", "text":"\n"}])), json!([{"id":"1", "role":"assistant", "text":""}]));
+        assert_eq!(tail(json!([])), json!([]));
+    }
+
+    #[test]
+    fn preview_labels_textless_activity_and_keeps_tool_disclosures_on_one_line() {
+        assert_eq!(tail(json!([
+            {"id":"1", "role":"user", "text":"Check the build"},
+            {"id":"2", "role":"tool", "text":"", "activity":{"kind":"command", "label":"npm run build", "status":"running", "durationMs":null}},
+            {"id":"3", "role":"reasoning", "text":"", "activity":{"kind":"thought", "label":"Thought", "status":null, "durationMs":null}},
+        ])), json!([
+            {"id":"1", "role":"user", "text":"Check the build"},
+            {"id":"2", "role":"tool", "text":"npm run build"},
+            {"id":"3", "role":"reasoning", "text":"Thought"},
+        ]));
+        let search = json!({"id":"search", "role":"tool", "text":"one\ntwo\nthree\nfour\nfive\nsix",
+            "activity":{"kind":"search", "label":"Search files", "status":"streaming", "durationMs":null}});
+        assert_eq!(tail(json!([{"id":"before", "role":"assistant", "text":"old\nkeep\nthese\nfour\nlines"}, search])),
+            json!([{"id":"before", "role":"assistant", "text":"keep\nthese\nfour\nlines"}, search]));
+    }
+
+    #[test]
+    fn preview_keeps_command_edit_and_write_disclosures_inspectable() {
+        let tools: Vec<Value> = [
+            json!({"kind":"command", "input":"npm test", "output":"running\nok"}),
+            json!({"kind":"edit", "path":"main.ts", "input":"-old\n+new", "output":"Patched main.ts"}),
+            json!({"kind":"write", "path":"log.txt", "input":"one\ntwo", "output":"Saved log.txt"}),
+        ].into_iter().map(|preview| {
+            let kind = preview["kind"].as_str().unwrap().to_owned();
+            json!({"id":kind, "role":"tool", "text":format!("{}\n{}", preview["input"].as_str().unwrap(), preview["output"].as_str().unwrap()),
+                "activity":{"kind":if kind == "command" { "command" } else { "file" }, "label":kind, "status":"done", "durationMs":10,
+                    "fullOutput":{"session":"s", "call":"1"}, "preview":preview}})
+        }).collect();
+        let mut messages = vec![json!({"id":"before", "role":"assistant", "text":"old\nkeep this"})];
+        messages.extend(tools.iter().cloned());
+        messages.push(json!({"id":"after", "role":"assistant", "text":"Done"}));
+        let mut expected = vec![json!({"id":"before", "role":"assistant", "text":"keep this"})];
+        expected.extend(tools.into_iter().map(|mut tool| { tool["text"] = json!(""); tool }));
+        expected.push(json!({"id":"after", "role":"assistant", "text":"Done"}));
+        assert_eq!(tail(Value::Array(messages)), Value::Array(expected));
+    }
+
+    #[test]
+    fn preview_carries_only_the_tail_of_a_journal() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        let user = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "earlier line\n".repeat(200)).unwrap();
+        let call = w.insert(turn, ElementKind::Call, [(attr::TOOL, "bash"), (attr::STATUS, "error")], "").unwrap();
+        w.insert(call, ElementKind::Input, [(attr::FORMAT, "text")], "inspect").unwrap();
+        w.insert(call, ElementKind::Result, [(attr::IS_ERROR, true)], "permission denied").unwrap();
+        let answer = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant")], "It failed.\r\nRetrying\n").unwrap();
+        let (full, preview) = sink.with_dom(|dom| (project(dom), preview(dom)));
+        assert_eq!(preview, json!([
+            {"id":user.to_string(), "role":"user", "text":"earlier line\nearlier line"},
+            {"id":call.to_string(), "role":"tool", "text":"", "activity":{"kind":"command", "label":"Ran inspect", "status":"error", "durationMs":null,
+                "preview":{"kind":"command", "input":"inspect", "output":"permission denied"}}},
+            {"id":answer.to_string(), "role":"assistant", "text":"It failed.\nRetrying"},
+        ]));
+        let (full, preview) = (full.to_string().len(), preview.to_string().len());
+        eprintln!("transcript payload: full {full} bytes, preview {preview} bytes");
+        assert!(preview * 10 < full, "preview {preview} bytes, full transcript {full} bytes");
     }
 }

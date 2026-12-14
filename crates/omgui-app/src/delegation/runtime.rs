@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicU64, Ordering}};
 
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
-use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
+use omgui_core::{Dom, JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::{AppEvent, Application, jam};
-use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
+use super::{AccessLevel, Delegate, DelegatedSend, Interop, InteropSettings, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
 use sessions::{Change, Sessions};
 
 #[derive(Clone, Debug)]
@@ -51,11 +51,11 @@ pub(crate) struct Orchestration {
     target_probe: tokio::sync::Mutex<()>,
 }
 
-impl Default for Orchestration {
-    fn default() -> Self {
+impl Orchestration {
+    pub(crate) fn new(data: &Path) -> Self {
         let (send, inbox) = mpsc::channel(32);
         let (events, _) = broadcast::channel(128);
-        Self { services: OnceLock::new(), state: Mutex::new(State::new(send)), inbox: Mutex::new(Some(inbox)), events, executor: OnceLock::new(), host_start: Default::default(), target_probe: Default::default() }
+        Self { services: OnceLock::new(), state: Mutex::new(State::new(send, data)), inbox: Mutex::new(Some(inbox)), events, executor: OnceLock::new(), host_start: Default::default(), target_probe: Default::default() }
     }
 }
 
@@ -77,16 +77,23 @@ pub(crate) struct State {
     observed: HashMap<String, Cursor>,
 }
 
-#[derive(Default)]
 struct Cursor {
+    writer: Weak<SessionWriter>,
+    revision: Arc<AtomicU64>,
     seq: Option<u64>,
     turn: Option<(NodeId, bool)>,
     waiting: HashSet<NodeId>,
 }
 
+impl Cursor {
+    fn new(writer: &Arc<SessionWriter>, revision: &Arc<AtomicU64>) -> Self {
+        Self { writer: Arc::downgrade(writer), revision: revision.clone(), seq: None, turn: None, waiting: HashSet::new() }
+    }
+}
+
 impl State {
-    fn new(send: mpsc::Sender<Request>) -> Self {
-        Self { interop: Interop::new(send), jam: Default::default(), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
+    fn new(send: mpsc::Sender<Request>, data: &Path) -> Self {
+        Self { interop: Interop::new(send, data), jam: Default::default(), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
     }
 }
 
@@ -98,6 +105,14 @@ pub(crate) struct Runtime<'a> {
 
 impl Runtime<'_> {
     pub(crate) fn sessions(&self) -> Sessions<'_> { Sessions { handle: self.handle, sent: &self.state.sent } }
+    pub(super) fn observed_working(&self, id: &str, session: &sessions::Session, dom: &Dom) -> bool {
+        self.state.observed.get(id).is_some_and(|cursor| {
+            cursor.seq == Some(dom.seq())
+                && Arc::as_ptr(&session.writer) == cursor.writer.as_ptr()
+                && cursor.waiting.is_empty()
+                && cursor.turn.is_none_or(|(turn, _)| dom.get(turn).and_then(|node| node.str_attr(attr::STATUS)) != Some(TurnStatus::Waiting.as_str()))
+        })
+    }
     fn target(&self, id: &str) -> Option<(&TargetInfo, Arc<dyn Adapter>)> {
         let target = self.state.targets.get(id)?;
         let adapter = self.handle.adapter(id)?;
@@ -160,7 +175,11 @@ impl Effects {
         Self(vec![Box::new(move |app| Box::pin(run(app)))])
     }
     pub fn batch(effects: impl IntoIterator<Item = Self>) -> Self {
-        Self(effects.into_iter().flat_map(|effect| effect.0).collect())
+        effects.into_iter().fold(Self::none(), |mut batch, next| {
+            if batch.0.is_empty() { return next; }
+            batch.0.extend(next.0);
+            batch
+        })
     }
     pub fn launch(self, app: &Application) {
         if self.0.is_empty() { return; }
@@ -212,6 +231,12 @@ impl Application {
         if let Err(error) = self.try_orchestration(run) { self.orchestration_notice(error); }
     }
 
+    /// Background launch state without opening or initializing orchestration storage.
+    pub fn launch_admission_status(&self) -> admission::LaunchAdmissionStatus {
+        let state = self.0.orchestration.state.locked();
+        state.admission.status(state.admission.read())
+    }
+
     /// Publish desktop discovery for this exact registration. Headless registrations are probed on demand.
     pub fn set_delegation_target(&self, adapter: &Arc<dyn Adapter>, label: &str, available: bool, executable: Option<PathBuf>) {
         let id = adapter.harness();
@@ -242,6 +267,7 @@ impl Application {
     /// Start the board, journal and tool listeners on the current Tokio runtime.
     /// Repeated calls share one listener; an Application dropped by its owner does not keep it alive.
     pub fn start_orchestration(&self) {
+        if self.0.orchestration.executor.get().is_some() { return; }
         let Ok(executor) = Handle::try_current() else { return; };
         let boards = match self.orchestration_boards() {
             Ok(boards) => boards,
@@ -333,17 +359,21 @@ impl Application {
             && self.config().load().is_ok_and(|config| config.interop.inject(harness))
     }
 
+    pub(super) fn with_rust_resources<T>(&self, run: impl FnOnce(&mut Option<super::resources::Resources>) -> T) -> T {
+        run(&mut self.0.orchestration.state.locked().interop.resources)
+    }
+
     /// Only an admitted launch may replace a route. A prepared config can be
     /// discarded, rejected as a duplicate, or used for a native compaction.
     pub(crate) fn stage_lsp(&self, harness: &str, config: &mut SessionConfig) -> Option<Arc<super::Route>> {
         config.lsp_broker = None;
-        if config.app_plan { return None; }
+        if harness != omgui_harness::omp::HARNESS { return None; }
         let mut state = self.0.orchestration.state.locked();
         let interop = &mut state.interop;
         let resources = interop.resources.as_mut()?;
-        let ctx = interop.callers.get(&config.session_id)?;
-        if ctx.harness.as_deref() != Some(harness) { return None; }
-        resources.register(self, config, ctx)
+        let ctx = interop.callers.get(&config.session_id);
+        let child = interop.live.get(&config.session_id).or_else(|| interop.idle.get(&config.session_id));
+        resources.register(self, config, ctx, child)
     }
 
     pub fn register_interop_caller(&self, config: &mut SessionConfig, harness: &str, capabilities: &Capabilities, parent: Option<String>) {
@@ -366,9 +396,10 @@ impl Application {
         for name in if delegated { project.disabled_tools.clone().into_iter().collect() } else { omgui_mcp::session_disabled_tools(&project) } {
             if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
         }
-        if delegated {
+        if let Some(access) = config.delegated_access {
             config.delegated_commands = settings.interop.commands(harness);
-            config.delegation_source_cwd = parent.as_deref().and_then(|parent| self.delegation_source_cwd(parent));
+            config.delegation_source_cwd = parent.as_deref().and_then(|parent|
+                self.delegation_source_cwd(parent, access, &settings.interop));
         }
         if !settings.interop.inject(harness) || !(caps.host_tools || caps.mcp_servers)
             || self.adapter(harness).is_none_or(|adapter| adapter.interop_restriction().is_some())
@@ -387,17 +418,32 @@ impl Application {
         }
     }
 
-    pub fn delegation_source_cwd(&self, parent: &str) -> Option<PathBuf> {
+    fn delegation_source_cwd(&self, parent: &str, access: AccessLevel, policy: &InteropSettings) -> Option<PathBuf> {
         let mut current = parent.to_owned();
         let mut seen = HashSet::new();
         while seen.insert(current.clone()) {
             let dom = self.snapshot(&current).ok()?;
             let root = dom.root()?;
-            if root.str_attr(attr::HARNESS) != Some("omp") { return None; }
+            let harness = root.str_attr(attr::HARNESS)?;
             if root.attr(attr::DELEGATED_ACCESS).is_some() || root.attr(attr::PARENT_CALL).is_some() {
-                root.int_attr(attr::PARENT_CALL)?;
+                if root.int_attr(attr::PARENT_CALL)? <= 0 { return None; }
+                match harness {
+                    "omp" => {}
+                    "antigravity" if access != AccessLevel::ReadOnly && policy.inject(harness)
+                        && root.attr(attr::DELEGATED_ACCESS).is_some() => {}
+                    _ => return None,
+                }
                 current = root.str_attr(attr::PARENT_SESSION)?.to_owned();
             } else {
+                if root.attr(attr::PARENT_SESSION).is_some() && root.attr(attr::FORKED_AT).is_none() { return None; }
+                // A writable grant needs the original folder for OMP's policy comparison.
+                // Only an OMP lead can establish provenance for unprompted native reads.
+                match harness {
+                    "omp" => {}
+                    "antigravity" | "claude-code" | "codex" if access != AccessLevel::ReadOnly
+                        && policy.inject(harness) && policy.follows_caller_mode(harness) => {}
+                    _ => return None,
+                }
                 let cwd = PathBuf::from(root.str_attr(attr::CWD)?);
                 return cwd.is_absolute().then_some(cwd);
             }
@@ -479,7 +525,7 @@ impl Application {
     fn orchestration_closed(&self, session: &str) {
         self.with_orchestration(|runtime| {
             if self.binding(session).is_some() { return; }
-            changed(runtime, Change::Closed(SessionId::from(session)));
+            changed(runtime, &SessionId::from(session), Change::Closed);
         });
     }
 
@@ -487,16 +533,30 @@ impl Application {
 
     fn observe_revision(&self, session: &str, revision: Option<u64>) {
         self.with_orchestration(|runtime| {
-            if self.binding(session).is_none() { return; }
-            let Some(live) = self.library().live(session) else { return; };
-            let id = SessionId::from(session);
-            let cursor = runtime.state.observed.entry(session.to_owned()).or_default();
-            if revision.zip(cursor.seq).is_some_and(|(emitted, observed)| observed >= emitted) { return; }
-            let (changes, turn) = live.writer.with_dom(|dom| {
-                if cursor.seq == Some(dom.seq()) { return (Vec::new(), cursor.turn); }
-                let first = cursor.seq.is_none();
+            let Some((writer, marker)) = self.orchestration_revision(session) else { return; };
+            let cursor = match runtime.state.observed.get_mut(session) {
+                Some(cursor) => cursor,
+                None => runtime.state.observed.entry(session.to_owned()).or_insert_with(|| Cursor::new(&writer, &marker)),
+            };
+            let same_binding = Arc::ptr_eq(&cursor.revision, &marker);
+            if same_binding {
+                if revision.zip(cursor.seq).is_some_and(|(emitted, observed)| observed >= emitted) { return; }
+            } else if cursor.writer.as_ptr() == Arc::as_ptr(&writer) {
+                cursor.revision = marker;
+            } else {
+                *cursor = Cursor::new(&writer, &marker);
+            }
+            let first = cursor.seq.is_none();
+            let Some(changes) = writer.with_dom(|dom| {
+                let previous_seq = cursor.seq.replace(dom.seq());
+                if same_binding && previous_seq == Some(dom.seq()) { return None; }
                 let mut changes = Vec::new();
-                if first { changes.push(Change::Loaded(id.clone())); }
+                // The event can lag the writer. Compare the committed non-append watermark
+                // under the same lock as the snapshot, not against the emitted sequence.
+                if same_binding && previous_seq.is_some_and(|seq| seq >= cursor.revision.load(Ordering::Relaxed)) {
+                    return Some(changes);
+                }
+                if first { changes.push(Change::Loaded); }
                 let previous = cursor.turn;
                 cursor.turn = None;
                 for node in sessions::turns(dom) {
@@ -504,30 +564,37 @@ impl Application {
                     cursor.turn = Some((node.id, open));
                     if first || previous.is_some_and(|(last, _)| node.id < last) { continue; }
                     let new = previous.is_none_or(|(last, _)| node.id > last);
-                    if new { changes.push(Change::TurnStarted { session: id.clone() }); }
+                    if new { changes.push(Change::TurnStarted); }
                     if !open && (new || previous.is_some_and(|(_, was_open)| was_open))
                         && let Some(status) = node.str_attr(attr::STATUS).and_then(TurnStatus::parse)
                     {
-                        changes.push(Change::TurnEnded { session: id.clone(), turn: node.id, status });
+                        changes.push(Change::TurnEnded { turn: node.id, status });
                     }
                 }
-                let waiting: HashSet<_> = dom.iter().filter(|node| node.is_waiting_decision()).map(|node| node.id).collect();
-                changes.extend(waiting.difference(&cursor.waiting).map(|&decision| Change::DecisionWaiting { session: id.clone(), decision }));
-                if cursor.waiting.difference(&waiting).next().is_some() {
-                    changes.push(Change::DecisionAnswered);
+                let previous = cursor.waiting.len();
+                cursor.waiting.retain(|id| dom.get(*id).is_some_and(|node| node.is_waiting_decision()));
+                let answered = cursor.waiting.len() != previous;
+                for node in dom.waiting_decisions() {
+                    if cursor.waiting.insert(node.id) {
+                        changes.push(Change::DecisionWaiting(node.id));
+                    }
                 }
-                cursor.seq = Some(dom.seq());
-                cursor.waiting = waiting;
-                if !first { changes.push(Change::Journal(id.clone())); }
-                (changes, cursor.turn)
-            });
-            if changes.is_empty() { return; }
-            if let Some((turn, open)) = turn
+                if answered { changes.push(Change::DecisionAnswered); }
+                Some(changes)
+            }) else { return; };
+            if let Some((turn, open)) = cursor.turn
                 && runtime.state.sent.get(session).is_some_and(|previous| Some(turn) != *previous || !open)
             {
                 runtime.state.sent.remove(session);
             }
-            for change in changes { changed(runtime, change); }
+            let id = SessionId::from(session);
+            for change in changes { changed(runtime, &id, change); }
+            // Text can change a child question. Keep journal effects and global retries
+            // even when the set of turns and waiting decisions was unchanged.
+            if !first {
+                let decisions = child_decisions::changed(runtime, session);
+                runtime.launch(decisions);
+            }
             release(runtime, &id);
         });
     }
@@ -546,16 +613,25 @@ impl Application {
     }
 }
 
-fn changed(runtime: &mut Runtime<'_>, change: Change) {
-    let effects = super::changed(runtime, &change);
-    let jam = jam::changed(runtime, &change);
-    runtime.launch(Effects::batch([effects, jam]));
+fn changed(runtime: &mut Runtime<'_>, id: &SessionId, change: Change) {
+    // Loading refreshes questions before joining a board or finishing an existing turn.
+    let decisions = if matches!(change, Change::Loaded) { child_decisions::changed(runtime, id.as_str()) } else { Effects::none() };
+    runtime.state.interop.session_tools.notify();
+    let effects = match change {
+        Change::Loaded => super::finish_turn(runtime, id.as_str(), None),
+        Change::TurnEnded { turn, .. } => super::finish_turn(runtime, id.as_str(), Some(turn)),
+        Change::Closed => super::release_ready(runtime),
+        Change::DecisionAnswered => return,
+        _ => Effects::none(),
+    };
+    let jam = jam::changed(runtime, id, change);
+    runtime.launch(Effects::batch([decisions, effects, jam]));
 }
 
 fn release(runtime: &mut Runtime<'_>, id: &SessionId) {
     let incident = jam::incidents::release(runtime, id);
-    let result = super::release_ready(runtime, id);
-    let notice = jam::runner::release(runtime, id).unwrap_or_else(|| jam::release(runtime, id));
+    let result = super::release_ready(runtime);
+    let notice = jam::release(runtime, id);
     let pings = jam::pings::release_blocked(runtime, id);
     runtime.launch(Effects::batch([incident, result, notice, pings]));
 }
@@ -620,5 +696,53 @@ impl Application {
             });
         }
         complete
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_bus::NodeKey;
+    use omgui_core::{DecisionKind, DecisionStatus, Draft, ElementKind, PatchSink, Role, Value};
+    use omgui_harness::testing::ScriptedAdapter;
+
+    #[tokio::test]
+    async fn delayed_text_event_observes_intervening_decisions_and_turn_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Application::open_local(dir.path().into(), NodeKey([1; 32]), "local".into()).unwrap();
+        app.register_adapter(Arc::new(ScriptedAdapter::new("scripted")), &[]);
+        let id = "stream";
+        app.start("scripted", SessionConfig { session_id: id.into(), cwd: dir.path().into(), ..Default::default() }).await.unwrap();
+        let writer = app.library().live(id).unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+        let message = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap().node;
+        app.observe_orchestration(id);
+        let status = || app.try_orchestration(|runtime| child_decisions::status(runtime, id, None)).unwrap();
+        let busy = || app.try_orchestration(|runtime| crate::delegation::session_tools::busy(runtime, id)).unwrap();
+        let append = || {
+            writer.commit(Draft::append(message, "more")).unwrap();
+            writer.with_dom(Dom::seq)
+        };
+        let emitted = append();
+        let attrs = [(attr::KIND, Value::from(DecisionKind::Question)), (attr::STATUS, DecisionStatus::Waiting.into())];
+        let decision = writer.commit(Draft::insert(root, ElementKind::Decision, attrs, "Question")).unwrap().node;
+        append();
+        app.observe_revision(id, Some(emitted));
+        assert_eq!(status()["status"], "waiting_for_input");
+
+        app.track_orchestration_send(id);
+        writer.commit(Draft::remove(decision)).unwrap();
+        writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+        app.observe_revision(id, Some(append()));
+        assert_eq!(status()["status"], "working");
+        assert!(!busy());
+
+        // A fresh append still reconciles a send made since the last snapshot.
+        app.track_orchestration_send(id);
+        assert!(busy());
+        app.observe_revision(id, Some(append()));
+        assert!(!busy());
+        app.shutdown().await.unwrap();
     }
 }

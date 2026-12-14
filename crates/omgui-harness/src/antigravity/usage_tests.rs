@@ -217,11 +217,34 @@ fn a_delegated_session_attributes_its_usage_to_the_parent() {
 fn an_unverified_version_reports_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut recorder = reported(dir.path(), None);
-    for version in ["1.6.0", "1.5.24", "not a version", ""] {
-        recorder.set_version(Some(version));
+    for version in [None, Some("1.6.0"), Some("1.6.0-rc.1"), Some("1.6.0+build.7"), Some("agy_acp_server_1.6.1+build"), Some("2.0.0"),
+                    Some("1.5.24"), Some("1.5.25-beta"), Some("1.5.25+build."), Some("1.5.025"), Some("unknown1.5.25"),
+                    Some("not a version"), Some("")] {
+        recorder.set_version(version);
         recorder.turn_end(Some(CONVERSATION), None);
         recorder.flush();
-        assert!(lines(dir.path()).is_empty(), "{version} must report nothing");
+        assert!(lines(dir.path()).is_empty(), "{version:?} must report nothing");
+    }
+}
+
+#[test]
+fn every_verified_patch_reads_the_fixture_identically() {
+    // A decoder pinned to exactly 1.5.25 would report nothing for the patches the range covers.
+    let calls = |dir: &Path| {
+        lines(dir).into_iter().map(|line| (line["id"].clone(), line["input_tokens"].clone(), line["output_tokens"].clone(), line["cache_read_tokens"].clone())).collect::<Vec<_>>()
+    };
+    let mut expected: Option<Vec<_>> = None;
+    for version in ["1.5.25", "1.5.26", "1.5.30", "1.5.99"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = reported(dir.path(), None);
+        recorder.set_version(Some(version));
+        recorder.turn_end(Some(CONVERSATION), Some("gemini-3.1-pro"));
+        recorder.flush();
+        assert_eq!(lines(dir.path()).len(), 2, "{version} must report both fixture calls");
+        match &expected {
+            None => expected = Some(calls(dir.path())),
+            Some(expected) => assert_eq!(&calls(dir.path()), expected, "{version} must decode like 1.5.25"),
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 import {createOmguiBridge, createSessionChangesBridge} from '../../host/bridge';
 import type {OmguiApi} from '../../shared/api';
 import {allowsDetachedGesture} from '../../shared/detachedGesture';
-import {requests} from '../../shared/ipc';
+import {bridgeRequests, requests} from '../../shared/ipc';
 import type {NotesCloseAnswer} from '../../shared/notes';
 import {createStore, rpc, sessionChanges} from './connection';
 import {createNotesUnloadGuard} from './notesUnload';
@@ -71,7 +71,7 @@ async function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 }
 
 function sendSync(channel: string, tile: unknown): string {
-  if (channel !== requests.authorizeTileWindow.channel) throw new Error('This action is only available in the desktop app.');
+  if (channel !== bridgeRequests.authorizeTileWindow.channel) throw new Error('This action is only available in the desktop app.');
   const name = `omgui-tile-${Date.now().toString(36)}-${++popupCount}`;
   queueMicrotask(() => {
     const popup = window.open('', name);

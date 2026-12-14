@@ -12,6 +12,8 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {
   PROCESS_MANAGER_REFRESH_MS,
   type ProcessManagerApi,
+  type RustSharingStatus,
+  type WorkloadMemorySample,
   type WorkloadGroup,
   type WorkloadSnapshot,
   type WorkloadStopTicket,
@@ -19,9 +21,12 @@ import {
 import {
   defaultSortDirection,
   filterWorkloadRows,
+  formatAdmission,
   formatBytes,
+  formatCgroupPressure,
   formatCpuPercent,
   formatEventsSummary,
+  formatLargestWorkload,
   formatPressureDetails,
   formatPressureSummary,
   groupCpuPercent,
@@ -55,11 +60,14 @@ function toneClass(tone: WorkloadTone): string {
 
 const sortOptions: {value: ProcessSortKey; label: string}[] = [
   {value: 'cpu', label: 'CPU'},
-  {value: 'memory', label: 'Memory'},
+  {value: 'memory', label: 'Charged memory'},
   {value: 'tasks', label: 'Tasks'},
   {value: 'group', label: 'Group'},
   {value: 'label', label: 'Name'},
 ];
+
+const windowsSortOptions = sortOptions.map(item => item.value === 'tasks' ? {...item, label: 'Processes'}
+  : item.value === 'memory' ? {...item, label: 'Private commit'} : item);
 
 const ownerFilterOptions: {value: OwnerFilter; label: string}[] = [
   {value: 'all', label: 'All'},
@@ -67,6 +75,124 @@ const ownerFilterOptions: {value: OwnerFilter; label: string}[] = [
   {value: 'terminal', label: 'Terminals'},
   {value: 'job', label: 'Jobs'},
 ];
+
+const sharingLabels = {
+  off: 'Off',
+  ready: 'Ready · no active route',
+  active: 'Active',
+  unavailable: 'Unavailable',
+};
+
+function RustSharing({result, api, refresh}: {
+  result: PromiseSettledResult<RustSharingStatus>;
+  api: ProcessManagerApi;
+  refresh: (force: boolean) => Promise<void>;
+}) {
+  const [pending, setPending] = useState<'trust' | number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const status = result.status === 'fulfilled' ? result.value : null;
+  const state = status?.state ?? 'unavailable';
+
+  async function review(action: 'trust' | number) {
+    if (pending !== null) return;
+    setPending(action);
+    setError(null);
+    try {
+      if (action === 'trust') await api.processManagerRustTrust();
+      else await api.processManagerRustRevoke(action);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setPending(null);
+      void refresh(true);
+    }
+  }
+
+  return (
+    <VStack as="section" aria-label="Rust sharing" gap={1}>
+      <HStack align="center" justify="between" gap={2} wrap="wrap">
+        <HStack align="center" gap={2} wrap="wrap">
+          <Text as="h3" type="label" weight="semibold">Rust sharing</Text>
+          <Text role="status" weight="semibold"
+            className={toneClass(state === 'active' ? 'normal' : state === 'unavailable' ? 'warn' : 'muted')}>
+            {sharingLabels[state]}
+          </Text>
+          {status && <Text type="supporting" hasTabularNumbers>Servers: {status.servers} · Consumers: {status.consumers}</Text>}
+        </HStack>
+        <Button label="Trust workspace…" size="sm" isLoading={pending === 'trust'}
+          isDisabled={!status || status.environmentOverride || pending !== null}
+          onClick={() => void review('trust')} />
+      </HStack>
+      <Text type="supporting" wordBreak="break-word">
+        {result.status === 'rejected' ? errorMessage(result.reason) : result.value.reason}
+      </Text>
+      {error && <Text type="supporting" role="alert" className="process-manager-tone-danger">{error}</Text>}
+      {status && (
+        <Text type="supporting" color="secondary">
+          {status.environmentOverride
+            ? 'To use saved trust, unset OMGUI_BROKER_RUST_ANALYZER and restart. Revoking saved trust does not disable the override.'
+            : 'Choose a workspace and the toolchain’s rust-analyzer, not a rustup proxy. Trust persists until revoked. Start a new local Full-access OMP session with interop enabled.'}
+          {' '}Indexing can run Cargo build scripts and procedural macros.
+        </Text>
+      )}
+      {status?.executable && <Text type="supporting" wordBreak="break-word">Executable: {status.executable}</Text>}
+      {status && status.workspaces.length > 0 && (
+        <>
+          <Text type="supporting" color="secondary">
+            Saved workspaces · Revoke all before changing the executable or its hash.
+          </Text>
+          <List density="compact" edge="flush" hasDividers>
+            {status.workspaces.map((workspace, index) => (
+              <ListItem key={workspace} label={<Text type="supporting" wordBreak="break-word">{workspace}</Text>}
+                endContent={<Button label="Revoke…" aria-label={`Revoke trust for ${workspace}`} size="sm" variant="ghost"
+                  isLoading={pending === index} isDisabled={pending !== null} onClick={() => void review(index)} />} />
+            ))}
+          </List>
+        </>
+      )}
+    </VStack>
+  );
+}
+
+const sampleTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'short', timeStyle: 'medium'});
+const previewCount = 2;
+
+function RecentMemory({samples}: {samples: WorkloadMemorySample[]}) {
+  const [expanded, setExpanded] = useState(false);
+  const visible = !expanded && samples.length > previewCount ? samples.slice(0, previewCount) : samples;
+  return (
+    <VStack as="section" aria-label="Recent memory peaks" gap={1}>
+      <HStack align="center" justify="between" wrap="wrap" gap={2}>
+        <Text as="h3" type="label" weight="semibold">Recent memory peaks</Text>
+        {samples.length > previewCount && (
+          <Button label={expanded ? 'Show fewer' : `Show all ${samples.length}`} size="sm" variant="ghost"
+            aria-expanded={expanded} onClick={() => setExpanded(!expanded)} />
+        )}
+      </HStack>
+      <Text type="supporting" color="secondary">
+        Highest sampled resident memory per group. Classes are measured together. Shared pages may count more than once.
+      </Text>
+      <List density="compact" edge="flush" hasDividers>
+        {visible.map(row => (
+          <ListItem key={row.groupId}
+            label={
+              <HStack gap={2} wrap="wrap" align="center">
+                <Text weight="semibold" hasTabularNumbers>
+                  Group #{row.groupId} · {row.exited ? 'Exited' : 'Active'} · {formatBytes(row.peakBytes)} RSS
+                </Text>
+                <Text type="supporting" color="secondary" hasTabularNumbers>{sampleTime.format(row.sampledAtUnixMs)}</Text>
+              </HStack>
+            }
+            description={
+              <Text type="supporting" hasTabularNumbers>
+                Analyzer {formatBytes(row.analyzerBytes)} · Compiler {formatBytes(row.compilerBytes)} · Agent {formatBytes(row.agentBytes)} · Other {formatBytes(row.otherBytes)}
+              </Text>
+            } />
+        ))}
+      </List>
+    </VStack>
+  );
+}
 
 export function ProcessManagerTile({
   isVisible,
@@ -79,6 +205,7 @@ export function ProcessManagerTile({
 }) {
   const backend = api ?? window.omgui;
   const [sample, setSample] = useState<WorkloadSnapshot | null>(null);
+  const [rust, setRust] = useState<PromiseSettledResult<RustSharingStatus> | null>(null);
   const [previous, setPrevious] = useState<WorkloadSnapshot | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
@@ -109,8 +236,13 @@ export function ProcessManagerTile({
     inFlight.current = true;
     setRefreshing(true);
     try {
-      const next = await backend.processManagerSnapshot();
+      const [snapshot, sharing] = await Promise.allSettled([
+        backend.processManagerSnapshot(), backend.processManagerRustStatus(),
+      ]);
       if (!mounted.current || seq !== requestSeq.current) return;
+      setRust(sharing);
+      if (snapshot.status === 'rejected') throw snapshot.reason;
+      const next = snapshot.value;
       setPrevious(sampleRef.current);
       setSample(next);
       setSampleError(null);
@@ -256,8 +388,10 @@ export function ProcessManagerTile({
 
   const activeProtection = sample?.protection.kind === 'active' ? sample.protection : null;
   const totalCpu = sample ? groupCpuPercent(sample, previous, null) : null;
-  const pressureSummary = sample ? formatPressureSummary(sample.pressure) : null;
-  const pressureDetails = sample ? formatPressureDetails(sample.pressure) : null;
+  const pressureSummary = sample ? formatPressureSummary(sample.pressure, sample.admission) : null;
+  const windows = sample?.total.memoryLimitHits !== undefined;
+  const cgroup = sample && !windows ? formatCgroupPressure(sample.pressure) : null;
+  const largest = sample && activeProtection ? formatLargestWorkload(sample) : null;
   const memoryFraction =
     activeProtection && activeProtection.limits.memoryMax > 0
       ? Math.min(1, sample!.total.memory / activeProtection.limits.memoryMax)
@@ -331,8 +465,24 @@ export function ProcessManagerTile({
           role="status"
           collapsible={false}
           title={pressureSummary.label}
-          description={pressureDetails ?? undefined}
+          description={formatAdmission(sample.admission)}
         />
+      )}
+
+      {sample && (
+        <VStack as="section" aria-label="Memory pressure" gap={1}>
+          <Text type="supporting" hasTabularNumbers>{formatPressureDetails(sample.pressure, windows)}</Text>
+          {cgroup ? <>
+          <Text type="supporting" hasTabularNumbers>Managed cgroup · {cgroup.memory} · {cgroup.swap}</Text>
+          <Text type="supporting" hasTabularNumbers
+            className={sample.pressure.oomKillCount ? 'process-manager-tone-danger' : undefined}>
+            {cgroup.events}
+          </Text>
+          <Text type="supporting" color="secondary">
+            PSI measures time stalled on memory, not memory usage. Kernel OOM counts do not include userspace kills.
+          </Text>
+          </> : <Text type="supporting" color="secondary">Windows reports available RAM and low-memory notifications.</Text>}
+        </VStack>
       )}
 
       {sample?.protection.kind === 'unavailable' && (
@@ -351,11 +501,12 @@ export function ProcessManagerTile({
           <Text type="label" weight="semibold">
             Protection active · Shared local budget
           </Text>
+          {largest && <Text weight="semibold" hasTabularNumbers wordBreak="break-word">{largest}</Text>}
           <Text type="supporting" hasTabularNumbers>
-            {sample.groups.length} {sample.groups.length === 1 ? 'workload' : 'workloads'} · Tasks{' '}
+            {sample.groups.length} {sample.groups.length === 1 ? 'workload' : 'workloads'} · {windows ? 'Processes' : 'Tasks'}{' '}
             {sample.total.tasks} / {activeProtection.limits.tasks} · CPU {formatCpuPercent(totalCpu)} /{' '}
-            {activeProtection.limits.cpuPercent}% · Charged memory {formatBytes(sample.total.memory)} (soft{' '}
-            {formatBytes(activeProtection.limits.memoryHigh)}, hard {formatBytes(activeProtection.limits.memoryMax)})
+            {windows && !activeProtection.limits.cpuPercent ? 'cap unavailable' : `${activeProtection.limits.cpuPercent}%`} · {windows ? `Private commit ${formatBytes(sample.total.memory)} (hard limit ${formatBytes(activeProtection.limits.memoryMax)})` : <>Charged memory {formatBytes(sample.total.memory)} (soft limit{' '}
+            {formatBytes(activeProtection.limits.memoryHigh)}, adaptive safety limit {formatBytes(activeProtection.limits.memoryMax)})</>}
           </Text>
           {activeProtection.limits.memoryMax > 0 && (
             <ProgressBar
@@ -366,17 +517,18 @@ export function ProcessManagerTile({
               variant={memoryFraction >= 0.9 ? 'error' : memoryFraction >= 0.7 ? 'warning' : 'neutral'}
             />
           )}
-          <Text
-            type="supporting"
-            hasTabularNumbers
-            className={sample.total.oomKills > 0 ? 'process-manager-tone-danger' : 'process-manager-tone-muted'}>
-            {formatEventsSummary(sample.total)}
-          </Text>
+          <Text type="supporting" hasTabularNumbers color="secondary">{windows ? formatEventsSummary(sample.total) : `Task limit hits: ${sample.total.taskLimitHits}`}</Text>
           <Text type="supporting" color="secondary">
-            CPU is measured between samples; 100% is one core. Tasks include threads. Charged memory includes cache.
+            CPU is measured between samples; 100% is one core. {' '}
+            {windows ? 'Processes exclude threads. Working sets can include shared pages. Limit notifications are best effort.'
+              : 'Tasks include threads. Charged memory includes cache. Anonymous resident memory is not total RSS.'}
           </Text>
         </VStack>
       )}
+
+      {rust && <RustSharing result={rust} api={backend} refresh={refresh} />}
+
+      {sample?.recentMemory && sample.recentMemory.length > 0 && <RecentMemory samples={sample.recentMemory} />}
 
       <Text type="supporting" color="secondary">
         Only managed local workloads are included. Remote processes and external daemons are not measured or controlled here.
@@ -403,7 +555,7 @@ export function ProcessManagerTile({
                 label="Sort by"
                 size="sm"
                 value={sortBy}
-                options={sortOptions}
+                options={windows ? windowsSortOptions : sortOptions}
                 onChange={value => {
                   if (
                     value === 'cpu' ||
@@ -444,6 +596,9 @@ export function ProcessManagerTile({
                     label={
                       <HStack gap={2} align="center" wrap="wrap">
                         <Text weight="semibold">{group.label}</Text>
+                        {group.id === sample.largestGroupId && (
+                          <Text type="supporting" color="accent" weight="semibold">Largest charge</Text>
+                        )}
                         <Text type="supporting" className={toneClass(statusTone)}>
                           {statusText}
                         </Text>
@@ -453,8 +608,8 @@ export function ProcessManagerTile({
                       <VStack gap={0.5}>
                         <Text type="supporting" color="secondary" hasTabularNumbers>
                           Group #{group.id} · {ownerKindLabel(group.owner)} · {group.usage.tasks}{' '}
-                          {group.usage.tasks === 1 ? 'task' : 'tasks'} · CPU {formatCpuPercent(cpuPercent)} · Memory{' '}
-                          {formatBytes(group.usage.memory)} · Resident {formatBytes(group.usage.resident)}
+                          {windows ? (group.usage.tasks === 1 ? 'process' : 'processes') : (group.usage.tasks === 1 ? 'task' : 'tasks')} · CPU {formatCpuPercent(cpuPercent)} · {windows ? 'Private commit' : 'Charged memory'}{' '}
+                          {formatBytes(group.usage.memory)} · {windows ? 'Working set' : 'Anonymous resident'} {formatBytes(group.usage.resident)}
                         </Text>
                         <Text
                           type="supporting"
@@ -477,7 +632,7 @@ export function ProcessManagerTile({
                             onClick={() => handleInterrupt(group)}
                           />
                         )}
-                        {group.owner.kind === 'terminal' && (
+                        {!windows && group.owner.kind === 'terminal' && (
                           <Button
                             label={group.paused ? 'Resume' : 'Pause'}
                             size="sm"

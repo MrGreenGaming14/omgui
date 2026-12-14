@@ -25,3 +25,25 @@ fn interop_choices_store_only_departures_from_each_harness_default() {
     interop.allow("omp", true, true);
     assert!(interop.is_default(), "returning to the defaults leaves no overrides: {interop:?}");
 }
+
+#[test]
+fn claude_and_codex_can_inject_but_require_separate_target_and_caller_opt_ins() {
+    let mut config = Config::default();
+    for harness in ["claude-code", "codex"] {
+        let policy = &mut config.interop;
+        assert!(policy.inject(harness));
+        assert!(!policy.target(harness));
+        assert!(!policy.follows_caller_mode(harness));
+        policy.follow_caller_mode(harness, true);
+        assert!(!policy.target(harness));
+        policy.allow(harness, false, true);
+    }
+    let saved = toml::to_string(&config).unwrap();
+    let mut reloaded: Config = toml::from_str(&saved).unwrap();
+    for harness in ["claude-code", "codex"] {
+        assert!(reloaded.interop.target(harness) && reloaded.interop.follows_caller_mode(harness));
+        reloaded.interop.follow_caller_mode(harness, false);
+        reloaded.interop.allow(harness, false, false);
+    }
+    assert!(reloaded.interop.is_default());
+}

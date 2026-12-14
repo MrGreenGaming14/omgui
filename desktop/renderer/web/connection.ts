@@ -1,5 +1,5 @@
 import {decodeWire, encodeWire} from '../../shared/webWire';
-import {requests, type SessionChangesMessage} from '../../shared/ipc';
+import {bridgeRequests, requests, type SessionChangesMessage} from '../../shared/ipc';
 
 export type WebPhase = 'checking' | 'unpaired' | 'requesting' | 'pending' | 'connected' | 'reconnecting' | 'offline' | 'denied' | 'revoked' | 'busy' | 'full';
 
@@ -72,7 +72,7 @@ export async function rpc(channel: string, args: readonly unknown[]): Promise<un
   if ('error' in result) throw new Error(String(result.error));
   if (!response.ok) throw failed(response.status);
   if (!('value' in result)) return undefined;
-  return channel === requests.sessionChangesSnapshot.channel ? ordered(result.value as SessionChangesMessage, base) : result.value;
+  return channel === bridgeRequests.sessionChangesSnapshot.channel ? ordered(result.value as SessionChangesMessage, base) : result.value;
 }
 
 export function revalidate(): Promise<void> {
@@ -126,7 +126,7 @@ function listen() {
     changed();
     if (!resync) return;
     offset = latest + 2;
-    void rpc(requests.sessionChangesSnapshot.channel, []).then(message => {
+    void rpc(bridgeRequests.sessionChangesSnapshot.channel, []).then(message => {
       if (current()) for (const listener of sessionChanges) listener(message as SessionChangesMessage);
     }, () => {});
   });

@@ -1,6 +1,7 @@
 use super::{HARNESS, canonical, str_at};
 use crate::kit::residual::{join_parts, split_parts};
 use crate::kit::{NativeCodec, NativeSession, native};
+use omgui_contracts_base::activity_timeline::{USAGE_MODE, UsageMode};
 use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::time::{format_iso_ms, parse_iso_ms};
@@ -84,7 +85,10 @@ impl NativeCodec for CodexNative {
 }
 
 pub(super) fn import(reader: impl BufRead, sink: &dyn PatchSink, node: &str) -> Result<()> {
-    let mut importer = Importer { sink, node, ts: 0, session: None, turn: None, calls: HashMap::new(), turns: Vec::new(), covered: 0, model: None, effort: None, mode: None };
+    let mut importer = Importer {
+        sink, node, ts: 0, session: None, turn: None, calls: HashMap::new(), evidence: HashMap::new(),
+        turns: Vec::new(), covered: 0, model: None, effort: None, mode: None,
+    };
     for (index, line) in reader.lines().enumerate() {
         let line = line?;
         if !line.trim().is_empty() {
@@ -125,6 +129,15 @@ enum CallLine {
     LocalShell,
 }
 
+/// What the rollout recorded about a call's outcome, beyond its call line.
+#[derive(Default)]
+struct Evidence {
+    /// An `item_completed` line for the call was seen.
+    item: bool,
+    /// A result line carried omgui's own failure flag.
+    flagged: bool,
+}
+
 struct Importer<'a> {
     sink: &'a dyn PatchSink,
     node: &'a str,
@@ -132,6 +145,7 @@ struct Importer<'a> {
     session: Option<NodeId>,
     turn: Option<Turn>,
     calls: HashMap<String, NodeId>,
+    evidence: HashMap<NodeId, Evidence>,
     turns: Vec<NodeId>,
     covered: usize,
     model: Option<String>,
@@ -190,6 +204,11 @@ impl<'a> Importer<'a> {
                 }
                 ("event_msg", "turn_aborted") => self.task_end(l, TurnStatus::Cancelled)?,
                 ("event_msg", "token_count") => self.token_count(l)?,
+                ("event_msg", "item_completed") => {
+                    // Kept verbatim as an extension too: the item carries more than the call outcome.
+                    self.item_completed(&l)?;
+                    false
+                }
                 _ => false,
             };
             if kept {
@@ -295,9 +314,46 @@ impl<'a> Importer<'a> {
         let is_error = l.rest.get(OMGUI_KEY).or_else(|| l.rest.get(LEGACY_KEY)).and_then(|x| x.get("is_error")).and_then(Json::as_bool) == Some(true);
         attrs.extend(is_error.then(|| (attr::IS_ERROR, true.into())));
         self.put(call, E::Result, attrs, text, l)?;
-        self.w().close(call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
+        let evidence = self.evidence.entry(call).or_default();
+        evidence.flagged |= is_error;
+        match (evidence.item, is_error) {
+            // The item already settled the status and end; a result line has no outcome of its own.
+            (true, false) => {}
+            (true, true) => self.w().set(call, attr::STATUS, CallStatus::Error)?,
+            (false, _) => self.w().close(call, if is_error { CallStatus::Error } else { CallStatus::Done })?,
+        }
         self.turn.iter_mut().for_each(|t| t.open_calls.retain(|c| *c != call));
         Ok(true)
+    }
+
+    /// Codex 0.177+ records a command's outcome and timing only here, keyed by the call's id.
+    /// A status it doesn't state is left unset rather than read as success.
+    fn item_completed(&mut self, l: &Line) -> Result<()> {
+        let Some(item) = l.payload.get("item") else { return Ok(()) };
+        if str_at(item, "type") != Some("CommandExecution") { return Ok(()); }
+        let Some(call) = str_at(item, "id").and_then(|id| self.calls.get(id)).copied() else { return Ok(()) };
+        let exit_code = item.get("exit_code").and_then(Json::as_i64);
+        let status = match str_at(item, "status") {
+            Some("failed") => Some(CallStatus::Error),
+            Some("declined" | "interrupted") => Some(CallStatus::Cancelled),
+            _ if exit_code.is_some_and(|code| code != 0) => Some(CallStatus::Error),
+            Some("completed") => Some(CallStatus::Done),
+            _ => None,
+        };
+        let evidence = self.evidence.entry(call).or_default();
+        evidence.item = true;
+        let status = if evidence.flagged { Some(CallStatus::Error) } else { status };
+        let w = self.w();
+        if let Some(started) = l.payload.get("started_at_ms").and_then(Json::as_i64) {
+            w.set(call, attr::STARTED, started)?;
+        }
+        match status {
+            Some(status) => w.set(call, attr::STATUS, status)?,
+            None => w.clear(call, attr::STATUS)?,
+        }
+        w.set(call, attr::ENDED, l.payload.get("completed_at_ms").and_then(Json::as_i64).unwrap_or(self.ts))?;
+        self.turn.iter_mut().for_each(|t| t.open_calls.retain(|c| *c != call));
+        Ok(())
     }
 
     fn compacted(&mut self, session: NodeId, mut l: Line) -> Result<bool> {
@@ -355,14 +411,23 @@ impl<'a> Importer<'a> {
     }
 
     fn token_count(&mut self, l: Line) -> Result<bool> {
-        let (Some(usage), Some(turn)) = (l.payload.get("info").and_then(|i| i.get("last_token_usage")), &self.turn) else { return Ok(false) };
+        let last = l.payload.get("info").and_then(|info| info.get("last_token_usage"));
+        let (Some(usage), Some(turn)) = (last.and_then(Json::as_object), &self.turn) else { return Ok(false) };
+        // The rollout window is capacity, not a used/window occupancy reading.
+        // `total_token_usage` is a different, accumulated accounting scope.
         let names = [
             ("input_tokens", attr::INPUT_TOKENS),
             ("output_tokens", attr::OUTPUT_TOKENS),
             ("cached_input_tokens", attr::CACHE_READ_TOKENS),
             ("cache_write_input_tokens", attr::CACHE_WRITE_TOKENS),
+            ("total_tokens", attr::TOTAL_TOKENS),
         ];
-        let attrs = names.iter().filter_map(|(key, name)| Some((*name, usage.get(*key)?.as_i64()?.into()))).collect();
+        let mode = match l.rest.get(OMGUI_KEY).and_then(|value| str_at(value, "usage_mode")) {
+            Some("cumulative") => UsageMode::Cumulative,
+            _ => UsageMode::Step,
+        };
+        let attrs = names.iter().filter_map(|(key, name)| Some((*name, usage.get(*key)?.as_i64()?.into())))
+            .chain([(USAGE_MODE, mode.as_str().into())]).collect();
         self.put(turn.node, E::Usage, attrs, String::new(), l).map(|_| true)
     }
 }
@@ -624,14 +689,132 @@ impl Exporter<'_> {
         let (input, output) = (count(attr::INPUT_TOKENS), count(attr::OUTPUT_TOKENS));
         let mut usage = json!({
             "input_tokens": input, "cached_input_tokens": count(attr::CACHE_READ_TOKENS), "output_tokens": output,
-            "reasoning_output_tokens": 0, "total_tokens": input + output,
+            "reasoning_output_tokens": 0, "total_tokens": node.int_attr(attr::TOTAL_TOKENS).unwrap_or_else(|| input.saturating_add(output)),
         });
         if let (Some(write), Some(obj)) = (node.int_attr(attr::CACHE_WRITE_TOKENS), usage.as_object_mut()) {
             insert(obj, "cache_write_input_tokens", write);
         }
         let info = json!({ "total_token_usage": usage.clone(), "last_token_usage": usage, "model_context_window": null });
-        let line = self.line_of("event_msg", json!({ "type": "token_count", "info": info, "rate_limits": null }));
+        let mut line = self.line_of("event_msg", json!({ "type": "token_count", "info": info, "rate_limits": null }));
+        if node.str_attr(USAGE_MODE) == Some(UsageMode::Cumulative.as_str()) {
+            insert(&mut line, OMGUI_KEY, json!({ "usage_mode": UsageMode::Cumulative.as_str() }));
+        }
         self.push_line(at, line);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codex::mapper::Mapper;
+    use omgui_contracts_base::activity_timeline::{RowKind, snapshot};
+    use omgui_contracts_harness::SessionConfig;
+    use omgui_core::MemorySink;
+
+    #[test]
+    fn codex_activity_usage_distinguishes_imported_last_readings_from_live_turn_aggregate() {
+        let native = r#"
+{"type":"session_meta","payload":{"id":"native-session"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"total_tokens":13,"cached_input_tokens":0},"total_token_usage":{"total_tokens":900},"model_context_window":1000}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2,"total_tokens":3},"total_token_usage":{"total_tokens":903}}}}
+"#;
+        let imported = MemorySink::new();
+        import(native.as_bytes(), &imported, "fixture").unwrap();
+        let read = |dom: &Dom| {
+            let update = snapshot(dom);
+            let turn = update.rows.into_iter().find(|row| row.kind == RowKind::Turn).unwrap();
+            assert_eq!(turn.context, None);
+            turn.usage.unwrap()
+        };
+        let imported_usage = read(&imported.dom());
+        assert_eq!(imported_usage.mode, UsageMode::Step);
+        assert_eq!(imported_usage.input, Some(12));
+        assert_eq!(imported_usage.total, Some(16));
+        assert_eq!(imported_usage.cache_read, None);
+
+        let live = MemorySink::new();
+        let w = DomWriter::new(&live).at(2);
+        let mut mapper = Mapper::start(&SessionConfig { session_id: "live".into(), ..SessionConfig::default() }, "thread", None, &w).unwrap();
+        for (method, params) in [
+            ("turn/started", json!({"turn":{"id":"t"}})),
+            ("thread/tokenUsage/updated", json!({"turnId":"t","tokenUsage":{"last":{"inputTokens":10,"totalTokens":13,"cachedInputTokens":0}}})),
+            ("thread/tokenUsage/updated", json!({"turnId":"t","tokenUsage":{"last":{"inputTokens":2,"totalTokens":3}}})),
+            ("turn/completed", json!({"turn":{"id":"t","status":"completed"}})),
+        ] {
+            mapper.handle(None, method, &params, &w).unwrap();
+        }
+        let live_usage = read(&live.dom());
+        assert_eq!(live_usage.mode, UsageMode::Cumulative);
+        assert_eq!(live_usage.input, imported_usage.input);
+        assert_eq!(live_usage.total, imported_usage.total);
+        assert_eq!(live_usage.cache_read, None);
+    }
+}
+
+#[cfg(test)]
+mod item_outcome_tests {
+    use super::*;
+    use omgui_contracts_base::activity_timeline::{RowKind, snapshot};
+    use omgui_core::MemorySink;
+
+    /// Line shapes observed from a Codex 0.177.3 `exec` run with one failing `ls`; paths and ids are synthetic.
+    const OBSERVED: &str = r#"{"timestamp":"2026-12-12T09:08:34.900Z","type":"session_meta","payload":{"id":"thread-1","timestamp":"2026-12-12T09:08:34.900Z","cwd":"/work","cli_version":"0.177.3"}}
+{"timestamp":"2026-12-12T09:08:34.941Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"turn_id":"turn-1","turn_trigger":"exec","parent_turn_id":null,"root_turn_id":"turn-1"}}}
+{"timestamp":"2026-12-12T09:08:34.950Z","type":"world_state","payload":{"full":true,"state":{}}}
+{"timestamp":"2026-12-12T09:08:34.951Z","type":"event_msg","payload":{"type":"thread_settings_applied","turn_id":"turn-1"}}
+{"timestamp":"2026-12-12T09:08:34.956Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"List the missing folder"}]}}
+{"timestamp":"2026-12-12T09:08:34.980Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"ls /nonexistent\"}","call_id":"call_mock_1"}}
+{"timestamp":"2026-12-12T09:08:34.981Z","type":"token_usage_record","payload":{"turn_id":"turn-1","response_id":"resp_mock_1","model":"mock-model","usage":{"input_tokens":201,"output_tokens":17,"total_tokens":218}}}
+{"timestamp":"2026-12-12T09:08:34.991Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"thread-1","turn_id":"turn-1","started_at_ms":1797066514991,"completed_at_ms":1797066514994,"item":{"type":"CommandExecution","id":"call_mock_1","command":["/bin/bash","-lc","ls /nonexistent"],"cwd":"/work","source":"unified_exec_startup","status":"failed","aggregated_output":"ls: cannot access '/nonexistent': No such file or directory\n","exit_code":2,"duration":{"secs":0,"nanos":3226}}}}
+{"timestamp":"2026-12-12T09:08:34.992Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_mock_1","output":"Process exited with code 2\nOutput:\nls: cannot access '/nonexistent': No such file or directory\n"}}
+{"timestamp":"2026-12-12T09:08:34.993Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"true\"}","call_id":"call_mock_2"}}
+{"timestamp":"2026-12-12T09:08:34.995Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"thread-1","turn_id":"turn-1","started_at_ms":1797066514995,"completed_at_ms":1797066514996,"item":{"type":"CommandExecution","id":"call_mock_2","command":["/bin/bash","-lc","true"]}}}
+{"timestamp":"2026-12-12T09:08:34.997Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_mock_2","output":""}}
+{"timestamp":"2026-12-12T09:08:35.002Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"The folder does not exist.","duration_ms":62}}
+"#;
+
+    fn imported(text: &str) -> Dom {
+        let sink = MemorySink::new();
+        import(text.as_bytes(), &sink, "fixture").unwrap();
+        sink.dom()
+    }
+
+    #[test]
+    fn non_command_completion_preserves_result_status_and_timing_in_either_order() {
+        let start = r#"{"timestamp":"2026-12-12T09:08:34.900Z","type":"session_meta","payload":{"id":"thread-1","cwd":"/work"}}
+{"timestamp":"2026-12-12T09:08:34.910Z","type":"response_item","payload":{"type":"function_call","name":"lookup","arguments":"{}","call_id":"lookup-1"}}"#;
+        let output = r#"{"timestamp":"2026-12-12T09:08:34.920Z","type":"response_item","payload":{"type":"function_call_output","call_id":"lookup-1","output":"found"}}"#;
+        let item = r#"{"timestamp":"2026-12-12T09:08:34.930Z","type":"event_msg","payload":{"type":"item_completed","started_at_ms":1797066514911,"completed_at_ms":1797066514930,"item":{"type":"DynamicToolCall","id":"lookup-1","success":true}}}"#;
+        for (first, second) in [(item, output), (output, item)] {
+            let dom = imported(&format!("{start}\n{first}\n{second}\n"));
+            let call = snapshot(&dom).rows.into_iter().find(|row| row.kind == RowKind::Call).unwrap();
+            assert_eq!(call.status.as_deref(), Some("done"));
+            assert_eq!(call.ended, Some(1_797_066_514_920));
+            let mut exported = Vec::new();
+            export(&dom, &mut exported).unwrap();
+            assert!(String::from_utf8(exported).unwrap().lines().any(|line| line == item));
+        }
+    }
+
+    #[test]
+    fn codex_item_completed_settles_imported_command_outcome_and_keeps_native_lines() {
+        let dom = imported(OBSERVED);
+        let calls: Vec<_> = snapshot(&dom).rows.into_iter().filter(|row| row.kind == RowKind::Call).collect();
+        let outcome: Vec<_> = calls.iter().map(|row| (row.status.as_deref(), row.started, row.ended)).collect();
+        assert_eq!(outcome, [
+            (Some("error"), Some(1_797_066_514_991), Some(1_797_066_514_994)),
+            // The item states no status or exit code, so a result line alone doesn't make it a success.
+            (None, Some(1_797_066_514_995), Some(1_797_066_514_996)),
+        ]);
+
+        let mut exported = Vec::new();
+        export(&dom, &mut exported).unwrap();
+        let exported = String::from_utf8(exported).unwrap();
+        for kept in OBSERVED.lines().filter(|line| ["world_state", "token_usage_record", "item_completed", "thread_settings_applied"].iter().any(|ty| line.contains(ty))) {
+            assert!(exported.lines().any(|line| line == kept), "native line not preserved: {kept}");
+        }
+        assert_eq!(omgui_core::xml::to_string(&imported(&exported)), omgui_core::xml::to_string(&dom));
     }
 }

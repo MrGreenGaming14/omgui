@@ -146,6 +146,41 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn reading_a_result_requires_both_the_local_journal_and_its_native_record() {
+        use crate::runtime::test_host::{install_local, with_workspace};
+
+        with_workspace(async |dir| {
+            let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
+            let native = app.data_dir().join("first.jsonl");
+            let scoped = app.data_dir().join("first/local");
+            fs::create_dir_all(&scoped).unwrap();
+            let output = "more than the preview";
+            fs::write(scoped.join("0.log"), output).unwrap();
+            let writer = app.library().create("s").unwrap().writer;
+            let w = DomWriter::new(&*writer);
+            let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+                (attr::HARNESS, omgui_core::Value::from("omp")), (attr::ID, "s".into()), (attr::NODE, app.node().into()),
+                (attr::NATIVE_ID, "first".into()), (OMP_SESSION_FILE, native.to_str().unwrap().into()), (attr::CREATED, 1i64.into()),
+            ], "").unwrap();
+            let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();
+            let call = w.insert(turn, ElementKind::Call, [
+                (attr::TOOL, "bash"), (attr::CALL_ID, "call-A"), (attr::STATUS, CallStatus::Done.as_str()),
+            ], "").unwrap();
+            let id = w.insert(call, ElementKind::Result, [(OMP_FULL_OUTPUT, format!("first:0:{}", output.len()))], "preview").unwrap();
+            let read = async || read_full_output(dir.into(), "s".into(), format!("s:{}", id.0)).await.unwrap();
+            let record = |call: &str| {
+                let header = json!({"type":"session","version":3,"id":"first"});
+                fs::write(&native, format!("{header}\n{}\n", result(call, "0", output.len()))).unwrap();
+            };
+            record("call-A");
+            assert_eq!(read().await.as_deref(), Some(output));
+            record("call-B");
+            assert_eq!(read().await, None, "a replaced native session must invalidate the capability");
+        }).await;
+    }
+
+    #[cfg(any(unix, windows))]
     #[test]
     fn full_output_reads_only_the_recorded_session_artifact() {
         let temp = tempfile::tempdir().unwrap();

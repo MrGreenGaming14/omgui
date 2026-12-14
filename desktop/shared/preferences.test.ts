@@ -26,8 +26,31 @@ test('rule edits reject oversized UTF-8 text and invalid delete revisions', () =
   assert.deepEqual(requests.preferencesEditRule.parse([project, deletion]), [project, deletion]);
 });
 
+test('role observations accept only a digest or an unconditional read', () => {
+  const parse = requests.preferencesModelRoles.parse;
+  assert.deepEqual(parse([null]), [null]);
+  for (const revision of ['config.yml', 'a'.repeat(63), 'x'.repeat(64)]) {
+    assert.throws(() => parse([revision]), /model role revision/);
+  }
+});
+
+test('role edits require the opaque config target and cannot supply a path instead', () => {
+  const selectors = {candidates: [], fallbacks: ['test/a']};
+  const edit = {role: 'RESEARCH', before: selectors, after: {...selectors, fallbacks: ['test/b']}};
+  const parse = requests.preferencesEditModelRole.parse;
+  for (const target of [undefined, 'config.yml', '0'.repeat(63), 'x'.repeat(64)]) {
+    assert.throws(() => parse([{...edit, target}]), /model role target/);
+  }
+  const bound = {...edit, target: 'a'.repeat(64)};
+  assert.deepEqual(parse([{...bound, path: 'other.yml'}]), [bound]);
+});
+
 test('settings IPC accepts discrete field edits only and validates numeric ranges', () => {
-  for (const value of [19, 241, 64.5, NaN, '64']) {
+  for (const value of [20, 240, 241, 480]) {
+    const edit = {kind: 'chatLineLength', value};
+    assert.deepEqual(requests.preferencesEditSetting.parse([edit]), [edit]);
+  }
+  for (const value of [19, 481, 64.5, NaN, '64']) {
     assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value}]), /preference change/);
   }
   assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'colorScheme', value: 'sepia'}]), /preference change/);
@@ -70,6 +93,20 @@ test('busy message settings accept only Queue and Steer', () => {
   }
   for (const value of ['all', 'send', null]) {
     assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'busyMessageMode', value}]), /preference change/);
+  }
+});
+
+test('caller opt-in requires a supported harness and a boolean, without target or injection fields', () => {
+  const parse = requests.preferencesEditSetting.parse;
+  for (const harness of ['antigravity', 'claude-code', 'codex']) {
+    for (const value of [false, true]) {
+      const edit = {kind: 'interopCallerMode', harness, value};
+      assert.deepEqual(parse([edit]), [edit]);
+    }
+  }
+  const edit = {kind: 'interopCallerMode', harness: 'codex', value: true};
+  for (const invalid of [{value: 'mode'}, {value: null}, {harness: 'omp'}, {harness: '../codex'}, {injection: false}, {target: true}]) {
+    assert.throws(() => parse([{...edit, ...invalid}]), /preference change/);
   }
 });
 

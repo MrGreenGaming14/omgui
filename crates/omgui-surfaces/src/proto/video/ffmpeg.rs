@@ -197,7 +197,7 @@ fn start(binary: &Path, name: &str, codec: Codec, accel: Accel, (width, height):
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    track(&mut command, Owner::Job(format!("FFmpeg {name}"))).map_err(|error| video_error(format!("starting {name}: {error}")))?;
+    let command = track(&mut command, Owner::Job(format!("FFmpeg {name}"))).map_err(|error| video_error(format!("starting {name}: {error}")))?;
     let mut child = command.spawn().map_err(|error| video_error(format!("starting {name}: {error}")))?;
     let stdin = child.stdin.take().ok_or_else(|| video_error("ffmpeg has no stdin"))?;
     let mut stdout = child.stdout.take().ok_or_else(|| video_error("ffmpeg has no stdout"))?;

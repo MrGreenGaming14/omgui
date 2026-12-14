@@ -32,6 +32,7 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   ],
   peers: peerActions,
   'screen.peers': peerActions,
+  'process-manager': ['processManagerRustTrust', 'processManagerRustRevoke'],
   'remote-shell': [
     'remoteShellOpen', 'remoteShellSubmit', 'remoteShellKey', 'remoteShellAnswerHostKey',
   ],

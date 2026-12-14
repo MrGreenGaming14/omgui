@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_app::session_activity::{attr_of, job_kind, job_label, transcript_ref};
+use omgui_contracts_base::activity_timeline::TimelineUpdate;
 use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
 use omgui_core::{Dom, JobKind, MemorySink, NodeId, attr};
 use omgui_harness::registry::{HARNESSES, Harness, HarnessEnv, find};
@@ -54,13 +56,6 @@ fn sanitize_readonly_transcript(dom: &Dom) -> Value {
         map.remove("composerActivity");
     }
     projected
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentTranscriptPayload {
-    title: String,
-    transcript: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -221,10 +216,116 @@ pub(crate) async fn session_activity(data_dir: String, session_id: String) -> Re
         .await
 }
 
-enum SubagentTranscriptLookup {
-    ChildSession(String),
-    Reference(String),
-    LiveAgent { agent_id: String },
+/// Find a subagent job's transcript through its delegated session, recorded reference or live agent.
+async fn agent_transcript(data_dir: String, session_id: String, node_id: String) -> Result<(String, Arc<Dom>)> {
+    validate_session_id(&session_id)?;
+    let node_id = parse_node_id(&node_id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let history = lease
+        .history_app()?
+        .ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
+    let snapshot = |id: String| {
+        let app = history.clone();
+        blocking(move || app.snapshot(&id).map_err(|error| operation_error("Read subagent transcript", error)))
+    };
+    let parent = snapshot(session_id.clone()).await?;
+    let job = parent
+        .get(NodeId(node_id))
+        .filter(|node| job_kind(node) == Some(JobKind::Subagent))
+        .ok_or_else(|| Error::from_reason("Subagent job not found"))?;
+    let title = {
+        let run = omgui_app::session_activity::agent_title(job, None);
+        if run.is_empty() {
+            job_label(job).to_owned()
+        } else {
+            run.to_owned()
+        }
+    };
+    let dom = if job.attr(attr::DELEGATED_ACCESS).is_some() {
+        let child = attr_of(job, attr::SESSION)
+            .ok_or_else(|| Error::from_reason("Delegated subagent session is unavailable"))?;
+        validate_session_id(child)?;
+        snapshot(child.to_owned()).await?
+    } else if let Some(reference) = transcript_ref(job) {
+        let known = history
+            .library()
+            .ids()
+            .map_err(|error| operation_error("List sessions", error))?
+            .iter()
+            .any(|id| id == reference);
+        if known {
+            snapshot(reference.to_owned()).await?
+        } else {
+            let path = PathBuf::from(reference);
+            if !path.is_file() {
+                return Err(Error::from_reason("The subagent's transcript isn't on this machine"));
+            }
+            let app = lease.load().await?;
+            let harness = parent
+                .root()
+                .and_then(|root| root.str_attr(attr::HARNESS))
+                .ok_or_else(|| Error::from_reason("The parent session has no recorded harness"))?;
+            let adapter = app
+                .adapter(harness)
+                .ok_or_else(|| Error::from_reason("The parent session's harness isn't supported here"))?;
+            blocking(move || {
+                let sink = MemorySink::new();
+                adapter
+                    .import(&path, &sink)
+                    .map_err(|error| operation_error("Read subagent transcript", error))?;
+                Ok(Arc::new(sink.dom()))
+            })
+            .await?
+        }
+    } else if let Some(agent_id) = attr_of(job, attr::ID) {
+        let app = lease
+            .app()
+            .ok_or_else(|| Error::from_reason("No transcript is available for this subagent"))?;
+        let running = app
+            .binding(&session_id)
+            .ok_or_else(|| Error::from_reason("No transcript is available for this subagent"))?;
+        let supported = app.adapter(running.harness()).is_some_and(|adapter| {
+            let caps = adapter.capabilities();
+            caps.has(Feature::SubagentTranscripts) || caps.has(Feature::SubagentMessages)
+        });
+        if !supported {
+            return Err(Error::from_reason("This harness does not expose subagent transcripts"));
+        }
+        let read = running
+            .subagent_transcript(agent_id)
+            .await
+            .map_err(|error| operation_error("Read subagent transcript", error))?;
+        Arc::new(read.dom)
+    } else {
+        return Err(Error::from_reason("No transcript is available for this subagent"));
+    };
+    Ok((title, dom))
+}
+
+#[derive(Serialize)]
+struct TimelineResponse {
+    #[serde(flatten)]
+    update: TimelineUpdate,
+    live: bool,
+}
+
+#[napi]
+pub(crate) async fn session_timeline(data_dir: String, session_id: String, revision: Option<String>) -> Result<String> {
+    validate_session_id(&session_id)?;
+    let after = revision.as_deref().map(|value| match value {
+        "0" => Ok(0),
+        other => parse_node_id(other),
+    }).transpose()?;
+    Lease::acquire(data_dir).await?.history(move |app| {
+        let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
+        // Same local-journal boundary as Chat. Never dispatch to a grant or child stream.
+        let update = app.library().activity_timeline(&session_id, after)
+            .map_err(|error| operation_error("Read session activity timeline", error))?;
+        let live = app.binding(&session_id).is_some_and(|binding|
+            binding.state() != omgui_contracts_harness::SessionState::Closed);
+        serde_json::to_string(&TimelineResponse { update, live })
+            .map_err(|error| operation_error("Serialize session activity timeline", error))
+    }).await
 }
 
 #[napi]
@@ -233,149 +334,19 @@ pub(crate) async fn session_agent_transcript(
     session_id: String,
     node_id: String,
 ) -> Result<String> {
-    validate_session_id(&session_id)?;
-    let node_id = parse_node_id(&node_id)?;
-    let lease = Lease::acquire(data_dir).await?;
-    let (title, parent_harness, lookup) = blocking({
-        let data_dir = lease.data_dir().to_owned();
-        let loaded_app = lease.app().cloned();
-        let session_id = session_id.clone();
-        move || {
-            let app = match loaded_app {
-                Some(app) => app,
-                None => {
-                    if !data_dir
-                        .join("sessions")
-                        .try_exists()
-                        .map_err(|error| operation_error("Inspect session store", error))?
-                    {
-                        return Err(Error::from_reason(format!("Session {session_id} doesn't exist")));
-                    }
-                    omgui_app::Application::open_local(data_dir, omgui_bus::NodeKey([0; 32]), String::new())
-                        .map_err(|error| operation_error("Open session store", error))?
-                }
-            };
-            let dom = app
-                .snapshot(&session_id)
-                .map_err(|error| operation_error("Read subagent transcript", error))?;
-            let job = dom
-                .get(NodeId(node_id))
-                .filter(|node| job_kind(node) == Some(JobKind::Subagent))
-                .ok_or_else(|| Error::from_reason("Subagent job not found"))?;
-            let details = omgui_app::session_activity::transcript_ref(job).map(str::to_owned);
-            let title = {
-                let run = omgui_app::session_activity::agent_title(job, None);
-                if run.is_empty() {
-                    job_label(job).to_owned()
-                } else {
-                    run.to_owned()
-                }
-            };
-            let parent_harness = dom
-                .root()
-                .and_then(|root| root.str_attr(attr::HARNESS))
-                .map(str::to_owned);
-            let lookup = if job.attr(attr::DELEGATED_ACCESS).is_some() {
-                let child = attr_of(job, attr::SESSION)
-                    .ok_or_else(|| Error::from_reason("Delegated subagent session is unavailable"))?;
-                SubagentTranscriptLookup::ChildSession(child.to_owned())
-            } else if let Some(reference) = details.or_else(|| transcript_ref(job).map(str::to_owned)) {
-                SubagentTranscriptLookup::Reference(reference)
-            } else if let Some(agent_id) = attr_of(job, attr::ID) {
-                SubagentTranscriptLookup::LiveAgent {
-                    agent_id: agent_id.to_owned(),
-                }
-            } else {
-                return Err(Error::from_reason("No transcript is available for this subagent"));
-            };
-            Ok((title, parent_harness, lookup))
-        }
-    })
-    .await?;
+    let (title, dom) = agent_transcript(data_dir, session_id, node_id).await?;
+    Ok(serde_json::json!({ "title": title, "transcript": sanitize_readonly_transcript(&dom) }).to_string())
+}
 
-    let projected = match lookup {
-        SubagentTranscriptLookup::ChildSession(child_id) => {
-            validate_session_id(&child_id)?;
-            lease
-                .history(move |app| {
-                    let app = app.ok_or_else(|| Error::from_reason(format!("Session {child_id} doesn't exist")))?;
-                    let dom = app
-                        .snapshot(&child_id)
-                        .map_err(|error| operation_error("Read subagent transcript", error))?;
-                    Ok(sanitize_readonly_transcript(&dom))
-                })
-                .await?
-        }
-        SubagentTranscriptLookup::Reference(reference) => {
-            let maybe_session = lease
-                .with_history(|app| {
-                    let Some(app) = app else { return Ok(None); };
-                    let known = app
-                        .library()
-                        .ids()
-                        .map_err(|error| operation_error("List sessions", error))?
-                        .into_iter()
-                        .any(|id| id == reference);
-                    if !known {
-                        return Ok(None);
-                    }
-                    let dom = app
-                        .snapshot(&reference)
-                        .map_err(|error| operation_error("Read subagent transcript", error))?;
-                    Ok(Some(sanitize_readonly_transcript(&dom)))
-                })?;
-            if let Some(projected) = maybe_session {
-                projected
-            } else {
-                let path = PathBuf::from(&reference);
-                if !path.is_file() {
-                    return Err(Error::from_reason("The subagent's transcript isn't on this machine"));
-                }
-                let app = lease.load().await?;
-                let harness = parent_harness
-                    .as_deref()
-                    .ok_or_else(|| Error::from_reason("The parent session has no recorded harness"))?;
-                let adapter = app
-                    .adapter(harness)
-                    .ok_or_else(|| Error::from_reason("The parent session's harness isn't supported here"))?;
-                let dom = blocking(move || {
-                    let sink = MemorySink::new();
-                    adapter
-                        .import(&path, &sink)
-                        .map_err(|error| operation_error("Read subagent transcript", error))?;
-                    Ok(sink.dom())
-                })
-                .await?;
-                sanitize_readonly_transcript(&dom)
-            }
-        }
-        SubagentTranscriptLookup::LiveAgent { agent_id } => {
-            let app = lease
-                .app()
-                .ok_or_else(|| Error::from_reason("No transcript is available for this subagent"))?;
-            let running = app
-                .binding(&session_id)
-                .ok_or_else(|| Error::from_reason("No transcript is available for this subagent"))?;
-            let supported = app.adapter(running.harness()).is_some_and(|adapter| {
-                let caps = adapter.capabilities();
-                caps.has(Feature::SubagentTranscripts) || caps.has(Feature::SubagentMessages)
-            });
-            if !supported {
-                return Err(Error::from_reason("This harness does not expose subagent transcripts"));
-            }
-            let read = running
-                .subagent_transcript(&agent_id)
-                .await
-                .map_err(|error| operation_error("Read subagent transcript", error))?;
-            sanitize_readonly_transcript(&read.dom)
-        }
-    };
-
-    serde_json::to_string(&AgentTranscriptPayload {
-        title,
-        transcript: projected,
-    })
-    .map_err(|error| operation_error("Serialize subagent transcript", error))
+/// The Live Agents card shows only this tail, so the rest of the transcript never leaves native code.
+#[napi]
+pub(crate) async fn session_agent_transcript_preview(
+    data_dir: String,
+    session_id: String,
+    node_id: String,
+) -> Result<String> {
+    let (_, dom) = agent_transcript(data_dir, session_id, node_id).await?;
+    Ok(transcript::preview(&dom).to_string())
 }
 
 #[napi]
@@ -630,6 +601,95 @@ pub(crate) async fn harnesses_set_executable(
 mod tests {
     use super::*;
     use omgui_core::{Draft, ElementKind};
+
+    #[tokio::test]
+    async fn session_timeline_rejects_grant_only_session_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_str().unwrap().to_owned();
+        let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
+        let journal = app.library().create("shared").unwrap();
+        let w = omgui_core::DomWriter::new(&*journal.writer).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, "shared".into()), (attr::HARNESS, "omp".into()),
+            (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
+        ], "").unwrap();
+        w.insert(root, ElementKind::Turn, [(attr::STATUS, "done")], "").unwrap();
+        let peer = omgui_app::remote::key("peer-a", "shared");
+        let err = session_timeline(data_dir.clone(), peer.to_string(), None).await.unwrap_err();
+        assert_eq!(err.status, Status::InvalidArg);
+        let response = session_timeline(data_dir.clone(), "shared".into(), None).await.unwrap();
+        let response: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["rows"][0]["kind"], "turn");
+        assert_eq!(response["harness"], "omp");
+        app.library().close("shared").unwrap();
+        crate::runtime::shutdown(data_dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_timeline_live_deltas_reopen_fork_and_rewind() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_str().unwrap().to_owned();
+        let app = Lease::acquire(data_dir.clone()).await.unwrap().open_history().unwrap();
+        let journal = app.library().create("source").unwrap();
+        let w = omgui_core::DomWriter::new(&*journal.writer).at(10);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, "source".into()), (attr::HARNESS, "codex".into()),
+            (attr::NODE, "local".into()), (attr::CREATED, omgui_core::Value::Int(1)),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, "running")], "").unwrap();
+        let call = w.insert(turn, ElementKind::Call, [(attr::TOOL, "shell")], "").unwrap();
+        let user = w.insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "inspect").unwrap();
+        let fork_at = journal.writer.seq();
+        let read = |id: &'static str, after: Option<u64>| {
+            let data_dir = data_dir.clone();
+            async move {
+                let response = session_timeline(data_dir, id.into(), after.map(|n| n.to_string())).await.unwrap();
+                serde_json::from_str::<Value>(&response).unwrap()
+            }
+        };
+        let baseline = read("source", None).await;
+        assert_eq!(baseline["rows"][0]["chat"], user.to_string());
+
+        let answer = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant")], "answer").unwrap();
+        w.append(answer, " continued").unwrap();
+        w.set(call, attr::STATUS, "error").unwrap();
+        let changed = read("source", Some(fork_at)).await;
+        assert_eq!(changed["reset"], false);
+        assert_eq!(changed["rows"][0]["id"], call.to_string());
+        assert_eq!(changed["rows"][0]["status"], "error");
+        assert_eq!(changed["rows"][1]["id"], answer.to_string());
+        assert_eq!(changed["rows"].as_array().unwrap().len(), 2);
+        let before_stream = journal.writer.seq();
+        let current = read("source", Some(before_stream)).await;
+        assert_eq!(current["reset"], false);
+        assert_eq!(current["rows"], serde_json::json!([]));
+
+        journal.writer.commit_batch_if_revision(before_stream, (0..513).map(|_| Draft::append(answer, "x"))).unwrap();
+        assert_eq!(read("source", Some(before_stream)).await["reset"], true);
+        assert_eq!(read("source", Some(u64::MAX)).await["reset"], true);
+        let active = read("source", None).await;
+        app.library().close("source").unwrap();
+        let reopened = read("source", None).await;
+        assert_eq!(reopened["rows"], active["rows"]);
+        assert_eq!(reopened["revision"], active["revision"]);
+
+        app.library().fork("source", fork_at, "fork").unwrap();
+        assert_eq!(read("fork", None).await["rows"], baseline["rows"]);
+        let source = app.library().open("source").unwrap();
+        let before_rewind = source.writer.seq();
+        source.writer.commit_batch_if_revision(before_rewind, [
+            Draft::remove(turn),
+            Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "running")], ""),
+        ]).unwrap();
+        let replacement = read("source", Some(before_rewind)).await;
+        assert_eq!(replacement["reset"], true);
+        assert_eq!(replacement["rows"].as_array().unwrap().len(), 1);
+        assert_ne!(replacement["rows"][0]["id"], turn.to_string());
+        assert_eq!(read("fork", None).await["rows"], baseline["rows"]);
+        app.library().close("source").unwrap();
+        app.library().close("fork").unwrap();
+        crate::runtime::shutdown(data_dir).await.unwrap();
+    }
 
     #[test]
     fn parse_node_id_accepts_positive_u64_and_rejects_malformed() {

@@ -68,404 +68,252 @@ fn ext_is(path: &Path, want: &str) -> bool {
 fn collect(root: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     walk_files(root, |rel, _| {
-        if extensions.iter().any(|ext| ext_is(rel, ext)) {
+        if extensions.is_empty() || extensions.iter().any(|ext| ext_is(rel, ext)) {
             files.push(rel.to_path_buf());
         }
     });
-    files.sort();
+    files.sort_unstable();
     files
 }
 
 fn zip_path(rel: &Path) -> String {
-    rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
-}
-/// Adds one entry to `zip`, refusing once the entry/size caps are hit.
-fn bundle(
-    zip: &mut zip::ZipWriter<&mut std::fs::File>,
-    name: String,
-    bytes: &[u8],
-    options: zip::write::SimpleFileOptions,
-    entries: &mut u64,
-    total: &mut u64,
-) -> Result<bool> {
-    if *entries >= MAX_ENTRIES as u64 || total.saturating_add(bytes.len() as u64) > MAX_BYTES {
-        return Ok(false);
-    }
-    zip.start_file(name, options).map_err(zip_error)?;
-    zip.write_all(bytes).map_err(io_error)?;
-    *entries += 1;
-    *total += bytes.len() as u64;
-    Ok(true)
+    let path = rel.to_string_lossy();
+    if std::path::MAIN_SEPARATOR == '/' { path.into_owned() } else { path.replace(std::path::MAIN_SEPARATOR, "/") }
 }
 
 fn limit_notice(kind: &str, rel: &Path) -> String {
     format!("{kind} `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024))
 }
 
-/// Bundles `rels` (relative to `root`) under `prefix/`, sharing the cap enforcement
-/// and skip notices between scripts, fonts, and themes. When `bundled` is supplied,
-/// successfully written rels are recorded there.
-fn bundle_collected(
-    zip: &mut zip::ZipWriter<&mut std::fs::File>,
-    root: &Path,
-    prefix: &str,
-    kind: &str,
-    rels: &[PathBuf],
-    options: zip::write::SimpleFileOptions,
-    entries: &mut u64,
-    total: &mut u64,
-    mut bundled: Option<&mut HashSet<PathBuf>>,
-    notices: &mut Vec<String>,
-) -> Result<()> {
-    for rel in rels {
-        let path = root.join(rel);
-        let Some(len) = std::fs::metadata(&path).ok().map(|m| m.len()) else {
-            notices.push(format!("{kind} `{}` could not be read and was skipped", rel.display()));
-            continue;
-        };
-        if *entries >= MAX_ENTRIES as u64 || total.saturating_add(len) > MAX_BYTES {
-            notices.push(limit_notice(kind, rel));
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            notices.push(format!("{kind} `{}` could not be read and was skipped", rel.display()));
-            continue;
-        };
-        if !bundle(zip, format!("{prefix}/{}", zip_path(rel)), &bytes, options, entries, total)? {
-            notices.push(limit_notice(kind, rel));
-            continue;
-        }
-        if let Some(set) = bundled.as_deref_mut() {
-            set.insert(rel.clone());
-        }
+/// Optional files must be fully readable before starting a ZIP entry: a
+/// partial write cannot be skipped. Reuse the same bounded staging buffer.
+struct Bundle {
+    zip: zip::ZipWriter<tempfile::NamedTempFile>,
+    slots: usize,
+    remaining: u64,
+    bytes: Vec<u8>,
+    notices: Vec<String>,
+}
+
+impl Bundle {
+    fn write(&mut self, name: String) -> Result<()> {
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+        self.zip.start_file(name, options).map_err(zip_error)?;
+        self.zip.write_all(&self.bytes).map_err(io_error)?;
+        self.slots -= 1;
+        self.remaining -= self.bytes.len() as u64;
+        Ok(())
     }
-    Ok(())
+
+    fn read(&mut self, path: &Path, kind: &str, rel: &Path, label: impl std::fmt::Display) -> bool {
+        let reason = match std::fs::symlink_metadata(path) {
+            Ok(meta) if !meta.is_file() => "is not a regular file",
+            Ok(meta) => {
+                if self.slots == 0 || meta.len() > self.remaining {
+                    self.notices.push(limit_notice(kind, rel));
+                    return false;
+                }
+                self.bytes.clear();
+                self.bytes.reserve(meta.len() as usize);
+                match std::fs::File::open(path).and_then(|file| file.take(self.remaining + 1).read_to_end(&mut self.bytes)) {
+                    Ok(n) if n as u64 <= self.remaining => return true,
+                    Ok(_) => {
+                        self.notices.push(limit_notice(kind, rel));
+                        return false;
+                    }
+                    Err(_) => "could not be read",
+                }
+            }
+            Err(e) if kind == "Theme" && e.kind() == io::ErrorKind::NotFound => "is missing",
+            Err(_) => "could not be read",
+        };
+        self.notices.push(format!("{kind} {label} {reason} and was skipped"));
+        false
+    }
+
+    fn profile_files(&mut self, root: &Path, prefix: &str, kind: &str, extensions: &[&str],
+        mut included: impl FnMut(PathBuf, PathBuf)) -> Result<()>
+    {
+        let root = root.join(prefix);
+        for rel in collect(&root, extensions) {
+            let path = root.join(&rel);
+            if self.read(&path, kind, &rel, format_args!("`{}`", rel.display())) {
+                self.write(format!("{prefix}/{}", zip_path(&rel)))?;
+                included(rel, path);
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: &Path) -> Result<Vec<String>> {
-    let mut notices = Vec::new();
     let dir = store.dir(slug);
-    let options = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
 
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut out = tempfile::NamedTempFile::new_in(parent).with_context(|| parent.display())?;
+    let out = tempfile::NamedTempFile::new_in(parent).with_context(|| parent.display())?;
 
-    let profile_bytes = ProfileStore::encode(profile)?;
-    let mut entries = 1u64;
-    let mut total = profile_bytes.len() as u64;
-    if total > MAX_BYTES {
+    let bytes = ProfileStore::encode(profile)?.into_bytes();
+    if bytes.len() as u64 > MAX_BYTES {
         return fail(Errc::Rejected, "profile.toml exceeds the portable archive size limit");
     }
 
-    {
-        let mut zip = zip::ZipWriter::new(out.as_file_mut());
-        zip.start_file(PROFILE_FILE, options).map_err(zip_error)?;
-        zip.write_all(profile_bytes.as_bytes()).map_err(io_error)?;
+    let mut bundle = Bundle {
+        zip: zip::ZipWriter::new(out), slots: MAX_ENTRIES, remaining: MAX_BYTES, bytes, notices: Vec::new(),
+    };
+    bundle.write(PROFILE_FILE.to_owned())?;
+    let mut scripts = HashSet::new();
+    bundle.profile_files(&dir, "scripts", "Script", &[SCRIPT_EXT], |rel, _| { scripts.insert(rel); })?;
+    let theme_id = profile.appearance.theme.0.as_str();
+    let custom = !BUILTIN_THEMES.contains(&theme_id);
+    let mut fonts = HashMap::new();
+    bundle.profile_files(&dir, "fonts", "Font", FONT_EXTS, |rel, path| {
+        if custom { fonts.insert(zip_path(&rel).to_ascii_lowercase(), path); }
+    })?;
 
-        let scripts = collect(&dir.join("scripts"), &[SCRIPT_EXT]);
-        let mut bundled_scripts = HashSet::new();
-        bundle_collected(&mut zip, &dir.join("scripts"), "scripts", "Script", &scripts, options, &mut entries, &mut total, Some(&mut bundled_scripts), &mut notices)?;
-
-        let fonts = collect(&dir.join("fonts"), FONT_EXTS);
-        let mut bundled_fonts = HashSet::new();
-        bundle_collected(&mut zip, &dir.join("fonts"), "fonts", "Font", &fonts, options, &mut entries, &mut total, Some(&mut bundled_fonts), &mut notices)?;
-
-        for button in &profile.buttons {
-            if let Some(file) = &button.file {
-                if !bundled_scripts.contains(file) {
-                    notices.push(format!("Script `{}` referenced by button `{}` is not bundled", file.display(), button.id));
-                }
-            }
+    for button in &profile.buttons {
+        if let Some(file) = &button.file && !scripts.contains(file) {
+            bundle.notices.push(format!("Script `{}` referenced by button `{}` is not bundled", file.display(), button.id));
         }
-        for tile in &profile.tiles {
-            if !bundled_scripts.contains(&tile.file) {
-                notices.push(format!("Script `{}` referenced by tile `{}` is not bundled", tile.file.display(), tile.id));
-            }
-        }
-
-        let theme_id = profile.appearance.theme.0.as_str();
-        if !BUILTIN_THEMES.contains(&theme_id) {
-            if super::valid_slug(theme_id) {
-                // Keys are lowercased like the importer's case-insensitive collision check.
-                let mut taken: HashMap<String, PathBuf> = bundled_fonts.iter()
-                    .map(|rel| (zip_path(rel).to_ascii_lowercase(), dir.join("fonts").join(rel)))
-                    .collect();
-                bundle_theme_chain(&mut zip, store, theme_id, &mut taken, options, &mut entries, &mut total, &mut notices)?;
-            } else {
-                notices.push(format!("Theme `{theme_id}` is not portable and was skipped"));
-            }
-        }
-
-        zip.finish().map_err(zip_error)?;
     }
+    for tile in &profile.tiles {
+        if !scripts.contains(&tile.file) {
+            bundle.notices.push(format!("Script `{}` referenced by tile `{}` is not bundled", tile.file.display(), tile.id));
+        }
+    }
+    if custom {
+        if super::valid_slug(theme_id) {
+            bundle.theme_chain(store, theme_id, fonts)?;
+        } else {
+            bundle.notices.push(format!("Theme `{theme_id}` is not portable and was skipped"));
+        }
+    }
+    let out = bundle.zip.finish().map_err(zip_error)?;
     out.as_file().sync_all().with_context(|| dest.display())?;
     out.persist(dest).map_err(|e| Error::new(Errc::Io, format!("can't write {}: {}", dest.display(), e.error)))?;
-    Ok(notices)
+    Ok(bundle.notices)
 }
 
-/// A user theme's file contents, plus its folder when it is a folder theme
-/// (`themes/<id>/theme.toml`) that may carry its own fonts.
-struct ThemeSource {
-    bytes: Vec<u8>,
-    folder: Option<PathBuf>,
-}
-
-/// Reads the user theme for `id` — the flat `<id>.toml`, or failing that a real
-/// `<id>/` folder's `theme.toml` — skipping with a notice when it is missing, not a
-/// regular file, or unreadable.
-fn read_theme(store: &ProfileStore, id: &str, entries: u64, total: u64, notices: &mut Vec<String>) -> Option<ThemeSource> {
-    let themes = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes");
+/// Prefer a flat theme. Only an absent file permits a real folder fallback.
+fn theme_path(themes: &Path, id: &str) -> (PathBuf, Option<PathBuf>) {
     let flat = themes.join(format!("{id}.toml"));
     let folder = themes.join(id);
-    let (path, folder) = match std::fs::symlink_metadata(&flat) {
+    match std::fs::symlink_metadata(&flat) {
         Err(err) if err.kind() == io::ErrorKind::NotFound && std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) => {
             (folder.join("theme.toml"), Some(folder))
         }
         _ => (flat, None),
-    };
-    let reason = match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() => {
-            if entries >= MAX_ENTRIES as u64 || total.saturating_add(meta.len()) > MAX_BYTES {
-                notices.push(limit_notice("Theme", Path::new(id)));
-                return None;
-            }
-            match std::fs::read(&path) {
-                Ok(bytes) => return Some(ThemeSource { bytes, folder }),
-                Err(_) => "could not be read",
-            }
-        }
-        Ok(_) => "is not a regular file",
-        Err(err) if err.kind() == io::ErrorKind::NotFound => "is missing",
-        Err(_) => "could not be read",
-    };
-    notices.push(format!("Theme `{id}` {reason} and was skipped"));
-    None
+    }
 }
 
-/// Bundles a folder theme's `fonts/*.{ttf,otf,ttc}` (top level only, no symlinks) as
-/// `fonts/<name>` next to the profile's own fonts. `taken` maps lowercased archive
-/// font paths to their source files: a clash with identical bytes is skipped
-/// silently, a clash with different bytes keeps the profile font's name and ships
-/// the theme font under a fresh suffixed name (families come from the font data,
-/// so renaming can't change what the theme selects).
-fn bundle_theme_fonts(
-    zip: &mut zip::ZipWriter<&mut std::fs::File>,
-    fonts_dir: &Path,
-    theme_id: &str,
-    taken: &mut HashMap<String, PathBuf>,
-    options: zip::write::SimpleFileOptions,
-    entries: &mut u64,
-    total: &mut u64,
-    notices: &mut Vec<String>,
-) -> Result<()> {
-    if !std::fs::symlink_metadata(fonts_dir).is_ok_and(|meta| meta.is_dir()) {
-        return Ok(());
-    }
-    let Ok(read) = std::fs::read_dir(fonts_dir) else {
-        notices.push(format!("Fonts of theme `{theme_id}` could not be read and were skipped"));
-        return Ok(());
-    };
-    let mut names: Vec<_> = read.flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| entry.file_name())
-        .filter(|name| FONT_EXTS.iter().any(|ext| ext_is(Path::new(name), ext)))
-        .collect();
-    names.sort();
-    // Original theme font names are reserved, so a rename never steals another
-    // theme font's name.
-    let mut reserved = HashSet::new();
-    for name in &names {
-        if let Some(name) = name.to_str() {
-            reserved.insert(name.to_ascii_lowercase());
+impl Bundle {
+    /// Theme fonts share the profile namespace. Compare before admission so
+    /// identical duplicates stay silent even when the archive is full.
+    fn theme_fonts(&mut self, fonts_dir: &Path, theme_id: &str, taken: &mut HashMap<String, PathBuf>) -> Result<()> {
+        if !std::fs::symlink_metadata(fonts_dir).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
         }
-    }
-    for name in names {
-        let Some(name) = name.to_str().filter(|n| plain_component(n)) else {
-            notices.push(format!("Font `{}` of theme `{theme_id}` is not portable and was skipped", name.to_string_lossy()));
-            continue;
+        let Ok(read) = std::fs::read_dir(fonts_dir) else {
+            self.notices.push(format!("Fonts of theme `{theme_id}` could not be read and were skipped"));
+            return Ok(());
         };
-        let path = fonts_dir.join(name);
-        let key = name.to_ascii_lowercase();
-        // Identical bytes are deduplicated without loading either file fully.
-        if taken.get(&key).is_some_and(|existing| same_file_bytes(&path, existing)) {
-            continue;
-        }
-        // Recognize the archive quota before reading any bytes.
-        let Some(len) = std::fs::metadata(&path).ok().map(|m| m.len()) else {
-            notices.push(format!("Font `{name}` of theme `{theme_id}` could not be read and was skipped"));
-            continue;
-        };
-        let remaining = MAX_BYTES.saturating_sub(*total);
-        if *entries >= MAX_ENTRIES as u64 || len > remaining {
-            notices.push(limit_notice("Font", Path::new(name)));
-            continue;
-        }
-        let mut bytes = Vec::new();
-        let read_ok = std::fs::File::open(&path)
-            .and_then(|file| file.take(remaining + 1).read_to_end(&mut bytes))
-            .is_ok();
-        if !read_ok || bytes.len() as u64 > remaining {
-            if read_ok {
-                notices.push(limit_notice("Font", Path::new(name)));
-            } else {
-                notices.push(format!("Font `{name}` of theme `{theme_id}` could not be read and was skipped"));
-            }
-            continue;
-        }
-        let conflict = taken.contains_key(&key);
-        let (archived, archived_key) = if conflict {
-            // Different bytes under the same basename: keep the other font's name
-            // and ship this one under a fresh suffixed name.
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("ttf");
-            let mut n = 2u32;
-            let (renamed, renamed_key) = loop {
-                let candidate = format!("{stem}-{n}.{ext}");
-                let candidate_key = candidate.to_ascii_lowercase();
-                if !taken.contains_key(&candidate_key) && !reserved.contains(&candidate_key) {
-                    break (candidate, candidate_key);
-                }
-                n += 1;
+        let mut names: Vec<_> = read.flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.file_name())
+            .filter(|name| FONT_EXTS.iter().any(|ext| ext_is(Path::new(name), ext)))
+            .collect();
+        names.sort_unstable();
+        // A clash must not steal an original name later in this folder.
+        let reserved: HashSet<_> = names.iter().filter_map(|name| name.to_str()).map(str::to_ascii_lowercase).collect();
+        for name in names {
+            let Some(name) = name.to_str().filter(|n| plain_component(n)) else {
+                self.notices.push(format!("Font `{}` of theme `{theme_id}` is not portable and was skipped", name.to_string_lossy()));
+                continue;
             };
-            (renamed, renamed_key)
-        } else {
-            (name.to_owned(), key)
-        };
-        if bundle(zip, format!("fonts/{archived}"), &bytes, options, entries, total)? {
-            taken.insert(archived_key, path);
-            if conflict {
-                notices.push(format!("Font `{name}` of theme `{theme_id}` was renamed to `{archived}`: the archive already has a different font with that name"));
-            }
-        } else {
-            notices.push(limit_notice("Font", Path::new(&archived)));
+            let path = fonts_dir.join(name);
+            let key = name.to_ascii_lowercase();
+            let existing = taken.get(&key);
+            if existing.is_some_and(|other| same_file_bytes(&path, other)) { continue; }
+            if !self.read(&path, "Font", Path::new(name), format_args!("`{name}` of theme `{theme_id}`")) { continue; }
+            let (archived, key) = if existing.is_some() {
+                let (stem, ext) = name.rsplit_once('.').expect("filtered font extension");
+                let (renamed, key) = (2u32..).find_map(|n| {
+                    let candidate = format!("{stem}-{n}.{ext}");
+                    let key = candidate.to_ascii_lowercase();
+                    (!taken.contains_key(&key) && !reserved.contains(&key)).then_some((candidate, key))
+                }).expect("free font name");
+                self.notices.push(format!("Font `{name}` of theme `{theme_id}` was renamed to `{renamed}`: the archive already has a different font with that name"));
+                (renamed, key)
+            } else {
+                (name.to_owned(), key)
+            };
+            self.write(format!("fonts/{archived}"))?;
+            taken.insert(key, path);
         }
+        Ok(())
     }
-    Ok(())
-}
-fn folder_has_media(folder: &Path) -> bool {
-    ["images", "icons"].into_iter().any(|sub| {
-        let mut found = false;
-        walk_files(&folder.join(sub), |_, _| found = true);
-        found
-    })
+
+    fn media(&mut self, folder: &Path, id: &str, sub: &str, kind: &str, files: Vec<PathBuf>) -> Result<()> {
+        let root = folder.join(sub);
+        for rel in files {
+            if rel.to_str().is_none() {
+                self.notices.push(format!("{kind} of theme `{id}` in `{sub}/` is not portable and was skipped"));
+                continue;
+            }
+            let archived = zip_path(&rel);
+            if !archived.split('/').all(plain_component) {
+                self.notices.push(format!("{kind} `{archived}` of theme `{id}` is not portable and was skipped"));
+                continue;
+            }
+            if self.read(&root.join(&rel), kind, &rel, format_args!("`{archived}` of theme `{id}`")) {
+                self.write(format!("themes/{id}/{sub}/{archived}"))?;
+            }
+        }
+        Ok(())
+    }
+    fn theme_chain(&mut self, store: &ProfileStore, root_id: &str, mut fonts: HashMap<String, PathBuf>) -> Result<()> {
+        let themes = store.root.parent().unwrap_or(Path::new("")).join("themes");
+        let mut chain = Vec::new();
+        let mut id = root_id.to_owned();
+        loop {
+            if chain.contains(&id) {
+                self.notices.push(format!("Themes `{}` form a cycle in their `extends` chain; the chain was truncated", chain.join(" -> ")));
+                break;
+            }
+            let (path, folder) = theme_path(&themes, &id);
+            if !self.read(&path, "Theme", Path::new(&id), format_args!("`{id}`")) { break; }
+            let parent = theme_extends(&self.bytes);
+            // Older importers expect flat TOML unless media requires a folder.
+            // Discover each subtree once, in archive order, before writing TOML.
+            let [images, icons] = ["images", "icons"].map(|sub| {
+                folder.as_ref().map_or_else(Vec::new, |dir| collect(&dir.join(sub), &[]))
+            });
+            let name = if images.is_empty() && icons.is_empty() { format!("themes/{id}.toml") } else { format!("themes/{id}/theme.toml") };
+            self.write(name)?;
+            if let Some(folder) = folder {
+                self.media(&folder, &id, "images", "Image", images)?;
+                self.media(&folder, &id, "icons", "Icon", icons)?;
+                self.theme_fonts(&folder.join("fonts"), &id, &mut fonts)?;
+            }
+            let Some(parent) = parent.map(toml::Spanned::into_inner) else { break };
+            if BUILTIN_THEMES.contains(&parent.as_str()) { break; }
+            if chain.len() == 8 {
+                self.notices.push(format!("Theme `{id}`'s `extends` chain is longer than 8 themes; the chain was truncated"));
+                break;
+            }
+            chain.push(id);
+            id = parent;
+        }
+        Ok(())
+    }
 }
 
-/// The top-level `extends` id of a theme's bytes, if any. `None` means the chain
-/// ends: a missing key, a parse failure, or a non-string value. Nothing is
-/// reported — a theme whose bytes aren't valid TOML is still bundled/installed
-/// as-is, and the app's theme scanner reports the problem later.
-fn theme_extends(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let doc: toml::Table = text.parse().ok()?;
-    match doc.get("extends") {
-        Some(toml::Value::String(parent)) => Some(parent.clone()),
-        _ => None,
+/// Invalid theme bytes are still portable; only a parsed string extends the chain.
+fn theme_extends(bytes: &[u8]) -> Option<toml::Spanned<String>> {
+    #[derive(serde::Deserialize)]
+    struct Theme {
+        extends: Option<toml::Spanned<String>>,
     }
-}
-
-/// Bundles a folder theme's `images/` or `icons/` tree as
-/// `themes/<id>/images|icons/<rel>`: recursive, symlink-free, only portable
-/// names, sharing the archive entry/size caps.
-fn bundle_theme_assets(
-    zip: &mut zip::ZipWriter<&mut std::fs::File>,
-    folder: &Path,
-    theme_id: &str,
-    sub: &str,
-    kind: &str,
-    options: zip::write::SimpleFileOptions,
-    entries: &mut u64,
-    total: &mut u64,
-    notices: &mut Vec<String>,
-) -> Result<()> {
-    let root = folder.join(sub);
-    let mut rels = Vec::new();
-    walk_files(&root, |rel, _| rels.push(rel.to_path_buf()));
-    rels.sort();
-    for rel in rels {
-        if rel.to_str().is_none() {
-            notices.push(format!("{kind} of theme `{theme_id}` in `{sub}/` is not portable and was skipped"));
-            continue;
-        }
-        let archived = zip_path(&rel);
-        if !archived.split('/').all(plain_component) {
-            notices.push(format!("{kind} `{archived}` of theme `{theme_id}` is not portable and was skipped"));
-            continue;
-        }
-        let path = root.join(&rel);
-        let Some(len) = std::fs::metadata(&path).ok().map(|m| m.len()) else {
-            notices.push(format!("{kind} `{archived}` of theme `{theme_id}` could not be read and was skipped"));
-            continue;
-        };
-        if *entries >= MAX_ENTRIES as u64 || total.saturating_add(len) > MAX_BYTES {
-            notices.push(limit_notice(kind, &rel));
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            notices.push(format!("{kind} `{archived}` of theme `{theme_id}` could not be read and was skipped"));
-            continue;
-        };
-        if !bundle(zip, format!("themes/{theme_id}/{sub}/{archived}"), &bytes, options, entries, total)? {
-            notices.push(limit_notice(kind, &rel));
-        }
-    }
-    Ok(())
-}
-
-/// Bundles a user theme and every theme in its `extends` chain. Folder themes
-/// with media (images/icons) ship as `themes/<id>/theme.toml` plus their
-/// `images/`/`icons/` trees; everything else ships as a flat `themes/<id>.toml`
-/// (the format older builds import). Fonts of folder themes share the archive's
-/// `fonts/` namespace with the profile's own fonts.
-fn bundle_theme_chain(
-    zip: &mut zip::ZipWriter<&mut std::fs::File>,
-    store: &ProfileStore,
-    root_id: &str,
-    taken: &mut HashMap<String, PathBuf>,
-    options: zip::write::SimpleFileOptions,
-    entries: &mut u64,
-    total: &mut u64,
-    notices: &mut Vec<String>,
-) -> Result<()> {
-    let mut chain: Vec<String> = Vec::new();
-    let mut id = root_id.to_owned();
-    let mut depth = 0usize;
-    loop {
-        if chain.iter().any(|visited| visited == &id) {
-            notices.push(format!("Themes `{}` form a cycle in their `extends` chain; the chain was truncated", chain.join(" -> ")));
-            return Ok(());
-        }
-        chain.push(id.clone());
-        let Some(theme) = read_theme(store, &id, *entries, *total, notices) else {
-            return Ok(());
-        };
-        let has_media = theme.folder.as_ref().is_some_and(|folder| folder_has_media(folder));
-        if has_media {
-            if !bundle(zip, format!("themes/{id}/theme.toml"), &theme.bytes, options, entries, total)? {
-                notices.push(limit_notice("Theme", Path::new(&format!("{id}/theme.toml"))));
-            }
-        } else if !bundle(zip, format!("themes/{id}.toml"), &theme.bytes, options, entries, total)? {
-            notices.push(limit_notice("Theme", Path::new(&id)));
-        }
-        if let Some(folder) = &theme.folder {
-            if has_media {
-                bundle_theme_assets(zip, folder, &id, "images", "Image", options, entries, total, notices)?;
-                bundle_theme_assets(zip, folder, &id, "icons", "Icon", options, entries, total, notices)?;
-            }
-            bundle_theme_fonts(zip, &folder.join("fonts"), &id, taken, options, entries, total, notices)?;
-        }
-        let Some(parent) = theme_extends(&theme.bytes) else {
-            return Ok(());
-        };
-        if BUILTIN_THEMES.contains(&parent.as_str()) {
-            return Ok(());
-        }
-        depth += 1;
-        if depth > 8 {
-            notices.push(format!("Theme `{id}`'s `extends` chain is longer than 8 themes; the chain was truncated"));
-            return Ok(());
-        }
-        id = parent;
-    }
+    toml::from_str::<Theme>(std::str::from_utf8(bytes).ok()?).ok()?.extends
 }
 
 fn free_theme_id(dir: &Path, id: &str, slug: &str) -> String {
@@ -521,27 +369,6 @@ fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Re
     }
     fail(Errc::Io, format!("can't find a free theme file name in {}", dir.display()))
 }
-fn folder_contents_identical(
-    dir: &Path,
-    toml: &[u8],
-    images: &[(PathBuf, Vec<u8>)],
-    icons: &[(PathBuf, Vec<u8>)],
-) -> bool {
-    if !same_bytes(&dir.join("theme.toml"), toml) {
-        return false;
-    }
-    for (rel, bytes) in images {
-        if !same_bytes(&dir.join("images").join(rel), bytes) {
-            return false;
-        }
-    }
-    for (rel, bytes) in icons {
-        if !same_bytes(&dir.join("icons").join(rel), bytes) {
-            return false;
-        }
-    }
-    true
-}
 
 /// Installs a folder theme (`<dir>/<id>/theme.toml` + `images/`/`icons/`) without
 /// ever overwriting an existing theme: an identical existing folder is reused, a
@@ -556,29 +383,24 @@ fn install_theme_folder_exclusive(
     icons: &[(PathBuf, Vec<u8>)],
 ) -> Result<String> {
     std::fs::create_dir_all(dir).with_context(|| dir.display())?;
-    let occupied = |candidate: &str| {
-        std::fs::symlink_metadata(dir.join(format!("{candidate}.toml"))).is_ok()
-            || std::fs::symlink_metadata(dir.join(candidate)).is_ok()
-    };
-    let identical = occupied(id) && folder_contents_identical(&dir.join(id), toml, images, icons);
-    let installed = if identical || !occupied(id) {
-        id.to_owned()
-    } else {
-        free_theme_id(dir, id, slug)
-    };
-    if !identical {
-        let target = dir.join(&installed);
-        std::fs::create_dir_all(&target).with_context(|| target.display())?;
-        let file = target.join("theme.toml");
-        write_new(&file, toml).with_context(|| file.display())?;
-        for (rel, bytes) in images {
-            let path = target.join("images").join(rel);
-            let parent = path.parent().unwrap();
-            std::fs::create_dir_all(parent).with_context(|| parent.display())?;
-            write_new(&path, bytes).with_context(|| path.display())?;
-        }
-        for (rel, bytes) in icons {
-            let path = target.join("icons").join(rel);
+    let original = dir.join(id);
+    let media = [("images", images), ("icons", icons)];
+    let occupied = std::fs::symlink_metadata(dir.join(format!("{id}.toml"))).is_ok()
+        || std::fs::symlink_metadata(&original).is_ok();
+    if occupied && same_bytes(&original.join("theme.toml"), toml)
+        && media.iter().all(|(sub, files)| files.iter().all(|(rel, bytes)| same_bytes(&original.join(sub).join(rel), bytes)))
+    {
+        return Ok(id.to_owned());
+    }
+    let installed = if occupied { free_theme_id(dir, id, slug) } else { id.to_owned() };
+    let target = dir.join(&installed);
+    std::fs::create_dir_all(&target).with_context(|| target.display())?;
+    let file = target.join("theme.toml");
+    write_new(&file, toml).with_context(|| file.display())?;
+    for (sub, files) in media {
+        let root = target.join(sub);
+        for (rel, bytes) in files {
+            let path = root.join(rel);
             let parent = path.parent().unwrap();
             std::fs::create_dir_all(parent).with_context(|| parent.display())?;
             write_new(&path, bytes).with_context(|| path.display())?;
@@ -622,84 +444,18 @@ struct ArchivedTheme {
     icons: Vec<(PathBuf, Vec<u8>)>,
 }
 
-/// Rewrites top-level `extends = "<id>"` string values whose id was installed
-/// under a new name, preserving everything else in the file (comments,
-/// formatting, other keys). Unknown or malformed values are left untouched.
-fn rewrite_extends(bytes: &[u8], mapping: &HashMap<String, String>) -> Vec<u8> {
-    let text = match std::str::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(_) => return bytes.to_vec(),
-    };
-    let mut out = String::with_capacity(text.len());
-    for orig in text.split_inclusive('\n') {
-        let eol = if orig.ends_with("\r\n") {
-            "\r\n"
-        } else if orig.ends_with('\n') {
-            "\n"
-        } else {
-            ""
-        };
-        let body = orig.strip_suffix(eol).unwrap_or(orig);
-        let Some(after) = body.strip_prefix("extends") else {
-            out.push_str(orig);
-            continue;
-        };
-        if !after.starts_with(' ') && !after.starts_with('\t') && !after.starts_with('=') {
-            out.push_str(orig);
-            continue;
-        }
-        let Some(rest) = after.trim_start().strip_prefix('=') else {
-            out.push_str(orig);
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(quote) = rest.chars().next() else {
-            out.push_str(orig);
-            continue;
-        };
-        if quote != '"' && quote != '\'' {
-            out.push_str(orig);
-            continue;
-        }
-        let raw = &rest[1..];
-        let mut close = None;
-        let mut escaped = false;
-        for (i, ch) in raw.char_indices() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' && quote == '"' {
-                escaped = true;
-                continue;
-            }
-            if ch == quote {
-                close = Some(i);
-                break;
-            }
-        }
-        let Some(close) = close else {
-            out.push_str(orig);
-            continue;
-        };
-        let Some(replacement) = mapping.get(&raw[..close]) else {
-            out.push_str(orig);
-            continue;
-        };
-        out.push_str(&body[..body.len() - rest.len()]);
-        out.push(quote);
-        out.push_str(replacement);
-        out.push(quote);
-        out.push_str(&raw[close + 1..]);
-        out.push_str(eol);
-    }
-    out.into_bytes()
+/// Collision names only append a portable slug and possibly a number. Insert
+/// that suffix inside the parsed string, keeping even the original escapes.
+fn append_theme_suffix(bytes: &mut Vec<u8>, span: std::ops::Range<usize>, suffix: &str) {
+    let value = &bytes[span.clone()];
+    let delimiter = if value.starts_with(b"\"\"\"") || value.starts_with(b"'''") { 3 } else { 1 };
+    let end = span.end - delimiter;
+    bytes.splice(end..end, suffix.bytes());
 }
 
 enum Kind {
     Profile,
-    Script(PathBuf),
-    Font(PathBuf),
+    Asset,
     ThemeFlat(String),
     ThemeFolder { id: String, part: FolderPart },
     Ignored,
@@ -716,10 +472,10 @@ fn classify(rel: &Path) -> Kind {
         return Kind::Profile;
     }
     if let Ok(rest) = rel.strip_prefix("scripts") {
-        return if ext_is(rest, SCRIPT_EXT) { Kind::Script(rest.to_path_buf()) } else { Kind::Ignored };
+        return if ext_is(rest, SCRIPT_EXT) { Kind::Asset } else { Kind::Ignored };
     }
     if let Ok(rest) = rel.strip_prefix("fonts") {
-        return if FONT_EXTS.iter().any(|ext| ext_is(rest, ext)) { Kind::Font(rest.to_path_buf()) } else { Kind::Ignored };
+        return if FONT_EXTS.iter().any(|ext| ext_is(rest, ext)) { Kind::Asset } else { Kind::Ignored };
     }
     if let Ok(rest) = rel.strip_prefix("themes") {
         let mut comps = rest.components();
@@ -753,9 +509,10 @@ fn classify(rel: &Path) -> Kind {
 /// Writes `bytes` to a brand-new file at `path` (`create_new`, never replacing), so a
 /// path that already exists — including one that only differs by case or Unicode
 /// normalization on Windows — fails instead of silently overwriting.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)
+    file.write_all(bytes)?;
+    Ok(file)
 }
 
 pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<String>)> {
@@ -806,8 +563,7 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
                     read_total += bytes.len() as u64;
                     match kind {
                         Kind::Profile => profile_bytes = Some(bytes),
-                        Kind::Script(rest) => assets.push((PathBuf::from("scripts").join(rest), bytes)),
-                        Kind::Font(rest) => assets.push((PathBuf::from("fonts").join(rest), bytes)),
+                        Kind::Asset => assets.push((rel, bytes)),
                         Kind::ThemeFlat(id) => {
                             themes.entry(id).or_default().flat = Some(bytes);
                         }
@@ -861,56 +617,55 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     // installed id). A different theme already holding an id moves the newcomer
     // to a fresh suffixed id; identical themes are reused under their own id.
     let themes_dir = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes");
-    let theme_id = profile.appearance.theme.0.clone();
-    let mut mapping: HashMap<String, String> = HashMap::new();
-    let mut installed_theme_ids = Vec::new();
-    let mut root_installed: Option<String> = None;
+    let theme_id = &profile.appearance.theme.0;
+    let mut retargeted = false;
     if !BUILTIN_THEMES.contains(&theme_id.as_str()) {
-        let mut chain = Vec::new();
-        if !themes.contains_key(&theme_id) {
+        if !themes.contains_key(theme_id) {
             notices.push(format!("Theme `{theme_id}` is not in the archive; the profile still references it"));
         } else {
-            let mut seen = HashSet::new();
-            chain.push(theme_id.clone());
-            seen.insert(theme_id.clone());
-            let mut i = 0;
-            while i < chain.len() {
-                let id = &chain[i];
-                i += 1;
-                let Some(theme) = themes.get(id) else { continue };
-                let Some(bytes) = theme.toml.as_deref().or(theme.flat.as_deref()) else { continue };
-                let Some(parent) = theme_extends(bytes) else { continue };
-                if !seen.insert(parent.clone()) {
-                    notices.push(format!("Themes `{}` form a cycle in their `extends` chain; the import truncated it", chain.join(" -> ")));
+            let mut chain = Vec::new();
+            let mut id = theme_id.clone();
+            while let Some(theme) = themes.get(&id) {
+                let Some(bytes) = theme.toml.as_deref().or(theme.flat.as_deref()) else { break };
+                let parent = theme_extends(bytes);
+                chain.push((id, parent.as_ref().map(|p| p.span())));
+                let Some(parent) = parent else { break };
+                id = parent.into_inner();
+                if chain.iter().any(|(visited, _)| visited == &id) {
+                    let ids = chain.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+                    notices.push(format!("Themes `{}` form a cycle in their `extends` chain; the import truncated it", ids.join(" -> ")));
                     break;
                 }
-                chain.push(parent);
             }
-            for id in chain.iter().rev() {
-                let Some(theme) = themes.get(id) else { continue };
-                let Some(bytes) = theme.toml.as_deref().or(theme.flat.as_deref()) else { continue };
-                let rewritten = rewrite_extends(bytes, &mapping);
-                let installed = if theme.toml.is_some() {
-                    install_theme_folder_exclusive(&themes_dir, id, &slug, &rewritten, &theme.images, &theme.icons)?
+            let mut parent_suffix = String::new();
+            for (id, span) in chain.into_iter().rev() {
+                let mut theme = themes.remove(&id).unwrap();
+                let folder = theme.toml.is_some();
+                let bytes = theme.toml.as_mut().or(theme.flat.as_mut()).unwrap();
+                if let Some(span) = span && !parent_suffix.is_empty() {
+                    append_theme_suffix(bytes, span, &parent_suffix);
+                }
+                let installed = if folder {
+                    install_theme_folder_exclusive(&themes_dir, &id, &slug, bytes, &theme.images, &theme.icons)?
                 } else {
-                    install_theme_exclusive(&themes_dir, id, &slug, &rewritten)?
+                    install_theme_exclusive(&themes_dir, &id, &slug, bytes)?
                 };
-                mapping.insert(id.clone(), installed.clone());
-                installed_theme_ids.push(id.clone());
-                if id == &theme_id {
-                    root_installed = Some(installed);
+                if id == profile.appearance.theme.0 {
+                    retargeted = installed != id;
+                    profile.appearance.theme = ThemeRef(installed);
+                } else {
+                    parent_suffix.clear();
+                    parent_suffix.push_str(&installed[id.len()..]);
                 }
             }
         }
     }
-    for (id, _) in &themes {
-        if !installed_theme_ids.contains(id) {
-            notices.push(format!("Ignored archive theme `{id}`; only the profile's theme and its `extends` chain are imported"));
-        }
+    for id in themes.keys() {
+        notices.push(format!("Ignored archive theme `{id}`; only the profile's theme and its `extends` chain are imported"));
     }
 
     store.stage(&slug, |staging| {
-        write_new(&staging.join(PROFILE_FILE), ProfileStore::encode(&profile)?.as_bytes())
+        let file = write_new(&staging.join(PROFILE_FILE), ProfileStore::encode(&profile)?.as_bytes())
             .with_context(|| staging.display())?;
         for (rel, bytes) in assets {
             let path = staging.join(rel);
@@ -918,17 +673,13 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
             std::fs::create_dir_all(parent).with_context(|| parent.display())?;
             write_new(&path, &bytes).with_context(|| path.display())?;
         }
+        // Keep the durability of the former post-import save without ever
+        // publishing a profile pointed at the wrong theme.
+        if retargeted {
+            file.sync_all().and_then(|()| omgui_util::fs::sync_dir(staging)).with_context(|| staging.display())?;
+        }
         Ok(())
     })?;
 
-    if root_installed.as_deref() != Some(theme_id.as_str()) {
-        if let Some(installed) = root_installed {
-            profile.appearance.theme = ThemeRef(installed);
-            if let Err(err) = store.save(&slug, &profile) {
-                let _ = std::fs::remove_dir_all(&store.dir(&slug));
-                return Err(err);
-            }
-        }
-    }
     Ok((slug, notices))
 }

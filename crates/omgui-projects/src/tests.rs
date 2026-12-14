@@ -132,6 +132,23 @@ async fn project_tools_only_search_filter_and_render_shared_fields() {
 }
 
 #[tokio::test]
+async fn project_search_maps_expanding_case_folds_and_keeps_session_order() {
+    let env = env();
+    open(&env, "reader", Some("p"), "/work", 1);
+    for (id, at) in [("z", 2), ("a", 2), ("latest", 3)] {
+        let writer = open(&env, id, Some("p"), "/work", at);
+        turn(&writer, &format!("{}İstanbul café{}", "界".repeat(40), "界".repeat(60)), "done", 4);
+    }
+    env.library.close("latest").unwrap();
+    let result = tool(&env, "reader", PROJECT_SEARCH, json!({"query":"CAFÉ", "limit":2})).await.unwrap();
+    let page: Json = serde_json::from_str(&result).unwrap();
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["hits"][0]["session"], "latest");
+    assert_eq!(page["hits"][1]["session"], "a");
+    assert_eq!(page["hits"][0]["snippet"], format!("…{}İstanbul café{}…", "界".repeat(17), "界".repeat(40)));
+}
+
+#[tokio::test]
 async fn tools_search_and_read_the_callers_project() {
     let env = env();
     let a = open(&env, "a", Some("omgui"), "/w", 100);
@@ -332,6 +349,92 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert!(svc.load_notes("docs").unwrap().1.is_err_and(|e| e.contains("docs.ideas.md")));
     assert_eq!(svc.overview("docs").unwrap().sessions.len(), 1);
     assert!(context().unwrap().contains("Use rustls."), "unreadable notes are left out");
+}
+
+#[tokio::test]
+async fn warm_project_queries_leave_unrelated_histories_out_of_the_snapshot_cache() {
+    let env = env();
+    let svc = &env.service;
+    for (id, created) in [("a", 10), ("b", 20)] {
+        let writer = open(&env, id, Some(" chosen "), id, created);
+        turn(&writer, "question", "answer", 30);
+        env.library.close(id).unwrap();
+    }
+    let selected = env.library.load("a").unwrap();
+    for n in 0..12 {
+        let id = format!("other-{n}");
+        let writer = open(&env, &id, Some("other"), "/other", 1);
+        turn(&writer, "unrelated", "history", 2);
+        env.library.close(&id).unwrap();
+    }
+    let rows = svc.projects().unwrap();
+    assert_eq!(rows[0].cwd.as_deref(), Some("b"), "saved id order breaks activity ties");
+    assert_eq!(rows[1].sessions, 12);
+    for _ in 0..2 {
+        let overview = svc.overview("chosen").unwrap();
+        assert_eq!(overview.cwd.as_deref(), Some("a"), "overview uses creation order for ties");
+        assert_eq!(overview.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(Arc::ptr_eq(&selected, &env.library.load("a").unwrap()));
+    }
+    let path = env.library.store().root().join("b/journal.loaj");
+    let original = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"corrupt").unwrap();
+    assert_eq!(svc.overview("chosen").unwrap().sessions.len(), 1);
+    std::fs::write(path, original).unwrap();
+    assert_eq!(svc.overview("chosen").unwrap().sessions.len(), 2);
+    svc.move_session("b", None).unwrap();
+    assert_eq!(svc.overview("chosen").unwrap().sessions.len(), 1);
+    env.library.delete("a").unwrap();
+    assert!(svc.overview("chosen").unwrap().sessions.is_empty());
+}
+
+#[tokio::test]
+async fn native_sessions_ignore_copied_journals_without_a_project() {
+    let env = env();
+    let writer = open(&env, "z", None, "/work", 10);
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::NATIVE_ID, "imported")).unwrap();
+    env.library.close("z").unwrap();
+    let store = env.library.store().root();
+    std::fs::create_dir(store.join("backup")).unwrap();
+    std::fs::copy(store.join("z/journal.loaj"), store.join("backup/journal.loaj")).unwrap();
+
+    let sessions = LiveSessions::new(env.library.clone());
+    for _ in 0..2 {
+        assert_eq!(sessions.native_sessions("omp").await.unwrap()["imported"], "z");
+    }
+    env.library.delete("z").unwrap();
+    assert!(sessions.native_sessions("omp").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn warm_project_queries_follow_live_and_closing_edits_without_turn_end() {
+    let env = env();
+    let writer = open(&env, "s", None, "/before", 10);
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::NATIVE_ID, "imported")).unwrap();
+    env.library.close("s").unwrap();
+    assert!(env.service.projects().unwrap().is_empty());
+    let sessions = LiveSessions::new(env.library.clone());
+    assert_eq!(sessions.native_sessions("omp").await.unwrap()["imported"], "s");
+
+    let writer = env.library.open("s").unwrap().writer;
+    writer.commit(Draft::set(root, attr::PROJECT, "one")).unwrap();
+    assert_eq!(env.service.projects().unwrap()[0].last_active, 10);
+    let turn = add(&writer, None, K::Turn, vec![(attr::STARTED, 50_i64.into())], "");
+    assert_eq!(env.service.projects().unwrap()[0].last_active, 50);
+    writer.commit(Draft::set(turn, attr::STARTED, 25_i64)).unwrap();
+    writer.commit(Draft::set(root, attr::CWD, "/after")).unwrap();
+    writer.commit(Draft::set(root, attr::EXCLUDED, true)).unwrap();
+    let closing = env.library.defer_close(&writer).unwrap();
+    closing.writer().commit(Draft::set(root, attr::PROJECT, "two")).unwrap();
+    assert!(env.service.overview("one").unwrap().sessions.is_empty());
+    let overview = env.service.overview("two").unwrap();
+    assert_eq!(overview.cwd.as_deref(), Some("/after"));
+    assert_eq!(overview.sessions[0].last_active, 25);
+    assert!(overview.sessions[0].excluded);
+    assert!(closing.finish(false).unwrap());
+    assert_eq!(env.service.projects().unwrap()[0].name, "two");
 }
 
 #[tokio::test]

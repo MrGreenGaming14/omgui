@@ -1,20 +1,23 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult, UiRequest, UiResponse, task_run_results};
+use super::rpc::{AgentRunUpdate, AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, UiRequest, UiResponse, task_run_results};
 use super::todo::{self, CurrentTodos};
 use crate::kit::TurnLedger;
 use omgui_contracts_base::agent_run::RunDetails;
 use omgui_contracts_base::session_activity::omp_bash_spill;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
-use omgui_core::schema::{TEXT, native_attr};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
+use omgui_core::schema::native_attr;
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TextUpdate, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::take;
+use std::sync::Arc;
 
 pub const COMMANDS: &str = "available_commands_update";
 pub const COMMANDS_SINCE: &str = "x-omgui-host-omp-commands-since";
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
+pub(super) const X_NARRATION: &str = "x-omgui-host-omp-narration";
+pub(super) const X_THINKING_SIGNATURE: &str = "x-omgui-host-omp-thinking-signature";
 const COMMAND_OUTPUT: &str = "command_output";
 /// The native task tool whose structured feed carries run results; other tools'
 /// outputs are never parsed as run envelopes.
@@ -58,29 +61,83 @@ pub struct Reply {
     pub steer: Option<String>,
 }
 
+#[derive(Debug)]
+struct TextBlock {
+    message: Option<Arc<str>>,
+    index: u32,
+    node: NodeId,
+}
+
+// OMP identifies user-facing narration only after the provider signs the block.
+// Change the existing row for display, retaining its native form for replay.
+fn present_narration(w: &DomWriter, node: NodeId, block: &Json) -> Result<()> {
+    if block["type"] != "thinking" || block["narration"] != true { return Ok(()) }
+    if let Some(signature) = block["thinkingSignature"].as_str() {
+        w.set(node, X_THINKING_SIGNATURE, signature)?;
+    }
+    w.set(node, X_NARRATION, true)?;
+    w.set(node, attr::KIND, MessageKind::Text)
+}
+
 #[derive(Debug, Default)]
 struct Open {
     primary: Option<String>,
     children: u32,
     echo: bool,
     calls: HashMap<String, NodeId>,
-    /// Tool name recorded per live call id, so end/update events can tell the
-    /// native task tool's structured feed apart from unrelated tool results.
-    tools: HashMap<String, String>,
-    pending_calls: HashSet<NodeId>,
-    messages: HashMap<String, NodeId>,
-    jobs: HashMap<String, NodeId>,
+    /// Keep the call identity after completion for late task results and subagent links.
+    tools: BTreeMap<NodeId, ToolCall>,
+    tool_blocks: HashMap<u32, NodeId>,
+    /// Usage belongs to the last inserted block even after its stream has ended.
+    last_block: HashMap<Arc<str>, NodeId>,
+    last_anonymous: Option<NodeId>,
     decisions: HashMap<String, NodeId>,
     requests: HashMap<NodeId, UiRequest>,
-    blocks: HashMap<u32, String>,
-    tool_blocks: HashMap<u32, String>,
-    text: HashMap<String, String>,
-    inputs: HashMap<String, ToolInput>,
-    closed: HashSet<NodeId>,
+    blocks: Vec<TextBlock>,
+    /// A message_end can precede the final delta or corrected text_end. These
+    /// blocks still accept content but no longer participate in settlement.
+    late_blocks: Vec<TextBlock>,
     typed: Option<String>,
 }
 
 impl Open {
+    fn tool_mut(&mut self, id: &str) -> Option<(NodeId, &mut ToolCall)> {
+        let call = *self.calls.get(id)?;
+        Some((call, self.tools.get_mut(&call)?))
+    }
+
+    fn text_block(&mut self, w: &DomWriter, message: Option<&str>, current: Option<&str>, index: u32) -> Result<Option<(&mut Vec<TextBlock>, usize)>> {
+        let find = |blocks: &[TextBlock]| {
+            let exact = message.or(current).and_then(|id| blocks.iter().rposition(|b| b.index == index && b.message.as_deref() == Some(id)));
+            // An untagged continuation can follow a user echo that changed current_message.
+            exact.or_else(|| if message.is_none() { blocks.iter().rposition(|b| b.index == index) } else { None })
+        };
+        if let Some(i) = find(&self.blocks) { return Ok(Some((&mut self.blocks, i))); }
+        if let Some(i) = find(&self.late_blocks) { return Ok(Some((&mut self.late_blocks, i))); }
+        // The first ID may arrive on a delta or end. Prefer an exact match above,
+        // even a late one, before assigning the anonymous slot at this index.
+        let Some(id) = message else { return Ok(None) };
+        let Some((blocks, i)) = [&mut self.blocks, &mut self.late_blocks].into_iter().find_map(|blocks| {
+            let i = blocks.iter().position(|b| b.index == index && b.message.is_none())?;
+            Some((blocks, i))
+        }) else { return Ok(None) };
+        let block = &mut blocks[i];
+        w.set(block.node, attr::ID, id)?;
+        let id = Arc::<str>::from(id);
+        block.message = Some(id.clone());
+        if self.last_anonymous == Some(block.node) { self.last_anonymous = None; }
+        self.last_block.entry(id).and_modify(|last| *last = (*last).max(block.node)).or_insert(block.node);
+        Ok(Some((blocks, i)))
+    }
+
+    fn settle_blocks(&mut self, w: &DomWriter, status: MessageStatus) -> Result<()> {
+        for block in self.blocks.drain(..) {
+            w.set(block.node, attr::STATUS, status)?;
+        }
+        self.late_blocks.clear();
+        Ok(())
+    }
+
     fn insert(&mut self, w: &DomWriter, turn: Option<NodeId>, draft: Draft) -> Result<NodeId> {
         let direct = matches!(&draft, Draft::Insert { parent, .. } if Some(*parent) == turn);
         let node = w.commit(draft)?;
@@ -92,12 +149,53 @@ impl Open {
 }
 
 #[derive(Debug)]
+struct ToolCall {
+    name: String,
+    status: CallStatus,
+    job: Option<NodeId>,
+    input: Option<ToolInput>,
+}
+
+impl ToolCall {
+    fn live(&self) -> bool {
+        matches!(self.status, CallStatus::Pending | CallStatus::Running)
+    }
+
+    fn snapshot(&mut self, w: &DomWriter, call: NodeId, args: &Json) -> Result<()> {
+        let text = args.to_string();
+        if let Some(input) = &mut self.input {
+            if input.raw {
+                w.set(input.node, attr::FORMAT, "json")?;
+                input.raw = false;
+            }
+            if input.snapshot.as_ref() != Some(&text) {
+                w.set_text(input.node, text.as_str())?;
+                input.snapshot = Some(text);
+            }
+        } else {
+            let node = w.insert(call, K::Input, [(attr::FORMAT, "json")], text.as_str())?;
+            self.input = Some(ToolInput { node, snapshot: Some(text), raw: false });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
 struct ToolInput {
     node: NodeId,
     // Absent while the model is still emitting wire fragments. Execution and
     // toolcall_end provide complete snapshots, not fragments to append.
     snapshot: Option<String>,
     raw: bool,
+}
+
+/// Lifecycle closes require an unambiguous run consistent with supplied evidence. Progress and task
+/// results may enrich settled runs; only live reports can break ties by recency.
+#[derive(Clone, Copy)]
+enum RunReport {
+    Lifecycle,
+    Progress { live: bool },
+    Task { live: bool },
 }
 
 #[derive(Debug)]
@@ -114,7 +212,7 @@ struct SubagentJob {
     session: Option<String>,
     details: RunDetails,
     /// Last encoded RUN_DETAILS written, so identical ticks journal nothing.
-    last_encoded: Option<String>,
+    last_encoded: String,
     /// Last progress values written to the job attrs, so ticks only patch changes;
     /// `None` marks a cleared attribute (no sentinel values).
     shown: Vec<(&'static str, Option<Value>)>,
@@ -273,7 +371,7 @@ impl Mapper {
         self.queued.clear();
         // The turn end below cancels these without a reason; a card must still say why it can no
         // longer be answered. Answered and interrupted requests are no longer open here.
-        for decision in self.open.requests.keys().copied().collect::<Vec<_>>() {
+        for &decision in self.open.requests.keys() {
             w.set(decision, attr::REASON, STOPPED)?;
         }
         let turn = self.finish(w, TurnStatus::Cancelled);
@@ -283,12 +381,10 @@ impl Mapper {
 
     fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
         for job in self.subagents.values_mut().flat_map(|v| v.iter_mut()).filter(|job| job.status == JobStatus::Running) {
-            job.status = JobStatus::Cancelled;
-            set_job_attr(w, job, attr::STATUS, Some(JobStatus::Cancelled.into()))?;
-            set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
-            merge_details(job, RunDetails::default(), true, |_| {});
-            persist_details(w, job)?;
-            sync_current_tool(w, job)?;
+            job.apply(w, RunReport::Lifecycle, AgentRunUpdate {
+                status: Some(JobStatus::Cancelled),
+                ..AgentRunUpdate::default()
+            })?;
         }
         Ok(())
     }
@@ -353,11 +449,6 @@ impl Mapper {
         self.current_message = None;
     }
 
-    fn close(&mut self, w: &DomWriter, node: NodeId, status: impl Into<Value>) -> Result<()> {
-        self.open.closed.insert(node);
-        w.set(node, attr::STATUS, status)
-    }
-
     fn open_turn(&mut self, w: &DomWriter, local_output: bool) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
         let turn = self.ledger.begin_with(w, None)?;
@@ -400,7 +491,7 @@ impl Mapper {
         // Tool end/update operate on a call/job that already owns its turn; only start
         // (and ordinary message events) may need to open one. Late structured results
         // must never synthesize a blank turn.
-        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. });
+        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. });
         // Unidentified command output must not consume a previously queued steer.
         if needs_turn {
             self.ensure_turn(w)?;
@@ -522,45 +613,61 @@ impl Mapper {
     }
 
     fn message_end(&mut self, w: &DomWriter, message: &Json, message_id: Option<&str>) -> Result<()> {
-        let prefix = format!("{}:", message_id.or(self.current_message.as_deref()).unwrap_or(""));
+        let id = message_id.or(self.current_message.as_deref());
+        let assistant = message["role"] == "assistant";
+        if id.is_none() && !assistant { return Ok(()) }
         let status = match message["stopReason"].as_str() {
             Some("aborted") => MessageStatus::Cancelled,
             Some("error") => MessageStatus::Error,
             _ => MessageStatus::Done,
         };
-        let blocks: Vec<NodeId> = self.open.messages.iter().filter(|(key, _)| key.starts_with(&prefix)).map(|(_, id)| *id).collect();
-        for id in blocks.iter().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>() {
-            self.close(w, id, status)?;
-        }
-        if message["role"] == "assistant" {
-            self.current_message = None;
-            if let (Some(target), Some(attrs)) = (blocks.into_iter().max().or(self.turn()), usage(message)) {
-                self.insert(w, target, K::Usage, attrs, "")?;
+        for i in (0..self.open.blocks.len()).rev() {
+            if self.open.blocks[i].message.as_deref() == id {
+                let block = self.open.blocks.remove(i);
+                if assistant && let Some(content) = message["content"].get(block.index as usize) {
+                    present_narration(w, block.node, content)?;
+                }
+                w.set(block.node, attr::STATUS, status)?;
+                self.open.late_blocks.push(block);
             }
         }
+        if assistant {
+            let anonymous = if id.is_none() { self.open.last_anonymous.take() } else { None };
+            if let Some(attrs) = usage(message)
+                && let Some(target) = id.and_then(|id| self.open.last_block.get(id).copied()).or(anonymous).or(self.turn())
+            {
+                self.insert(w, target, K::Usage, attrs, "")?;
+            }
+            self.current_message = None;
+        }
         Ok(())
+    }
+
+    fn insert_call(&mut self, w: &DomWriter, turn: NodeId, id: &str, tool: &str, intent: Option<&str>, started: Option<i64>) -> Result<NodeId> {
+        let status = if started.is_some() { CallStatus::Running } else { CallStatus::Pending };
+        let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, status.into())];
+        attrs.extend(started.map(|t| (attr::STARTED, t.into())));
+        attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
+        let call = self.insert(w, turn, K::Call, attrs, "")?;
+        self.open.calls.insert(id.to_owned(), call);
+        self.open.tools.insert(call, ToolCall { name: tool.to_owned(), status, job: None, input: None });
+        Ok(call)
     }
 
     fn tool_start(&mut self, w: &DomWriter, id: &str, tool: &str, args: Option<&Json>, intent: Option<&str>) -> Result<()> {
         let turn = self.ensure_turn(w)?;
         let started = w.now();
-        let existing = self.open.calls.get(id).copied();
-        let call = if let Some(call) = existing {
-            if !self.open.pending_calls.remove(&call) { return Ok(()) }
-            if self.open.tools[id] != tool {
+        let call = if let Some((call, state)) = self.open.tool_mut(id) {
+            if state.status != CallStatus::Pending { return Ok(()) }
+            if state.name != tool {
                 w.set(call, attr::TOOL, tool)?;
-                self.open.tools.insert(id.to_owned(), tool.to_owned());
+                tool.clone_into(&mut state.name);
             }
             if let Some(intent) = intent { w.set(call, attr::TITLE, intent)?; }
             w.set(call, attr::STARTED, started)?;
             call
         } else {
-            let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
-            attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
-            let call = self.insert(w, turn, K::Call, attrs, "")?;
-            self.open.calls.insert(id.to_owned(), call);
-            self.open.tools.insert(id.to_owned(), tool.to_owned());
-            call
+            self.insert_call(w, turn, id, tool, intent, Some(started))?
         };
         // A run may first be seen via lifecycle/progress before its parent call starts;
         // bind it to the resolved call node now, unless its generation contradicts the
@@ -571,66 +678,42 @@ impl Mapper {
                 w.set(job.node, attr::CALL, call)?;
             }
         }
-        if shell_tool(tool) {
+        let job = if shell_tool(tool) {
             let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, started.into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
-            let node = self.insert(w, turn, K::Job, attrs, "")?;
-            self.open.jobs.insert(id.to_owned(), node);
-        }
-        if let Some(args) = args { self.tool_input(w, id, call, args)?; }
-        if existing.is_some() { w.set(call, attr::STATUS, CallStatus::Running)?; }
-        Ok(())
-    }
-
-    fn tool_input(&mut self, w: &DomWriter, id: &str, call: NodeId, args: &Json) -> Result<()> {
-        let text = args.to_string();
-        if let Some(input) = self.open.inputs.get_mut(id) {
-            if input.raw {
-                w.set(input.node, attr::FORMAT, "json")?;
-                input.raw = false;
-            }
-            if input.snapshot.as_ref() != Some(&text) {
-                w.set_text(input.node, text.as_str())?;
-                input.snapshot = Some(text);
-            }
-        } else {
-            let node = w.insert(call, K::Input, [(attr::FORMAT, "json")], text.as_str())?;
-            self.open.inputs.insert(id.to_owned(), ToolInput { node, snapshot: Some(text), raw: false });
+            Some(self.insert(w, turn, K::Job, attrs, "")?)
+        } else { None };
+        let state = self.open.tools.get_mut(&call).unwrap();
+        state.job = job;
+        if let Some(args) = args { state.snapshot(w, call, args)?; }
+        if state.status == CallStatus::Pending {
+            state.status = CallStatus::Running;
+            w.set(call, attr::STATUS, state.status)?;
         }
         Ok(())
     }
 
     fn tool_update(&mut self, w: &DomWriter, id: &str, args: Option<&Json>, partial: Option<&Json>) -> Result<()> {
-        if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
-            if let Some(args) = args { self.tool_input(w, id, call, args)?; }
-            if let Some(result) = partial {
-                if let Some(job) = self.open.jobs.get(id) {
-                    if let Some(text) = partial_tool_text(result) { w.set_text(*job, text)?; }
-                } else if let Some(tool) = self.open.tools.get(id).filter(|tool| file_preview_tool(tool)) {
-                    if let Some(text) = edit_diff(tool, result).map(str::to_owned).or_else(|| partial_tool_text(result)) {
-                        w.set_text(call, text)?;
-                    }
-                }
-            }
-        }
-        // Only the native task tool streams structured run feeds; unrelated tools (shell,
-        // file edits, …) must not be parsed as run results, and a ghost call id has no
-        // registered tool name at all. Consume only finalized runs so live progress and
-        // transcript text are left alone.
-        if self.open.tools.get(id).map(String::as_str) == Some(TASK_TOOL) {
-            if let Some(partial) = partial {
-                for run in task_run_results(partial).into_iter().filter(|run| run.update.status.is_some_and(|s| s != JobStatus::Running) || run.update.details.result.is_some()) {
-                    self.apply_run_result(w, &run, Some(id))?;
-                }
-            }
+        let Some((call, tool)) = self.open.tool_mut(id) else { return Ok(()) };
+        if tool.live() && let Some(args) = args { tool.snapshot(w, call, args)?; }
+        let Some(result) = partial else { return Ok(()) };
+        if tool.name == TASK_TOOL { return self.task_results(w, id, result, true); }
+        if !tool.live() { return Ok(()) }
+        if let Some(job) = tool.job {
+            if let Some(text) = partial_tool_text(result) { w.set_text(job, text)?; }
+        } else if file_preview_tool(&tool.name)
+            && let Some(text) = edit_diff(&tool.name, result).map(str::to_owned).or_else(|| partial_tool_text(result))
+        {
+            w.set_text(call, text)?;
         }
         Ok(())
     }
 
     fn tool_stream_update(&self, w: &DomWriter, id: &str, update: Option<&Json>) -> Result<()> {
-        let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) else { return Ok(()) };
-        if self.open.tools[id] != "edit" { return Ok(()) }
+        let Some(&call) = self.open.calls.get(id) else { return Ok(()) };
+        let tool = &self.open.tools[&call];
+        if !tool.live() || tool.name != "edit" { return Ok(()) }
         let Some(files) = update.and_then(|update| update["files"].as_array()) else { return Ok(()) };
         let mut text = String::new();
         for file in files {
@@ -643,17 +726,17 @@ impl Mapper {
     }
 
     fn tool_end(&mut self, w: &DomWriter, id: &str, result: Option<&Json>, is_error: bool) -> Result<()> {
-        let ended = w.now();
-        for node in [self.open.calls.get(id), self.open.jobs.get(id)].into_iter().flatten().filter(|node| !self.open.closed.contains(*node)) {
-            w.set(*node, attr::ENDED, ended)?;
-        }
-        if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
-            let mut attrs = vec![(attr::IS_ERROR, Value::from(is_error))];
-            if let Some(diff) = result.and_then(|result| edit_diff(&self.open.tools[id], result)).filter(|_| !is_error) {
-                attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
-            }
+        let Some((call, tool)) = self.open.tool_mut(id) else { return Ok(()) };
+        if tool.live() {
+            let ended = w.now();
+            w.set(call, attr::ENDED, ended)?;
+            if let Some(job) = tool.job { w.set(job, attr::ENDED, ended)?; }
             if let Some(result) = result {
-                if self.open.tools[id] == "bash" && let Some(spill) = omp_bash_spill(result) {
+                let mut attrs = vec![(attr::IS_ERROR, Value::from(is_error))];
+                if !is_error && let Some(diff) = edit_diff(&tool.name, result) {
+                    attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
+                }
+                if tool.name == "bash" && let Some(spill) = omp_bash_spill(result) {
                     let marker = if spill.is_empty() || self.native_output_scope.is_empty() {
                         String::new()
                     } else {
@@ -663,24 +746,17 @@ impl Mapper {
                 }
                 w.insert(call, K::Result, attrs, tool_text(result))?;
             }
-            self.open.pending_calls.remove(&call);
-            self.close(w, call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
-        }
-        if let Some(job) = self.open.jobs.get(id).copied().filter(|job| !self.open.closed.contains(job)) {
-            self.close(w, job, if is_error { JobStatus::Error } else { JobStatus::Done })?;
-        }
-        // Structured results belong to the native task tool only; anything else is an
-        // unrelated tool payload and must not enrich runs.
-        if self.open.tools.get(id).map(String::as_str) == Some(TASK_TOOL) {
-            if let Some(result) = result {
-                for run in task_run_results(result) {
-                    self.apply_run_result(w, &run, Some(id))?;
-                }
+            tool.status = if is_error { CallStatus::Error } else { CallStatus::Done };
+            w.set(call, attr::STATUS, tool.status)?;
+            // Release completed arguments; a fragment-only stream can still receive late deltas.
+            tool.input.take_if(|input| input.snapshot.is_some());
+            if let Some(job) = tool.job {
+                w.set(job, attr::STATUS, if is_error { JobStatus::Error } else { JobStatus::Done })?;
             }
         }
-        if self.open.tools.get(id).map(String::as_str) == Some("todo")
-            && let Some(todos) = result.and_then(|result| todo::tool_snapshot(result, is_error))
-        {
+        let Some(result) = result else { return Ok(()) };
+        if tool.name == TASK_TOOL { return self.task_results(w, id, result, false); }
+        if tool.name == "todo" && let Some(todos) = todo::tool_snapshot(result, is_error) {
             let root = self.session();
             self.todos.replace(w, root, todos)?;
         }
@@ -740,56 +816,56 @@ impl Mapper {
     }
 
     fn assistant(&mut self, w: &DomWriter, event: &AssistantEvent, message_id: Option<&str>) -> Result<()> {
-        let prefix = message_id.or(self.current_message.as_deref()).unwrap_or("assistant").to_owned();
         match event {
             AssistantEvent::TextStart { content_index } | AssistantEvent::ThinkingStart { content_index } => {
-                if self.open.blocks.contains_key(content_index) {
+                let id = message_id.or(self.current_message.as_deref());
+                if self.open.blocks.iter().any(|b| b.index == *content_index && b.message.as_deref() == id) {
                     return Ok(());
                 }
-                let key = format!("{prefix}:{content_index}");
-                self.open.blocks.insert(*content_index, key.clone());
+                // A restart supersedes the previous generation, including its pending correction.
+                self.open.late_blocks.retain(|b| b.index != *content_index || b.message.as_deref() != id);
+                let id = id.map(Arc::<str>::from);
                 let kind = if matches!(event, AssistantEvent::ThinkingStart { .. }) { MessageKind::Thinking } else { MessageKind::Text };
                 let turn = self.ensure_turn(w)?;
-                let attrs = [(attr::ROLE, "assistant"), (attr::KIND, kind.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::ID, prefix.as_str())];
+                let attrs = [(attr::ROLE, "assistant"), (attr::KIND, kind.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::ID, id.as_deref().unwrap_or("assistant"))];
                 let node = self.insert(w, turn, K::Message, attrs, "")?;
-                self.open.messages.insert(key, node);
+                if let Some(id) = &id {
+                    self.open.last_block.insert(id.clone(), node);
+                } else {
+                    self.open.last_anonymous = Some(node);
+                }
+                self.open.blocks.push(TextBlock { message: id, index: *content_index, node });
             }
             AssistantEvent::TextDelta { content_index, delta } | AssistantEvent::ThinkingDelta { content_index, delta } => {
-                let Some(key) = self.open.blocks.get(content_index) else { return Ok(()) };
-                self.open.text.entry(key.clone()).or_default().push_str(delta);
-                if let Some(node) = self.open.messages.get(key) {
-                    w.append(*node, delta.as_str())?;
-                }
+                let Some((blocks, i)) = self.open.text_block(w, message_id, self.current_message.as_deref(), *content_index)? else { return Ok(()) };
+                w.append(blocks[i].node, delta.as_str())?;
             }
-            AssistantEvent::TextEnd { content_index, content } | AssistantEvent::ThinkingEnd { content_index, content } => {
-                let Some(key) = self.open.blocks.remove(content_index) else { return Ok(()) };
-                let old = self.open.text.remove(&key).unwrap_or_default();
-                let Some(node) = self.open.messages.get(&key).copied() else { return Ok(()) };
-                if old != *content {
-                    w.set(node, TEXT, content.as_str())?;
+            AssistantEvent::TextEnd { content_index, content } | AssistantEvent::ThinkingEnd { content_index, content, .. } => {
+                let Some((blocks, i)) = self.open.text_block(w, message_id, self.current_message.as_deref(), *content_index)? else { return Ok(()) };
+                let block = blocks.remove(i);
+                w.reconcile_text(block.node, TextUpdate::Final(content.as_str().into()))?;
+                if let AssistantEvent::ThinkingEnd { block: meta, partial, .. } = event
+                    && let Some(meta) = meta.as_ref().or_else(|| partial.as_ref()?.get("content")?.get(*content_index as usize))
+                {
+                    present_narration(w, block.node, meta)?;
                 }
-                self.close(w, node, MessageStatus::Done)?;
+                w.set(block.node, attr::STATUS, MessageStatus::Done)?;
             }
             AssistantEvent::ToolcallStart { content_index, block, partial } => {
-                let block = block.as_ref().or_else(|| partial.as_ref().and_then(|p| p["content"].get(*content_index as usize)));
-                let Some((id, tool)) = block.and_then(|b| Some((b["id"].as_str()?, b["name"].as_str()?))) else { return Ok(()) };
+                let Some(block) = block.as_ref().or_else(|| partial.as_ref().and_then(|p| p["content"].get(*content_index as usize))) else { return Ok(()) };
+                let (Some(id), Some(tool)) = (block["id"].as_str(), block["name"].as_str()) else { return Ok(()) };
                 if !(shell_tool(tool) || file_preview_tool(tool)) || self.open.calls.contains_key(id) { return Ok(()) }
                 let turn = self.ensure_turn(w)?;
-                let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Pending.into())];
-                attrs.extend(block.and_then(|b| b["intent"].as_str()).map(|intent| (attr::TITLE, Value::from(intent))));
-                let call = self.insert(w, turn, K::Call, attrs, "")?;
+                let call = self.insert_call(w, turn, id, tool, block["intent"].as_str(), None)?;
                 // The wire delta is literal for custom-format tools, JSON text otherwise.
-                let raw = block.is_some_and(|b| b["customWireName"].is_string());
+                let raw = block["customWireName"].is_string();
                 let node = w.insert(call, K::Input, [(attr::FORMAT, if raw { "text" } else { "json" })], "")?;
-                self.open.calls.insert(id.to_owned(), call);
-                self.open.tools.insert(id.to_owned(), tool.to_owned());
-                self.open.pending_calls.insert(call);
-                self.open.inputs.insert(id.to_owned(), ToolInput { node, snapshot: None, raw });
-                self.open.tool_blocks.insert(*content_index, id.to_owned());
+                self.open.tools.get_mut(&call).unwrap().input = Some(ToolInput { node, snapshot: None, raw });
+                self.open.tool_blocks.insert(*content_index, call);
             }
             AssistantEvent::ToolcallDelta { content_index, delta } => {
                 if !delta.is_empty()
-                    && let Some(input) = self.open.tool_blocks.get(content_index).and_then(|id| self.open.inputs.get(id))
+                    && let Some(input) = self.open.tool_blocks.get(content_index).and_then(|call| self.open.tools[call].input.as_ref())
                     && input.snapshot.is_none()
                 {
                     w.append(input.node, delta.as_str())?;
@@ -798,20 +874,17 @@ impl Mapper {
             AssistantEvent::ToolcallEnd { content_index, tool_call } => {
                 self.open.tool_blocks.remove(content_index);
                 if let Some(id) = tool_call["id"].as_str()
-                    && let Some(call) = self.open.calls.get(id).copied()
-                    && self.open.pending_calls.contains(&call)
+                    && let Some((call, tool)) = self.open.tool_mut(id)
+                    && tool.status == CallStatus::Pending
                     && let Some(args) = tool_call.get("arguments")
                 {
-                    self.tool_input(w, id, call, args)?;
+                    tool.snapshot(w, call, args)?;
                 }
             }
             AssistantEvent::Done | AssistantEvent::Error => {
                 let status = if matches!(event, AssistantEvent::Error) { MessageStatus::Error } else { MessageStatus::Done };
-                self.open.blocks.clear();
                 self.open.tool_blocks.clear();
-                for id in self.open.messages.values().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>() {
-                    self.close(w, id, status)?;
-                }
+                self.open.settle_blocks(w, status)?;
             }
             AssistantEvent::Other => {}
         }
@@ -819,167 +892,65 @@ impl Mapper {
     }
 
     fn subagent(&mut self, w: &DomWriter, l: &SubagentLifecycle) -> Result<()> {
-        let status = match l.status {
-            SubagentStatus::Started => JobStatus::Running,
-            SubagentStatus::Completed => JobStatus::Done,
-            SubagentStatus::Failed => JobStatus::Error,
-            SubagentStatus::Aborted => JobStatus::Cancelled,
-        };
-        let owner = l.parent_tool_call_id.clone().unwrap_or_else(|| l.id.clone());
-        enum Action { Ignore, Close(usize), Create }
-        let action = {
-            let jobs = self.subagents.get(&l.id);
-            match jobs {
-                None => Action::Create,
-                Some(jobs) if status == JobStatus::Running => {
-                    // An explicit start after settlement opens a new card; a start that
-                    // matches a live run of the same owner is a duplicate of that run.
-                    if jobs.iter().any(|j| j.status == JobStatus::Running && j.owner == owner) { Action::Ignore } else { Action::Create }
-                }
-                Some(jobs) => {
-                    // Terminal lifecycle: close only an unambiguous current run. The report's
-                    // call/owner/transcript/batch evidence must point at it; a foreign parent
-                    // call, a report whose transcript matches no running run, or several tied
-                    // candidates are ignored (prefer safety over guessing).
-                    if let Some(c) = l.parent_tool_call_id.as_deref() {
-                        if self.open.calls.get(c).is_none() && !jobs.iter().any(|j| j.owner == c) {
-                            return Ok(());
-                        }
-                    }
-                    let call = l.parent_tool_call_id.as_deref().and_then(|c| self.open.calls.get(c).copied());
-                    let call_id = l.parent_tool_call_id.as_deref();
-                    let transcript = l.session_file.as_deref().filter(|s| !s.trim().is_empty());
-                    let transcript_matches = transcript.is_none_or(|file| jobs.iter().any(|j| j.status == JobStatus::Running && j.session.as_deref() == Some(file)));
-                    let call_matches = call.is_none_or(|c| jobs.iter().any(|j| j.status == JobStatus::Running && (j.call == Some(c) || call_id == Some(j.owner.as_str()))));
-                    if !transcript_matches || !call_matches { return Ok(()); }
-                    let mut best: Vec<usize> = Vec::new();
-                    let mut best_score = 0i32;
-                    for (i, j) in jobs.iter().enumerate() {
-                        if j.status != JobStatus::Running { continue; }
-                        let mut score = 0i32;
-                        if let Some(c) = call { if j.call == Some(c) { score += 2; } }
-                        if let Some(c) = call_id { if j.owner == c { score += 2; } }
-                        if let Some(file) = transcript { if j.session.as_deref() == Some(file) { score += 1; } }
-                        if let Some(k) = l.index { if j.details.index == Some(k) { score += 1; } }
-                        match score.cmp(&best_score) {
-                            std::cmp::Ordering::Greater => { best.clear(); best.push(i); best_score = score; }
-                            std::cmp::Ordering::Equal => best.push(i),
-                            std::cmp::Ordering::Less => {}
-                        }
-                    }
-                    let has_evidence = call_id.is_some() || transcript.is_some() || l.index.is_some();
-                    if best.len() == 1 && (best_score > 0 || !has_evidence) { Action::Close(best[0]) } else { Action::Ignore }
-                }
+        let update = l.snapshot();
+        let status = update.status.expect("lifecycle status");
+        let call_id = l.parent_tool_call_id.as_deref();
+        let session = l.session_file.as_deref();
+        if status == JobStatus::Running {
+            // A start after settlement opens a new card; a live duplicate does not.
+            let owner = call_id.unwrap_or(&l.id);
+            if self.subagents.get(&l.id).is_some_and(|jobs| jobs.iter().any(|job| job.status == JobStatus::Running && job.owner == owner)) {
+                return Ok(());
             }
-        };
-        match action {
-            Action::Ignore => Ok(()),
-            Action::Close(i) => {
-                let job = &mut self.subagents.get_mut(&l.id).expect("selected job")[i];
-                job.status = status;
-                set_job_attr(w, job, attr::STATUS, Some(status.into()))?;
-                set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
-                merge_details(job, l.snapshot().details, true, |_| {});
-                persist_details(w, job)?;
-                sync_current_tool(w, job)
+            // A start can be the first frame of a turn on older omp versions.
+            self.ensure_turn(w)?;
+        } else if self.subagents.contains_key(&l.id) {
+            if let Some(job) = self.select_job(w, &l.id, call_id, l.index, session, RunReport::Lifecycle)? {
+                job.apply(w, RunReport::Lifecycle, update)?;
             }
-            Action::Create => {
-                // A start can be the first frame of a turn on older omp versions.
-                if status == JobStatus::Running { self.ensure_turn(w)?; }
-                let mut details = l.snapshot().details;
-                details.pending = None;
-                self.create_subagent_job(w, &l.id, &l.agent, status, owner, l.parent_tool_call_id.as_deref(), l.session_file.as_deref(), details)
-            }
+            return Ok(());
         }
+        self.create_subagent_job(w, &l.id, &l.agent, status, call_id, session, update.details).map(drop)
     }
 
-    fn subagent_progress(&mut self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
-        let Some(id) = update.id() else { return Ok(()) };
-        let owner = update.parent_tool_call_id.clone().unwrap_or_else(|| id.to_owned());
-        let live = update.progress["status"].as_str().is_none_or(|s| matches!(s, "pending" | "running"));
-        let mut idx = self.select_job(id, update.parent_tool_call_id.as_deref(), update.index, update.session_file.as_deref(), true, live);
-        if idx.is_none() && !self.subagents.contains_key(id) && let Some(agent) = update.agent.as_deref() {
-            // A run first seen via progress (e.g. workpool) opens from envelope identity.
-            // Never open a second row for an id that is already known, even when the
-            // report's owner does not match any existing run.
-            let snap = update.snapshot();
-            let status = snap.status.unwrap_or(JobStatus::Running);
-            let mut details = snap.details;
-            details.pending = None;
-            self.create_subagent_job(w, id, agent, status, owner, update.parent_tool_call_id.as_deref(), update.session_file.as_deref(), details)?;
-            idx = self.select_job(id, update.parent_tool_call_id.as_deref(), update.index, update.session_file.as_deref(), true, live);
+    fn subagent_progress(&mut self, w: &DomWriter, progress: &SubagentProgress) -> Result<()> {
+        let Some(id) = progress.id() else { return Ok(()) };
+        let call_id = progress.parent_tool_call_id.as_deref();
+        let session = progress.session_file.as_deref();
+        if !self.subagents.contains_key(id) {
+            // Workpool can first appear in progress. Keep the initial journal snapshot
+            // separate from its pending/usage patch, without parsing or matching it twice.
+            let Some(agent) = progress.agent.as_deref() else { return Ok(()) };
+            let mut update = progress.snapshot();
+            let status = update.status.unwrap_or(JobStatus::Running);
+            let pending = update.details.pending.take();
+            let job = self.create_subagent_job(w, id, agent, status, call_id, session, take(&mut update.details))?;
+            job.details.pending = pending;
+            return job.publish(w, update, pending.is_some(), status != JobStatus::Running);
         }
-        let Some(idx) = idx else { return Ok(()) };
-        let call = update.parent_tool_call_id.as_deref().and_then(|c| self.open.calls.get(c).copied());
-        let session = update.session_file.as_deref().filter(|s| !s.trim().is_empty());
-        let job = &mut self.subagents.get_mut(id).expect("selected job")[idx];
-        // A conflicting batch index means this report belongs to a different instance of
-        // the id; never let it rewrite an established position.
-        if let (Some(reported), Some(stored)) = (update.index, job.details.index) {
-            if reported != stored { return Ok(()); }
+        let report = RunReport::Progress { live: progress.is_live() };
+        if let Some(job) = self.select_job(w, id, call_id, progress.index, session, report)? {
+            job.apply(w, report, progress.snapshot())?;
         }
-        // Persist links learned later: the resolved DOM call node and the host-only
-        // transcript path, so future reports match on them.
-        if let Some(call) = call {
-            if job.call != Some(call) {
-                job.call = Some(call);
-                w.set(job.node, attr::CALL, call)?;
+        Ok(())
+    }
+
+    fn task_results(&mut self, w: &DomWriter, call_id: &str, result: &Json, partial: bool) -> Result<()> {
+        // Leave live progress alone until a partial result has outcome evidence.
+        for (id, update) in task_run_results(result) {
+            let live = update.status.is_none_or(|s| s == JobStatus::Running);
+            if partial && live && update.details.result.is_none() { continue; }
+            let report = RunReport::Task { live };
+            if let Some(job) = self.select_job(w, id, Some(call_id), update.details.index, None, report)? {
+                job.apply(w, report, update)?;
             }
         }
-        if let Some(file) = session {
-            if job.session.as_deref() != Some(file) {
-                job.session = Some(file.to_owned());
-                w.set(job.node, native_attr::OMP_SESSION_FILE, file)?;
-            }
-        }
-        let snap = update.snapshot();
-        if job.status != JobStatus::Running {
-            // Late terminal progress may carry final totals, but only when it matches the
-            // settled status; it never revives the card or re-introduces live fields.
-            match snap.status {
-                Some(status) if status == job.status => {}
-                _ => return Ok(()),
-            }
-        } else if let Some(status) = snap.status {
-            if status != job.status {
-                job.status = status;
-                set_job_attr(w, job, attr::STATUS, Some(status.into()))?;
-                if status != JobStatus::Running {
-                    set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
-                }
-            }
-        }
-        let mut details = snap.details;
-        // Explicit JSON arrays replace recent activity even when emptied; omitted arrays keep
-        // the last known history (empty vectors in the normalizer are not "reported").
-        let explicit_output = update.progress.get("recentOutput").and_then(Json::as_array).map(|_| take(&mut details.recent_output));
-        let explicit_tools = update.progress.get("recentTools").and_then(Json::as_array).map(|_| take(&mut details.recent_tools));
-        let changed = merge_details(job, details, true, |merged| {
-            if let Some(output) = explicit_output { merged.recent_output = output; }
-            if let Some(tools) = explicit_tools { merged.recent_tools = tools; }
-        });
-        if let Some(model) = &snap.model {
-            set_job_attr(w, job, attr::MODEL, Some(model.clone().into()))?;
-        }
-        if let Some(tokens) = snap.context_tokens {
-            set_job_attr(w, job, attr::CONTEXT_TOKENS, Some(tokens.into()))?;
-        }
-        if let Some(window) = snap.context_window {
-            set_job_attr(w, job, attr::CONTEXT_WINDOW, Some(window.into()))?;
-        }
-        sync_current_tool(w, job)?;
-        let mut usage = snap.usage;
-        if let Some(duration) = snap.duration_ms {
-            usage.push((attr::DURATION_MS, duration.into()));
-        }
-        let usage_changed = patch_usage(w, job, usage, job.status != JobStatus::Running)?;
-        if changed || usage_changed { persist_details(w, job)?; }
         Ok(())
     }
 
     /// Create the DOM card for a run. The job sits in the open turn when there is one, else
     /// directly under the session, so late events never synthesize an unrelated empty turn.
-    fn create_subagent_job(&mut self, w: &DomWriter, id: &str, agent: &str, status: JobStatus, owner: String, call_id: Option<&str>, session_file: Option<&str>, details: RunDetails) -> Result<()> {
+    fn create_subagent_job(&mut self, w: &DomWriter, id: &str, agent: &str, status: JobStatus, call_id: Option<&str>, session_file: Option<&str>, details: RunDetails) -> Result<&mut SubagentJob> {
         let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, id.into()), (attr::AGENT, agent.into()), (attr::STARTED, w.now().into())];
         attrs.extend((status != JobStatus::Running).then(|| (attr::ENDED, w.now().into())));
         attrs.extend(details.description.as_deref().filter(|t| !t.trim().is_empty()).map(|t| (attr::TITLE, t.into())));
@@ -992,101 +963,71 @@ impl Mapper {
         let encoded = details.encode();
         w.set(node, attr::RUN_DETAILS, encoded.as_str())?;
         let turn = self.turn();
-        self.subagents.entry(id.to_owned()).or_default().push(SubagentJob { node, status, owner, turn, call, session, details, last_encoded: Some(encoded), shown: Vec::new(), usage: None, usage_shown: Vec::new(), delegates: HashMap::new() });
-        Ok(())
+        let owner = call_id.unwrap_or(id).to_owned();
+        let jobs = self.subagents.entry(id.to_owned()).or_default();
+        jobs.push(SubagentJob { node, status, owner, turn, call, session, details, last_encoded: encoded, shown: Vec::new(), usage: None, usage_shown: Vec::new(), delegates: HashMap::new() });
+        Ok(jobs.last_mut().expect("just inserted"))
     }
 
-    /// Match a report to its run. Candidates score on the borrowed owner evidence: the
-    /// resolved DOM call, the stable owner (call id), the host-only transcript path, and
-    /// the batch position. Exact disambiguators outrank unknown evidence; a report whose
-    /// parent call never started here and matches no owner is foreign and is dropped.
-    /// Settled runs match only when unique, so reused ids never claim another run's update.
-    fn select_job(&self, id: &str, call_id: Option<&str>, index: Option<i64>, session_file: Option<&str>, allow_terminal: bool, live: bool) -> Option<usize> {
-        let jobs = self.subagents.get(id)?;
-        if let Some(c) = call_id {
-            if self.open.calls.get(c).is_none() && !jobs.iter().any(|j| j.owner == c) {
-                return None;
+    /// Resolve identity before learning any new links. A foreign parent call, tied
+    /// best rank or contradictory batch position must not redirect an update.
+    fn select_job(&mut self, w: &DomWriter, id: &str, call_id: Option<&str>, index: Option<i64>,
+        session_file: Option<&str>, report: RunReport) -> Result<Option<&mut SubagentJob>> {
+        let turn = self.turn();
+        let call = call_id.and_then(|c| self.open.calls.get(c).copied());
+        let session = session_file.filter(|s| !s.trim().is_empty());
+        let Some(jobs) = self.subagents.get_mut(id) else { return Ok(None) };
+        if call.is_none() && call_id.is_some_and(|c| !jobs.iter().any(|job| job.owner == c)) {
+            return Ok(None);
+        }
+        let evidence = call_id.is_some() || session.is_some() || index.is_some();
+        let closing = matches!(report, RunReport::Lifecycle);
+        let live = matches!(report, RunReport::Progress { live: true } | RunReport::Task { live: true });
+        let mut call_seen = call.is_none();
+        let mut session_seen = session.is_none();
+        let mut best = None;
+        let mut selected = None;
+        for job in jobs {
+            let running = job.status == JobStatus::Running;
+            if closing && !running { continue; }
+            let same_call = call.is_some() && job.call == call;
+            let same_owner = call_id == Some(job.owner.as_str());
+            let same_session = session.is_some() && job.session.as_deref() == session;
+            let same_index = index.is_some() && job.details.index == index;
+            call_seen |= same_call || same_owner;
+            session_seen |= same_session;
+            let score = 2 * (u8::from(same_call) + u8::from(same_owner)) + u8::from(same_session) + u8::from(same_index);
+            if closing && evidence && score == 0 { continue; }
+            // Owner evidence outranks liveness, then the current turn, then activity.
+            // Neither turn nor recency can break a tie for an explicit lifecycle close.
+            let current = !closing && running && turn.is_some() && job.turn == turn;
+            let recent = if live && evidence && running { job.details.last_update_ms.unwrap_or(0) } else { 0 };
+            let rank = Some((score, running, current, recent));
+            match rank.cmp(&best) {
+                std::cmp::Ordering::Greater => {
+                    best = rank;
+                    selected = Some(job);
+                }
+                std::cmp::Ordering::Equal => selected = None,
+                std::cmp::Ordering::Less => {}
             }
         }
-        let call = call_id.and_then(|c| self.open.calls.get(c).copied());
-        let transcript = session_file.filter(|s| !s.trim().is_empty());
-        let evidence = call.is_some() || call_id.is_some() || transcript.is_some() || index.is_some();
-        let scored: Vec<(usize, i32)> = jobs.iter().enumerate().map(|(i, j)| {
-            let mut score = 0i32;
-            if let Some(c) = call { if j.call == Some(c) { score += 2; } }
-            if let Some(c) = call_id { if j.owner == c { score += 2; } }
-            if let Some(file) = transcript { if j.session.as_deref() == Some(file) { score += 1; } }
-            if let Some(k) = index { if j.details.index == Some(k) { score += 1; } }
-            (i, score)
-        }).collect();
-        let best = scored.iter().map(|(_, score)| *score).max().unwrap_or(0);
-        let candidates: Vec<usize> = scored.iter().filter(|(_, score)| *score == best).map(|(i, _)| *i).collect();
-        self.pick(jobs, &candidates, allow_terminal, evidence, live)
-    }
-
-    fn pick(&self, jobs: &[SubagentJob], candidates: &[usize], allow_terminal: bool, evidence: bool, live: bool) -> Option<usize> {
-        let running: Vec<usize> = candidates.iter().copied().filter(|&i| jobs[i].status == JobStatus::Running).collect();
-        if !running.is_empty() {
-            if running.len() == 1 { return Some(running[0]); }
-            let in_turn: Vec<usize> = self.turn().map(|turn| running.iter().copied().filter(|&i| jobs[i].turn == Some(turn)).collect()).unwrap_or_default();
-            if in_turn.len() == 1 { return Some(in_turn[0]); }
-            // Indistinguishable resumed ids (e.g. workpool reuse): prefer the most recent
-            // active run, but only on positive live progress with actual owner evidence;
-            // ambiguous closed reports are dropped instead of guessing.
-            let pool = if in_turn.len() > 1 { &in_turn } else { &running };
-            if live && evidence { return most_recent(jobs, pool); }
-            return None;
+        // A terminal lifecycle cannot teach us a transcript or call. Both must
+        // already be accounted for among the running candidates when supplied.
+        if closing { return Ok(selected.filter(|_| call_seen && session_seen)); }
+        let Some(job) = selected else { return Ok(None) };
+        if index.zip(job.details.index).is_some_and(|(reported, stored)| reported != stored) {
+            return Ok(None);
         }
-        (allow_terminal && candidates.len() == 1).then(|| candidates[0])
-    }
-
-    /// Apply a structured task result (real eval/workpool feed) to its run. Matched results may
-    /// enrich a settled card without changing its terminal lifecycle; a live run is closed only
-    /// when the update itself reports a terminal status.
-    fn apply_run_result(&mut self, w: &DomWriter, run: &TaskRunResult, call_id: Option<&str>) -> Result<()> {
-        let update = &run.update;
-        let terminal = update.status.is_some_and(|s| s != JobStatus::Running);
-        let Some(idx) = self.select_job(&run.id, call_id, run.index, None, true, !terminal) else { return Ok(()) };
-        let call = call_id.and_then(|c| self.open.calls.get(c).copied());
-        let job = &mut self.subagents.get_mut(&run.id).expect("selected job")[idx];
-        // A conflicting batch index means this result targets a different instance of the id.
-        if let (Some(reported), Some(stored)) = (run.index, job.details.index) {
-            if reported != stored { return Ok(()); }
+        if let Some(call) = call && job.call != Some(call) {
+            job.call = Some(call);
+            w.set(job.node, attr::CALL, call)?;
         }
-        if let Some(call) = call {
-            if job.call != Some(call) {
-                job.call = Some(call);
-                w.set(job.node, attr::CALL, call)?;
-            }
+        if let Some(file) = session && job.session.as_deref() != Some(file) {
+            job.session = Some(file.to_owned());
+            w.set(job.node, native_attr::OMP_SESSION_FILE, file)?;
         }
-        if terminal && job.status == JobStatus::Running {
-            job.status = update.status.expect("terminal status");
-            set_job_attr(w, job, attr::STATUS, Some(job.status.into()))?;
-            set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
-        }
-        if let Some(model) = &update.model {
-            set_job_attr(w, job, attr::MODEL, Some(model.clone().into()))?;
-        }
-        if let Some(tokens) = update.context_tokens {
-            set_job_attr(w, job, attr::CONTEXT_TOKENS, Some(tokens.into()))?;
-        }
-        if let Some(window) = update.context_window {
-            set_job_attr(w, job, attr::CONTEXT_WINDOW, Some(window.into()))?;
-        }
-        if let Some(code) = update.exit_code {
-            set_job_attr(w, job, attr::EXIT_CODE, Some(code.into()))?;
-        }
-        // Metadata-only results must leave live activity intact on a running job.
-        let settled = job.status != JobStatus::Running;
-        let changed = merge_details(job, update.details.clone(), settled, |_| {});
-        sync_current_tool(w, job)?;
-        let mut usage = update.usage.clone();
-        if let Some(duration) = update.duration_ms {
-            usage.push((attr::DURATION_MS, duration.into()));
-        }
-        let usage_changed = patch_usage(w, job, usage, true)?;
-        if changed || usage_changed { persist_details(w, job)?; }
-        Ok(())
+        Ok(Some(job))
     }
 
     fn ui(&mut self, w: &DomWriter, request: &UiRequest) -> Result<()> {
@@ -1191,9 +1132,8 @@ impl Mapper {
 
     fn approval_call(&self, title: &str) -> Option<NodeId> {
         let tool = title.strip_prefix("Allow tool: ")?;
-        let mut matching = self.open.calls.iter().filter_map(|(id, call)| {
-            (!self.open.closed.contains(call) && !self.open.pending_calls.contains(call)
-                && self.open.tools.get(id).is_some_and(|name| name == tool)).then_some(*call)
+        let mut matching = self.open.tools.iter().filter_map(|(&call, state)| {
+            (state.status == CallStatus::Running && state.name == tool).then_some(call)
         });
         let call = matching.next()?;
         matching.next().is_none().then_some(call)
@@ -1418,15 +1358,15 @@ impl Mapper {
         if let Some(id) = open.primary.take() {
             self.delivered.insert(id, DeliveredPrompt::Primary(turn));
         }
-        let still = |map: &HashMap<String, NodeId>| map.values().copied().filter(|id| !open.closed.contains(id)).collect::<Vec<_>>();
-        still(&open.messages).into_iter().try_for_each(|id| w.set(id, attr::STATUS, message))?;
+        open.settle_blocks(w, message)?;
         let (call_status, job_status) = if status == TurnStatus::Error {
             (CallStatus::Error, JobStatus::Error)
         } else {
             (CallStatus::Cancelled, JobStatus::Cancelled)
         };
-        still(&open.calls).into_iter().try_for_each(|id| w.close(id, call_status))?;
-        still(&open.jobs).into_iter().try_for_each(|id| w.close(id, job_status))?;
+        let live = open.tools.iter().filter(|(_, tool)| tool.live());
+        for (&call, _) in live.clone() { w.close(call, call_status)?; }
+        for job in live.filter_map(|(_, tool)| tool.job) { w.close(job, job_status)?; }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());
@@ -1499,22 +1439,17 @@ impl Mapper {
 }
 
 fn set_job_attr(w: &DomWriter, job: &mut SubagentJob, name: &'static str, value: Option<Value>) -> Result<()> {
-    match value {
-        None => {
-            // `None` in shown marks the attribute as cleared; no sentinel values needed.
-            if job.shown.iter().any(|(n, v)| *n == name && v.is_none()) { return Ok(()); }
-            job.shown.retain(|(n, _)| *n != name);
-            job.shown.push((name, None));
-            w.clear(job.node, name)
-        }
-        Some(value) => {
-            if job.shown.iter().any(|(n, v)| *n == name && v.as_ref() == Some(&value)) { return Ok(()); }
-            w.set(job.node, name, value.clone())?;
-            job.shown.retain(|(n, _)| *n != name);
-            job.shown.push((name, Some(value)));
-            Ok(())
-        }
+    let previous = job.shown.iter_mut().find(|(n, _)| *n == name);
+    if previous.as_ref().is_some_and(|entry| entry.1 == value) { return Ok(()) }
+    match &value {
+        Some(v) => w.set(job.node, name, v.clone())?,
+        None => w.clear(job.node, name)?,
     }
+    match previous {
+        Some(entry) => entry.1 = value,
+        None => job.shown.push((name, value)),
+    }
+    Ok(())
 }
 
 /// Sync the job's CURRENT_TOOL attribute with its typed current tool, clearing it when
@@ -1530,65 +1465,82 @@ fn persist_details(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
     }
     job.details.last_update_ms = Some(w.now());
     let encoded = job.details.encode();
-    if job.last_encoded.as_deref() != Some(encoded.as_str()) {
+    if job.last_encoded != encoded {
         w.set(job.node, attr::RUN_DETAILS, encoded.as_str())?;
-        job.last_encoded = Some(encoded);
+        job.last_encoded = encoded;
     }
     Ok(())
 }
 
 /// Write fresh usage attrs. Returns whether material (non-duration) usage was published;
 /// noninitial duration-only ticks are ignored so heartbeats journal nothing.
-fn patch_usage(w: &DomWriter, job: &mut SubagentJob, usage: Vec<(&'static str, Value)>, force: bool) -> Result<bool> {
-    if usage.is_empty() { return Ok(false); }
-    let fresh: Vec<(&'static str, Value)> = usage.iter().cloned().filter(|(n, v)| !job.usage_shown.contains(&(*n, v.clone()))).collect();
-    if fresh.is_empty() { return Ok(false); }
-    if !force && fresh.iter().all(|(n, _)| *n == attr::DURATION_MS) { return Ok(false); }
-    match job.usage {
-        None => job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?),
-        Some(node) => {
-            for (name, value) in &fresh {
-                w.set(node, name, value.clone())?;
-            }
+fn patch_usage(w: &DomWriter, job: &mut SubagentJob, mut usage: Vec<(&'static str, Value)>, force: bool) -> Result<bool> {
+    usage.retain(|entry| !job.usage_shown.contains(entry));
+    if usage.is_empty() || (!force && usage.iter().all(|(n, _)| *n == attr::DURATION_MS)) { return Ok(false); }
+    if let Some(node) = job.usage {
+        for (name, value) in usage {
+            w.set(node, name, value.clone())?;
+            job.usage_shown.retain(|(n, _)| *n != name);
+            job.usage_shown.push((name, value));
         }
-    }
-    for (name, value) in usage {
-        job.usage_shown.retain(|(n, _)| *n != name);
-        job.usage_shown.push((name, value));
+    } else {
+        job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?);
+        job.usage_shown = usage;
     }
     Ok(true)
 }
 
-/// Compare once after replacing live fields on progress or settlement. Publish after
-/// usage also merges, so one frame updates the snapshot at most once.
-fn merge_details(job: &mut SubagentJob, incoming: RunDetails, replace_live: bool, extra: impl FnOnce(&mut RunDetails)) -> bool {
-    let before = job.details.clone();
-    if replace_live {
-        job.details.activity = None;
-        job.details.current_tool = None;
-        job.details.retry = None;
-        job.details.pending = None;
-    }
-    job.details.merge(incoming);
-    extra(&mut job.details);
-    before != job.details
-}
-
-/// Most recently active candidate (by last_update_ms), or `None` when tied/unknown so an
-/// ambiguous pair is dropped instead of guessed.
-fn most_recent(jobs: &[SubagentJob], candidates: &[usize]) -> Option<usize> {
-    let mut best: Option<(usize, i64)> = None;
-    let mut tied = false;
-    for &i in candidates {
-        let t = jobs[i].details.last_update_ms.unwrap_or(0);
-        match best {
-            None => best = Some((i, t)),
-            Some((_, bt)) if t > bt => { best = Some((i, t)); tied = false; }
-            Some((_, bt)) if t == bt => tied = true,
-            Some(_) => {}
+impl SubagentJob {
+    fn apply(&mut self, w: &DomWriter, report: RunReport, mut update: AgentRunUpdate) -> Result<()> {
+        if self.status == JobStatus::Running {
+            if let Some(status) = update.status.filter(|s| *s != JobStatus::Running) {
+                self.status = status;
+                w.close(self.node, status)?;
+            }
+        } else if matches!(report, RunReport::Progress { .. }) && update.status != Some(self.status) {
+            // Final totals can arrive late, but progress cannot revive a settled card.
+            return Ok(());
+        }
+        let settled = self.status != JobStatus::Running;
+        let task = matches!(report, RunReport::Task { .. });
+        let before = (!matches!(report, RunReport::Lifecycle)).then(|| self.details.clone());
+        // Metadata-only task results leave the running tool and retry state intact.
+        if settled || !task {
+            self.details.activity = None;
+            self.details.current_tool = None;
+            self.details.retry = None;
+            self.details.pending = None;
+        }
+        if update.clear_output { self.details.recent_output.clear(); }
+        if update.clear_tools { self.details.recent_tools.clear(); }
+        self.details.merge(take(&mut update.details));
+        if let Some(before) = before {
+            self.publish(w, update, before != self.details, settled || task)
+        } else {
+            persist_details(w, self)?;
+            sync_current_tool(w, self)
         }
     }
-    best.filter(|_| !tied).map(|(i, _)| i)
+
+    /// Publish after merging usage so one report advances the snapshot at most once.
+    fn publish(&mut self, w: &DomWriter, mut update: AgentRunUpdate, changed: bool, force_usage: bool) -> Result<()> {
+        for (name, value) in [
+            (attr::MODEL, update.model.map(Value::from)),
+            (attr::CONTEXT_TOKENS, update.context_tokens.map(Value::from)),
+            (attr::CONTEXT_WINDOW, update.context_window.map(Value::from)),
+            (attr::EXIT_CODE, update.exit_code.map(Value::from)),
+        ] {
+            if value.is_some() { set_job_attr(w, self, name, value)?; }
+        }
+        sync_current_tool(w, self)?;
+        if let Some(duration) = update.duration_ms {
+            update.usage.push((attr::DURATION_MS, duration.into()));
+        }
+        if patch_usage(w, self, update.usage, force_usage)? || changed {
+            persist_details(w, self)?;
+        }
+        Ok(())
+    }
 }
 
 fn with_detail(base: String, sep: &str, detail: Option<&str>, end: &str) -> String {
@@ -1767,7 +1719,8 @@ pub(crate) fn message_model(message: &Json) -> Option<String> {
 
 pub(crate) fn usage(message: &Json) -> Option<Vec<(&'static str, Value)>> {
     let usage = message.get("usage")?.as_object()?;
-    let counts = [(attr::INPUT_TOKENS, "input"), (attr::OUTPUT_TOKENS, "output"), (attr::CACHE_READ_TOKENS, "cacheRead"), (attr::CACHE_WRITE_TOKENS, "cacheWrite")];
+    let counts = [(attr::INPUT_TOKENS, "input"), (attr::OUTPUT_TOKENS, "output"), (attr::CACHE_READ_TOKENS, "cacheRead"),
+        (attr::CACHE_WRITE_TOKENS, "cacheWrite"), (attr::TOTAL_TOKENS, "totalTokens")];
     let mut attrs: Vec<(&str, Value)> = counts.into_iter().filter_map(|(name, key)| Some((name, usage.get(key)?.as_i64()?.into()))).collect();
     attrs.extend(usage.get("cost").and_then(|cost| cost.get("total")).and_then(Json::as_f64).map(|cost| (attr::COST, cost.into())));
     attrs.extend(message_model(message).map(|model| (attr::MODEL, model.into())));

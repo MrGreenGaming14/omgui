@@ -1,4 +1,5 @@
 import type {Transcript, TranscriptDelta} from '../shared/api';
+import {utf8Length} from '../shared/validation';
 import type {SessionInvalidation} from './sessionChanges';
 
 function sameCommands(before: Transcript['commands'], after: Transcript['commands']) {
@@ -66,6 +67,26 @@ export function activityPageStart(messages: Messages, first: number) {
   return first;
 }
 
+// IRC messages and Jam notices are status updates, not conversation turns.
+export function isNotice(role: string) {
+  return role === 'irc' || role === 'jam';
+}
+
+// Unlike tool previews, notices fold even for pending input or reasoning.
+export function isLatestNotice(messages: Messages, index: number) {
+  return index === messages.length - 1 && isNotice(messages[index].role);
+}
+
+// Jam notices start with a fixed lead-in; the header summarizes it.
+export function jamNoticeLabel(text: string) {
+  if (text.startsWith('Jam board pings:')) {
+    let count = 0;
+    for (const line of text.split('\n')) if (line.startsWith('- ')) count++;
+    return `Jam board · ${count} ${count === 1 ? 'ping' : 'pings'}`;
+  }
+  return text.startsWith('Jam incident ') ? 'Jam incident' : 'Jam notice';
+}
+
 export function latestToolIndex(messages: Messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const {role} = messages[i];
@@ -98,6 +119,8 @@ export function activityHistory(messages: Messages, start: number, latest: numbe
 export interface TranscriptStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): TranscriptRead;
+  getLayoutSnapshot(): TranscriptRead;
+  getOutputRate(): number | undefined;
   getCached(id: string | null, revision: number): TranscriptRead | undefined;
   refresh(): void;
   select(id: string | null, revision: number, sending: boolean): void;
@@ -111,6 +134,7 @@ export interface TranscriptRead {
   revision?: number;
   startedAt?: number;
   revalidating?: true;
+  streamingId?: string;
 }
 
 type Turn = {key: string | undefined; at: number};
@@ -121,6 +145,8 @@ type ActiveStream = {
   next: number;
   insert: number;
   rows: Record<TranscriptDelta['role'], Map<string, number>>;
+  assistant?: string;
+  output?: {since: number; last: number; bytes: number; rate?: number};
   appends?: Map<number, string>;
   frame?: number;
 };
@@ -156,6 +182,28 @@ function startStream(token: string, messages: Messages): ActiveStream {
   return {token, next: 0, insert, rows};
 }
 
+const outputIdleMs = 2000;
+
+// Live appends carry text, not provider counts. Use the project's four UTF-8
+// bytes per token estimate, measuring only the intervals between deliveries.
+function recordOutput(stream: ActiveStream, bytes: number, at: number) {
+  const sample = stream.output;
+  if (!sample || at - sample.last >= outputIdleMs) {
+    stream.output = {since: at, last: at, bytes: 0};
+    return;
+  }
+  sample.last = at;
+  sample.bytes += bytes;
+  const ms = at - sample.since;
+  if (ms < 500) return;
+
+  // Smooth batched arrivals without retaining a history of individual deltas.
+  const rate = sample.bytes / 4 * 1000 / ms;
+  sample.rate = sample.rate === undefined ? rate : (sample.rate + rate) / 2;
+  sample.bytes = 0;
+  sample.since = at;
+}
+
 function withMessages(data: Transcript, messages: Messages | undefined, thinking: boolean) {
   if (!messages) return data;
   return thinking && !data.composerActivity
@@ -181,7 +229,7 @@ function flushAppends(data: Transcript, stream: ActiveStream, messages?: Message
   return withMessages(data, messages, thinking);
 }
 
-function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly TranscriptDelta[], defer: boolean) {
+function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly TranscriptDelta[], defer: boolean, at: number) {
   // Check the entire batch before changing either the text or the cursor.
   let next = stream.next;
   for (const delta of deltas) {
@@ -193,8 +241,11 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
 
   let messages: Messages | undefined;
   let thinking = false;
+  let bytes = 0;
   for (const {session, stream: token, id: rowId, role, text} of deltas) {
     if (session !== id || token !== stream.token || !text) continue;
+    stream.assistant = role === 'assistant' ? rowId : undefined;
+    bytes += utf8Length(text);
     const rows = stream.rows[role];
     // Only look up a row on its first append after a snapshot. Live rows
     // normally sit at the tail, even in a transcript with years of history.
@@ -222,6 +273,7 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
       rows.set(rowId, stream.insert++);
     }
   }
+  if (bytes) recordOutput(stream, bytes, at);
   return defer ? withMessages(data, messages, thinking) : flushAppends(data, stream, messages, thinking);
 }
 
@@ -266,10 +318,14 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
   let cacheCost = 0;
   let selected: ActiveTranscript | undefined;
   let snapshot = emptyRead;
+  let layout = emptyRead;
 
-  function publish(read: TranscriptRead) {
+  function publish(read: TranscriptRead, textOnly = false) {
     if (read === snapshot) return;
     snapshot = read;
+    // The composer, voice anchors and decisions need row insertions and status
+    // changes, but not edits to the text of a row already on screen.
+    if (!textOnly) layout = read;
     for (const listener of listeners) listener();
   }
 
@@ -335,24 +391,27 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     }
 
     const previous = entry.read.data!;
-    const data = appendDeltas(entry.id, previous, stream, deltas, true);
+    const at = now();
+    const data = appendDeltas(entry.id, previous, stream, deltas, true, at);
     if (!data) {
       queueRead(entry);
       return true;
     }
     // Watch notifications are ordered. Older tokens cannot follow this one.
     entry.superseded = undefined;
-    entry.checkedAt = now();
+    entry.checkedAt = at;
     if (stream.appends && stream.frame === undefined) {
       stream.frame = frames.requestAnimationFrame(() => {
         if (entry !== selected || stream !== entry.stream) return;
         stream.frame = undefined;
-        entry.read = {...entry.read, data: flushAppends(entry.read.data!, stream)};
-        publish(entry.read);
+        const before = entry.read.data!;
+        const data = flushAppends(before, stream);
+        entry.read = {...entry.read, data, streamingId: stream.assistant};
+        publish(entry.read, data.composerActivity === before.composerActivity);
       });
     }
     if (data !== previous) {
-      entry.read = {...entry.read, data};
+      entry.read = {...entry.read, data, streamingId: stream.assistant};
       publish(entry.read);
     }
     return true;
@@ -393,7 +452,7 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
             // After observing this token, a different token is necessarily
             // newer. Otherwise unmatched pushes may predate the snapshot.
             const superseded = early && early.at(-1)!.stream !== stream.token && early.some(delta => delta.stream === stream.token);
-            const reconciled = superseded ? undefined : early ? appendDeltas(entry.id, next, stream, early, false) : next;
+            const reconciled = superseded ? undefined : early ? appendDeltas(entry.id, next, stream, early, false, now()) : next;
             if (reconciled) {
               entry.stream = stream;
               if (stream.next) entry.superseded = undefined;
@@ -412,7 +471,7 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
         entry.checkedAt = now();
         entry.dirty = entry.pending || entry.timer !== undefined;
         if (next !== before || previous.error || previous.revalidating || previous.revision !== revision || previous.startedAt !== entry.turn?.at) {
-          entry.read = {id: entry.id, data: next, revision, startedAt: entry.turn?.at};
+          entry.read = {id: entry.id, data: next, revision, startedAt: entry.turn?.at, streamingId: entry.stream?.assistant};
           publish(entry.read);
         }
       } catch (error) {
@@ -456,6 +515,11 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       return () => { listeners.delete(listener); };
     },
     getSnapshot: () => snapshot,
+    getLayoutSnapshot: () => layout,
+    getOutputRate() {
+      const sample = selected?.stream?.output;
+      return sample && now() - sample.last < outputIdleMs ? sample.rate : undefined;
+    },
     getCached,
     refresh,
     select(id: string | null, revision: number, sending: boolean) {

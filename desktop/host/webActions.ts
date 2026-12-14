@@ -1,13 +1,14 @@
 import type {BrowserWindow} from 'electron';
 import {features} from '../shared/features';
-import {requests, type Request} from '../shared/ipc';
+import {bridgeRequests, requests} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import {parseVoiceStatus} from '../shared/voice';
 import {ProjectTerminalHost} from './projectTerminal';
 import type {ProjectToolsNative} from './projectTools';
 import type {VoiceNative} from './voice';
 
 const available = new Set<Request<unknown[]>>([
-  requests.listSessions, requests.sessionChangesSnapshot, requests.listSessionPins, requests.setSessionPinned,
+  requests.listSessions, bridgeRequests.sessionChangesSnapshot, requests.listSessionPins, requests.setSessionPinned,
   requests.listProjectPins, requests.setProjectPinned, requests.renameProject, requests.deleteProject,
   requests.renameSession, requests.moveSession, requests.deleteSession, requests.transcript, requests.renderMermaidPreview,
   requests.sentImage, requests.harnesses, requests.reconnectSession, requests.interrupt,
