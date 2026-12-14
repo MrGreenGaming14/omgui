@@ -173,6 +173,8 @@ jobs:
       - run: npm run build
       - name: Smoke-test slow Antigravity quota reads
         if: runner.os == 'Linux' && (env.NATIVE_TESTS == 'full' || contains(env.NATIVE_TESTS, 'native/usage.test.mjs'))
+        env:
+          OMGUI_SMOKE_NO_SANDBOX: '1'
         run: xvfb-run -a npm run smoke -- --usage-only
       - name: Save tested native addon
         if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'

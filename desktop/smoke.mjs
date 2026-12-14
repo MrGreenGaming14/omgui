@@ -459,7 +459,9 @@ printf '%s\\n' ${shellQuote(agy)}
       }));
       await native.shutdown(data);
     }
-    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
+    // Hosted Ubuntu cannot launch Chromium's sandbox from the npm Electron archive.
+    const ciFlags = usageOnly && process.env.OMGUI_SMOKE_NO_SANDBOX === '1' ? ['--no-sandbox'] : [];
+    const electronArgs = ['--disable-background-networking', ...ciFlags, script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
         '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--streaming-only',
