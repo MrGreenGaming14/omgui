@@ -368,16 +368,16 @@ async fn check_stop_order(initial_prompt: &str, release: &str) {
         result = &mut stopped => panic!("Stop returned before both frames: {result:?}"),
         () = files.wait_for_first_stop_frame(session.as_ref()) => {}
     }
-    // Let the driver run any work woken by the first frame before virtual time advances.
-    tokio::time::pause();
-    let early = tokio::time::timeout(Duration::from_millis(1), &mut stopped).await;
-    tokio::time::resume();
-    assert!(early.is_err(), "Stop returned before both frames: {early:?}");
+    // The model reply is ordered after the first frame. No clock advance is needed
+    // (a live subprocess pipe can prevent Tokio from auto-advancing on Windows).
+    assert!(futures::poll!(&mut stopped).is_pending(), "Stop returned before both frames");
     assert_eq!(session.state(), SessionState::Running);
     assert_eq!(session.send(prompt("next after stop")).await.unwrap_err().code, Errc::Busy);
 
-    session.set_model(ModelSelection { model: release.into(), role: None }).await.unwrap();
-    stopped.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        session.set_model(ModelSelection { model: release.into(), role: None }).await.unwrap();
+        stopped.await.unwrap();
+    }).await.expect("Stop did not complete after the second frame");
     assert_eq!(session.state(), SessionState::Idle);
     session.send(prompt("next after stop")).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
