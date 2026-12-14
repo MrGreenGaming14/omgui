@@ -7,13 +7,13 @@ fn v(s: &str) -> Version { Version::parse(s).unwrap() }
 fn stage(root: &Path, version: &str, with_exe: bool) {
     let dir = stage::product_dir(root, APP).join(version);
     std::fs::create_dir_all(dir.join("payload")).unwrap();
-    let manifest = StagedManifest { product: APP.into(), version: v(version), artifact_name: "omgui-linux-x64.tar.gz".into(), sha256: String::new(), size: 0, signature_name: None, attestation_name: None };
+    let manifest = StagedManifest { product: APP.into(), version: v(version), artifact_name: "omgui-linux-x64.tar.gz".into(), sha256: String::new(), size: 0, signature_name: None, attestation_name: None, format: None };
     write_json_atomic(&dir.join(MANIFEST_FILE), &manifest).unwrap();
     if with_exe { std::fs::write(dir.join("payload").join(format!("omgui{}", std::env::consts::EXE_SUFFIX)), b"").unwrap() }
 }
 
 fn activate(root: &Path, current: &str) {
-    write_json_atomic(&stage::product_dir(root, APP).join("active.json"), &Active { current: v(current), previous: Some(v("0.1.0")) }).unwrap();
+    write_json_atomic(&stage::product_dir(root, APP).join("active.json"), &Active { current: v(current), previous: Some(v("0.1.0")), restored_from: None }).unwrap();
 }
 
 #[test]

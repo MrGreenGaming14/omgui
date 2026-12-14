@@ -17,6 +17,23 @@ test('notes close coalesces repeated attempts and honors a pending quit', () => 
   assert.equal(gate.answer(id, 'allow'), undefined);
 });
 
+test('restore requires its own approval and cannot replace or consume a quit', () => {
+  const gate = createNotesCloseGate();
+  const send = (id: number) => { current = id; };
+  let current = 0;
+  gate.setReady(true);
+  gate.request('close', send);
+  assert.equal(gate.request('restore', send), false);
+  assert.equal(gate.answer(current, 'allow'), 'close');
+  gate.request('restore', send);
+  assert.equal(gate.answer(current, 'cancel'), 'cancel');
+  gate.request('restore', send);
+  gate.request('quit', send);
+  assert.equal(gate.answer(current, 'allow'), 'quit');
+  gate.request('restore', send);
+  assert.equal(gate.answer(current, 'allow'), 'restore');
+});
+
 test('notes close cancellation and renderer replacement invalidate earlier answers', () => {
   const gate = createNotesCloseGate();
   const ids: number[] = [];

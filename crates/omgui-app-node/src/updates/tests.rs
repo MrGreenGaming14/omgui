@@ -10,6 +10,9 @@ async fn stale_desktop_actions_cannot_stage_install_or_request_a_restart() {
         let app = view["products"].as_array().unwrap().iter().find(|product| product["id"] == APP).unwrap();
         assert_eq!(app["current"], BUILD);
         assert!(app["action"].is_null());
+        assert_eq!(view.get("previousAppVersion"), Some(&serde_json::Value::Null));
+        assert_eq!(view.get("restoredAppVersion"), Some(&serde_json::Value::Null));
+        assert!(updates_restore_app(dir.into(), "0.0.1".into()).await.is_err());
         let expected = "999.0.0";
         let download = updates_download(dir.into(), APP.into(), expected.into()).await.unwrap_err();
         let install = updates_install_app(dir.into(), expected.into()).await.unwrap_err();

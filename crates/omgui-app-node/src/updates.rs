@@ -190,6 +190,8 @@ impl From<ProductStatus> for Product {
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
     products: Vec<Product>,
+    previous_app_version: Option<Version>,
+    restored_app_version: Option<Version>,
     channel: UpdateChannel,
     check_interval_secs: u64,
     github_requests_left: Option<u64>,
@@ -199,7 +201,17 @@ struct Snapshot {
 async fn snapshot(updater: Updater, channel: UpdateChannel, interval: u64, warnings: Vec<String>) -> Result<String> {
     blocking(move || {
         let overview = updater.overview();
+        let mut warnings = warnings;
+        let (previous_app_version, restored_app_version) = if ELECTRON_RELEASE_SUPPORTED {
+            let mut read = |version: omgui_util::error::Result<Option<Version>>| version.unwrap_or_else(|error| {
+                warnings.push(format!("Cannot read the previous desktop version: {error}"));
+                None
+            });
+            (read(updater.electron_previous()), read(updater.electron_pending_restore()))
+        } else { (None, None) };
         serde_json::to_string(&Snapshot {
+            previous_app_version,
+            restored_app_version,
             products: overview.products.into_iter().map(Product::from).collect(),
             channel, check_interval_secs: interval.min(2_147_483),
             github_requests_left: overview.github_rate_limit.map(|limit| limit.remaining), warnings,
@@ -289,6 +301,29 @@ pub(crate) async fn updates_install_app(data_dir: String, expected: String) -> R
     let exe = updater.install_electron_app(&expected_version(&expected)?).await
         .map_err(|e| operation_error("Install desktop update", e))?;
     executable_path(exe)
+}
+
+#[napi]
+pub(crate) async fn updates_restore_app(data_dir: String, expected: String) -> Result<String> {
+    if !ELECTRON_RELEASE_SUPPORTED {
+        return Err(Error::from_reason("Desktop restore is available only on Windows and Linux x64."));
+    }
+    let expected = expected_version(&expected)?;
+    // Exclude new starts and resumes throughout verification and activation, not just
+    // while taking the initial snapshot. An idle binding can still accept a turn.
+    exclusive(data_dir, move |data, app, slot| async move {
+        if app.as_ref().is_some_and(|app| !app.bindings().is_empty()) {
+            return Err(Error::from_reason("Close active sessions or restart the desktop before restoring a previous version."));
+        }
+        let _operation = slot.operation.lock().await;
+        let (updater, _, _, warnings) = slot.updater(&data).await?;
+        if !warnings.is_empty() {
+            return Err(Error::from_reason("Correct the invalid updater trusted keys before restoring the desktop."));
+        }
+        let exe = updater.restore_electron_app(&expected, &TurnGate::default()).await
+            .map_err(|e| operation_error("Restore previous desktop version", e))?;
+        executable_path(exe)
+    }).await
 }
 
 #[napi]

@@ -5,7 +5,7 @@ import {createUpdatesStore} from './updatesState';
 
 function overview(offered: string | null): UpdatesOverview {
   return {
-    channel: 'stable', checkIntervalSecs: 21_600, githubRequestsLeft: null, warnings: [], products: [{
+    channel: 'stable', checkIntervalSecs: 21_600, githubRequestsLeft: null, warnings: [], previousAppVersion: null, restoredAppVersion: null, products: [{
       id: 'omp', label: 'omp', source: 'GitHub can1357/oh-my-pi', current: '1.0.0', installed: '/usr/bin/omp',
       offered, newest: offered ?? '1.0.0', changelog: '', lastCheckUnix: 100, staged: offered ? [offered] : [], held: null,
       action: offered ? 'install' : null, blocked: null, gateReport: null, error: null,
@@ -22,8 +22,30 @@ function apiFor(check: UpdatesApi['updatesCheck']): UpdatesApi {
     updatesSetChannel: unused,
     updatesDownload: unused,
     updatesInstall: async () => null,
+    updatesRestoreApp: unused,
   };
 }
+
+test('a restore keeps the current overview when accepted and reports a rejected target', async () => {
+  let rejected: string | null = null;
+  const store = createUpdatesStore(() => ({
+    ...apiFor(async () => overview('1.1.0')),
+    updatesRestoreApp: async (version: string) => {
+      if (version === rejected) throw new Error('Restore target is not verified');
+      return null;
+    },
+  }));
+  await store.check();
+  await store.run('Restore', api => api.updatesRestoreApp('1.0.0'));
+  assert.equal(store.getSnapshot().error, null);
+  assert.equal(store.getSnapshot().pending, null);
+  assert.equal(store.getSnapshot().overview?.products[0].current, '1.0.0');
+
+  rejected = '1.0.0';
+  await store.run('Restore', api => api.updatesRestoreApp('1.0.0'));
+  assert.equal(store.getSnapshot().error, 'Restore target is not verified');
+  assert.equal(store.getSnapshot().pending, null);
+});
 
 test('an offline feed check keeps the cached update visible and a retry can clear it', async () => {
   let offline = true;

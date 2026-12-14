@@ -28,6 +28,21 @@ async fn launch(dir: &str) -> String {
     start_session(dir.into(), "codex".into(), dir.into(), None, None).await.unwrap()
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[tokio::test]
+async fn updates_restore_refuses_live_bindings_without_ending_the_session() {
+    with_workspace(async |dir| {
+        let app = desktop(dir).await;
+        let id = launch(dir).await;
+        let error = updates::updates_restore_app(dir.into(), "0.0.1".into()).await.unwrap_err();
+        assert!(error.reason.contains("Close active sessions"), "{error}");
+        assert!(!app.bindings().is_empty());
+        app.close(&id, false).await.unwrap();
+        let error = updates::updates_restore_app(dir.into(), "0.0.1".into()).await.unwrap_err();
+        assert!(error.reason.contains("Restore previous desktop version"), "{error}");
+    }).await;
+}
+
 #[tokio::test]
 async fn selected_harness_and_model_survive_reopening_the_session() {
     with_workspace(async |dir| {
