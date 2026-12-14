@@ -31,7 +31,7 @@ The paths below are relative to `<data>`; for example `config.toml` is `<data>/c
 | `omp/` | App-managed helper files for omp sessions (e.g. a temporary memory-off config and appended system-prompt files, `omgui-harness/src/omp/session.rs`). omp's own real settings stay in omp's own store. |
 | `electron-updates/` | Staged update payloads (`electron-updates/versions/app/active.json` records the current managed app version and, once a second managed install has run, the previous one; `omgui-updater/src/service.rs`). Managed builds are kept side by side here. Older pre-Electron launchers kept this state in `updates/versions/app/active.json` instead. |
 
-Log files: the desktop does not write a rotating `logs/omgui.log` file as older builds did. Errors print to stderr when the app is launched from a terminal; see [Troubleshooting](troubleshooting.md) for how to capture them.
+Log files: the desktop records Antigravity quota read failures in `logs/omgui.log`, once per failure kind per app run. Other errors may print to stderr when the app is launched from a terminal; see [Troubleshooting](troubleshooting.md).
 
 Images sent from the desktop composer stay with the local session so you can reopen them in chat. The same local files are used for sending and viewing; the journal records references, not another copy of the images. These files are not included in peer session sharing and are removed when you delete the session. The harness you send them to may keep its own history.
 

@@ -10,6 +10,8 @@ export interface UsageLimit {
   fraction: number | null;
   resetsAt: number | null;
   reportedAt: number | null;
+  /** The most recent provider read failed; reportedAt still dates the last success. */
+  stale?: true;
 }
 
 export interface UsageAccount {

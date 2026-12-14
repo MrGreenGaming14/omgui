@@ -55,7 +55,9 @@ Use **Check for updates** from the command palette. Check the channel (nightly b
 
 ## Collect logs and escalate safely
 
-The desktop does not write a rotating `logs/omgui.log` file as older builds did; on startup failure the app tries to write the error to stderr and exits with code 1, but that output may be unavailable, especially on Windows. Launch the app from a terminal and keep that terminal open. Capture the stderr lines only if they appear, along with the app version or build (source commit if you built it yourself), the time and time zone, and the OS. If there is no output, those details plus the reproduction steps are still useful for a report. On Windows, a hard crash of the app (not a clean startup failure) may also produce an entry in the application event log in Event Viewer. Copy only the relevant lines and redact anything identifying, as below.
+For Antigravity quota read failures, check `logs/omgui.log` in the [data directory](data.md). If a previous reading is available, Usage keeps showing it with its age while the read fails.
+
+On startup failure the app tries to write the error to stderr and exits with code 1, but that output may be unavailable, especially on Windows. Launch the app from a terminal and keep that terminal open. Capture the stderr lines only if they appear, along with the app version or build (source commit if you built it yourself), the time and time zone, and the OS. If there is no output, those details plus the reproduction steps are still useful for a report. On Windows, a hard crash of the app (not a clean startup failure) may also produce an entry in the application event log in Event Viewer. Copy only the relevant lines and redact anything identifying, as below.
 
 Copy only the relevant lines into a separate file. Review the copy and any screenshots for secrets, OAuth links and codes, prompts, source code, file paths, account names, peer IDs and addresses, and other identifying details. Replace them with labels such as `<project>` or `<peer-A>`. Don't upload a full data directory, raw session, profile bundle, credential store, or private key. Keep the originals local.
 
