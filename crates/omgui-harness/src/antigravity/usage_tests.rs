@@ -298,7 +298,7 @@ fn a_missing_conversation_database_is_skipped() {
 fn live_usage_parses_supplied_fixture_and_clamping() {
     let fixture = r#"{"status":"SUCCESS","response":"tsv text","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Hydrogen","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"...","window":"weekly","remaining_fraction":0.7143301367759705,"reset_time":"2026-12-15T13:56:07Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"...","window":"5h","remaining_fraction":0.9484438896179199,"reset_time":"2026-12-11T05:45:25Z"}]}]}}}"#;
 
-    let parsed = parse_live(fixture);
+    let parsed = parse_live(fixture).unwrap();
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].label, "Gemini Models · 7d");
     assert_eq!(parsed[0].window, "7d");
@@ -333,7 +333,7 @@ fn live_usage_parses_supplied_fixture_and_clamping() {
     })
     .to_string();
     assert_eq!(
-        parse_live(&clamped),
+        parse_live(&clamped).unwrap(),
         vec![
             QuotaLimit { label: "5h".into(), window: "5h", fraction: 1.0, resets_at: None },
             QuotaLimit { label: "7d".into(), window: "7d", fraction: 0.0, resets_at: None },
@@ -362,12 +362,12 @@ fn live_usage_rejects_malformed_and_unknown_inputs() {
         r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"5h"},{"window":"5h","remaining_fraction":"0.5"},{"window":"5h","remaining_fraction":null},{"window":"weekly","remaining_fraction":true}]}]}}}"#,
     ];
     for input in malformed {
-        assert!(parse_live(input).is_empty(), "expected no limits for {input}");
+        assert!(parse_live(input).is_none_or(|limits| limits.is_empty()), "expected no limits for {input}");
     }
 }
 
 #[tokio::test]
-async fn live_usage_async_reader_runs_agy_usage_json_with_short_timeout() {
+async fn live_usage_async_reader_runs_agy_usage_json_with_bounded_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let payload = json!({
         "status": "SUCCESS",
@@ -394,12 +394,18 @@ async fn live_usage_async_reader_runs_agy_usage_json_with_short_timeout() {
     assert!((parsed[0].fraction - 0.6).abs() < 1e-6);
     assert_eq!(parsed[0].resets_at, Some(1_767_323_045_000));
 
-    let bad_json = crate::account_support::fake_program(dir.path(), "agy-bad-json", "printf 'not-json\\n'");
-    assert!(fetch_live(&bad_json).await.unwrap().is_empty());
+    for payload in ["not-json", r#"{"command":{"data":{"groups":[{"buckets":"invalid"}]}}}"#] {
+        let malformed = crate::account_support::fake_program(dir.path(), "agy-bad-json", &format!("printf '%s\\n' '{payload}'"));
+        assert!(matches!(fetch_live(&malformed).await, Err(LiveUsageError::Read(_))));
+    }
+    let empty = crate::account_support::fake_program(dir.path(), "agy-empty", r#"printf '%s\n' '{"command":{"data":{"groups":[]}}}'"#);
+    assert!(fetch_live(&empty).await.unwrap().is_empty());
 
-    let failing = crate::account_support::fake_program(dir.path(), "agy-fail", "exit 2");
-    assert!(fetch_live(&failing).await.is_err());
+    let failing = crate::account_support::fake_program(dir.path(), "agy-fail", "echo private-account >&2; exit 2");
+    let error = fetch_live(&failing).await.unwrap_err();
+    assert!(matches!(error, LiveUsageError::Read(_)));
+    assert!(!error.to_string().contains("private-account"));
 
     let slow = crate::account_support::fake_program(dir.path(), "agy-slow", "sleep 2");
-    assert!(fetch_live_with_timeout(&slow, Duration::from_millis(50)).await.is_err());
+    assert!(matches!(fetch_live_with_timeout(&slow, Duration::from_millis(50)).await, Err(LiveUsageError::Timeout)));
 }

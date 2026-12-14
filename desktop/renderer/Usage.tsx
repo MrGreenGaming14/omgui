@@ -5,7 +5,7 @@ import {HStack, VStack, StackItem} from '@astryxdesign/core/Layout';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {Text} from '@astryxdesign/core/Text';
 import {USAGE_REFRESH_MS, type SessionUsage, type UsageAccount, type UsageLimit, type UsageMode, type UsageProvider, type UsageReport} from '../shared/usage';
-import {isStale, percent, resetCaption, selectedAccount, usageAccounts, usagePeaks, usageWindows, type UsagePeaks, type UsageSelection} from './usageModel';
+import {isStale, percent, reportedAge, resetCaption, selectedAccount, usageAccounts, usagePeaks, usageWindows, type UsagePeaks, type UsageSelection} from './usageModel';
 import './usage.css';
 
 interface Reading {
@@ -102,12 +102,14 @@ function Meter({fraction, label}: {fraction: number; label: string}) {
     variant={fraction >= 0.8 ? 'error' : fraction >= 0.5 ? 'warning' : 'neutral'} />;
 }
 
-function CompactMeters({peaks, stale = false}: {peaks: UsagePeaks; stale?: boolean}) {
+function CompactMeters({peaks, now, stale = false}: {peaks: UsagePeaks; now: number; stale?: boolean}) {
   return <HStack className="usage-compact-meters" gap={2} paddingInline={2} role="group" aria-label="Highest reported usage per window">
     {usageWindows.map(window => {
       const peak = peaks[window];
       const period = window === '5h' ? '5-hour' : '7-day';
-      const label = peak === null ? `${period} usage not reported` : `${period} usage: ${percent(peak.fraction)}${stale || peak.stale ? ', last reported' : ''}`;
+      const lastReported = peak?.fallbackAt !== undefined ? `, last reported ${reportedAge(peak.fallbackAt, now)}`
+        : stale || peak?.stale ? ', last reported' : '';
+      const label = peak === null ? `${period} usage not reported` : `${period} usage: ${percent(peak.fraction)}${lastReported}`;
       return <VStack key={window} gap={0.5} className="usage-meter">
         <Text type="supporting" color="secondary" hasTabularNumbers textWrap="nowrap" aria-label={label}>
           {window} {peak === null ? '—' : percent(peak.fraction)}{peak && (stale || peak.stale) ? '*' : ''}
@@ -136,13 +138,13 @@ function ProviderSummary({provider, now, stale, onOpen}: {
           aria-expanded={expanded} aria-controls={accountsId} onClick={() => setExpanded(value => !value)}
           endContent={<Icon className="usage-row-chevron" icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />} />
       : <StackItem className="usage-provider-name"><Text type="label">{provider.name}</Text></StackItem>}
-    <CompactMeters peaks={usagePeaks(provider.accounts, now)} stale={stale} />
+    <CompactMeters peaks={usagePeaks(provider.accounts, now)} now={now} stale={stale} />
     <section id={accountsId} hidden={!expanded} className="usage-sidebar-accounts" aria-label={`${provider.name} accounts`}>
       {expanded && provider.accounts.map((account, index) => <VStack key={index} gap={0.5} className="usage-sidebar-account">
         <Button label={account.label} size="sm" variant="ghost" className="usage-row-control" aria-haspopup="dialog"
           endContent={<Icon className="usage-row-chevron" icon="chevronRight" size="xsm" color="secondary" />}
           onClick={() => onOpen({provider, account})} />
-        <CompactMeters peaks={usagePeaks([account], now)} stale={stale} />
+        <CompactMeters peaks={usagePeaks([account], now)} now={now} stale={stale} />
       </VStack>)}
     </section>
   </VStack>;
@@ -178,7 +180,7 @@ export function UsageSummary({onOpen, onAccounts}: {onOpen: (selection?: UsageSe
       <Button label="Details" size="sm" variant="ghost" className="usage-details" aria-haspopup="dialog" onClick={() => onOpen()} />
       <Button label="Accounts" size="sm" variant="ghost" className="usage-details" aria-haspopup="dialog" onClick={onAccounts} />
     </HStack>
-    {showMeters !== false && <CompactMeters peaks={peaks} stale={stale} />}
+    {showMeters !== false && <CompactMeters peaks={peaks} now={now} stale={stale} />}
     <section id={providersId} hidden={!expanded || !providers?.length} aria-label="Usage providers">
       {expanded && providers?.length ? <VStack gap={1} isScrollable className="usage-sidebar-providers">
         {providers.map(provider => <ProviderSummary key={provider.id} provider={provider} now={now} stale={stale} onOpen={onOpen} />)}
@@ -189,9 +191,10 @@ export function UsageSummary({onOpen, onAccounts}: {onOpen: (selection?: UsageSe
 }
 
 function LimitRow({limit, now, stale}: {limit: UsageLimit; now: number; stale: boolean}) {
-  const {label, fraction, resetsAt} = limit;
-  const lastReported = stale || isStale(limit, now);
-  const amount = fraction === null ? 'Not reported' : `${percent(fraction)} used${lastReported ? ' · last reported' : ''}`;
+  const {label, fraction, resetsAt, reportedAt} = limit;
+  const lastReported = limit.stale && reportedAt !== null ? ` · last reported ${reportedAge(reportedAt, now)}`
+    : stale || isStale(limit, now) ? ' · last reported' : '';
+  const amount = fraction === null ? 'Not reported' : `${percent(fraction)} used${lastReported}`;
   return <VStack gap={0.5} className="usage-limit">
     <HStack gap={2} justify="between" align="center">
       <Text>{label}</Text>

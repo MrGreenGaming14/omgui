@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageProvider} from '../shared/usage';
-import {percent, resetCaption, selectedAccount, usagePeaks} from './usageModel';
+import {percent, reportedAge, resetCaption, selectedAccount, usagePeaks} from './usageModel';
 
 const now = 1_801_000_000_000;
 
@@ -39,6 +39,14 @@ test('uses the fresh observation when equal, and does not round excess usage dow
   ], now);
   assert.deepEqual(result['7d'], {fraction: 1.22, stale: false});
   assert.equal(percent(result['7d']!.fraction), '122%');
+});
+
+test('marks a failed refresh stale even before the snapshot ages out', () => {
+  const fallback = {...limit('7d', 0.42, {reportedAt: now - 30_000}), stale: true} as const;
+  const peak = usagePeaks([account(fallback)], now)['7d'];
+  assert.deepEqual(peak, {fraction: 0.42, stale: true, fallbackAt: fallback.reportedAt});
+  assert.equal(reportedAge(peak!.fallbackAt!, now), 'less than a minute ago');
+  assert.equal(reportedAge(peak!.fallbackAt!, now + 90_000), '2m ago');
 });
 
 test('reserves zero percent for a measured zero', () => {

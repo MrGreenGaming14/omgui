@@ -425,7 +425,7 @@ fn varint(bytes: &mut &[u8]) -> Result<u64, ()> {
     Err(())
 }
 
-const LIVE_USAGE_TIMEOUT: Duration = Duration::from_secs(5);
+const LIVE_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One quota window bucket reported by `agy usage --json`.
 #[derive(Clone, Debug, PartialEq)]
@@ -438,39 +438,26 @@ pub struct QuotaLimit {
 
 /// Live quota usage parsed from `agy usage --json`.
 /// Strictly parses `command.data.groups[].buckets[]` (`window`, `remaining_fraction`, `reset_time`).
-/// Malformed or unknown input produces no limits rather than guessing.
-pub fn parse_live(json: &str) -> Vec<QuotaLimit> {
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
+/// An invalid response is distinct from a valid response with no supported limits.
+fn parse_live(json: &str) -> Option<Vec<QuotaLimit>> {
+    let root = serde_json::from_str::<serde_json::Value>(json).ok()?;
     if root.get("status").is_some_and(|status| status.as_str() != Some("SUCCESS")) {
-        return Vec::new();
+        return None;
     }
-    let Some(command) = root.get("command").and_then(serde_json::Value::as_object) else {
-        return Vec::new();
-    };
+    let command = root.get("command")?.as_object()?;
     if command.get("name").is_some_and(|name| name.as_str() != Some("usage")) {
-        return Vec::new();
+        return None;
     }
-    let Some(data) = command.get("data").and_then(serde_json::Value::as_object) else {
-        return Vec::new();
-    };
-    let Some(groups) = data.get("groups").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
+    let groups = command.get("data")?.get("groups")?.as_array()?;
     let mut limits = Vec::new();
     for group in groups {
-        let Some(group) = group.as_object() else { continue };
-        let Some(buckets) = group.get("buckets").and_then(serde_json::Value::as_array) else { continue };
+        let group = group.as_object()?;
+        let buckets = group.get("buckets")?.as_array()?;
         let group_name = group.get("name").and_then(serde_json::Value::as_str).and_then(clean_label);
         for bucket in buckets {
-            let Some(bucket) = bucket.as_object() else { continue };
-            let Some(window) = bucket.get("window").and_then(serde_json::Value::as_str).and_then(map_window) else {
-                continue;
-            };
-            let Some(remaining) = bucket.get("remaining_fraction").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite()) else {
-                continue;
-            };
+            let bucket = bucket.as_object()?;
+            let Some(window) = map_window(bucket.get("window")?.as_str()?) else { continue };
+            let remaining = bucket.get("remaining_fraction")?.as_f64().filter(|v| v.is_finite())?;
             let fraction = (1.0 - remaining).clamp(0.0, 1.0) as f32;
             let resets_at = bucket.get("reset_time").and_then(serde_json::Value::as_str).and_then(|s| omgui_util::time::parse_iso_ms(s.trim()));
             let label = match group_name {
@@ -480,7 +467,7 @@ pub fn parse_live(json: &str) -> Vec<QuotaLimit> {
             limits.push(QuotaLimit { label, window, fraction, resets_at });
         }
     }
-    limits
+    Some(limits)
 }
 
 fn clean_label(text: &str) -> Option<&str> {
@@ -496,22 +483,35 @@ fn map_window(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Reads live quota usage by invoking `agy usage --json` with a short timeout.
-pub async fn fetch_live(program: &Path) -> Result<Vec<QuotaLimit>, String> {
+#[derive(Debug, thiserror::Error)]
+pub enum LiveUsageError {
+    #[error("Reading usage from agy timed out.")]
+    Timeout,
+    #[error("Could not read usage from agy: {0}")]
+    Read(String),
+}
+
+/// Reads live quota usage by invoking `agy usage --json` with a bounded timeout.
+pub async fn fetch_live(program: &Path) -> Result<Vec<QuotaLimit>, LiveUsageError> {
     fetch_live_with_timeout(program, LIVE_USAGE_TIMEOUT).await
 }
 
-async fn fetch_live_with_timeout(program: &Path, timeout: Duration) -> Result<Vec<QuotaLimit>, String> {
+async fn fetch_live_with_timeout(program: &Path, timeout: Duration) -> Result<Vec<QuotaLimit>, LiveUsageError> {
     let args = ["usage".to_owned(), "--json".to_owned()];
     let env = [("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned())];
     let command = omgui_util::exec::command(program, &args, &env, None);
-    let command = omgui_util::workload::track_tokio(command, omgui_util::workload::Owner::Job("Antigravity usage".into()))
-        .map_err(|err| format!("Could not track Antigravity usage command: {err}"))?;
-    let stdout = tokio::time::timeout(timeout, omgui_util::exec::run_checked(command))
+    let mut command = omgui_util::workload::track_tokio(command, omgui_util::workload::Owner::Job("Antigravity usage".into()))
+        .map_err(|err| LiveUsageError::Read(format!("could not track command ({})", err.kind())))?;
+    let output = tokio::time::timeout(timeout, omgui_util::exec::output(&mut command))
         .await
-        .map_err(|_| "Reading usage from agy timed out.".to_owned())?
-        .map_err(|err| format!("Could not read usage from agy: {err}"))?;
-    Ok(parse_live(&stdout))
+        .map_err(|_| LiveUsageError::Timeout)?
+        .map_err(|err| LiveUsageError::Read(format!("command failed ({})", err.kind())))?;
+    // CLI output can contain account information. Only log the exit status or response error.
+    if !output.status.success() {
+        return Err(LiveUsageError::Read(output.status.to_string()));
+    }
+    std::str::from_utf8(&output.stdout).ok().and_then(parse_live)
+        .ok_or_else(|| LiveUsageError::Read("invalid usage response".into()))
 }
 
 #[cfg(test)]
