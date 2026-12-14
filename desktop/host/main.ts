@@ -274,8 +274,15 @@ async function start(): Promise<void> {
   function sendNotesClose(window: BrowserWindow, id: number): void {
     window.webContents.send(NOTES_CLOSE_CHANNEL, id);
   }
+  let restoreApproval: ((approved: boolean) => void) | undefined;
+  function finishRestoreReview(approved: boolean) {
+    const resolve = restoreApproval;
+    restoreApproval = undefined;
+    resolve?.(approved);
+  }
   function resetNotesClose(): void {
     if (notesClose.setReady(false)) restartExecutable = undefined;
+    finishRestoreReview(false);
   }
   let closingApproved = false;
   function hostWindow() {
@@ -482,9 +489,25 @@ async function start(): Promise<void> {
       details.isMainFrame && details.requestingUrl === expectedURL && 'mediaTypes' in details &&
       details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio' && takeMicrophone(contents));
   });
-  registerUpdates(handle, native, dataDir, executable => {
-    restartExecutable = executable;
-    app.quit();
+  registerUpdates(handle, native, dataDir, {
+    isPackaged: app.isPackaged,
+    showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+    // Ask about unsaved notes before the active version changes, so canceling leaves it as is.
+    approveRestore: async window => {
+      if (quitState !== "running" || restartExecutable) throw new Error("The desktop is already closing.");
+      // The desktop TypeScript lib targets ES2022, which has no Promise.withResolvers.
+      return new Promise<boolean>((resolve, reject) => {
+        if (notesClose.request('restore', id => sendNotesClose(window, id))) restoreApproval = resolve;
+        else reject(new Error("Finish closing the desktop or wait for it to load, then try the restore again."));
+      });
+    },
+    restart(executable) {
+      restartExecutable = executable;
+      // A quit that began while the restore was verifying already relaunches restartExecutable.
+      // Otherwise quit through the notes check again: notes edited while the restore was
+      // verifying are saved or kept open, and the next launch still starts the restored build.
+      if (quitState === "running") app.quit();
+    },
   });
   registerUsage(handle, native, dataDir);
   const preferencesProject = registerPreferences(handle, native, dataDir);
@@ -540,9 +563,14 @@ async function start(): Promise<void> {
         window.focus();
         break;
       case 'cancel':
+        finishRestoreReview(false);
         restartExecutable = undefined;
         break;
+      case 'restore':
+        finishRestoreReview(true);
+        break;
       case 'quit':
+        finishRestoreReview(false);
         beginQuit();
         break;
       case 'close':

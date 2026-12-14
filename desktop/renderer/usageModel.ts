@@ -1,11 +1,11 @@
 import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageProvider, type UsageReport} from '../shared/usage';
 
 export const usageWindows = ['5h', '7d'] as const;
-type Peak = {fraction: number; stale: boolean};
+type Peak = {fraction: number; stale: boolean; fallbackAt?: number};
 export type UsagePeaks = Record<(typeof usageWindows)[number], Peak | null>;
 
 export function isStale(limit: UsageLimit, now: number) {
-  return (limit.reportedAt !== null && now - limit.reportedAt >= USAGE_REFRESH_MS) ||
+  return limit.stale === true || (limit.reportedAt !== null && now - limit.reportedAt >= USAGE_REFRESH_MS) ||
     (limit.resetsAt !== null && limit.resetsAt <= now);
 }
 
@@ -18,7 +18,9 @@ export function usagePeaks(accounts: Iterable<UsageAccount>, now: number) {
     const old = windows[window];
     const stale = isStale(limit, now);
     if (!old || fraction > old.fraction || (fraction === old.fraction && old.stale && !stale)) {
-      windows[window] = {fraction, stale};
+      windows[window] = limit.stale && limit.reportedAt !== null
+        ? {fraction, stale, fallbackAt: limit.reportedAt}
+        : {fraction, stale};
     }
   }
   return windows;
@@ -53,6 +55,14 @@ export function selectedAccount(selection: UsageSelection, report?: UsageReport)
     match = row;
   }
   return match;
+}
+
+export function reportedAge(at: number, now: number) {
+  const mins = Math.floor((now - at) / 60_000);
+  if (mins <= 0) return 'less than a minute ago';
+  const h = Math.floor(mins / 60);
+  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h ago`;
+  return `${h ? `${h}h ` : ''}${mins % 60}m ago`;
 }
 
 export function resetCaption(at: number, now: number) {

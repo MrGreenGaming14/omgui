@@ -111,7 +111,7 @@ async function childRun(name, executable, args, env, timeout, {processGroup = fa
 const shellQuote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
 async function launch() {
-  const windows = process.platform === 'win32' && (processManagerOnly || sessionActivityOnly);
+  const windows = process.platform === 'win32' && (processManagerOnly || sessionActivityOnly || projectWorkspaceOnly);
   if (!windows) assert.equal(process.platform, 'linux', 'This isolated desktop smoke uses Linux (run under Xvfb)');
   // The installed distribution is a prerequisite; requiring Electron's npm
   // entry instead could download it when the local binary is missing.
@@ -355,10 +355,10 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       return;
     }
     if (projectWorkspaceOnly) {
-      await seedProjectWorktrees(root);
+      await seedProjectWorktrees(root, electronEnv);
       await writeFile(protocolLog(root), '');
       const args = ['--disable-background-networking', script, '--project-workspace-only'];
-      await childRun('Desktop first project and workspace routing', electron, args, electronEnv, 30_000);
+      await childRun('Desktop first project and workspace routing', electron, args, electronEnv, 60_000);
       await rename(join(root, 'orchard'), projectReplacement(root));
       await childRun('Desktop missing project after restart', electron, [...args, '--project-workspace-restart'], electronEnv, 25_000);
       console.log('Desktop project workspace smoke passed: first-run project, Recents, Files and Diff, missing folder cancellation and repair, and harness process cwd');
@@ -376,6 +376,19 @@ case "$*" in
   'usage --history --days 1 --json') printf '%s\\n' '{"entries":[]}' ;;
   *) exit 127 ;;
 esac
+`, {mode: 0o700});
+      const agy = JSON.stringify({status: 'SUCCESS', command: {name: 'usage', data: {
+        groups: [{name: 'Gemini Models', buckets: [
+          {window: 'weekly', remaining_fraction: 0.75},
+          {window: '5h', remaining_fraction: 0.5},
+        ]}],
+      }}});
+      await writeFile(join(env.PATH, 'agy'), `#!/bin/sh
+[ "$*" = 'usage --json' ] || exit 127
+[ ! -e "$OMGUI_SMOKE_ROOT/agy-read" ] || exit 1
+: > "$OMGUI_SMOKE_ROOT/agy-read"
+/bin/sleep 5.5
+printf '%s\\n' ${shellQuote(agy)}
 `, {mode: 0o700});
     }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
@@ -446,7 +459,9 @@ esac
       }));
       await native.shutdown(data);
     }
-    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
+    // Hosted Ubuntu cannot launch Chromium's sandbox from the npm Electron archive.
+    const ciFlags = usageOnly && process.env.OMGUI_SMOKE_NO_SANDBOX === '1' ? ['--no-sandbox'] : [];
+    const electronArgs = ['--disable-background-networking', ...ciFlags, script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
         '--project-tool-keys-only', '--jam-only', liveToolsFlag, '--steer-only', '--streaming-only',
@@ -475,7 +490,7 @@ esac
       return;
     }
     const smokeName = paneSplitMenuOnly ? 'Desktop pane split menu smoke' : tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke';
-    await childRun(smokeName, electron, electronArgs, electronEnv, 35_000);
+    await childRun(smokeName, electron, electronArgs, electronEnv, usageOnly ? 55_000 : 35_000);
     if (paneSplitMenuOnly) {
       assert.deepEqual(await protocolFrames(root), [], 'Using layout commands must not launch or contact a harness');
       console.log('Desktop pane split smoke passed: Add, Split, and keyboard choosers in main and detached windows');
@@ -507,7 +522,7 @@ esac
     }
     if (usageOnly) {
       assert.deepEqual(frames, [], 'Reading saved Usage must not launch or contact a harness');
-      console.log('Desktop Usage smoke passed: saved session tokens after restart without a harness; unreported spend is not zero');
+      console.log('Desktop Usage smoke passed: saved session tokens, unknown spend, and 5-hour and weekly quota after a slow Antigravity read');
       return;
     }
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
@@ -567,8 +582,8 @@ async function replayWorkbenchReset(electron, env) {
   console.log('Desktop workbench reset smoke passed: Cancel and Escape preserve the customized layout; confirmed reset persists');
 }
 
-async function waitFor(check, describe) {
-  const deadline = performance.now() + 5_000;
+async function waitFor(check, describe, timeout = 5_000) {
+  const deadline = performance.now() + timeout;
   while (performance.now() < deadline) {
     const result = await check();
     if (result) return result;
@@ -2800,6 +2815,21 @@ function runInElectron() {
             const panel = document.querySelector('dialog[open][aria-label="Usage"]');
             return visible(panel) && panel.innerText.includes(`Session · Not reported · ${tokens} tokens`);
           }, '17');
+        const quotaVisible = stale => evaluate(contents, ({visible}, stale) => {
+          const panel = document.querySelector('dialog[open][aria-label="Usage"]');
+          if (!visible(panel) || panel.innerText.includes('Reading subscriptions and usage…')) return false;
+          const rows = [...panel.querySelectorAll('.usage-limit')];
+          return [['7d', '25%'], ['5h', '50%']].every(([window, percent]) => rows.some(row =>
+            row.innerText.includes(`Gemini Models · ${window}`) && row.innerText.includes(`${percent} used`) &&
+            (stale ? /last reported .+ ago/.test(row.innerText) : !row.innerText.includes('last reported'))));
+        }, stale);
+        await waitFor(() => quotaVisible(false), () => 'Expected both Antigravity quota windows after a 5.5s CLI read', 10_000);
+        // Wait out the native probe cache; the next CLI call fails.
+        await delay(30_000);
+        for (let refresh = 0; refresh < 2; refresh++) {
+          await clickButton(contents, 'Refresh');
+          await waitFor(() => quotaVisible(true), () => 'Expected both Antigravity quota windows with their age after a failed refresh');
+        }
         await expectPage(contents, 'usable reset explains the invalid credential rather than offering a spend action',
           ({visible}, reason) => {
             const panel = document.querySelector('dialog[open][aria-label="Usage"]');

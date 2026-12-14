@@ -31,6 +31,13 @@
 
 .updates-facts dt { color: var(--color-text-secondary); }
 .updates-facts dd { margin: 0; }
+.updates-restore {
+  display: grid;
+  gap: var(--spacing-1);
+  justify-items: start;
+  margin-block-start: var(--spacing-1);
+}
+
 .updates-panel .updates-offer { color: var(--color-text-warning); }
 .updates-panel .updates-error { color: var(--color-text-error); }
 

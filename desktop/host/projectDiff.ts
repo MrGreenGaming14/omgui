@@ -11,16 +11,53 @@ interface DiffProjectRoot {
   close(): void;
 }
 
+interface DiffProjectEntry {
+  name: string;
+  directory: boolean;
+  link: boolean;
+}
+
+interface HandleDiffProjectRoot {
+  directory(segments: string[]): boolean;
+  list(segments: string[], limit: number): DiffProjectEntry[];
+  read(segments: string[], limit: number): Promise<Buffer | null>;
+  snapshot(segments: string[], target: string, remaining: number): Promise<number>;
+  close(): void;
+}
+
 export interface DiffProjectFs {
-  openDiffProjectRoot(root: string): DiffProjectRoot;
+  openDiffProjectRoot(root: string): DiffProjectRoot | HandleDiffProjectRoot;
   linkDiffProjectFile(fd: number, target: string): boolean;
 }
 
 const release = promisify(close);
 
-function sourceTree(native: DiffProjectFs, root: DiffProjectRoot) {
+interface SourceEntry {
+  name: string;
+  isDirectory(): boolean;
+  isFile(): boolean;
+  isSymbolicLink(): boolean;
+}
+
+interface SourceTree {
+  directory(path: string): Promise<boolean | undefined>;
+  entries(path: string, budget: SnapshotBudget): AsyncGenerator<SourceEntry>;
+  read(path: string, limit: number): Promise<Buffer | undefined>;
+  snapshot(path: string, target: string, budget: SnapshotBudget): Promise<void>;
+}
+
+function segments(path: string) {
+  return path ? path.split('/') : [];
+}
+
+function sourceTree(native: DiffProjectFs, root: DiffProjectRoot | HandleDiffProjectRoot): SourceTree {
+  if ('list' in root) return handleTree(root);
+  return descriptorTree(native, root);
+}
+
+function descriptorTree(native: DiffProjectFs, root: DiffProjectRoot): SourceTree {
   async function usingEntry<T>(path: string, directory: boolean, read: (fd: number) => Promise<T>) {
-    const fd = root.open(path ? path.split('/') : [], directory);
+    const fd = root.open(segments(path), directory);
     if (fd == null) return;
     try {
       return await read(fd);
@@ -29,11 +66,11 @@ function sourceTree(native: DiffProjectFs, root: DiffProjectRoot) {
     }
   }
   return {
-    directory(path: string) {
+    directory(path) {
       return usingEntry(path, true, async () => true);
     },
-    async *entries(path: string, budget: SnapshotBudget) {
-      const fd = root.open(path ? path.split('/') : [], true);
+    async *entries(path, budget) {
+      const fd = root.open(segments(path), true);
       if (fd == null) return;
       try {
         const directory = await opendir(`/proc/self/fd/${fd}`);
@@ -47,16 +84,43 @@ function sourceTree(native: DiffProjectFs, root: DiffProjectRoot) {
         await release(fd);
       }
     },
-    read(path: string, limit: number) {
+    read(path, limit) {
       return usingEntry(path, false, fd => readMetadata(fd, limit));
     },
-    snapshot(path: string, target: string, budget: SnapshotBudget) {
+    snapshot(path, target, budget) {
       return usingEntry(path, false, fd => snapshotFile(native, fd, target, budget));
     },
   };
 }
 
-type SourceTree = ReturnType<typeof sourceTree>;
+function handleTree(root: HandleDiffProjectRoot): SourceTree {
+  return {
+    async directory(path) {
+      return root.directory(segments(path));
+    },
+    async *entries(path, budget) {
+      for (const item of root.list(segments(path), 100_000 - budget.visited)) {
+        if (++budget.visited > 100_000 || Date.now() >= budget.deadline) {
+          throw new Error('This project exceeds the diff viewer’s traversal limit.');
+        }
+        yield {
+          name: item.name,
+          isDirectory: () => item.directory && !item.link,
+          isFile: () => !item.directory && !item.link,
+          isSymbolicLink: () => item.link,
+        };
+      }
+    },
+    async read(path, limit) {
+      return await root.read(segments(path), limit) ?? undefined;
+    },
+    async snapshot(path, target, budget) {
+      if (++budget.files > 100_000) throw new Error('This repository exceeds the diff viewer’s file limit.');
+      budget.copied += await root.snapshot(segments(path), target, 256 * 1024 * 1024 - budget.copied);
+    },
+  };
+}
+
 async function readMetadata(fd: number, limit: number) {
   const file = await open(`/proc/self/fd/${fd}`, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
@@ -143,13 +207,20 @@ async function localGit(scratch: string, root: string, worktree: string): Promis
 
 // Git only sees the snapshot, so it cannot probe an embedded project’s
 // gitfile or use project-controlled submodule metadata to find another repo.
-async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, budget: SnapshotBudget) {
+async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, budget: SnapshotBudget, ignoreCase: boolean) {
   const entries = await git(['ls-files', '--stage', '-z']);
+  const key = (path: string) => ignoreCase ? path.toLowerCase() : path;
   const tracked = new Map<string, boolean>();
   const ancestors = new Set<string>();
   for (const entry of entries.split('\0')) {
     if (!entry) continue;
-    const name = entry.slice(entry.indexOf('\t') + 1);
+    const name = key(entry.slice(entry.indexOf('\t') + 1));
+    // The index is supplied by the checkout. Reject names that could resolve
+    // outside the private tree before asking Git to compare working files.
+    if (name.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git' ||
+      (process.platform === 'win32' && (/[\\:]|[. ]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))))) {
+      throw new Error('Git returned an unsafe index path.');
+    }
     tracked.set(name, entry.startsWith('160000 '));
     for (let slash = name.lastIndexOf('/'); slash > 0; slash = name.lastIndexOf('/', slash - 1)) {
       ancestors.add(name.slice(0, slash));
@@ -157,22 +228,22 @@ async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, 
   }
 
   let level = [''];
-  const untracked: ProjectDiffFile[] = [];
+  const untracked: string[] = [];
   while (level.length) {
     const candidates: {path: string; directory: boolean}[] = [];
     for (const dir of level) {
       for await (const item of source.entries(dir, budget)) {
         if (item.name.toLowerCase() === '.git') continue;
         const path = dir ? `${dir}/${item.name}` : item.name;
-        const destination = join(worktree, path);
+        const indexed = tracked.get(key(path));
         if (item.isDirectory()) {
           // A directory replacing a regular file is still a deletion in Git.
-          if (!tracked.get(path)) candidates.push({path, directory: true});
-        } else if (tracked.has(path) || item.name === '.gitattributes' || item.name === '.gitignore') {
-          if (item.isFile()) await source.snapshot(path, destination, budget);
-          else if (item.isSymbolicLink() && tracked.has(path)) throw new Error('The diff viewer cannot mirror a tracked symbolic link.');
+          if (!indexed) candidates.push({path, directory: true});
+        } else if (indexed !== undefined || item.name === '.gitattributes' || item.name === '.gitignore') {
+          if (item.isFile()) await source.snapshot(path, join(worktree, path), budget);
+          else if (item.isSymbolicLink() && indexed !== undefined) throw new Error('The diff viewer cannot mirror a tracked symbolic link.');
         }
-        if (!item.isDirectory() && !tracked.has(path) && (item.isFile() || item.isSymbolicLink())) {
+        if (!item.isDirectory() && indexed === undefined && (item.isFile() || item.isSymbolicLink())) {
           candidates.push({path, directory: false});
         }
       }
@@ -185,12 +256,12 @@ async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, 
     level = [];
     for (let i = 0; i < candidates.length; i++) {
       const {path, directory: isDir} = candidates[i];
-      if (ignored.has(names[i]) && !(isDir && ancestors.has(path))) continue;
+      if (ignored.has(names[i]) && !(isDir && ancestors.has(key(path)))) continue;
       if (isDir) {
         await mkdir(join(worktree, path));
         level.push(path);
       } else {
-        untracked.push({path, untracked: true});
+        untracked.push(path);
       }
     }
   }
@@ -226,12 +297,19 @@ async function headCommit(source: SourceTree, head: string) {
 function parsePatch(output: string) {
   const files: ProjectDiffFile[] = [];
   let offset = 0;
-  while (offset < output.length && output[offset] !== '\0') {
+  function field() {
     const end = output.indexOf('\0', offset);
-    const row = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(output.slice(offset, end));
-    if (end < 0 || !row) throw new Error('Git returned an invalid diff summary.');
-    files.push({path: row[3], added: row[1] === '-' ? null : Number(row[1]), removed: row[2] === '-' ? null : Number(row[2])});
+    if (end <= offset) throw new Error('Git returned an invalid diff summary.');
+    const value = output.slice(offset, end);
     offset = end + 1;
+    return value;
+  }
+  while (offset < output.length && output[offset] !== '\0') {
+    const row = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(field());
+    if (!row) throw new Error('Git returned an invalid diff summary.');
+    // --numstat -z encodes a rename as an empty name followed by two raw paths.
+    const paths = row[3] ? {path: row[3]} : {previousPath: field(), path: field()};
+    files.push({...paths, added: row[1] === '-' ? null : Number(row[1]), removed: row[2] === '-' ? null : Number(row[2])});
   }
   return {files, patch: output.slice(offset + 1)};
 }
@@ -274,12 +352,14 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
       throw new Error('This Git repository format is not supported by the diff viewer.');
     }
     const filemode = !/^(?:false|no|off|0|)$/i.test(values.get('core.filemode') ?? 'true');
+    const ignoreCase = process.platform === 'win32' && /^(?:true|yes|on|1)$/i.test(values.get('core.ignorecase') ?? '');
     const autocrlf = values.get('core.autocrlf')?.toLowerCase();
     const eol = values.get('core.eol');
     await writeFile(join(scratch, 'config'), [
       '[core]',
       `repositoryFormatVersion = ${format === 'sha256' ? 1 : 0}`,
       `filemode = ${filemode}`,
+      `ignorecase = ${ignoreCase}`,
       `autocrlf = ${autocrlf === 'input' ? 'input' : /^(?:true|yes|on|1)$/.test(autocrlf ?? '')}`,
       ...(eol === 'lf' || eol === 'crlf' ? [`eol = ${eol}`] : []),
       ...(format === 'sha256' ? ['[extensions]', 'objectFormat = sha256'] : []),
@@ -294,8 +374,12 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
     if (index) await writeFile(join(scratch, 'index'), index);
     for await (const {name} of source.entries('.git', budget)) {
       if (!/^sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(name)) continue;
-      const shared = await source.read(`.git/${name}`, 64 * 1024 * 1024);
-      if (shared) await writeFile(join(scratch, name), shared);
+      const remaining = 256 * 1024 * 1024 - budget.copied;
+      const shared = await source.read(`.git/${name}`, Math.min(remaining, 64 * 1024 * 1024));
+      if (shared) {
+        budget.copied += shared.length;
+        await writeFile(join(scratch, name), shared);
+      }
     }
     if (await source.directory('.git/info')) {
       await mkdir(join(scratch, 'info'));
@@ -304,12 +388,15 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
         if (data) await writeFile(join(scratch, 'info', name), data);
       }
     }
-    const untracked = await snapshotWorktree(source, worktree, git, budget);
-    const base = commit ?? (await git(['mktree'])).trim();
-    const {files, patch} = parsePatch(await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=all', '--no-color', '--numstat', '-z', '--patch', base, '--']));
-    const changed = new Set(files.map(file => file.path));
-    for (const file of untracked) if (!changed.has(file.path)) files.push(file);
-    return files.length ? {status: 'changed', files, patch} : {status: 'clean'};
+    const untracked = await snapshotWorktree(source, worktree, git, budget, ignoreCase);
+    const diff = ['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--ita-invisible-in-index',
+      '--no-color', '--numstat', '-z', '--patch'];
+    // Only omit the revision for an unborn branch. A missing commit must
+    // fail rather than making every indexed file look newly staged.
+    const staged = parsePatch(await git([...diff, '--cached', ...(commit ? [commit] : []), '--']));
+    const unstaged = parsePatch(await git([...diff, '--ignore-submodules=all', '--']));
+    return staged.files.length || unstaged.files.length || untracked.length
+      ? {status: 'changed', staged, unstaged, untracked} : {status: 'clean'};
   } finally {
     await rm(scratch, {recursive: true, force: true});
   }

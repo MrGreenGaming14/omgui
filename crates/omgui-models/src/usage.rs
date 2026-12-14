@@ -52,6 +52,7 @@ pub struct Limit {
     pub fraction: Option<f32>,
     pub resets_at: Option<i64>,
     pub reported_at: Option<i64>,
+    pub stale: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +114,7 @@ pub fn parse(json: &str) -> Result<Usage, String> {
         let limits = report["limits"].as_array().into_iter().flatten().map(|l| {
             let window = l["window"]["id"].as_str().and_then(display_text).unwrap_or("");
             let fallback = if window.is_empty() { "Limit" } else { window };
-            Limit { label: l["label"].as_str().and_then(display_text).unwrap_or(fallback).into(), window: window.into(), fraction: used_fraction(&l["amount"]), resets_at: l["window"]["resetsAt"].as_i64(), reported_at }
+            Limit { label: l["label"].as_str().and_then(display_text).unwrap_or(fallback).into(), window: window.into(), fraction: used_fraction(&l["amount"]), resets_at: l["window"]["resetsAt"].as_i64(), reported_at, stale: false }
         });
         let credits = &report["resetCredits"];
         accounts.push(Account { label, email, source: AccountSource::Report, reset_target,

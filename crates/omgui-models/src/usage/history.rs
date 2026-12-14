@@ -52,6 +52,7 @@ fn parse(json: &str) -> Result<Usage, String> {
                 fraction: entry["usedFraction"].as_f64().and_then(valid_fraction),
                 resets_at: entry["resetsAt"].as_i64(),
                 reported_at: Some(at),
+                stale: false,
             }
         }).collect();
         provider_entry(&mut report.providers, provider).accounts.push(Account {

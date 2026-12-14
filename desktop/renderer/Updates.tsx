@@ -22,9 +22,14 @@ export function UpdatesButton({onOpen}: {onOpen: () => void}) {
     onClick={onOpen} />;
 }
 
-function ProductCard({product, busy}: {product: UpdateProduct; busy: boolean}) {
+function ProductCard({product, busy, previousAppVersion, restoredAppVersion}: {
+  product: UpdateProduct; busy: boolean; previousAppVersion: string | null; restoredAppVersion: string | null;
+}) {
   const {id, current, offered, newest, label, action, held, gateReport, blocked, error} = product;
   const available = current && offered;
+  const restore = id === 'app' && !blocked && previousAppVersion ? () => {
+    void store.run(`Restoring ${label} ${previousAppVersion} and restarting…`, api => api.updatesRestoreApp(previousAppVersion));
+  } : undefined;
   const update = isManagedUpdateProduct(id) && offered && action ? () => {
     if (action === 'download') {
       void store.run(`Downloading ${label} ${offered}…`, api => api.updatesDownload(id, offered));
@@ -52,6 +57,18 @@ function ProductCard({product, busy}: {product: UpdateProduct; busy: boolean}) {
           {product.lastCheckUnix === null ? 'Not checked yet' : 'Up to date'}
         </Text>}
         {blocked && <Text as="p" type="supporting" color="secondary">{blocked}</Text>}
+        {id === 'app' && !blocked && <section className="updates-restore" aria-label="Restore previous version">
+          {restoredAppVersion ? <Text as="p" type="supporting">
+            Oh My GUI {restoredAppVersion} is selected. Quit and reopen the desktop to finish restoring it.
+          </Text> : previousAppVersion ? <>
+            <Text as="p" weight="semibold">Restore previous managed version: {previousAppVersion}</Text>
+            <Text as="p" type="supporting" color="secondary">Restore this verified build and restart if the current version is not working.</Text>
+            <Button size="sm" variant="secondary" isDisabled={busy} onClick={restore}
+              label={`Restore ${previousAppVersion} and restart`} />
+          </> : <Text as="p" type="supporting" color="secondary">
+            No previous managed version to restore. Only a verified Oh My GUI build installed by the updater has a managed predecessor; a first install or a standalone executable has none.
+          </Text>}
+        </section>}
         <details>
           <summary>Details</summary>
           <dl className="updates-facts">
@@ -102,7 +119,8 @@ export function UpdatesPanel() {
         </RadioList>
         {overview.warnings.map(warning => <Text key={warning} as="p" type="supporting" className="updates-error">{warning}</Text>)}
         <section className="updates-products" aria-label="Products">
-          {overview.products.map(product => <ProductCard key={product.id} product={product} busy={pending !== null} />)}
+          {overview.products.map(product => <ProductCard key={product.id} product={product} busy={pending !== null}
+            previousAppVersion={overview.previousAppVersion} restoredAppVersion={overview.restoredAppVersion} />)}
         </section>
         {overview.githubRequestsLeft !== null && <Text as="p" type="supporting" color="secondary">
           GitHub API: {overview.githubRequestsLeft} requests remaining

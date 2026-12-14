@@ -20,6 +20,7 @@ const previewStyle: CSSProperties = {
 
 type Browse = {
   session: string;
+  project: string;
   onOpen: (segments: string[]) => void;
 };
 
@@ -40,18 +41,18 @@ function Folder({name, parent, ...browse}: Browse & {name: string; parent: strin
   </>;
 }
 
-function Directory({session, path, onOpen}: Browse & {path: string[]}) {
+function Directory({session, project, path, onOpen}: Browse & {path: string[]}) {
   const [listing, setListing] = useState<ProjectDirectoryResult>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
-    void window.omgui.listProjectFiles(session, path).then(result => {
+    void window.omgui.listProjectFiles(session, path, project).then(result => {
       if (current) setListing(result);
     }, () => {
       if (current) setListing({status: path.length ? 'inaccessible' : 'unavailable'});
     });
     return () => { current = false; };
-  }, [session, path, attempt]);
+  }, [session, project, path, attempt]);
 
   if (!listing) return <FileMessage>Loading files…</FileMessage>;
   if (listing.status !== 'directory') return <>
@@ -66,15 +67,15 @@ function Directory({session, path, onOpen}: Browse & {path: string[]}) {
     {listing.entries.length > 0 ? <VStack as="ul" role="list" aria-label={path.at(-1) ?? 'Project folder'}
       paddingInlineStart={path.length ? 2 : 0} style={path.length ? nestedListStyle : listStyle}>
       {listing.entries.map(({name, kind}) => <FileRow key={name} name={name} directory={kind === 'directory'}
-        parent={path} session={session} onOpen={onOpen} />)}
+        parent={path} session={session} project={project} onOpen={onOpen} />)}
     </VStack> : !listing.truncated && <FileMessage>No browsable entries.</FileMessage>}
     {listing.truncated && <FileMessage>This folder has more entries than can be shown.</FileMessage>}
   </>;
 }
 
-function FileRow({name, directory, parent, session, onOpen}: Browse & {name: string; directory: boolean; parent: string[]}) {
+function FileRow({name, directory, parent, session, project, onOpen}: Browse & {name: string; directory: boolean; parent: string[]}) {
   return <li>{directory
-    ? <Folder name={name} parent={parent} session={session} onOpen={onOpen} />
+    ? <Folder name={name} parent={parent} session={session} project={project} onOpen={onOpen} />
     : <Button label={name} aria-label={name} size="sm" variant="ghost" style={nameButtonStyle}
       onClick={() => onOpen([...parent, name])}>
       <Text dir="auto" color="inherit" maxLines={1}>{name}</Text>
@@ -82,17 +83,17 @@ function FileRow({name, directory, parent, session, onOpen}: Browse & {name: str
   </li>;
 }
 
-export function ProjectFilePreview({session, path}: {session: string; path: string[]}) {
+export function ProjectFilePreview({session, path, project}: {session: string; path: string[]; project?: string}) {
   const [result, setResult] = useState<ProjectFileResult>();
   useEffect(() => {
     let current = true;
-    void window.omgui.readProjectFile(session, path).then(file => {
+    void window.omgui.readProjectFile(session, path, project).then(file => {
       if (current) setResult(file);
     }, () => {
       if (current) setResult({status: 'inaccessible'});
     });
     return () => { current = false; };
-  }, [session, path]);
+  }, [session, path, project]);
 
   const status = result?.status;
   return <VStack as="section" aria-label="File preview" gap={1} paddingBlockStart={1}
@@ -113,10 +114,10 @@ export function FilesPanel({session, project}: {session: string; project: string
     style={fillStyle}>
     <Text as="p" type="supporting" color="secondary" wordBreak="break-all">Files for {project}</Text>
     <VStack isScrollable minHeight={0} style={selection ? {...fillStyle, maxBlockSize: '45%'} : fillStyle}>
-      <Directory session={session} path={rootPath}
+      <Directory session={session} project={project} path={rootPath}
         onOpen={path => setSelection(previous => ({path, version: (previous?.version ?? 0) + 1}))} />
     </VStack>
-    {selection ? <ProjectFilePreview key={selection.version} session={session} path={selection.path} />
+    {selection ? <ProjectFilePreview key={selection.version} session={session} project={project} path={selection.path} />
       : <Text as="p" type="supporting" color="secondary">Select a file to preview its text.</Text>}
   </VStack>;
 }

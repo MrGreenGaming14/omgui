@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {lstat, mkdir, mkdtemp, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,13 +10,15 @@ import {tsImport} from 'tsx/esm/api';
 const {readProjectDiff: loadDiff} = await tsImport('../host/projectDiff.ts', import.meta.url);
 
 const isLinux = process.platform === 'linux';
-const native = isLinux ? createRequire(import.meta.url)('./omgui_app.node') : null;
+const supported = isLinux || process.platform === 'win32';
+const native = supported ? createRequire(import.meta.url)('./omgui_app.node') : null;
+const directoryLink = isLinux ? 'dir' : 'junction';
 const readProjectDiff = root => loadDiff(root, native);
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'omgui-project-diff-test-'));
   t.after(() => rm(root, {force: true, recursive: true}));
-  const project = join(root, 'project');
+  const project = join(root, 'project with spaces');
   await mkdir(project);
   return {root, project};
 }
@@ -39,37 +41,94 @@ async function tracked(project, name = 'schedule.txt') {
   git(project, 'commit', '-qm', 'Schedule');
 }
 
-test('loads the actual patch and counts, distinguishes a clean tree, and includes staged changes', {skip: !isLinux}, async t => {
+test('compares HEAD, index and working files separately without changing the checkout', {skip: !supported}, async t => {
   const {project} = await fixture(t);
   const name = 'dock schedule.txt';
   await tracked(project, name);
   assert.deepEqual(await readProjectDiff(project), {status: 'clean'});
   await writeFile(join(project, name), 'Dock at 08:15\n');
-  for (const staged of [false, true]) {
-    if (staged) git(project, 'add', '--', name);
-    const result = await readProjectDiff(project);
-    assert.equal(result.status, 'changed');
-    if (result.status !== 'changed') return;
-    assert.deepEqual(result.files, [{path: name, added: 1, removed: 1}]);
-    assert.match(result.patch, /-Dock at 07:30\n\+Dock at 08:15\n/);
+  git(project, 'add', '--', name);
+  await writeFile(join(project, name), 'Dock at 09:00\n');
+  await writeFile(join(project, 'new file.txt'), 'untracked\n');
+  const snapshot = async () => Promise.all((await readdir(project, {recursive: true, withFileTypes: true}))
+    .filter(item => item.isFile()).map(async item => {
+      const path = join(item.parentPath, item.name);
+      return [path, await readFile(path), (await lstat(path)).mtimeMs];
+    }));
+  const before = await snapshot();
+  const result = await readProjectDiff(project);
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(result.status, 'changed');
+  assert.deepEqual(result.staged.files, [{path: name, added: 1, removed: 1}]);
+  assert.deepEqual(result.unstaged.files, result.staged.files);
+  assert.match(result.staged.patch, /-Dock at 07:30\n\+Dock at 08:15\n/);
+  assert.match(result.unstaged.patch, /-Dock at 08:15\n\+Dock at 09:00\n/);
+  assert.deepEqual(result.untracked, ['new file.txt']);
+});
+
+test('reports rename paths, binary status and a recreated untracked path independently', {skip: !supported}, async t => {
+  const {project} = await fixture(t);
+  const previousPath = isLinux ? 'original\tname\n.txt' : 'original name.txt';
+  const path = 'new name.txt';
+  await tracked(project, previousPath);
+  git(project, 'mv', previousPath, path);
+  await writeFile(join(project, previousPath), 'recreated\n');
+  await writeFile(join(project, 'cargo.bin'), Buffer.from([0, 1]));
+  git(project, 'add', 'cargo.bin');
+  await writeFile(join(project, 'cargo.bin'), Buffer.from([0, 2]));
+  const {staged, unstaged, untracked} = await readProjectDiff(project);
+  const binary = {path: 'cargo.bin', added: null, removed: null};
+  assert.deepEqual(staged.files, [binary, {previousPath, path, added: 0, removed: 0}]);
+  assert.deepEqual(unstaged.files, [binary]);
+  assert.deepEqual(untracked, [previousPath]);
+  for (const group of [staged, unstaged]) {
+    assert.match(group.patch, /Binary files .* differ/);
+    assert.doesNotMatch(group.patch, /^@@/m);
   }
 });
 
-test('unborn and untracked files do not require a HEAD commit', {skip: !isLinux}, async t => {
+test('intent-to-add is unstaged and staged Git pointers need no nested checkout', {skip: !supported}, async t => {
+  const {project} = await fixture(t);
+  await tracked(project);
+  await writeFile(join(project, 'intent.txt'), 'pending\n');
+  git(project, 'add', '-N', 'intent.txt');
+  const commit = git(project, 'rev-parse', 'HEAD').trim();
+  git(project, 'update-index', '--add', '--cacheinfo', `160000,${commit},nested`);
+  const {staged, unstaged, untracked} = await readProjectDiff(project);
+  assert.deepEqual(staged.files.map(file => file.path), ['nested']);
+  assert.match(staged.patch, /Subproject commit/);
+  assert.deepEqual(unstaged.files, [{path: 'intent.txt', added: 1, removed: 0}]);
+  assert.match(unstaged.patch, /new file mode/);
+  assert.deepEqual(untracked, []);
+});
+
+test('case-insensitive checkout matches the tracked name after a casing change', {skip: process.platform !== 'win32'}, async t => {
+  const {project} = await fixture(t);
+  await tracked(project);
+  git(project, 'config', 'core.ignorecase', 'true');
+  await rename(join(project, 'schedule.txt'), join(project, 'Schedule.txt'));
+  assert.deepEqual(await readProjectDiff(project), {status: 'clean'});
+});
+
+test('unborn and untracked files do not require a HEAD commit', {skip: !supported}, async t => {
   const {project} = await fixture(t);
   git(project, 'init', '-q');
   await writeFile(join(project, 'schedule.txt'), 'Dock at 08:15\n');
-  assert.deepEqual(await readProjectDiff(project), {status: 'changed', files: [{path: 'schedule.txt', untracked: true}], patch: ''});
-  await writeFile(join(project, '.git', 'info', 'exclude'), ':hidden*\n');
-  await writeFile(join(project, ':hidden.txt'), 'ignored\n');
-  assert.deepEqual((await readProjectDiff(project)).files, [{path: 'schedule.txt', untracked: true}]);
+  const empty = {files: [], patch: ''};
+  const result = {status: 'changed', staged: empty, unstaged: empty, untracked: ['schedule.txt']};
+  assert.deepEqual(await readProjectDiff(project), result);
+  const hidden = isLinux ? ':hidden' : 'hidden';
+  await writeFile(join(project, '.git', 'info', 'exclude'), `${hidden}*\n`);
+  await writeFile(join(project, `${hidden}.txt`), 'ignored\n');
+  assert.deepEqual(await readProjectDiff(project), result);
   git(project, 'add', 'schedule.txt');
-  const staged = await readProjectDiff(project);
-  assert.equal(staged.status, 'changed');
-  if (staged.status === 'changed') assert.match(staged.patch, /\+Dock at 08:15\n/);
+  const diff = await readProjectDiff(project);
+  assert.match(diff.staged.patch, /\+Dock at 08:15\n/);
+  assert.deepEqual(diff.unstaged, empty);
+  assert.deepEqual(diff.untracked, []);
 });
 
-test('does not discover a parent Git repository or follow a .git file or symlink', {skip: !isLinux}, async t => {
+test('does not discover a parent Git repository or follow a .git file or symlink', {skip: !supported}, async t => {
   const {root, project} = await fixture(t);
   await tracked(root);
   assert.deepEqual(await readProjectDiff(project), {status: 'not-repository'});
@@ -77,7 +136,7 @@ test('does not discover a parent Git repository or follow a .git file or symlink
   await writeFile(metadata, 'gitdir: ../.git\n');
   await assert.rejects(readProjectDiff(project), /without redirects/);
   await rm(metadata);
-  await symlink(join(root, '.git'), metadata, 'dir');
+  await symlink(join(root, '.git'), metadata, directoryLink);
   await assert.rejects(readProjectDiff(project), /without redirects/);
 });
 
@@ -110,7 +169,7 @@ test('repository config and attributes cannot launch diff, filter, textconv, or 
   await writeFile(join(project, 'schedule.txt'), 'Dock at 08:15\n');
   const diff = await readProjectDiff(project);
   assert.equal(diff.status, 'changed');
-  if (diff.status === 'changed') assert.match(diff.patch, /\+Dock at 08:15\n/);
+  assert.match(diff.unstaged.patch, /\+Dock at 08:15\n/);
   await assert.rejects(lstat(called), {code: 'ENOENT'});
 });
 
@@ -125,12 +184,12 @@ test('does not follow a worktree symlink to outside file contents', {skip: !isLi
   const diff = await readProjectDiff(project);
   assert.equal(diff.status, 'changed');
   if (diff.status === 'changed') {
-    assert.match(diff.patch, /-Dock at 07:30\n/);
-    assert.doesNotMatch(diff.patch, /outside content must not appear/);
+    assert.match(diff.unstaged.patch, /-Dock at 07:30\n/);
+    assert.doesNotMatch(diff.unstaged.patch, /outside content must not appear/);
   }
 });
 
-test('does not follow an embedded Git pointer when a tracked file becomes a directory', {skip: !isLinux}, async t => {
+test('does not follow an embedded Git pointer when a tracked file becomes a directory', {skip: !supported}, async t => {
   const {root, project} = await fixture(t);
   await tracked(root);
   await tracked(project);
@@ -140,18 +199,18 @@ test('does not follow an embedded Git pointer when a tracked file becomes a dire
   const diff = await readProjectDiff(project);
   assert.equal(diff.status, 'changed');
   if (diff.status === 'changed') {
-    assert.deepEqual(diff.files, [{path: 'schedule.txt', added: 0, removed: 1}]);
-    assert.match(diff.patch, /-Dock at 07:30\n/);
+    assert.deepEqual(diff.unstaged.files, [{path: 'schedule.txt', added: 0, removed: 1}]);
+    assert.match(diff.unstaged.patch, /-Dock at 07:30\n/);
   }
 });
 
-test('rejects a symlink substituted for the registered project root', {skip: !isLinux}, async t => {
+test('rejects a symlink substituted for the registered project root', {skip: !supported}, async t => {
   const {root, project} = await fixture(t);
   const outside = join(root, 'outside');
   await mkdir(outside);
   await tracked(outside);
   await rm(project, {recursive: true});
-  await symlink(outside, project, 'dir');
+  await symlink(outside, project, directoryLink);
   await assert.rejects(readProjectDiff(project), /without redirects/);
 });
 
@@ -164,6 +223,6 @@ test('an open project capability is not redirected if its path is replaced', {sk
   const capability = native.openDiffProjectRoot(project);
   t.after(() => capability.close());
   await rename(project, replaced);
-  await symlink(outside, project, 'dir');
+  await symlink(outside, project, directoryLink);
   assert.equal(capability.open(['only-outside'], false) ?? null, null);
 });

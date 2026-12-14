@@ -1,14 +1,16 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_harness::{antigravity, omp::{HARNESS, account::{OmpLaunch, OmpService}}, registry::{self, HARNESSES}};
+use omgui_harness::{antigravity::{self, usage::{LiveUsageError, QuotaLimit}}, omp::{HARNESS, account::{OmpLaunch, OmpService}}, registry::{self, HARNESSES}};
 use omgui_models::{service::subscription_accounts, usage as quota};
 use omgui_settings::app::{Config, ConfigStore, ProfileStore};
 use omgui_util::error::Errc;
 use serde::Serialize;
+use tokio::io::AsyncWriteExt;
 
 use crate::runtime::{Lease, blocking};
 
@@ -50,6 +52,8 @@ struct Limit {
     fraction: Option<f32>,
     resets_at: Option<i64>,
     reported_at: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
 }
 
 fn config(data: &Path) -> Result<Config> {
@@ -73,23 +77,73 @@ fn antigravity_program(config: &Config) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(antigravity::EXECUTABLE))
 }
 
-/// One `agy usage` read serves both report modes for a short while: the sidebar (history) and
-/// Details (live) refresh together, and agy keeps no history of its own. Holding the lock across
-/// the read makes concurrent requests share it.
-type AgyRead = (Instant, PathBuf, std::result::Result<Vec<antigravity::usage::QuotaLimit>, String>);
-static AGY_QUOTA: LazyLock<tokio::sync::Mutex<Option<AgyRead>>> = LazyLock::new(Default::default);
+#[derive(Clone)]
+struct AgySnapshot {
+    limits: Arc<[QuotaLimit]>,
+    reported_at: i64,
+    stale: bool,
+}
+
+#[derive(Default)]
+struct AgyQuota {
+    source: (PathBuf, PathBuf),
+    checked_at: Option<Instant>,
+    snapshot: Option<AgySnapshot>,
+    logged: HashMap<PathBuf, [bool; 2]>,
+}
+
+impl AgyQuota {
+    fn select_source(&mut self, data_dir: PathBuf, program: PathBuf) {
+        if self.source.0 != data_dir || self.source.1 != program {
+            self.source = (data_dir, program);
+            self.checked_at = None;
+            self.snapshot = None;
+        }
+    }
+
+    async fn record(&mut self, result: std::result::Result<Vec<QuotaLimit>, LiveUsageError>, now: i64) {
+        self.checked_at = Some(Instant::now());
+        match result {
+            Ok(limits) => {
+                self.snapshot = Some(AgySnapshot { limits: limits.into(), reported_at: now, stale: false });
+            }
+            Err(error) => {
+                if let Some(snapshot) = &mut self.snapshot {
+                    snapshot.stale = true;
+                }
+                let kind = usize::from(matches!(error, LiveUsageError::Timeout));
+                let logged = self.logged.entry(self.source.0.clone()).or_default();
+                if !std::mem::replace(&mut logged[kind], true) {
+                    let line = format!("{} WARN {error}\n", omgui_util::time::format_iso_ms(now));
+                    if write_usage_log(&self.source.0, &line).await.is_err() {
+                        eprint!("{line}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn write_usage_log(data_dir: &Path, line: &str) -> std::io::Result<()> {
+    let logs = data_dir.join("logs");
+    tokio::fs::create_dir_all(&logs).await?;
+    let mut log = tokio::fs::OpenOptions::new().create(true).append(true).open(logs.join("omgui.log")).await?;
+    log.write_all(line.as_bytes()).await?;
+    log.flush().await
+}
+
+/// The sidebar (history) and Details (live) share the probe and last successful reading.
+static AGY_QUOTA: LazyLock<tokio::sync::Mutex<AgyQuota>> = LazyLock::new(Default::default);
 const AGY_QUOTA_TTL: Duration = Duration::from_secs(30);
 
-async fn antigravity_quota(path: PathBuf) -> std::result::Result<Vec<antigravity::usage::QuotaLimit>, String> {
-    let mut cached = AGY_QUOTA.lock().await;
-    if let Some((at, cached_path, result)) = cached.as_ref()
-        && *cached_path == path && at.elapsed() < AGY_QUOTA_TTL
-    {
-        return result.clone();
+async fn antigravity_quota(data_dir: PathBuf, program: PathBuf) -> Option<AgySnapshot> {
+    let mut cache = AGY_QUOTA.lock().await;
+    cache.select_source(data_dir, program);
+    if !cache.checked_at.is_some_and(|at| at.elapsed() < AGY_QUOTA_TTL) {
+        let result = antigravity::usage::fetch_live(&cache.source.1).await;
+        cache.record(result, omgui_util::time::now_ms()).await;
     }
-    let result = antigravity::usage::fetch_live(&path).await;
-    *cached = Some((Instant::now(), path, result.clone()));
-    result
+    cache.snapshot.clone()
 }
 
 const ANTIGRAVITY_PROVIDERS: &[&str] = &["google-antigravity", antigravity::HARNESS, "native:antigravity"];
@@ -97,25 +151,29 @@ const ANTIGRAVITY_PROVIDERS: &[&str] = &["google-antigravity", antigravity::HARN
 fn merge_limits(existing: &mut Vec<quota::Limit>, incoming: Vec<quota::Limit>) {
     for limit in incoming {
         if let Some(slot) = existing.iter_mut().find(|item| item.window == limit.window && item.label == limit.label) {
-            *slot = limit;
+            if !limit.stale || slot.fraction.is_none() {
+                *slot = limit;
+            }
         } else {
             existing.push(limit);
         }
     }
 }
 
-fn merge_antigravity(usage: &mut quota::Usage, agy: Vec<antigravity::usage::QuotaLimit>, reported_at: i64) {
-    if agy.is_empty() {
+fn merge_antigravity(usage: &mut quota::Usage, agy: Option<&AgySnapshot>) {
+    let Some(AgySnapshot { limits, reported_at, stale }) = agy.filter(|agy| !agy.limits.is_empty()) else {
         return;
-    }
-    let limits: Vec<quota::Limit> = agy.into_iter().map(|limit| quota::Limit {
-        label: limit.label,
+    };
+    let (reported_at, stale) = (*reported_at, *stale);
+    let limits: Vec<quota::Limit> = limits.iter().map(|limit| quota::Limit {
+        label: limit.label.clone(),
         window: limit.window.to_owned(),
         fraction: Some(limit.fraction),
         resets_at: limit.resets_at,
         reported_at: Some(reported_at),
+        stale,
     }).collect();
-    if usage.report_error.is_none() && usage.generated_at <= 0 {
+    if !stale && usage.report_error.is_none() && usage.generated_at <= 0 {
         usage.generated_at = reported_at;
     }
     let provider_index = ANTIGRAVITY_PROVIDERS.iter()
@@ -182,6 +240,7 @@ fn export(usage: quota::Usage, show_summary: bool) -> Result<String> {
                     fraction: limit.fraction,
                     resets_at: limit.resets_at,
                     reported_at: limit.reported_at,
+                    stale: limit.stale,
                 }).collect(),
             }
         }).collect(),
@@ -214,7 +273,7 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
     });
     // agy keeps no usage history, so both modes read its current quota. The sidebar summary
     // uses history mode and would otherwise never show Antigravity.
-    let agy = antigravity_quota(antigravity_program(&config));
+    let agy = antigravity_quota(lease.data_dir().to_owned(), antigravity_program(&config));
     let (mut usage, agy) = if live {
         let rpc = OmpService::new(OmpLaunch { executable: path.clone().into(), ..OmpLaunch::default() });
         let accounts: Vec<_> = HARNESSES.iter().filter_map(|row| (row.account)(config.harness.executables.get(row.id).cloned())).collect();
@@ -226,9 +285,7 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
         let (report, agy) = tokio::join!(quota::fetch_history(&path), agy);
         (read(report), agy)
     };
-    if let Ok(agy) = agy {
-        merge_antigravity(&mut usage, agy, omgui_util::time::now_ms());
-    }
+    merge_antigravity(&mut usage, agy.as_ref());
     export(usage, show_summary)
 }
 
@@ -244,7 +301,6 @@ pub(crate) async fn usage_redeem_reset(data_dir: String, target: String) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use antigravity::usage::QuotaLimit;
 
     #[tokio::test]
     async fn usage_requests_validate_before_consulting_the_configured_program() {
@@ -263,13 +319,76 @@ mod tests {
         }).await;
     }
 
-    fn agy_sample() -> Vec<QuotaLimit> {
+    const REPORTED_AT: i64 = 1_750_000_000_000;
+
+    fn agy_limits() -> Vec<QuotaLimit> {
         vec![QuotaLimit {
             label: "Gemini Models · 5h".into(),
             window: "5h",
             fraction: 0.4,
             resets_at: Some(1_800_000_000_000),
         }]
+    }
+
+    fn agy_sample() -> AgySnapshot {
+        AgySnapshot { limits: agy_limits().into(), reported_at: REPORTED_AT, stale: false }
+    }
+
+    #[tokio::test]
+    async fn agy_timeout_keeps_last_sample_and_its_original_age_until_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = AgyQuota { source: (dir.path().into(), "agy".into()), ..AgyQuota::default() };
+        cache.record(Ok(agy_limits()), REPORTED_AT).await;
+        cache.record(Err(LiveUsageError::Timeout), REPORTED_AT + 30_000).await;
+        let mut usage = quota::Usage::default();
+        merge_antigravity(&mut usage, cache.snapshot.as_ref());
+        let report: serde_json::Value = serde_json::from_str(&export(usage, true).unwrap()).unwrap();
+        let limit = &report["providers"][0]["accounts"][0]["limits"][0];
+        assert_eq!(report["providers"][0]["id"], "antigravity");
+        assert_eq!(limit["window"], "5h");
+        assert_eq!(limit["reportedAt"], REPORTED_AT);
+        assert_eq!(limit["stale"], true);
+
+        cache.record(Ok(agy_limits()), REPORTED_AT + 60_000).await;
+        let mut usage = quota::Usage::default();
+        merge_antigravity(&mut usage, cache.snapshot.as_ref());
+        let limit = &usage.providers[0].accounts[0].limits[0];
+        assert!(!limit.stale);
+        assert_eq!(limit.reported_at, Some(REPORTED_AT + 60_000));
+    }
+
+    #[tokio::test]
+    async fn agy_first_failure_omits_provider_and_logs_each_kind_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = AgyQuota::default();
+        for (program, detail) in [("agy", "invalid response"), ("other-agy", "could not start")] {
+            cache.select_source(dir.path().into(), program.into());
+            cache.record(Err(LiveUsageError::Timeout), REPORTED_AT).await;
+            cache.record(Err(LiveUsageError::Read(detail.into())), REPORTED_AT).await;
+        }
+        let mut usage = quota::Usage::default();
+        merge_antigravity(&mut usage, cache.snapshot.as_ref());
+        assert!(usage.providers.is_empty());
+
+        let log = std::fs::read_to_string(dir.path().join("logs/omgui.log")).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.contains("Reading usage from agy timed out."));
+        assert!(log.contains("Could not read usage from agy: invalid response"));
+    }
+
+    #[test]
+    fn stale_agy_fills_missing_limits_without_overwriting_a_reported_value() {
+        let mut usage = quota::parse(r#"{"reports":[{"provider":"google-antigravity","limits":[
+            {"label":"Gemini Models · 5h","window":{"id":"5h"},"amount":{"usedFraction":0.2}},
+            {"label":"Gemini Models · 7d","window":{"id":"7d"}}
+        ]}]}"#).unwrap();
+        let mut limits = agy_limits();
+        limits.push(QuotaLimit { label: "Gemini Models · 7d".into(), window: "7d", fraction: 0.3, resets_at: None });
+        let snapshot = AgySnapshot { limits: limits.into(), reported_at: REPORTED_AT, stale: true };
+        merge_antigravity(&mut usage, Some(&snapshot));
+        let limits = &usage.providers[0].accounts[0].limits;
+        assert_eq!((limits[0].fraction, limits[0].stale), (Some(0.2), false));
+        assert_eq!((limits[1].fraction, limits[1].stale), (Some(0.3), true));
     }
 
     #[test]
@@ -283,11 +402,11 @@ mod tests {
     #[test]
     fn merge_creates_antigravity_provider_when_absent_and_preserves_omp_on_empty() {
         let mut usage = quota::parse(r#"{"generatedAt":1700000000000,"reports":[{"provider":"anthropic","metadata":{"email":"a@example.test"},"limits":[{"window":{"id":"5h"},"amount":{"usedFraction":0.2}}]}]}"#).unwrap();
-        merge_antigravity(&mut usage, Vec::new(), 1_750_000_000_000);
+        merge_antigravity(&mut usage, None);
         assert_eq!(usage.providers.len(), 1);
         assert_eq!(usage.providers[0].accounts[0].limits[0].fraction, Some(0.2));
 
-        merge_antigravity(&mut usage, agy_sample(), 1_750_000_000_000);
+        merge_antigravity(&mut usage, Some(&agy_sample()));
         assert_eq!(usage.providers.len(), 2);
         let agy = &usage.providers[1];
         assert_eq!(agy.id, "antigravity");
@@ -303,7 +422,7 @@ mod tests {
     #[test]
     fn merge_updates_single_existing_antigravity_account_or_adds_when_ambiguous() {
         let mut single = quota::parse(r#"{"accountsWithoutUsage":[{"provider":"google-antigravity","email":"alice@example.org"}]}"#).unwrap();
-        merge_antigravity(&mut single, agy_sample(), 1_750_000_000_000);
+        merge_antigravity(&mut single, Some(&agy_sample()));
         assert_eq!(single.providers.len(), 1);
         assert_eq!(single.providers[0].accounts.len(), 1);
         assert_eq!(single.providers[0].accounts[0].label, "a•••@e•••.org");
@@ -314,7 +433,7 @@ mod tests {
             {"provider":"google-antigravity","email":"alice@example.org"},
             {"provider":"google-antigravity","email":"bob@example.org"}
         ]}"#).unwrap();
-        merge_antigravity(&mut multi, agy_sample(), 1_750_000_000_000);
+        merge_antigravity(&mut multi, Some(&agy_sample()));
         assert_eq!(multi.providers.len(), 1);
         assert_eq!(multi.providers[0].accounts.len(), 3);
         assert!(multi.providers[0].accounts[0].limits.is_empty());

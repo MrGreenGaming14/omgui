@@ -185,6 +185,205 @@ async fn electron_update_authenticates_stages_and_hands_off_without_replacing_th
     assert!(target.parent().unwrap().join("resources/app/package.json").is_file());
 }
 
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+fn electron_app(running: Version) -> Product {
+    let mut p = product("app", ProductKind::App, Installed::Running(running), Gates::None);
+    p.asset = Some("app-{version}.tar.gz".into());
+    p.executable = Some(format!("omgui{}", std::env::consts::EXE_SUFFIX));
+    p
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+fn publish_electron(site: &Site, key: &SigningKey, version: &str) {
+    site.release_named("app", version, "", electron_archive(version), key, &format!("app-{version}.tar.gz"));
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+async fn install_electron(updater: &Updater, version: &str) {
+    updater.check("app").await.unwrap();
+    updater.stage_electron_app(&v(version)).await.unwrap();
+    updater.install_electron_app(&v(version)).await.unwrap();
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+fn active_of(config: &UpdaterConfig) -> omgui_updater::model::Active {
+    omgui_util::fs::read_json(&config.root.join("versions/app/active.json")).unwrap().expect("an active pointer")
+}
+
+/// The 2.0 build is the predecessor of the running 3.0 build; a refused restore keeps 3.0.
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+async fn restore_refused(updater: &Updater, config: &UpdaterConfig, turns: &TurnGate, what: &str) {
+    let error = updater.restore_electron_app(&v("2.0.0"), turns).await.unwrap_err();
+    assert_eq!(error.code, Errc::Corrupt, "{what}: {error}");
+    assert_eq!(active_of(config).current, v("3.0.0"), "{what} keeps the active build");
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn restore_returns_the_previous_managed_build_once_and_keeps_the_displaced_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mut config = UpdaterConfig::new(dir.path().join("updates"), vec![electron_app(v("1.0.0"))]);
+    (config.github_api, config.trusted_keys) = (site.base.clone(), vec![key.verifying_key()]);
+    let updater = Updater::open(config.clone()).unwrap();
+    assert_eq!(updater.electron_previous().unwrap(), None, "a first install has no predecessor");
+    assert_eq!(updater.restore_electron_app(&v("1.0.0"), &TurnGate::default()).await.unwrap_err().code, Errc::NotFound);
+
+    publish_electron(&site, &key, "2.0.0");
+    install_electron(&updater, "2.0.0").await;
+    assert_eq!(updater.electron_previous().unwrap(), None, "the first managed build has no predecessor");
+    publish_electron(&site, &key, "3.0.0");
+    install_electron(&updater, "3.0.0").await;
+
+    // The managed 3.0 build is the one now running.
+    config.products[0].installed = Installed::Running(v("3.0.0"));
+    let updater = Updater::open(config.clone()).unwrap();
+    assert_eq!(updater.electron_previous().unwrap(), Some(v("2.0.0")));
+
+    let turns = TurnGate::default();
+    turns.set(1);
+    assert_eq!(updater.restore_electron_app(&v("2.0.0"), &turns).await.unwrap_err().code, Errc::Busy, "active work blocks a restore");
+    turns.set(0);
+    for stale in ["1.0.0", "3.0.0"] {
+        assert_eq!(updater.restore_electron_app(&v(stale), &turns).await.unwrap_err().code, Errc::Conflict, "{stale} is not the predecessor");
+        assert_eq!(active_of(&config).current, v("3.0.0"), "a refused restore keeps the active build");
+    }
+
+    // An update queued for the displaced build must not move the pointer forward afterwards.
+    publish_electron(&site, &key, "4.0.0");
+    updater.check("app").await.unwrap();
+    updater.stage_electron_app(&v("4.0.0")).await.unwrap();
+    updater.gate("app").await.unwrap();
+    assert_eq!(updater.overview().products[0].pending_swap, Some(v("4.0.0")));
+
+    let exe = updater.restore_electron_app(&v("2.0.0"), &turns).await.unwrap();
+    assert!(exe.starts_with(omgui_util::fs::canonicalize(&config.root).unwrap()));
+    assert!(exe.ends_with(Path::new(&format!("2.0.0/payload/omgui{}", std::env::consts::EXE_SUFFIX))));
+    let restored = active_of(&config);
+    assert_eq!((restored.current, restored.previous, restored.restored_from), (v("2.0.0"), None, Some(v("3.0.0"))));
+    assert_eq!(updater.overview().products[0].pending_swap, None, "a queued forward swap is cleared");
+    assert_eq!(updater.electron_pending_restore().unwrap(), Some(v("2.0.0")), "the displaced build reports the pending restore");
+    assert_eq!(updater.electron_previous().unwrap(), None);
+    let mut restarted = config.clone();
+    restarted.products[0].installed = Installed::Running(v("2.0.0"));
+    let restarted = Updater::open(restarted).unwrap();
+    assert_eq!(restarted.electron_previous().unwrap(), None, "the restored build has no predecessor");
+    assert_eq!(restarted.electron_pending_restore().unwrap(), None, "the restored build is running");
+    assert_eq!(restarted.restore_electron_app(&v("2.0.0"), &turns).await.unwrap_err().code, Errc::NotFound);
+
+    // Neither the displaced build nor a newer download is thrown away.
+    let status = updater.overview().products.swap_remove(0);
+    assert!(status.staged.contains(&v("3.0.0")) && status.staged.contains(&v("4.0.0")));
+    assert!(config.root.join("versions").join("app").join("3.0.0/payload/resources/app/dist/renderer/index.js").is_file());
+
+    // An older launcher follows the restored build, the displaced build follows it once, and
+    // an unrelated newer build installed here by hand keeps running.
+    let handoff = |running: &str| {
+        let mut probe = config.clone();
+        probe.products[0].installed = Installed::Running(v(running));
+        Updater::open(probe).unwrap().electron_handoff().unwrap()
+    };
+    assert_eq!(handoff("1.0.0"), Some(exe.clone()));
+    assert_eq!(handoff("3.0.0"), Some(exe.clone()), "the build the restore displaced picks it up");
+    assert_eq!(handoff("4.0.0"), None, "a newer build installed by hand is not downgraded");
+    assert_eq!(handoff("2.0.0"), None);
+
+    // A later update still activates normally and clears the restore marker.
+    updater.install_electron_app(&v("4.0.0")).await.unwrap();
+    let updated = active_of(&config);
+    assert_eq!((updated.current, updated.previous, updated.restored_from), (v("4.0.0"), Some(v("2.0.0")), None));
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn restore_rejects_a_modified_payload_proof_or_layout_without_switching() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mut config = UpdaterConfig::new(dir.path().join("updates"), vec![electron_app(v("1.0.0"))]);
+    (config.github_api, config.trusted_keys) = (site.base.clone(), vec![key.verifying_key()]);
+    let updater = Updater::open(config.clone()).unwrap();
+    publish_electron(&site, &key, "2.0.0");
+    install_electron(&updater, "2.0.0").await;
+    publish_electron(&site, &key, "3.0.0");
+    install_electron(&updater, "3.0.0").await;
+    config.products[0].installed = Installed::Running(v("3.0.0"));
+    let updater = Updater::open(config.clone()).unwrap();
+    let turns = TurnGate::default();
+    let staged = config.root.join("versions").join("app").join("2.0.0");
+    let payload = staged.join("payload");
+    let (updater, config, turns) = (&updater, &config, &turns);
+
+    // A payload file removed after unpacking no longer matches the archive.
+    let manifest = payload.join("resources/app/package.json");
+    let saved = std::fs::read(&manifest).unwrap();
+    std::fs::remove_file(&manifest).unwrap();
+    restore_refused(updater, config, turns, "a missing manifest file").await;
+    std::fs::write(&manifest, &saved).unwrap();
+
+    // A nonempty modification the archive digest alone cannot see.
+    let addon = payload.join("resources/app/native/omgui_app.node");
+    let saved = std::fs::read(&addon).unwrap();
+    std::fs::write(&addon, b"tampered addon").unwrap();
+    restore_refused(updater, config, turns, "a rewritten addon").await;
+    std::fs::write(&addon, &saved).unwrap();
+    let exe = payload.join(format!("omgui{}", std::env::consts::EXE_SUFFIX));
+    let saved = std::fs::read(&exe).unwrap();
+    std::fs::write(&exe, vec![b'f'; saved.len()]).unwrap();
+    restore_refused(updater, config, turns, "a rewritten executable").await;
+    std::fs::write(&exe, &saved).unwrap();
+
+    // A payload file added after unpacking is not in the archive either.
+    let extra = payload.join("resources/app/dist/renderer/injected.js");
+    std::fs::write(&extra, b"void 0").unwrap();
+    restore_refused(updater, config, turns, "an extra payload file").await;
+    std::fs::remove_file(&extra).unwrap();
+
+    // The archive itself is what the proof covers; altering it breaks the digest.
+    let archive = staged.join("artifact").join("app-2.0.0.tar.gz");
+    let saved = std::fs::read(&archive).unwrap();
+    let mut altered = saved.clone();
+    altered.push(0);
+    std::fs::write(&archive, &altered).unwrap();
+    restore_refused(updater, config, turns, "a changed archive").await;
+    std::fs::write(&archive, &saved).unwrap();
+
+    // With the payload restored the same request switches and returns the recovered build.
+    let exe = updater.restore_electron_app(&v("2.0.0"), turns).await.unwrap();
+    assert!(exe.is_file());
+    assert_eq!(active_of(config).current, v("2.0.0"));
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn an_interrupted_activation_keeps_the_last_usable_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mut config = UpdaterConfig::new(dir.path().join("updates"), vec![electron_app(v("1.0.0"))]);
+    (config.github_api, config.trusted_keys) = (site.base.clone(), vec![key.verifying_key()]);
+    let updater = Updater::open(config.clone()).unwrap();
+    publish_electron(&site, &key, "2.0.0");
+    install_electron(&updater, "2.0.0").await;
+    publish_electron(&site, &key, "3.0.0");
+    install_electron(&updater, "3.0.0").await;
+
+    // The pointer reached 3.0 but its staged manifest never landed, as after a crash.
+    let manifest = config.root.join("versions").join("app").join("3.0.0").join("staged.json");
+    std::fs::remove_file(&manifest).unwrap();
+    let updater = Updater::open(config.clone()).unwrap();
+    assert_eq!(updater.electron_handoff().unwrap_err().code, Errc::NotFound, "a broken activation is not launched");
+    assert_eq!(active_of(&config).current, v("3.0.0"), "handoff leaves the pointer alone");
+    assert!(config.root.join("versions").join("app").join("2.0.0/payload/resources/app/package.json").is_file(), "the last usable build remains");
+
+    // Rollback recovers the previous build the pointer still names.
+    let turns = TurnGate::default();
+    assert_eq!(updater.rollback("app", &turns).await.unwrap(), SwapOutcome::Swapped { from: Some(v("3.0.0")), to: v("2.0.0") });
+    let target = Updater::open(config.clone()).unwrap().electron_handoff().unwrap().expect("the recovered build launches");
+    assert!(target.ends_with(Path::new(&format!("2.0.0/payload/omgui{}", std::env::consts::EXE_SUFFIX))));
+}
+
 #[tokio::test]
 async fn check_stage_gate_swap_rollback() {
     let dir = tempfile::tempdir().unwrap();

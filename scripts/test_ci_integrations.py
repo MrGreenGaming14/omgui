@@ -38,7 +38,7 @@ class ElectronSelection(unittest.TestCase):
                          ['native/sidebar-projects.test.mjs', 'native/sidebar-sessions.test.mjs', 'native/test.mjs'])
 
     def test_platform_specific_tests_and_bindings(self):
-        for path in ('desktop/host/projectDiff.ts', 'crates/omgui-app-node/src/voice.rs',
+        for path in ('crates/omgui-app-node/src/voice.rs',
                      'desktop/native/local-image.test.mjs', 'desktop/native/project-root.test.mjs',
                      'desktop/native/domain-screens.test.mjs', 'desktop/native/usage.test.mjs'):
             with self.subTest(path=path):
@@ -47,17 +47,17 @@ class ElectronSelection(unittest.TestCase):
                 self.assertEqual(native.command('windows', 'select'), 'none')
         windows = self.select(electron.FILES + 'windows.rs')
         self.assertEqual(windows.command('linux', 'select'), 'none')
-        self.assertEqual(windows.command('windows', 'select'), 'native/project-files.test.mjs')
+        self.assertEqual(windows.command('windows', 'select'), 'native/project-diff.test.mjs native/project-files.test.mjs')
         both = self.select(electron.FILES + 'linux.rs', electron.FILES + 'windows.rs')
         self.assertEqual(both.command('linux', 'select'), 'native/project-diff.test.mjs native/project-files.test.mjs')
-        self.assertEqual(both.command('windows', 'select'), 'native/project-files.test.mjs')
+        self.assertEqual(both.command('windows', 'select'), 'native/project-diff.test.mjs native/project-files.test.mjs')
         for path in sorted(electron.MACOS_ONLY):
             with self.subTest(path=path):
                 macos = self.select(path)
                 self.assertEqual([macos.command(platform, 'select') for platform in electron.PLATFORMS], ['none', 'none'])
         shared = self.select(electron.FILES + 'lib.rs')
         self.assertEqual(shared.command('linux', 'select'), 'native/project-diff.test.mjs native/project-files.test.mjs')
-        self.assertEqual(shared.command('windows', 'select'), 'native/project-files.test.mjs')
+        self.assertEqual(shared.command('windows', 'select'), 'native/project-diff.test.mjs native/project-files.test.mjs')
 
     def test_backend_only_and_mixed_production_changes_schedule_the_addon(self):
         for path in ('crates/omgui-settings/src/lib.rs', 'crates/omgui-jam/src/lib.rs',
@@ -102,7 +102,7 @@ class ElectronSelection(unittest.TestCase):
     def test_summary_explains_platform_decisions_and_escapes_git_paths(self):
         native = self.select('desktop/host/projectDiff.ts')
         summary = '\n'.join(driver['native_summary'](native, 'select'))
-        self.assertIn('Run: desktop/host/projectDiff.ts | Skip: No enabled Windows cases', summary)
+        self.assertIn('Run: desktop/host/projectDiff.ts | Run: desktop/host/projectDiff.ts', summary)
         self.assertIn('Skip: No changed dependency or input', summary)
         reason = self.select('desktop/native/odd|<file>\nname')
         self.assertIn('odd&#124;&lt;file&gt; name', '\n'.join(driver['native_summary'](reason, 'select')))
@@ -113,7 +113,7 @@ class ElectronSelection(unittest.TestCase):
         for order in (paths, paths[::-1]):
             self.assertEqual(self.select(*order).command('linux', 'select').split(), [
                 'native/notes.test.mjs', 'native/project-diff.test.mjs', 'native/project-files.test.mjs'])
-            self.assertEqual(self.select(*order).command('windows', 'select'), 'native/notes.test.mjs')
+            self.assertEqual(self.select(*order).command('windows', 'select'), 'native/notes.test.mjs native/project-diff.test.mjs')
             for shared in ('desktop/package-lock.json', 'desktop/native/build.mjs', 'desktop/native/new.test.mjs',
                            'crates/omgui-app-node/src/runtime.rs', 'crates/omgui-settings/src/lib.rs',
                            'scripts/ci_electron.py', '.github/workflows/ci.yml'):

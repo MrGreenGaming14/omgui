@@ -33,6 +33,9 @@ export interface UpdateProduct {
 
 export interface UpdatesOverview {
   products: UpdateProduct[];
+  previousAppVersion: string | null;
+  /** A restore this displaced build selected; it takes effect at the next start. */
+  restoredAppVersion: string | null;
   channel: UpdateChannel;
   checkIntervalSecs: number;
   githubRequestsLeft: number | null;
@@ -45,6 +48,7 @@ export interface UpdatesApi {
   updatesSetChannel(channel: UpdateChannel): Promise<UpdatesOverview>;
   updatesDownload(id: ManagedUpdateProduct, version: string): Promise<UpdatesOverview>;
   updatesInstall(id: ManagedUpdateProduct, version: string): Promise<UpdatesOverview | null>;
+  updatesRestoreApp(version: string): Promise<null>;
 }
 
 const request = requestsFor<UpdatesApi>();
@@ -57,13 +61,18 @@ function isUpdateChannel(value: unknown): value is UpdateChannel {
   return value === 'stable' || value === 'nightly';
 }
 
-function parseTarget([id, version]: readonly unknown[]): [ManagedUpdateProduct, string] {
-  if (!isManagedUpdateProduct(id) || typeof version !== 'string' || version.length > 256 ||
+function parseVersion(version: unknown): string {
+  if (typeof version !== 'string' || version.length > 256 ||
       !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version) ||
       /[^0-9A-Za-z+.-]/.test(version)) {
-    throw new TypeError('Invalid update target');
+    throw new TypeError('Invalid update version');
   }
-  return [id, version];
+  return version;
+}
+
+function parseTarget([id, version]: readonly unknown[]): [ManagedUpdateProduct, string] {
+  if (!isManagedUpdateProduct(id)) throw new TypeError('Invalid update target');
+  return [id, parseVersion(version)];
 }
 
 export const updatesRequests = {
@@ -75,6 +84,7 @@ export const updatesRequests = {
   }),
   updatesDownload: request('updatesDownload', 2, parseTarget),
   updatesInstall: request('updatesInstall', 2, parseTarget),
+  updatesRestoreApp: request('updatesRestoreApp', 1, ([version]): [string] => [parseVersion(version)]),
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -106,12 +116,15 @@ function product(value: unknown): value is UpdateProduct {
 export function parseUpdatesOverview(json: string): UpdatesOverview {
   const value: unknown = JSON.parse(json);
   if (!record(value) || !Array.isArray(value.products) || !value.products.every(product) ||
+      !optionalText(value.previousAppVersion) || !optionalText(value.restoredAppVersion) ||
       !isUpdateChannel(value.channel) || !natural(value.checkIntervalSecs) || value.checkIntervalSecs < 1 ||
       (value.githubRequestsLeft !== null && !natural(value.githubRequestsLeft)) || !textList(value.warnings)) {
     throw new TypeError('Invalid native update overview');
   }
   return {
     products: value.products,
+    previousAppVersion: value.previousAppVersion,
+    restoredAppVersion: value.restoredAppVersion,
     channel: value.channel,
     checkIntervalSecs: value.checkIntervalSecs,
     githubRequestsLeft: value.githubRequestsLeft,
