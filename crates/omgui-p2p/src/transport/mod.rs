@@ -411,6 +411,19 @@ impl Net {
         self.netd.call::<_, Value>("tsnet.stop", &json!({})).await.map(drop)
     }
 
+    pub async fn web_start(&self, mode: &str, port: u16, token: &str) -> Result<String> {
+        let args = json!({ "mode": mode, "port": port, "token": token });
+        let resp: Value = tokio::time::timeout(std::time::Duration::from_secs(75), self.netd.call("web.start", &args))
+            .await.map_err(|_| Error::new(Errc::Timeout, "starting the web app timed out"))??;
+        resp.get("url").and_then(Value::as_str).filter(|url| url.starts_with("https://")).map(str::to_owned)
+            .ok_or_else(|| protocol("web.start returned no HTTPS url"))
+    }
+
+    pub async fn web_stop(&self) -> Result<()> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.netd.call::<_, Value>("web.stop", &json!({})))
+            .await.map_err(|_| Error::new(Errc::Timeout, "stopping the web app timed out"))?.map(drop)
+    }
+
     pub async fn tsnet_logout(&self) -> Result<()> {
         self.netd.call::<_, Value>("tsnet.logout", &json!({})).await.map(drop)
     }

@@ -24,10 +24,11 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   'jam.graph': jamActions,
   'jam.board': jamActions,
   // Profile buttons appear in the chat topbar, the composer bar and the Buttons tile.
-  chat: ['jamReview', 'profilesPrepareButton'],
+  // Surface previews in the conversation open a session file the user chose.
+  chat: ['jamReview', 'profilesPrepareButton', 'surfacesOpenSessionFile'],
   decisions: ['jamReview'],
   surfaces: [
-    'surfacesOpenUrl', 'surfacesOpenFile', 'surfacesConnect', 'surfacesOpenAvailable',
+    'surfacesOpenUrl', 'surfacesOpenFile', 'surfacesOpenSessionFile', 'surfacesConnect', 'surfacesOpenAvailable',
     'surfacesClose', 'surfacesSetCapture', 'surfacesOpenLink',
   ],
   peers: peerActions,

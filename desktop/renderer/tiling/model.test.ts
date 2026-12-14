@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type {ProfileLayout} from '../../shared/profiles';
 import {
-  BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
+  BUILTIN_TILES, decodeLayout, defaultLayout, findNode, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout,
   type LayoutState, type Pane, type Split, type Tile, type Tree,
 } from '../../shared/layout';
 import {TILE_CATALOG} from './catalog';
-import {adjacentPaneInDirection, reducer, updateLayout, type LayoutAction} from './model';
+import {adjacentPaneInDirection, reducer, revealTileAction, updateLayout, type LayoutAction} from './model';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout, profileTabToTile} from './profileLayout';
 
 function pane(tree: Tree): Pane {
@@ -764,4 +764,46 @@ test('opening a hidden stack is a structural change and obeys the layout lock', 
   assert.equal(updateLayout(locked, {type: 'open', tile: 'sidebar'}), locked);
   const restored = updateLayout({layout, dirty: false}, {type: 'open', tile: 'sidebar'});
   assert.deepEqual(profileLayoutForSave(restored), electronLayoutToProfileLayout(defaultLayout()));
+});
+
+test('revealing Surfaces splits it beside Chat, selects it elsewhere, and opens plainly when locked or full', () => {
+  const open = {type: 'open', tile: 'surfaces'} as const;
+  const base = defaultLayout();
+
+  const beside = reducer(base, revealTileAction(base, 'surfaces', 'chat'));
+  const pair = split(split(beside.root).second);
+  assert.deepEqual([pane(pair.first).active, pane(pair.second).active], ['chat', 'surfaces']);
+  assert.deepEqual(revealTileAction(beside, 'surfaces', 'chat'), open);
+
+  const tabbed = reducer(base, {type: 'open', pane: 'chat', tile: 'surfaces'});
+  const separated = reducer(tabbed, revealTileAction(tabbed, 'surfaces', 'chat'));
+  const stacked = split(split(separated.root).second);
+  assert.deepEqual([pane(stacked.first).tabs, pane(stacked.second).tabs], [['chat'], ['surfaces']]);
+
+  const elsewhere = reducer(reducer(base, {type: 'open', pane: 'sidebar', tile: 'surfaces'}), {type: 'select', pane: 'sidebar', tile: 'sidebar'});
+  assert.deepEqual(revealTileAction(elsewhere, 'surfaces', 'chat'), open);
+  assert.equal(pane(findNode(reducer(elsewhere, open).root, 'sidebar')!).active, 'surfaces');
+
+  const hidden = reducer(beside, {type: 'hide', pane: beside.focus});
+  assert.equal(hidden.hidden?.length, 1);
+  assert.deepEqual(revealTileAction(hidden, 'surfaces', 'chat'), open);
+  assert.equal(reducer(hidden, open).hidden?.length, 0);
+  const tabbedSidebar = reducer(reducer(base, {type: 'open', pane: 'sidebar', tile: 'files'}), {type: 'move', tile: 'surfaces', pane: 'sidebar', zone: 'center'});
+  const parked = reducer(reducer(tabbedSidebar, {type: 'select', pane: 'sidebar', tile: 'sidebar'}), {type: 'hide', pane: 'sidebar'});
+  assert.deepEqual(parked.hidden?.[0].tabs, ['sidebar', 'files', 'surfaces']);
+  const restoredTabs = reducer(parked, revealTileAction(parked, 'surfaces', 'chat'));
+  assert.equal(restoredTabs.hidden?.length, 0);
+  assert.equal(pane(findNode(restoredTabs.root, 'sidebar')!).active, 'surfaces');
+  assert.equal(restoredTabs.maximized, null);
+
+  const locked = reducer(base, {type: 'lock'});
+  assert.deepEqual(revealTileAction(locked, 'surfaces', 'chat'), open);
+  assert.equal(reducer(locked, open), locked);
+
+  let full = base;
+  for (let i = 0; i < MAX_LAYOUT_TILES - 2; i++) full = reducer(full, {type: 'move', pane: 'chat', tile: counter(i), zone: 'right'});
+  assert.deepEqual(revealTileAction(full, 'surfaces', 'chat'), open);
+
+  const noChat = reducer(base, {type: 'close', tile: 'chat'});
+  assert.deepEqual(revealTileAction(noChat, 'surfaces', 'chat'), open);
 });

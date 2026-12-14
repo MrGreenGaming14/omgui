@@ -18,4 +18,7 @@ func TestDisabledStartLeavesNoState(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("unsupported backend touched state: %v", err)
 	}
+	if _, _, err := m.Web(8443); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("web listen returned %v", err)
+	}
 }

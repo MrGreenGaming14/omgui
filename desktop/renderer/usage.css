@@ -80,3 +80,11 @@
   padding-block-start: var(--spacing-2);
   border-block-start: thin solid var(--color-border);
 }
+
+.usage-header > .usage-toggle-item {
+  min-inline-size: max-content;
+}
+
+.usage-header > .usage-details {
+  flex: none;
+}

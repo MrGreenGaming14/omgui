@@ -465,3 +465,23 @@
     scroll-behavior: auto !important;
   }
 }
+
+.web-app-panel .web-app-qr {
+  inline-size: min(100%, calc(4 * var(--spacing-12)));
+  aspect-ratio: 1;
+  color-scheme: light;
+  border-radius: var(--radius-element);
+  background: Canvas;
+  color: CanvasText;
+}
+
+.web-app-panel .web-app-url {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-family-code);
+}
+
+.web-app-panel .web-app-device {
+  padding-block: var(--spacing-2);
+  border-block-end: thin solid var(--color-border);
+}

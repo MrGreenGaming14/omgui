@@ -309,7 +309,7 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
 
 // Sync calls and event handshakes are never exposed by the async method binder.
 type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady' | 'authorizeTileWindow';
-export type AsyncApi = Omit<OmguiApi, 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;
+export type AsyncApi = Omit<OmguiApi, 'webAccess' | 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;
 type CoreApi = Omit<AsyncApi, keyof FeatureApi>;
 const request = requestsFor<CoreApi & Record<BridgeChannels, unknown>>();
 

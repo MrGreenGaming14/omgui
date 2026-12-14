@@ -229,6 +229,18 @@ function isDialogOrPickerOpen(
   return doc ? openDialogIn(doc, ignoredDialog) : false;
 }
 
+/** Local zoom owns only the Ctrl chord; leave browser and live-surface input alone elsewhere. */
+export function zoomDirection(
+  event: ShortcutEvent & {getModifierState?(key: string): boolean},
+  dialog?: ShortcutDialog | null,
+): 1 | -1 | 0 {
+  if (event.defaultPrevented || !event.ctrlKey || event.altKey || event.metaKey ||
+      event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return 0;
+  const direction = event.key === '+' || event.key === '=' || event.code === 'NumpadAdd' ? 1
+    : event.key === '-' || event.code === 'NumpadSubtract' ? -1 : 0;
+  return direction && !isDialogOrPickerOpen(event.target, dialog) ? direction : 0;
+}
+
 function isEditableOrTerminalTarget(target: ShortcutEvent['target']): boolean {
   const element = asShortcutTarget(target);
   if (!element) return false;

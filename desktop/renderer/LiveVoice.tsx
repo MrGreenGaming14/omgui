@@ -183,7 +183,7 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onTranscri
     setInteraction('connecting');
     setError(null);
     try {
-      if (glow?.enabled && glow.voice) {
+      if (location.protocol === 'https:' || (glow?.enabled && glow.voice)) {
         capture.peer = new VoicePeer(problem => void end(capture, problem));
         const offer = await capture.peer.offer();
         if (active.current !== capture || capture.stopping) return;

@@ -1,4 +1,5 @@
-import {memo, useCallback, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
+import {createContext, memo, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
+import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Divider} from '@astryxdesign/core/Divider';
@@ -9,6 +10,8 @@ import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../shared/api';
 import {sessionTitle, type HistoryState, type SessionSections} from './history';
+import {formatRelativeTime} from './sessionsScreenModel';
+import {MobileHost} from './MobileNav';
 import {NotesPanel} from './NotesPanel';
 import {ProjectActionDialog, type ProjectAction} from './ProjectActionDialog';
 import {SessionActionDialog, type SessionAction} from './SessionActionDialog';
@@ -60,6 +63,7 @@ interface SidebarProps {
   onRetry: () => void;
   onOpenPage: (page: SidebarPage, selection?: UsageSelection) => void;
   onClose?: () => void;
+  mobile?: {waiting: number; onInbox: () => void};
   searchFocusRequest?: number;
 }
 
@@ -127,7 +131,26 @@ function createRowObserver(): ObserveRow {
   };
 }
 
-function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick, children, actions, observe}: {
+const SessionClock = createContext(0);
+
+function SessionTimes({enabled, children}: {enabled: boolean; children: ReactNode}) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [enabled]);
+  return <SessionClock value={now}>{children}</SessionClock>;
+}
+
+function SessionAge({updated}: {updated: number}) {
+  const now = useContext(SessionClock);
+  return <Text className="session-age" type="supporting" color="secondary" hasTabularNumbers>
+    {formatRelativeTime(updated, now).replace(/ ago$/, '')}
+  </Text>;
+}
+
+function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick, children, actions, observe, updated, shortcut}: {
   label: string;
   kind: 'Session' | 'Project';
   status?: RowStatus;
@@ -138,6 +161,8 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
   children: ReactNode;
   actions: ReactNode;
   observe: ObserveRow;
+  updated?: number;
+  shortcut?: ReactNode;
 }) {
   const [showActions, setShowActions] = useState(false);
   const [nearby, setNearby] = useState(false);
@@ -159,6 +184,8 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
         {children}
       </Button>
       {(nearby || focused || showActions) && <>
+        {!showActions && updated && updated > 0 ? <SessionAge updated={updated} /> : null}
+        {!showActions && shortcut}
         <Button label={`${kind} actions: ${label}`} aria-expanded={showActions} aria-controls={actionsId}
           variant="ghost" size="sm" isIconOnly icon={<Icon icon="moreHorizontal" size="sm" />}
           className="sidebar-row-action sidebar-action-toggle" onClick={() => setShowActions(open => !open)} />
@@ -173,7 +200,7 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
 
 // History retains unchanged rows. Keep the per-row actions and their callbacks
 // inside the memo boundary so selection only updates the old and new rows.
-const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, onPin, onAction, observe}: {
+const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, onPin, onAction, observe, mobile}: {
   row: SessionRow;
   active: boolean;
   pinned: boolean | undefined;
@@ -181,13 +208,14 @@ const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, 
   onPin: SidebarProps['onPin'];
   onAction: (action: SessionAction) => void;
   observe: ObserveRow;
+  mobile: boolean;
 }) {
   const title = sessionTitle(row);
   const project = pinned ? row.project?.trim() : null;
   const label = project ? `${title} · ${project}` : title;
   const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : pinned ? 'Pinned' : undefined;
   return (
-    <SidebarRow label={label} kind="Session" status={status} active={active} observe={observe}
+    <SidebarRow label={label} kind="Session" status={status} active={active} observe={observe} updated={mobile ? row.updated : undefined}
       onClick={() => onSelect(row.id)} actions={<>
         <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
           onClick={() => onAction({kind: 'move', row})} />
@@ -212,7 +240,7 @@ export const Sidebar = memo(function Sidebar({
   hasDelegated, showDelegated, onShowDelegated,
   pins, pinError, onPin, onRetryPins, projectPins, onPinProject, projectListError, onRetryProjects,
   onNewInProject, onSessionChanged, onProjectChanged,
-  selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose, searchFocusRequest,
+  selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose, searchFocusRequest, mobile,
 }: SidebarProps) {
   const [action, setAction] = useState<SessionAction>();
   const [projectAction, setProjectAction] = useState<ProjectAction>();
@@ -258,25 +286,25 @@ export const Sidebar = memo(function Sidebar({
 
   function sessionRow(row: SessionRow) {
     return <SessionEntry key={row.id} row={row} active={row.id === selection} pinned={pins?.has(row.id)}
-      onSelect={onSelect} onPin={onPin} onAction={setAction} observe={observe} />;
+      onSelect={onSelect} onPin={onPin} onAction={setAction} observe={observe} mobile={!!mobile} />;
   }
 
   return (
-    <VStack className="session-sidebar" role="navigation" aria-label="Sessions" gap={2}>
+    <VStack className="session-sidebar" data-mobile={mobile ? '' : undefined} role="navigation" aria-label="Sessions" gap={2}>
       <VStack gap={2} className="sidebar-top">
         <HStack gap={2} vAlign="center">
-          <i className="local-dot" aria-hidden />
+          {mobile ? <img src="./icon-192.png" alt="" className="mobile-logo" /> : <i className="local-dot" aria-hidden />}
           <StackItem size="fill">
-            <VStack gap={0}>
-              <Text weight="semibold">This computer</Text>
-              <Text type="supporting" color="secondary">Local workspace</Text>
-            </VStack>
+            {mobile ? <Text weight="semibold" type="large">Oh My GUI</Text> : <VStack gap={0}>
+              <Text weight="semibold">{window.omgui.webAccess ? 'This computer' : location.hostname.split('.')[0]}</Text>
+              <Text type="supporting" color="secondary">{window.omgui.webAccess ? 'Local workspace' : 'Remote workspace'}</Text>
+            </VStack>}
           </StackItem>
           {onClose && <Button label="Close sessions" isIconOnly icon={<Icon icon="close" size="sm" />} variant="ghost" onClick={onClose} />}
         </HStack>
         <Button
           label="New session"
-          variant="ghost"
+          variant={mobile ? 'primary' : 'ghost'}
           className="new-session"
           icon={newSessionIcon}
           width="100%"
@@ -284,9 +312,10 @@ export const Sidebar = memo(function Sidebar({
         />
         <label className="session-search">
           <Icon icon="search" size="sm" color="secondary" aria-hidden />
-          <input ref={searchInput} type="search" aria-label="Search sessions" placeholder="Search" value={search} onChange={event => onSearch(event.target.value)} />
+          <input ref={searchInput} type="search" aria-label="Search sessions" placeholder={mobile ? 'Search sessions' : 'Search'} value={search} onChange={event => onSearch(event.target.value)} />
         </label>
       </VStack>
+      <SessionTimes enabled={!!mobile}>
       <section className="sidebar-list" aria-label="Session history">
         {history.status === 'loading' && <Text type="supporting" color="secondary" role="status" className="rail-caption">Loading sessions…</Text>}
         {history.status === 'error' && (
@@ -325,9 +354,11 @@ export const Sidebar = memo(function Sidebar({
                 <section key={project} className="project-group" aria-label={project}>
                   <SidebarRow label={project} kind="Project" status={status} active={active && !open} observe={observe}
                     expanded={open} isDisabled={searching} onClick={() => onSetProjectExpanded(project, !open)}
+                    shortcut={mobile && <RowAction label="New session in project" target={project} icon={newSessionIcon}
+                      onClick={() => onNewInProject(project)} />}
                     actions={<>
-                      <RowAction label="New session in project" target={project} icon={newSessionIcon}
-                        onClick={() => onNewInProject(project)} />
+                      {!mobile && <RowAction label="New session in project" target={project} icon={newSessionIcon}
+                        onClick={() => onNewInProject(project)} />}
                       <RowAction label="Project notes" target={project} icon={<Icon icon={NotesIcon} size="xsm" />}
                         onClick={() => setProjectNotes(project)} />
                       <RowAction label="Rename project" target={project} icon={<Icon icon={RenameIcon} size="xsm" />}
@@ -359,6 +390,7 @@ export const Sidebar = memo(function Sidebar({
           <Text type="supporting" color="secondary" className="rail-caption">{searching ? 'No matching sessions' : 'No sessions yet'}</Text>
         )}
       </section>
+      </SessionTimes>
       {action && <SessionActionDialog action={action} onChanged={onSessionChanged} onClose={() => setAction(undefined)} />}
       {projectAction && <ProjectActionDialog action={projectAction} onChanged={onProjectChanged} onClose={() => setProjectAction(undefined)} />}
       {projectNotes && <Dialog aria-label="Project notes" isOpen purpose="required" width="min(90vw, 42rem)"
@@ -366,13 +398,21 @@ export const Sidebar = memo(function Sidebar({
         <DialogHeader title="Project notes" />
         <NotesPanel project={projectNotes} onClose={() => setProjectNotes(undefined)} />
       </Dialog>}
-      <VStack as="section" gap={0.5} className="sidebar-tools" aria-label="Workspace tools">
+      {mobile ? <VStack as="section" gap={0} className="sidebar-tools" aria-label="Workspace tools">
+        <Button label="Inbox" variant="ghost" icon={<Icon icon="checkDouble" />} aria-haspopup="dialog"
+          endContent={mobile.waiting ? <Badge label={mobile.waiting} /> : undefined} onClick={mobile.onInbox} />
+        <UsageSummary compact onOpen={() => onOpenPage('Usage')} onAccounts={() => onOpenPage('Accounts')} />
+        <HStack vAlign="center" hAlign="between" gap={2}>
+          <Button label="Settings" isIconOnly variant="ghost" icon={<Icon icon={SettingsIcon} />} onClick={() => onOpenPage('Settings')} />
+          <MobileHost />
+        </HStack>
+      </VStack> : <VStack as="section" gap={0.5} className="sidebar-tools" aria-label="Workspace tools">
         <UsageSummary onOpen={selection => onOpenPage('Usage', selection)} onAccounts={() => onOpenPage('Accounts')} />
         <Divider />
         <UpdatesButton onOpen={() => onOpenPage('Updates')} />
         <Button label="Configs" size="sm" variant="ghost" icon={<Icon icon={ConfigsIcon} color="secondary" />} onClick={() => onOpenPage('Configs')} />
         <Button label="Settings" size="sm" variant="ghost" icon={<Icon icon={SettingsIcon} color="secondary" />} onClick={() => onOpenPage('Settings')} />
-      </VStack>
+      </VStack>}
     </VStack>
   );
 });

@@ -233,6 +233,10 @@
   overflow: hidden;
 }
 
+.tile-mount {
+  zoom: calc(var(--omgui-tile-zoom, 100) / 100);
+}
+
 .tile-placeholder {
   text-align: center;
   overflow: auto;

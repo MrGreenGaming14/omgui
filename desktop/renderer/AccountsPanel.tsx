@@ -215,7 +215,7 @@ function ProviderRow({entry, flow, store}: {
             {statusLabel}
           </Text>
         </HStack>
-        {(signInLabel !== null || removalLabel !== null) && (
+        {window.omgui.webAccess && (signInLabel !== null || removalLabel !== null) && (
           <HStack gap={2} align="center" wrap="wrap">
             {signInLabel !== null && (
               <Button label={signInLabel} size="sm" variant="secondary" isDisabled={blocked}
@@ -263,6 +263,7 @@ export function AccountsPanel({api = window.omgui}: {api?: AccountsApi}) {
           onClick={() => void store.refresh()}
         />
       </HStack>
+      {!window.omgui.webAccess && <Text as="p" type="supporting">Manage sign-in on the desktop computer.</Text>}
 
       {loading && state.providers.length === 0 ? (
         <Text as="p" role="status" color="secondary">Reading sign in status…</Text>

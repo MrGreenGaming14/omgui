@@ -50,6 +50,8 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
         "icudtl.dat", "resources.pak", "locales/en-US.pak",
         "resources/app/dist/main.cjs", "resources/app/dist/preload.cjs", "resources/app/dist/renderer/index.html",
         "resources/app/dist/renderer/index.js",
+        "resources/app/dist/web/index.html", "resources/app/dist/web/index.js", "resources/app/dist/web/index.css",
+        "resources/app/dist/web/manifest.webmanifest", "resources/app/dist/web/icon-192.png", "resources/app/dist/web/icon-512.png",
         "resources/app/native/omgui_app.node",
     ] {
         file(name, false)?;

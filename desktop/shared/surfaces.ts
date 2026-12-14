@@ -1,3 +1,4 @@
+import {hasPngSignature} from './promptFiles';
 import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 import {int, isPlainRecord, plainText} from './validation';
@@ -8,6 +9,10 @@ export const SURFACE_FRAME_WAIT_MS = 10_000;
 export const MAX_SURFACES_WAIT_MS = 30_000;
 const MAX_URI = 512;
 const MAX_URL = 8_192;
+const MAX_PATH = 4_096;
+/** The host scales previews to this edge; the PNG header is checked against it. */
+export const SURFACE_PREVIEW_MAX_EDGE = 640;
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
 const MAX_ADDRESS = 255;
 const MAX_PASSWORD = 1_024;
 const MAX_KEY = 64;
@@ -92,6 +97,19 @@ export interface SurfaceDocument {
   pages: SurfacePage[];
 }
 
+/** A small picture of a file or surface: `width` and `height` are the original size, `pages` is 0 for pixels. */
+export interface SurfacePreview {
+  data: Uint8Array;
+  width: number;
+  height: number;
+  pages: number;
+  /** Set only when the target is an already open surface. */
+  uri: string | null;
+}
+
+/** A file value is a path already decoded once: relative to the session or absolute. */
+export type SurfacePreviewTarget = {kind: 'file' | 'surface' | 'url'; value: string};
+
 export interface SurfaceModifiers {
   shift: boolean;
   ctrl: boolean;
@@ -114,6 +132,10 @@ export interface SurfacesApi {
   surfacesOpenUrl(sessionId: string | null, url: string): Promise<SurfaceEntry>;
   /** Asks for a file in the host's open dialog; null when the user cancels. */
   surfacesOpenFile(sessionId: string | null): Promise<SurfaceEntry | null>;
+  /** Reads only: a thumbnail of a session file or an open surface, or null when there is none. */
+  surfacesPreview(sessionId: string, target: SurfacePreviewTarget): Promise<SurfacePreview | null>;
+  /** Opens a file the session produced; the host checks ownership of the path. */
+  surfacesOpenSessionFile(sessionId: string, path: string): Promise<SurfaceEntry>;
   surfacesConnect(sessionId: string | null, address: string, password: string): Promise<SurfaceEntry>;
   surfacesOpenAvailable(sessionId: string | null, uri: string): Promise<SurfaceEntry>;
   surfacesClose(sessionId: string | null, uri: string): Promise<void>;
@@ -157,6 +179,35 @@ export function parseSurfaceUrl(value: unknown): string {
     throw new TypeError('Only http and https pages open in a browser surface');
   }
   return url;
+}
+
+/** A session-relative or absolute path as the transcript shows it. The host decides which paths the session owns. */
+export function parseSurfaceSessionPath(value: unknown): string {
+  const path = plainText(value, MAX_PATH, 'file path');
+  if (!path || path.trim() !== path) throw new TypeError('Invalid file path');
+  if (/^[a-z][a-z0-9+.-]+:\/\//iu.test(path) || /^(file|data|javascript|about|chrome|mailto):/iu.test(path) ||
+      path.startsWith('//') || path.startsWith('\\\\') || /[/\\]$/u.test(path)) {
+    throw new TypeError('Invalid file path');
+  }
+  const body = /^[/\\]/u.test(path) ? path.slice(1) : path;
+  for (const segment of body.split(/[/\\]/u)) {
+    if (!segment || segment === '..') throw new TypeError('Invalid file path');
+  }
+  return path;
+}
+
+export function parseSurfacePreviewTarget(value: unknown): SurfacePreviewTarget {
+  if (!isPlainRecord(value)) throw new TypeError('Invalid preview target');
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== 2 || !Object.hasOwn(value, 'kind') || !Object.hasOwn(value, 'value')) {
+    throw new TypeError('Invalid preview target');
+  }
+  switch (value.kind) {
+    case 'file': return {kind: 'file', value: parseSurfaceSessionPath(value.value)};
+    case 'surface': return {kind: 'surface', value: parseSurfaceUri(value.value)};
+    case 'url': return {kind: 'url', value: parseSurfaceUrl(value.value)};
+    default: throw new TypeError('Invalid preview target');
+  }
 }
 
 export function parseSurfaceAddress(value: unknown): string {
@@ -247,6 +298,31 @@ export function parseSurfaceInput(value: unknown): SurfaceInput {
   }
 }
 
+/** A PNG's IHDR chunk is the first one; its size fields sit at bytes 16 to 23. */
+function pngEdges(data: Uint8Array): [number, number] | null {
+  if (data.length < 24 || data[12] !== 0x49 || data[13] !== 0x48 || data[14] !== 0x44 || data[15] !== 0x52) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return [view.getUint32(16), view.getUint32(20)];
+}
+
+export function parseSurfacePreview(value: unknown): SurfacePreview | null {
+  if (value === null || value === undefined) return null;
+  if (!isPlainRecord(value)) throw new TypeError('Invalid surface preview');
+  const {data, width, height, pages, uri} = value;
+  if (!(data instanceof Uint8Array) || data.byteLength > MAX_PREVIEW_BYTES || !hasPngSignature(data)) {
+    throw new TypeError('Invalid surface preview picture');
+  }
+  const edges = pngEdges(data);
+  if (!edges || edges.some(edge => edge < 1 || edge > SURFACE_PREVIEW_MAX_EDGE)) throw new TypeError('Invalid surface preview picture');
+  return {
+    data,
+    width: int(width, 1, 0xFFFF_FFFF, 'preview width'),
+    height: int(height, 1, 0xFFFF_FFFF, 'preview height'),
+    pages: int(pages, 0, MAX_PAGES, 'preview pages'),
+    uri: uri === null || uri === undefined ? null : parseSurfaceUri(uri),
+  };
+}
+
 const surfaceRequest = requestsFor<SurfacesApi>();
 
 function surfaceArgs([session, uri]: readonly unknown[]): [string | null, string] {
@@ -259,6 +335,10 @@ export const surfacesRequests = {
   surfacesOpenUrl: surfaceRequest('surfacesOpenUrl', 2, ([session, url]): [string | null, string] =>
     [parseSurfaceSession(session), parseSurfaceUrl(url)]),
   surfacesOpenFile: surfaceRequest('surfacesOpenFile', 1, ([session]): [string | null] => [parseSurfaceSession(session)]),
+  surfacesPreview: surfaceRequest('surfacesPreview', 2, ([session, target]): [string, SurfacePreviewTarget] =>
+    [parseSessionId(session), parseSurfacePreviewTarget(target)]),
+  surfacesOpenSessionFile: surfaceRequest('surfacesOpenSessionFile', 2, ([session, path]): [string, string] =>
+    [parseSessionId(session), parseSurfaceSessionPath(path)]),
   surfacesConnect: surfaceRequest('surfacesConnect', 3, ([session, address, password]): [string | null, string, string] =>
     [parseSurfaceSession(session), parseSurfaceAddress(address), parsePassword(password)]),
   surfacesOpenAvailable: surfaceRequest('surfacesOpenAvailable', 2, surfaceArgs),

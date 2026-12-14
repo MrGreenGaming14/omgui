@@ -67,6 +67,11 @@ impl Tab {
         Ok(info)
     }
 
+    /// The current address, without renaming the tab the way `page_info` does.
+    pub async fn current_url(&self) -> Result<String> {
+        Ok(structured::page_info(&self.page).await?.url)
+    }
+
     pub async fn page_text(&self) -> Result<String> {
         structured::page_text(&self.page).await
     }

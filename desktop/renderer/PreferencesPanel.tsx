@@ -12,6 +12,7 @@ import {splitSelectors, useDomainResource} from './domainScreenControls';
 import {remoteFeed} from './remoteFeed';
 import {ThemeAppearance} from './ThemeAppearance';
 import {ToolsPanel} from './ToolsPanel';
+import {WebAppPanel} from './WebAppPanel';
 import type {ModelSettings} from '../shared/domainScreens';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN,
   CHAT_TEXT_SIZE_STEP, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type ComposerGlowSettings, type DocumentKey, type DocumentRow,
@@ -23,9 +24,35 @@ const utf8 = new TextEncoder();
 const settingsFeed = remoteFeed(() => window.omgui.preferencesSettings(), 'focus');
 const rolesFeed = remoteFeed<RoleInventory | null>(previous => window.omgui.preferencesModelRoles(previous?.revision ?? null));
 let chosenProject: PreferencesProject | null = null;
+let appliedChatSize: number | undefined;
+let requestedChatSize: number | undefined;
+
+export async function stepChatTextSize(direction: 1 | -1): Promise<void> {
+  const current = requestedChatSize ?? appliedChatSize;
+  if (current === undefined) return;
+  const next = Math.min(CHAT_TEXT_SIZE_MAX, Math.max(CHAT_TEXT_SIZE_MIN, current + direction * CHAT_TEXT_SIZE_STEP));
+  if (next === current) return;
+  const saving = requestedChatSize !== undefined;
+  requestedChatSize = next;
+  if (saving) return;
+  try {
+    // Coalesce repeated presses while the host is saving without losing their requested size.
+    let size: number;
+    do {
+      size = requestedChatSize;
+      const started = settingsFeed.version;
+      const settings = await window.omgui.preferencesEditSetting({kind: 'chatTextSize', value: size});
+      if (!settings) return;
+      await settingsFeed.commit(started, settings);
+    } while (requestedChatSize !== size);
+  } finally {
+    requestedChatSize = undefined;
+  }
+}
 
 function applyPreferences(settings: PreferencesSettings) {
   const {reduceMotion, chatLineLength, chatTextSize} = settings;
+  appliedChatSize = chatTextSize;
   const root = document.documentElement;
   if (reduceMotion === null) delete root.dataset.omguiReduceMotion;
   else root.dataset.omguiReduceMotion = String(reduceMotion);
@@ -225,7 +252,7 @@ function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRu
       <Actions>
         {project && <Button variant="ghost" size="sm" label="Show global files only" isDisabled={picking}
           onClick={() => {chosenProject = null; setProject(null);}} />}
-        <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />
+        {window.omgui.webAccess && <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />}
         {tab === 'rules' && <Button variant="secondary" size="sm" label="New rule" isDisabled={picking} onClick={() => setCreating(true)} />}
         <Button variant="ghost" size="sm" label="Refresh" isDisabled={picking} onClick={reload} />
       </Actions>
@@ -343,7 +370,7 @@ function Tools() {
 
 const settingsGroups = [
   {label: 'Application', items: ['General', 'Appearance']},
-  {label: 'Connections', items: ['Accounts', 'Interop']},
+  {label: 'Connections', items: ['Accounts', 'Web app', 'Interop']},
 ] as const;
 export type SettingsTab = typeof settingsGroups[number]['items'][number];
 
@@ -545,7 +572,7 @@ export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<Setting
               {size === CHAT_TEXT_SIZE_DEFAULT ? `${size}% (default)` : `${size}%`}
             </option>)}
           </select></label>
-          <Text as="p" id={textSizeHelpId} type="supporting">Scales chat and composer text in this app only.</Text>
+          <Text as="p" id={textSizeHelpId} type="supporting">Scales text and inline previews in Chat. Use Ctrl + or Ctrl − with Chat focused.</Text>
           <Actions><Button type="button" size="sm" variant="ghost" label="Reset text size"
             isDisabled={busy || value.chatTextSize === CHAT_TEXT_SIZE_DEFAULT}
             onClick={event => {
@@ -751,7 +778,7 @@ function FastRefreshSettings({busy}: {busy: boolean}) {
   </VStack>;
 }
 
-function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts'>}) {
+function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts' | 'Web app'>}) {
   const {value, error, reload, busy, notice, saveError, save} = useSettingsEditor();
   const defaultHarnessId = useId();
   const defaultHarnessHelpId = useId();
@@ -767,12 +794,12 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
     <Heading level={2}>{tab}</Heading>
     <Text as="p" type="supporting">
       {tab === 'General'
-        ? 'Window behavior, default harness and message delivery.'
+        ? window.omgui.webAccess ? 'Window behavior, default harness and message delivery.' : 'Default harness and message delivery.'
         : 'Cross-harness delegation and app-managed rules.'}
     </Text>
     <VStack gap={3} width="100%" className="preferences-groups" aria-busy={busy}>
       {tab === 'General' ? <>
-        <WindowSettings />
+        {window.omgui.webAccess && <WindowSettings />}
         <VStack as="section" gap={3} className="preferences-group">
           <Heading level={3}>Sessions</Heading>
           <VStack className="preferences-setting-row">
@@ -848,6 +875,7 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
 function Settings({tab, appearanceGuard}: {tab: SettingsTab; appearanceGuard: RefObject<SettingsLeaveGuard | null>}) {
   if (tab === 'Appearance') return <AppearanceSettings leaveGuard={appearanceGuard} />;
   if (tab === 'Accounts') return <AccountsPanel />;
+  if (tab === 'Web app') return <WebAppPanel />;
   return <GeneralOrInteropSettings tab={tab} />;
 }
 
@@ -919,7 +947,8 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
     <nav className="preferences-nav" aria-label={`${page} sections`}>
       {page === 'Configs'
         ? configsGroups.map(group => <NavGroup<ConfigsTab> key={group.label} label={group.label} items={group.items} active={config} onSelect={setConfig} />)
-        : settingsGroups.map(group => <NavGroup<SettingsTab> key={group.label} label={group.label} items={group.items} active={settings} onSelect={selectSettings} />)}
+        : settingsGroups.map(group => <NavGroup<SettingsTab> key={group.label} label={group.label}
+          items={window.omgui.webAccess ? group.items : group.items.filter(item => item !== 'Web app')} active={settings} onSelect={selectSettings} />)}
     </nav>
     <section ref={contentRef} className="preferences-content" aria-label={activeTab} tabIndex={0}>
       {page === 'Settings' ? <Settings tab={settings} appearanceGuard={appearanceGuard} /> : config === 'Model roles' ? <ModelRoles /> : config === 'Tools & MCP' ? <Tools />

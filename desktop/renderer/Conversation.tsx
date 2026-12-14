@@ -3,7 +3,7 @@ import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatSystemMessage} from '@astryxdesign/core/Chat';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
-import {useClipboard} from '@astryxdesign/core/hooks';
+import {useClipboard, useMediaQuery} from '@astryxdesign/core/hooks';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
@@ -27,7 +27,7 @@ import {LiveVoice} from './LiveVoice';
 import {ComposerGlow} from './ComposerGlow';
 import type {VoiceSignal} from './voicePeer';
 import {createVoiceTranscriptStore, voiceAnchors, type VoiceBlock, type VoiceTranscriptStore} from './liveVoiceTranscript';
-import {PastedImage} from './PastedImage';
+import {AttachedImagePreview, PastedImage} from './PastedImage';
 import {ChatImage} from './ImageInspector';
 import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
@@ -47,8 +47,16 @@ import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus, Elapsed, WorkingIndicator} from './ComposerStatus';
 import {ComposerIcon} from './ComposerIcons';
 import {useConversationFind} from './ConversationFind';
+import {MobileChanges, MobileHost, MobileNav, type MobileActions} from './MobileNav';
 import {copyTranscriptMath} from './transcriptMathCopy';
 import {errorMessage, useSessionActivity} from './sessionActivityModel';
+import {PreviewScope, SurfaceGallery} from './SurfacePreviews';
+import {turnSurfaceReferences, type SurfaceReferenceItem} from './surfaceReferenceModel';
+import {useToast} from '@astryxdesign/core/Toast';
+import {bindTileZoom} from './tiling/tileZoom';
+import {stepChatTextSize} from './PreferencesPanel';
+
+const emptyGalleries: ReadonlyMap<string, readonly SurfaceReferenceItem[]> = new Map();
 
 type Todo = NonNullable<Transcript['todos']>[number];
 
@@ -153,7 +161,7 @@ function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Tra
 }
 
 type SourceMessageProps = Transcript['messages'][number] & {
-  sessionId: string; autoExpandPreview: boolean; working: boolean; streaming?: boolean;
+  sessionId: string; autoExpandPreview: boolean; working: boolean; streaming?: boolean; surfaces?: readonly SurfaceReferenceItem[];
 };
 
 function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
@@ -161,7 +169,7 @@ function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
     data-activity-chat-anchor={anchor} className="transcript-activity-source">{children}</VStack>;
 }
 
-const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working, streaming}: SourceMessageProps) {
+const Message = memo(function Message({id, sessionId, role, text, images, files, activity, autoExpandPreview, working, streaming, surfaces}: SourceMessageProps) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -207,7 +215,10 @@ const Message = memo(function Message({sessionId, role, text, images, files, act
   }
   if (role === 'assistant') {
     return <ChatMessage sender="assistant" metadata={text ? <CopyMessageButton text={text} /> : undefined}>
-      <MessageContent sessionId={sessionId} role={role} text={text} streaming={streaming} />
+      <PreviewScope.Provider value={id}>
+        <MessageContent sessionId={sessionId} role={role} text={text} streaming={streaming} />
+        {surfaces && sessionId && <SurfaceGallery session={sessionId} references={surfaces} />}
+      </PreviewScope.Provider>
     </ChatMessage>;
   }
   return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
@@ -374,6 +385,7 @@ interface ConversationOptions extends QueuedControls {
   sendFeedback?: {message: string; failed?: boolean};
   newSession: NewSession;
   compactNav?: ReactNode;
+  mobileActions?: MobileActions;
   compactNew?: ReactNode;
   /** The active profile's topbar button bars, shown in the chat header. */
   topbarControls?: ReactNode;
@@ -383,7 +395,7 @@ interface ConversationOptions extends QueuedControls {
   send: (mode?: BusySendMode, turn?: string) => void;
   sendBlocked: (reason?: string) => void;
   interrupt: () => void;
-  reconnect: () => void;
+  reconnect: () => Promise<boolean>;
   answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
 }
 
@@ -454,9 +466,11 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 }
 
 type ComposerProps = {
-  options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
-    | 'openRules' | 'commandSearch' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
+  options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft' | 'mobileActions'
+    | 'openRules' | 'commandSearch' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'
+    | 'composerControls' | 'reconnect' | 'reconnecting'>;
   todos?: Transcript['todos'];
+  branch?: string;
   commands?: Transcript['commands'];
   voice: ReactNode;
   voiceTrigger: ReactNode;
@@ -480,7 +494,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, startedAt, workingIndicator, simpleWorking, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceLabel, startedAt, workingIndicator, simpleWorking, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -598,7 +612,8 @@ function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, st
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
-  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer adds to this turn when supported; Queue sends after it ends.`;
+  const touchEditor = useMediaQuery('(pointer: coarse)') && !!options.mobileActions;
+  const busyHelp = `${touchEditor ? 'Tap' : 'Enter to'} ${mode}; Ctrl+Enter to ${alternate}. Steer adds to this turn when supported; Queue sends after it ends.`;
   const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
   const placeholder = voiceLabel ?? (working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…');
   const stop = working && (
@@ -672,7 +687,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, st
       if (!event.repeat) interrupt();
       return;
     }
-    if (event.key !== 'Enter') return;
+    if (event.key !== 'Enter' || (touchEditor && !event.ctrlKey)) return;
     event.preventDefault();
     if (!event.repeat) sendDraft(event.ctrlKey);
   }
@@ -747,8 +762,10 @@ function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, st
         <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
         <HStack gap={1} vAlign="center" className="composer-tools">
           {voiceLabel && stop}
-          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
-          {options.commandSearch}
+          {!options.mobileActions && <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />}
+          {options.mobileActions && id && project && !isNonlocal
+            ? <MobileChanges key={id} session={id} project={project} branch={branch} />
+            : options.commandSearch}
         </HStack>
       </HStack>
       <ChatComposer
@@ -769,14 +786,15 @@ function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, st
             {attachedFiles.length > 0 && <VStack gap={1} className="composer-files">
               <HStack gap={2} wrap="wrap" role="group" aria-label="Attached files">
                 {attachedFiles.map(({id: fileId, file}) => (
-                  <Token
-                    key={fileId}
-                    size="sm"
-                    label={file.name}
-                    icon={<Icon icon={FileChipIcon} size="sm" />}
-                    endContent={<Text type="supporting" color="secondary">{describePromptFileType(file.name)} · {formatFileSize(file.size)}</Text>}
-                    onRemove={() => removeAttachedFile(fileId)}
-                  />
+                  <AttachedImagePreview key={fileId} file={file}>
+                    <Token
+                      size="sm"
+                      label={file.name}
+                      icon={<Icon icon={FileChipIcon} size="sm" />}
+                      endContent={<Text type="supporting" color="secondary">{describePromptFileType(file.name)} · {formatFileSize(file.size)}</Text>}
+                      onRemove={() => removeAttachedFile(fileId)}
+                    />
+                  </AttachedImagePreview>
                 ))}
               </HStack>
               <Text type="supporting" color="secondary">
@@ -833,10 +851,11 @@ function Composer({options, todos, commands, voice, voiceTrigger, voiceLabel, st
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               project={project ?? null} onControlAccess={publishControls}
               workspaceRevision={id ? undefined : newSession.workspaceRevision}
+              resume={id ? options.reconnect : undefined} resuming={options.reconnecting} sending={sending}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               settingsHost={chatSettings.host} />
             {options.composerControls}
-            <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
+            <VisuallyHidden id={shortcuts}>{touchEditor ? 'Enter' : 'Shift+Enter'} for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
         sendButton={<HStack gap={3} vAlign="center" wrap="wrap" className="composer-send-actions">
@@ -993,7 +1012,8 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   }, [prepend]);
   const onTranscriptClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     const doc = event.currentTarget.ownerDocument;
-    if (doc.activeElement === doc.body && doc.getSelection()?.isCollapsed &&
+    if ((doc.activeElement === doc.body || doc.activeElement === event.currentTarget.closest('.conversation')) &&
+        doc.getSelection()?.isCollapsed &&
         !(event.target as Element).closest('.composer-area, button, a, input, textarea, dialog')) {
       transcript.current?.focus({preventScroll: true});
     }
@@ -1345,7 +1365,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' |
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'mobileActions' |
     'topbarControls' | 'openChildSession' | 'activityChatJump' | 'transcripts'> & QueuedControls;
   read: TranscriptRead;
   messages?: Transcript['messages'];
@@ -1382,6 +1402,7 @@ function Conversation({options, read, messages: projected, shown, detached, posi
   const getVoiceHistory = useCallback(() => voiceTranscript.getSnapshot(id), [id, voiceTranscript]);
   const voiceHistory = useSyncExternalStore(voiceTranscript.subscribe, getVoiceHistory);
   const working = data?.working ?? false;
+  const mobile = options.mobileActions;
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
       {shown && <JamProgramReviews sessionId={id} />}
@@ -1392,6 +1413,11 @@ function Conversation({options, read, messages: projected, shown, detached, posi
   ) : (
     <VStack hAlign="center" className="chat-empty">
       <Heading level={2}>What should we work on?</Heading>
+      {mobile && <HStack gap={2} wrap="wrap" hAlign="center" vAlign="center">
+        <HarnessPicker {...newSession} />
+        <Button label={project || 'Choose project'} icon={<Icon icon={FolderIcon} size="sm" />} variant="secondary"
+          isDisabled={newSession.starting} onClick={newSession.openProjects} />
+      </HStack>}
     </VStack>
   );
   const transcriptReady = data !== undefined;
@@ -1408,6 +1434,15 @@ function Conversation({options, read, messages: projected, shown, detached, posi
     document.addEventListener('copy', copy);
     return () => document.removeEventListener('copy', copy);
   }, [detached, scroll, parentVisible]);
+  const cwd = live.data?.cwd ?? data?.cwd;
+  const previousGalleries = useRef<{id: string; map: ReadonlyMap<string, readonly SurfaceReferenceItem[]>}>(undefined);
+  const galleries = useMemo(() => {
+    if (!id || id.startsWith('peer:') || !messages) return emptyGalleries;
+    const previous = previousGalleries.current?.id === id ? previousGalleries.current.map : undefined;
+    const next = turnSurfaceReferences(messages, {working, cwd, previous});
+    previousGalleries.current = {id, map: next};
+    return next;
+  }, [id, messages, working, cwd]);
   const messageRows = useMemo(() => {
     if (!messages) return;
     const latest = latestToolIndex(messages);
@@ -1441,30 +1476,49 @@ function Conversation({options, read, messages: projected, shown, detached, posi
       const key = `${index === latest ? 'latest' : 'row'}:${message.id}`;
       const row = <Message key={key} sessionId={id} {...message}
         streaming={message.id === streamingId}
+        surfaces={galleries.get(message.id)}
         autoExpandPreview={index === latest || isLatestNotice(messages, index)} working={working && message.role === 'tool'} />;
       rows.push(index === jumpIndex ? <ChatSource key={key} anchor={message.id}>{row}</ChatSource> : row);
       appendVoice(index);
     }
     return rows;
-  }, [id, first, messages, streamingId, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex]);
+  }, [id, first, messages, streamingId, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex, galleries]);
+
+  const toast = useToast();
+  const bindChatZoom = useCallback((node: HTMLDivElement | null) => {
+    if (!node || !shown) return;
+    // The composer is portaled here; use the DOM path, not its React ancestry.
+    return bindTileZoom(node, direction => {
+      void stepChatTextSize(direction).catch(cause => toast({body: `Could not set Chat zoom: ${errorMessage(cause)}`, type: 'error'}));
+    });
+  }, [shown, toast]);
 
   return (
-    <Layout height="fill" role="main" padding={0} className="conversation" header={
+    <Layout ref={bindChatZoom} tabIndex={-1} height="fill" role="main" padding={0} className="conversation" header={
       <LayoutHeader hasDivider padding={0} className="chat-header">
         <HStack gap={3} vAlign="center" className="chat-header-row" data-existing-session={Boolean(id)}>
           {compactNav}
           <StackItem size="fill" className="chat-details">
-            <SessionContext id={id} title={<Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>}
+            {mobile ? <VStack gap={0} className="mobile-title">
+              <Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>
+              <MobileHost project={project || (id?.startsWith('peer:') ? 'Remote workspace' : 'Workspace')} />
+            </VStack> : <SessionContext id={id} title={<Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>}
               project={project} harness={id ? harness : newSession.harness || null}
-              context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />
+              context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />}
           </StackItem>
-          {!selectedChild && topbarControls}
+          {!mobile && !selectedChild && topbarControls}
           {!selectedChild && status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
               data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
           )}
-          {find.trigger}
+          {!mobile && find.trigger}
           {compactNew}
+          {mobile && <MobileNav id={id} title={title} actions={mobile}
+            openProjects={newSession.openProjects} find={find.show}>
+            <SessionContext id={id} project={project} harness={id ? harness : newSession.harness || null}
+              context={data} newSession={newSession} canStart={canStart} />
+            {!selectedChild && topbarControls}
+          </MobileNav>}
         </HStack>
         {find.panel}
         {jump && jumpIndex === -1 && transcriptReady && !read.revalidating && parentVisible &&
@@ -1602,7 +1656,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} todos={data?.todos} commands={readFailed ? undefined : data?.commands}
+      {createPortal(<Composer options={options} todos={data?.todos} branch={data?.branch} commands={readFailed ? undefined : data?.commands}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
         glow={<ComposerGlow state={phase === 'working' || phase === 'waiting' ? phase : undefined} voice={signal} />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}

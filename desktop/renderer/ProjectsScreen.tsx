@@ -111,7 +111,7 @@ export function ProjectsScreen(props: ProjectsScreenProps) {
   return (
     <VStack as="section" aria-label="Projects" className="standalone-projects" gap={3}>
       <ListHeader title="Projects" count={projects.length} onRefresh={projectList.refresh} loading={loading}>
-        <Button label="New project" size="sm" variant="primary" onClick={() => setMode({kind: 'create'})} />
+        {window.omgui.webAccess && <Button label="New project" size="sm" variant="primary" onClick={() => setMode({kind: 'create'})} />}
       </ListHeader>
 
       <HistoryList
@@ -129,6 +129,7 @@ export function ProjectsScreen(props: ProjectsScreenProps) {
           return (
             <ListItem
               key={name}
+              className="project-summary-row"
               label={
                 <HStack gap={2} align="center">
                   <Text weight="semibold">{name}</Text>
@@ -374,13 +375,13 @@ function ProjectDetail({
               <Text type="supporting" color="secondary" wordBreak="break-all">
                 {overview.cwd ?? 'No folder'} · {sessionCountLabel(overview.sessions.length)}
               </Text>
-              <Button
+              {window.omgui.webAccess && <Button
                 label={overview.cwd ? 'Change folder…' : 'Set folder…'}
                 size="sm"
                 variant="ghost"
                 isLoading={changingFolder}
                 onClick={handleChangeFolder}
-              />
+              />}
             </HStack>
           )}
         </VStack>

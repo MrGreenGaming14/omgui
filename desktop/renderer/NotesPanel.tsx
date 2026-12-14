@@ -241,7 +241,7 @@ export function NotesPanel({project, onClose, closeRequest}: {
           setSelected(value === followActive ? null : value);
         }} />
       <HStack gap={2} wrap="wrap">
-        <Button label="Choose project folder…" size="sm" isDisabled={locked} isLoading={choosing} onClick={() => void choose()} />
+        {window.omgui.webAccess && <Button label="Choose project folder…" size="sm" isDisabled={locked} isLoading={choosing} onClick={() => void choose()} />}
         {listError && <Button label="Retry listing projects" size="sm" variant="ghost" onClick={() => setListAttempt(n => n + 1)} />}
       </HStack>
       {listError && <NotesError>{listError}</NotesError>}

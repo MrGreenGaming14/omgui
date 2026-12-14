@@ -8,15 +8,16 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {UnavailableUserTile, UserTileDef} from '../../shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
-import {formatShortcut, KEYMAP, matchShortcut, type LayoutShortcutId, type WorkspaceShortcutId} from '../keymap';
+import {formatShortcut, KEYMAP, matchShortcut, zoomDirection, type LayoutShortcutId, type WorkspaceShortcutId} from '../keymap';
 import {CommandPicker, type PickerAction} from './CommandPicker';
 import {
   BUILTIN_TILES, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, parseUserTileInstance,
   type BuiltinTile, type LayoutState, type Pane, type Split, type Tile, type Tree, type UserTileInstance,
 } from '../../shared/layout';
 import {TILE_CATALOG, type TileIcon} from './catalog';
-import {adjacentPaneInDirection, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
+import {adjacentPaneInDirection, reducer, revealTileAction, type LayoutAction, type LayoutSnapshot, type PaneDirection} from './model';
 import {useLayout} from './useLayout';
+import {bindZoomKeys, zoomTile} from './tileZoom';
 import './tiling.css';
 
 type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
@@ -114,6 +115,8 @@ function AddMenu({id, pane, available, reveal, hidden, canAdd, canSplit, titleFo
   onSplit: (side: SplitZone) => void;
 }) {
   const popover = useRef<HTMLElement>(null);
+  const hiddenChoices = hidden.map(other => ({id: other.id, title: titleFor(other.active)}))
+    .sort((a, b) => a.title.localeCompare(b.title));
   function open(choice: TileChoice) {
     popover.current?.hidePopover();
     dispatch({type: 'open', pane: pane.id, tile: makeTile(choice)});
@@ -136,12 +139,12 @@ function AddMenu({id, pane, available, reveal, hidden, canAdd, canSplit, titleFo
         author.open(initial);
       }} />
       {canAdd && available.length > 0 && <Text className="tile-menu-caption">Add tile</Text>}
-      {canAdd && available.map(choice => <MenuItem key={choice.key} label={choice.label} icon={choice.icon} onClick={() => open(choice)} />)}
+      {canAdd && [...available].sort((a, b) => a.label.localeCompare(b.label)).map(choice => <MenuItem key={choice.key} label={choice.label} icon={choice.icon} onClick={() => open(choice)} />)}
       {!canAdd && <Text className="tile-menu-caption">Tile limit reached. Close a tile or replace it in Arrange layout.</Text>}
       {reveal.length > 0 && <Text className="tile-menu-caption">Reveal tile</Text>}
-      {reveal.map(choice => <MenuItem key={choice.key} label={choice.label} icon={choice.icon} onClick={() => open(choice)} />)}
+      {[...reveal].sort((a, b) => a.label.localeCompare(b.label)).map(choice => <MenuItem key={choice.key} label={choice.label} icon={choice.icon} onClick={() => open(choice)} />)}
       {hidden.length > 0 && <Text className="tile-menu-caption">Hidden panes</Text>}
-      {hidden.map(other => <MenuItem key={other.id} label={`Restore ${titleFor(other.active)} pane`} onClick={() => {
+      {hiddenChoices.map(other => <MenuItem key={other.id} label={`Restore ${other.title} pane`} onClick={() => {
         popover.current?.hidePopover();
         dispatch({type: 'restore', pane: other.id});
         refocusTab();
@@ -457,6 +460,8 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
 export interface TileWorkbenchCommands {
   openCommandPalette(owner: Document): void;
   openTile(tile: Tile): void;
+  /** Shows Surfaces for an inline preview, beside Chat when the layout allows it. False when it cannot be shown. */
+  openSurfaces(): boolean;
   closeTile(tile: Tile): void;
   focusTile(tile: Tile): boolean;
   closeActiveTile(): void;
@@ -524,13 +529,14 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   // Stable portal containers follow tiles between panes and detached windows.
   const [mounts] = useState(() => new Map<Tile, HTMLElement>());
   function mountFor(tile: Tile) {
-    let node = mounts.get(tile);
-    if (!node) {
-      node = document.createElement('section');
-      node.className = 'tile-mount';
-      mounts.set(tile, node);
-    }
-    return node;
+    const node = mounts.get(tile);
+    if (node) return node;
+    const mount = document.createElement('section');
+    mount.className = 'tile-mount';
+    mount.tabIndex = -1;
+    bindZoomKeys(mount, direction => zoomTile(mount, direction));
+    mounts.set(tile, mount);
+    return mount;
   }
   const [visited, setVisited] = useState<ReadonlySet<BuiltinTile>>(() => new Set());
   const drag = useRef<Dragged | null>(null);
@@ -619,6 +625,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     if (editor && !initialSessionReady) return;
 
     startupFocus.current = 'settled';
+    if (compact && !window.omgui.webAccess) return; // Don't summon a phone keyboard on load.
     if (editor) editor.focus({preventScroll: true});
     else if (!compact) document.getElementById(tabId(tile))?.focus();
   }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);
@@ -778,6 +785,19 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   useEffect(() => {
     function register(owner: Window, location: PickerLocation) {
       function onKeyDown(event: globalThis.KeyboardEvent) {
+        const target = event.target as Element | null;
+        const pane = target?.closest?.('.tile-toolbar')?.closest<HTMLElement>('.tile-pane');
+        const tile = location.source && target?.closest?.('.detached-tile-header')
+          ? location.source : pane?.dataset.activeTile as Tile | undefined;
+        const mount = tile && mounts.get(tile);
+        if (mount && mount.ownerDocument === owner.document && mount.isConnected) {
+          const direction = zoomDirection(event);
+          if (direction) {
+            event.preventDefault();
+            zoomTile(mount, direction);
+            return;
+          }
+        }
         const match = matchShortcut(event, {
           platform: owner.navigator.platform, dialogOpen: !location.source && workspaceDialogOpen, workspacePage: workspacePage.current,
           commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined, sessionsPicker: sessionsPicker?.current,
@@ -812,7 +832,7 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     const cleanups = [register(window, {})];
     for (const [source, {popup, root}] of windows) cleanups.push(register(popup, {source, root}));
     return () => { for (const cleanup of cleanups) cleanup(); };
-  }, [dialogOpen, handleLayoutCommand, picker, resetFrom, runWorkspaceAction, sessionsPicker, windows, workspaceDialogOpen, workspacePage]);
+  }, [dialogOpen, handleLayoutCommand, mounts, picker, resetFrom, runWorkspaceAction, sessionsPicker, windows, workspaceDialogOpen, workspacePage]);
 
   useLayoutEffect(() => {
     if (!commandsRef) return;
@@ -833,6 +853,18 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
       openTile(tile) {
         if (windows.has(tile)) showWindow(tile);
         else dispatch({type: 'open', tile});
+      },
+      openSurfaces() {
+        if (windows.has('surfaces')) {
+          showWindow('surfaces');
+          return true;
+        }
+        if (!layout || compact) return false;
+        const action = revealTileAction(layout, 'surfaces', 'chat');
+        // A docked tile can always be selected; anything else needs the reducer to accept a layout edit.
+        if (!allPanes.some(pane => pane.tabs.includes('surfaces')) && reducer(layout, action) === layout) return false;
+        dispatch(action);
+        return true;
       },
       closeTile(tile) {
         if (locked || !canClose) return;

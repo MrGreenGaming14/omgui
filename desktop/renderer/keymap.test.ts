@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
+import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, zoomDirection, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
 
 function keyEvent(overrides: Partial<ShortcutEvent> = {}): ShortcutEvent {
   return {
@@ -44,6 +44,36 @@ function mockTarget(opts: {
     },
   };
 }
+
+test('pane zoom accepts Ctrl plus, equals, minus and keypad keys, including in the composer', () => {
+  const zoom = (overrides: Partial<ShortcutEvent>) => zoomDirection(keyEvent({
+    ctrlKey: true, target: mockTarget({tagName: 'TEXTAREA'}), ...overrides,
+  }));
+  assert.equal(zoom({key: '+', shiftKey: true}), 1);
+  assert.equal(zoom({key: '='}), 1);
+  assert.equal(zoom({key: '-'}), -1);
+  assert.equal(zoom({key: 'Add', code: 'NumpadAdd'}), 1);
+  assert.equal(zoom({key: 'Subtract', code: 'NumpadSubtract'}), -1);
+  for (const overrides of [{ctrlKey: false}, {metaKey: true}, {altKey: true}, {defaultPrevented: true}, {isComposing: true}, {keyCode: 229}]) {
+    assert.equal(zoom({key: '+', ...overrides}), 0);
+  }
+  assert.equal(zoomDirection({...keyEvent({key: '+', ctrlKey: true}), getModifierState: () => true}), 0);
+});
+
+test('pane zoom can run inside its own dialog but not another overlay', () => {
+  const surfaces = {getClientRects: () => [{}]};
+  const nested = {getClientRects: () => [{}]};
+  const event = (dialog: ShortcutDialog, popover = false) => keyEvent({key: '+', ctrlKey: true, target: {
+    closest: () => dialog,
+    ownerDocument: {
+      querySelectorAll: (selector: string) => selector.includes(':popover-open') ? (popover ? [nested] : []) : [surfaces],
+    },
+  }});
+  assert.equal(zoomDirection(event(surfaces)), 0);
+  assert.equal(zoomDirection(event(surfaces), surfaces), 1);
+  assert.equal(zoomDirection(event(nested), surfaces), 0);
+  assert.equal(zoomDirection(event(surfaces, true), surfaces), 0);
+});
 
 test('KEYMAP entries have unique IDs, non-empty labels, and unique key chords', () => {
   const ids = new Set<string>();

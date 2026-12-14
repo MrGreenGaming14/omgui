@@ -163,8 +163,7 @@ fn strip_windows_root<'a>(target: &'a Path, root: &Path) -> Option<&'a Path> {
     Some(target.as_path())
 }
 
-fn open_image(root: Option<&Path>, target: &Path) -> ImageResult<(File, [u8; HEADER_BYTES], usize, Format)> {
-    let root = root.ok_or(Unavailable::Disallowed)?;
+fn relative_target<'a>(root: &Path, target: &'a Path) -> ImageResult<&'a Path> {
     let name = target.as_os_str().as_encoded_bytes();
     #[cfg(windows)]
     let drive_absolute = matches!(name, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
@@ -175,7 +174,6 @@ fn open_image(root: Option<&Path>, target: &Path) -> ImageResult<(File, [u8; HEA
         || target.components().any(|part| part == Component::ParentDir) {
         return Err(Unavailable::Disallowed);
     }
-    let format = Format::for_target(target).ok_or(Unavailable::Unsupported)?;
     let path = if target.is_absolute() {
         #[cfg(windows)]
         let relative = strip_windows_root(target, root);
@@ -189,6 +187,13 @@ fn open_image(root: Option<&Path>, target: &Path) -> ImageResult<(File, [u8; HEA
     if relative.as_os_str().is_empty() || relative.has_root() {
         return Err(Unavailable::Disallowed);
     }
+    Ok(relative)
+}
+
+fn open_image(root: Option<&Path>, target: &Path) -> ImageResult<(File, [u8; HEADER_BYTES], usize, Format)> {
+    let root = root.ok_or(Unavailable::Disallowed)?;
+    let relative = relative_target(root, target)?;
+    let format = Format::for_target(target).ok_or(Unavailable::Unsupported)?;
     let mut file = platform::open(root, relative).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound { Unavailable::Missing } else { Unavailable::Disallowed }
     })?;
@@ -264,6 +269,36 @@ fn read(root: Option<&Path>, target: &Path) -> Option<(Vec<u8>, Format, Dimensio
     if file.read(&mut [0]).ok()? != 0 { return None; }
     let size = format.dimensions(&bytes)?;
     Some((bytes, format, size))
+}
+
+/// Transcript links are untrusted. Never give the document renderer a path to reopen:
+/// a symlink swap between validation and rendering must not change the file read.
+pub(crate) async fn session_document(data_dir: String, id: String, target: String) -> Result<Option<(std::path::PathBuf, Vec<u8>)>> {
+    with_local_image(data_dir, id, target, |root, target| {
+        let root = root?;
+        let relative = relative_target(root, target).ok()?;
+        let path = root.join(relative);
+        if Format::for_target(target).is_some() {
+            return Some((path, read(Some(root), target)?.0));
+        }
+        let format = omgui_surfaces::docs::Format::from_path(target)?;
+        let mut file = open_scoped_file(root, relative).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || !(1..=MAX_BYTES).contains(&meta.len()) { return None; }
+        let mut bytes = vec![0; meta.len() as usize];
+        file.read_exact(&mut bytes).ok()?;
+        if file.read(&mut [0]).ok()? != 0 { return None; }
+        if format.is_image() {
+            let (width, height) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+            if !bounded_dimensions(width, height) { return None; }
+        }
+        Some((path, bytes))
+    }).await
+}
+
+/// For matching an HTML link to a browser tab already opened by the host, not for filesystem access.
+pub(crate) async fn session_path(data_dir: String, id: String, target: String) -> Result<Option<std::path::PathBuf>> {
+    with_local_image(data_dir, id, target, |root, target| Some(root?.join(relative_target(root?, target).ok()?))).await
 }
 
 #[cfg(test)]

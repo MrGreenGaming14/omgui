@@ -297,31 +297,39 @@ test('Surfaces open and close only on a user gesture and reject local paths, sch
   await api.surfacesFrame(null, uri, 3, 1_000);
   await api.surfacesInput('local-session', uri, {kind: 'mouseMove', x: 4, y: 5});
   await api.surfacesRelease('local-session', uri);
-  assert.equal(invoke.mock.callCount(), 4);
+  await api.surfacesPreview('local-session', {kind: 'file', value: './out/a.png'});
+  assert.equal(invoke.mock.callCount(), 5);
   await assert.rejects(api.surfacesOpenUrl(null, 'example.com'), /requires a user gesture/);
   await assert.rejects(api.surfacesOpenFile(null), /requires a user gesture/);
+  await assert.rejects(api.surfacesOpenSessionFile('local-session', 'out/a.png'), /requires a user gesture/);
   await assert.rejects(api.surfacesConnect(null, 'localhost:5900', ''), /requires a user gesture/);
   await assert.rejects(api.surfacesOpenAvailable(null, uri), /requires a user gesture/);
   await assert.rejects(api.surfacesClose(null, uri), /requires a user gesture/);
   await assert.rejects(api.surfacesSetCapture('screencast'), /requires a user gesture/);
   await assert.rejects(api.surfacesOpenLink(null, 'surface://docs/1', 0, 0, 0), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 4);
+  assert.equal(invoke.mock.callCount(), 5);
 
   active = true;
   await assert.rejects(api.surfacesOpenUrl(null, 'file:///etc/passwd'), /Only http and https/);
   await assert.rejects(api.surfacesOpenUrl(null, 'chrome://settings'), /Only http and https/);
   await assert.rejects(api.surfacesOpenFile('../escape'), /Invalid session ID/);
   await assert.rejects(api.surfacesClose(null, '/etc/passwd'), /Invalid surface/);
+  await assert.rejects(api.surfacesOpenSessionFile('local-session', '../escape'), /Invalid file path/);
+  await assert.rejects(api.surfacesOpenSessionFile(null as never, 'a.png'), /Invalid session ID/);
+  await assert.rejects(api.surfacesPreview('local-session', {kind: 'file', value: 'file:///etc/passwd'}), /Invalid file path/);
+  await assert.rejects(Reflect.apply(api.surfacesPreview, undefined, ['local-session', {kind: 'file', value: 'a.png', extra: 1}]), /Invalid preview target/);
   await assert.rejects(api.surfacesConnect(null, 'host 5900', ''), /host:port/);
   await assert.rejects(Reflect.apply(api.surfacesInput, undefined,
     [null, uri, {kind: 'mouseMove', x: 1, y: 2, command: 'calc'}]), /Invalid surface input/);
   await assert.rejects(api.surfacesPage(null, 'surface://docs/1', 0, 0, 100), /Invalid page scale/);
-  assert.equal(invoke.mock.callCount(), 4);
+  assert.equal(invoke.mock.callCount(), 5);
 
   await api.surfacesOpenUrl('local-session', ' example.com ');
+  await api.surfacesOpenSessionFile('local-session', './out/a.png');
   await api.surfacesClose('local-session', uri);
-  assert.deepEqual(invoke.mock.calls.slice(4).map(call => call.arguments), [
+  assert.deepEqual(invoke.mock.calls.slice(5).map(call => call.arguments), [
     ['omgui:surfacesOpenUrl', 'local-session', 'example.com'],
+    ['omgui:surfacesOpenSessionFile', 'local-session', './out/a.png'],
     ['omgui:surfacesClose', 'local-session', uri],
   ]);
 });

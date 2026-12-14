@@ -924,6 +924,24 @@ async fn peers_tailscale_auth_url(data_dir: String) -> Result<Option<String>> {
 }
 
 #[napi]
+async fn web_start(data_dir: String, port: u32, token: String) -> Result<String> {
+    let port = u16::try_from(port).ok().filter(|port| *port != 0).ok_or_else(|| invalid("Invalid web app port"))?;
+    if token.len() != 64 || !token.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(invalid("Invalid web app token"));
+    }
+    let lease = Lease::acquire(data_dir).await?;
+    let (_, _, node) = with_node(&lease).await?;
+    node.start_web(port, &token).await.map_err(failed("Start the web app"))
+}
+
+#[napi]
+async fn web_stop(data_dir: String) -> Result<()> {
+    let lease = Lease::acquire(data_dir).await?;
+    let Some(node) = lease.load().await?.peer_slot().get() else { return Ok(()) };
+    node.stop_web().await.map_err(failed("Stop the web app"))
+}
+
+#[napi]
 async fn peers_open_folder(data_dir: String, peer: String, folder: String) -> Result<String> {
     let peer = parse_peer(&peer)?;
     let lease = Lease::acquire(data_dir).await?;

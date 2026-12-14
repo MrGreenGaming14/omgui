@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
@@ -19,8 +19,10 @@ import {
 } from '../shared/surfaces';
 import {
   activeSurface, browserNote, captureNote, followSurfaces, InputQueue, kindLabel, LAUNCHER, linkAt, modifiers,
-  mouseButton, nextZoom, placement, tabLabel, toSurface, wheelDelta,
+  mouseButton, nextZoom, placement, tabLabel, toSurface, wheelDelta, ZOOM,
 } from './surfacesModel';
+import {useCompact} from './responsive';
+import {bindTileZoom, stepTileScale} from './tiling/tileZoom';
 import './surfaces.css';
 
 const RETRY_MS = 2_000;
@@ -46,25 +48,26 @@ async function drawPicture(canvas: HTMLCanvasElement, bytes: Uint8Array, mime: s
   }
 }
 
-export function SurfacesTile({sessionId, isVisible, isDetached, api}: {
+interface SurfacesTileProps {
   sessionId: string | null;
   isVisible: boolean;
   isDetached: boolean;
   api?: SurfacesApi;
-}) {
+  request?: {uri: string};
+  onActive?: (uri: string | null) => void;
+}
+
+export function SurfacesTile(props: SurfacesTileProps) {
   // Surfaces belong to the session that opened them, so switching sessions starts the
   // tile over: the previous session's tabs, choice and in-flight actions never show
   // under the new one while its first read is still on its way.
-  return <SurfacesPane key={sessionId ?? ''} sessionId={sessionId} isVisible={isVisible} isDetached={isDetached} api={api} />;
+  return <SurfacesPane key={props.sessionId ?? ''} {...props} />;
 }
 
-function SurfacesPane({sessionId, isVisible, isDetached, api}: {
-  sessionId: string | null;
-  isVisible: boolean;
-  isDetached: boolean;
-  api?: SurfacesApi;
-}) {
+function SurfacesPane({sessionId, isVisible, isDetached, api, request, onActive}: SurfacesTileProps) {
   const backend = api ?? window.omgui;
+  const compactOverlay = useCompact() && !isDetached;
+  const root = useRef<HTMLElement>(null);
   const [snapshot, setSnapshot] = useState<SurfacesSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [choice, setChoice] = useState<string | null>(null);
@@ -72,22 +75,47 @@ function SurfacesPane({sessionId, isVisible, isDetached, api}: {
   const [actionError, setActionError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
 
+  const [handled, setHandled] = useState<typeof request>();
+  const selecting = request && handled !== request;
   useEffect(() => {
     if (!isVisible) return;
     let disposed = false;
+    let pendingRequest = request && request !== handled ? request : undefined;
     void followSurfaces(
       revision => backend.surfacesSnapshot(sessionId, revision, revision === null ? 0 : SURFACES_WAIT_MS),
-      next => setSnapshot(next),
+      next => {
+        setSnapshot(next);
+        if (pendingRequest) {
+          const request = pendingRequest;
+          pendingRequest = undefined;
+          const found = next.open.some(entry => entry.uri === request.uri);
+          setChoice(found ? request.uri : LAUNCHER);
+          setActionError(found ? null : 'That surface is no longer open.');
+          setHandled(request);
+        }
+      },
       () => setLoadError(null),
       error => setLoadError(errorMessage(error)),
       () => delay(RETRY_MS),
       () => !disposed,
     );
     return () => { disposed = true; };
-  }, [backend, isVisible, isDetached, sessionId, refresh]);
+  }, [backend, isVisible, isDetached, sessionId, refresh, request]);
 
   const open = useMemo(() => snapshot?.open ?? [], [snapshot]);
-  const active = activeSurface(open, choice);
+  const active = selecting ? null : activeSurface(open, choice);
+  const documentMode = active?.mode === 'document';
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (node && isVisible && !documentMode) {
+      return bindTileZoom(node, direction => stepTileScale(node, direction), true);
+    }
+  }, [documentMode, isVisible]);
+  useEffect(() => {
+    if (!isVisible || !onActive) return;
+    onActive(active?.uri ?? null);
+    return () => onActive(null);
+  }, [active?.uri, isVisible, onActive]);
 
   const run = useCallback(async (label: string, action: () => Promise<SurfaceEntry | null | void>) => {
     setPending(label);
@@ -112,7 +140,8 @@ function SurfacesPane({sessionId, isVisible, isDetached, api}: {
   }, [backend, run, sessionId]);
 
   return (
-    <VStack as="section" className="surfaces-tile" aria-label="Surfaces" width="100%" height="100%" minHeight={0}>
+    <VStack as="section" ref={root} className="surfaces-tile" aria-label="Surfaces" width="100%" height="100%" minHeight={0}
+      tabIndex={-1} data-document={documentMode || undefined}>
       <HStack className="surfaces-strip" gap={2} align="center" paddingInline={2} paddingBlock={1}>
         <TabList aria-label="Open surfaces" size="sm" overflow="scroll" value={active?.uri ?? LAUNCHER}
           onChange={value => setChoice(value)}>
@@ -125,9 +154,10 @@ function SurfacesPane({sessionId, isVisible, isDetached, api}: {
       </HStack>
       {loadError && <Banner status="error" container="section" role="alert" collapsible={false}
         title="Could not read the surfaces" description={loadError} />}
-      {active
+      {selecting ? <Text role="status">Opening surface…</Text> : active
         ? (active.mode === 'pixel'
-          ? <PixelSurface key={active.uri} api={backend} sessionId={sessionId} entry={active} isVisible={isVisible} />
+          ? <PixelSurface key={active.uri} api={backend} sessionId={sessionId} entry={active} isVisible={isVisible}
+              skipResize={compactOverlay} />
           : <DocumentSurface key={active.uri} api={backend} sessionId={sessionId} entry={active} isVisible={isVisible} />)
         : <Launcher api={backend} sessionId={sessionId} snapshot={snapshot} pending={pending} error={actionError} run={run} />}
     </VStack>
@@ -197,7 +227,7 @@ function Launcher({api, sessionId, snapshot, pending, error, run}: {
           color={capture.warning ? undefined : 'secondary'}>{capture.text}</Text>}
       </VStack>
 
-      <VStack as="section" aria-label="Document" gap={2}>
+      {window.omgui.webAccess && <VStack as="section" aria-label="Document" gap={2}>
         <Heading level={3}>Document</Heading>
         <HStack gap={2} align="center" wrap="wrap">
           <Button label="Open a file…" size="sm" variant="secondary" isDisabled={busy}
@@ -207,7 +237,7 @@ function Launcher({api, sessionId, snapshot, pending, error, run}: {
           PDF, XLSX, DOCX, PPTX, PNG, JPEG, GIF, WebP and BMP. Pages render here, so scrolling and zoom stay local.
           HTML files open in the browser. A file that changes on disk reloads.
         </Text>
-      </VStack>
+      </VStack>}
 
       <VStack as="section" aria-label="VM or desktop (VNC)" gap={2}>
         <Heading level={3}>VM or desktop (VNC)</Heading>
@@ -243,11 +273,12 @@ function OfferList({offers, busy, onOpen}: {offers: SurfaceOffer[]; busy: boolea
   );
 }
 
-function PixelSurface({api, sessionId, entry, isVisible}: {
+function PixelSurface({api, sessionId, entry, isVisible, skipResize}: {
   api: SurfacesApi;
   sessionId: string | null;
   entry: SurfaceEntry;
   isVisible: boolean;
+  skipResize: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -298,10 +329,11 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
   }, [api, isVisible, sessionId, uri]);
 
   // The surface follows the tile's size, as a browser window would.
+  // Compact/mobile full-screen overlays keep the agent's live surface size intact.
   useEffect(() => {
     const element = canvas.current;
     const view = element?.ownerDocument.defaultView;
-    if (!element || !view || !isVisible) return;
+    if (!element || !view || !isVisible || skipResize) return;
     let timer: number | undefined;
     let last = '';
     const observer = new view.ResizeObserver(() => {
@@ -319,7 +351,7 @@ function PixelSurface({api, sessionId, entry, isVisible}: {
       observer.disconnect();
       view.clearTimeout(timer);
     };
-  }, [isVisible, queue]);
+  }, [isVisible, queue, skipResize]);
 
   const surfacePoint = useCallback((event: {clientX: number; clientY: number}, clamp: boolean) => {
     const element = canvas.current;
@@ -403,7 +435,30 @@ function DocumentSurface({api, sessionId, entry, isVisible}: {
 }) {
   const [doc, setDoc] = useState<SurfaceDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1);
+  const [manualZoom, setZoom] = useState<number>();
+  const [space, setSpace] = useState(0);
+  const viewport = useRef<HTMLDivElement>(null);
+  const width = useMemo(() => doc?.pages.reduce((max, page) => Math.max(max, page.width), 0) ?? 0, [doc]);
+  const fit = width && space ? Math.min(1, space / width) : 1;
+  const zoom = manualZoom ?? fit;
+  const adjustZoom = useCallback((larger: boolean) => setZoom(previous => {
+    const current = previous ?? fit;
+    return (larger ? current >= ZOOM.max : current <= ZOOM.min) ? previous : nextZoom(current, larger);
+  }), [fit]);
+  useLayoutEffect(() => {
+    const tile = viewport.current?.closest<HTMLElement>('.surfaces-tile');
+    if (isVisible && tile) {
+      return bindTileZoom(tile, direction => adjustZoom(direction > 0), true);
+    }
+  }, [adjustZoom, isVisible]);
+  useEffect(() => {
+    const node = viewport.current;
+    const view = node?.ownerDocument.defaultView;
+    if (!node || !view) return;
+    const observer = new view.ResizeObserver(() => setSpace(node.clientWidth));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const pages = useRef(new Map<number, HTMLCanvasElement>());
 
   useEffect(() => {
@@ -422,17 +477,19 @@ function DocumentSurface({api, sessionId, entry, isVisible}: {
   return (
     <VStack className="surfaces-body" gap={2} padding={2} minHeight={0}>
       <HStack gap={2} align="center" wrap="wrap">
-        <Button label="Zoom out" size="sm" variant="ghost" isDisabled={zoom <= 0.25} onClick={() => setZoom(value => nextZoom(value, false))} />
+        <Button label="Zoom out" size="sm" variant="ghost" isDisabled={zoom <= ZOOM.min} onClick={() => adjustZoom(false)} />
         <Text type="supporting" hasTabularNumbers>{Math.round(zoom * 100)}%</Text>
-        <Button label="Zoom in" size="sm" variant="ghost" isDisabled={zoom >= 4} onClick={() => setZoom(value => nextZoom(value, true))} />
+        <Button label="Zoom in" size="sm" variant="ghost" isDisabled={zoom >= ZOOM.max} onClick={() => adjustZoom(true)} />
         <Button label="Actual size" size="sm" variant="ghost" isDisabled={zoom === 1} onClick={() => setZoom(1)} />
+        {width > space && <Button label="Fit width" size="sm" variant="ghost" isDisabled={manualZoom === undefined} onClick={() => setZoom(undefined)} />}
         {doc && <Text type="supporting" color="secondary">
           {doc.format.toUpperCase()} · {doc.pages.length} {doc.pages.length === 1 ? 'page' : 'pages'}
         </Text>}
       </HStack>
       {error && <Banner status="error" container="section" role="alert" collapsible={false} title="Could not show the document" description={error} />}
       {entry.problem && <Banner status="warning" container="section" role="status" collapsible={false} title={entry.problem} />}
-      <VStack className="surfaces-pages" gap={3} align="center" minHeight={0} isScrollable>
+      <VStack ref={viewport} className="surfaces-pages" gap={3} minHeight={0} isScrollable
+        tabIndex={0} role="region" aria-label="Document pages">
         {doc?.pages.map((page, index) => (
           <DocumentPage key={`${doc.version}:${index}`} api={api} sessionId={sessionId} uri={entry.uri}
             version={doc.version} index={index} page={page} zoom={zoom} name={entry.name}
@@ -495,7 +552,7 @@ function DocumentPage({api, sessionId, uri, version, index, page, zoom, name, re
   return (
     <canvas ref={element => { canvas.current = element; register(element); }} className="surfaces-page" width={0} height={0}
       role="img" aria-label={`${name}, page ${index + 1}`}
-      style={{width: page.width * zoom, height: page.height * zoom}}
+      style={{width: page.width * zoom, height: page.height * zoom, marginInline: 'auto'}}
       onPointerMove={event => { event.currentTarget.dataset.link = pagePoint(event) ? 'true' : 'false'; }}
       onClick={event => {
         const hit = pagePoint(event);

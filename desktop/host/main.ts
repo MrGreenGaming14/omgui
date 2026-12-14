@@ -20,6 +20,8 @@ import {
   bridgeRequests, parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
   NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, SOURCE_RENDERER_ARG, SOURCE_RENDERER_CHANNEL, tileWindowPolicy,
 } from "../shared/ipc";
+import type {AsyncApi} from '../shared/ipc';
+import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
@@ -47,8 +49,12 @@ import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from './peers';
 import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from './remoteShell';
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
+import {webActions} from './webActions';
+import {WebServer, type WebNative} from './webServer';
+import {WebServing} from './webServing';
+import {features} from '../shared/features';
 
-interface NativeBinding extends AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -235,7 +241,7 @@ async function start(): Promise<void> {
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
-    "surfacesLinkUrl",
+    "surfacesLinkUrl", "surfacesOpenSessionFile", "surfacesPreview",
     ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
     ...TOOLS_NATIVE_EXPORTS,
   ] as const) {
@@ -279,6 +285,41 @@ async function start(): Promise<void> {
     finishRestoreReview(false);
   }
   let closingApproved = false;
+  function hostWindow() {
+    if (quitState !== 'running' || !mainWindow || mainWindow.isDestroyed()) throw new Error('Open the desktop workspace first.');
+    return mainWindow;
+  }
+  const actions = webActions(native, dataDir, hostWindow, async (folder, signal) => {
+    const answer = await dialog.showMessageBox(hostWindow(), {
+      type: 'warning', message: 'Allow a paired browser to start a local shell?',
+      detail: `${folder}\n\nCommands run with your permissions, outside the chat harness.`,
+      buttons: ['Cancel', 'Start shell'], defaultId: 0, cancelId: 0, noLink: true,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+    });
+    return answer.response === 1;
+  });
+  actions.register(requests.copyFullOutput, async (_, session, call) => (await native.readFullOutput(dataDir, session, call)) ?? null);
+  actions.register(features.themeRead, async (_, ...args) => JSON.parse(await native.themeRead(dataDir, ...args)));
+  function webChanged() {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('web:changed');
+  }
+  const web = new WebServer(native, dataDir, join(__dirname, 'web'), {
+    invoke: actions.invoke,
+    release: actions.release,
+    changed: webChanged,
+    async confirm(label, code, signal) {
+      const window = hostWindow();
+      window.show();
+      const {response} = await dialog.showMessageBox(window, {
+        type: 'warning', title: 'Pair a browser', message: `Allow ${label} to control this workspace?`,
+        detail: `Pairing code: ${code}\n\nOnly approve if this code matches your browser. This grants access to projects, files, live sessions and agent actions for 30 days. Revoke in Settings → Web app.`,
+        buttons: ['Deny', 'Approve'], defaultId: 0, cancelId: 0, noLink: true, signal,
+      });
+      return response === 1 && !signal.aborted && window === mainWindow && quitState === 'running';
+    },
+  });
+  // Restoring the saved choice waits for Tailscale in the background, never for this window.
+  const serving = new WebServing(web, dataDir, webChanged);
   let notificationFailed = false;
   function reportNotificationFailure(error: unknown) {
     if (notificationFailed) return;
@@ -301,6 +342,7 @@ async function start(): Promise<void> {
     return (background && !mainWindow.isVisible()) || !BrowserWindow.getFocusedWindow();
   }, notify, error => console.warn("Unable to read pending decision notifications:", error));
   const sessionChanges = startSessionChanges(native, dataDir, message => {
+    web.publish(message);
     if (mainWindow && !mainWindow.isDestroyed() && quitState === "running") {
       const contents = mainWindow.webContents;
       if (!contents.isDestroyed() && contents.mainFrame?.url === expectedURL) {
@@ -327,6 +369,7 @@ async function start(): Promise<void> {
     sessionChanges.stop();
     void (async () => {
       try {
+        await serving.shutdown().catch(error => console.warn('Unable to stop web access:', error));
         await saved;
         await shutdown?.(dataDir);
       } catch (error) {
@@ -360,11 +403,52 @@ async function start(): Promise<void> {
     if (quitState !== "running") throw new Error("Oh My GUI Desktop is shutting down");
     return window;
   }
+  ipcMain.handle('web:state', event => {
+    requireMainWindow(event);
+    return serving.state();
+  });
+  ipcMain.handle('web:enable', (event, enabled: unknown) => {
+    requireMainWindow(event);
+    if (typeof enabled !== 'boolean') throw new TypeError('Invalid web app setting.');
+    return serving.setEnabled(enabled);
+  });
+  ipcMain.handle('web:revoke', async (event, id: unknown) => {
+    requireMainWindow(event);
+    if (typeof id !== 'string') throw new TypeError('Invalid device.');
+    await web.revoke(id);
+    return serving.state();
+  });
+  ipcMain.handle('web:copy', event => {
+    requireMainWindow(event);
+    const {url} = web.state();
+    if (!url) throw new Error('Web access is disabled.');
+    clipboard.writeText(url);
+  });
+  const resetsNetwork = new Set<Request<unknown[]>>([
+    features.peersSetTailscaleMode, features.peersRestartNode, features.peersTailscaleLogout,
+    features.peersSaveTailscaleSettings, features.peersSubmitTailscaleAuthKey,
+  ]);
+  const changesWorkspace = new Set<Request<unknown[]>>([
+    features.themeEdit, features.profilesSwitch, requests.saveUserTile, requests.grantUserTile,
+    features.createProject, features.setProjectFolder, requests.renameProject, requests.deleteProject,
+    requests.setSessionPinned, requests.setProjectPinned,
+  ]);
 
-  const handle: DesktopHandle = (request, run) => {
-    ipcMain.handle(request.channel, (event, ...args: unknown[]) => {
+  const handle: DesktopHandle = <Args extends unknown[]>(
+    request: Request<Args>, run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
+  ) => {
+    const execute = changesWorkspace.has(request) ? async (window: BrowserWindow, ...args: Args) => {
+      const result = await run(window, ...args);
+      web.workspaceChanged();
+      return result;
+    } : run;
+    actions.share(request, execute);
+    ipcMain.handle(request.channel, async (event, ...args: unknown[]) => {
       const window = requireMainWindow(event);
-      return run(window, ...request.parse(args));
+      const parsed = request.parse(args);
+      // Tailscale changes stop serving for their duration without changing the saved choice.
+      if (resetsNetwork.has(request)) return serving.pauseFor(async () => execute(requireMainWindow(event), ...parsed));
+      return execute(window, ...parsed);
     });
   };
   if (source) {
@@ -453,6 +537,7 @@ async function start(): Promise<void> {
   // Start the peer node at launch so peers can reach
   // what this node shares before anyone opens a Peers tile.
   void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
+  serving.restore();
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
@@ -523,10 +608,16 @@ async function start(): Promise<void> {
   let harnesses: Promise<HarnessChoice[]> | undefined;
   handle(requests.harnesses, () => harnesses ??= native.harnesses(dataDir).then(parseHarnesses).finally(() => { harnesses = undefined; }));
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
-  const deliveries = new WeakMap<BrowserWindow, Map<string, {
+  function delivery<Name extends 'send' | 'awaitDelivery' | 'withdrawQueuedMessage', A extends unknown[]>(
+    request: Request<A, Name>, run: (client: object, ...args: A) => ReturnType<AsyncApi[NoInfer<Name>]>,
+  ) {
+    handle(request, run);
+    actions.register(request, run);
+  }
+  const deliveries = new WeakMap<object, Map<string, {
     session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;
   }>>();
-  handle(requests.send, async (window, id, text, images = undefined, mode = undefined, files = undefined, turn = undefined): Promise<SendOutcome> => {
+  delivery(requests.send, async (window, id, text, images = undefined, mode = undefined, files = undefined, turn = undefined): Promise<SendOutcome> => {
     const result = await native.send(dataDir, id, text,
       images?.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength)), mode,
       files?.map(file => ({name: file.name, bytes: Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength)})), turn);
@@ -540,7 +631,7 @@ async function start(): Promise<void> {
     pending.set(receipt, {session: id, rowId: result.rowId, outcome, claimed: false});
     return {state: 'queued', receipt, rowId: result.rowId};
   });
-  handle(requests.awaitDelivery, async (window, id, receipt): Promise<DeliveryOutcome> => {
+  delivery(requests.awaitDelivery, async (window, id, receipt): Promise<DeliveryOutcome> => {
     const pending = deliveries.get(window);
     const delivery = pending?.get(receipt);
     if (!pending || delivery?.session !== id || delivery.claimed) {
@@ -553,7 +644,7 @@ async function start(): Promise<void> {
       pending.delete(receipt);
     }
   });
-  handle(requests.withdrawQueuedMessage, async (window, id, receipt) => {
+  delivery(requests.withdrawQueuedMessage, async (window, id, receipt) => {
     const delivery = deliveries.get(window)?.get(receipt);
     if (delivery?.session !== id) throw new Error('Queued message can no longer be withdrawn');
     await native.withdrawQueuedMessage(dataDir, id, delivery.rowId);
@@ -687,6 +778,13 @@ async function start(): Promise<void> {
   });
 
   let startingSession = false;
+  async function selectOnDesktop(): Promise<never> {
+    throw new Error('Choose or repair the project folder on the desktop computer first.');
+  }
+  actions.register(requests.startSession, (_, ...args) => startSessionInWorkspace(native, dataDir, {
+    authorized: () => quitState === 'running',
+    choose: selectOnDesktop, confirmRepair: selectOnDesktop,
+  }, ...args));
   handle(requests.startSession, async (window, harness, choices = undefined, project = undefined) => {
     if (startingSession) throw new Error("A new session is already being started");
     startingSession = true;

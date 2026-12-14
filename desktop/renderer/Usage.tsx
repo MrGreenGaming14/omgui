@@ -150,7 +150,9 @@ function ProviderSummary({provider, now, stale, onOpen}: {
   </VStack>;
 }
 
-export function UsageSummary({onOpen, onAccounts}: {onOpen: (selection?: UsageSelection) => void; onAccounts: () => void}) {
+export function UsageSummary({onOpen, onAccounts, compact}: {
+  onOpen: (selection?: UsageSelection) => void; onAccounts: () => void; compact?: boolean;
+}) {
   const {history, live, now} = useUsage('history');
   const [expanded, setExpanded] = useState(true);
   const providersId = useId();
@@ -166,9 +168,16 @@ export function UsageSummary({onOpen, onAccounts}: {onOpen: (selection?: UsageSe
     : !report ? 'Reading usage…' : !providers?.length ? 'No reported subscriptions'
     : anyStale ? '* Last reported usage' : null;
   const recorded = !showLive && !caption;
+  if (compact) {
+    const peak = peaks['5h'] ?? peaks['7d'];
+    return <Button label="Usage" variant="ghost" icon={<Icon icon={GaugeIcon} />} aria-haspopup="dialog" onClick={() => onOpen()}
+      endContent={showMeters !== false && peak ? <Text type="supporting" color="secondary" hasTabularNumbers>
+        {peaks['5h'] ? '5h' : '7d'} · {percent(peak.fraction)}{peak.stale || stale ? ' · Last reported' : ''}
+      </Text> : undefined} />;
+  }
   return <VStack gap={1} className="usage-summary">
-    <HStack gap={1} align="center">
-      <StackItem size="fill">
+    <HStack gap={1} align="center" wrap="wrap" className="usage-header">
+      <StackItem size="fill" className="usage-toggle-item">
         <Button label="Usage" size="sm" width="100%" variant="ghost" className="usage-row-control usage-toggle"
           aria-expanded={expanded} aria-controls={providersId} onClick={() => setExpanded(value => !value)}
           tooltip={recorded ? 'Recorded usage' : undefined}

@@ -158,6 +158,16 @@ fn system_tailscale(mode: TailscaleMode) -> Availability {
     }
 }
 
+fn web_mode(mode: TailscaleMode, builtin: &BuiltinTailscaleState, system_installed: bool) -> Result<&'static str> {
+    match mode {
+        TailscaleMode::Off => fail(Errc::Unsupported, "Tailscale is off; choose built-in or system Tailscale in Peers to serve the web app"),
+        TailscaleMode::Builtin if matches!(builtin, BuiltinTailscaleState::Running { .. }) => Ok("builtin"),
+        TailscaleMode::Builtin => fail(Errc::Unsupported, "Built-in Tailscale isn't connected; sign in from Peers to serve the web app"),
+        TailscaleMode::System if system_installed => Ok("system"),
+        TailscaleMode::System => fail(Errc::Unsupported, "tailscale is not installed; install it or choose built-in Tailscale in Peers"),
+    }
+}
+
 impl Node {
     pub fn open(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir).with_context(|| config.data_dir.display())?;
@@ -396,6 +406,10 @@ impl Node {
 
     pub async fn set_tailscale(&self, settings: TailscaleSettings, auth_key: Option<String>) -> Result<()> {
         let mut current = self.0.tailscale.lock().await;
+        let net = self.0.net.locked().clone();
+        if current.mode != settings.mode && let Some(net) = net {
+            net.web_stop().await?;
+        }
         // Startup applies the latest settings once its listener is ready.
         if auth_key.is_some() || !matches!(self.status().endpoint, Endpoint::Stopped | Endpoint::Starting) {
             self.apply_tailscale(&settings, auth_key).await?;
@@ -407,6 +421,22 @@ impl Node {
     pub async fn tsnet_logout(&self) -> Result<()> {
         let _settings = self.0.tailscale.lock().await;
         self.network()?.tsnet_logout().await
+    }
+
+    pub async fn start_web(&self, port: u16, token: &str) -> Result<String> {
+        let settings = self.0.tailscale.lock().await;
+        let system_installed = settings.mode == TailscaleMode::System && which("tailscale").is_some();
+        let mode = web_mode(settings.mode, &self.status().builtin_tailscale, system_installed)?;
+        self.network()?.web_start(mode, port, token).await
+    }
+
+    pub async fn stop_web(&self) -> Result<()> {
+        let _settings = self.0.tailscale.lock().await;
+        let net = self.0.net.locked().clone();
+        match net {
+            Some(net) => net.web_stop().await,
+            None => Ok(()),
+        }
     }
 
     pub async fn scan_tailscale(&self) -> Result<usize> {
@@ -623,4 +653,20 @@ async fn resolve(address: &str) -> Result<Vec<SocketAddr>> {
     let invalid = |reason: String| Error::new(Errc::InvalidArgument, format!("invalid address {address:?}: {reason}"));
     let found: Vec<SocketAddr> = tokio::net::lookup_host(&target).await.map_err(|e| invalid(e.to_string()))?.collect();
     if found.is_empty() { Err(invalid("no addresses".into())) } else { Ok(found) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_mode_needs_a_ready_tailscale() {
+        let running = BuiltinTailscaleState::Running { ip4: None, ip6: None, dns_name: None, tailnet: None };
+        let login = BuiltinTailscaleState::NeedsLogin { auth_url: None };
+        assert!(web_mode(TailscaleMode::Off, &running, true).is_err());
+        assert!(web_mode(TailscaleMode::Builtin, &login, true).is_err());
+        assert_eq!(web_mode(TailscaleMode::Builtin, &running, false).ok(), Some("builtin"));
+        assert!(web_mode(TailscaleMode::System, &running, false).is_err());
+        assert_eq!(web_mode(TailscaleMode::System, &BuiltinTailscaleState::Stopped, true).ok(), Some("system"));
+    }
 }
