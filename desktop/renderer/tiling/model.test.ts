@@ -572,22 +572,46 @@ test('valid layouts with many nested instances round-trip and cannot grow past t
   assert.deepEqual(decodeLayout(oversized), defaultLayout());
 });
 
-test('persistence accepts four nested panes but rejects deep or cyclic untrusted input', () => {
-  let valid = reducer(defaultLayout(), {type: 'move', pane: 'chat', tile: 'composer', zone: 'left'});
-  valid = reducer(valid, {type: 'move', pane: 'chat', tile: 'decisions', zone: 'bottom'});
-  assert.deepEqual(parseLayout(JSON.parse(JSON.stringify(valid))), valid);
-  const state: LayoutState = defaultLayout();
-  const leaf = split(state.root).first;
-  let deep: Tree = leaf;
-  for (let i = 0; i < 20_000; i++) {
-    deep = {type: 'split', id: `deep-${i}`, axis: 'row', ratio: 0.5, first: deep, second: leaf};
+test('persistence accepts the deepest valid split path and rejects excess depth before repairing tabs', () => {
+  const state = defaultLayout();
+  let root = state.root;
+  for (let i = 2; i < MAX_LAYOUT_TILES; i++) {
+    const tile = counter(i);
+    root = {type: 'split', id: `split-${i}`, axis: 'row', ratio: 0.5, first: root,
+      second: {type: 'pane', id: `pane-${i}`, active: tile, tabs: [tile]}};
   }
-  assert.equal(parseLayout({...state, root: deep}), null);
-  assert.deepEqual(decodeLayout({...state, root: deep}), state);
-  const cycle = {...split(state.root)};
+  const valid = {...state, root};
+  assert.deepEqual(parseLayout(JSON.parse(JSON.stringify(valid))), valid);
+  assert.deepEqual(decodeLayout(valid), valid);
+  // No extra distinct tile: without a depth limit repair would simply drop the duplicate.
+  const deeper = {...state, root: {...split(root), id: 'extra', first: root,
+    second: {...split(state.root).second, id: 'duplicate-chat'}}};
+  assert.deepEqual(decodeLayout(deeper), state);
+});
+
+test('a cycle or shared pane cannot be repaired into a different workspace', () => {
+  const state = defaultLayout();
+  const root = split(state.root);
+  const cycle = {...root};
   cycle.first = cycle;
-  assert.equal(parseLayout({...state, root: cycle}), null);
-  assert.deepEqual(decodeLayout({...state, root: cycle}), state);
+  for (const invalid of [cycle, {...root, first: root.second}]) {
+    assert.equal(parseLayout({...state, root: invalid}), null);
+    assert.deepEqual(decodeLayout({...state, root: invalid}), state);
+  }
+});
+
+test('untrusted split chains are rejected without overflowing the stack', () => {
+  // Construct only the prefix the decoder actually visits.
+  function chain(depth: number): Tree {
+    const tile = counter(depth);
+    const leaf: Pane = {type: 'pane', id: `leaf-${depth}`, tabs: [tile], active: tile};
+    if (!depth) return leaf;
+    return {type: 'split', id: `split-${depth}`, axis: 'row', ratio: 0.5,
+      get first() { return chain(depth - 1); }, second: leaf};
+  }
+  const raw = {...defaultLayout(), root: chain(20_000), focus: 'leaf-0'};
+  assert.equal(parseLayout(raw), null);
+  assert.deepEqual(decodeLayout(raw), defaultLayout());
 });
 
 test('adjacentPaneInDirection navigates split geometry without wrapping', () => {

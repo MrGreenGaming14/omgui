@@ -168,7 +168,7 @@ async fn approvals_gate_writes_and_commands_per_session_and_class() {
         ("s1", REMOTE_FILE, write("B"), Ok(r#""mode": "atomic""#), 2),
         ("s1", REMOTE_FILE, file("box", "edit", "/srv/f", json!({"old": "B", "new": "C"})), Ok(r#""op": "edit""#), 2),
         ("s1", REMOTE_BASH, bash("box", "fail"), Err(r#""exit_status": 3"#), 3),
-        ("s1", REMOTE_BASH, json!({"host": "box", "command": "hang", "timeout_secs": 1}), Err(r#""end": "timed_out""#), 3),
+        ("s1", REMOTE_BASH, bash("box", "echo approved"), Ok(r#""stdout": "approved\n""#), 3),
         ("s2", REMOTE_FILE, write("D"), Err("denied by the user"), 4),
         ("s3", REMOTE_FILE, file("box", "read", "/srv/f", json!({})), Ok(r#""content": "C""#), 4),
         ("s3", REMOTE_FILE, file("box", "edit", "/srv/f", json!({"old": "C"})), Err("`new` is required for op `edit`"), 4),
@@ -180,11 +180,20 @@ async fn approvals_gate_writes_and_commands_per_session_and_class() {
         assert!(matched && rig.asked().1.len() == asked, "step {i}: {got:?} {:?}", rig.asked());
     }
     assert_eq!(rig.asked().1[2], "fail");
-    wait_for_kill(&rig).await;
     let rows = rig.service.audit().query(None, 100).unwrap();
     let outcomes: Vec<_> = rows.iter().rev().map(|r| (r.session_id.as_str(), r.outcome)).collect();
     let (ok, denied) = (Outcome::Ok, Outcome::Denied);
-    assert_eq!(outcomes, [("s1", denied), ("s1", ok), ("s1", ok), ("s1", ok), ("s1", Outcome::TimedOut), ("s2", denied), ("s3", ok)]);
+    assert_eq!(outcomes, [("s1", denied), ("s1", ok), ("s1", ok), ("s1", ok), ("s1", ok), ("s2", denied), ("s3", ok)]);
+}
+
+#[tokio::test]
+async fn command_deadline_kills_the_remote_process_and_audits_timeout() {
+    let rig = Rig::new(open(), None, false, Vec::new()).await;
+    let args = json!({"host": "box", "command": "hang", "timeout_secs": 1});
+    let error = rig.call("s", REMOTE_BASH, args).await.unwrap_err();
+    assert!(error.contains(r#""end": "timed_out""#), "{error}");
+    assert_eq!(rig.last().outcome, Outcome::TimedOut);
+    wait_for_kill(&rig).await;
 }
 
 async fn status(url: &str, authorization: &str) -> u16 {

@@ -342,16 +342,15 @@ async fn approval_cannot_be_reused_with_different_argument_boundaries() {
 async fn timeout_fails_even_when_the_program_printed_success_json() {
     let jam = Jam::new("ask").await;
     jam.app.config().edit(|config| config.jam.program_timeout_secs = 1).unwrap();
-    for (override_key, timeout_ms) in [("", 1000), ("timeout_ms = 100\n", 100)] {
-        let source = single(r#"'''echo '{"outcome":"pass"}'; exec sleep 30'''"#) + override_key;
-        jam.apply(&source);
-        jam.settle_programs().await;
-        let run = jam.record();
-        assert_eq!(run.nodes[0].state, NodeState::Failed);
-        assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
-        assert!(run.nodes[0].summary.as_deref().unwrap().contains(&format!("timed out after {timeout_ms} ms")));
-        assert!(run.incidents.is_empty(), "the documented timeout is a graph failure, not an incident");
-    }
+    let source = single(r#"'''echo '{"outcome":"pass"}'; exec sleep 30'''"#) + "timeout_ms = 100\n";
+    jam.apply(&source);
+    jam.settle_programs().await;
+    let run = jam.record();
+    assert_eq!(run.defaults.program_timeout_ms, 1_000);
+    assert_eq!(run.nodes[0].state, NodeState::Failed);
+    assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
+    assert!(run.nodes[0].summary.as_deref().unwrap().contains("timed out after 100 ms"));
+    assert!(run.incidents.is_empty(), "the documented timeout is a graph failure, not an incident");
 }
 
 #[tokio::test]

@@ -552,12 +552,16 @@ mod tests {
             assert_eq!(baseline["resync"], true);
             assert!(!root.exists(), "a history observer must not create a session store");
 
+            // The baseline has settled. Drive the real interval while keeping disk scans real.
+            tokio::time::pause();
             let store = Store::new(root, Default::default()).unwrap();
             drop(store.create("external").unwrap());
+            tokio::time::advance(SCAN_INTERVAL).await;
             let added = wait(&baseline).await;
             assert_eq!(added["changed"], json!(["external"]));
 
             store.delete("external").unwrap();
+            tokio::time::advance(SCAN_INTERVAL).await;
             assert_eq!(wait(&added).await["removed"], json!(["external"]));
         }).await;
     }

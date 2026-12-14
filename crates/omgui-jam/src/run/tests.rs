@@ -1024,6 +1024,16 @@ execution = "session"
 }
 
 #[test]
+fn program_deadline_uses_the_run_default_unless_the_node_overrides_it() {
+    for (setting, expected) in [("", 3_000), ("timeout_ms = 100", 100)] {
+        let source = format!("[[node]]\nid = 'check'\nrun = ['check-tool']\n{setting}");
+        let mut run = program_run(&source, &[], 1);
+        run.defaults.program_timeout_ms = 3_000;
+        assert_eq!(only_exec(&run.start()).timeout_ms, expected);
+    }
+}
+
+#[test]
 fn program_output_branches_on_exact_exit_wildcard_or_stdout_json() {
     for (code, stdout, stderr, follow, outcome, summary) in [
         (7, "exact", "", "ok", "pass", "exact"),
@@ -1033,7 +1043,7 @@ fn program_output_branches_on_exact_exit_wildcard_or_stdout_json() {
         (1, "ordinary", "{\"outcome\":\"pass\"}", "fix", "fail", "ordinary\n{\"outcome\":\"pass\"}"),
     ] {
         let mut run = program_run(CHECK, &[], 1);
-        assert_eq!(only_exec(&run.start()).timeout_ms, 600_000);
+        run.start();
         assert_eq!(paths(&run.exited_with_stderr("check", Some(code), stdout, stderr)), [follow]);
         assert_eq!(run.nodes[0].outcome.as_deref(), Some(outcome));
         assert_eq!(run.nodes[0].summary.as_deref(), Some(summary));
