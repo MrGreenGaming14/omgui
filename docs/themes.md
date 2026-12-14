@@ -148,14 +148,14 @@ Custom icons must be single-colour: the theme's tint replaces their colours, and
 
 ## Motion
 
-Spinners (the working indicator, running sessions and projects in the sidebar, running buttons and tool actions) and the working-indicator shimmer. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
+Spinners rotate continuously at the display's refresh rate. `spinner.turns` and `shimmer.cycle` control their speed. `frame` only affects the working text shimmer, not the spinner or composer glow. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `shimmer.cycle` | `1800` | 400–10000 | Milliseconds per shimmer sweep. |
 | `shimmer.band` | `3.0` | 0.5–10 | Width of the shimmer band in graphemes. |
 | `spinner.turns` | `2.0` | 0–8 | Turns per sweep; 0 = no spin. |
-| `frame` | `90` | 16–500 | Milliseconds between focused frames. |
+| `frame` | `16` | 16–500 | `16` follows the display refresh rate. Larger values set the approximate milliseconds between shimmer steps. |
 ## Colours
 
 Set under `[color]`. Every role, with its built-in value:
@@ -725,7 +725,7 @@ scale = 1.1
 shimmer.cycle = 1800
 shimmer.band = 3.0
 spinner.turns = 2.0
-frame = 90
+frame = 16
 
 # Buttons
 [style.button.primary.base]

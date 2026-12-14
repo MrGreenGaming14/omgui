@@ -903,6 +903,7 @@ fn bad_new_values_report_each_and_skip() {
     assert_eq!(t.window, WindowSpec::default());
     assert_eq!(t.icon, IconSpec::default());
     assert_eq!(t.motion, MotionSpec::default());
+    assert_eq!(t.motion.frame_ms, 16, "invalid frame interval falls back to display-paced shimmer");
     let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "window.plain = true\n"), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(t.window.plain);

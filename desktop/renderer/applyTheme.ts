@@ -165,10 +165,13 @@ function tokens(values: Values) {
   if (title !== undefined) for (let i = 1; i <= 3; i++) put(`--text-display-${i}-size`, `${title * (2.4 - 0.3 * i)}px`);
 
   const cycle = number(values['motion.shimmer.cycle'], 400, 10_000) ?? 1800;
-  const frame = number(values['motion.frame'], 16, 500) ?? 90;
+  const frame = number(values['motion.frame'], 16, 500) ?? 16;
   const turns = number(values['motion.spinner.turns'], 0, 8) ?? 2;
   put('--omgui-motion-cycle', `${cycle}ms`);
-  put('--omgui-motion-steps', String(Math.max(1, Math.round(cycle / frame))));
+  // The default 16ms frame matches display refresh, so the shimmer sweeps
+  // continuously and CSS samples it per frame. Larger explicit frames are
+  // quantized into discrete steps for the shimmer only.
+  put('--omgui-motion-shimmer-timing', frame === 16 ? 'linear' : `steps(${Math.max(1, Math.round(cycle / frame))})`);
   put('--omgui-motion-spin', `${turns}turn`);
   if (turns === 0) put('--omgui-motion-rotor', 'none');
   const band = number(values['motion.shimmer.band'], 0.5, 10);

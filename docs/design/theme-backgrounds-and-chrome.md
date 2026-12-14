@@ -296,6 +296,8 @@ set = "custom"      # "lucide" (built-in) | "custom": use <id>/icons/<name>.svg 
 ## 6. Animation tokens and reduced motion
 **Status: Implemented.** Also documented in [docs/accessibility.md](../accessibility.md).
 
+The original proposal below describes the native UI. In Electron, spinners rotate continuously and the default `frame = 16` lets the shimmer follow display refresh. See [Motion](../themes.md#motion) for current theme settings.
+
 The working indicator (`chat/composer/working.rs`) has fixed values: `CYCLE_MS = 1800`, `PHASES = 56`, `BAND = 3.0` graphemes, `SPINS = 2.0` turns per cycle, `FRAME = 90 ms` focused and `UNFOCUSED = 1 s`. Its shimmer uses `text.2`, `accent@muted` and `accent`; the spinner is `Icon::LoaderCircle` tinted `accent`. The tick subscription lives in `chat/composer/mod.rs` and the phase in `chat/mod.rs` (`Msg::Shimmer`).
 
 ### Proposed keys
