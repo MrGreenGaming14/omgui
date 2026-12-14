@@ -1,4 +1,4 @@
-import {app, dialog} from 'electron';
+import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
 import {
   parseUpdatesOverview, updateProductNames, updatesRequests,
   type ManagedUpdateProduct, type UpdateChannel,
@@ -12,20 +12,30 @@ export interface UpdatesNative {
   updatesDownload(dataDir: string, id: ManagedUpdateProduct, version: string): Promise<string>;
   updatesInstall(dataDir: string, id: Exclude<ManagedUpdateProduct, 'app'>, version: string): Promise<string>;
   updatesInstallApp(dataDir: string, version: string): Promise<string>;
+  updatesRestoreApp(dataDir: string, version: string): Promise<string>;
 }
 
-export function registerUpdates(handle: DesktopHandle, native: UpdatesNative, dataDir: string, restart: (executable: string) => void) {
+interface UpdateHost {
+  isPackaged: boolean;
+  showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<MessageBoxReturnValue>;
+  approveRestore(window: BrowserWindow): Promise<boolean>;
+  restart(executable: string): void;
+}
+
+export function registerUpdates(handle: DesktopHandle, native: UpdatesNative, dataDir: string, host: UpdateHost) {
   const sourceOnly = 'Desktop self-update is available in packaged Electron builds. Update this source checkout separately.';
   function overview(json: string) {
     const result = parseUpdatesOverview(json);
-    if (!app.isPackaged) {
+    if (!host.isPackaged) {
+      result.previousAppVersion = null;
+      result.restoredAppVersion = null;
       const desktop = result.products.find(product => product.id === 'app');
       if (desktop) { desktop.action = null; desktop.blocked = sourceOnly; }
     }
     return result;
   }
   function requireInstallable(id: ManagedUpdateProduct) {
-    if (id === 'app' && !app.isPackaged) throw new Error(sourceOnly);
+    if (id === 'app' && !host.isPackaged) throw new Error(sourceOnly);
   }
   handle(updatesRequests.updatesOverview, async () => overview(await native.updatesOverview(dataDir)));
   handle(updatesRequests.updatesCheck, async () => overview(await native.updatesCheck(dataDir)));
@@ -37,6 +47,29 @@ export function registerUpdates(handle: DesktopHandle, native: UpdatesNative, da
   });
 
   let confirming = false;
+  handle(updatesRequests.updatesRestoreApp, async (window, version) => {
+    requireInstallable('app');
+    if (confirming) throw new Error('Another update is already being reviewed');
+    confirming = true;
+    try {
+      const frame = window.webContents.mainFrame;
+      const current = () => !window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.mainFrame === frame;
+      const {response} = await host.showMessageBox(window, {
+        type: 'warning',
+        title: 'Restore previous desktop version?',
+        message: `Restore Oh My GUI ${version} and restart?`,
+        detail: 'Close active sessions first. The desktop will verify the previous installation. This does not restore older copies of your data or settings. Back up your data before switching versions.',
+        buttons: ['Cancel', 'Restore and restart'],
+        defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (response !== 1 || !current() || !await host.approveRestore(window) || !current()) return null;
+      const executable = await native.updatesRestoreApp(dataDir, version);
+      host.restart(executable);
+      return null;
+    } finally {
+      confirming = false;
+    }
+  });
   handle(updatesRequests.updatesInstall, async (window, id, version) => {
     requireInstallable(id);
     if (confirming) throw new Error('Another update is already being reviewed');
@@ -44,7 +77,7 @@ export function registerUpdates(handle: DesktopHandle, native: UpdatesNative, da
     try {
       const frame = window.webContents.mainFrame;
       const desktop = id === 'app';
-      const {response} = await dialog.showMessageBox(window, {
+      const {response} = await host.showMessageBox(window, {
         type: 'warning',
         title: desktop ? 'Install desktop update?' : 'Install harness update?',
         message: desktop ? `Install Oh My GUI ${version} and restart?` : `Check and install ${updateProductNames[id]} ${version}?`,
@@ -59,7 +92,7 @@ export function registerUpdates(handle: DesktopHandle, native: UpdatesNative, da
       if (response !== 1 || window.isDestroyed() || window.webContents.isDestroyed() || window.webContents.mainFrame !== frame) return null;
       if (id === 'app') {
         const executable = await native.updatesInstallApp(dataDir, version);
-        restart(executable);
+        host.restart(executable);
         return null;
       }
       return overview(await native.updatesInstall(dataDir, id, version));

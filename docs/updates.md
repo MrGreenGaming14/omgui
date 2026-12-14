@@ -18,6 +18,16 @@ Each build runs from its own folder, so on Windows the app sets a fixed AppUserM
 
 Activation requires either a valid build attestation from the project's trusted release workflow on `main` or a signature from an explicitly configured trusted key. A matching checksum alone is not proof of origin. For manual downloads, follow the [checksum and attestation steps in Install](install.md).
 
+## Restore the previous managed desktop
+
+On Windows or Linux x64, open **Updates** and find **Oh My GUI**. Restore is available after one managed desktop installation replaces another. A standalone download, a staged update, the first managed install and a build you have just restored do not provide a managed predecessor. After a restore, the next installed update provides one again.
+
+1. Finish work, save notes, close active sessions and [back up your data](data.md). If sessions remain connected, quit the desktop completely and reopen it without resuming them.
+2. Review the previous version shown in **Updates**. Choose **Restore and restart** and confirm the target. The app rechecks the package against trusted release evidence before switching. A missing or damaged package cannot be restored.
+3. After restart, check the running version on the **Oh My GUI** row. Reopen a project and session history, and check your profile, settings and trust decisions. Restore changes the app, not these files, your release channel or your harness versions. A newer version may still be offered.
+
+If restart was interrupted, reopen the original launcher and check the running version. The launcher starts the restored build; the build it replaced, if you start it directly, also hands off to the restored one. If the restored build fails verification at startup, the launcher keeps running its own version and nothing is removed. If the app will not start or the selected version is wrong, use [manual recovery](#roll-back-or-recover-manually) below.
+
 ## Upgrade from the previous desktop
 
 Older builds with in-app updates can install the newer authenticated Linux or Windows x64 archive through their existing **Updates** screen. They hand off to the Electron desktop after restart. If your build cannot authenticate or install the release, do not bypass verification: quit the old app, [back up your data](data.md), and [verify and extract the full archive](install.md) into a separate folder before launching it. Do not copy just the executable.

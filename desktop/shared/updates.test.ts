@@ -21,6 +21,28 @@ test('install and download accept only a managed product and an explicit version
   assert.throws(() => updatesRequests.updatesSetChannel.parse(['anything']), TypeError);
 });
 
+test('restore accepts only an explicit version, never a product, path or extra argument', () => {
+  assert.deepEqual(updatesRequests.updatesRestoreApp.parse(['1.2.3-rc.1+build.2']), ['1.2.3-rc.1+build.2']);
+  for (const target of [
+    ['../1.2.3'], ['1.2.3\n'], ['https://download.invalid'], ['app', '1.2.3'], ['1.2.3', '/tmp/omgui'],
+    ['/tmp/omgui'], [''], [],
+  ]) assert.throws(() => updatesRequests.updatesRestoreApp.parse(target), TypeError);
+});
+
+test('the overview reports the previous managed app version, a pending restore, or that none exists', () => {
+  const overview = {channel: 'stable', checkIntervalSecs: 21_600, githubRequestsLeft: null, warnings: [], products: [],
+    previousAppVersion: null, restoredAppVersion: null};
+  assert.equal(parseUpdatesOverview(JSON.stringify({...overview, previousAppVersion: '0.9.0'})).previousAppVersion, '0.9.0');
+  assert.equal(parseUpdatesOverview(JSON.stringify(overview)).previousAppVersion, null);
+  assert.equal(parseUpdatesOverview(JSON.stringify({...overview, restoredAppVersion: '0.9.0'})).restoredAppVersion, '0.9.0');
+  const {previousAppVersion: _previous, ...withoutPrevious} = overview;
+  const {restoredAppVersion: _restored, ...withoutRestored} = overview;
+  for (const invalid of [withoutPrevious, withoutRestored, {...overview, previousAppVersion: 1},
+    {...overview, previousAppVersion: ['0.9.0']}, {...overview, restoredAppVersion: 2}]) {
+    assert.throws(() => parseUpdatesOverview(JSON.stringify(invalid)), /Invalid native update overview/);
+  }
+});
+
 test('the badge counts available and held updates only for detected installs', () => {
   const products: UpdateProduct[] = [
     omp,
@@ -33,7 +55,7 @@ test('the badge counts available and held updates only for detected installs', (
 
 test('Electron can offer an unblocked app update, but not a blocked or unmanaged install', () => {
   const release = {...omp, id: 'app', label: 'Oh My GUI', blocked: null};
-  const overview = {channel: 'stable', checkIntervalSecs: 21_600, githubRequestsLeft: null, warnings: []};
+  const overview = {channel: 'stable', checkIntervalSecs: 21_600, githubRequestsLeft: null, warnings: [], previousAppVersion: null, restoredAppVersion: null};
   const status = parseUpdatesOverview(JSON.stringify({...overview, products: [{...release, action: null}]}));
   assert.equal(updateCount(status.products), 1);
   for (const action of ['download', 'install']) {

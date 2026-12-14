@@ -509,18 +509,95 @@ impl Updater {
         }).await?
     }
 
+    /// The managed Electron build this app can restore: the active pointer's predecessor,
+    /// only while the running app is that active build and the predecessor is strictly older.
+    /// Reads the pointer alone; the payload is checked when the restore is requested.
+    pub fn electron_previous(&self) -> Result<Option<Version>> {
+        let Some(running) = self.app_version() else { return Ok(None) };
+        let Some(active) = self.active(crate::APP)? else { return Ok(None) };
+        if active.current != *running {
+            return Ok(None);
+        }
+        Ok(active.previous.filter(|previous| previous < running))
+    }
+
+    /// The build a restore selected while this displaced build is still running, so the desktop
+    /// can say a restart is needed instead of offering another restore.
+    pub fn electron_pending_restore(&self) -> Result<Option<Version>> {
+        let Some(running) = self.app_version() else { return Ok(None) };
+        let Some(active) = self.active(crate::APP)? else { return Ok(None) };
+        Ok((active.restored_from.as_ref() == Some(running) && active.current < *running).then_some(active.current))
+    }
+
+    /// Restore the verified managed predecessor of the running Electron build and return its
+    /// executable. Refuses while turns are active, when the pointer moved on, and when the
+    /// predecessor's proof, layout or unpacked payload no longer holds. The displaced build
+    /// stays installed and is recorded as restored from, so a launcher running it follows the
+    /// restore, while any other newer build installed here by hand does not downgrade.
+    pub async fn restore_electron_app(&self, expected: &Version, turns: &TurnGate) -> Result<PathBuf> {
+        let id = crate::APP;
+        let _installation = self.installation(id)?.write().await;
+        if turns.busy() {
+            return Err(Error::new(Errc::Busy, "active work must finish before the desktop can be restored"));
+        }
+        let updater = self.clone();
+        let expected = expected.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = (|| {
+                let no_previous = || Error::new(Errc::NotFound, format!("{id} has no previous version to restore"));
+                let running = updater.app_version().cloned().ok_or_else(|| not_installed(id, "the running version is unknown"))?;
+                let active = updater.active(id)?.ok_or_else(no_previous)?;
+                if active.current != running {
+                    return fail(Errc::Conflict, format!("the running desktop build {running} is not the active build {}", active.current));
+                }
+                let target = active.previous.filter(|previous| previous < &running).ok_or_else(no_previous)?;
+                if target != expected {
+                    return fail(Errc::Conflict, format!("{expected} is no longer the previous desktop build; {target} is"));
+                }
+                let exe = updater.verified_restored(&target)?;
+                let restored = Active { current: target, previous: None, restored_from: Some(running) };
+                write_json_atomic(&updater.active_path(id), &restored)?;
+                // A swap queued for the displaced build would move the pointer forward again.
+                // Clear it only once the restore is committed, so a refusal keeps the queue.
+                updater.edit(|state| state.pending_swap.remove(id))?;
+                Ok(exe)
+            })();
+            updater.note(id, result)
+        }).await?
+    }
+
     /// Follow a newer Electron build on startup. Unlike the legacy launcher, this never
-    /// follows a staged payload whose layout or authenticated proof is missing.
+    /// follows a staged payload whose layout or authenticated proof is missing. A restore the
+    /// running build displaced is followed even though it is older; anything else newer
+    /// than the running build keeps running.
     pub fn electron_handoff(&self) -> Result<Option<PathBuf>> {
         let Some(running) = self.app_version() else { return Ok(None) };
-        let Some(active) = self.active(crate::APP)?.filter(|active| active.current > *running) else { return Ok(None) };
-        self.verified_electron(&active.current).map(Some)
+        let Some(active) = self.active(crate::APP)? else { return Ok(None) };
+        if active.current > *running {
+            return self.verified_electron(&active.current).map(Some);
+        }
+        // The restore already compared the payload with its archive. Like a forward handoff,
+        // a launch re-checks proof and layout only, so a pinned displaced build starts promptly.
+        if active.current < *running && active.restored_from.as_ref() == Some(running) {
+            return self.verified_electron(&active.current).map(Some);
+        }
+        Ok(None)
     }
 
     fn verified_electron(&self, version: &Version) -> Result<PathBuf> {
         let product = self.product(crate::APP)?;
         self.verified(product, version)?;
         crate::electron::executable(&self.staged(crate::APP, version)?.payload(), version)
+    }
+
+    /// A build is restorable only while its archive proof holds and the unpacked payload is
+    /// still byte-for-byte what that authenticated archive holds. Checked once, at restore.
+    fn verified_restored(&self, version: &Version) -> Result<PathBuf> {
+        let product = self.product(crate::APP)?;
+        let staged = self.staged(crate::APP, version)?;
+        self.verified(product, version)?;
+        stage::verify_payload(&staged)?;
+        crate::electron::executable(&staged.payload(), version)
     }
 
     fn swap_locked(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
@@ -549,7 +626,7 @@ impl Updater {
     }
 
     fn activate(&self, id: &str, to: &Version, from: Option<Version>) -> Result<SwapOutcome> {
-        let active = Active { current: to.clone(), previous: from.clone() };
+        let active = Active { current: to.clone(), previous: from.clone(), restored_from: None };
         write_json_atomic(&self.active_path(id), &active)?;
         self.prune(id, &active);
         Ok(SwapOutcome::Swapped { from, to: to.clone() })
@@ -566,7 +643,10 @@ impl Updater {
             let active = self.active(id)?.ok_or_else(no_previous)?;
             let previous = active.previous.ok_or_else(no_previous)?;
             self.verified(p, &previous)?;
-            write_json_atomic(&self.active_path(id), &Active { current: previous.clone(), previous: Some(active.current.clone()) })?;
+            write_json_atomic(
+                &self.active_path(id),
+                &Active { current: previous.clone(), previous: Some(active.current.clone()), restored_from: None },
+            )?;
             self.edit(|state| state.pending_swap.remove(id))?;
             Ok(SwapOutcome::Swapped { from: Some(active.current), to: previous })
         })();

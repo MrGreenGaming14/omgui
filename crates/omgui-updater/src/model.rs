@@ -67,6 +67,10 @@ pub struct HeldUpdate {
 pub struct Active {
     pub current: Version,
     pub previous: Option<Version>,
+    /// The build an explicit restore displaced. A launcher running exactly this build
+    /// follows the restored one, while any other newer build installed here keeps running.
+    #[serde(default)]
+    pub restored_from: Option<Version>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
