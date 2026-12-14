@@ -154,14 +154,14 @@ async fn tools_search_and_read_the_callers_project() {
     let a = open(&env, "a", Some("omgui"), "/w", 100);
     let t = turn(&a, "Set up the Iroh endpoint", "Bound it to port 31415.", 110);
     let call_id = add(&a, Some(t), K::Call, vec![(attr::TOOL, "bash".into())], "");
-    add(&a, Some(call_id), K::Input, vec![], "cargo test -p net");
-    add(&a, Some(call_id), K::Result, vec![], "ok: 12 passed");
+    let input = add(&a, Some(call_id), K::Input, vec![], "cargo test -p net # café");
+    let result = add(&a, Some(call_id), K::Result, vec![], "ok: 12 passed");
     add(&a, None, K::Todo, vec![(attr::STATE, "pending".into())], "write docs");
     let b = open(&env, "b", Some("omgui"), "/w", 200);
-    turn(&b, "Theme the sidebar", "Dark tokens done.", 210);
+    let theme = turn(&b, "Theme the sidebar", "Dark tokens done.", 210);
     digest(&b, "Themed the sidebar with dark tokens.");
     let c = open(&env, "c", Some("web"), "/w", 300);
-    turn(&c, "iroh elsewhere", "no", 310);
+    turn(&c, "Set up the Iroh endpoint", "no", 310);
     let _z = open(&env, "z", Some("omgui"), "/w", 400);
 
     let cases: &[(&str, Json, &[(&str, &str)])] = &[
@@ -188,39 +188,51 @@ async fn tools_search_and_read_the_callers_project() {
         (PROJECT_SEARCH, json!({"unexpected": true})),
         (PROJECT_READ, json!({"node": 1})),
         (PROJECT_READ, json!({"session": "a", "node": "wrong"})),
-        (PROJECT_READ, json!({"session": "c"})),
-        (PROJECT_READ, json!({"session": "a", "node": 9_999})),
     ] {
-        assert!(tool(&env, "z", name, args.clone()).await.is_err(), "{name}: {args}");
+        assert_eq!(tool(&env, "z", name, args.clone()).await.unwrap_err().code, Errc::InvalidArgument, "{name}: {args}");
+    }
+    for args in [json!({"session": "c"}), json!({"session": "missing"}), json!({"session": "a", "node": 9_999})] {
+        assert_eq!(tool(&env, "z", PROJECT_READ, args.clone()).await.unwrap_err().code, Errc::NotFound, "{args}");
     }
 
-    let (mut seen, mut cursor) = (Vec::new(), Some(Json::Null));
-    while let Some(at) = cursor.take() {
-        let page: Json = serde_json::from_str(&tool(&env, "z", PROJECT_SEARCH, json!({"element": "message", "limit": 3, "cursor": at})).await.unwrap()).unwrap();
-        assert_eq!((page["total"].as_u64(), page["hits"].as_array().unwrap().len() <= 3), (Some(4), true));
-        seen.extend(page["hits"].as_array().unwrap().iter().map(|h| (h["session"].clone(), h["node"].clone())));
-        cursor = Some(page["next_cursor"].clone()).filter(|c| !c.is_null());
+    let messages = |w: &SessionWriter, turn| w.with_dom(|dom| {
+        let mut messages = dom.children_of_kind(turn, K::Message);
+        [messages.next().unwrap().id.0, messages.next().unwrap().id.0]
+    });
+    let [a_user, a_assistant] = messages(&a, t);
+    let [b_user, b_assistant] = messages(&b, theme);
+    let expected = [("b", b_user), ("b", b_assistant), ("a", a_user), ("a", a_assistant)];
+    let mut cursor = Json::Null;
+    for (want, more) in [(&expected[..3], true), (&expected[3..], false)] {
+        let page: Json = serde_json::from_str(&tool(&env, "z", PROJECT_SEARCH, json!({"element": "message", "limit": 3, "cursor": cursor})).await.unwrap()).unwrap();
+        let hits: Vec<_> = page["hits"].as_array().unwrap().iter()
+            .map(|hit| (hit["session"].as_str().unwrap(), hit["node"].as_u64().unwrap())).collect();
+        assert_eq!(page["total"], 4);
+        assert_eq!(hits.as_slice(), want);
+        cursor = page["next_cursor"].clone();
+        if more { assert!(cursor.is_string()); } else { assert!(cursor.is_null()); }
     }
-    seen.dedup();
-    assert_eq!(seen.len(), 4);
 
-    let t = turn(&a, "héllo wörld ✓ ".repeat(40).as_str(), "ok", 120);
-    let whole = crate::tools::render_subtree(&a.with_dom(Dom::clone), t);
-    for max_bytes in [1, 7, 64, 0, 100_000] {
-        let (mut text, mut offset) = (String::new(), Some(0));
-        while let Some(at) = offset {
-            let out = tool(&env, "z", PROJECT_READ, json!({"session": "a", "node": t.0, "offset": at, "max_bytes": max_bytes})).await.unwrap();
-            let (head, rest) = out.split_once('\n').unwrap();
-            assert!(head.ends_with(&format!(" of {})", whole.len())), "{head}");
-            let (page, next) = match rest.split_once("\n[more: call project_read with offset=") {
-                Some((page, more)) => (page, Some(more.trim_end_matches("]\n").parse::<usize>().unwrap())),
-                None => (rest, None),
-            };
-            assert!(!page.is_empty() && page.len() <= crate::tools::page_size(max_bytes).max(4));
-            text += page;
-            offset = next;
-        }
-        assert_eq!(text, whole, "max_bytes {max_bytes}");
+    let pages = [
+        format!("call #{call_id} tool=bash\n  input #{input}\n"),
+        "    cargo test -p net # café\n".into(),
+        format!("  result #{result}\n    ok: 12 passed\n"),
+    ];
+    let total: usize = pages.iter().map(String::len).sum();
+    let max_bytes = pages.iter().map(String::len).max().unwrap() + 1;
+    let mut offset = 0;
+    for expected in pages {
+        let out = tool(&env, "z", PROJECT_READ, json!({"session": "a", "node": call_id.0, "offset": offset, "max_bytes": max_bytes})).await.unwrap();
+        let (head, rest) = out.split_once('\n').unwrap();
+        let end = offset + expected.len();
+        assert_eq!(head, format!("session a node {call_id} (bytes {offset}..{end} of {total})"));
+        let (text, next) = match rest.split_once("\n[more: call project_read with offset=") {
+            Some((text, more)) => (text, Some(more.strip_suffix("]\n").unwrap().parse::<usize>().unwrap())),
+            None => (rest, None),
+        };
+        assert_eq!(text, expected);
+        assert_eq!(next, (end < total).then_some(end));
+        offset = next.unwrap_or(end);
     }
 }
 

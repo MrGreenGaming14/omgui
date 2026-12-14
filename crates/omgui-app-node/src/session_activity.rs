@@ -702,42 +702,40 @@ mod tests {
 
     #[test]
     fn sanitize_readonly_transcript_clears_working_decisions_and_composer_activity() {
-        let mut dom = Dom::new();
-        let root = dom
-            .commit(
-                Draft::insert(
-                    NodeId::DOCUMENT,
-                    ElementKind::Session,
-                    [
-                        (attr::ID, omgui_core::Value::from("child")),
-                        (attr::HARNESS, "omp".into()),
-                        (attr::NODE, "n".into()),
-                        (attr::CREATED, 1_i64.into()),
-                    ],
-                    "",
-                ),
-                0,
-            )
-            .unwrap()
-            .node;
-        let turn = dom
-            .commit(
-                Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "running")], ""),
-                0,
-            )
-            .unwrap()
-            .node;
-        dom.commit(
-            Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "assistant")], "Hello"),
-            0,
-        )
-        .unwrap();
+        use omgui_core::{DecisionKind, DecisionStatus, DomWriter, MessageStatus, Role, TurnStatus};
+        use serde_json::json;
 
-        let projected = sanitize_readonly_transcript(&dom);
-        assert_eq!(projected["working"], Value::Bool(false));
-        assert_eq!(projected["decisions"], Value::Array(Vec::new()));
-        assert!(projected.get("composerActivity").is_none());
-        assert_eq!(projected["messages"].as_array().unwrap().len(), 1);
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, omgui_core::Value::from("child")), (attr::HARNESS, "omp".into()),
+            (attr::NODE, "n".into()), (attr::CREATED, 1_i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        let message = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Hello").unwrap();
+        w.insert(turn, ElementKind::Message, [
+            (attr::ROLE, omgui_core::Value::from(Role::Assistant)),
+            (attr::KIND, "thinking".into()), (attr::STATUS, MessageStatus::Streaming.into()),
+        ], "").unwrap();
+        let question = w.insert(turn, ElementKind::Decision, [
+            (attr::KIND, omgui_core::Value::from(DecisionKind::Question)),
+            (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, "choice".into()),
+            (attr::OPTIONS, omgui_core::Value::List(vec!["Keep".into(), "Discard".into()])),
+        ], "Keep the changes?").unwrap();
+
+        sink.with_dom(|dom| {
+            let live = transcript::project(dom);
+            assert_eq!(live["working"], true);
+            assert_eq!(live["decisions"][0]["id"], question.to_string());
+            assert_eq!(live["decisions"][0]["status"], "waiting");
+            assert_eq!(live["composerActivity"], json!({"kind": "thinking"}));
+
+            let projected = sanitize_readonly_transcript(dom);
+            assert_eq!(projected["working"], false);
+            assert_eq!(projected["decisions"], json!([]));
+            assert!(projected.get("composerActivity").is_none());
+            assert_eq!(projected["messages"], json!([{"id": message.to_string(), "role": "assistant", "text": "Hello"}]));
+        });
     }
 
     #[test]

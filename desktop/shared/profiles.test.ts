@@ -46,6 +46,7 @@ test('profile snapshots round-trip and every control id must be a lowercase slug
   for (const reserved of ['con', 'nul', 'com1', 'lpt9']) assert.equal(isValidProfileSlug(reserved), false, reserved);
   assert.throws(() => parseProfilesSnapshot({...clone(snapshot), activeSlug: 'Work'}), /Invalid profile slug/);
   assert.throws(() => parseProfilesSnapshot({...clone(snapshot), activeSlug: 'con'}), /Invalid profile slug/);
+  assert.throws(() => profilesRequests.profilesExport.parse(['../work']), /Invalid profile slug/);
   assert.throws(() => parseProfilesSnapshot({...clone(snapshot), extra: true}), /Invalid profiles snapshot/);
 });
 
@@ -117,18 +118,18 @@ test('create results wrap a parsed snapshot and reject malformed nests', () => {
     /Invalid profile notices/);
 });
 
-test('button context is bounded, exact and serialized for the native compiler', () => {
+test('button preparation accepts only a bounded, exact context', () => {
   const context = {
     session: 'local-session', busy: false, project: 'Work', cwd: '', profile: 'work',
     theme: 'dark', tiles: ['chat', 'files'], draft: 'hello',
   };
-  assert.deepEqual(parseProfileButtonContext(context), context);
   assert.deepEqual(profilesRequests.profilesPrepareButton.parse(['work', 'run', context]), [
     'work', 'run', context,
   ]);
   assert.throws(() => parseProfileButtonContext({...context, extra: true}), /Invalid button context/);
   assert.throws(() => parseProfileButtonContext({...context, busy: 'no'}), /Invalid button context/);
   assert.throws(() => parseProfileButtonContext({...context, profile: 'Work'}), /Invalid profile slug/);
+  assert.throws(() => profilesRequests.profilesPrepareButton.parse(['Work', 'run', context]), /Invalid profile slug/);
   assert.throws(() => parseProfileButtonContext({...context, cwd: 'line\nfolder'}), /Invalid button context folder/);
   assert.throws(() => parseProfileButtonContext({...context, tiles: Array.from({length: 65}, () => 'chat')}),
     /Invalid button context tiles/);

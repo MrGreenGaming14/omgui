@@ -13,7 +13,7 @@ FILES = 'crates/omgui-project-files/src/'
 # No Electron runner compiles the macOS file backend or its helper yet (#630).
 MACOS_ONLY = {FILES + 'macos.rs', FILES + 'helper.rs', FILES + 'sandbox.rs', FILES + 'bin/omgui-files.rs'}
 JOURNALS = 'crates/omgui-bus/tests/fixtures/journal/'
-CODEX = ('desktop/smoke-codex.mjs', 'desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs')
+CODEX = ('desktop/smoke-codex.mjs', 'desktop/smoke-checkpoint.mjs', 'desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs')
 
 # Whole files with no normally enabled Windows cases. The second usage test
 # requires OMGUI_TEST_OMP, which neither Electron runner sets.

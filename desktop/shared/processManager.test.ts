@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   parseRustSharingStatus,
-  parseStopTicket,
   parseWorkloadGroupId,
   parseWorkloadSnapshot,
   parseWorkloadStopTicket,
@@ -73,16 +72,19 @@ test('validates workload group IDs, stop tickets, and IPC request arity', () => 
   assert.equal(parseWorkloadGroupId('18446744073709551615'), '18446744073709551615');
   for (const bad of [null, 1, '', '0', '01', '-1', '1\n', '1a', '18446744073709551616', '../1']) {
     assert.throws(() => parseWorkloadGroupId(bad), /Invalid workload group ID/);
-    assert.throws(() => processManagerRequests.processManagerInterrupt.parse([bad]), /Invalid workload group ID/);
-    assert.throws(() => processManagerRequests.processManagerPause.parse([bad]), /Invalid workload group ID/);
-    assert.throws(() => processManagerRequests.processManagerResume.parse([bad]), /Invalid workload group ID/);
-    assert.throws(() => processManagerRequests.processManagerRequestStop.parse([bad]), /Invalid workload group ID/);
-    assert.throws(() => processManagerRequests.processManagerConfirmStop.parse([bad, validTicket]), /Invalid workload group ID/);
   }
 
-  assert.equal(parseStopTicket(validTicket), validTicket);
+  for (const [request, args] of [
+    [processManagerRequests.processManagerInterrupt, ['0']],
+    [processManagerRequests.processManagerPause, ['0']],
+    [processManagerRequests.processManagerResume, ['0']],
+    [processManagerRequests.processManagerRequestStop, ['0']],
+    [processManagerRequests.processManagerConfirmStop, ['0', validTicket]],
+  ] as const) {
+    assert.throws(() => request.parse(args), /Invalid workload group ID/, request.channel);
+  }
+
   for (const bad of [null, '', 'short', '0123456789ABCDEF0123456789ABCDEF', 'g'.repeat(32)]) {
-    assert.throws(() => parseStopTicket(bad), /Invalid workload stop confirmation/);
     assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12', bad]), /Invalid workload stop confirmation/);
   }
 
@@ -90,10 +92,20 @@ test('validates workload group IDs, stop tickets, and IPC request arity', () => 
   assert.throws(() => processManagerRequests.processManagerSnapshot.parse(['/tmp/other']), /expects 0 arguments/);
   assert.throws(() => processManagerRequests.processManagerInterrupt.parse(['12', '/tmp/other']), /expects 1 arguments/);
   assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12']), /expects 2 arguments/);
+  assert.throws(() => processManagerRequests.processManagerConfirmStop.parse(['12', validTicket, 'extra']), /expects 2 arguments/);
   assert.deepEqual(
     processManagerRequests.processManagerConfirmStop.parse(['12', validTicket]),
     ['12', validTicket],
   );
+});
+
+test('Rust sharing revocation takes only a bounded workspace index', () => {
+  const {processManagerRustRevoke} = processManagerRequests;
+  assert.deepEqual(processManagerRustRevoke.parse([0]), [0]);
+  assert.deepEqual(processManagerRustRevoke.parse([255]), [255]);
+  for (const bad of [-1, 0.5, '/project', null, [], 256]) {
+    assert.throws(() => processManagerRustRevoke.parse([bad]), /workspace index/);
+  }
 });
 
 test('Rust status retains route diagnostics and configured paths but not native-only fields', () => {

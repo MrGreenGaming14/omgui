@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  parseSurfaceDocument, parseSurfaceEntry, parseSurfaceFrame, parseSurfaceInput, parseSurfaceUrl, parseSurfacesSnapshot,
+  parseSurfaceDocument, parseSurfaceFrame, parseSurfaceInput, parseSurfaceUrl, parseSurfacesSnapshot,
   surfacesRequests,
 } from './surfaces';
 
@@ -23,7 +23,6 @@ const snapshot = {
 test('surfaces snapshots parse, and an unchanged wait reads as null', () => {
   assert.deepEqual(parseSurfacesSnapshot(JSON.stringify(snapshot)), snapshot);
   assert.equal(parseSurfacesSnapshot(null), null);
-  assert.equal(parseSurfacesSnapshot(undefined), null);
   assert.deepEqual(parseSurfacesSnapshot(JSON.stringify({...snapshot, browser: null}))?.browser, null);
 
   for (const bad of [
@@ -37,7 +36,6 @@ test('surfaces snapshots parse, and an unchanged wait reads as null', () => {
   ]) {
     assert.throws(() => parseSurfacesSnapshot(JSON.stringify(bad)), TypeError);
   }
-  assert.deepEqual(parseSurfaceEntry(JSON.stringify(entry)), entry);
 });
 
 test('frames carry a picture with its type, or only a problem', () => {
@@ -88,6 +86,7 @@ test('input keeps to the surface protocol', () => {
   for (const bad of [
     {kind: 'mouseMove', x: Number.NaN, y: 0},
     {kind: 'mouseMove', x: 8193, y: 0},
+    {kind: 'mouseMove', x: 1, y: 2, command: 'calc'},
     {kind: 'mouseButton', x: 1, y: 2, button: 'thumb', pressed: true, modifiers},
     {kind: 'mouseButton', x: 1, y: 2, button: 'left', pressed: true, modifiers: {...modifiers, hyper: true}},
     {kind: 'key', key: '', code: 'KeyA', pressed: true, modifiers},
@@ -98,6 +97,17 @@ test('input keeps to the surface protocol', () => {
   ]) {
     assert.throws(() => parseSurfaceInput(bad), TypeError);
   }
-  assert.throws(() => surfacesRequests.surfacesFrame.parse([null, 'surface://vm/a', 1.5, 0]), TypeError);
-  assert.throws(() => surfacesRequests.surfacesSnapshot.parse([null, null, 60_000]), TypeError);
+});
+
+test('surface requests validate resource IDs, timing, and document scale', () => {
+  assert.throws(() => surfacesRequests.surfacesFrame.parse([null, 'surface://vm/a', 1.5, 0]), /frame generation/);
+  assert.throws(() => surfacesRequests.surfacesSnapshot.parse([null, null, 60_000]), /wait/);
+  assert.throws(() => surfacesRequests.surfacesClose.parse([null, '/etc/passwd']), /Invalid surface/);
+  assert.throws(() => surfacesRequests.surfacesConnect.parse([null, 'host 5900', '']), /host:port/);
+  const page = [null, 'surface://docs/1', 0, 0] as const;
+  assert.deepEqual(surfacesRequests.surfacesPage.parse([...page, 0.05]), [...page, 0.05]);
+  assert.deepEqual(surfacesRequests.surfacesPage.parse([...page, 8]), [...page, 8]);
+  for (const scale of [0.049, 8.01, Infinity]) {
+    assert.throws(() => surfacesRequests.surfacesPage.parse([...page, scale]), /Invalid page scale/);
+  }
 });

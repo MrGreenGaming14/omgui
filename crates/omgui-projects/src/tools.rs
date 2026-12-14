@@ -272,3 +272,26 @@ pub(crate) fn render_subtree(dom: &Dom, node: NodeId) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::page;
+
+    #[test]
+    fn transcript_pages_break_safely_and_clamp_byte_requests() {
+        for (text, offset, max, range, next) in [
+            ("aé✓z", 0, 2, 0..1, Some(1)), // Don't split the next character.
+            ("aé✓z", 2, 1, 1..3, Some(3)), // Resume at the character containing the offset.
+            ("😀z", 0, 1, 0..4, Some(4)), // A single character may exceed the byte budget.
+            ("aé✓z", usize::MAX, 1, 7..7, None),
+            ("", 0, 1, 0..0, None),
+            ("123\n45678", 0, 6, 0..6, Some(6)), // Don't prefer a newline at exactly half the budget.
+        ] {
+            assert_eq!(page(text, offset, max), (range, next), "{text:?}, offset {offset}, max {max}");
+        }
+
+        let long = "x".repeat(32_001);
+        assert_eq!(page(&long, 0, 0), (0..8_000, Some(8_000)));
+        assert_eq!(page(&long, 0, usize::MAX), (0..32_000, Some(32_000)));
+    }
+}

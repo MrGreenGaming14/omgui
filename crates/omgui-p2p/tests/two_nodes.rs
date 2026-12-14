@@ -255,15 +255,38 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     let visible_message = view.writer().with_dom(first_message);
     let visible_root = view.writer().with_dom(|dom| dom.root().unwrap().id);
     let before = writer.seq();
-    for (name, node) in message_fields.map(|name| (name, visible_message)).into_iter().chain(root_fields.map(|name| (name, visible_root))) {
-        assert!(view.writer().with_dom(|dom| dom.get(node).unwrap().attr(name).is_none()));
-        for draft in [
-            Draft::insert(visible_root, ElementKind::Message, [(attr::ROLE, "user"), (name, "guest fixture")], "sample"),
-            Draft::set(node, name, "guest fixture"),
-            Draft::clear(node, name),
-        ] {
-            assert_eq!(view.drive(draft).await.unwrap_err().code, Errc::Rejected);
+    let access = owner.node.authorizer();
+    let peer = omgui_trust::PublicKey::from(guest.node.key()).into();
+    writer.with_dom(|dom| {
+        let authorize = |draft: Draft| access.authorize(writer.session(), &peer, &draft, dom);
+        authorize(Draft::set(message, "x-shared", "public")).expect("the peer has a live drive grant");
+        for (node, fields) in [(root, &root_fields[..]), (message, &message_fields[..])] {
+            let target = dom.get(node).unwrap();
+            let insert = |name| Draft::insert(target.parent, target.kind, [(name, "guest")], "");
+            authorize(insert("x-shared")).expect("the grant permits insertions with public attributes");
+            for &name in fields {
+                for draft in [
+                    insert(name),
+                    Draft::set(node, name, "guest"),
+                    Draft::clear(node, name),
+                ] {
+                    assert_eq!(authorize(draft).unwrap_err().code, Errc::PermissionDenied, "{name}");
+                }
+            }
         }
+    });
+    let turn = view.writer().with_dom(|dom| {
+        for (node, fields) in [(visible_root, &root_fields[..]), (visible_message, &message_fields[..])] {
+            for &name in fields { assert!(dom.get(node).unwrap().attr(name).is_none(), "{name} leaked"); }
+        }
+        dom.get(visible_message).unwrap().parent
+    });
+    for draft in [
+        Draft::insert(turn, ElementKind::Message, [(attr::ROLE, "user"), (attr::EDITOR_FILES, "guest")], "sample"),
+        Draft::set(visible_message, attr::ID, "guest"),
+        Draft::clear(visible_root, attr::PENDING_REWIND),
+    ] {
+        assert_eq!(view.drive(draft).await.unwrap_err().code, Errc::Rejected);
     }
     assert_eq!(writer.seq(), before);
     writer.with_dom(|dom| {

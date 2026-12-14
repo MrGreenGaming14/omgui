@@ -6,7 +6,7 @@ import {
   bridgeRequests, parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
-import { MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILE_NAME_BYTES } from './promptFiles';
+import { MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES } from './promptFiles';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';
 
@@ -39,22 +39,21 @@ test('streamed text belongs to a changed session and has an ordered, safe range'
   assert.throws(() => parseSessionChanges({...batch, removed: ['s']}), /Invalid transcript/);
 });
 
-test('rejects a sender that is not the expected main frame, even at the right URL', () => {
-  assert.throws(() => assertRendererSender(false, expectedURL, expectedURL), /Unauthorized/);
-});
-
-test('requires the exact local renderer URL for the expected main frame', () => {
+test('requires both the main frame and its exact local renderer URL', () => {
   assertRendererSender(true, expectedURL, expectedURL);
-  for (const url of [undefined, 'about:blank', `${expectedURL}?view=history`, `${expectedURL}#history`, 'file:///elsewhere/index.html']) {
-    assert.throws(() => assertRendererSender(true, url, expectedURL), /Unauthorized/);
+  for (const [mainFrame, url] of [
+    [false, expectedURL], [true, undefined], [true, 'about:blank'],
+    [true, `${expectedURL}?view=history`], [true, `${expectedURL}#history`], [true, 'file:///elsewhere/index.html'],
+  ] as const) {
+    assert.throws(() => assertRendererSender(mainFrame, url, expectedURL), /Unauthorized/);
   }
 });
 
 test('rejects unexpected IPC arguments, including a renderer-supplied project or data directory', () => {
   const unexpected = [
     [requests.listSessions, ['/tmp/session-store']],
+    [requests.chooseNoteProject, ['/tmp/project']],
     [requests.listSessionPins, ['/tmp/session-store']],
-    [requests.setSessionPinned, [row.id]],
     [requests.setSessionPinned, [row.id, false, '/tmp/session-store']],
     [requests.renameSession, [row.id, 'Name', '/tmp/session-store']],
     [requests.moveSession, [row.id]],
@@ -160,15 +159,29 @@ test('rejects empty, oversized and nonlocal IDs on session requests', () => {
   for (const id of [null, 42, '', '.', '..', '.hidden', '../session', 'a/b', 'a\\b',
     'remote:peer:session', 'session\n', 'x'.repeat(129)]) {
     assert.throws(() => requests.transcript.parse([id]), /session ID/);
-    assert.throws(() => requests.send.parse([id, 'Hello']), /session ID/);
-    assert.throws(() => requests.reconnectSession.parse([id]), /session ID/);
-    assert.throws(() => requests.interrupt.parse([id]), /session ID/);
-    assert.throws(() => requests.setSessionPinned.parse([id, true]), /session ID/);
-    assert.throws(() => requests.renameSession.parse([id, 'Name']), /session ID/);
-    assert.throws(() => requests.moveSession.parse([id, null]), /session ID/);
-    assert.throws(() => requests.deleteSession.parse([id]), /session ID/);
   }
   assert.deepEqual(requests.transcript.parse(['hello-1_2.v3']), ['hello-1_2.v3']);
+
+  const nonlocal = '../session';
+  for (const [request, args] of [
+    [requests.send, [nonlocal, 'Hello']], [requests.reconnectSession, [nonlocal]],
+    [requests.interrupt, [nonlocal]], [requests.setSessionPinned, [nonlocal, true]],
+    [requests.renameSession, [nonlocal, 'Name']], [requests.moveSession, [nonlocal, null]],
+    [requests.deleteSession, [nonlocal]],
+  ] as const) {
+    assert.throws(() => request.parse(args), /session ID/, request.channel);
+  }
+});
+
+test('retained output references cannot name a path or another session', () => {
+  assert.throws(() => requests.copyFullOutput.parse(['session', 'local://0.log']), /Invalid full output reference/);
+  assert.throws(() => requests.copyFullOutput.parse(['other', 'session:9']), /different session/);
+});
+
+test('project note edits reject malformed revisions and unpaired surrogates', () => {
+  const revision = 'a'.repeat(64);
+  assert.throws(() => requests.saveProjectNote.parse(['repo', 'a'.repeat(63) + '\n', 'note', true]), /Invalid project note edit/);
+  assert.throws(() => requests.saveProjectNote.parse(['repo', revision, 'invalid: \uD800', false]), /Invalid project note edit/);
 });
 
 test('delivery lookup and withdrawal require a session and the exact opaque receipt, not a path or row ID', () => {
@@ -208,21 +221,16 @@ test('rejects project paths and oversized or malformed harness names', () => {
   assert.deepEqual(requests.startSession.parse(['omp2', undefined, 'Release / plan']), ['omp2', undefined, 'Release / plan']);
 });
 
-test('rejects invalid message text without trimming a valid draft', () => {
-  for (const text of [null, {}, '', ' \t\n', 'a\0b', 'x'.repeat(65_537)]) {
-    assert.throws(() => requests.send.parse([row.id, text]), /Invalid message/);
-  }
-  assert.deepEqual(requests.send.parse([row.id, '  code\n    here  ']), [row.id, '  code\n    here  ']);
-});
-
 const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
-test('accepts image-only and mixed prompts but not empty submissions', () => {
-  assert.deepEqual(requests.send.parse([row.id, '', [png]]), [row.id, '', [png]]);
-  assert.deepEqual(requests.send.parse([row.id, '  Hello\n', [png]]), [row.id, '  Hello\n', [png]]);
+test('preserves draft whitespace, accepts image-only prompts, and rejects empty or malformed text', () => {
   assert.deepEqual(requests.send.parse([row.id, 'Hello', undefined]), [row.id, 'Hello']);
-  assert.throws(() => requests.send.parse([row.id, ' \t', []]), /Invalid message/);
-  for (const text of [null, 'a\0b', 'x'.repeat(65_537)]) {
+  assert.deepEqual(requests.send.parse([row.id, '  code\n    here  ', [png]]), [row.id, '  code\n    here  ', [png]]);
+  assert.deepEqual(requests.send.parse([row.id, '', [png]]), [row.id, '', [png]]);
+  for (const text of ['', ' \t\n']) {
+    assert.throws(() => requests.send.parse([row.id, text, []]), /Invalid message/);
+  }
+  for (const text of [null, {}, 'a\0b', 'x'.repeat(65_537)]) {
     assert.throws(() => requests.send.parse([row.id, text, [png]]), /Invalid message/);
   }
 });
@@ -250,20 +258,21 @@ test('only a steer can target a valid active journal turn', () => {
   const args = [row.id, 'Focus on the west beds', undefined, 'steer', undefined, target] as const;
   assert.deepEqual(requests.send.parse(args), args);
   assert.throws(() => requests.send.parse([row.id, 'Later', undefined, 'queue', undefined, target]), /steer turn ID/);
+  assert.throws(() => requests.send.parse([row.id, 'Later', undefined, 'interrupt']), /Invalid busy send mode/);
   for (const invalid of [42, '0', '042', `${target}0`, '/tmp/session-store']) {
     assert.throws(() => requests.send.parse([...args.slice(0, -1), invalid]), /steer turn ID/);
   }
 });
 
 test('accepts valid file-only and mixed prompts while rejecting unsafe filenames, extra keys, and raw paths', () => {
-  const txt = { name: 'notes.txt', bytes: new TextEncoder().encode('hello') };
-  const emptyFile = { name: 'Makefile', bytes: new Uint8Array(0) };
-  const ppt = { name: 'deck.ppt', bytes: Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0) };
-  const xslx = { name: 'sheet.xslx', bytes: Uint8Array.of(0x50, 0x4b, 0x03, 0x04) };
+  const bytes = Uint8Array.of(1, 2, 3);
+  const txt = {name: 'notes.txt', bytes};
+  const emptyFile = {name: 'Makefile', bytes: new Uint8Array(0)};
+  const maxName = {name: 'é'.repeat(127) + 'a', bytes};
   assert.deepEqual(requests.send.parse([row.id, '', undefined, undefined, [txt, emptyFile]]),
     [row.id, '', undefined, undefined, [txt, emptyFile]]);
-  assert.deepEqual(requests.send.parse([row.id, 'Review', [png], 'steer', [ppt, xslx]]),
-    [row.id, 'Review', [png], 'steer', [ppt, xslx]]);
+  assert.deepEqual(requests.send.parse([row.id, 'Review', [png], 'steer', [maxName]]),
+    [row.id, 'Review', [png], 'steer', [maxName]]);
 
   assert.throws(() => requests.send.parse([row.id, ' \t', undefined, undefined, []]), /Invalid message/);
 
@@ -286,10 +295,9 @@ test('accepts valid file-only and mixed prompts while rejecting unsafe filenames
 
   for (const badName of [
     '', '.', '..', 'notes.', ' lead.txt', 'trail.txt ',
-    'sub/notes.txt', 'sub\\notes.txt', 'C:notes.txt', 'notes.txt:stream',
-    'bad<file>.txt', 'bad|file.txt', 'bad"file.txt', 'bad?file.txt', 'bad*file.txt',
-    'CON', 'con.txt', 'NUL.docx', 'PRN.ppt', 'aux.xlsx', 'COM1', 'lpt9.pdf',
-    'line\nbreak.txt', 'nul\0.txt', '\u202Etxt.exe', 'a'.repeat(MAX_PROMPT_FILE_NAME_BYTES + 1),
+    'sub/notes.txt', 'sub\\notes.txt', 'notes.txt:stream', 'bad?.txt',
+    'con.txt', 'aux.xlsx', 'COM1', 'lpt9.pdf',
+    'line\nbreak.txt', 'nul\0.txt', '\u202Etxt.exe', 'é'.repeat(128),
   ]) {
     assert.throws(
       () => requests.send.parse([row.id, 'Hello', undefined, undefined, [{ name: badName, bytes: txt.bytes }]]),

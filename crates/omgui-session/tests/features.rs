@@ -512,7 +512,7 @@ async fn rewind_preserves_concurrent_history_and_its_confirmed_receipt() {
 }
 
 #[tokio::test]
-async fn closed_journal_prevents_native_rewind_dispatch() {
+async fn closed_journal_rejects_rewind_intent_without_changing_history() {
     use omgui_session::rewind;
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
@@ -520,12 +520,10 @@ async fn closed_journal_prevents_native_rewind_dispatch() {
     let live = lib.open("s1").unwrap();
     let seq = live.writer.seq();
     live.journal.close().unwrap();
-    let mut native_calls = 0;
-    let result = rewind::begin(&live, seq, turns[1], "draft").map(|_| native_calls += 1);
-    assert_eq!(result.unwrap_err().code, Errc::Closed);
-    assert_eq!(native_calls, 0);
+
+    assert_eq!(rewind::begin(&live, seq, turns[1], "draft").unwrap_err().code, Errc::Closed);
     assert_eq!(live.writer.seq(), seq);
-    assert!(live.writer.with_dom(|dom| dom.contains(turns[1])));
+    assert!(live.writer.with_dom(|dom| dom.contains(turns[1]) && !rewind::has_recovery_state(dom)));
 }
 
 #[tokio::test]

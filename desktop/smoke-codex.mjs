@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {appendFileSync, existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
-import {setTimeout as delay} from 'node:timers/promises';
+import {checkpoint} from './smoke-checkpoint.mjs';
 import {fileURLToPath} from 'node:url';
 import {localImageReply, localImageTurn} from './image-smoke.mjs';
 import {chatHistoryReply, compactChat, liveChat} from './chat-smoke-fixture.mjs';
@@ -39,6 +39,12 @@ export const interruptTurn = {
 export const seedInterruptTurn = {
   prompt: 'Pause this seed turn',
   reply: 'The seed turn is ready to stop.',
+};
+export const queueTurn = {
+  prompt: 'Count the routes before the next request',
+  reply: 'Counting the routes.',
+  finished: 'The route count is complete.',
+  release: 'finish-queued-survey',
 };
 export const backgroundTurn = {
   prompt: 'Continue the survey in the background',
@@ -113,13 +119,6 @@ async function serve() {
     }
     notify('turn/completed', {turn: {id: active.id, status}});
     active = undefined;
-  }
-
-  async function checkpoint(name) {
-    for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
-      assert.ok(attempt < 600, `Harness checkpoint never reached: ${name}`);
-      await delay(25);
-    }
   }
 
   async function inspectWateringPlan() {
@@ -276,6 +275,10 @@ async function serve() {
         } else if (text === steeringTurn.prompt) {
           // Stay on the RPC read loop so a steer can arrive during the tool.
           void inspectWateringPlan();
+        } else if (text === queueTurn.prompt) {
+          delta(queueTurn.reply);
+          await checkpoint(queueTurn.release);
+          finish('completed', queueTurn.finished);
         } else if (text === backgroundTurn.prompt) {
           delta(backgroundTurn.reply);
           await checkpoint(backgroundQuestion.release);

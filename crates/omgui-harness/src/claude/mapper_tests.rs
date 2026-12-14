@@ -50,34 +50,38 @@ fn live_shell_journals_deltas_between_bounded_compactions() {
     };
     poll_once(&mut mapper);
     let before = sink.patches().len();
-    let line = "y".repeat(128);
-    for _ in 0..2049 {
-        file.write_all(line.as_bytes()).unwrap();
+    // Cross the limit twice, with small writes on either side of the bulk output.
+    let bulk = "y".repeat(limit / 2);
+    let chunks = ["first\n", "after first\n", bulk.as_str(), "second\n", "after second\n"];
+    for chunk in chunks {
+        file.write_all(chunk.as_bytes()).unwrap();
         poll_once(&mut mapper);
     }
-    poll_once(&mut mapper);
+    poll_once(&mut mapper); // An idle poll must not add a journal entry.
     let patches = sink.patches();
     let updates = &patches[before..];
-    let mut appends = 0;
-    let mut replacements = 0;
+    assert_eq!(updates.len(), chunks.len());
     let mut bytes = 0;
-    for patch in updates {
+    let mut tail = "x".repeat(limit);
+    for (patch, chunk) in updates.iter().zip(chunks) {
+        tail.push_str(chunk);
         match &patch.op {
             Op::Append { text } => {
-                assert_eq!(text, &line);
-                appends += 1;
+                assert_eq!(text, chunk);
                 bytes += text.len();
             }
             Op::Set { name, value: Some(V::Str(text)) } if name == omgui_core::schema::TEXT => {
-                assert_eq!(text.len(), limit / 2);
-                replacements += 1;
+                assert!(tail.len() > limit, "writes that fit must stay small deltas");
+                assert!(!text.is_empty() && tail.ends_with(text.as_str()), "compaction lost the newest output");
+                tail.drain(..tail.len() - text.len());
                 bytes += text.len();
             }
             other => panic!("unexpected shell patch {other:?}"),
         }
+        assert!(tail.len() <= limit);
     }
-    assert_eq!((appends, replacements), (2047, 2));
-    assert!(bytes <= 2 * 2049 * line.len());
+    assert_eq!(tail, mapper.shell_tasks["job"].text);
+    assert!(bytes <= 2 * limit, "excessive shell journal growth: {bytes} bytes");
 }
 
 #[test]

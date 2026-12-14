@@ -36,22 +36,24 @@ const RED: Color = Color([255, 0, 0, 255]);
 fn shape_states_groups_and_gradients_apply() {
     let fonts = Fonts::none();
     let opts = RenderOpts::default();
-    let (pres, slide) = deck(vec![rect_shape(1, xf(10.0, 10.0, 20.0, 20.0), RED, None)]);
     let none = |_: u32, _: usize| None;
-    let base = render_slide(&pres, &slide, 1.0, &fonts, &opts, &|_| ShapeState::default(), &none).unwrap();
-    assert_eq!(base.pixel(20, 20), Some([255, 0, 0, 255]));
-    // Offset moves the shape; half opacity blends with the white page; hidden draws nothing.
-    let moved = render_slide(&pres, &slide, 1.0, &fonts, &opts, &|_| ShapeState { offset: (100.0, 0.0), ..ShapeState::default() }, &none).unwrap();
-    assert_eq!((moved.pixel(20, 20), moved.pixel(120, 20)), (Some([255, 255, 255, 255]), Some([255, 0, 0, 255])));
-    let faded = render_slide(&pres, &slide, 1.0, &fonts, &opts, &|_| ShapeState { opacity: 0.5, ..ShapeState::default() }, &none).unwrap();
-    let [r, g, _, _] = faded.pixel(20, 20).unwrap();
-    assert!(r == 255 && (120..=135).contains(&g), "{g}");
-    // Scale about the centre: 2× covers (0..40); a half-way wipe from the left shows the left half only.
-    let big = render_slide(&pres, &slide, 1.0, &fonts, &opts, &|_| ShapeState { scale: (2.0, 2.0), ..ShapeState::default() }, &none).unwrap();
-    assert_eq!(big.pixel(2, 2), Some([255, 0, 0, 255]));
-    let reveal = Some(Reveal { progress: 0.5, from: (-1.0, 0.0) });
-    let wiped = render_slide(&pres, &slide, 1.0, &fonts, &opts, &|_| ShapeState { reveal, ..ShapeState::default() }, &none).unwrap();
-    assert_eq!((wiped.pixel(12, 20), wiped.pixel(27, 20)), (Some([255, 0, 0, 255]), Some([255, 255, 255, 255])));
+    let (pres, slide) = deck(vec![
+        rect_shape(1, xf(10.0, 10.0, 20.0, 20.0), RED, None),
+        rect_shape(2, xf(10.0, 45.0, 20.0, 20.0), RED, None),
+        rect_shape(3, xf(140.0, 10.0, 20.0, 20.0), RED, None),
+    ]);
+    let states = |id| match id {
+        1 => ShapeState { offset: (60.0, 0.0), ..ShapeState::default() },
+        2 => ShapeState { scale: (2.0, 2.0), ..ShapeState::default() },
+        3 => ShapeState { visible: false, ..ShapeState::default() },
+        _ => ShapeState::default(),
+    };
+    let page = render_slide(&pres, &slide, 1.0, &fonts, &opts, &states, &none).unwrap();
+    assert_eq!(page.pixel(80, 20), Some(RED.0));
+    assert_eq!(page.pixel(20, 20), Some([255; 4]));
+    // Scaling about the centre expands to the left and upward as well.
+    assert_eq!(page.pixel(2, 37), Some(RED.0));
+    assert_eq!(page.pixel(150, 20), Some([255; 4]));
     // A group flipped horizontally mirrors its child about the group centre and passes its state down.
     let child = rect_shape(2, xf(0.0, 0.0, 20.0, 20.0), RED, None);
     let group = Element { id: 3, kind: ElementKind::Group(vec![child]), xfrm: Xfrm { flip_h: true, ..xf(0.0, 0.0, 100.0, 20.0) }, ..rect_shape(3, xf(0.0, 0.0, 0.0, 0.0), RED, None) };

@@ -161,6 +161,7 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     }, label);
     await contents.insertText(value);
     await expectPage(contents, `the edited ${label}`, ({field}, label, value) => field(label)?.value === value, label, value);
+    return before;
   }
   function expectPreview(text) {
     return expectPage(contents, `an unsaved preview containing ${JSON.stringify(text)}`, ({author, visible}, text) => {
@@ -182,8 +183,7 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   async function createTile(starter, title, customize) {
     await startTile(starter, title);
     if (starter === 'Counter') {
-      const original = await evaluate(contents, ({field}) => field('Rhai source').value);
-      await editField('Rhai source', () => 'fn view(state, ctx) {');
+      const original = await editField('Rhai source', () => 'fn view(state, ctx) {');
       await expectPreview('Could not preview tile:');
       await editField('Rhai source', () => customize(original));
       await expectPreview('Tally score: 0');
@@ -243,13 +243,10 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   contents.focus();
   await openAuthor('Manage tiles');
   await authorClick(`Edit ${counterTitle}`);
-  const previousSource = await evaluate(contents, ({field}) => field('Rhai source').value);
-  await editField('Rhai source', source => replaceStarter(source, 'Tally score:', 'Saved tally:'));
+  const previousSource = await editField('Rhai source', source => replaceStarter(source, 'Tally score:', 'Saved tally:'));
   await expectPreview('Saved tally: 0');
   await screenshot(contents, 'author-preview');
-  await authorClick('Save tile');
-  await expectPage(contents, 'the edited tile to be saved',
-    ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
+  await saveTile(counterTitle);
   await closeAuthor();
   await expectCount(contents, expectPage, first, 6, 'Saved tally');
   await expectCount(detached.webContents, expectPage, second, 3, 'Saved tally');

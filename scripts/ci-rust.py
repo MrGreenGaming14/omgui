@@ -94,7 +94,7 @@ def main():
     metadata = integrations.workspace() if os.name == "nt" or plan and plan != "full" else None
     packages, targets = integrations.build_plan(tests, plan, metadata)
     if args.suite == "remote-video":
-        targets = {key for key in targets if key.startswith("omgui-surfaces:")}
+        targets = {key for key in targets if key.startswith("omgui-surfaces:") and key != "omgui-surfaces:pptx_reference"}
     elif packages is not None:
         selection = [arg for package in sorted(packages) for arg in ("-p", package)]
         # Match the cached workspace's third-party features on broad builds.
@@ -138,7 +138,7 @@ def main():
                 key = artifact_key(metadata or integrations.workspace(), "omgui-sandbox-stub", "ci")
                 print("stub_key=" + key, file=output)
     names = sorted({key.split(":")[1] for key in targets})
-    if packages is None and os.name != "nt":
+    if packages is None and os.name != "nt" and args.suite != "remote-video":
         names = ["*"]
     build = ["--locked", "--cargo-profile", "ci", "--lib", "--bins", *selection]
     for name in names:
@@ -152,7 +152,8 @@ def main():
         actual = {key.replace("::", ":", 1) for key, binary in binaries.items() if binary["kind"] == "test"}
         integrations.check_targets(targets, actual)
     else:
-        subprocess.run(("cargo", "nextest", "run", "--no-fail-fast", *build), check=True)
+        profile = ["--profile", "remote-video"] if args.suite == "remote-video" else []
+        subprocess.run(("cargo", "nextest", "run", "--no-fail-fast", *profile, *build), check=True)
 
 
 if __name__ == "__main__":

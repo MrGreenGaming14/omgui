@@ -1,10 +1,14 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use omgui_contracts_account::McpTransport;
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec, call};
+use omgui_mcp::{Manager, ServerSpec, Status, allow_all, to_output};
 use omgui_settings::app::RemoteHost;
-use omgui_remote::{Action, Approval, Host, OpenSshCli, Outcome, REMOTE_BASH, REMOTE_FILE, RemoteHttp, import_aliases, load};
+use omgui_remote::{Action, Approval, Audit, Host, OpenSshCli, Outcome, PromptQueue, REMOTE_BASH, REMOTE_FILE, RemoteHttp, RemoteService, RemoteServiceConfig, import_aliases, load, tools};
 use serde_json::{Value, json};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,35 +29,52 @@ fn open() -> RemoteHost {
 
 #[tokio::test]
 async fn limits_refuse_before_connecting_and_every_refusal_is_audited() {
-    let rig = Rig::new(open(), None, false, Vec::new()).await;
+    let tripwire = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tripwire.local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let config = RemoteServiceConfig { known_hosts: Vec::new(), known_hosts_write: dir.path().join("known_hosts"), agent: None };
+    let service = Arc::new(RemoteService::new(Audit::memory(), Arc::new(PromptQueue::new()), config));
     let limits = [
         ("ro", RemoteHost { read_only: true, ..open() }),
         ("nocmd", RemoteHost { commands: false, ..open() }),
         ("srv", RemoteHost { allowed_paths: vec!["/srv".into(), "rel".into()], ..open() }),
-        ("none", limits(&[], false, true, false)),
+        ("none", limits(&[], false, true, true)),
     ];
-    rig.service.hosts().replace_all(limits.map(|(name, entry)| Host { name: name.into(), target: endpoint(rig.server.port), jumps: Vec::new(), entry }));
-    let x = json!({"content": "x"});
+    service.hosts().replace_all(limits.map(|(name, entry)| Host { name: name.into(), target: endpoint(port), jumps: Vec::new(), entry }));
+    let tools = tools(service.clone());
+    let (refused, invalid) = (Outcome::Refused, Outcome::Error);
     let cases = [
-        (REMOTE_FILE, file("ro", "write", "/srv/x", x.clone()), Action::Write, Outcome::Refused),
-        (REMOTE_BASH, bash("ro", "echo"), Action::Command, Outcome::Refused),
-        (REMOTE_BASH, bash("nocmd", "echo"), Action::Command, Outcome::Refused),
-        (REMOTE_BASH, bash("nope", "echo"), Action::Command, Outcome::Refused),
-        (REMOTE_FILE, file("nope", "read", "/srv/x", json!({})), Action::Read, Outcome::Refused),
-        (REMOTE_FILE, file("srv", "read", "/srv/../etc/shadow", json!({})), Action::Read, Outcome::Refused),
-        (REMOTE_FILE, file("srv", "read", "/srvx/a", json!({})), Action::Read, Outcome::Refused),
-        (REMOTE_FILE, file("srv", "read", "/rel/a", json!({})), Action::Read, Outcome::Refused),
-        (REMOTE_FILE, file("srv", "read", "srv/a", json!({})), Action::Read, Outcome::Refused),
-        (REMOTE_BASH, json!({"host": "srv", "command": "pwd", "cwd": "/etc"}), Action::Command, Outcome::Refused),
-        (REMOTE_FILE, file("none", "list", "/srv", json!({})), Action::List, Outcome::Refused),
-        (REMOTE_FILE, file("srv", "edit", "/srv/a", json!({"old": "", "new": "x"})), Action::Edit, Outcome::Error),
+        (REMOTE_FILE, file("ro", "write", "/srv/x", json!({"content": "x"})), ("ro", Action::Write, "/srv/x", refused)),
+        (REMOTE_BASH, bash("ro", "echo"), ("ro", Action::Command, "echo", refused)),
+        (REMOTE_BASH, bash("nocmd", "echo"), ("nocmd", Action::Command, "echo", refused)),
+        (REMOTE_BASH, bash("nope", "echo"), ("nope", Action::Command, "echo", refused)),
+        (REMOTE_FILE, file("nope", "read", "/srv/x", json!({})), ("nope", Action::Read, "/srv/x", refused)),
+        (REMOTE_FILE, file("srv", "read", "/srv/../etc/shadow", json!({})), ("srv", Action::Read, "/etc/shadow", refused)),
+        (REMOTE_FILE, file("srv", "read", "/srvx/a", json!({})), ("srv", Action::Read, "/srvx/a", refused)),
+        (REMOTE_FILE, file("srv", "read", "/rel/a", json!({})), ("srv", Action::Read, "/rel/a", refused)),
+        (REMOTE_FILE, file("srv", "read", "srv/a", json!({})), ("srv", Action::Read, "srv/a", refused)),
+        (REMOTE_BASH, json!({"host": "srv", "command": "pwd", "cwd": "/etc"}), ("srv", Action::Command, "cd '/etc' && pwd", refused)),
+        (REMOTE_FILE, file("none", "list", "/srv", json!({})), ("none", Action::List, "/srv", refused)),
+        (REMOTE_FILE, file("srv", "edit", "/srv/a", json!({"old": "", "new": "x"})), ("srv", Action::Edit, "/srv/a", invalid)),
     ];
-    for (i, (tool, args, action, outcome)) in cases.into_iter().enumerate() {
-        let result = rig.call("s9", tool, args).await;
-        let row = rig.last();
-        assert!(result.is_err() && (row.session_id.as_str(), row.action, row.outcome) == ("s9", action, outcome), "case {i}: {result:?} {row:?}");
+    let expected = cases.each_ref().map(|(_, _, row)| ("s9", *row));
+    for (tool, args, (host, action, target, outcome)) in cases {
+        let ctx = CallCtx { session_id: "s9".into(), ..Default::default() };
+        let result = tokio::select! {
+            biased;
+            connection = tripwire.accept() => panic!("unexpected SSH connection for {host} {action:?} {target}: {connection:?}"),
+            result = call(&tools, ctx, tool, args) => result.unwrap(),
+        };
+        assert!(result.is_error, "{host} {action:?} {target}: {result:?}");
+        if outcome == invalid {
+            assert!(result.joined_text().contains("non-empty `old`"), "{result:?}");
+        }
     }
-    assert!(rig.server.seen("connect").is_empty(), "nothing may be sent");
+    let rows = service.audit().query(None, expected.len() + 1).unwrap();
+    let actual: Vec<_> = rows.iter().rev().map(|row| {
+        (row.session_id.as_str(), (row.host.as_str(), row.action, row.target.as_str(), row.outcome))
+    }).collect();
+    assert_eq!(actual, expected);
 }
 
 #[tokio::test]
@@ -178,13 +199,26 @@ async fn status(url: &str, authorization: &str) -> u16 {
 
 #[tokio::test]
 async fn http_serves_a_session_only_while_its_token_is_valid() {
-    let rig = Rig::new(open(), None, false, Vec::new()).await;
-    let http = RemoteHttp::start(rig.tools.clone()).await.unwrap();
-    let McpTransport::Http { url, headers } = http.session_spec("claude-session").transport else { panic!("an HTTP spec") };
-    let token = &headers["Authorization"];
-    assert_ne!(status(&url, token).await, 401);
-    http.forget("claude-session");
-    assert_eq!((status(&url, token).await, status(&url, "Bearer nope").await), (401, 401));
+    let session = ToolSpec::typed("session", "Report the calling session", |ctx, _: BTreeMap<String, Value>| async move {
+        Ok(ToolOutput::text(ctx.session_id))
+    });
+    let http = RemoteHttp::start(vec![session]).await.unwrap();
+    let spec = http.session_spec("claude-session");
+    let manager = Manager::new(Default::default()).unwrap();
+    manager.add(ServerSpec::new(&spec.name, spec.transport.clone()).unwrap()).unwrap();
+    let mut connection = manager.watch(&spec.name).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert_eq!(*connection.wait_for(|status| matches!(status, Status::Running | Status::Error(_))).await.unwrap(), Status::Running);
+        let result = to_output(manager.call_tool(&spec.name, "session", None, &allow_all).await.unwrap());
+        assert!(!result.is_error, "{result:?}");
+        assert_eq!(result.joined_text(), "claude-session");
+
+        let McpTransport::Http { url, headers } = spec.transport else { panic!("an HTTP spec") };
+        http.forget("claude-session");
+        assert_eq!(status(&url, &headers["Authorization"]).await, 401);
+        assert_eq!(status(&url, "Bearer nope").await, 401);
+        manager.shutdown().await;
+    }).await.expect("the HTTP session is served and revoked");
 }
 
 #[tokio::test]

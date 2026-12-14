@@ -2774,18 +2774,32 @@ async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() 
 }
 
 #[tokio::test]
-async fn a_launch_missing_some_built_in_tools_retries_with_the_rest_and_never_prompts() {
-    let state = r#"{"sessionId":"native-1","isStreaming":false}"#;
-    let script = format!("stderr Built-in tool wait is unavailable in this session: wait, todo.\nexit 3\n{}", session_script(state, false));
+async fn a_launch_retries_without_unavailable_built_ins_before_accepting_a_prompt() {
+    let mut script = session_script(r#"{"sessionId":"native-retry","isStreaming":false}"#, false);
+    script.push_str(&reply("prompt", r#"{"agentInvoked":false}"#));
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    std::fs::write(dir.path().join("first-script"), "stderr Built-in tools unavailable in this session: wait, todo.\nexit 3\n").unwrap();
     let config = SessionConfig { session_id: "app-retry".into(), cwd: dir.path().to_owned(), disabled_tools: vec!["web_search".into()], ..Default::default() };
-    let error = adapter(dir.path(), &fake).start(config, Arc::new(WatchSink::default())).await.err().unwrap();
-    assert_eq!(error.code, Errc::Closed);
-    let tools = fake.args().iter().find_map(|arg| arg.strip_prefix("--tools=").map(str::to_owned)).unwrap();
-    assert!(tools.split(',').any(|tool| tool == "read"), "{tools}");
-    assert!(!tools.split(',').any(|tool| tool == "wait" || tool == "todo"), "{tools}");
-    assert!(!fake.received().iter().any(|frame| frame["type"] == "prompt"));
+    let sink = Arc::new(MemorySink::new());
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    sink.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::NATIVE_ID), Some("native-retry")));
+
+    let first = std::fs::read_to_string(dir.path().join("first-args")).unwrap();
+    let first = first.lines().find_map(|arg| arg.strip_prefix("--tools=")).unwrap();
+    let expected: Vec<_> = first.split(',').filter(|tool| !matches!(*tool, "wait" | "todo")).collect();
+    assert!(first.split(',').any(|tool| tool == "wait") && first.split(',').any(|tool| tool == "todo"), "{first}");
+    assert!(expected.contains(&"read") && !expected.contains(&"web_search"), "{first}");
+    let args = fake.args();
+    let retry = args.iter().find_map(|arg| arg.strip_prefix("--tools=")).unwrap();
+    assert_eq!(retry.split(',').collect::<Vec<_>>(), expected);
+
+    session.send(Prompt { text: "Use the retried session".into(), ..Default::default() }).await.unwrap();
+    session.shutdown().await.unwrap();
+    let frames = fake.received();
+    let relevant: Vec<_> = frames.iter().filter(|frame| matches!(frame["type"].as_str(), Some("get_state" | "prompt"))).collect();
+    assert_eq!(relevant.iter().map(|frame| frame["type"].as_str().unwrap()).collect::<Vec<_>>(), ["get_state", "prompt"]);
+    assert_eq!(relevant[1]["message"], "Use the retried session");
 }
 
 #[test]

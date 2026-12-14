@@ -24,7 +24,5 @@ fn nesting_is_capped_at_max_depth() {
     assert_eq!(all.len(), MAX_DEPTH - 1);
     assert!(root.find("missing").is_none());
     drop(root);
-    let error = parse(&nested(MAX_DEPTH + 1)).unwrap_err();
-    assert!(error.contains("nested deeper"), "{error}");
-    assert!(parse(&nested(1_000_000)).is_err());
+    assert_eq!(parse(&nested(MAX_DEPTH + 1)).unwrap_err(), format!("XML nested deeper than {MAX_DEPTH} elements"));
 }

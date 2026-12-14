@@ -37,7 +37,8 @@ class ElectronSelection(unittest.TestCase):
             self.assertEqual(native.command(platform, 'select'), 'none')
 
     def test_shared_fixtures_run_every_reader(self):
-        for path in ('desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs', 'desktop/smoke-codex.mjs'):
+        for path in ('desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs',
+                     'desktop/smoke-codex.mjs', 'desktop/smoke-checkpoint.mjs'):
             self.assertEqual(self.select(path).command('linux', 'select').split(),
                              ['native/local-image.test.mjs', 'native/project-root.test.mjs', 'native/test.mjs'])
         self.assertEqual(self.select('crates/omgui-bus/tests/fixtures/journal/s/log').command('windows', 'select').split(),
@@ -339,7 +340,7 @@ class IntegrationSelection(unittest.TestCase):
         self.assertIn('omgui-sandbox:sandbox', self.selected('crates/omgui-sandbox-stub/src/main.rs'))
         jobs, _, selected, _ = scope(['docs/themes.md'], self.tests, 'pull_request', '', 'select')
         self.assertIn('rust', jobs)
-        self.assertEqual(set(selected), {'omgui-theme:theme_files'})
+        self.assertEqual(set(selected), {'omgui-theme:theme_docs'})
         jobs, _, _, _ = scope(['docs/install.md'], self.tests, 'pull_request', '', 'select')
         self.assertNotIn('rust', jobs)
 
@@ -363,7 +364,7 @@ class IntegrationSelection(unittest.TestCase):
     def test_shadow_reports_subset_without_skipping(self):
         _, plan, selected, _ = scope(['docs/themes.md'], self.tests, 'pull_request', '', 'shadow')
         self.assertEqual(plan, 'full')
-        self.assertEqual(set(selected), {'omgui-theme:theme_files'})
+        self.assertEqual(set(selected), {'omgui-theme:theme_docs'})
 
     def test_empty_selection_is_not_a_missing_or_invalid_plan(self):
         jobs, plan, _, _ = scope(['crates/omgui-app-node/src/lib.rs'], self.tests, 'pull_request', '', 'select')
@@ -383,7 +384,7 @@ class IntegrationSelection(unittest.TestCase):
     def test_invalid_inputs_cannot_silently_miss_git_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = Path(directory) / 'inventory.json'
-            entry = self.tests['omgui-theme:theme_files']
+            entry = self.tests['omgui-theme:theme_docs']
             for inputs in [['./docs/themes.md'], ['docs'], ['docs/missing-input.md'], 'docs/themes.md']:
                 registry.write_text(json.dumps([entry | {'inputs': inputs}]), encoding='utf-8')
                 with self.subTest(inputs=inputs), self.assertRaises(ValueError):

@@ -190,3 +190,50 @@ async fn send_delivery(live: &Live, operation: NodeId, id: NodeId, send: impl Fu
     rewind::record_delivery(live, operation, id, result.is_ok())?;
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_bus::NodeKey;
+    use omgui_contracts_harness::{Adapter, Capabilities, HarnessSession};
+    use omgui_core::{DomWriter, ElementKind, Role, TurnStatus};
+
+    struct RewindAdapter;
+
+    #[async_trait::async_trait]
+    impl Adapter for RewindAdapter {
+        fn harness(&self) -> &'static str { "rewind-fixture" }
+        fn capabilities(&self) -> Capabilities { Capabilities::builder().features(&[Feature::RewindInPlace]).build() }
+
+        async fn start(&self, _: SessionConfig, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+            panic!("rewind must not start a new session");
+        }
+
+        async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+            panic!("rewind must not resume a normal session");
+        }
+
+        async fn resume_for_rewind(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+            panic!("the adapter must not launch before the rewind intent is durable");
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_journal_rejects_rewind_before_launching_the_adapter() {
+        let data = tempfile::tempdir().unwrap();
+        let app = Application::open_local(data.path().into(), NodeKey([1; 32]), "local".into()).unwrap();
+        let harness = RewindAdapter.harness();
+        app.register_adapter(Arc::new(RewindAdapter), &[]);
+        let config = SessionConfig { session_id: "saved".into(), cwd: data.path().into(), ..Default::default() };
+        let live = app.library().create(&config.session_id).unwrap();
+        let w = DomWriter::new(&*live.writer).at(1);
+        let root = omgui_harness::kit::ledger::insert_root(&w, harness, &config).unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        let target = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "revise me").unwrap();
+        app.open_session(&config.session_id).unwrap().recovery.unwrap();
+        live.journal.close().unwrap();
+
+        let error = app.rewind(&config.session_id, target, config.clone()).await.unwrap_err();
+        assert_eq!(error.code, Errc::Closed);
+    }
+}

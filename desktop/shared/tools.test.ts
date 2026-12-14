@@ -31,6 +31,23 @@ test('host limits reject invalid grants before a confirmation and count UTF-8 by
   }
 });
 
+test('sandbox saves preserve guest paths and reject disguised paths or malformed revisions', () => {
+  const settings = {
+    dockerImage: '', dockerNetwork: false, sshHosts: [], firecrackerKernel: '',
+    firecrackerRootfs: '', vmDisk: '/test/guest disk.raw', vmKernel: '',
+  };
+  const revision = 'a'.repeat(64);
+  const {sandboxSave, sandboxRunApply} = toolsRequests;
+  assert.deepEqual(sandboxSave.parse([settings, revision]), [settings, revision]);
+  for (const vmDisk of ['guest\nfile', 'guest\u202Efile', 'guest\0file']) {
+    assert.throws(() => sandboxSave.parse([{...settings, vmDisk}, revision]), /QEMU disk path/);
+  }
+  for (const invalid of [revision.slice(1), 'x'.repeat(64)]) {
+    assert.throws(() => sandboxSave.parse([settings, invalid]), /Invalid sandbox revision/);
+  }
+  assert.throws(() => sandboxRunApply.parse([-1]), /sandbox run/);
+});
+
 test('an OpenCode update is bound to the selected configured row and replacement source', () => {
   const update = {harness: 'opencode', kind: 'update', scope: 'project', target: '@example/plugin@1.2.3', previous: 'opencode:edit:abcd'};
   const preview = (action: unknown) => toolsRequests.toolsPluginPreview.parse(['Orchard', action]);

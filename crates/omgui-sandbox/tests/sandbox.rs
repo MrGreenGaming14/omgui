@@ -8,8 +8,9 @@ use omgui_sandbox::proto::ExecRequest;
 use omgui_sandbox::{Admission, Approvals, Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
 use omgui_util::error::{Errc, Error, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use tokio::sync::Notify;
 
 /// `OMGUI_SANDBOX_STUB`, else the stub cargo builds for this workspace.
@@ -62,6 +63,11 @@ const OVERWRITE_TRACKED: &str = r#"{"command":"printf 'changed\\n' > tracked.txt
 #[cfg(windows)]
 const OVERWRITE_TRACKED: &str = r#"{"command":"echo changed> tracked.txt"}"#;
 
+#[cfg(unix)]
+const MUTATE_AND_REPORT_CHECKOUT: &str = r#"{"command":"printf 'changed\\n' > tracked.txt && pwd -P"}"#;
+#[cfg(windows)]
+const MUTATE_AND_REPORT_CHECKOUT: &str = r#"{"command":"echo changed> tracked.txt&& cd"}"#;
+
 struct NoPersist;
 impl Persist for NoPersist {
     fn append(&mut self, _: &Patch) -> Result<()> { Ok(()) }
@@ -97,6 +103,14 @@ fn repository() -> tempfile::TempDir {
 type Calls = &'static [(&'static str, &'static str)];
 
 #[derive(Default)]
+struct CancellationBarriers {
+    working: Notify,
+    shutting_down: Notify,
+    finish_shutdown: Notify,
+    closed: AtomicBool,
+}
+
+#[derive(Default)]
 struct Scripted {
     calls: Calls,
     asks: bool,
@@ -104,12 +118,7 @@ struct Scripted {
     log: Arc<Mutex<Vec<String>>>,
     /// Report no sandbox-only launch support, for the adapters that must be refused.
     without_sandbox: bool,
-    /// Keeps the worker busy until its run is cancelled.
-    hang: bool,
-    /// Signals that a worker session started.
-    started: Arc<Notify>,
-    /// Signals that a worker session's shutdown returned.
-    closed: Arc<Notify>,
+    cancellation: Option<Arc<CancellationBarriers>>,
 }
 
 struct Session {
@@ -118,9 +127,8 @@ struct Session {
     sink: Arc<dyn PatchSink>,
     calls: Calls,
     asks: bool,
-    hang: bool,
     answered: Notify,
-    closed: Arc<Notify>,
+    cancellation: Option<Arc<CancellationBarriers>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -146,9 +154,10 @@ impl Adapter for Scripted {
         assert!(!config.host_tools.is_empty() && config.host_tools.iter().all(|tool| tool.name.starts_with("sandbox_") && tool.name != "sandbox_task"));
         self.check.inspect(|check| check(&config));
         let (calls, asks, log) = (self.calls, self.asks, Arc::clone(&self.log));
-        let (hang, closed) = (self.hang, Arc::clone(&self.closed));
-        self.started.notify_one();
-        Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, hang, answered: Notify::new(), closed, log }))
+        Ok(Box::new(Session {
+            tools: config.host_tools, id: config.session_id, sink, calls, asks, answered: Notify::new(),
+            cancellation: self.cancellation.clone(), log,
+        }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(Error::new(Errc::Unsupported, "unexpected resume"))
@@ -177,7 +186,10 @@ impl HarnessSession for Session {
     fn harness(&self) -> &'static str { "scripted" }
     fn state(&self) -> SessionState { SessionState::Idle }
     async fn wait_idle(&self) -> Result<()> {
-        if self.hang { std::future::pending::<()>().await; }
+        if let Some(barriers) = &self.cancellation {
+            barriers.working.notify_one();
+            return std::future::pending().await;
+        }
         if self.asks {
             self.answered.notified().await;
             self.call().await?;
@@ -185,7 +197,11 @@ impl HarnessSession for Session {
         Ok(())
     }
     async fn shutdown(&self) -> Result<()> {
-        self.closed.notify_one();
+        if let Some(barriers) = &self.cancellation {
+            barriers.shutting_down.notify_one();
+            barriers.finish_shutdown.notified().await;
+            barriers.closed.store(true, Ordering::Release);
+        }
         Ok(())
     }
 }
@@ -329,8 +345,12 @@ async fn cancellation_stops_the_worker_and_waits_for_its_teardown() {
     let repo = repository();
     let service = service();
     let mut events = service.subscribe();
-    let adapter = Arc::new(Scripted { hang: true, ..Scripted::default() });
-    let (started, closed) = (Arc::clone(&adapter.started), Arc::clone(&adapter.closed));
+    let barriers = Arc::new(CancellationBarriers::default());
+    let adapter = Arc::new(Scripted {
+        calls: &[("sandbox_bash", MUTATE_AND_REPORT_CHECKOUT)], cancellation: Some(barriers.clone()),
+        ..Scripted::default()
+    });
+    let log = adapter.log.clone();
     let template = SessionConfig { session_id: "parent".into(), node: "host".into(), cwd: repo.path().into(), ..SessionConfig::default() };
     let (cancel, trigger) = omgui_sandbox::Cancel::pair();
     let admission = Admission {
@@ -338,22 +358,44 @@ async fn cancellation_stops_the_worker_and_waits_for_its_teardown() {
     };
     let spec = service.host_tool_admitted(adapter, &template, admission).expect("the local provider is offered");
     let args = serde_json::json!({"task": "keep working", "kind": "local", "isolation": true});
-    let run = tokio::spawn(async move {
-        call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task", args).await
-    });
-    assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(30), events.recv()).await.unwrap().unwrap(), SandboxEvent::Started(_)));
-    tokio::time::timeout(std::time::Duration::from_secs(30), started.notified()).await.expect("the worker session starts");
+    let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
+    let run = call(std::slice::from_ref(&spec), ctx, "sandbox_task", args);
+    tokio::pin!(run);
 
-    trigger.cancel();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            biased;
+            result = &mut run => panic!("the run returned before its worker was active: {result:?}"),
+            () = barriers.working.notified() => {}
+        }
+        let SandboxEvent::Started(started) = events.try_recv().unwrap() else { panic!("the run did not report its start") };
+        let checkout = {
+            let log = log.lock().unwrap();
+            let output = &log[0];
+            assert!(output.starts_with("<stdout>") && output.ends_with("exit code: 0"), "{output}");
+            std::fs::canonicalize(output.lines().nth(1).unwrap()).unwrap()
+        };
+        assert_ne!(checkout, std::fs::canonicalize(repo.path()).unwrap());
+        assert_eq!(std::fs::read_to_string(checkout.join("tracked.txt")).unwrap().trim_end(), "changed");
 
-    let error = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the cancelled run ends").unwrap().unwrap_err();
-    assert_eq!(error.code, Errc::Cancelled, "{}", error.msg);
-    tokio::time::timeout(std::time::Duration::from_secs(5), closed.notified()).await.expect("the worker session shut down before the call returned");
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
-    assert!(matches!(event, SandboxEvent::Failed { .. }), "a cancelled run reports failure, not a finished patch: {event:?}");
-    assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "original\n", "the cancelled run changed the workspace");
-    let worktrees = std::process::Command::new("git").args(["worktree", "list"]).current_dir(repo.path()).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&worktrees.stdout).lines().count(), 1, "the isolated checkout is removed");
+        trigger.cancel();
+        tokio::select! {
+            biased;
+            result = &mut run => panic!("the run returned with worker shutdown still blocked: {result:?}"),
+            () = barriers.shutting_down.notified() => {}
+        }
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(checkout.is_dir(), "the checkout was removed before worker shutdown");
+        barriers.finish_shutdown.notify_one();
+
+        let error = run.await.unwrap_err();
+        assert_eq!(error.code, Errc::Cancelled, "{}", error.msg);
+        assert!(barriers.closed.load(Ordering::Acquire), "worker shutdown must finish before the call returns");
+        let event = events.try_recv().unwrap();
+        assert!(matches!(event, SandboxEvent::Failed { run, .. } if run == started.run), "expected failure for the cancelled run: {event:?}");
+        assert_eq!(std::fs::symlink_metadata(checkout).unwrap_err().kind(), std::io::ErrorKind::NotFound, "the isolated checkout must be removed before the call returns");
+        assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "original\n", "the cancelled run changed the workspace");
+    }).await.expect("the cancelled sandbox run tears down");
 }
 
 #[tokio::test(flavor = "multi_thread")]

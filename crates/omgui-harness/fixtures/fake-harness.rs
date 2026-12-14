@@ -49,14 +49,25 @@ fn run() -> io::Result<u8> {
         _ => {}
     }
 
-    record_launch(dir, &args)?;
+    // Only an RPC launch consumes the one-use script, not a config or version probe.
+    let first = if matches!(args.as_slice(), [mode, rpc, ..] if mode == "--mode" && rpc == "rpc-ui") {
+        let path = dir.join("first-script");
+        let script = optional(fs::read_to_string(&path))?;
+        if script.is_some() {
+            fs::remove_file(path)?;
+        }
+        script
+    } else {
+        None
+    };
+    record_launch(dir, &args, if first.is_some() { "first-args" } else { "args" })?;
     let mut stdin = io::stdin().lock();
     if args.first().is_some_and(|arg| arg == "-p") {
         if let Some(mut answer) = optional(File::open(dir.join("answer")))? {
             return one_shot(dir, &args, &mut answer, &mut stdin, &mut stdout);
         }
     }
-    transcript(dir, &mut stdin, &mut stdout)
+    transcript(dir, &mut stdin, &mut stdout, first)
 }
 
 fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
@@ -105,8 +116,8 @@ fn config(dir: &Path, args: &[OsString], stdout: &mut impl Write) -> io::Result<
     Ok(Some(0))
 }
 
-fn record_launch(dir: &Path, args: &[OsString]) -> io::Result<()> {
-    let mut file = BufWriter::new(File::create(dir.join("args"))?);
+fn record_launch(dir: &Path, args: &[OsString], args_file: &str) -> io::Result<()> {
+    let mut file = BufWriter::new(File::create(dir.join(args_file))?);
     for arg in args {
         writeln!(file, "{}", arg.to_string_lossy())?;
     }
@@ -137,10 +148,13 @@ fn one_shot(dir: &Path, args: &[OsString], answer: &mut File, stdin: &mut impl R
     Ok(0)
 }
 
-fn transcript(dir: &Path, stdin: &mut impl BufRead, stdout: &mut impl Write) -> io::Result<u8> {
+fn transcript(dir: &Path, stdin: &mut impl BufRead, stdout: &mut impl Write, first: Option<String>) -> io::Result<u8> {
     let mut stdin_log = File::create(dir.join("stdin.log"))?;
     let mut jam_log = File::create(dir.join("jam.log"))?;
-    let script = fs::read_to_string(dir.join("script"))?;
+    let script = match first {
+        Some(script) => script,
+        None => fs::read_to_string(dir.join("script"))?,
+    };
     let mut jam = None;
     let mut ids = BTreeMap::new();
     let mut line = String::new();

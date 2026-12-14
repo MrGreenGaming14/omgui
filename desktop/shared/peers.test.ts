@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   CHOSEN_FOLDER, isPeerKeyShape, parseFolderFileText, parseFolderPath, parseGrantRequest, parsePeersFork,
-  parsePeersScan, parsePeersSnapshot, parsePeerKey, PERMISSIONS, type PeersSnapshot,
+  parsePeersScan, parsePeersSnapshot, parsePeerKey, peersRequests, PERMISSIONS, type PeersSnapshot,
 } from './peers';
 
 const key = 'a'.repeat(64);
@@ -108,6 +108,7 @@ test('folder paths stay inside the share', () => {
     assert.throws(() => parseFolderPath(bad), /Invalid folder path/, bad);
   }
   assert.throws(() => parseFolderPath('', {file: true}), /Invalid folder path/);
+  assert.throws(() => peersRequests.peersListFolder.parse(['1', '../secret']), /Invalid folder path/);
   assert.equal(parseFolderFileText(null), null);
   assert.equal(parseFolderFileText('text'), 'text');
   assert.throws(() => parseFolderFileText(1), /Invalid file text/);

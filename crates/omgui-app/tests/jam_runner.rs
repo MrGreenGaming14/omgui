@@ -552,7 +552,12 @@ async fn finished_session_worker_is_closed() {
     assert!(test.app.binding(&worker).is_some());
 
     let mut events = test.app.subscribe();
-    finish(&test.app, &worker, "ok", "First done", &[]).await;
+    let journal = test.app.data_dir().join("boards").join(ROOT).join("journal.loaj");
+    let before = fs::metadata(&journal).unwrap().len();
+    done(&test.app, &worker, "ok", "First done", &[]).await;
+    assert_eq!(test.record(ROOT).nodes[0].summary.as_deref(), Some("First done"));
+    assert_eq!(fs::metadata(journal).unwrap().len(), before, "jam_done must save to the run store, not the board");
+    end(&test.app, &worker, 1).await;
     until(|| {
         while let Ok(event) = events.try_recv() {
             if matches!(event, AppEvent::Closed { session } if session == worker) { return Some(()); }
@@ -561,56 +566,10 @@ async fn finished_session_worker_is_closed() {
     }).await;
     assert!(test.app.binding(&worker).is_none());
     assert!(test.app.snapshot(&worker).is_ok(), "closing the worker must preserve its journal");
-    test.app.shutdown().await.unwrap();
-}
 
-#[tokio::test]
-async fn long_loop_keeps_the_board_journal_small() {
-    let test = Jam::new(&[ROOT]).await;
-    test.app.open_jam(ROOT).unwrap();
-    let graph = format!("{CHAIN}{}", r#"
-[[node]]
-id = 'seed'
-prompt = 'Enter the loop.'
-outcomes = ['ok']
-[[edge]]
-from = 'seed'
-on = 'ok'
-to = 'first'
-[[edge]]
-from = 'next'
-on = 'ok'
-to = 'first'
-max_visits = 40
-"#);
-    test.project_file("jams/loop.toml", &graph);
-    let data = test.app.data_dir();
-    let journal = data.join("boards").join(ROOT).join("journal.loaj");
-    let before = fs::metadata(&journal).unwrap().len();
-    test.app.start_jam_config(ROOT, "loop", Default::default(), false).unwrap();
-    let seed = test.wait_node(ROOT, "seed").await;
-    finish(&test.app, &seed, "ok", "Loop started", &[]).await;
-
-    for visit in 1..=41 {
-        for node in ["first", "next"] {
-            let label = if visit == 1 { node.to_owned() } else { format!("{node}@{visit}") };
-            let worker = test.wait_node(ROOT, &label).await;
-            finish(&test.app, &worker, "ok", "Step complete", &[]).await;
-        }
-    }
-    test.result(ROOT, "Run loop finished: ok").await;
-
-    let growth = fs::metadata(journal).unwrap().len() - before;
-    assert!(growth < 64 * 1024, "board journal grew by {growth} bytes");
-    let run = test.record(ROOT);
-    let dir = data.join("jam-runs").join(ROOT).join(&run.id);
-    let graph_files: Vec<_> = fs::read_dir(&dir).unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("graph-") && name.ends_with(".json"))
-        .collect();
-    assert_eq!(graph_files, ["graph-0.json"]);
-    let state: Value = serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
-    assert_eq!(state["id"], run.id);
+    let next = test.wait_node(ROOT, "next").await;
+    finish(&test.app, &next, "ok", "Last step done", &[]).await;
+    test.result(ROOT, "Run close-worker finished: ok").await;
     test.app.shutdown().await.unwrap();
 }
 

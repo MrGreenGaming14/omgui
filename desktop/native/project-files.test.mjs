@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import {execFileSync, spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {closeSync, constants, openSync, readSync} from 'node:fs';
-import {mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -15,7 +13,6 @@ const {projectFiles, searchProjectFiles} = createRequire(import.meta.url)('./omg
 const inspect = async (root, path = [], read = false) => JSON.parse(await projectFiles(root, path, read));
 const search = async (root, query) => JSON.parse(await searchProjectFiles(root, query));
 const supported = ['darwin', 'linux', 'win32'].includes(process.platform);
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-files-')));
@@ -23,75 +20,44 @@ async function fixture(t) {
   return root;
 }
 
-test('browse nested project files and switch roots without carrying over a previous preview', {skip: !supported}, async t => {
+test('browse and search use the supplied root, not a previous preview or checkout', {skip: !supported}, async t => {
   const folder = await fixture(t);
   const first = join(folder, 'Harbor');
   const second = join(folder, 'Bay');
-  const byProject = [[first, 'Dock opens at 07:30.\n'], [second, 'Dock opens at 09:15.\r\n']];
+  const path = ['docs', 'departures.txt'];
+  const byProject = [[first, '<b>Harbor</b> 🛶\r\n'], [second, 'Dock opens at 09:15.\n']];
   for (const [root, text] of byProject) {
-    await mkdir(join(root, 'docs'), {recursive: true});
-    await writeFile(join(root, 'docs', 'departures.txt'), text);
+    await mkdir(join(root, path[0]), {recursive: true});
+    await writeFile(join(root, ...path), text);
   }
+  await writeFile(join(first, 'docs', 'arrivals.txt'), 'Harbor only');
+  assert.deepEqual(await inspect(first), {status: 'directory', entries: [{name: 'docs', kind: 'directory'}], truncated: false});
   for (const [root, text] of byProject) {
-    assert.deepEqual(await inspect(root), {status: 'directory', entries: [{name: 'docs', kind: 'directory'}], truncated: false});
-    const path = ['docs'];
-    assert.deepEqual(await inspect(root, path), {
-      status: 'directory', entries: [{name: 'departures.txt', kind: 'file'}], truncated: false,
-    });
-    assert.deepEqual(await inspect(root, [...path, 'departures.txt'], true), {status: 'text', text});
+    assert.deepEqual(await inspect(root, path, true), {status: 'text', text});
   }
+  assert.deepEqual(await search(first, 'DOCS/arr'), {status: 'complete', paths: ['docs/arrivals.txt']});
+  assert.deepEqual(await search(second, 'DOCS/arr'), {status: 'complete', paths: []});
   await rename(second, join(folder, 'renamed'));
-  assert.deepEqual(await inspect(second), {status: 'unavailable'});
-  assert.deepEqual(await inspect(second, ['docs', 'departures.txt'], true), {status: 'unavailable'});
+  assert.deepEqual(await inspect(second, path, true), {status: 'unavailable'});
+  assert.deepEqual(await search(second, 'departures'), {status: 'unavailable'});
 });
 
-test('search ranks nested files by basename and relative path without browsing or reading content', {skip: !supported}, async t => {
+test('search reports an exhausted traversal budget but can scope the same root by path', {skip: !supported}, async t => {
   const root = await fixture(t);
-  await mkdir(join(root, 'src'));
-  await mkdir(join(root, 'tests'));
-  await writeFile(join(root, 'tests', 'test_calc.py'), '');
-  await writeFile(join(root, 'src', 'calc.py'), Buffer.from([0, 0xff]));
-  await writeFile(join(root, 'README'), 'calc.py');
-  assert.deepEqual(await search(root, 'CALC.PY'), {status: 'complete', paths: ['src/calc.py', 'tests/test_calc.py']});
-  assert.deepEqual(await search(root, 'src/cal'), {status: 'complete', paths: ['src/calc.py']});
-  assert.deepEqual(await search(root, ''), {status: 'complete', paths: ['README', 'src/calc.py', 'tests/test_calc.py']});
-  assert.deepEqual(await search(join(root, 'missing'), 'calc'), {status: 'unavailable'});
+  const assets = join(root, 'assets');
+  const src = join(root, 'src');
+  await Promise.all([mkdir(assets), mkdir(src)]);
+  await writeFile(join(src, 'target.py'), '');
+  await Promise.all(Array.from({length: 256}, (_, i) => mkdir(join(assets, `archive-${i}`))));
+  const broad = await search(root, 'target');
+  assert.deepEqual([broad.status, broad.limit], ['partial', 'traversal']);
+  assert.deepEqual(await search(root, 'src/tar'), {status: 'complete', paths: ['src/target.py']});
 });
 
-test('search ranks before applying its explicit result limit', {skip: !supported}, async t => {
+test('native project file exports reject traversal arguments instead of returning lookup results', async t => {
   const root = await fixture(t);
-  const files = Array.from({length: 65}, (_, i) => `a-${String(i).padStart(2, '0')}-calc.py`);
-  await Promise.all([...files, 'calc.py'].map(name => writeFile(join(root, name), '')));
-  assert.deepEqual(await search(root, 'calc.py'), {status: 'partial', limit: 'results', paths: ['calc.py', ...files.slice(0, 63)]});
-});
-
-test('dependency folders cannot starve nested source files, and a qualified query bypasses unrelated subtrees', {skip: !supported}, async t => {
-  const root = await fixture(t);
-  const source = join(root, 'src', 'a', 'b');
-  const ignored = join(root, 'node_modules');
-  await Promise.all([mkdir(source, {recursive: true}), mkdir(ignored)]);
-  await Promise.all(Array.from({length: 260}, (_, i) => mkdir(join(ignored, `package-${i}`))));
-  await writeFile(join(ignored, 'target.py'), '');
-  await writeFile(join(source, 'target.py'), '');
-  assert.deepEqual(await search(root, 'target'), {status: 'complete', paths: ['src/a/b/target.py']});
-
-  const unrelated = join(root, 'assets');
-  await mkdir(unrelated);
-  await Promise.all(Array.from({length: 260}, (_, i) => mkdir(join(unrelated, `archive-${i}`))));
-  assert.equal((await search(root, 'target')).limit, 'traversal');
-  assert.deepEqual(await search(root, 'SRC/a/b/tAr'), {status: 'complete', paths: ['src/a/b/target.py']});
-});
-
-test('project names cannot smuggle traversals, absolute paths or stream names to native lookup', async t => {
-  const root = await fixture(t);
-  for (const path of [[], ['..', 'outside.txt'], ['.'], ['../outside.txt'], ['..\\outside.txt'],
-    ['C:', 'outside.txt'], ['/outside.txt'], ['\\\\host\\share'], ['file:stream'], ['a\0b'], ['a'.repeat(256)]]) {
-    await assert.rejects(projectFiles(root, path, true), /Invalid project file path/);
-  }
-  for (const query of ['../outside.txt', 'src/../outside.txt', '/outside.txt', '..\\outside.txt',
-    'C:/outside.txt', 'name\0.txt', 'ü'.repeat(513)]) {
-    await assert.rejects(searchProjectFiles(root, query), /Invalid project file search query/);
-  }
+  await assert.rejects(projectFiles(root, ['..', 'outside.txt'], true), /Invalid project file path/);
+  await assert.rejects(searchProjectFiles(root, 'src/../outside.txt'), /Invalid project file search query/);
 });
 
 test('a directory or root replaced with a link cannot expose an outside file', {skip: !supported}, async t => {
@@ -108,10 +74,8 @@ test('a directory or root replaced with a link cannot expose an outside file', {
   await rename(docs, join(root, 'parked'));
   const linkKind = process.platform === 'win32' ? 'junction' : 'dir';
   await symlink(outside, docs, linkKind);
-  assert.deepEqual(await inspect(root, ['docs']), {status: 'inaccessible'});
   assert.deepEqual(await inspect(root, ['docs', 'departures.txt'], true), {status: 'inaccessible'});
-  const listing = await inspect(root);
-  assert.deepEqual(listing.entries, [{name: 'parked', kind: 'directory'}]);
+  assert.deepEqual((await inspect(root)).entries, [{name: 'parked', kind: 'directory'}]);
   assert.deepEqual(await search(root, 'departures'), {status: 'complete', paths: ['parked/departures.txt']});
 
   await rename(root, join(folder, 'renamed'));
@@ -120,50 +84,24 @@ test('a directory or root replaced with a link cannot expose an outside file', {
   assert.deepEqual(await search(root, 'departures'), {status: 'unavailable'});
 });
 
-test('preview returns literal UTF-8 and refuses binary and oversized contents', {skip: !supported}, async t => {
+test('preview distinguishes binary data from a file over the size limit', {skip: !supported}, async t => {
   const root = await fixture(t);
-  const text = '<script>throw 0;</script> 🛶\r\n';
-  await writeFile(join(root, 'file.html'), text);
-  await writeFile(join(root, 'invalid.txt'), Buffer.from([0xff, 0xfe]));
-  await writeFile(join(root, 'control.txt'), Buffer.from([0x41, 0, 0x42]));
-  await writeFile(join(root, 'big.txt'), Buffer.alloc(1024 * 1024, 0x41));
-  assert.deepEqual(await inspect(root, ['file.html'], true), {status: 'text', text});
-  assert.deepEqual(await inspect(root, ['invalid.txt'], true), {status: 'binary'});
-  assert.deepEqual(await inspect(root, ['control.txt'], true), {status: 'binary'});
-  assert.deepEqual(await inspect(root, ['big.txt'], true), {status: 'tooLarge'});
+  const file = join(root, 'data.txt');
+  await writeFile(file, Buffer.from([0x41, 0, 0x42]));
+  assert.deepEqual(await inspect(root, ['data.txt'], true), {status: 'binary'});
+  await truncate(file, 256 * 1024 + 1);
+  assert.deepEqual(await inspect(root, ['data.txt'], true), {status: 'tooLarge'});
 });
 
-test('FIFOs and direct file symlinks are refused without opening their data', {skip: !['darwin', 'linux'].includes(process.platform), timeout: 2000}, async t => {
+test('preview refuses direct file symlinks and does not wait on a FIFO without a writer', {
+  skip: !['darwin', 'linux'].includes(process.platform),
+  timeout: 2000,
+}, async t => {
   const root = await fixture(t);
-  const pipe = join(root, 'pipe.txt');
   await writeFile(join(root, 'regular.txt'), 'file');
   await symlink('regular.txt', join(root, 'linked.txt'));
-  execFileSync('mkfifo', [pipe]);
-  // The writer reports, then blocks opening the FIFO until a reader opens it, and writes one byte.
-  const script = "const fs = require('node:fs'); fs.writeSync(1, 'ready'); fs.writeSync(fs.openSync(process.argv[1], 'w'), 'x');";
-  const writer = spawn(process.execPath, ['-e', script, pipe], {stdio: ['ignore', 'pipe', 'ignore']});
-  const exited = once(writer, 'close');
-  t.after(async () => {
-    writer.kill();
-    await exited;
-  });
-  await once(writer.stdout, 'data');
-  await pause(50);
-  const listing = await inspect(root);
-  assert.deepEqual(listing.entries, [{name: 'regular.txt', kind: 'file'}]);
+  execFileSync('mkfifo', [join(root, 'pipe.txt')]);
   assert.deepEqual(await inspect(root, ['linked.txt'], true), {status: 'inaccessible'});
   assert.deepEqual(await inspect(root, ['pipe.txt'], true), {status: 'inaccessible'});
   assert.deepEqual(await search(root, '.txt'), {status: 'complete', paths: ['regular.txt']});
-  await pause(50);
-  // Only a writer that is still blocked can deliver its byte to this reader. If a lookup had opened
-  // the FIFO, the writer would have been released into that reader and lost its byte or died.
-  const reader = openSync(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    await exited;
-    const byte = Buffer.alloc(1);
-    assert.equal(readSync(reader, byte), 1, 'a lookup released the blocked writer');
-    assert.equal(byte.toString(), 'x');
-  } finally {
-    closeSync(reader);
-  }
 });

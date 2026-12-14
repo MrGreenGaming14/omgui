@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn an_advertised_acp_slash_command_keeps_its_leading_slash() {
+    fn acp_native_commands_match_exact_advertised_names() {
         for harness in [acp::HARNESS, omgui_harness::antigravity::HARNESS] {
             let (sink, root) = acp_fixture(harness);
             let writer = DomWriter::new(&sink);
@@ -206,21 +206,50 @@ mod tests {
                 assert!(!native(text), "{harness} {text}");
             }
 
-            // A pending rules update stays off an advertised native command but prefixes any other
-            // slash text, exactly as `before_turn` does for a live session.
-            let mut hooks = TurnHooks::default();
-            let mut send = |text: &str| {
-                let mut text = text.to_owned();
-                if !sink.with_dom(|dom| native_command(dom, &text)) {
-                    hooks.before_turn(Some(Some("Use tabs".into())), false, &mut text);
-                }
-                text
-            };
-            assert_eq!(send("/modern-web-guidance"), "/modern-web-guidance", "{harness}");
-            assert_eq!(send("/modern"), "[Project rules]\nUse tabs\n\n/modern", "{harness}");
-
             writer.ext(root, acp::HARNESS, COMMANDS, json!({"availableCommands":[]})).unwrap();
             assert!(!native("/modern-web-guidance"), "{harness}: a removed command is not native");
         }
+    }
+
+    #[tokio::test]
+    async fn an_advertised_acp_command_bypasses_pending_project_rules() {
+        use omgui_bus::NodeKey;
+        use omgui_harness::testing::ScriptedAdapter;
+
+        const ID: &str = "local";
+        const COMMAND: &str = "  /modern-web-guidance extra";
+        let data = tempfile::tempdir().unwrap();
+        let app = Application::open_local(data.path().into(), NodeKey([1; 32]), "local".into()).unwrap();
+        let adapter = ScriptedAdapter::new(acp::HARNESS);
+        app.register_adapter(Arc::new(adapter.clone()), &[]);
+        app.configure_session_services(data.path().into(), Arc::new(|_| panic!("the advisor is disabled")));
+        app.config().edit(|config| {
+            config.set_session_hook(acp::HARNESS, SessionHook::Rules, true);
+            config.set_session_hook(acp::HARNESS, SessionHook::Advisor, false);
+        }).unwrap();
+        app.start(acp::HARNESS, SessionConfig { session_id: ID.into(), cwd: data.path().into(), ..Default::default() }).await.unwrap();
+
+        let live = app.library().live(ID).unwrap();
+        let root = live.writer.with_dom(|dom| dom.root().unwrap().id);
+        let writer = DomWriter::new(&*live.writer);
+        let rules = data.path().join(".omp/rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        let rule = rules.join("formatting.md");
+        std::fs::write(&rule, "Use tabs").unwrap();
+        writer.ext(root, acp::HARNESS, COMMANDS, json!({"availableCommands":[{"name":"modern-web-guidance"}]})).unwrap();
+        let prompt = |text: &str| Prompt { text: text.into(), ..Default::default() };
+        app.send(ID, prompt(COMMAND)).await.unwrap();
+        app.send(ID, prompt("/modern")).await.unwrap();
+
+        std::fs::write(rule, "Use spaces").unwrap();
+        writer.ext(root, acp::HARNESS, COMMANDS, json!({"availableCommands":[]})).unwrap();
+        app.send(ID, prompt(COMMAND)).await.unwrap();
+
+        let sent = adapter.seen().prompts;
+        let [native, similar, removed] = sent.as_slice() else { panic!("expected three dispatched prompts, got {sent:?}") };
+        assert_eq!(native, COMMAND);
+        assert!(similar.contains("Use tabs") && similar.ends_with("\n\n/modern"), "{similar}");
+        assert!(removed.contains("Use spaces") && removed.ends_with(COMMAND), "{removed}");
+        app.shutdown().await.unwrap();
     }
 }

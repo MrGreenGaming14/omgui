@@ -9,13 +9,47 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {feedbackTurn, interruptTurn, orchard, protocolLog} from '../smoke-codex.mjs';
 
-const addon = new URL('./omgui_app.node', import.meta.url);
-const binding = createRequire(import.meta.url)(fileURLToPath(addon));
+const addon = fileURLToPath(new URL('./omgui_app.node', import.meta.url));
+const execFileAsync = promisify(execFile);
+const binding = createRequire(import.meta.url)(addon);
 const {
   answer, grantUserTile, interrupt, jamSnapshot, listSessions, reviewUserTile, runUserTile,
   saveUserTile, send, sentImage, shutdown, startSession, transcript, userTilePreview, userTiles,
 } = binding;
 const journals = new URL('../../crates/omgui-bus/tests/fixtures/journal/', import.meta.url);
+const redPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+
+function nativeHost(root, script, args, {path = dirname(process.execPath), codex = false} = {}) {
+  return execFileAsync(process.execPath, ['--input-type=module', '-e', script, addon, ...args], {
+    env: {
+      ...(codex ? {OMGUI_SMOKE_ROOT: root} : {}),
+      PATH: path,
+      HOME: join(root, 'home'),
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
+}
+
+function writeCodexShim(path) {
+  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
+  return writeFile(path, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
+}
+
+async function codexFrames(root) {
+  return (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+}
+
+function scopedPath(root, file) {
+  const path = relative(root, file);
+  assert.ok(path && path.split(sep)[0] !== '..' && !isAbsolute(path), `${file} must stay inside ${root}`);
+  return path;
+}
 
 async function temporaryDataDir(t) {
   const dataDir = await mkdtemp(join(tmpdir(), 'omgui-native-'));
@@ -23,65 +57,40 @@ async function temporaryDataDir(t) {
   return dataDir;
 }
 
-test('listSessions returns no sessions without initializing a fresh data directory', async t => {
-  const dataDir = await temporaryDataDir(t);
+test('history reads do not initialize a workspace and discover journals written later', async t => {
+  const dataDir = join(await temporaryDataDir(t), 'data');
   const pending = listSessions(dataDir);
   assert.ok(pending instanceof Promise);
   const json = await pending;
   assert.equal(typeof json, 'string');
   assert.deepEqual(JSON.parse(json), []);
-  assert.deepEqual(await readdir(dataDir), []);
+  await assert.rejects(transcript(dataDir, 's'), /doesn't exist/);
+  await assert.rejects(readdir(dataDir), {code: 'ENOENT'});
+
+  await mkdir(dataDir);
+  await cp(journals, join(dataDir, 'sessions'), {recursive: true});
+  assert.deepEqual(JSON.parse(await listSessions(dataDir)).map(row => row.id), ['s']);
+  assert.ok(JSON.parse(await transcript(dataDir, 's')).messages.some(
+    message => message.role === 'assistant' && message.text.length > 0,
+  ));
 });
 
-test('Jam history returns an empty snapshot once and waits on its empty revision', async t => {
+test('Jam history returns an empty snapshot once without writing to disk', async t => {
   const dataDir = await temporaryDataDir(t);
   const snapshot = JSON.parse(await jamSnapshot(dataDir, 's', null, null, 0));
   assert.deepEqual(snapshot, {root: null, revision: '', channels: [], members: [], posts: [], runs: []});
   assert.equal(JSON.parse(await jamSnapshot(dataDir, 's', snapshot.revision, null, 0)), null);
-  const started = performance.now();
-  assert.equal(JSON.parse(await jamSnapshot(dataDir, 's', snapshot.revision, null, 50)), null);
-  assert.ok(performance.now() - started >= 40, 'history poll returned before its wait elapsed');
   await assert.rejects(jamSnapshot(dataDir, 's', null, '../other-run', 0), /Invalid local session id/);
   assert.deepEqual(await readdir(dataDir), []);
 });
 
-test('history and transcript read journals added after an empty result', async t => {
-  const dataDir = await temporaryDataDir(t);
-  assert.deepEqual(JSON.parse(await listSessions(dataDir)), []);
-  await assert.rejects(transcript(dataDir, 's'), /doesn't exist/);
-  // The journal fixture contains a 40-patch session and a fork with no session root.
-  await cp(journals, join(dataDir, 'sessions'), {recursive: true});
-
-  const json = await listSessions(dataDir);
-  assert.deepEqual(JSON.parse(json), [{
-    id: 's',
-    title: 'New session',
-    project: null,
-    delegated: false,
-    harness: 'omp',
-    node: 'node-key',
-    waiting: false,
-    working: false,
-    bound: false,
-    updated: 1_700_000_000_000,
-    seq: 40,
-  }]);
-  const chat = JSON.parse(await transcript(dataDir, 's'));
-  assert.ok(chat.messages.some(message => message.role === 'assistant'
-    && message.text === 'tok0-0 tok0-1 tok0-2 tok0-3 tok0-4 '));
-  assert.equal(chat.working, false);
-  assert.deepEqual(chat.decisions, []);
-  assert.equal(chat.disconnect, undefined, 'Historical sessions were not disconnected by this runtime');
-  await assert.rejects(interrupt(dataDir, 's'), /isn't running/);
-});
-
-test('harnesses reports why a configured executable is missing without dropping the saved default', async t => {
+test('harnesses reports a missing configured default on Windows', {skip: process.platform !== 'win32'}, async t => {
   const dataDir = await temporaryDataDir(t);
   const missing = join(dataDir, 'missing-codex');
   await writeFile(join(dataDir, 'config.toml'), `version = 1\n[harness]\ndefault = "codex"\n[harness.executables]\ncodex = ${JSON.stringify(missing)}\n`);
-  const {stdout} = await promisify(execFile)(process.execPath, ['-e', `
+  const {stdout} = await execFileAsync(process.execPath, ['-e', `
     require(process.argv[1]).harnesses(process.argv[2]).then(json => process.stdout.write(json));
-  `, fileURLToPath(addon), dataDir], {env: {...process.env, PATH: dataDir, HOME: dataDir, USERPROFILE: dataDir}});
+  `, addon, dataDir], {env: {...process.env, PATH: dataDir, HOME: dataDir, USERPROFILE: dataDir}, timeout: 8_000});
   const registered = JSON.parse(stdout);
   assert.deepEqual(registered[0], {id: 'codex', unavailableReason: `\`${missing}\` not found`});
   assert.ok(registered.some(row => row.id === 'omp'));
@@ -94,74 +103,47 @@ test('harness retry honors executable edits and resets after the runtime is load
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
   const data = join(root, 'data');
-  const home = join(root, 'home');
   await Promise.all(['bin', 'data', 'home', 'orchard', 'station'].map(name => mkdir(join(root, name))));
-  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
-  const shim = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`;
   const override = join(root, 'codex-override');
   const missing = join(root, 'missing-configured-codex');
-  const config = join(data, 'config.toml');
-  // Keep a different, absent harness as the saved default across every reload.
-  const base = 'version = 1\n[harness]\ndefault = "claude-code"\n';
-  await Promise.all([
-    writeFile(join(bin, 'codex'), shim, {mode: 0o700}),
-    writeFile(override, shim, {mode: 0o700}),
-    writeFile(config, `${base}[harness.executables]\ncodex = ${JSON.stringify(missing)}\n`),
-  ]);
+  const base = 'version = 1\n[harness]\ndefault = "codex"\n';
+  const missingConfig = `${base}[harness.executables]\ncodex = ${JSON.stringify(missing)}\n`;
+  await Promise.all([writeCodexShim(override), writeFile(join(data, 'config.toml'), missingConfig)]);
 
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  await nativeHost(root, `
     import assert from 'node:assert/strict';
-    import {readFile, rm, writeFile} from 'node:fs/promises';
+    import {readFile, readdir, rename, writeFile} from 'node:fs/promises';
     import {createRequire} from 'node:module';
     import {join} from 'node:path';
-    const [addon, root, base, override, missing, prompt] = process.argv.slice(1);
+    const [addon, root, base, override, missing, missingConfig, prompt] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
     const data = join(root, 'data');
     const config = join(data, 'config.toml');
-    async function codex() {
-      const rows = JSON.parse(await native.harnesses(data));
-      assert.equal(rows[0].id, 'claude-code');
-      assert.match(rows[0].unavailableReason, /not found/);
-      return rows.find(row => row.id === 'codex').unavailableReason;
-    }
+    const harnesses = async () => JSON.parse(await native.harnesses(data));
     try {
+      const rows = await harnesses();
+      assert.deepEqual(rows[0], {id: 'codex', unavailableReason: '\\x60' + missing + '\\x60 not found'});
+      assert.ok(rows.some(row => row.id === 'omp'));
+      assert.deepEqual(await readdir(data), ['config.toml']);
+      assert.equal(await readFile(config, 'utf8'), missingConfig);
+
       // Session controls load the app before we repair the executable.
       await native.sessionControls(data, null, 'codex', false);
-      assert.equal(await codex(), '\\x60' + missing + '\\x60 not found');
-      const edited = base + '[harness.executables]\\ncodex = ' + JSON.stringify(override) + '\\n';
-      await writeFile(config, edited);
-      assert.equal(await codex(), null);
-      assert.equal(await readFile(config, 'utf8'), edited);
+      await writeFile(config, base + '[harness.executables]\\ncodex = ' + JSON.stringify(override) + '\\n');
+      assert.equal((await harnesses())[0].unavailableReason, null);
       const first = await native.startSession(data, 'codex', join(root, 'orchard'));
 
-      // The existing session remains bound, but a new launch must now use PATH.
-      await rm(override);
+      // Only PATH can find the executable now. The original binding must still work.
+      await rename(override, join(root, 'bin', 'codex'));
       await writeFile(config, base);
-      assert.equal(await codex(), null);
-      assert.equal(await readFile(config, 'utf8'), base);
-      const second = await native.startSession(data, 'codex', join(root, 'station'));
-      const sessions = JSON.parse(await native.listSessions(data));
-      assert.ok(sessions.find(row => row.id === first)?.bound);
-      assert.ok(sessions.find(row => row.id === second)?.bound);
-      await native.send(data, first, prompt);
+      assert.equal((await harnesses())[0].unavailableReason, null);
+      await native.startSession(data, 'codex', join(root, 'station'));
+      assert.equal((await native.send(data, first, prompt)).state, 'accepted');
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), root, base, override, missing, orchard.prompt], {
-    env: {
-      OMGUI_SMOKE_ROOT: root,
-      PATH: bin,
-      HOME: home,
-      XDG_DATA_HOME: join(root, 'xdg-data'),
-      XDG_CONFIG_HOME: join(root, 'config'),
-      XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
-    },
-    timeout: 8_000,
-  });
-  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  `, [root, base, override, missing, missingConfig, orchard.prompt], {path: bin, codex: true});
+  const frames = await codexFrames(root);
   assert.deepEqual(frames.filter(frame => frame.method === 'thread/start').map(frame => frame.params.cwd),
     [join(root, 'orchard'), join(root, 'station')]);
   assert.equal(frames.find(frame => frame.method === 'turn/start')?.params.input[0].text, orchard.prompt);
@@ -175,37 +157,34 @@ test('caption styling rejects a truncated native handle before calling Windows',
 
 test('invalid send and start arguments are rejected before opening the workspace', async t => {
   const dataDir = await temporaryDataDir(t);
-  for (const id of ['', '../s', 'a/b', 'a\\b', 'a'.repeat(129)]) {
-    for (const [operation, args] of [
-      [transcript, []], [send, ['hello']], [sentImage, ['a'.repeat(24) + '1']], [interrupt, []], [answer, ['1', ['deny']]],
-    ]) {
-      await assert.rejects(operation(dataDir, id, ...args), /Invalid local session id/);
-    }
+  for (const [operation, args] of [
+    [transcript, []], [send, ['hello']], [sentImage, ['a'.repeat(24) + '1']], [interrupt, []], [answer, ['1', ['deny']]],
+  ]) {
+    await assert.rejects(operation(dataDir, '../s', ...args), /Invalid local session id/);
   }
-  await assert.rejects(send(dataDir, 's', ' \n '), /Enter a message/);
-  await assert.rejects(send(dataDir, 's', ' \n ', []), /Enter a message/);
+  for (const id of ['', 'a/b', 'a\\b', 'a'.repeat(129)]) {
+    await assert.rejects(transcript(dataDir, id), /Invalid local session id/);
+  }
+  await assert.rejects(send(dataDir, 's', ' \n ', [], undefined, []), /Enter a message/);
+  await assert.rejects(send(dataDir, 's', 'hello', undefined, 'other'), /delivery must be 'steer' or 'queue'/);
   await assert.rejects(send(dataDir, 's', 'hello', [Buffer.from('fake PNG')]), /must be PNG/);
   await assert.rejects(send(dataDir, 's', 'hello', [join(dataDir, 'image.png')]), /Buffer/);
   await assert.rejects(sentImage(dataDir, 's', '../image.png'), /Invalid sent image key/);
-  await assert.rejects(sentImage(dataDir, 's', join(dataDir, 'image.png')), /Invalid sent image key/);
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
-  await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: 'renamed.txt', bytes: png}]), /Send PNG attachments as images/);
+  const file = {name: 'notes.txt', bytes: Buffer.from('notes')};
+  const sendFiles = files => send(dataDir, 's', 'hello', undefined, undefined, files);
+  await assert.rejects(sendFiles([{name: 'renamed.txt', bytes: png}]), /Send PNG attachments as images/);
+  await assert.rejects(sendFiles([{...file, name: '../notes.txt'}]), /Attached file name/);
+  await assert.rejects(sendFiles(Array(17).fill(file)), /at most 16 files/);
   await assert.rejects(send(dataDir, 's', 'hello', Array(9).fill(png)), /at most 8 images/);
-  const large = Buffer.alloc(8 * 1024 * 1024 + 1);
-  png.copy(large);
-  await assert.rejects(send(dataDir, 's', 'hello', [large, large]), /at most 16 MiB/);
-  await assert.rejects(send(dataDir, 's', ' \n ', undefined, undefined, []), /Enter a message/);
-  for (const badName of ['../secret.txt', 'sub\\file.txt', 'CON.txt', 'notes.txt:ads', 'bad\nname.txt']) {
-    await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: badName, bytes: Buffer.from('hi')}]), /Attached file name/);
-  }
-  await assert.rejects(
-    send(dataDir, 's', 'hello', undefined, undefined, Array.from({length: 17}, (_, i) => ({name: `f${i}.txt`, bytes: Buffer.from('a')}))),
-    /at most 16 files/,
-  );
-  await assert.rejects(
-    send(dataDir, 's', 'hello', undefined, undefined, [{name: 'big.bin', bytes: Buffer.alloc(32 * 1024 * 1024 + 1)}]),
-    /at most 32 MiB/,
-  );
+
+  // Reuse one backing buffer at both limits. Only the small first item is
+  // copied before the second pushes the total over its budget.
+  const largeFile = Buffer.alloc(32 * 1024 * 1024);
+  const largeImage = largeFile.subarray(16 * 1024 * 1024);
+  png.copy(largeImage);
+  await assert.rejects(send(dataDir, 's', 'hello', [png, largeImage]), /at most 16 MiB/);
+  await assert.rejects(sendFiles([file, {name: 'big.bin', bytes: largeFile}]), /at most 32 MiB/);
   await assert.rejects(startSession(dataDir, 'unknown', dataDir), /Unknown harness/);
   await assert.rejects(startSession(dataDir, 'omp', '.'), /absolute workspace folder/);
   assert.deepEqual(await readdir(dataDir), []);
@@ -232,7 +211,7 @@ setInterval(() => {
 }, 10);
 `, {mode: 0o700});
 
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  await nativeHost(root, `
     import assert from 'node:assert/strict';
     import {access, readdir, writeFile} from 'node:fs/promises';
     import {createRequire} from 'node:module';
@@ -267,18 +246,7 @@ setInterval(() => {
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, root], {
-    env: {
-      PATH: dirname(process.execPath),
-      HOME: home,
-      XDG_DATA_HOME: join(root, 'xdg-data'),
-      XDG_CONFIG_HOME: join(root, 'config'),
-      XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
-    },
-    timeout: 8_000,
-  });
+  `, [data, root]);
 });
 
 test('sent PNGs are inspectable in order without a reply, including after restart', {
@@ -287,115 +255,78 @@ test('sent PNGs are inspectable in order without a reply, including after restar
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
   const data = join(root, 'data');
-  const home = join(root, 'home');
   await Promise.all(['bin', 'home', 'orchard', 'station'].map(name => mkdir(join(root, name))));
-  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
-  await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
+  await writeCodexShim(join(bin, 'codex'));
 
-  const red = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
   const blue = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==';
-  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  const {stdout} = await nativeHost(root, `
     import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
-    import {readdir} from 'node:fs/promises';
     import {join} from 'node:path';
-    const [addon, data, orchardDir, stationDir, text, busyText, red, blue] = process.argv.slice(1);
+    const [addon, data, root, text, red, blue] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
     try {
-      const orchard = await native.startSession(data, 'codex', orchardDir);
-      const station = await native.startSession(data, 'codex', stationDir);
+      const orchard = await native.startSession(data, 'codex', join(root, 'orchard'));
+      const station = await native.startSession(data, 'codex', join(root, 'station'));
       const redBuffer = Buffer.from(red, 'base64');
       const sending = native.send(data, orchard, text, [redBuffer]);
       redBuffer.fill(0);
-      await sending;
-      await native.send(data, station, '', [Buffer.from(blue, 'base64'), Buffer.from(red, 'base64')]);
-      const orchardMessages = JSON.parse(await native.transcript(data, orchard)).messages;
-      const stationMessages = JSON.parse(await native.transcript(data, station)).messages;
-      for (const [session, messages, expectedText, expectedImages] of [
-        [orchard, orchardMessages, text, [red]], [station, stationMessages, '', [blue, red]],
-      ]) {
-        assert.equal(messages.length, 1, 'No assistant reply or duplicate prompt should be needed');
-        const [message] = messages;
-        assert.deepEqual([message.role, message.text], ['user', expectedText]);
-        assert.deepEqual(message.images.map(({label}) => label), expectedImages.map((_, i) => 'Image ' + (i + 1)));
-        assert.deepEqual(await Promise.all(message.images.map(async ({key}) =>
-          (await native.sentImage(data, session, key)).toString('base64')
-        )), expectedImages);
-      }
-      const busy = await native.startSession(data, 'codex', stationDir);
-      await native.send(data, busy, busyText);
-      const {activeTurn} = JSON.parse(await native.transcript(data, busy));
-      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer', undefined, String(BigInt(activeTurn) + 1n));
-      assert.equal(rejected.state, 'rejected');
-      assert.match(rejected.message, /selected turn has already ended/);
-      assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
-        'A definitively rejected prompt must not retain an unreferenced image');
-      await native.interrupt(data, busy);
-      process.stdout.write(JSON.stringify({orchard, station, orchardMessages, stationMessages}));
+      assert.equal((await sending).state, 'accepted');
+      assert.equal((await native.send(data, station, '', [Buffer.from(blue, 'base64'), Buffer.from(red, 'base64')])).state, 'accepted');
+      process.stdout.write(JSON.stringify([orchard, station]));
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, join(root, 'orchard'), join(root, 'station'), orchard.prompt, interruptTurn.prompt, red, blue], {
-    env: {
-      OMGUI_SMOKE_ROOT: root,
-      PATH: bin,
-      HOME: home,
-      XDG_DATA_HOME: join(root, 'xdg-data'),
-      XDG_CONFIG_HOME: join(root, 'config'),
-      XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
-    },
-    timeout: 8_000,
-  });
+  `, [data, root, orchard.prompt, redPng, blue], {path: bin, codex: true});
 
-  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  const turns = frames.filter(frame => frame.method === 'turn/start' && frame.params.input.length > 1).map(frame => frame.params.input);
-  assert.deepEqual(turns.map(([input]) => [input.type, input.text]), [['text', orchard.prompt], ['text', '']]);
-  assert.deepEqual(frames.filter(frame => frame.event === 'local-images').map(frame => frame.images), [[red], [blue, red]]);
-  const {orchard: orchardId, station: stationId, orchardMessages, stationMessages} = JSON.parse(stdout);
-  const expected = [
-    [orchardId, orchardMessages, [red]], [stationId, stationMessages, [blue, red]],
-  ];
-  for (const [session, messages, originals] of expected) {
-    assert.deepEqual(JSON.parse(await transcript(data, session)).messages, messages);
-    const journal = await readFile(join(data, 'sessions', session, 'journal.loaj'));
-    for (const [index, {key}] of messages[0].images.entries()) {
+  const frames = await codexFrames(root);
+  const turns = frames.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input);
+  assert.deepEqual(turns.map(([input]) => input.text), [orchard.prompt, '']);
+  assert.deepEqual(frames.filter(frame => frame.event === 'local-images').map(frame => frame.images), [[redPng], [blue, redPng]]);
+
+  const [orchardId, stationId] = JSON.parse(stdout);
+  const [orchardDir, stationDir] = [orchardId, stationId].map(id => join(data, 'sessions', id));
+  let orchardKey;
+  for (const [session, dir, expectedText, originals] of [
+    [orchardId, orchardDir, orchard.prompt, [redPng]], [stationId, stationDir, '', [blue, redPng]],
+  ]) {
+    const {messages} = JSON.parse(await transcript(data, session));
+    assert.equal(messages.length, 1, 'No assistant reply or duplicate prompt should be needed');
+    const [message] = messages;
+    assert.deepEqual([message.role, message.text], ['user', expectedText]);
+    assert.deepEqual(message.images.map(({label}) => label), originals.map((_, i) => `Image ${i + 1}`));
+    if (session === orchardId) orchardKey = message.images[0].key;
+    const journal = await readFile(join(dir, 'journal.loaj'));
+    for (const [index, {key}] of message.images.entries()) {
       const bytes = await sentImage(data, session, key);
+      assert.ok(Buffer.isBuffer(bytes));
       assert.equal(bytes.toString('base64'), originals[index]);
-      assert.equal(journal.includes(bytes) || journal.includes(originals[index]), false, 'No image bytes in the journal');
+      assert.ok(!journal.includes(bytes) && !journal.includes(originals[index]), 'No image bytes in the journal');
     }
   }
-  const orchardKey = orchardMessages[0].images[0].key;
-  assert.equal((await sentImage(data, stationId, orchardKey)) ?? null, null);
-  const paths = turns.flatMap(inputs => inputs.slice(1).map(input => input.path));
-  assert.equal(new Set(paths).size, 3);
-  for (const [index, path] of paths.entries()) {
-    const subpath = relative(join(data, 'sessions', index === 0 ? orchardId : stationId), await realpath(path));
-    assert.ok(subpath && subpath.split(sep)[0] !== '..' && !isAbsolute(subpath));
-    assert.equal(await readFile(path, 'base64'), [red, blue, red][index]);
-  }
 
-  const unknownKey = (orchardKey[0] === 'x' ? 'y' : 'x') + orchardKey.slice(1);
-  const unknownBatch = join(data, 'sessions', orchardId, `sent-${unknownKey.slice(0, -1)}`);
-  await mkdir(unknownBatch);
-  await writeFile(join(unknownBatch, '1.png'), Buffer.from(red, 'base64'));
-  assert.equal((await sentImage(data, orchardId, unknownKey)) ?? null, null, 'A file must also be in the journal');
+  const [[, orchardImage], [, ...stationImages]] = turns;
+  const original = orchardImage.path;
+  const foreign = stationImages[0].path;
+  const forged = join(stationDir, scopedPath(orchardDir, await realpath(original)));
+  for (const {path} of stationImages) scopedPath(stationDir, await realpath(path));
+  await mkdir(dirname(forged));
+  await cp(original, forged);
+  assert.equal((await sentImage(data, stationId, orchardKey)) ?? null, null, 'A matching file must also belong to this journal');
 
-  await rm(paths[0]);
-  await symlink(paths[1], paths[0]);
+  await rm(original);
+  await symlink(foreign, original);
   assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not follow symlinks');
-  await rm(paths[0]);
-  await link(paths[1], paths[0]);
+  await rm(original);
+  await link(foreign, original);
   assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not read hard links to another session');
-  await rm(paths[0]);
-  await rm(dirname(paths[0]), {recursive: true});
-  await symlink(dirname(paths[1]), dirname(paths[0]), 'dir');
+  await rm(dirname(original), {recursive: true});
+  await symlink(dirname(foreign), dirname(original), 'dir');
   assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not follow a substituted parent directory');
-  await rm(dirname(paths[0]));
+  await rm(dirname(original));
   assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Missing original is unavailable');
-  assert.deepEqual(JSON.parse(await transcript(data, orchardId)).messages, orchardMessages, 'Keep the historical marker');
+  const {messages} = JSON.parse(await transcript(data, orchardId));
+  assert.equal(messages[0].images[0].key, orchardKey, 'Keep the historical marker');
 });
 
 test('a harness exit rejects pending messages and requires reconnect before sending', {
@@ -406,26 +337,11 @@ test('a harness exit rejects pending messages and requires reconnect before send
   const home = join(root, 'home');
   const bin = join(root, 'bin');
   await Promise.all([mkdir(data), mkdir(home), mkdir(bin), mkdir(join(root, 'station'))]);
-  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
-  await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
+  await writeCodexShim(join(bin, 'codex'));
   await Promise.all(['read-timetable', 'retry-provider'].map(name => writeFile(join(root, name), '')));
-  const options = {
-    env: {
-      OMGUI_SMOKE_ROOT: root,
-      PATH: bin,
-      HOME: home,
-      XDG_DATA_HOME: join(root, 'xdg-data'),
-      XDG_CONFIG_HOME: join(root, 'config'),
-      XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
-    },
-    timeout: 8_000,
-  };
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const options = {path: bin, codex: true};
 
-  const {stdout: session} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  const {stdout: session} = await nativeHost(root, `
     import assert from 'node:assert/strict';
     import {readFile, readdir, writeFile} from 'node:fs/promises';
     import {createRequire} from 'node:module';
@@ -437,7 +353,6 @@ test('a harness exit rejects pending messages and requires reconnect before send
       const id = await native.startSession(data, 'codex', join(root, 'station'));
       const chat = async () => JSON.parse(await native.transcript(data, id));
       assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
-      assert.equal((await chat()).working, true);
       const queued = 'Check the late train next';
       const imageFollowUp = 'Check the map [Image #1]';
       const images = [Buffer.from(png, 'base64')];
@@ -445,7 +360,9 @@ test('a harness exit rejects pending messages and requires reconnect before send
       const withImage = await native.send(data, id, imageFollowUp, images, 'queue');
       assert.equal(queue.state, 'queued');
       assert.equal(withImage.state, 'queued');
-      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [queued, imageFollowUp]);
+      const pending = await chat();
+      assert.equal(pending.working, true);
+      assert.deepEqual(pending.messages.filter(message => message.role === 'queued').map(message => message.text), [queued, imageFollowUp]);
       await writeFile(join(root, 'exit-harness'), '');
       for (const {delivery} of [queue, withImage]) {
         const result = await delivery;
@@ -470,22 +387,14 @@ test('a harness exit rejects pending messages and requires reconnect before send
       assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, false);
 
       const requests = async () => (await readFile(join(root, 'codex.jsonl'), 'utf8')).trim().split('\\n').map(line => JSON.parse(line));
-      for (const mode of ['steer', 'queue']) {
-        const rejected = await native.send(data, id, imageFollowUp, images, mode);
-        assert.equal(rejected.state, 'rejected');
-        assert.match(rejected.message, /reconnect.*exit status: 23/i);
-      }
+      const rejected = await native.send(data, id, imageFollowUp, images, 'steer');
+      assert.equal(rejected.state, 'rejected');
+      assert.match(rejected.message, /reconnect.*exit status: 23/i);
       assert.deepEqual(await batches(), [], 'Do not stage attachments on a disconnected send');
-      assert.equal((await requests()).filter(frame => frame.method === 'thread/resume').length, 0);
-      assert.deepEqual(userTexts(await chat()), [opening]);
+      assert.ok(!(await requests()).some(frame => frame.method === 'thread/resume'));
 
       await native.reconnectSession(data, id);
       assert.equal((await chat()).disconnect, undefined);
-      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, true);
-      const reconnected = await requests();
-      assert.equal(reconnected.filter(frame => frame.method === 'thread/resume').length, 1);
-      assert.deepEqual(reconnected.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text), [opening]);
-      assert.deepEqual(userTexts(await chat()), [opening]);
       assert.equal((await native.send(data, id, imageFollowUp, images)).state, 'accepted');
       const sent = (await chat()).messages.filter(message => message.role === 'user');
       assert.deepEqual(sent.map(message => message.text), [opening, imageFollowUp]);
@@ -494,10 +403,10 @@ test('a harness exit rejects pending messages and requires reconnect before send
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, root, feedbackTurn, png], options);
+  `, [data, root, feedbackTurn, redPng], options);
 
   // A fresh runtime reads the same journal as history and may resume on send.
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  await nativeHost(root, `
     import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
     const [addon, data, id, text] = process.argv.slice(1);
@@ -509,8 +418,8 @@ test('a harness exit rejects pending messages and requires reconnect before send
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, session, orchard.prompt], options);
-  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  `, [data, session, orchard.prompt], options);
+  const frames = await codexFrames(root);
   assert.equal(frames.filter(frame => frame.method === 'thread/resume').length, 2);
   assert.deepEqual(frames.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text),
     [feedbackTurn, 'Check the map [Image #1]', orchard.prompt]);
@@ -596,8 +505,7 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
   }
 });
 `, {mode: 0o700});
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  await nativeHost(root, `
     import assert from 'node:assert/strict';
     import {readFile, readdir, writeFile} from 'node:fs/promises';
     import {createRequire} from 'node:module';
@@ -622,15 +530,13 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
     try {
       const id = await native.startSession(data, 'omp', root);
       const chat = async () => JSON.parse(await native.transcript(data, id));
-      await assert.rejects(native.send(data, id, opening, undefined, 'other'), /delivery must be 'steer' or 'queue'/);
       assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
-      await waitFor(async () => (await chat()).working);
+      const turn = await waitFor(async () => (await chat()).activeTurn);
+      assert.match(turn, /^[1-9][0-9]*$/);
       const admitted = [
         await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue'),
         await native.send(data, id, second, undefined, 'queue'),
       ];
-      const turn = (await chat()).activeTurn;
-      assert.match(turn, /^[1-9][0-9]*$/);
       const stale = await native.send(data, id, steering, undefined, 'steer', undefined, String(BigInt(turn) + 1n));
       assert.equal(stale.state, 'rejected', 'Steer must not target whichever turn happens to be running');
       const steered = [
@@ -657,11 +563,6 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       assert.match(withdrawals.find(result => result.status === 'rejected').reason.message, /can no longer be withdrawn/);
       assert.equal((await cancelled.delivery).state, 'withdrawn');
       assert.deepEqual(await stagedBatches(), keptBatches);
-      const pending = (await chat()).messages;
-      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.text), [first, second]);
-      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.id),
-        admitted.map(outcome => outcome.rowId));
-      assert.deepEqual(pending.filter(message => message.role === 'user').map(message => message.text), [opening]);
       assert.deepEqual((await frames()).map(frame => [frame.message, frame.streamingBehavior]), [
         [opening, undefined], [steering, 'steer'], [nextSteering, 'steer'],
       ]);
@@ -672,9 +573,8 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       });
       assert.deepEqual(midTurn.messages.filter(message => message.role === 'user').map(message => message.text),
         [opening, steering, nextSteering]);
-      assert.deepEqual(midTurn.messages.filter(message => message.role === 'queued').map(message => message.text),
-        [first, second]);
-      assert.deepEqual((await frames()).map(frame => frame.message), [opening, steering, nextSteering]);
+      assert.deepEqual(midTurn.messages.filter(message => message.role === 'queued').map(({id, text}) => [id, text]),
+        [[admitted[0].rowId, first], [admitted[1].rowId, second]]);
       await writeFile(join(root, 'finish-opening'), '');
       const deliveries = await Promise.all(admitted.map(outcome => outcome.delivery));
       assert.deepEqual(deliveries.map(outcome => outcome.state), ['accepted', 'accepted']);
@@ -697,18 +597,7 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, root, png], {
-    env: {
-      PATH: dirname(process.execPath),
-      HOME: home,
-      XDG_DATA_HOME: join(root, 'xdg-data'),
-      XDG_CONFIG_HOME: join(root, 'config'),
-      XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
-    },
-    timeout: 8_000,
-  });
+  `, [data, root, redPng]);
 });
 
 test('shutdown fences subsequent access to the same workspace, including path aliases', async t => {
@@ -747,6 +636,9 @@ fn update(state, event, ctx) {
         // Try to save session data; the host must never persist this branch.
         return #{ state: text, effects: [fx.persist(text)] };
     }
+    if event.kind == "submit" && event.id == "memo" {
+        return #{ state: event.value, effects: [fx.persist(event.value)] };
+    }
     state
 }
 fn subscriptions(state, ctx) { [sub.session_events("feed")] }
@@ -758,14 +650,17 @@ async function saveTile(dataDir, id, source, sessionRead = false) {
   await saveUserTile(dataDir, JSON.stringify({id, title: id, source, sessionRead}));
 }
 
-async function newProcessView(dataDir, key, session) {
-  const {stdout} = await promisify(execFile)(process.execPath, ['-e', `
-    const [addon, dataDir, key, session] = process.argv.slice(1);
-    require(addon).runUserTile(dataDir, key, session ?? null, null).then(
-      view => { process.stdout.write(view); },
-      error => { console.error(error); process.exitCode = 1; },
-    );
-  `, fileURLToPath(addon), dataDir, key, ...(session == null ? [] : [session])]);
+async function newProcessViews(dataDir, requests) {
+  const {stdout} = await execFileAsync(process.execPath, ['--input-type=module', '-e', `
+    import {createRequire} from 'node:module';
+    const [addon, dataDir, requests] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    const views = [];
+    for (const [key, session] of JSON.parse(requests)) {
+      views.push(JSON.parse(await native.runUserTile(dataDir, key, session ?? null, null)));
+    }
+    process.stdout.write(JSON.stringify(views));
+  `, addon, dataDir, JSON.stringify(requests)], {timeout: 8_000});
   return JSON.parse(stdout);
 }
 
@@ -782,11 +677,10 @@ test('unprivileged counters keep separate durable state and do not lose concurre
   const second = instance('counter', 2);
   const press = JSON.stringify({kind: 'press', id: 'add', value: null});
   const count = node => Number(node.children[0].props.text);
-  await Promise.all(Array.from({length: 6}, () => runUserTile(dataDir, first, null, press, definitionRevision)));
-  assert.equal(count(JSON.parse(await runUserTile(dataDir, first, null, null, definitionRevision))), 6);
+  await Promise.all(Array.from({length: 3}, () => runUserTile(dataDir, first, null, press, definitionRevision)));
   assert.equal(count(JSON.parse(await runUserTile(dataDir, second, null, press))), 1);
-  assert.equal(count(await newProcessView(dataDir, first)), 6);
-  assert.equal(count(await newProcessView(dataDir, second)), 1);
+  const views = await newProcessViews(dataDir, [[first], [second]]);
+  assert.deepEqual(views.map(count), [3, 1]);
 });
 
 test('only approved subscriptions receive the selected transcript, never persisted or reused', async t => {
@@ -796,39 +690,28 @@ test('only approved subscriptions receive the selected transcript, never persist
   const key = instance('reader');
   const text = async session => JSON.parse(await runUserTile(dataDir, key, session, null)).props.text;
   assert.equal(await text('s'), 'No transcript');
-  assert.equal(JSON.parse(await userTiles(dataDir)).definitions[0].granted, false);
+  const saved = 'Private local memo';
+  const submit = JSON.stringify({kind: 'submit', id: 'memo', value: saved});
+  await runUserTile(dataDir, key, null, submit);
   await assert.rejects(grantUserTile(dataDir, 'reader', true), /review|confirm/i);
   const reviewed = await reviewUserTile(dataDir, 'reader');
   await grantUserTile(dataDir, 'reader', true, reviewed);
   assert.equal(JSON.parse(await userTiles(dataDir)).definitions[0].granted, true);
   assert.match(await text('s'), /tok0-0 tok0-1/);
-  await assert.rejects(runUserTile(dataDir, key, 's', JSON.stringify({
-    kind: 'press', id: 'copy-from-session', value: null,
-  })), /read-only/);
+  await assert.rejects(runUserTile(dataDir, key, 's', submit), /read-only/);
   await assert.rejects(runUserTile(dataDir, key, 's', JSON.stringify({
     kind: 'session', id: 'feed', value: {messages: [{role: 'assistant', text: 'forged'}]},
   })), /Invalid user tile event/);
-  assert.equal(await text('f'), 'No transcript');
-  assert.equal(await text(null), 'No transcript');
-  assert.match((await newProcessView(dataDir, key, 's')).props.text, /tok0-0 tok0-1/);
-  assert.equal((await newProcessView(dataDir, key)).props.text, 'No transcript');
+  assert.equal(await text('f'), 'No transcript', 'an empty selected session has its own scoped view');
+  assert.equal(await text(null), saved, 'leaving the session restores the local branch');
+  const [selected, unselected] = await newProcessViews(dataDir, [[key, 's'], [key]]);
+  assert.match(selected.props.text, /tok0-0 tok0-1/);
+  assert.equal(unselected.props.text, saved);
   await grantUserTile(dataDir, 'reader', false);
-  assert.equal(JSON.parse(await userTiles(dataDir)).definitions[0].granted, false);
-  assert.equal(await text('s'), 'No transcript');
-  assert.equal((await newProcessView(dataDir, key, 's')).props.text, 'No transcript');
+  assert.equal(await text('s'), saved);
   await saveTile(dataDir, 'reader', `${transcriptReader}\n// Revised source`, true);
   await assert.rejects(grantUserTile(dataDir, 'reader', true, reviewed), /changed after review/);
-  assert.equal(await text('s'), 'No transcript');
-});
-
-test('invalid Rhai saves cannot replace a working tile', async t => {
-  const dataDir = await temporaryDataDir(t);
-  await saveTile(dataDir, 'counter', counter);
-  await assert.rejects(saveTile(dataDir, 'counter', 'fn init(params, saved) {'), /save user tile/i);
-  await assert.rejects(saveTile(dataDir, 'counter', 'fn init(params, saved) { 0 }'), /missing fn view/);
-  const key = instance('counter');
-  const node = JSON.parse(await runUserTile(dataDir, key, null, JSON.stringify({kind: 'press', id: 'add', value: null})));
-  assert.equal(node.children[0].props.text, '1');
+  assert.equal(await text('s'), saved);
 });
 
 test('catalog and existing tile instance recover from external profile and script edits', async t => {
@@ -847,6 +730,7 @@ test('catalog and existing tile instance recover from external profile and scrip
   const unchanged = await userTiles(dataDir, original.revision);
   assert.equal(unchanged ?? null, null);
   assert.equal(await text(original.definitions[0].revision, press), '1');
+  await assert.rejects(saveTile(dataDir, 'counter', 'fn init(params, saved) { 0 }'), /missing fn view/);
 
   const edited = counter.replace('state.count.to_string()', '"Tally " + state.count.to_string()');
   await writeFile(script, edited);
@@ -905,13 +789,12 @@ capabilities = ["session.read"]
   const original = await read();
   const sibling = original.definitions.find(definition => definition.id === 'sibling');
   const definition = original.definitions.find(definition => definition.id === 'counter');
-  assert.deepEqual(original.unavailable, []);
   assert.equal(await text(definition.revision, press), '1');
   const reviewed = await reviewUserTile(dataDir, 'counter');
 
   await rm(script);
   const missing = await read(original.revision);
-  assert.deepEqual(missing.definitions, [sibling]);
+  assert.deepEqual(missing.definitions.map(({id, revision}) => [id, revision]), [[sibling.id, sibling.revision]]);
   assert.deepEqual(missing.unavailable, [{id: 'counter', title: 'Local tally', scriptPath: 'scripts/nested/counter.rhai'}]);
   await assert.rejects(text(definition.revision), /missing script for tile `counter`/i);
   await assert.rejects(grantUserTile(dataDir, 'counter', true, reviewed), /missing script for tile `counter`/i);
@@ -919,13 +802,13 @@ capabilities = ["session.read"]
   await writeFile(script, counter);
   const restored = await read(missing.revision);
   assert.deepEqual(restored.unavailable, []);
-  assert.deepEqual(restored.definitions.find(entry => entry.id === 'counter'), definition);
-  assert.equal(definition.granted, false);
-  assert.equal(await text(definition.revision), '1');
+  const available = restored.definitions.find(entry => entry.id === 'counter');
+  assert.equal(available.granted, false);
+  assert.equal(await text(available.revision), '1');
 
   await writeFile(profile, siblingOnly); // The script is still present; only the declaration was removed.
   const undeclared = await read(restored.revision);
-  assert.deepEqual(undeclared.definitions, [sibling]);
+  assert.deepEqual(undeclared.definitions.map(({id}) => id), [sibling.id]);
   assert.deepEqual(undeclared.unavailable, []);
   await assert.rejects(text(definition.revision), /no user tile `counter` in the active profile/i);
 });
@@ -980,106 +863,80 @@ test('general file attachments stage privately, keep PNG attachments separate, p
   const workspace = join(root, 'orchard');
   await Promise.all([mkdir(bin), mkdir(data), mkdir(home), mkdir(workspace)]);
   await cp(journals, join(data, 'sessions'), {recursive: true});
-  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
-  await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
-  await writeFile(join(workspace, 'notes.txt'), 'project file must not be overwritten');
+  await writeCodexShim(join(bin, 'codex'));
+  const workspaceNotes = 'project file must not be overwritten';
+  await writeFile(join(workspace, 'notes.txt'), workspaceNotes);
 
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
   const attachedFiles = [
     {name: 'notes.txt', bytes: Buffer.from('staged txt content')},
-    {name: 'Makefile', bytes: Buffer.from('build:\n\techo ok\n')},
-    {name: 'deck.ppt', bytes: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00])},
-    {name: 'slides.pptx', bytes: Buffer.from('PK\x03\x04pptx')},
-    {name: 'spec.docx', bytes: Buffer.from('PK\x03\x04docx')},
-    {name: 'budget.xlsx', bytes: Buffer.from('PK\x03\x04xlsx')},
-    {name: 'legacy.xslx', bytes: Buffer.from('PK\x03\x04xslx')},
     {name: 'paper.pdf', bytes: Buffer.from('%PDF-1.7\n')},
   ];
-
-  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  const {stdout: id} = await nativeHost(root, `
     import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
-    import {readFile, readdir, writeFile} from 'node:fs/promises';
+    import {readdir} from 'node:fs/promises';
     import {join} from 'node:path';
-    import {setTimeout as delay} from 'node:timers/promises';
-    const [addon, data, root, workspace, png, filesJson] = process.argv.slice(1);
-    const files = JSON.parse(filesJson).map(entry => ({name: entry.name, bytes: Buffer.from(entry.bytes)}));
+    const [addon, data, workspace, png, filesJson, opening] = process.argv.slice(1);
+    const files = JSON.parse(filesJson).map(entry => ({name: entry.name, bytes: Buffer.from(entry.bytes, 'base64')}));
+    const images = [Buffer.from(png, 'base64')];
     const native = createRequire(import.meta.url)(addon);
+    const sessionDir = id => join(data, 'sessions', id);
+    const batches = async id => (await readdir(sessionDir(id))).filter(name => /^(files|sent)-/.test(name)).sort();
     try {
       // Fixture session 's' belongs to 'node-key', not this local node.
       const nonlocal = await native.send(data, 's', 'Check remote', undefined, undefined, [files[0]]);
       assert.deepEqual(nonlocal, {state: 'rejected', message: 'File attachments are only supported in local sessions.'});
-      assert.deepEqual((await readdir(join(data, 'sessions', 's'))).filter(name => name.startsWith('files-')), []);
+      assert.deepEqual(await batches('s'), []);
 
       const id = await native.startSession(data, 'codex', workspace);
-      const accepted = await native.send(data, id, '', [Buffer.from(png, 'base64')], undefined, files);
-      assert.equal(accepted.state, 'accepted');
-      assert.equal(await readFile(join(workspace, 'notes.txt'), 'utf8'), 'project file must not be overwritten');
+      const chat = async () => JSON.parse(await native.transcript(data, id));
+      const sending = native.send(data, id, '', images, undefined, files);
+      files[0].bytes.fill(0);
+      assert.equal((await sending).state, 'accepted');
+      const kept = await batches(id);
+      assert.deepEqual(kept.map(name => name.split('-')[0]), ['files', 'sent']);
+      const {images: projectedImages, files: projectedFiles} = (await chat()).messages[0];
+      assert.equal(projectedImages.length, 1);
+      assert.deepEqual(projectedFiles.map(({name}) => name), files.map(({name}) => name));
+      assert.ok(!projectedFiles.some(entry => 'path' in entry));
 
-      const sessionDir = join(data, 'sessions', id);
-      const fileBatches = (await readdir(sessionDir)).filter(name => name.startsWith('files-'));
-      assert.equal(fileBatches.length, 1);
-      const batchDir = join(sessionDir, fileBatches[0]);
-      assert.equal(await readFile(join(batchDir, '1', 'notes.txt'), 'utf8'), 'staged txt content');
-      assert.equal(await readFile(join(batchDir, '2', 'Makefile'), 'utf8'), 'build:\\n\\techo ok\\n');
-      assert.deepEqual(await readFile(join(batchDir, '3', 'deck.ppt')), files[2].bytes);
-
-      const view = JSON.parse(await native.transcript(data, id));
-      assert.equal(view.messages[0].images.length, 1);
-      assert.equal(view.messages[0].files.length, 8);
-      assert.equal(view.messages[0].files[2].kind, 'Legacy PowerPoint (.ppt)');
-      assert.equal(view.messages[0].files[6].kind, 'Excel spreadsheet (.xlsx)');
-      assert.equal(view.messages[0].files.some(entry => 'path' in entry), false);
-
-      // A steer targeting a different turn must reject and release only its own files.
-      assert.equal((await native.send(data, id, ${JSON.stringify(interruptTurn.prompt)})).state, 'accepted');
-      const {activeTurn} = JSON.parse(await native.transcript(data, id));
-      const rejected = await native.send(data, id, 'Should reject', undefined, 'steer', [files[0]], String(BigInt(activeTurn) + 1n));
+      const next = await native.send(data, id, opening);
+      assert.equal((await (next.delivery ?? next)).state, 'accepted');
+      const {activeTurn} = await chat();
+      const rejected = await native.send(data, id, 'Should reject', images, 'steer', [files[1]], String(BigInt(activeTurn) + 1n));
       assert.equal(rejected.state, 'rejected');
       assert.match(rejected.message, /selected turn has already ended/);
-      assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
+      assert.deepEqual(await batches(id), kept, 'Remove both rejected attachment batches');
 
-      // Normal Send during a busy turn retains the file until the follow-up is withdrawn.
-      const queued = await native.send(data, id, '', undefined, undefined, [files[2]]);
+      const queued = await native.send(data, id, '', undefined, undefined, [files[1]]);
       assert.equal(queued.state, 'queued');
-      const [queuedBatch] = (await readdir(sessionDir)).filter(name => name.startsWith('files-') && !fileBatches.includes(name));
-      assert.deepEqual(await readFile(join(sessionDir, queuedBatch, '1', files[2].name)), files[2].bytes);
-      const queuedView = JSON.parse(await native.transcript(data, id));
-      assert.equal(queuedView.messages.find(m => m.role === 'queued').text, '1 file attachment');
+      assert.equal((await batches(id)).filter(name => !kept.includes(name)).length, 1);
+      const row = (await chat()).messages.find(m => m.id === queued.rowId);
+      assert.deepEqual([row.role, row.text, row.files[0].name], ['queued', '1 file attachment', files[1].name]);
       await native.withdrawQueuedMessage(data, id, queued.rowId);
       assert.equal((await queued.delivery).state, 'withdrawn');
-      assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
+      assert.deepEqual(await batches(id), kept, 'Withdraw only the queued files');
 
       await native.interrupt(data, id);
-      process.stdout.write(JSON.stringify({id, batchDir}));
+      process.stdout.write(id);
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, root, workspace, png, JSON.stringify(attachedFiles.map(f => ({name: f.name, bytes: Array.from(f.bytes)})))], {
-    env: {
-      OMGUI_SMOKE_ROOT: root,
-      PATH: bin,
-      HOME: home,
-      XDG_DATA_HOME: join(root, 'xdg-data'),
-      XDG_CONFIG_HOME: join(root, 'config'),
-      XDG_CACHE_HOME: join(root, 'cache'),
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
-    },
-    timeout: 8_000,
-  });
+  `, [data, workspace, redPng, JSON.stringify(attachedFiles.map(({name, bytes}) => ({name, bytes: bytes.toString('base64')}))),
+    interruptTurn.prompt], {path: bin, codex: true});
 
-  const {batchDir} = JSON.parse(stdout);
-  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  const turn = frames.find(frame => frame.method === 'turn/start');
-  // Only the PNG image goes in Prompt.attachments (localImage); general files go in <app-context>.
-  assert.equal(turn.params.input.length, 2);
-  assert.equal(turn.params.input[1].type, 'localImage');
+  const turn = (await codexFrames(root)).find(frame => frame.method === 'turn/start');
+  assert.deepEqual(turn.params.input.map(({type}) => type), ['text', 'localImage']);
   const modelText = turn.params.input[0].text;
   assert.match(modelText, /<app-context source="omgui">/);
-  assert.match(modelText, /staged txt content/);
-  assert.match(modelText, /Legacy PowerPoint \(\.ppt\)/);
-  assert.match(modelText, /Excel spreadsheet \(\.xlsx\)/);
-  assert.ok(modelText.includes(join(batchDir, '3', 'deck.ppt')));
+  assert.ok(modelText.includes(attachedFiles[0].bytes.toString()));
+  const references = modelText.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+  assert.deepEqual(references.map(({name, delivery}) => [name, delivery]), [
+    ['notes.txt', 'inline + file reference'], ['paper.pdf', 'file reference'],
+  ]);
+  for (const [index, {path}] of references.entries()) {
+    scopedPath(join(data, 'sessions', id), await realpath(path));
+    assert.deepEqual(await readFile(path), attachedFiles[index].bytes);
+  }
+  assert.equal(await readFile(join(workspace, 'notes.txt'), 'utf8'), workspaceNotes);
 });

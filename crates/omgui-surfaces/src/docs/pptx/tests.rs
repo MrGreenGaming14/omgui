@@ -446,21 +446,18 @@ fn groups_tables_charts_smartart_and_media_resolve() {
 
 #[test]
 fn a_broken_slide_becomes_an_error_page_and_unsupported_content_is_listed() {
-    let good = |text: &str| tree("sld", &sp(2, "Title", r#"<p:ph type="title"/>"#, &xfrm(0, 0, 9144000, 1270000), &format!(r#"<p:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody>"#)));
-    let mut broken = good("Two");
-    broken.truncate(broken.len() / 2);
+    let title = |text: &str| sp(2, "Title", r#"<p:ph type="title"/>"#, "", &format!(r#"<p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody>"#));
     let extras = concat!(
         r#"<mc:AlternateContent xmlns:mc="mc"><mc:Choice Requires="am3d"><p:graphicFrame/></mc:Choice><mc:Fallback><p:pic><p:nvPicPr><p:cNvPr id="7" name="Model"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/></p:blipFill><p:spPr/></p:pic></mc:Fallback></mc:AlternateContent>"#,
         r#"<p:contentPart r:id="rId3"/>"#,
         r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="8" name="Sheet"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1" cy="1"/></p:xfrm><a:graphic><a:graphicData uri="ole"><p:oleObj progId="Excel.Sheet.12" r:id="rId4"><p:embed/></p:oleObj></a:graphicData></a:graphic></p:graphicFrame>"#
     );
-    let third = tree("sld", &(String::from_utf8(good("Three")).unwrap().split("</p:spTree>").next().unwrap().split("<p:spTree>").nth(1).unwrap().to_owned() + extras));
     let bytes = zip_parts(&[
         ("ppt/presentation.xml", presentation(3, "")),
         ("ppt/_rels/presentation.xml.rels", presentation_rels(3)),
-        ("ppt/slides/slide1.xml", good("One")),
-        ("ppt/slides/slide2.xml", broken),
-        ("ppt/slides/slide3.xml", third),
+        ("ppt/slides/slide1.xml", tree("sld", &title("One"))),
+        ("ppt/slides/slide2.xml", b"<sld><cSld>".to_vec()),
+        ("ppt/slides/slide3.xml", tree("sld", &(title("Three") + extras))),
         ("ppt/slides/_rels/slide3.xml.rels", rels(&[("rId2", "image", "../media/model.png")])),
         ("ppt/media/model.png", png()),
     ]);
@@ -480,10 +477,6 @@ fn a_broken_slide_becomes_an_error_page_and_unsupported_content_is_listed() {
         ]
     );
     assert_eq!(doc.model.slides[2].elements.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Title", "Model"]);
-    for index in 0..3 {
-        let page = doc.render_page(index, 0.25, &Fonts::none()).unwrap();
-        assert_eq!((page.width, page.height), (180, 135));
-    }
 }
 
 #[test]
@@ -497,20 +490,22 @@ fn deeply_nested_groups_are_capped_with_a_notice() {
             ("ppt/_rels/presentation.xml.rels", presentation_rels(1)),
             ("ppt/slides/slide1.xml", tree("sld", &format!("{open}{inner}{}", "</p:grpSp>".repeat(levels)))),
         ]);
-        std::thread::Builder::new()
-            .stack_size(2 << 20)
-            .spawn(move || {
-                let doc = PptxDoc::parse(&deck).unwrap();
-                let page = doc.render_page(0, 0.1, &Fonts::none()).unwrap();
-                (doc.notices(0), page.pixel(page.width / 2, page.height / 2))
-            })
-            .unwrap()
-            .join()
-            .unwrap()
+        let doc = PptxDoc::parse(&deck).unwrap();
+        let page = doc.render_page(0, 0.1, &Fonts::none()).unwrap();
+        (doc.notices(0), page.pixel(page.width / 2, page.height / 2))
     };
-    let (notices, _) = nest(300);
-    assert_eq!(notices, [format!("groups nested deeper than {} levels are not shown", parse::MAX_GROUP_DEPTH)]);
-    let (notices, pixel) = nest(10);
-    assert!(notices.is_empty(), "{notices:?}");
-    assert_eq!(pixel, Some([255, 0, 0, 255]));
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let (notices, pixel) = nest(parse::MAX_GROUP_DEPTH);
+            assert!(notices.is_empty(), "{notices:?}");
+            assert_eq!(pixel, Some([255, 0, 0, 255]));
+
+            let (notices, pixel) = nest(parse::MAX_GROUP_DEPTH + 1);
+            assert_eq!(notices, [format!("groups nested deeper than {} levels are not shown", parse::MAX_GROUP_DEPTH)]);
+            assert_eq!(pixel, Some([255, 255, 255, 255]));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

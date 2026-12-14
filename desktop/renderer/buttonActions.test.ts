@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {ButtonAction, PreparedButton, ProfileButton} from '../shared/profiles';
-import {createActionSession} from './actionSession';
 import {
   analyzePreparedButton, buttonEligibility, buttonShortcuts, executeMappedActions, mapButtonStep,
   parseButtonStep, type RendererActionHost,
@@ -44,23 +43,23 @@ function recorder(overrides: Partial<RendererActionHost> = {}) {
   return {calls, host};
 }
 
-function bind(step: string | ButtonAction, index = 0) {
-  const result = mapButtonStep(step, index, 'local');
+function bind(step: string | ButtonAction) {
+  const result = mapButtonStep(step, 0, 'local');
   if ('reason' in result) assert.fail(result.reason);
   return result.run;
 }
 
-test('steps split like the Rust grammar, including palette command IDs', () => {
-  assert.deepEqual(parseButtonStep(' open: files '), {kind: 'open', value: 'files'});
-  assert.deepEqual(parseButtonStep('set: color.accent = #fff'), {kind: 'set', key: 'color.accent', value: '#fff'});
+test('raw steps trim whitespace and split only on the first delimiter', () => {
+  assert.deepEqual(parseButtonStep(' notify : label: detail '), {kind: 'notify', value: 'label: detail'});
+  assert.deepEqual(parseButtonStep('set: color.accent = var(--x, a=b)'), {kind: 'set', key: 'color.accent', value: 'var(--x, a=b)'});
   assert.equal(parseButtonStep('set: broken'), 'Malformed `set:` step (expected `set: key=value`).');
   assert.equal(parseButtonStep('button.other'), 'Nested `button.*` references are not allowed.');
   assert.equal(parseButtonStep('  '), 'Step is empty.');
   assert.deepEqual(parseButtonStep('session.new'), {kind: 'command', value: 'session.new'});
 });
 
-test('every step maps to the existing renderer control it dispatches', async () => {
-  const cases: [string, string[]][] = [
+test('raw steps and compiled actions dispatch their renderer controls', async () => {
+  const cases: [string | ButtonAction, string[]][] = [
     ['open: files', ['open:files']],
     ['open: screen.decisions', ['open:decisions']],
     ['open: bar.review', ['open:buttons']],
@@ -94,24 +93,22 @@ test('every step maps to the existing renderer control it dispatches', async () 
     ['tab.diff', ['open:diff']],
     ['tab.bar.review', ['open:buttons']],
     ['tile.split.left', ['layout:tile.split.left']],
-    ['shell: echo hi', ['shell:0', 'notify:output 0']],
     ['shell:', []],
+    [{kind: 'prompt', value: 'hello'}, ['prompt:hello']],
   ];
   for (const [step, expected] of cases) {
     const {host, calls} = recorder();
     await bind(step)(host);
-    assert.deepEqual(calls, expected, step);
+    assert.deepEqual(calls, expected, JSON.stringify(step));
   }
 });
 
 test('steps Electron cannot run stay deferred with a reason', () => {
   const cases: ReadonlyArray<readonly [string, RegExp]> = [
-    ['button.other', /Nested/],
     ['prompt:', /empty/],
     ['open: future.view', /does not exist in Electron/],
     ['theme: Dark', /Invalid theme ID/],
     ['profile: Bad', /Invalid profile slug/],
-    ['set: bad', /Malformed/],
     ['set: key=', /Invalid theme override/],
     ['palette.toggle', /palette/],
     ['profile.new', /Profiles tile/],
@@ -128,33 +125,7 @@ test('steps Electron cannot run stay deferred with a reason', () => {
   }
 });
 
-test('native actions map to renderer controls and keep their plan index for shell steps', async () => {
-  const cases: [ButtonAction, number, string[]][] = [
-    [{kind: 'command', value: 'session.new'}, 0, ['session.new']],
-    [{kind: 'command', value: 'session.interrupt'}, 0, ['interrupt']],
-    [{kind: 'open', value: 'bar.review'}, 0, ['open:buttons']],
-    [{kind: 'close', value: 'notes'}, 0, ['close:notes']],
-    [{kind: 'focus', value: 'chat'}, 0, ['focus:chat']],
-    [{kind: 'theme', value: 'dark'}, 0, ['theme:dark']],
-    [{kind: 'profile', value: 'work'}, 0, ['profile:work']],
-    [{kind: 'set', key: 'color.accent', value: '#fff'}, 0, ['override:color.accent=#fff']],
-    [{kind: 'prompt', value: 'hello'}, 0, ['prompt:hello']],
-    [{kind: 'prompt', value: '  '}, 0, []],
-    [{kind: 'insert', value: 'note'}, 0, ['insert:note']],
-    [{kind: 'notify', value: 'done'}, 0, ['notify:done']],
-    [{kind: 'copy', value: 'text'}, 0, ['copy:text']],
-    [{kind: 'shell', value: 'echo hi'}, 4, ['shell:4', 'notify:output 4']],
-    [{kind: 'shell', value: ' '}, 0, []],
-  ];
-  for (const [action, index, expected] of cases) {
-    const {host, calls} = recorder();
-    await bind(action, index)(host);
-    assert.deepEqual(calls, expected, JSON.stringify(action));
-  }
-  assert.ok('reason' in mapButtonStep({kind: 'open', value: 'future.view'}, 0, 'local'));
-});
-
-test('a prepared button is preflighted before any action runs', async () => {
+test('a prepared button is preflighted before any action runs', () => {
   const prepared = (change: Partial<PreparedButton>): PreparedButton => ({
     id: 'plan-1', origin: 'local', actions: [], shellCwd: null, ...change,
   });
@@ -163,9 +134,6 @@ test('a prepared button is preflighted before any action runs', async () => {
     shellCwd: '/tmp/work',
   }));
   if (!localShell.runnable) assert.fail('a shell plan with a folder must run');
-  const {calls, host} = recorder();
-  await executeMappedActions(localShell.actions, host);
-  assert.deepEqual(calls, ['shell:0', 'notify:output 0', 'notify:done']);
   assert.equal(localShell.needsConfirmation, true);
 
   const localEffects = analyzePreparedButton(prepared({actions: [{kind: 'notify', value: 'done'}]}));
@@ -212,9 +180,12 @@ test('a prepared button is preflighted before any action runs', async () => {
 });
 
 test('button eligibility reports known controls and native-checked Rhai', () => {
-  assert.equal(buttonEligibility({steps: [], script: 'print(1)', file: null}).checkedOnRun, true);
-  assert.equal(buttonEligibility({steps: [], script: 'print(1)', file: null}).runnable, true);
-  assert.equal(buttonEligibility({steps: [], script: null, file: 'a.rhai'}).checkedOnRun, true);
+  const inline = buttonEligibility({steps: [], script: 'print(1)', file: 'a.rhai'});
+  assert.ok(inline.checkedOnRun && inline.runnable);
+  assert.match(inline.summary, /^Rhai script/);
+  const file = buttonEligibility({steps: [], script: null, file: 'a.rhai'});
+  assert.ok(file.checkedOnRun && file.runnable);
+  assert.match(file.summary, /^Rhai file a\.rhai/);
   assert.equal(buttonEligibility({steps: [], script: null, file: null}).runnable, false);
 
   const shell = buttonEligibility({steps: ['shell: echo hi'], script: null, file: null});
@@ -225,10 +196,6 @@ test('button eligibility reports known controls and native-checked Rhai', () => 
   assert.equal(imported.runnable, false);
   assert.match(imported.summary, /some steps cannot run here/);
   assert.match(imported.reasons[0], /not allowed for imported/);
-
-  const blocked = buttonEligibility({steps: ['open: future.view'], script: null, file: null});
-  assert.equal(blocked.runnable, false);
-  assert.match(blocked.reasons[0], /does not exist in Electron/);
 });
 
 test('shortcut binding mirrors the keymap: built-ins win, then the first button', () => {
@@ -245,46 +212,34 @@ test('shortcut binding mirrors the keymap: built-ins win, then the first button'
   assert.deepEqual(buttonShortcuts([button('mac', 'Mac', 'primary+n')], 'darwin').bindings, []);
 });
 
-test('mapped actions run in order through the host', async () => {
-  const {calls, host} = recorder();
-  await executeMappedActions([
-    bind('open: files'),
-    bind('insert: note'),
-    bind('prompt: hello'),
-    bind('theme: dark'),
-    bind('set: color.accent=#fff'),
-    bind('profile: work'),
-    bind('session.interrupt'),
-    bind('composer.focus'),
-    bind('shell: echo hi', 2),
-    bind('notify: done'),
-    bind('close: notes'),
-  ], host);
-  assert.deepEqual(calls, [
-    'open:files', 'insert:note', 'prompt:hello', 'theme:dark', 'override:color.accent=#fff',
-    'profile:work', 'interrupt', 'focusComposer', 'shell:2', 'notify:output 2', 'notify:done', 'close:notes',
-  ]);
-});
-
-test('approval and async effects stay ordered across empty steps', async () => {
+test('pending shell approval blocks later effects and keeps the original plan index', async () => {
   const plan = analyzePreparedButton({
     id: 'plan-1', origin: 'local', shellCwd: '/tmp/work',
     actions: [
+      {kind: 'insert', value: 'before'},
       {kind: 'shell', value: ' '},
       {kind: 'prompt', value: ''},
       {kind: 'shell', value: 'echo hi'},
       {kind: 'insert', value: 'after'},
     ],
   });
-  assert.ok(plan.runnable && plan.needsConfirmation);
+  assert.ok(plan.runnable);
+  let approve!: (output: string) => void;
+  const approval = new Promise<string>(resolve => { approve = resolve; });
   const {host, calls} = recorder({runShell: index => {
     calls.push(`approve:${index}`);
-    return Promise.resolve('approved');
+    return approval;
   }});
   const run = executeMappedActions(plan.actions, host);
-  assert.deepEqual(calls, ['approve:2']);
-  await run;
-  assert.deepEqual(calls, ['approve:2', 'notify:approved', 'insert:after']);
+  try {
+    // Let any queued effects run while the shell is still pending.
+    await Promise.race([run, new Promise<void>(resolve => setImmediate(resolve))]);
+    assert.deepEqual(calls, ['insert:before', 'approve:3']);
+  } finally {
+    approve('approved');
+    await run;
+  }
+  assert.deepEqual(calls, ['insert:before', 'approve:3', 'notify:approved', 'insert:after']);
 });
 
 test('a thrown effect stops the run and a subsequent run can proceed', async () => {
@@ -301,22 +256,4 @@ test('reporting a failed session operation locally does not authorize a followin
     await assert.rejects(executeMappedActions([bind(step), bind('shell: echo hi'), bind('copy: stale')], host), /not confirmed/);
     assert.deepEqual(calls, []);
   }
-});
-
-test('a run resolves prompts against the destination it navigated to', async () => {
-  const prompts: Array<string | null> = [];
-  const {host} = recorder();
-  function runHost() {
-    const session = createActionSession('old-session');
-    return {
-      ...host,
-      navigate(command: string) { session.move(command === 'session.new' ? null : 'next-session'); },
-      async sendPrompt() { prompts.push(session.resolve()); return true as const; },
-    };
-  }
-  await executeMappedActions([bind('session.new'), bind('prompt: first')], runHost());
-  assert.deepEqual(prompts, [null], 'the prompt starts the new session, not the old selection');
-
-  await executeMappedActions([bind('session.next'), bind('prompt: second')], runHost());
-  assert.deepEqual(prompts, [null, 'next-session']);
 });

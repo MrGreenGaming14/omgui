@@ -196,7 +196,7 @@
     "id": "omgui-surfaces:pptx_reference",
     "covers": "PPTX corpus rendering, damaged slides, visual tolerances and large-deck first-slide latency.",
     "inputs": ["crates/omgui-surfaces/tests/fixtures/pptx/"],
-    "requires": "Optional soffice on PATH for reference comparisons; optional PPTX_LARGE deck for timing."
+    "requires": "The ignored comparison requires soffice on PATH. The ignored timing test requires a PPTX_LARGE deck."
   },
   {
     "id": "omgui-theme:recipes",
@@ -207,9 +207,13 @@
     "covers": "Independent theme hosts and standalone edits without overwriting source profiles."
   },
   {
-    "id": "omgui-theme:theme_files",
-    "covers": "Built-in and user themes, overrides, typography, assets, path safety and documented keys.",
+    "id": "omgui-theme:theme_docs",
+    "covers": "The handbook key index and loading the worked example as a user theme.",
     "inputs": ["docs/themes.md"]
+  },
+  {
+    "id": "omgui-theme:theme_files",
+    "covers": "Built-in and user themes, overrides, typography, assets and path safety."
   },
   {
     "id": "omgui-tile-api:conformance",

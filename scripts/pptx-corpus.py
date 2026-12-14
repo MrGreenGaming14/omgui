@@ -6,7 +6,7 @@ Usage:  /tmp/pptx-venv/bin/python scripts/pptx-corpus.py [OUT_DIR]
             writes the committed fixtures (default crates/omgui-surfaces/tests/fixtures/pptx)
         /tmp/pptx-venv/bin/python scripts/pptx-corpus.py --large [PATH]
             writes a 200-slide ~100 MB deck (default /tmp/pptx-large.pptx); never commit it,
-            run the timing test with PPTX_LARGE=PATH.
+            run with PPTX_LARGE=PATH cargo test -p omgui-surfaces --test pptx_reference large_deck_first_slide_is_fast -- --ignored --nocapture
 
 Every deck is built from python-pptx's default template plus content drawn here, so the corpus
 is free to redistribute. Output is deterministic (fixed seeds, fixed zip timestamps).

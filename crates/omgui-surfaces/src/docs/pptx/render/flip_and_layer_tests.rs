@@ -118,11 +118,18 @@ fn translucency_and_reveal_layers_cover_only_the_element() {
     let children = vec![shape(2, xf(10.0, 10.0, 40.0, 40.0), Fill::Solid(RED), None), shape(3, xf(30.0, 10.0, 40.0, 40.0), Fill::Solid(RED), None)];
     let faded = |id: u32| if id == 1 { ShapeState { opacity: 0.5, ..ShapeState::default() } } else { ShapeState::default() };
     let page = render(vec![group(1, xf(10.0, 10.0, 60.0, 40.0), children)], &faded);
-    assert_eq!(page.pixel(20, 30), page.pixel(40, 30));
-    assert!(page.pixel(40, 30).unwrap()[1] > 100);
+    let single = page.pixel(20, 30).unwrap();
+    let overlap = page.pixel(40, 30).unwrap();
+    let assert_half_red = |[r, g, b, a]: [u8; 4]| {
+        assert!(r == 255 && (120..=135).contains(&g) && g == b && a == 255, "{:?}", [r, g, b, a]);
+    };
+    assert_half_red(single);
+    assert_eq!(overlap, single);
+    assert_eq!(page.pixel(5, 30), Some(WHITE.0));
     // A reveal on an offset, translucent shape clips in the layer's own coordinates.
     let wipe = |_: u32| ShapeState { opacity: 0.5, reveal: Some(Reveal { progress: 0.5, from: (-1.0, 0.0) }), ..ShapeState::default() };
     let page = render(vec![shape(1, xf(120.0, 50.0, 40.0, 40.0), Fill::Solid(RED), None)], &wipe);
     let (shown, hidden) = (page.pixel(125, 70).unwrap(), page.pixel(155, 70).unwrap());
-    assert!(shown[1] < 200 && hidden == [255; 4], "{shown:?} {hidden:?}");
+    assert_half_red(shown);
+    assert_eq!(hidden, WHITE.0);
 }

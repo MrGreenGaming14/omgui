@@ -830,7 +830,7 @@ Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`,
 
 Alpha: `alpha.muted`, `alpha.disabled`, `alpha.tint`, `alpha.hover`.
 
-Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.scrollbar.width`, `layout.todos.height`.
+Layout: `layout.composer.width`, `layout.nav.width`, `layout.activity.width`, `layout.activity.icon.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.tile.bar.height`, `layout.scrollbar.width`, `layout.todos.height`.
 Window: `window.opacity`, `window.backdrop`, `window.caption.bg`, `window.caption.fg`, `window.border`, `window.glass`, `window.plain`.
 
 Ground (aliases `ground.*` accepted per key): `window.ground.image`, `window.ground.fit`, `window.ground.align`, `window.ground.opacity`, `window.ground.tint`, `window.ground.attach`, `window.ground.min_contrast`, `window.ground.gradient.angle`, `window.ground.gradient.stops`, `window.ground.pattern.kind`, `window.ground.pattern.color`, `window.ground.pattern.spacing`, `window.ground.pattern.size`, `window.ground.pattern.seed`.
@@ -841,7 +841,7 @@ Motion: `motion.shimmer.cycle`, `motion.shimmer.band`, `motion.spinner.turns`, `
 
 Recipes: `style.button.primary`, `style.button.accent`, `style.button.danger`, `style.button.secondary`, `style.button.ghost`, `style.button.row`, `style.button.tab`, `style.button.flat`, `style.container.ground`, `style.container.side`, `style.container.card`, `style.container.attention`, `style.container.raised`, `style.container.popup`, `style.container.tooltip`, `style.container.well`, `style.container.error`, `style.container.badge`, `style.container.scrim`, `style.input.field`, `style.input.bare`, `style.editor.field`, `style.editor.bare`, `style.pick.field`, `style.check.box`, `style.slider.rail`, `style.slider.handle`, `style.scrollbar.scroller`, `style.scrollbar.rail`, `style.progress.track`, `style.progress.fill`, `style.meter.track`, `style.meter.fill`, `style.meter.warn`, `style.meter.danger`.
 
-Component-specific recipes: `style.button.new_session`, `style.tile.tab`, `style.sidebar.list`, `style.container.composer`, `style.container.warning`.
+Component-specific recipes: `style.button.new_session`, `style.button.activity`, `style.tile.tab`, `style.sidebar.list`, `style.container.activity`, `style.container.composer`, `style.container.warning`.
 
 Recipe states: `base`, `hover`, `pressed`, `selected`, `selected_hover`, `disabled`, `focused`.
 

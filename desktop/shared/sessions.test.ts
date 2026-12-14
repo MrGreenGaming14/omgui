@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   parseSessionExportExtension,
-  parseSessionExportFormat,
   parseSessionImportResult,
   sessionsRequests,
 } from './sessions';
@@ -14,15 +13,12 @@ test('session transfer request parsers validate format, session ID and arity', (
   assert.deepEqual(sessionsRequests.exportSession.parse(['s-1', 'native']), ['s-1', 'native']);
   assert.deepEqual(sessionsRequests.exportSession.parse(['s-1', 'xml']), ['s-1', 'xml']);
   assert.throws(() => sessionsRequests.exportSession.parse(['../s-1', 'native']), /Invalid session ID/);
-  assert.throws(() => sessionsRequests.exportSession.parse(['s-1', 'html']), /Invalid session export format/);
+  // JSON is a possible output extension, not a renderer-supplied export format.
+  assert.throws(() => sessionsRequests.exportSession.parse(['s-1', 'json']), /Invalid session export format/);
   assert.throws(() => sessionsRequests.exportSession.parse(['s-1', 'native', '/tmp/out.jsonl']), /expects 2 arguments/);
 });
 
-test('session transfer response parsers validate extensions, formats and imported IDs', () => {
-  assert.equal(parseSessionExportFormat('native'), 'native');
-  assert.equal(parseSessionExportFormat('xml'), 'xml');
-  assert.throws(() => parseSessionExportFormat('json'), /Invalid session export format/);
-
+test('session transfer responses use file extensions and local imported IDs', () => {
   for (const ext of ['jsonl', 'json', 'xml']) {
     assert.equal(parseSessionExportExtension(ext), ext);
   }

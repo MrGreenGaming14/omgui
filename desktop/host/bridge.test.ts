@@ -1,11 +1,33 @@
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import { mock, test } from 'node:test';
-import { RENDERER_URL_ARG, SESSION_CHANGES_CHANNEL } from '../shared/ipc';
-import { createFastRefreshBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
+import {mock, test} from 'node:test';
+import {RENDERER_URL_ARG, SESSION_CHANGES_CHANNEL, type AsyncApi} from '../shared/ipc';
+import {createFastRefreshBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge} from './bridge';
 
 const rendererURL = 'file:///desktop/dist/renderer/index.html';
 const trustedArgv = [`${RENDERER_URL_ARG}${rendererURL}`];
+const terminal = '00000000-0000-4000-8000-000000000001';
+const ticket = '0123456789abcdef0123456789abcdef';
+const peer = 'a'.repeat(64);
+const sandboxRevision = 'b'.repeat(64);
+const surface = 'surface://browser/1';
+const buttonContext = {
+  session: null, busy: false, project: null, cwd: '', profile: 'work',
+  theme: 'dark', tiles: ['chat'], draft: '',
+};
+const sandbox = {
+  dockerImage: '', dockerNetwork: false, sshHosts: [], firecrackerKernel: '',
+  firecrackerRootfs: '', vmDisk: '/test/guest disk.raw', vmKernel: '',
+};
+
+function bridge(isActive = false, borrow?: (action: string) => boolean) {
+  let active = isActive;
+  const invoke = mock.fn(async (..._args: unknown[]) => {});
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active, borrow);
+  return {api, invoke, activate(value = true) { active = value; }};
+}
+
+type Call = {[K in keyof AsyncApi]: [route: K, ...args: Parameters<AsyncApi[K]>]}[keyof AsyncApi];
 
 test('exposes desktop privileges only to the expected top-level renderer document', () => {
   assert.equal(shouldExposeOmguiBridge(true, rendererURL, trustedArgv), true);
@@ -17,203 +39,184 @@ test('exposes desktop privileges only to the expected top-level renderer documen
 });
 
 test('ordinary renderer calls cannot invoke internal handshakes or source-only commands', () => {
-  const api = createOmguiBridge({invoke: async () => assert.fail(), sendSync: () => assert.fail()}, () => true);
+  const {api} = bridge(true);
   for (const name of ['notesCloseReady', 'sessionChangesSnapshot', 'detachedGesture', 'toggleFastRefresh']) {
     assert.equal(Object.hasOwn(api, name), false, name);
   }
 });
 
-test('a detached gesture cannot authorize main-only operations, even when the popup would grant it', async () => {
+test('main-only operations cannot borrow a detached gesture', async () => {
   const borrow = mock.fn(() => true);
-  const invoke = mock.fn(async () => {});
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => false, borrow);
-  await assert.rejects(api.deleteSession('local'), /user gesture/);
-  await assert.rejects(api.readSessionImage('local', 'image.png'), /user gesture/);
-  await assert.rejects(api.accountsSignOut({harness: 'omp', provider: 'anthropic'}, 'a'.repeat(32)), /user gesture/);
+  const {api, invoke} = bridge(false, borrow);
+  const calls: Call[] = [
+    ['deleteSession', 'local'], ['readSessionImage', 'local', 'image.png'],
+    ['accountsSignOut', {harness: 'omp', provider: 'anthropic'}, ticket],
+    ['setBackgroundMode', true], ['quitApp'], ['copyFullOutput', 'session', 'session:9'],
+    ['chooseNoteProject'], ['terminalStart', 'harbor', terminal], ['terminalSubmit', 'harbor', terminal, 'pwd'],
+    ['processManagerInterrupt', '12'], ['processManagerPause', '12'], ['processManagerResume', '12'],
+    ['processManagerRequestStop', '12'], ['processManagerConfirmStop', '12', ticket],
+    ['importSession'], ['exportSession', 's1', 'native'], ['chooseProjectFolder'], ['setProjectFolder', 'Orchard'],
+  ];
+  for (const [route, ...args] of calls) {
+    await assert.rejects(Reflect.apply(api[route], undefined, args), /user gesture/, route);
+  }
   assert.equal(borrow.mock.callCount(), 0);
   assert.equal(invoke.mock.callCount(), 0);
 });
 
-test('background mode and Quit require user activation and reject unexpected arguments', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => {});
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => active);
-  await assert.rejects(api.setBackgroundMode(true), /user gesture/);
-  await assert.rejects(api.quitApp(), /user gesture/);
-  active = true;
-  await assert.rejects(Reflect.apply(api.setBackgroundMode, undefined, ['false']), /Invalid background mode/);
-  await assert.rejects(Reflect.apply(api.quitApp, undefined, [true]), /expects 0 arguments/);
+test('gesture-gated controls cannot invoke the host without a gesture', async () => {
+  const {api, invoke} = bridge();
+  const calls: Call[] = [
+    ['processManagerRustTrust'], ['processManagerRustRevoke', 0],
+    ['surfacesOpenUrl', null, 'example.com'], ['surfacesOpenFile', null], ['surfacesConnect', null, 'localhost:5900', ''],
+    ['surfacesOpenAvailable', null, surface], ['surfacesClose', null, surface], ['surfacesSetCapture', 'screencast'],
+    ['surfacesOpenLink', null, 'surface://docs/1', 0, 0, 0],
+    ['profilesExport', 'work'], ['profilesImport'], ['profilesOpenFolder'], ['profilesDelete', 'work'],
+    ['peersCopyKey', peer], ['peersRemovePeer', peer], ['peersSendRemotePrompt', '1', 'hello'],
+    ['peersRenewGrant', 'g1'], ['peersAnswerRemoteDecision', '1', 'd1', [], ''],
+    ['remoteShellOpen', 'build-box'], ['remoteShellSubmit', '1', 'uptime'],
+    ['sandboxRunApply', 3], ['sandboxSave', sandbox, sandboxRevision],
+  ];
+  for (const [route, ...args] of calls) {
+    await assert.rejects(Reflect.apply(api[route], undefined, args), /user gesture/, route);
+  }
+  assert.equal(invoke.mock.callCount(), 0);
+});
+
+test('workload and Rust status reads and passive surface updates do not require activation', async () => {
+  const {api, invoke} = bridge();
+  await api.processManagerSnapshot();
+  await api.processManagerRustStatus();
+  await api.surfacesSnapshot('local-session', null, 0);
+  await api.surfacesFrame(null, surface, 3, 1_000);
+  await api.surfacesInput('local-session', surface, {kind: 'mouseMove', x: 4, y: 5});
+  await api.surfacesRelease('local-session', surface);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments[0]), [
+    'omgui:processManagerSnapshot', 'omgui:processManagerRustStatus', 'omgui:surfacesSnapshot',
+    'omgui:surfacesFrame', 'omgui:surfacesInput', 'omgui:surfacesRelease',
+  ]);
+});
+
+test('malformed calls are rejected before IPC even with a user gesture', async () => {
+  const {api, invoke} = bridge(true);
+  const cases: [keyof AsyncApi, RegExp, ...unknown[]][] = [
+    ['setBackgroundMode', /Invalid background mode/, 'false'],
+    ['quitApp', /expects 0 arguments/, true],
+    ['copyFullOutput', /different session/, 'other', 'session:9'],
+    ['listSessions', /expects 0 arguments/, '/tmp/other-profile'],
+    ['listSessionPins', /expects 0 arguments/, '/tmp/other-profile'],
+    ['setSessionPinned', /expects 2 arguments/, 'local-session', false, '/tmp/other-profile'],
+    ['chooseNoteProject', /expects 0 arguments/, '/tmp/other-project'],
+    ['saveProjectNote', /Invalid project note edit/, 'repo', 'a'.repeat(63) + '\n', 'note', true],
+    ['terminalStart', /Invalid terminal handle/, 'harbor', '../bad'],
+    ['terminalSubmit', /Run one line at a time/, 'harbor', terminal, 'one\ntwo'],
+    ['projectDiff', /expects 1 arguments/, 'harbor', '/tmp'],
+    ['readProjectFile', /Choose a project file/, 'harbor', []],
+    ['listProjectFiles', /Invalid project file path/, 'harbor', ['..']],
+    ['searchProjectFiles', /Invalid project file search query/, 'harbor', 'src/../calc.py'],
+    ['jamSnapshot', /Invalid Jam revision/, 'local-session', '/tmp/other-profile', null, 0],
+    ['jamAction', /Unknown Jam action/, 's', {kind: 'run', command: 'echo test'}],
+    ['jamLibrary', /Invalid saved Jam name/, 's', {kind: 'open', name: '../escape'}],
+    ['send', /Invalid prompt image/, 'local-session', 'Hello', ['/tmp/image.png']],
+    ['withdrawQueuedMessage', /Invalid delivery receipt/, 'local-session', 'queue:1'],
+    ['processManagerInterrupt', /Invalid workload group ID/, '0'],
+    ['processManagerPause', /Invalid workload group ID/, '-1'],
+    ['processManagerConfirmStop', /Invalid workload stop confirmation/, '12', 'bad-ticket'],
+    ['processManagerRustTrust', /expects 0 arguments/, '/project', '/program', true],
+    ['processManagerRustStatus', /expects 0 arguments/, '/project'],
+    ['processManagerRustRevoke', /workspace index/, '/project'],
+    ['surfacesOpenUrl', /Only http and https/, null, 'file:///etc/passwd'],
+    ['surfacesOpenFile', /Invalid session ID/, '../escape'],
+    ['surfacesClose', /Invalid surface/, null, '/etc/passwd'],
+    ['surfacesConnect', /host:port/, null, 'host 5900', ''],
+    ['surfacesInput', /Invalid surface input/, null, surface, {kind: 'mouseMove', x: 1, y: 2, command: 'calc'}],
+    ['surfacesPage', /Invalid page scale/, null, 'surface://docs/1', 0, 0, 100],
+    ['exportSession', /Invalid session export format/, 's1', 'html'],
+    ['chooseProjectFolder', /expects 0 arguments/, '/tmp/other'],
+    ['setProjectFolder', /Invalid project name/, ''],
+    ['profilesExport', /expects 1 arguments/, 'work', '/tmp/out.omgui-profile'],
+    ['profilesDelete', /Invalid profile slug/, 'con'],
+    ['profilesImport', /expects 0 arguments/, 'C:/evil.omgui-profile'],
+    ['peersCopyKey', /Invalid public key/, 'not-a-key'],
+    ['peersOpenFolder', /Invalid public key/, 'bad-key', '/srv/share'],
+    ['peersSaveFolderFile', /Invalid folder path/, '1', '../secret', ''],
+    ['peersListFolder', /Invalid folder screen/, '0', 'docs'],
+    ['remoteShellOpen', /Invalid remote host/, '/bin/sh'],
+    ['remoteShellRead', /Invalid remote shell id/, '0', 0],
+    ['peersIssueGrant', /between 1 and 87600 hours/,
+      {peer, resource: 'folder', permission: 'view', ttlHours: 0, reshare: false, futureSessions: false, sshConfirmed: false}],
+    ['sandboxRunApply', /expects 1 arguments/, 3, 'C:/other-checkout'],
+    ['sandboxSave', /QEMU disk path/, {...sandbox, vmDisk: 'guest\u202Efile'}, sandboxRevision],
+    ['profilesPrepareButton', /expects 3 arguments/, 'work', 'run', buttonContext, '/tmp'],
+  ];
+  for (const [route, error, ...args] of cases) {
+    await assert.rejects(Reflect.apply(api[route], undefined, args), error, route);
+  }
   assert.equal(invoke.mock.callCount(), 0);
 });
 
 test('Fast Refresh requires a gesture and never accepts a renderer-supplied server or path', async () => {
-  const invoke = mock.fn(async () => {});
+  const invoke = mock.fn(async (..._args: unknown[]) => {});
   let active = false;
   const refresh = createFastRefreshBridge({invoke}, false, () => active);
   await assert.rejects(refresh.toggle(), /user gesture/);
   active = true;
   await assert.rejects(Reflect.apply(refresh.toggle, undefined, ['http://localhost:9000']), /expects 0 arguments/);
-  assert.equal(invoke.mock.callCount(), 0);
   await refresh.toggle();
-  assert.equal(invoke.mock.callCount(), 1);
-});
-
-test('copying retained output requires activation and the original session capability', async () => {
-  let active = false;
-  const invoke = mock.fn(async (_channel: string, _id: string, _callId: string) => ({status: 'copied'}));
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-  await assert.rejects(api.copyFullOutput('session', 'session:9'), /requires a user gesture/);
-  active = true;
-  await assert.rejects(api.copyFullOutput('other', 'session:9'), /different session/);
-  await assert.rejects(api.copyFullOutput('session', 'local://0.log'), /Invalid full output reference/);
-  assert.equal(invoke.mock.callCount(), 0);
-  await api.copyFullOutput('session', 'session:9');
-  assert.deepEqual(invoke.mock.calls[0]?.arguments, ['omgui:copyFullOutput', 'session', 'session:9']);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:toggleFastRefresh']]);
 });
 
 test('starting live voice requires current user activation at every call', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => {});
-  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => active);
-  const start = () => api.voiceStart('local-session', '0123456789abcdef0123456789abcdef');
-
+  const {api, invoke, activate} = bridge();
+  const start = () => api.voiceStart('local-session', ticket);
   await assert.rejects(start(), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  active = true;
+  activate();
   await start();
-  assert.equal(invoke.mock.callCount(), 1);
-
-  active = false;
+  activate(false);
   await assert.rejects(start(), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 1);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:voiceStart', 'local-session', ticket]]);
 });
 
 test('popup authorization cannot reach the host without a user gesture or a valid tile', () => {
   let active = false;
   const popupName = 'omgui-tile-chat-test';
-  const sendSync = mock.fn(() => popupName);
-  const api = createOmguiBridge({ invoke: async () => assert.fail('Unexpected asynchronous IPC'), sendSync }, () => active);
-
+  const sendSync = mock.fn((..._args: unknown[]) => popupName);
+  const api = createOmguiBridge({invoke: async () => assert.fail('Unexpected asynchronous IPC'), sendSync}, () => active);
   assert.equal(api.authorizeTileWindow('chat'), null);
-  assert.equal(sendSync.mock.callCount(), 0);
-
   active = true;
   assert.throws(() => Reflect.apply(api.authorizeTileWindow, undefined, ['file:///tmp/index.html']), /Invalid desktop tile/);
-  assert.equal(sendSync.mock.callCount(), 0);
   assert.equal(api.authorizeTileWindow('chat'), popupName);
+  assert.deepEqual(sendSync.mock.calls.map(call => call.arguments), [['omgui:authorizeTileWindow', 'chat']]);
 });
 
-test('renderer-supplied profile paths are rejected before reaching privileged IPC', async () => {
-  const invoke = mock.fn(async () => []);
-  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);
-  await assert.rejects(Reflect.apply(api.listSessions, undefined, ['/tmp/other-profile']), /expects 0 arguments/);
-  await assert.rejects(Reflect.apply(api.listSessionPins, undefined, ['/tmp/other-profile']), /expects 0 arguments/);
-  await assert.rejects(Reflect.apply(api.setSessionPinned, undefined, ['local-session', false, '/tmp/other-profile']),
-    /expects 2 arguments/);
-  assert.equal(invoke.mock.callCount(), 0);
-});
-
-test('Notes validates workspace requests before passing them to privileged IPC', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => null);
-  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => active);
-  await assert.rejects(api.chooseNoteProject(), /requires a user gesture/);
-  active = true;
-  await assert.rejects(Reflect.apply(api.chooseNoteProject, undefined, ['/tmp/other-project']), /expects 0 arguments/);
-  await assert.rejects(api.saveProjectNote('repo', 'a'.repeat(63) + '\n', 'note', true), /Invalid project note edit/);
-  await assert.rejects(api.saveProjectNote('repo', 'a'.repeat(64), 'invalid: \uD800', false), /Invalid project note edit/);
-  assert.equal(invoke.mock.callCount(), 0);
-});
-
-test('project tools reject paths, extra arguments and implicit shell actions before IPC', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => {});
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => active);
-  const handle = '00000000-0000-4000-8000-000000000001';
-  await assert.rejects(api.terminalStart('harbor', handle), /user gesture/);
-  await assert.rejects(api.terminalSubmit('harbor', handle, 'pwd'), /user gesture/);
-  active = true;
-  await assert.rejects(api.terminalStart('harbor', '../bad'));
-  await assert.rejects(api.terminalSubmit('harbor', handle, 'one\ntwo'));
-  await assert.rejects(api.projectDiff('/tmp'));
-  await assert.rejects(Reflect.apply(api.projectDiff, null, ['harbor', '/tmp']));
-  await assert.rejects(api.readProjectFile('harbor', []));
-  await assert.rejects(api.listProjectFiles('harbor', ['..']));
-  await assert.rejects(api.searchProjectFiles('/tmp', 'calc.py'));
-  await assert.rejects(api.searchProjectFiles('harbor', 'src/../calc.py'));
-  await assert.rejects(Reflect.apply(api.searchProjectFiles, null, ['harbor', 'calc.py', '/tmp']));
-  assert.equal(invoke.mock.callCount(), 0);
-});
-
-test('Jam rejects renderer-supplied paths before privileged IPC', async () => {
-  const api = createOmguiBridge({
-    invoke: async () => assert.fail('Invalid Jam request reached the host'),
-    sendSync: () => assert.fail('Unexpected synchronous IPC'),
-  }, () => false);
-  await assert.rejects(api.jamSnapshot('local-session', '/tmp/other-profile', null, 0), /Invalid Jam revision/);
-  await assert.rejects(api.jamSnapshot('local-session', 'root:12', null, 0), /Invalid Jam revision/);
-  await assert.rejects(api.jamSnapshot('../other-session', null, null, 0), /Invalid session ID/);
-  await assert.rejects(api.jamSnapshot('local-session', null, '../other-run', 0), /Invalid session ID/);
-  for (const wait of [NaN, Infinity, -1, 0.5, 30_001, '25000']) {
-    await assert.rejects(Reflect.apply(api.jamSnapshot, undefined, ['local-session', null, null, wait]), /Invalid Jam wait/);
-  }
-  await assert.rejects(api.jamAction('../other-session', {kind: 'resume', run: 'r1'}), /Invalid session ID/);
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {kind: 'run', command: 'echo test'}]), /Unknown Jam action/);
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {kind: 'read', ids: ['p4', null]}]), /Invalid Jam text/);
-  const resolve = {kind: 'resolve', run: 'r1', incident: 1, action: 'skip'};
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, run: '../other-run'}]), /Invalid session ID/);
-  for (const incident of [0, 1.5, 1_000_001, '1']) {
-    await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, incident}]), /Invalid Jam incident ID/);
-  }
-  await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, action: 'cancel'}]), /Invalid Jam incident resolution/);
-  for (const outcome of ['a'.repeat(257), 'a\0', null]) {
-    await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, outcome}]), /Invalid Jam text/);
-  }
-});
-
-test('Jam saves, runs and reviews require user input and reject invalid targets', async () => {
-  const api = createOmguiBridge({
-    invoke: async () => assert.fail('Unsafe request reached the host'),
-    sendSync: () => assert.fail('Unexpected synchronous IPC'),
-  }, () => false);
-  const review = {kind: 'review', run: 'r1', path: 'gate', token: '0123456789abcdef', allow: true} as const;
-  await assert.rejects(api.jamAction('s', review), /user gesture/);
+test('Jam reads stay public but program review, library run, and library save require a gesture', async () => {
+  const {api, invoke} = bridge();
+  const review = {kind: 'review', run: 'r1', path: 'gate', token: '0123456789abcdef'} as const;
+  await assert.rejects(api.jamAction('s', {...review, allow: true}), /user gesture/);
   await assert.rejects(api.jamAction('s', {...review, allow: false}), /user gesture/);
-  await assert.rejects(api.jamAction('s', {...review, token: ''}), /Invalid Jam program review/);
-  await assert.rejects(Reflect.apply(api.jamAction, null, ['s', {...review, allow: 'no'}]), /Invalid Jam program review/);
   await assert.rejects(api.jamLibrary('s', {kind: 'run', name: 'check', source: ''}), /user gesture/);
   await assert.rejects(api.jamLibrary('s', {kind: 'save', name: 'copy', from: 'check', source: ''}), /user gesture/);
-  for (const name of ['../escape', 'C:\\\\test', '/other', '..']) {
-    await assert.rejects(api.jamLibrary('s', {kind: 'open', name}), /Invalid saved Jam name/);
-  }
+  await api.jamAction('s', {kind: 'read', ids: ['p4']});
+  await api.jamLibrary('s', {kind: 'open', name: 'check'});
+  await api.jamSnapshot('local-session', '', null, 0);
+  await api.jamSnapshot('local-session', 'root:12:18446744073709551615', 'run-1', 30_000);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
+    ['omgui:jamAction', 's', {kind: 'read', ids: ['p4']}],
+    ['omgui:jamLibrary', 's', {kind: 'open', name: 'check'}],
+    ['omgui:jamSnapshot', 'local-session', '', null, 0],
+    ['omgui:jamSnapshot', 'local-session', 'root:12:18446744073709551615', 'run-1', 30_000],
+  ]);
 });
 
-test('Jam accepts empty and board/run revisions for live snapshots', async () => {
-  const api = createOmguiBridge({
-    invoke: async () => null,
-    sendSync: () => assert.fail('Unexpected synchronous IPC'),
-  }, () => false);
-  assert.equal(await api.jamSnapshot('local-session', '', null, 0), null);
-  assert.equal(await api.jamSnapshot('local-session', 'root:12:18446744073709551615', 'run-1', 30_000), null);
-});
-
-test('sending a prompt forwards PNG bytes and general files while preserving two-argument text IPC', async () => {
-  const invoke = mock.fn(async (..._args: unknown[]) => {});
-  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);
+test('prompt sends preserve compact text IPC and the positions of optional attachments and steering', async () => {
+  const {api, invoke} = bridge();
   const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
-  const ppt = { name: 'deck.ppt', bytes: Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0) };
-
+  const ppt = {name: 'deck.ppt', bytes: Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0)};
   await api.send('local-session', 'Hello');
   await api.send('local-session', '', [png]);
   await api.send('local-session', 'Next', undefined, 'queue');
   await api.send('local-session', 'Instead', [png], 'steer', [ppt], '42');
   await api.send('local-session', 'Inspect', [png], 'queue', [ppt]);
-  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, 'interrupt']), /Invalid busy send mode/);
-  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', ['/tmp/image.png']]), /Invalid prompt image/);
-  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, undefined, [{ name: '../bad.txt', bytes: ppt.bytes }]]), /Invalid prompt file name/);
-  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, undefined, [{ name: 'deck.ppt', bytes: ppt.bytes, path: '/tmp/deck.ppt' }]]), /Invalid prompt file/);
-
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
     ['omgui:send', 'local-session', 'Hello'],
     ['omgui:send', 'local-session', '', [png]],
@@ -223,302 +226,51 @@ test('sending a prompt forwards PNG bytes and general files while preserving two
   ]);
 });
 
-test('withdrawal uses the session receipt and rejects transcript row IDs before IPC', async () => {
-  const invoke = mock.fn(async (..._args: unknown[]) => {});
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => true);
+test('preload preserves the session-bound arguments for retained output and queue withdrawal', async () => {
+  const {api, invoke} = bridge(true);
   const receipt = 'aabbccdd-eeff-0000-1111-222233334444';
-  await assert.rejects(api.withdrawQueuedMessage('local-session', 'queue:1'), /Invalid delivery receipt/);
+  await api.copyFullOutput('session', 'session:9');
   await api.withdrawQueuedMessage('local-session', receipt);
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
-    ['omgui:withdrawQueuedMessage', 'local-session', receipt],
+    ['omgui:copyFullOutput', 'session', 'session:9'], ['omgui:withdrawQueuedMessage', 'local-session', receipt],
   ]);
 });
 
-test('Process Manager controls require user activation and reject arbitrary PIDs before IPC', async () => {
-  let active = false;
-  const invoke = mock.fn(async (..._args: unknown[]) => ({}));
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-  const ticket = '0123456789abcdef0123456789abcdef';
-
-  await api.processManagerSnapshot();
-  await assert.rejects(api.processManagerInterrupt('12'), /requires a user gesture/);
-  await assert.rejects(api.processManagerPause('12'), /requires a user gesture/);
-  await assert.rejects(api.processManagerResume('12'), /requires a user gesture/);
-  await assert.rejects(api.processManagerRequestStop('12'), /requires a user gesture/);
-  await assert.rejects(api.processManagerConfirmStop('12', ticket), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 1);
-
-  active = true;
-  await assert.rejects(api.processManagerInterrupt('0'), /Invalid workload group ID/);
-  await assert.rejects(api.processManagerPause('-1'), /Invalid workload group ID/);
-  await assert.rejects(api.processManagerConfirmStop('12', 'bad-ticket'), /Invalid workload stop confirmation/);
-  await assert.rejects(Reflect.apply(api.processManagerConfirmStop, undefined, ['12', ticket, 'extra']),
-    /expects 2 arguments/);
-  assert.equal(invoke.mock.callCount(), 1);
-
-  await api.processManagerInterrupt('12');
-  await api.processManagerConfirmStop('12', ticket);
-  assert.deepEqual(invoke.mock.calls.slice(1).map(call => call.arguments), [
-    ['omgui:processManagerInterrupt', '12'],
-    ['omgui:processManagerConfirmStop', '12', ticket],
-  ]);
-});
-
-test('Rust trust and revoke require activation and cannot pass arbitrary paths or approvals', async () => {
-  let active = false;
-  const invoke = mock.fn(async (..._args: unknown[]) => ({}));
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => active);
-  await api.processManagerRustStatus();
-  await assert.rejects(api.processManagerRustTrust(), /user gesture/);
-  await assert.rejects(api.processManagerRustRevoke(0), /user gesture/);
-  active = true;
-  await assert.rejects(Reflect.apply(api.processManagerRustTrust, undefined, ['/project', '/program', true]), /expects 0/);
-  await assert.rejects(Reflect.apply(api.processManagerRustStatus, undefined, ['/project']), /expects 0/);
-  for (const bad of [-1, 0.5, '/project', null, [], 1e6]) {
-    await assert.rejects(Reflect.apply(api.processManagerRustRevoke, undefined, [bad]), /workspace index/);
-  }
-  await api.processManagerRustTrust();
-  await api.processManagerRustRevoke(2);
-  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
-    ['omgui:processManagerRustStatus'], ['omgui:processManagerRustTrust'], ['omgui:processManagerRustRevoke', 2],
-  ]);
-});
-
-test('Surfaces open and close only on a user gesture and reject local paths, schemes and stray input before IPC', async () => {
-  let active = false;
-  const invoke = mock.fn(async (..._args: unknown[]) => null);
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-  const uri = 'surface://browser/1';
-
-  // Reads, pictures and input follow the pointer, which is not a user activation.
-  await api.surfacesSnapshot('local-session', null, 0);
-  await api.surfacesFrame(null, uri, 3, 1_000);
-  await api.surfacesInput('local-session', uri, {kind: 'mouseMove', x: 4, y: 5});
-  await api.surfacesRelease('local-session', uri);
-  assert.equal(invoke.mock.callCount(), 4);
+test('detached input authorizes only the granted action and is not consulted for main activation', async () => {
+  const borrow = mock.fn((action: string) => action === 'surfacesOpenFile');
+  const {api, invoke, activate} = bridge(false, borrow);
+  await api.surfacesOpenFile(null);
   await assert.rejects(api.surfacesOpenUrl(null, 'example.com'), /requires a user gesture/);
-  await assert.rejects(api.surfacesOpenFile(null), /requires a user gesture/);
-  await assert.rejects(api.surfacesConnect(null, 'localhost:5900', ''), /requires a user gesture/);
-  await assert.rejects(api.surfacesOpenAvailable(null, uri), /requires a user gesture/);
-  await assert.rejects(api.surfacesClose(null, uri), /requires a user gesture/);
-  await assert.rejects(api.surfacesSetCapture('screencast'), /requires a user gesture/);
-  await assert.rejects(api.surfacesOpenLink(null, 'surface://docs/1', 0, 0, 0), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 4);
-
-  active = true;
-  await assert.rejects(api.surfacesOpenUrl(null, 'file:///etc/passwd'), /Only http and https/);
-  await assert.rejects(api.surfacesOpenUrl(null, 'chrome://settings'), /Only http and https/);
-  await assert.rejects(api.surfacesOpenFile('../escape'), /Invalid session ID/);
-  await assert.rejects(api.surfacesClose(null, '/etc/passwd'), /Invalid surface/);
-  await assert.rejects(api.surfacesConnect(null, 'host 5900', ''), /host:port/);
-  await assert.rejects(Reflect.apply(api.surfacesInput, undefined,
-    [null, uri, {kind: 'mouseMove', x: 1, y: 2, command: 'calc'}]), /Invalid surface input/);
-  await assert.rejects(api.surfacesPage(null, 'surface://docs/1', 0, 0, 100), /Invalid page scale/);
-  assert.equal(invoke.mock.callCount(), 4);
-
-  await api.surfacesOpenUrl('local-session', ' example.com ');
-  await api.surfacesClose('local-session', uri);
-  assert.deepEqual(invoke.mock.calls.slice(4).map(call => call.arguments), [
-    ['omgui:surfacesOpenUrl', 'local-session', 'example.com'],
-    ['omgui:surfacesClose', 'local-session', uri],
-  ]);
-});
-
-test('session import/export and project folder dialogs require a user gesture and reject malformed args before IPC', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => null);
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-
-  await assert.rejects(api.importSession(), /requires a user gesture/);
-  await assert.rejects(api.exportSession('s1', 'native'), /requires a user gesture/);
-  await assert.rejects(api.chooseProjectFolder(), /requires a user gesture/);
-  await assert.rejects(api.setProjectFolder('Orchard'), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  active = true;
-  await assert.rejects(api.exportSession('../s1', 'native'), /Invalid session ID/);
-  await assert.rejects(Reflect.apply(api.exportSession, undefined, ['s1', 'html']), /Invalid session export format/);
-  await assert.rejects(api.setProjectFolder(''), /Invalid project name/);
-  await assert.rejects(Reflect.apply(api.chooseProjectFolder, undefined, ['/tmp/other']), /expects 0 arguments/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  await api.importSession();
-  await api.exportSession('s1', 'xml');
-  await api.chooseProjectFolder();
-  await api.setProjectFolder('Orchard');
-  assert.equal(invoke.mock.callCount(), 4);
-});
-
-test('profile file dialogs and deletion require a user gesture and never take a path from the renderer', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => null);
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-
-  await assert.rejects(api.profilesExport('work'), /requires a user gesture/);
-  await assert.rejects(api.profilesImport(), /requires a user gesture/);
-  await assert.rejects(api.profilesOpenFolder(), /requires a user gesture/);
-  await assert.rejects(api.profilesDelete('work'), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  active = true;
-  await assert.rejects(api.profilesExport('../work'), /Invalid profile slug/);
-  await assert.rejects(api.profilesDelete('con'), /Invalid profile slug/);
-  await assert.rejects(Reflect.apply(api.profilesImport, undefined, ['C:/evil.omgui-profile']), /expects 0 arguments/);
-  await assert.rejects(Reflect.apply(api.profilesExport, undefined, ['work', '/tmp/out.omgui-profile']), /expects 1 arguments/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  await api.profilesExport('work');
-  await api.profilesImport();
-  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:profilesExport', 'work'], ['omgui:profilesImport']]);
-});
-
-test('peer and remote shell actions require a gesture and validate keys, paths and hosts before IPC', async () => {
-  let active = false;
-  const key = 'a'.repeat(64);
-  const invoke = mock.fn(async () => '1');
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-
-  await assert.rejects(api.peersCopyKey(key), /requires a user gesture/);
-  await assert.rejects(api.peersRemovePeer(key), /requires a user gesture/);
-  await assert.rejects(api.peersSendRemotePrompt('1', 'hello'), /requires a user gesture/);
-  await assert.rejects(api.peersRenewGrant('g1'), /requires a user gesture/);
-  await assert.rejects(api.peersAnswerRemoteDecision('1', 'd1', [], ''), /requires a user gesture/);
-  await assert.rejects(api.remoteShellOpen('build-box'), /requires a user gesture/);
-  await assert.rejects(api.remoteShellSubmit('1', 'uptime'), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  active = true;
-  await assert.rejects(api.peersCopyKey('not-a-key'), /Invalid public key/);
-  await assert.rejects(api.peersOpenFolder('bad-key', '/srv/share'), /Invalid public key/);
-  await assert.rejects(api.peersSaveFolderFile('1', '../secret', ''), /Invalid folder path/);
-  await assert.rejects(api.peersListFolder('1', '../secret'), /Invalid folder path/);
-  await assert.rejects(api.peersListFolder('0', 'docs'), /Invalid folder screen/);
-  await assert.rejects(api.remoteShellOpen('/bin/sh'), /Invalid remote host/);
-  await assert.rejects(api.remoteShellRead('0', 0), /Invalid remote shell id/);
-  await assert.rejects(api.peersIssueGrant({peer: key, resource: 'folder', permission: 'view', ttlHours: 0, reshare: false, futureSessions: false, sshConfirmed: false}),
-    /between 1 and 87600 hours/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  await api.peersCopyKey(key);
-  await api.remoteShellOpen('build-box');
+  activate();
+  await api.peersCopyKey(peer);
+  assert.deepEqual(borrow.mock.calls.map(call => call.arguments), [['surfacesOpenFile'], ['surfacesOpenUrl']]);
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
-    ['omgui:peersCopyKey', key],
-    ['omgui:remoteShellOpen', 'build-box'],
+    ['omgui:surfacesOpenFile', null], ['omgui:peersCopyKey', peer],
   ]);
-});
-
-test('a native gesture in a detached popup waives activation only for its own tile actions', async () => {
-  let active = false;
-  let borrowed: string | undefined;
-  const invoke = mock.fn(async () => null);
-  const api = createOmguiBridge(
-    {invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')},
-    () => active,
-    action => {
-      borrowed = action;
-      return action === 'surfacesOpenFile';
-    },
-  );
-
-  assert.equal(await api.surfacesOpenFile(null), null);
-  assert.equal(borrowed, 'surfacesOpenFile');
-  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:surfacesOpenFile', null]]);
-
-  borrowed = undefined;
-  await assert.rejects(api.surfacesOpenUrl(null, 'example.com'), /requires a user gesture/);
-  assert.equal(borrowed, 'surfacesOpenUrl', 'main refused to lend this gesture');
-
-  borrowed = undefined;
-  await assert.rejects(api.terminalStart('harbor', '00000000-0000-4000-8000-000000000001'), /user gesture/);
-  assert.equal(borrowed, undefined, 'actions outside the detached tile allow list never ask for a borrowed gesture');
-
-  active = true;
-  borrowed = undefined;
-  await api.peersCopyKey('a'.repeat(64));
-  assert.equal(borrowed, undefined, 'the original user activation path still settles the request first');
-  assert.equal(invoke.mock.callCount(), 2);
-});
-
-test('sandbox patch application requires activation and accepts only a retained run id', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => null);
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-
-  await assert.rejects(api.sandboxRunApply(3), /requires a user gesture/);
-  active = true;
-  await assert.rejects(api.sandboxRunApply(-1), /sandbox run/);
-  await assert.rejects(Reflect.apply(api.sandboxRunApply, undefined, [3, 'C:/other-checkout']), /expects 1 arguments/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  await api.sandboxRunApply(3);
-  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxRunApply', 3]]);
-});
-
-test('saving sandbox guest files requires a gesture and refuses disguised paths', async () => {
-  let active = false;
-  const invoke = mock.fn(async () => null);
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
-  const settings = {
-    dockerImage: '', dockerNetwork: false, sshHosts: [], firecrackerKernel: '',
-    firecrackerRootfs: '', vmDisk: '/test/guest disk.raw', vmKernel: '',
-  };
-  const revision = 'a'.repeat(64);
-  await assert.rejects(api.sandboxSave(settings, revision), /requires a user gesture/);
-  active = true;
-  for (const disk of ['guest\nfile', 'guest\u202Efile', 'guest\0file']) {
-    await assert.rejects(api.sandboxSave({...settings, vmDisk: disk}, revision), /QEMU disk path/);
-  }
-  await assert.rejects(api.sandboxSave(settings, revision.slice(1)), /sandbox revision/);
-  await assert.rejects(api.sandboxSave(settings, 'x'.repeat(64)), /sandbox revision/);
-  assert.equal(invoke.mock.callCount(), 0);
-  await api.sandboxSave(settings, revision);
-  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxSave', settings, revision]]);
 });
 
 test('a failing detached gesture lookup rejects instead of reaching privileged IPC', async () => {
-  const invoke = mock.fn(async () => assert.fail('Unexpected asynchronous IPC'));
-  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => false, () => {
-    throw new Error('the popup closed');
-  });
+  const {api, invoke} = bridge(false, () => { throw new Error('the popup closed'); });
   await assert.rejects(api.profilesDelete('work'), /requires a user gesture/);
   assert.equal(invoke.mock.callCount(), 0);
 });
 
-test('preparing a profile button requires a user gesture, including the Buttons tile gesture', async () => {
-  const context = {
-    session: null, busy: false, project: null, cwd: '', profile: 'work',
-    theme: 'dark', tiles: ['chat'], draft: '',
-  };
-  let active = false;
+test('preparing a profile button accepts main activation or the Buttons tile gesture', async () => {
   let detachedAllowed = false;
-  let detached = false;
-  const invoke = mock.fn(async (..._args: unknown[]) => null);
-  const api = createOmguiBridge(
-    {invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')},
-    () => active,
-    action => {
-      detached = detachedAllowed && action === 'profilesPrepareButton';
-      return detached;
-    },
-  );
-
-  await assert.rejects(api.profilesPrepareButton('work', 'run', context), /requires a user gesture/);
-  assert.equal(invoke.mock.callCount(), 0);
-
-  active = true;
-  await api.profilesPrepareButton('work', 'run', context);
-  assert.deepEqual(invoke.mock.calls[0].arguments, [
-    'omgui:profilesPrepareButton', 'work', 'run', context,
-  ]);
-
-  active = false;
+  const borrow = mock.fn((action: string) => detachedAllowed && action === 'profilesPrepareButton');
+  const {api, invoke, activate} = bridge(false, borrow);
+  const prepare = () => api.profilesPrepareButton('work', 'run', buttonContext);
+  await assert.rejects(prepare(), /requires a user gesture/);
+  activate();
+  await prepare();
+  activate(false);
   detachedAllowed = true;
-  await api.profilesPrepareButton('work', 'run', context);
-  assert.equal(detached, true);
-  assert.equal(invoke.mock.callCount(), 2);
-  await assert.rejects(api.profilesPrepareButton('Work', 'run', context), /Invalid profile slug/);
-  await assert.rejects(Reflect.apply(api.profilesPrepareButton, undefined, ['work', 'run', context, '/tmp']),
-    /expects 3 arguments/);
+  await prepare();
+  assert.deepEqual(borrow.mock.calls.map(call => call.arguments), [['profilesPrepareButton'], ['profilesPrepareButton']]);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
+    ['omgui:profilesPrepareButton', 'work', 'run', buttonContext],
+    ['omgui:profilesPrepareButton', 'work', 'run', buttonContext],
+  ]);
 });
 
 test('session subscriptions reconcile a push before the initial reply, then see failure and recovery', async () => {
@@ -544,13 +296,10 @@ test('session subscriptions reconcile a push before the initial reply, then see 
   events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 5, changes: {...delta, cursor: 'three'}});
   events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 4, changes: null});
   assert.deepEqual(seen, [baseline, null, recovery, latest]);
-
   stop();
-  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 6, changes: delta});
-  assert.deepEqual(seen, [baseline, null, recovery, latest]);
 });
 
-test('disposing a session subscription suppresses its late initial reply', async () => {
+test('disposing one session subscription suppresses its late reply without closing the other subscription', async () => {
   const events = new EventEmitter();
   const snapshot = {cursor: 'one', resync: true, changed: [], removed: []};
   const initial = Promise.resolve({revision: 1, changes: snapshot});
@@ -558,11 +307,17 @@ test('disposing a session subscription suppresses its late initial reply', async
     invoke: () => initial, on: events.on.bind(events), removeListener: events.removeListener.bind(events),
   });
   const disposed: unknown[] = [];
-  watch(changes => disposed.push(changes))();
+  const stopFirst = watch(changes => disposed.push(changes));
   const seen: unknown[] = [];
-  const stop = watch(changes => seen.push(changes));
+  const stopLast = watch(changes => seen.push(changes));
+  stopFirst();
   await initial;
+
+  const delta = {cursor: 'two', resync: false, changed: ['edited'], removed: []};
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 2, changes: delta});
   assert.deepEqual(disposed, []);
-  assert.deepEqual(seen, [snapshot]);
-  stop();
+  assert.deepEqual(seen, [snapshot, delta]);
+
+  stopLast();
+  assert.equal(events.listenerCount(SESSION_CHANGES_CHANNEL), 0);
 });

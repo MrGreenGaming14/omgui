@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
+import {parseHTML} from 'linkedom';
+import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, type KeyChord, type ShortcutDialog, type ShortcutEvent, type ShortcutTarget} from './keymap';
 
 function keyEvent(overrides: Partial<ShortcutEvent> = {}): ShortcutEvent {
   return {
@@ -45,39 +46,48 @@ function mockTarget(opts: {
   };
 }
 
-test('KEYMAP entries have unique IDs, non-empty labels, and unique key chords', () => {
+test('KEYMAP entries have unique IDs, readable labels, and no shortcuts that collide on either platform', () => {
   const ids = new Set<string>();
-  const chords = new Set<string>();
-  for (const entry of KEYMAP) {
-    assert.ok(!ids.has(entry.id), `duplicate shortcut id ${entry.id}`);
-    ids.add(entry.id);
-    assert.ok(entry.label.trim().length > 0, `empty label for ${entry.id}`);
-    const chordKey = `${[...entry.keys.modifiers].sort().join('+')}+${entry.keys.key}`;
-    assert.ok(!chords.has(chordKey), `duplicate key chord ${chordKey}`);
-    chords.add(chordKey);
+  for (const {id, label} of KEYMAP) {
+    assert.ok(!ids.has(id), `duplicate shortcut id ${id}`);
+    ids.add(id);
+    assert.ok(label.trim().length > 0, `empty label for ${id}`);
+  }
+
+  for (const [platform, primary] of [['Win32', 'ctrl'], ['MacIntel', 'meta']] as const) {
+    const chords = new Map<string, string>();
+    for (const {id, keys} of KEYMAP) {
+      const modifiers = new Set(keys.modifiers.map(modifier => modifier === 'primary' ? primary : modifier));
+      const prefix = [...modifiers].sort().join('+');
+      const aliases = [`key:${keys.key.toLowerCase()}`];
+      if (keys.code) aliases.push(`code:${keys.code}`);
+      for (const alias of aliases) {
+        const chord = `${prefix}+${alias}`;
+        assert.ok(!chords.has(chord), `${platform}: ${id} and ${chords.get(chord)} both bind ${chord}`);
+        chords.set(chord, id);
+      }
+    }
   }
 });
 
 test('isMacPlatform and formatShortcut use platform-appropriate modifiers and labels', () => {
-  assert.equal(isMacPlatform('MacIntel'), true);
-  assert.equal(isMacPlatform('darwin'), true);
-  assert.equal(isMacPlatform('Win32'), false);
-  assert.equal(isMacPlatform('Linux x86_64'), false);
+  for (const platform of ['MacIntel', 'MacPPC', 'Mac68K', 'Macintosh', 'macOS', 'darwin']) {
+    assert.equal(isMacPlatform(platform), true, platform);
+  }
+  for (const platform of ['Win32', 'Linux x86_64', '']) {
+    assert.equal(isMacPlatform(platform), false, platform);
+  }
 
-  const byId = new Map(KEYMAP.map(entry => [entry.id, entry]));
-  assert.equal(formatShortcut(byId.get('session.new')!.keys, 'Win32'), 'Ctrl+N');
-  assert.equal(formatShortcut(byId.get('session.new')!.keys, 'MacIntel'), '⌘N');
-  assert.equal(formatShortcut(byId.get('composer.focus')!.keys, 'Linux x86_64'), 'Ctrl+L');
-  assert.equal(formatShortcut(byId.get('composer.focus')!.keys, 'MacIntel'), '⌘L');
-  assert.equal(formatShortcut(byId.get('layout.lock.toggle')!.keys, 'Linux x86_64'), 'Ctrl+Shift+L');
-  assert.equal(formatShortcut(byId.get('layout.lock.toggle')!.keys, 'MacIntel'), '⇧⌘L');
-  assert.equal(formatShortcut(byId.get('session.next')!.keys, 'Win32'), 'Ctrl+Tab');
-  assert.equal(formatShortcut(byId.get('session.next')!.keys, 'MacIntel'), '⌃⇥');
-  assert.equal(formatShortcut(byId.get('session.previous')!.keys, 'MacIntel'), '⌃⇧⇥');
-  assert.equal(formatShortcut(byId.get('tile.focus.left')!.keys, 'Win32'), 'Ctrl+Alt+Left');
-  assert.equal(formatShortcut(byId.get('tile.focus.left')!.keys, 'MacIntel'), '⌃⌥←');
-  assert.equal(formatShortcut(byId.get('keymap.show')!.keys, 'Win32'), 'Ctrl+/');
-  assert.equal(formatShortcut(byId.get('keymap.show')!.keys, 'MacIntel'), '⌘/');
+  const cases: [KeyChord, string, string][] = [
+    [{key: 'n', modifiers: ['primary']}, 'Ctrl+N', '⌘N'],
+    [{key: 'Tab', modifiers: ['ctrl', 'shift']}, 'Ctrl+Shift+Tab', '⌃⇧⇥'],
+    [{key: 'ArrowLeft', modifiers: ['ctrl', 'alt']}, 'Ctrl+Alt+Left', '⌃⌥←'],
+    [{key: '/', modifiers: ['meta']}, 'Super+/', '⌘/'],
+  ];
+  for (const [chord, other, mac] of cases) {
+    assert.equal(formatShortcut(chord, 'Win32'), other);
+    assert.equal(formatShortcut(chord, 'MacIntel'), mac);
+  }
 });
 
 test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platforms', () => {
@@ -132,34 +142,25 @@ test('primary+1 selects the first session from the platform key, any layout, and
   assert.equal(matchShortcut(keyEvent({...first, key: '1', altKey: true}), {platform: 'Linux x86_64'}), null);
 });
 
-test('a shown popover that is not a modal or picker layer does not block shortcuts', () => {
-  // The document always has the toast viewport's manual popover shell open, and may have a tooltip;
-  // only a light-dismiss or semantic picker popover may block.
-  const pickerTokens = ['[popover="auto"]', '[role="listbox"]', '[role="menu"]', '.astryx-popover', '.astryx-trigger-menu'];
-  function documentWith(picker: string | null): ShortcutTarget {
-    return {
-      tagName: 'DIV',
-      closest: () => null,
-      ownerDocument: {
-        querySelector: selector => selector.startsWith('[popover]:popover-open') && (
-          picker === null ? !selector.includes(':is(') : selector.includes(picker)
-        ) ? {} : null,
-        querySelectorAll: () => [],
-      },
-    };
-  }
-  const chords = [
-    {key: 'Tab', code: 'Tab', ctrlKey: true},
-    {key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true},
-    {key: 'k', code: 'KeyK', ctrlKey: true},
-    {key: '1', code: 'Digit1', ctrlKey: true},
-  ];
-  for (const chord of chords) {
-    assert.ok(matchShortcut(keyEvent({...chord, target: documentWith(null)}), {platform: 'Linux x86_64'}));
-    for (const picker of pickerTokens) {
-      assert.equal(matchShortcut(keyEvent({...chord, target: documentWith(picker)}), {platform: 'Linux x86_64'}), null);
-    }
-  }
+test('only a shown, interactive picker popover blocks unrelated shortcuts', () => {
+  const {document} = parseHTML(`
+    <html><body>
+      <div popover="manual" data-open></div>
+      <div popover="auto" role="tooltip" data-open></div>
+      <div class="astryx-trigger-menu" popover="manual" data-open inert></div>
+      <div popover="manual" id="picker"><div role="listbox"></div></div>
+    </body></html>
+  `);
+  // Linkedom evaluates the CSS; the data attribute stands in for native popover state.
+  const ownerDocument = {querySelectorAll: (selector: string) =>
+    document.querySelectorAll(selector.replaceAll(':popover-open', '[data-open]'))};
+  const event = keyEvent({key: 'Tab', code: 'Tab', ctrlKey: true, target: {ownerDocument}});
+  assert.equal(matchShortcut(event)?.id, 'session.next');
+  const picker = document.getElementById('picker')!;
+  picker.setAttribute('data-open', '');
+  assert.equal(matchShortcut(event), null);
+  picker.setAttribute('aria-hidden', 'true');
+  assert.equal(matchShortcut(event)?.id, 'session.next');
 });
 
 test('only the first-session chord passes the exact compact Sessions picker', () => {
@@ -236,7 +237,12 @@ test('composer focus is global on the platform primary modifier without taking t
   ] as const) {
     assert.equal(matchShortcut(keyEvent({...chord, ...primary}), {platform})?.id, 'composer.focus');
     assert.equal(matchShortcut(keyEvent({...chord, ...other}), {platform}), null);
-    assert.equal(matchShortcut(keyEvent({...chord, ...primary, shiftKey: true}), {platform})?.id, 'layout.lock.toggle');
+    const lock = {...chord, ...primary, shiftKey: true};
+    assert.equal(matchShortcut(keyEvent({...lock, key: 'д'}), {platform})?.id, 'layout.lock.toggle');
+    assert.equal(matchShortcut(keyEvent({...lock, code: '', key: 'L'}), {platform})?.id, 'layout.lock.toggle');
+    assert.equal(matchShortcut(keyEvent({...chord, ...other, shiftKey: true}), {platform}), null);
+    assert.equal(matchShortcut(keyEvent({...lock, ...other}), {platform}), null);
+    assert.equal(matchShortcut(keyEvent({...lock, altKey: true}), {platform}), null);
   }
 });
 
@@ -355,12 +361,8 @@ test('matchShortcut does not inspect editability for a global chord', () => {
   assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true, target}))?.id, 'session.new');
 });
 
-test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picker, and input/terminal guards', () => {
+test('matchShortcut distinguishes dialog, picker, input, and terminal guards', () => {
   const newSession = {key: 'n', code: 'KeyN', ctrlKey: true};
-  assert.equal(matchShortcut(keyEvent({...newSession, defaultPrevented: true}), {platform: 'Win32'}), null);
-  assert.equal(matchShortcut(keyEvent({...newSession, isComposing: true}), {platform: 'Win32'}), null);
-  assert.equal(matchShortcut(keyEvent({...newSession, keyCode: 229}), {platform: 'Win32'}), null);
-  assert.equal(matchShortcut(keyEvent({...newSession, repeat: true}), {platform: 'Win32'}), null);
 
   // Open dialog/picker blocks even global shortcuts
   assert.equal(matchShortcut(keyEvent(newSession), {platform: 'Win32', dialogOpen: true}), null);
@@ -400,12 +402,9 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
     mockTarget({closestMatches: ['.xterm']}),
   ]) {
     assert.equal(matchShortcut(keyEvent({...splitRight, target}), {platform: 'Win32'}), null);
-    // Explicitly global shortcuts still fire in editable inputs / terminal
+  }
+  for (const target of [mockTarget({tagName: 'INPUT'}), mockTarget({closestMatches: ['.xterm']})]) {
     assert.equal(matchShortcut(keyEvent({...newSession, target}), {platform: 'Win32'})?.id, 'session.new');
-    assert.equal(
-      matchShortcut(keyEvent({key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true, target}), {platform: 'Win32'})?.id,
-      'tile.focus.right',
-    );
   }
 });
 

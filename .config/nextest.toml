@@ -1,0 +1,4 @@
+# The default backend job already exercises document rendering. Keep every other
+# surfaces module, including new ones, in the Linux video feature run.
+[profile.remote-video]
+default-filter = 'not test(/^docs::/)'

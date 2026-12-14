@@ -7,7 +7,8 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {activityTurn, approvalId, approvalTurn, backgroundQuestion, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
+import {release} from './smoke-checkpoint.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundQuestion, backgroundTurn, feedbackTurn, interruptTurn, keyboardApprovals, orchard, protocolLog, queueTurn, seedInterruptTurn, station, steeringTurn, streamingTurn} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseAurora, exerciseProfileContrast, exerciseTheme, exerciseThemeFallback, seedProfileContrast} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
@@ -150,6 +151,7 @@ async function launch() {
       if (process.env[key]) env[key] = process.env[key];
     }
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
+    if (process.argv.includes('--paced')) env.OMGUI_SMOKE_PACED = '1';
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronPackage, 'dist'), executable);
@@ -522,17 +524,17 @@ esac
       return;
     }
     if (themeOnly || feedbackOnly || streamingOnly) return;
+    if (!tilesOnly) {
+      console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, queue delivery, approval denial, tiling, detached windows, layout persistence, compact navigation and harness shutdown');
+      return;
+    }
     const {scriptPath} = JSON.parse(await readFile(tileCheckpoint(root), 'utf8'));
     const {original, backup} = restartTileScript(env, scriptPath);
     await rename(original, backup);
     await childRun('Desktop user tile restart smoke', electron,
       [...electronArgs, '--user-tile-restart'], electronEnv, 12_000);
     assert.deepEqual(await protocolFrames(root), frames, 'Reading restored tiles must not launch or contact a harness');
-    if (tilesOnly) {
-      console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and missing-script recovery after restart');
-      return;
-    }
-    console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, approval denial, tiling, detached windows, layout persistence, compact navigation, user tile authoring and permissions, and harness shutdown');
+    console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and missing-script recovery after restart');
   } finally {
     await rm(temporary, {recursive: true, force: true});
   }
@@ -1563,7 +1565,6 @@ async function exerciseTiling(window, BrowserWindow) {
   await expectPage(contents, 'chat and a dock placeholder without a duplicate Composer',
     ({button, composer, hasMessage, paneFor, ready}, reply) => !composer && hasMessage(reply) &&
       ready(button('Show window', paneFor('composer') ?? null)), reply);
-  await exerciseTheme(window, detached, appData(), draft, {clickButton, expectPage, mouseClick, pressKey, screenshot});
   detached.focus();
   detached.webContents.focus();
   await clickButton(detached.webContents, 'Return to workspace');
@@ -1785,7 +1786,6 @@ async function exerciseSteer(window) {
   assert.equal(steer.params.input[0].text, instruction);
   assert.equal((await protocolFrames()).filter(frame => frame.method === 'turn/start').length, 1,
     'Only the original turn may start while the tool runs');
-  const release = name => writeFile(join(process.env.OMGUI_SMOKE_ROOT, name), '');
   await release(steeringTurn.releaseTool);
 
   await expectPage(contents, 'the next model step following the steer while the turn is still running',
@@ -1857,7 +1857,7 @@ async function exerciseStreaming(window, reads) {
   await typeMessage(contents, streamingTurn.prompt);
   const finishTrace = await traceScrollReversal(contents);
   pressKey(contents, 'Enter');
-  const advance = step => writeFile(join(process.env.OMGUI_SMOKE_ROOT, `stream-${step}`), '');
+  const advance = step => release(`stream-${step}`);
   const expectReply = (text, working) => expectPage(contents, `exact ${working ? 'partial' : 'final'} reply: ${text}`,
     ({button, ready, transcript, visible}, text, working) => {
       const rows = [...transcript.querySelectorAll('[data-transcript-message]')].filter(visible);
@@ -1919,11 +1919,10 @@ async function exerciseFeedback(window) {
   pressKey(contents, 'Enter');
   const statusIncludes = (page, term) =>
     page.main.querySelector('.composer-status')?.innerText.toLowerCase().includes(term);
-  const advance = name => writeFile(join(process.env.OMGUI_SMOKE_ROOT, name), '');
   await expectPage(contents, 'active reasoning at the composer', statusIncludes, 'thinking');
   assert.ok(!await evaluate(contents, ({main}) => main.querySelector('.conversation-composer')?.innerText.includes('Message accepted by the session.')));
   await screenshot(contents, 'thinking');
-  await advance('read-timetable');
+  await release('read-timetable');
   await expectPage(contents, 'the running tool at the composer', statusIncludes, 'read');
   await typeMessage(contents, 'Skip this follow-up');
   pressKey(contents, 'Enter');
@@ -1969,10 +1968,10 @@ async function exerciseFeedback(window) {
       /read/i.test(main.querySelector('.composer-status')?.innerText);
   }, orchard.prompt);
   await screenshot(contents, 'queued');
-  await advance('retry-provider');
+  await release('retry-provider');
   await expectPage(contents, 'provider retry at the composer', statusIncludes, 'retry');
   await screenshot(contents, 'retry');
-  await advance('exit-harness');
+  await release('exit-harness');
   await expectPage(contents, 'the exit cause and undelivered queue, without a stale activity spinner', ({main, hasMessage}) =>
     /exit[^\n]*23/i.test(main.innerText) && hasMessage('One queued message was not sent') &&
     !main.querySelector('.queued-bubble, .composer-status[data-phase="working"]'));
@@ -2086,7 +2085,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   assert.equal(beforeQuestion, 2, 'Only the first tray close and the approval should have notified so far');
   // Timestamp the release and the actual main-process show() call on the same clock.
   const releasedAt = performance.now();
-  await writeFile(join(root, backgroundQuestion.release), '');
+  await release(backgroundQuestion.release);
   const question = await waitFor(() => notices[beforeQuestion],
     () => 'Hidden Codex question did not request a notification');
   assert.ok(!window.isVisible(), 'The question must notify before reopening the workspace');
@@ -2096,7 +2095,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
     assert.deepEqual(payloads().slice(beforeQuestion), [questionNotice], 'Only one exact question notice should be recorded');
   }
   assertNotices();
-  await writeFile(join(root, backgroundQuestion.releaseProgress), '');
+  await release(backgroundQuestion.releaseProgress);
   const pendingQuestion = () => expectPage(contents, 'one pending color question after further survey traffic',
     ({button, hasMessage, ready, transcript}, text, progress) =>
       hasMessage(progress) && transcript.innerText.split(text).length === 2 && ready(button('Skip question', transcript)),
@@ -2112,7 +2111,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   await waitFor(async () => (await protocolFrames()).some(frame => frame.id === backgroundQuestion.id),
     () => 'Explicit Skip question did not reach Codex');
   hide();
-  await writeFile(join(root, backgroundTurn.release), '');
+  await release(backgroundTurn.release);
   const finished = () => expectPage(contents, 'one survey completion', ({transcript}, reply) =>
     transcript.innerText.split(reply).length === 2, backgroundTurn.finished);
   await finished();
@@ -2128,7 +2127,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   await clickButton(contents, 'Quit app', 'settings');
 }
 
-async function exercise(window, BrowserWindow, consent) {
+async function exercise(window, BrowserWindow) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   assert.equal(contents.getURL(), renderer.href);
@@ -2215,10 +2214,10 @@ async function exercise(window, BrowserWindow, consent) {
   assert.equal(interrupted.find(frame => frame.method === 'turn/start')?.params.input[0].text, interruptTurn.prompt);
   assert.equal(interrupted.find(frame => frame.method === 'turn/interrupt')?.params.threadId, stationResume.params.threadId);
 
-  await typeMessage(contents, backgroundTurn.prompt);
+  await typeMessage(contents, queueTurn.prompt);
   await clickButton(contents, 'Send', 'main');
   await expectPage(contents, 'the station chat running indicator', ({button, hasMessage, nav}, title, reply) =>
-    hasMessage(reply) && !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Running"]'), station.prompt, backgroundTurn.reply);
+    hasMessage(reply) && !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Running"]'), station.prompt, queueTurn.reply);
   await typeMessage(contents, station.prompt);
   await screenshot(contents, 'busy-queue');
   pressKey(contents, 'Enter');
@@ -2228,11 +2227,11 @@ async function exercise(window, BrowserWindow, consent) {
   await clickButton(contents, 'Settings', 'nav');
   mouseClick(contents, await expectPage(contents, 'Steer setting', ({point}) =>
     point([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Steer'))));
-  await expectPage(contents, 'composer follows saved Steer setting', ({button, main}) => !!button('Steer', main));
   await screenshot(contents, 'busy-settings');
   pressKey(contents, 'Escape');
   mouseClick(contents, await expectPage(contents, 'composer after settings', ({composer, point}) => point(composer)));
   await typeMessage(contents, activityTurn.prompt);
+  await expectPage(contents, 'composer follows saved Steer setting', ({button, main, ready}) => ready(button('Steer', main)));
   pressKey(contents, 'Enter', ['control']);
   await expectPage(contents, 'Ctrl+Enter queues after earlier follow-ups when Steer is the default',
     ({composer, transcript}, followup, later) => {
@@ -2241,14 +2240,14 @@ async function exercise(window, BrowserWindow, consent) {
     }, station.prompt, activityTurn.prompt);
   await screenshot(contents, 'running');
   await selectSession(contents, orchard, station);
-  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
+  await release(queueTurn.release);
   await expectPage(contents, 'a completed background session marked done', ({button, nav}, title) =>
     !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
   await screenshot(contents, 'done');
-  await selectSession(contents, station, orchard, {expected: backgroundTurn.finished});
+  await selectSession(contents, station, orchard, {expected: queueTurn.finished});
   await expectPage(contents, 'the queued prompt receives a reply', ({hasMessage}, reply) => hasMessage(reply), activityTurn.reply);
   const queuedTurns = (await protocolFrames()).filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text);
-  assert.deepEqual(queuedTurns.slice(-3), [backgroundTurn.prompt, station.prompt, activityTurn.prompt]);
+  assert.deepEqual(queuedTurns.slice(-3), [queueTurn.prompt, station.prompt, activityTurn.prompt]);
   await expectPage(contents, 'opening the station chat clears its done indicator', ({button, nav}, title) =>
     !button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
 
@@ -2330,7 +2329,6 @@ async function exercise(window, BrowserWindow, consent) {
   assert.ok(!replied.some(frame => frame.method === 'turn/start' && frame.params.input[0].text === blockedDraft),
     'Resolving a pending decision must not dispatch a blocked draft');
   await exerciseTiling(window, BrowserWindow);
-  return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
 async function exerciseHostLimits(window, dialog) {
@@ -2837,37 +2835,33 @@ function runInElectron() {
         const saved = JSON.parse(await readFile(checkpoint, 'utf8'));
         const {original, backup} = restartTileScript(process.env, saved.scriptPath);
         await exerciseUserTileRestart(window, consent, tileUI, saved, () => rename(backup, original));
-      } else {
-        let instances;
-        if (process.argv.includes('--user-tiles-only') || process.argv.includes('--themes-only')) {
-          const contents = window.webContents;
-          await once(contents, 'did-finish-load');
-          assert.equal(contents.getURL(), renderer.href);
-          window.focus();
-          contents.focus();
-          window.setContentSize(1280, 800);
-          await selectSession(contents, orchard, station);
-          if (process.argv.includes('--themes-only')) await exerciseAurora(window, {clickButton, expectPage, mouseClick, pressKey, screenshot});
-          await clickButton(contents, 'Arrange layout', {pane: 'chat'});
-          await clickButton(contents, 'Split vertically', 'menu');
-          await clickButton(contents, 'Composer', 'menu');
-          if (process.argv.includes('--themes-only')) {
-            const draft = 'Keep this unsent draft while editing the theme';
-            // The original inline composer can still be visible while the split is mounting.
-            const input = await expectPage(contents, 'Message in the split Composer pane',
-              ({composer, paneFor, point}) => paneFor('composer')?.contains(composer) && point(composer));
-            mouseClick(contents, input);
-            await typeMessage(contents, draft);
-            await clickButton(contents, 'Open in a window', {pane: 'composer'});
-            const detached = await waitFor(() => BrowserWindow.getAllWindows().find(other => other !== window), () => 'Missing detached composer');
-            await exerciseTheme(window, detached, appData(), draft, {clickButton, expectPage, mouseClick, pressKey, screenshot});
-            return;
-          }
-          instances = await exerciseUserTiles(window, BrowserWindow, consent, tileUI);
-        } else {
-          instances = await exercise(window, BrowserWindow, consent);
+      } else if (process.argv.includes('--user-tiles-only') || process.argv.includes('--themes-only')) {
+        const contents = window.webContents;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.focus();
+        contents.focus();
+        window.setContentSize(1280, 800);
+        await selectSession(contents, orchard, station);
+        const themes = process.argv.includes('--themes-only');
+        if (themes) await exerciseAurora(window, tileUI);
+        await clickButton(contents, 'Arrange layout', {pane: 'chat'});
+        await clickButton(contents, 'Split vertically', 'menu');
+        await clickButton(contents, 'Composer', 'menu');
+        if (themes) {
+          const draft = 'Keep this unsent draft while editing the theme';
+          const input = await expectPage(contents, 'Message in the split Composer pane',
+            ({composer, paneFor, point}) => paneFor('composer')?.contains(composer) && point(composer));
+          mouseClick(contents, input);
+          await typeMessage(contents, draft);
+          await clickButton(contents, 'Open in a window', {pane: 'composer'});
+          const detached = await waitFor(() => BrowserWindow.getAllWindows().find(other => other !== window), () => 'Missing detached composer');
+          return exerciseTheme(window, detached, appData(), draft, tileUI);
         }
+        const instances = await exerciseUserTiles(window, BrowserWindow, consent, tileUI);
         await writeFile(checkpoint, JSON.stringify(instances));
+      } else {
+        await exercise(window, BrowserWindow);
       }
     }
     app.disableHardwareAcceleration();
