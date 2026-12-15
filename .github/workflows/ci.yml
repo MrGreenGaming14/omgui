@@ -65,9 +65,9 @@ jobs:
               base="$BEFORE"
             fi
           fi
-          python3 scripts/ci-scope.py "$base" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+          python3 .github/ci/ci-scope.py "$base" "$HEAD" | tee -a "$GITHUB_OUTPUT"
 
-  no-comments:
+  lint:
     needs: setup
     runs-on: ubuntu-24.04
     steps:
@@ -81,8 +81,9 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
-      - run: python3 -m unittest discover -s scripts -p test_no_comments.py
-      - run: python3 scripts/no_comments.py
+      - run: python3 -m unittest discover -s lint -p 'test_*.py'
+      - run: python3 lint/no_comments.py
+      - run: python3 lint/imports.py
 
   theme:
     needs: setup
@@ -94,8 +95,11 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+        working-directory: desktop
       - run: npm run theme:check
+        working-directory: desktop
 
   backend:
     needs: setup
@@ -144,7 +148,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: .
         shell: bash
-        run: python3 scripts/ci_electron.py | node desktop/check-native-inputs.mjs
+        run: python3 .github/ci/ci_electron.py | node desktop/build/check-native-inputs.mjs
       - run: npm run typecheck
       - run: npm run test:unit
       - name: Fingerprint the CI native addon
@@ -154,7 +158,7 @@ jobs:
         shell: bash
         env:
           NODE_VERSION: ${{ steps.node.outputs.node-version }}
-        run: python scripts/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
+        run: python .github/ci/ci-rust.py addon --cache-key >> "$GITHUB_OUTPUT"
       - name: Restore native addon
         if: env.NATIVE_TESTS != 'none'
         id: addon
@@ -172,22 +176,22 @@ jobs:
       - name: Check standalone native addon dependencies for all targets
         if: env.CHECK_ADDON == 'true'
         working-directory: .
-        run: python3 scripts/ci-rust.py addon --check-only
+        run: python3 .github/ci/ci-rust.py addon --check-only
       - if: env.NATIVE_TESTS != 'none' && steps.addon.outputs.cache-hit != 'true'
-        run: node native/build.mjs --profile "${{ env.ADDON_PROFILE }}"
+        run: node addon/build.mjs --profile "${{ env.ADDON_PROFILE }}"
       - name: Run native integration tests
         if: env.NATIVE_TESTS != 'none'
         shell: bash
         run: |
-          if [[ "$NATIVE_TESTS" == native/* ]]; then
+          if [[ "$NATIVE_TESTS" == full ]]; then
+            npm run test:native
+          else
             read -ra tests <<< "$NATIVE_TESTS"
             node --test "${tests[@]}"
-          else
-            npm run test:native
           fi
       - run: npm run build
       - name: Smoke-test slow Antigravity quota reads
-        if: runner.os == 'Linux' && (env.NATIVE_TESTS == 'full' || contains(env.NATIVE_TESTS, 'native/usage.test.mjs'))
+        if: runner.os == 'Linux' && (env.NATIVE_TESTS == 'full' || contains(env.NATIVE_TESTS, 'features/usage/native/usage.test.mjs'))
         env:
           OMGUI_SMOKE_NO_SANDBOX: '1'
         run: xvfb-run -a npm run smoke -- --usage-only
@@ -201,5 +205,5 @@ jobs:
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         working-directory: .
         shell: bash
-        run: bash scripts/sccache-stats.sh
+        run: bash .github/ci/sccache-stats.sh
 

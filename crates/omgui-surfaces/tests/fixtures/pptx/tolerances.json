@@ -1,5 +1,5 @@
 {
-  "_comment": "Mean absolute per-channel difference (0..1) allowed between our render and LibreOffice's, per deck: the measured worst slide plus 0.015 for font differences between machines. Regenerate decks with scripts/pptx-corpus.py.",
+  "_comment": "Mean absolute per-channel difference (0..1) allowed between our render and LibreOffice's, per deck: the measured worst slide plus 0.015 for font differences between machines. Regenerate decks with crates/omgui-surfaces/tools/pptx-corpus.py.",
   "animations.pptx": 0.038,
   "charts.pptx": 0.065,
   "connectors.pptx": 0.041,

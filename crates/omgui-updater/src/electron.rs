@@ -62,7 +62,7 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[ignore = "requires the local release archive produced by scripts/stage-release.sh"]
+    #[ignore = "requires the local release archive produced by .github/ci/stage-release.sh"]
     fn real_archive_is_accepted_by_the_updater() {
         let archive = std::env::var_os("OMGUI_TEST_RELEASE_ARCHIVE").unwrap();
         let output = tempfile::tempdir().unwrap();
