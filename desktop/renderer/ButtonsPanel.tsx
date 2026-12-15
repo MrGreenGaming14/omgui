@@ -42,7 +42,6 @@ interface ButtonDraft {
   bars: string[];
 }
 
-// Icon names supported by the profile button editor.
 const PROFILE_ICON_NAMES = [
   'arrow-up', 'bot', 'brain', 'check', 'chevron-down', 'chevron-left', 'chevron-right', 'chevron-up', 'circle-dot', 'cpu',
   'external-link', 'file-text', 'files', 'folder', 'gauge', 'git-compare', 'git-fork', 'globe', 'image', 'loader-circle',
@@ -79,7 +78,6 @@ function createDraft(button: ProfileButton | null, bars: readonly ProfileBar[]):
   };
 }
 
-/** Check input before the host validates the button again. */
 function draftError(draft: ButtonDraft): string | undefined {
   if (!draft.label.trim()) return 'Enter a label.';
   if (!isValidControlId(draft.id.trim())) return 'Use only lowercase letters, digits and hyphens in the ID.';
@@ -93,7 +91,6 @@ interface ButtonsPanelProps {
   run: (button: ProfileButton) => void;
 }
 
-/** Runs the active profile's bars and edits its buttons and bars. */
 export function ButtonsPanel({run}: ButtonsPanelProps) {
   const {snapshot, error, loading, busy, notice, setError, mutate} = useProfileEditor();
   const [drafts, setDrafts] = useState(() => new Map<string, ButtonDraft>());

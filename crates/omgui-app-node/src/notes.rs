@@ -38,8 +38,6 @@ pub(crate) fn require_project(lease: &Lease, store: &FileSettingsStore, project:
 }
 
 fn revision(project: &str, shared: bool, file: &Snapshot) -> String {
-    // Bind the revision to the project and sharing, and distinguish an empty
-    // on-disk note from one that has not been created or was deleted.
     let mut hash = Sha256::new();
     hash.update(project.len().to_le_bytes());
     hash.update(project.as_bytes());

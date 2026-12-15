@@ -141,8 +141,6 @@ pub trait Surface: Send + Sync {
 
     async fn input(&self, event: InputEvent) -> Result<()>;
 
-    /// Maximum consecutive wheel inputs a viewer may submit in order without waiting
-    /// for each acknowledgement. All other input is a barrier. Serial unless opted in.
     fn wheel_pipeline_depth(&self) -> usize { 1 }
 
     async fn document(&self) -> Result<Document>;

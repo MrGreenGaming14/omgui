@@ -1,8 +1,3 @@
-//! Answers for waiting decisions: the single entry point every frontend and policy answers through, and
-//! the unattended policy that answers a decision nobody answered in time. Timers run on the runtime, not a
-//! frontend clock; each is bound to the session's live binding instance and claimed once, so a replaced
-//! binding, a changed policy or a concurrent answer never sends a second or stale answer.
-
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -22,7 +17,6 @@ use tokio::task::AbortHandle;
 
 use crate::Application;
 
-/// A timeout in seconds, shown as minutes when whole.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Secs(pub u64);
 
@@ -32,9 +26,6 @@ impl fmt::Display for Secs {
     }
 }
 
-/// When a waiting decision first seen at `since` is answered for nobody, and with what. The decision's own
-/// timeout and default win over the policy for its kind. A delegated child's approval is only ever refused:
-/// granting it would widen the access the delegating parent chose.
 pub fn unattended_answer(decision: &Decision, since: i64, policy: &UnattendedSettings, delegated: bool) -> Option<(i64, Answer)> {
     if !decision.is_waiting() {
         return None;
@@ -61,8 +52,6 @@ fn policy_answer(default: &DecisionDefault, decision: &Decision) -> Option<Answe
 
 fn delegated(dom: &Dom) -> bool { dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) }
 
-/// A waiting request raised by the session's harness. Orchestration cards (delegation reviews,
-/// child questions, Jam incidents) and host prompt cards are settled by their owners instead.
 fn harness_request(node: &omgui_core::Node) -> bool {
     node.is_waiting_decision()
         && node.str_attr(attr::REQUEST_ID).is_some_and(|request| !request.trim().is_empty())
@@ -78,7 +67,6 @@ fn capture(dom: &Dom, node: &omgui_core::Node) -> Result<Decision> {
     Decision::from_node(dom, node).ok_or_else(|| Error::new(Errc::Conflict, "the waiting decision is no longer valid"))
 }
 
-/// Unattended state of every watched session, owned by [`Application`].
 #[derive(Default)]
 pub(crate) struct Decisions {
     state: Mutex<State>,
@@ -87,14 +75,12 @@ pub(crate) struct Decisions {
 
 #[derive(Default)]
 struct State {
-    /// Loaded from the config on first use; frontends replace it through [`Application::set_unattended`].
     policy: Option<UnattendedSettings>,
     generation: u64,
     sessions: HashMap<String, Watch>,
     tokens: u64,
 }
 
-/// A particular installation of a native binding, including its exact local journal.
 pub(crate) struct DecisionWatch {
     binding: Weak<dyn HarnessSession>,
     writer: Weak<SessionWriter>,
@@ -154,16 +140,13 @@ enum Phase {
     Waiting,
     Armed { token: u64, due: Schedule, abort: AbortHandle },
     Claimed { token: u64, denial_pending: bool },
-    /// Delivery may have occurred. Only the journal can settle this entry, not cancellation or an RPC error.
     Submitted,
 }
 
 struct Entry {
-    /// Node IDs are never reused within a writer. The insertion time also distinguishes a changed snapshot.
     created: i64,
     seen: i64,
     phase: Phase,
-    /// A definitive preflight failure must not re-arm the same expired timeout in a loop.
     suppressed: Option<Schedule>,
 }
 
@@ -178,8 +161,6 @@ impl Entry {
     }
 
     fn claim(&mut self, token: u64, plan_denial: bool) -> Result<()> {
-        // Register the missed review under the same lock as release. Once
-        // submitted, even an uncertain delivery must never schedule a retry.
         if let Phase::Claimed { denial_pending, .. } = &mut self.phase {
             *denial_pending |= plan_denial;
         }
@@ -210,8 +191,6 @@ enum Cleanup {
     Submitted,
 }
 
-/// Owned by the answer future from admission to dispatch. Dropping it before dispatch releases
-/// only this token on this decision of this installation; dropping it after dispatch does not retry.
 pub(crate) struct DispatchClaim {
     app: Application,
     id: Arc<str>,
@@ -237,8 +216,6 @@ impl DispatchClaim {
         }
     }
 
-    /// Called with the exact writer's DOM and session answer lock held, immediately before delivery.
-    /// The current policy, ceiling and deadline are read here; a timer carries no cached answer.
     pub(crate) fn begin_dispatch(&mut self, dom: &Dom, mut denial: Option<Answer>) -> Result<Answer> {
         let node = waiting(dom, self.decision)?;
         let decision = capture(dom, node)?;
@@ -251,8 +228,6 @@ impl DispatchClaim {
             .and_then(|watch| watch.entries.get_mut(&self.decision))
             .filter(|entry| entry.created == self.created && matches!(entry.phase, Phase::Claimed { token, .. } if token == self.token))
             .ok_or_else(|| Error::new(Errc::Conflict, "the answer claim is no longer current"))?;
-        // Plan refuses the live approval, not the wording seen before lane admission.
-        // Manual answers still require the exact request the caller selected.
         let mut answer = match &mut self.source {
             Source::Plan => denial.take().ok_or_else(|| Error::new(Errc::Conflict, "Plan mode no longer blocks this decision"))?,
             Source::Manual { captured, request, answer } => {
@@ -274,8 +249,6 @@ impl DispatchClaim {
             }
         };
         let incident = node.str_attr(attr::REQUEST_ID).is_some_and(|request| request.starts_with("jam-incident:"));
-        // A rejected local choice never leaves this process. Keep the claim retryable;
-        // once delivery starts, only the journal can release it.
         if incident && !matches!(answer.values.as_slice(), [label] if decision.options.contains(label)) {
             return Err(Error::new(Errc::Rejected, "Choose one of the incident options"));
         }
@@ -311,7 +284,6 @@ impl Drop for DispatchClaim {
 }
 
 impl Application {
-    /// Only binding installation can create or replace a watch.
     pub(crate) fn install_decision_watch(&self, id: &str, binding: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>,
         delegated: bool, first_request: NodeId) -> Arc<DecisionWatch>
     {
@@ -335,7 +307,6 @@ impl Application {
         self.0.decisions.state.locked().watch(id, origin).is_some_and(|watch| !watch.entries.is_empty())
     }
 
-    /// Reconcile waiting decisions and their delegation ceiling from the current binding.
     pub(crate) fn rescan_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) {
         let Some(writer) = origin.writer.upgrade() else { return };
         writer.with_dom(|dom| {
@@ -375,8 +346,6 @@ impl DecisionWatch {
             Some((format!("{harness} stopped before this was answered"), decisions))
         }) else { return };
         for decision in decisions {
-            // An answer or the harness itself may have settled it since the scan; only a still
-            // waiting request of this binding is written, and the reason never replaces an answer's.
             if !writer.with_dom(|dom| dom.get(decision).is_some_and(harness_request)) {
                 continue;
             }
@@ -396,7 +365,6 @@ impl DecisionWatch {
 }
 
 impl Application {
-    /// Stop watching only the binding and journal that actually closed.
     pub(crate) fn forget_decisions(&self, id: &str, origin: &Arc<DecisionWatch>) {
         let mut state = self.0.decisions.state.locked();
         if state.sessions.get(id).is_some_and(|watch| Arc::ptr_eq(&watch.origin, origin)) {
@@ -406,7 +374,6 @@ impl Application {
 
     pub fn unattended(&self) -> UnattendedSettings { self.0.decisions.state.locked().policy(self).clone() }
 
-    /// Replace the unattended policy and re-arm current watches. Saving the policy is the caller's.
     pub fn set_unattended(&self, policy: UnattendedSettings) {
         let watches = {
             let mut state = self.0.decisions.state.locked();
@@ -420,17 +387,14 @@ impl Application {
         }
     }
 
-    /// Capture a waiting decision before the returned future can be queued.
     pub fn answer(&self, id: &str, decision: NodeId, answer: Answer) -> impl Future<Output = Result<()>> + Send + 'static {
         self.answer_for(id, None, None, decision, answer)
     }
 
-    /// Capture an answer only if the binding the caller selected still owns the decision.
     pub fn answer_bound(&self, id: &str, binding: &Arc<dyn HarnessSession>, decision: NodeId, answer: Answer) -> impl Future<Output = Result<()>> + Send + 'static {
         self.answer_for(id, Some(binding), None, decision, answer)
     }
 
-    /// Capture an answer only in the journal where the caller's answer was accepted.
     pub fn answer_in(&self, id: &str, writer: &Arc<SessionWriter>, decision: NodeId, answer: Answer) -> impl Future<Output = Result<()>> + Send + 'static {
         self.answer_for(id, None, Some(writer), decision, answer)
     }
@@ -460,7 +424,6 @@ impl Application {
     pub(crate) async fn deny_for_plan(&self, id: &str, origin: &Arc<DecisionWatch>, decision: NodeId) -> Result<()> {
         let mut claim = self.claim_on(id, origin.clone(), decision, None)?;
         let result = self.dispatch_answer(id, &mut claim).await;
-        // Close can be reserved while dispatch waits on the answer lock.
         if matches!(claim.cleanup, Cleanup::Release) && result.as_ref().is_err_and(|error| error.code == Errc::Closed) {
             claim.cleanup = Cleanup::RetryDenial;
         }
@@ -511,7 +474,6 @@ impl Application {
         let Phase::Armed { token: armed, due, .. } = &entry.phase else { return None };
         if *armed != token { return None; }
         let due = *due;
-        // This is the timer's own task; drop the abort handle without aborting it.
         entry.phase = Phase::Claimed { token, denial_pending: false };
         Some(DispatchClaim {
             app: self.clone(), id: Arc::from(id), origin: Arc::clone(&watch.origin), decision, created: entry.created,

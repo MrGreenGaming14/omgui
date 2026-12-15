@@ -7,30 +7,23 @@ import {resolveTileId, type Tile} from '../shared/layout';
 import type {NavigationCommand} from './sessionNavigation';
 import type {SessionActionResult} from './sessionOperations';
 
-// The step grammar of `omgui_button_script::parse_step`: `<kind>: <text>`, `set: key=value`
-// or a palette command ID.
 const UNARY_STEP_KINDS = [
   'prompt', 'insert', 'shell', 'open', 'close', 'focus', 'theme', 'profile', 'notify', 'copy',
 ] as const satisfies readonly Exclude<ButtonAction['kind'], 'command' | 'set'>[];
 const THEME_OVERRIDE_KEY_RE = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/;
 const MAX_THEME_OVERRIDE_VALUE_BYTES = 4096;
 
-/** Resolve the entire native plan before giving any step access to the host.
- * A binding captures arguments only; navigation and other live state belong to the run. */
 type Effect = (host: RendererActionHost) => void | Promise<void | SessionActionResult>;
 type Step = {run: Effect; shell: boolean} | {reason: string};
 const emptyStep: Step = {run: () => {}, shell: false};
 
-/** What the editor and keymap list say about a button without compiling it. */
 export interface ButtonEligibility {
   runnable: boolean;
-  /** A Rhai script or file must compile in the native step before it is known runnable. */
   checkedOnRun: boolean;
   summary: string;
   reasons: string[];
 }
 
-/** The result of mapping every native action before any of them runs. */
 export type PreparedButtonAnalysis =
   | {runnable: false; reason: string}
   | {runnable: true; actions: Effect[]; needsConfirmation: boolean};
@@ -57,7 +50,6 @@ export interface RendererActionHost {
   copyText(text: string): Promise<void>;
   interruptSession(): Promise<SessionActionResult>;
   focusComposer(): void;
-  /** Runs the already-approved shell action at this index; the host never takes a command or cwd. */
   runShell(index: number): Promise<string | null>;
 }
 
@@ -119,7 +111,6 @@ function unmappableCommandReason(id: string): string {
 const PROFILE_BAR_TAB = /^bar\.[a-z0-9-]+$/;
 
 function mapTile(rawTile: string, method: 'openTile' | 'closeTile' | 'focusTile'): Effect | string {
-  // A profile button bar lives in the Buttons tile, so its tab id opens that tile.
   const tile = PROFILE_BAR_TAB.test(rawTile) ? 'buttons' : resolveTileId(rawTile);
   return tile ? host => host[method](tile) : `Tile \`${rawTile}\` does not exist in Electron.`;
 }
@@ -185,7 +176,6 @@ function mapAction(action: ButtonAction, index: number): Effect | string {
       }
       return host => host.setThemeOverride(action.key, value);
     case 'shell':
-      // Use the original native index; the host never accepts a command or cwd.
       return async host => {
         const output = await host.runShell(index);
         if (output) host.notify(output);
@@ -203,11 +193,9 @@ function mapAction(action: ButtonAction, index: number): Effect | string {
   }
 }
 
-/** Editor diagnostics, shortcut eligibility and execution resolve the same actions. */
 export function mapButtonStep(step: string | ButtonAction, index: number, origin: ProfileOrigin): Step {
   const action = typeof step === 'string' ? parseButtonStep(step) : step;
   if (typeof action === 'string') return {reason: action};
-  // The editor rejects missing prompt text; compiled empty prompts and shells are no-ops.
   if (action.kind === 'prompt' && !action.value.trim()) {
     return typeof step === 'string' ? {reason: 'Prompt step text is empty.'} : emptyStep;
   }
@@ -235,11 +223,6 @@ function checkSteps(steps: readonly (string | ButtonAction)[], origin: ProfileOr
   return {reasons, hasShell};
 }
 
-/**
- * Preflights every action the native compiler returned. Imported profiles are rechecked
- * against the host's Diff-only command policy; any unsupported action stops the run
- * before the renderer or host performs a write.
- */
 export function analyzePreparedButton(prepared: PreparedButton): PreparedButtonAnalysis {
   const actions: Effect[] = [];
   const {reasons, hasShell} = checkSteps(prepared.actions, prepared.origin, actions);
@@ -252,15 +235,10 @@ export function analyzePreparedButton(prepared: PreparedButton): PreparedButtonA
   return {
     runnable: true,
     actions,
-    // Imported code always needs review; local shell steps need it because they leave the app.
     needsConfirmation: prepared.origin === 'imported' || hasShell,
   };
 }
 
-/**
- * The editor and keymap report whether a button is known runnable before it is compiled.
- * Steps are checked against the local controls; Rhai is checked by the native compiler on run.
- */
 export function buttonEligibility(
   button: Pick<ProfileButton, 'steps' | 'script' | 'file'>,
   origin: ProfileOrigin = 'local',
@@ -293,7 +271,6 @@ export function buttonEligibility(
 
 export async function executeMappedActions(actions: readonly Effect[], host: RendererActionHost): Promise<void> {
   for (const action of actions) {
-    // Keep synchronous controls in the same turn, but don't overtake an async effect.
     const pending = action(host);
     if (pending && typeof pending.then === 'function') {
       const result = await pending;
@@ -308,10 +285,6 @@ export type ButtonShortcut = {
   readonly eligibility: ButtonEligibility;
 };
 
-/**
- * Binds button shortcuts: built-ins win, the first button wins a
- * duplicate, and every skipped shortcut gets a notice.
- */
 export function buttonShortcuts(
   buttons: readonly ProfileButton[],
   platform = '',

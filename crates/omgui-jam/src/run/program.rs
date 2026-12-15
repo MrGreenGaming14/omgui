@@ -40,7 +40,6 @@ impl PendingExec {
     pub fn reviewed_key(&self) -> Option<&str> { self.approval_key.as_deref() }
 }
 
-/// The concrete argv and directory used for both approval and launch.
 pub struct ResolvedInvocation {
     executable: PathBuf,
     found: bool,
@@ -83,8 +82,6 @@ impl ResolvedInvocation {
         let executable = resolve_executable(&name, &cwd, env);
         let found = executable.is_some();
         let executable = executable.unwrap_or(name);
-        // Keep the launch spelling (e.g. a symlink's basename can affect argv[0]), but
-        // make retargeting a symlink invalidate the approval too.
         let target = found.then(|| executable.canonicalize().ok()).flatten();
         let cwd_target = cwd.canonicalize().ok();
         let approval_key = serde_json::to_string(&("jam-exec-v2", native_path(&executable), found,
@@ -132,7 +129,6 @@ fn resolve_executable(program: &Path, cwd: &Path, env: &[(String, String)]) -> O
     found
 }
 
-/// Executable folder scripts run directly; known non-executable scripts use their interpreter.
 fn interpreter(script: &Path) -> &'static [&'static str] {
     #[cfg(unix)]
     if omgui_util::exec::is_executable(script) { return &[]; }
@@ -150,7 +146,6 @@ fn interpreter(script: &Path) -> &'static [&'static str] {
 struct Env<'a>(&'a [(String, String)]);
 impl Serialize for Env<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Keep the order of supplied variables (later duplicates take precedence).
         serializer.collect_seq(self.0.iter().filter(|(key, _)| !key.starts_with("JAM_")))
     }
 }
@@ -172,21 +167,17 @@ impl Serialize for Args<'_> {
     }
 }
 
-/// The environment variable holding a folder jam's directory; programs' relative files resolve there first.
 pub const JAM_DIR: &str = "JAM_DIR";
 
-/// A running program's progress, reported by a stdout line such as `{"status": "test", "step": 2, "steps": 5}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub text: String,
-    /// `(step, steps)` with `step <= steps` and `steps > 0`.
     pub progress: Option<(u32, u32)>,
 }
 
 const STATUS_CHARS: usize = 200;
 
 impl Status {
-    /// `None` unless `line` is a JSON object with a string `status` and no `outcome` (the final report).
     pub fn parse(line: &str) -> Option<Self> {
         let line = line.trim();
         if !line.starts_with('{') { return None; }
@@ -339,7 +330,6 @@ impl Run {
             env.push((format!("JAM_OUT_{name}_SUMMARY"), group.summary.clone()));
             env.push((format!("JAM_OUT_{name}_ITEMS"), group.items.join("\n")));
         }
-        // Freeze once for the live visit, its action, approval record and process.
         env.into()
     }
 }

@@ -12,11 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// pipePrefix is the required leading component of the named-pipe path.
 const pipePrefix = `\\.\pipe\omgui-netd-`
 
-// ValidateEndpointPath checks that p is a full Windows named-pipe path of
-// the form \\.\pipe\omgui-netd-<32 hex>.
 func ValidateEndpointPath(p string) error {
 	if !strings.HasPrefix(p, pipePrefix) {
 		return fmt.Errorf("ipc: pipe path must start with %q", pipePrefix)
@@ -31,10 +28,6 @@ func ValidateEndpointPath(p string) error {
 	return nil
 }
 
-// Listen binds a named pipe at path whose access is restricted to the
-// current process user account only. Named pipes need no filesystem cleanup:
-// the pipe object is destroyed when its last handle closes. Message mode is
-// enabled so CloseWrite (half-close) works natively via zero-byte messages.
 func Listen(path string) (net.Listener, error) {
 	if err := ValidateEndpointPath(path); err != nil {
 		return nil, err
@@ -54,10 +47,6 @@ func Listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// userOnlySDDL returns an SDDL security descriptor granting full control to
-// exactly the current process user account. The SID is taken from the
-// process token, so the pipe is protected for the user that launched the
-// daemon and nobody else.
 func userOnlySDDL() (string, error) {
 	var tok windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &tok); err != nil {

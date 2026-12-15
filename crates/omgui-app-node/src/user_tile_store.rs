@@ -1,5 +1,3 @@
-//! Electron's profile-backed tile catalog. The portable profile carries requests,
-//! not permission decisions or per-instance data.
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
@@ -80,8 +78,6 @@ struct Manifest {
     imported: bool,
 }
 
-/// Only the editor catalog is cached. Execution and consent re-read the actual
-/// definition, script and grant before allowing any selected-session access.
 #[derive(Default)]
 pub(crate) struct Catalog {
     watch: Watch,
@@ -229,7 +225,7 @@ fn checked_entry(path: &Path, directory: bool) -> io::Result<Option<Metadata>> {
     #[cfg(windows)]
     let linked = linked || {
         use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT (also junctions)
+        meta.file_attributes() & 0x400 != 0
     };
     if linked || if directory { !meta.is_dir() } else { !meta.is_file() } {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("Unsafe tile storage path: {}", path.display())));
@@ -268,8 +264,6 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Option<(Vec<u8>, Metadata)
     Ok(Some((bytes, meta)))
 }
 
-// The settings utility intentionally follows destination symlinks. Tile storage
-// must not do that: the atomic rename here replaces the directory entry itself.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     checked_entry(path, false)?;
     let mut temporary = NamedTempFile::new_in(path.parent().expect("tile file has a parent"))?;
@@ -382,7 +376,6 @@ impl ActiveProfile {
             read_bytes(&path, FINGERPRINT_LEN)
         };
         match read() {
-            // Invalid or unsafe sidecars are never interpreted as a grant.
             Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied) => Ok(None),
             result => result,
         }
@@ -390,7 +383,6 @@ impl ActiveProfile {
 
     fn revoke(&self, id: &str) -> io::Result<()> {
         let Some(path) = self.grant_path(id, false)? else { return Ok(()) };
-        // Removing the leaf never follows a link, including a dangling one.
         match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -399,8 +391,6 @@ impl ActiveProfile {
     }
 
     fn script_path_observed(&self, relative: &Path, mut watch: impl FnMut(&Path)) -> io::Result<Option<PathBuf>> {
-        // `relative` came from a validated declaration. Watch the first missing
-        // ancestor, but do not inspect the leaf until its ancestors are present.
         let mut path = self.dir.join("scripts");
         for component in relative.components() {
             watch(&path);
@@ -561,9 +551,6 @@ fn grant_revision(revision: &str, meta: &Metadata) -> String {
     let mut hash = Sha256::new();
     hash.update(b"omgui user tile grant generation v1\0");
     hash.update(revision.as_bytes());
-    // A replacement or rewrite cannot restore a grant by putting the old
-    // bytes back. Do not also bind to profile.toml's generation: editing an
-    // unrelated tile or the active theme must not revoke this script.
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -586,8 +573,6 @@ enum Definition {
     MissingScript(TileDef),
 }
 
-// Absence is a catalog state, not an error fallback. A failed filesystem
-// safety check or unreadable/invalid source must still be reported as an error.
 fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mut watch: impl FnMut(&Path)) -> io::Result<Definition> {
     let def = entry.decode()?;
     validate_title(&def.title)?;
@@ -634,7 +619,6 @@ fn scan_catalog(data_dir: &Path, watch: &mut Watch, notices: &mut Vec<String>) -
     if entries.len() > MAX_DEFS {
         notice(notices, format_args!("Only the first {MAX_DEFS} tile definitions can be opened from this profile."));
     }
-    // A malformed entry within the supported range cannot hide the others.
     let mut catalog = CatalogEntries::default();
     for (index, entry) in entries.iter().take_while(|(index, _)| *index < MAX_DEFS) {
         let Some(id) = entry.string("id") else {
@@ -750,9 +734,6 @@ pub(crate) fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str
             if metadata_unchanged && keep_source {
                 return Ok(());
             }
-            // A source-only edit to an unshared file needs just one atomic write. A
-            // two-file edit or a shared script uses a fresh file and commits the
-            // manifest last, so other entries and the previous version remain intact.
             if metadata_unchanged && old.is_some() && !shared_script(&manifest.doc, entries, existing, &definition.file)? {
                 profile.revoke(&input.id)?;
                 return write_atomic(&path, input.source.as_bytes());
@@ -768,8 +749,6 @@ pub(crate) fn save(data_dir: &Path, input_json: &str, validate: impl FnOnce(&str
     if encoded.len() > MAX_MANIFEST {
         return Err(invalid("The edited tile profile exceeds its size limit"));
     }
-    // A grant is intentionally lost on edits, even if the same source is later
-    // restored. Invalidation comes before replacing either source or metadata.
     profile.revoke(&input.id)?;
     let path = profile.dir.join(PROFILE_FILE);
     if let Some((_, staged)) = staged {

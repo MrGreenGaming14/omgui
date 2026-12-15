@@ -183,7 +183,6 @@ async fn ask_board_launches_worker_with_explicit_ask_policy() {
     let worker = test.child("worker", None).await;
     let seen = test.harness.seen();
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
-    // The native OMP fixture exercises the prompt policy itself; ScriptedAdapter only records the launch.
     assert_eq!(config.delegated_access, Some(AccessLevel::Ask));
     assert!(config.approval_mode.is_none());
     test.app.shutdown().await.unwrap();
@@ -254,7 +253,6 @@ async fn writable_worktree_launch_preserves_the_lead_checkout() {
     let lead = seen.configs.iter().find(|config| config.session_id == ROOT).unwrap();
     assert!(lead.disabled_tools.iter().any(|tool| tool == "web_search"));
     assert_eq!(std::fs::read_to_string(config.cwd.join("example")).unwrap(), "committed");
-    // An index update in the worker checkout must not touch the lead's index or working file.
     std::fs::write(config.cwd.join("example"), "worker change").unwrap();
     git(&config.cwd, &["add", "--", "example"], None).unwrap();
     assert_eq!(git(&config.cwd, &["show", ":nested/example"], None).unwrap(), "worker change");
@@ -262,7 +260,6 @@ async fn writable_worktree_launch_preserves_the_lead_checkout() {
     assert_eq!(std::fs::read_to_string(subdir.join("example")).unwrap(), "lead's changes");
     assert_eq!(test.app.snapshot(ROOT).unwrap().root().unwrap().str_attr(attr::CWD), subdir.to_str());
 
-    // Resume the worker while its lead is closed: provenance must come from the stored journal.
     test.reopen().await;
     test.app.resume(&worker, SessionConfig::default()).await.unwrap();
     let seen = test.harness.seen();

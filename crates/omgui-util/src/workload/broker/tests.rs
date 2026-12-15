@@ -5,7 +5,6 @@ use tokio::{sync::{OwnedSemaphorePermit, Semaphore, oneshot}, time::timeout};
 
 const IDLE: Duration = Duration::from_secs(60);
 
-// Poll exactly once, so races don't depend on task scheduling or sleeps.
 async fn assert_pending(future: impl Future) {
     tokio::select! {
         biased;
@@ -35,7 +34,6 @@ async fn verilator_build_inputs_coalesce_but_source_changes_invalidate() {
     assert_pending(joined.as_mut()).await;
     assert_eq!(pool.usage(|_| true), (0, 0));
 
-    // An unrelated build can finish while the first key is still starting.
     let changed = Inputs { digest: 2, ..inputs };
     let other = pool.acquire(changed, || async { Ok("second artifact".into()) }, |_| true).await.unwrap();
     let full = pool.acquire(Inputs { digest: 3, ..inputs }, pending, |_| true).await;
@@ -164,14 +162,12 @@ async fn idle_expiry_releases_the_value_without_more_requests() {
     let (value, released) = oneshot::channel::<()>();
     let lease = pool.acquire(1, || async { Ok(value) }, |_| true).await.unwrap();
     drop(lease);
-    // Sender drop, not elapsed wall time, signals that teardown happened.
     assert!(timeout(Duration::from_secs(2), released).await.unwrap().is_err());
     assert_eq!(pool.status()["allocated"], 0);
 }
 
 #[tokio::test]
 async fn vivado_project_writer_is_exclusive_and_live_projects_share_a_seat_budget() {
-    // Model project access and license ownership, without invoking vendor tools.
     struct Project { writer: Semaphore, _seat: OwnedSemaphorePermit }
     let seats = Arc::new(Semaphore::new(2));
     let pool = Pool::new(3, Duration::ZERO);

@@ -8,8 +8,6 @@ fn known(mode: &str) -> Option<&'static str> {
     PERMISSION_MODES.iter().copied().find(|candidate| *candidate == mode)
 }
 
-// Claude can announce the mode restored by ExitPlanMode before OMGUI even
-// receives the approval request. Keep Plan latched independently of that report.
 #[derive(Clone, Copy, Default)]
 struct Ceiling {
     normal: Option<&'static str>,
@@ -26,8 +24,6 @@ impl Ceiling {
     }
 }
 
-/// Process-local authority. Neither the public mode nor the journal's effective
-/// Claude mode is evidence that the user selected a more permissive policy.
 #[derive(Default)]
 pub(super) struct CallerPermission {
     current: Ceiling,
@@ -51,7 +47,6 @@ impl CallerPermission {
 
     pub fn observe(&mut self, mode: Option<&str>) {
         self.current.lower(mode);
-        // A native downgrade can race either side of a set_permission_mode reply.
         self.switching.lower(mode);
     }
 
@@ -77,7 +72,6 @@ impl CallerPermission {
     }
 
     fn enforce_policy(&mut self) {
-        // Keep a confirmed lower mode; a contradictory report isn't a grant.
         if !self.current.plan && self.current.normal == self.disabled {
             self.current.normal = None;
         }
@@ -97,7 +91,6 @@ impl CallerPermission {
     }
 }
 
-// Store the effective mode and the host preference that produced it in one journal patch.
 pub(super) const LAUNCH_PERMISSION: &str = "x-omgui-host-claude-launch-permission";
 
 fn saved(dom: &Dom) -> Option<(&str, &str, &str)> {
@@ -107,8 +100,6 @@ fn saved(dom: &Dom) -> Option<(&str, &str, &str)> {
         let mode = mode.as_str().filter(|mode| PERMISSION_MODES.contains(mode))?;
         return Some((selection.as_str()?, configured.as_str()?, mode));
     }
-    // Old sessions recorded Plan only in the public projection. That projection
-    // can only restore the restrictive Plan state when the host has no preference.
     (root.str_attr(attr::MODE) == Some("plan")).then_some(("", "", "plan"))
 }
 

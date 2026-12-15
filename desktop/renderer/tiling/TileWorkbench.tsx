@@ -176,12 +176,10 @@ function panePopoverInvoker(element: HTMLElement, id = element.id) {
 }
 
 function showPanePopover(element: HTMLElement, invoker?: HTMLElement | null) {
-  // Anchor positioning uses the source option, which TypeScript's DOM lib doesn't declare yet.
   const show = element.showPopover as (options?: {source?: HTMLElement}) => void;
   try {
     show.call(element, invoker ? {source: invoker} : undefined);
   } catch {
-    // Ignore if disconnected or the popover API is unavailable.
   }
 }
 
@@ -404,7 +402,6 @@ function SplitView({split, locked, dispatch, children}: {
     active.tracks.removeProperty('--tile-second-preview');
     active.handle.setAttribute('aria-valuenow', String(Math.round(100 * ratio)));
     delete active.handle.dataset.resizing;
-    // pointerup is authoritative even when its preceding move hasn't painted.
     if (event?.type === 'pointerup') {
       const delta = (row ? event.clientX : event.clientY) - active.origin;
       if (delta) dispatch({type: 'resize', split: split.id, ratio: clamp(active.start + delta / active.size, active.size)});
@@ -460,7 +457,6 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
 export interface TileWorkbenchCommands {
   openCommandPalette(owner: Document): void;
   openTile(tile: Tile): void;
-  /** Shows Surfaces for an inline preview, beside Chat when the layout allows it. False when it cannot be shown. */
   openSurfaces(): boolean;
   closeTile(tile: Tile): void;
   focusTile(tile: Tile): boolean;
@@ -472,9 +468,7 @@ export interface TileWorkbenchCommands {
   readonly snapshot: LayoutSnapshot | undefined;
 }
 
-/** What a built-in tile sees: whether a pane or window shows it, every visible tile, and its own window. */
 export type TileView = {shown: boolean; visible: ReadonlySet<Tile>; detached: boolean};
-/** One renderer per built-in tile; the Blank placeholder belongs to the workbench. */
 export type TileRenderers = {readonly [T in Exclude<BuiltinTile, 'blank'>]: (view: TileView) => ReactNode};
 
 type WorkbenchProps = {
@@ -489,7 +483,6 @@ type WorkbenchProps = {
   dialogOpen?: boolean;
   workspaceDialogOpen: boolean;
   workspacePage: RefObject<HTMLDialogElement | null>;
-  /** The compact Sessions picker, while `session.first` may run from inside it. */
   sessionsPicker?: RefObject<HTMLDialogElement | null>;
   runWorkspaceCommand: (command: WorkspaceShortcutId) => void;
   openTemplates: () => void;
@@ -497,7 +490,6 @@ type WorkbenchProps = {
   commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
 
-/** Applies the tile's catalog lifecycle while it is hidden. */
 const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visible, detached, tiles}: {
   tile: Exclude<BuiltinTile, 'blank'>; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; tiles: TileRenderers;
 }) {
@@ -526,7 +518,6 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     dispatch({type: 'open', tile});
   }, [dispatch]);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreDetached);
-  // Stable portal containers follow tiles between panes and detached windows.
   const [mounts] = useState(() => new Map<Tile, HTMLElement>());
   function mountFor(tile: Tile) {
     const node = mounts.get(tile);
@@ -593,8 +584,6 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   const focus = layout?.focus;
   const locked = layout?.locked ?? false;
   useLayoutEffect(() => {
-    // Some tile contents are React portals owned by the workspace. The DOM
-    // event path still identifies the pane they are physically docked in.
     const element = workbench.current!;
     function focusPane(event: Event) {
       startupFocus.current = 'settled';
@@ -620,12 +609,10 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     const editor = tile === 'chat' || tile === 'composer'
       ? document.getElementById(panelId(tile))?.querySelector<HTMLTextAreaElement>(messageSelector)
       : undefined;
-    // Selecting the initial session remounts Chat. Wait for that commit only
-    // if Message is the target; a selected tab doesn't depend on history.
     if (editor && !initialSessionReady) return;
 
     startupFocus.current = 'settled';
-    if (compact && !window.omgui.webAccess) return; // Don't summon a phone keyboard on load.
+    if (compact && !window.omgui.webAccess) return;
     if (editor) editor.focus({preventScroll: true});
     else if (!compact) document.getElementById(tabId(tile))?.focus();
   }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);
@@ -708,7 +695,6 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     setSplitRequest(current => ({pane: pane.id, side, addId, nonce: (current?.nonce ?? 0) + 1}));
   }, [canSplitPane, locked]);
   const takeSplitRequest = useCallback((nonce: number) => {
-    // A split can remount the target pane. Do not reopen a request it already handled.
     if (nonce === lastSplitNonce.current) return false;
     lastSplitNonce.current = nonce;
     return true;
@@ -726,8 +712,6 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
   }, [revealSidebarRequest, dispatch, showWindow, windows]);
 
   const runWorkspaceAction = useCallback((command: WorkspaceShortcutId, source?: Tile) => {
-    // Session navigation can update a detached view in place. Main-window
-    // controls need to be brought forward unless search belongs to the sidebar.
     if (source && (command === 'keymap.show' || (command === 'sidebar.search' && !windows.has('sidebar')))) window.focus();
     runWorkspaceCommand(command);
   }, [runWorkspaceCommand, windows]);
@@ -861,7 +845,6 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
         }
         if (!layout || compact) return false;
         const action = revealTileAction(layout, 'surfaces', 'chat');
-        // A docked tile can always be selected; anything else needs the reducer to accept a layout edit.
         if (!allPanes.some(pane => pane.tabs.includes('surfaces')) && reducer(layout, action) === layout) return false;
         dispatch(action);
         return true;
@@ -921,7 +904,6 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     setResetFrom(undefined);
     requestAnimationFrame(() => {
       const active = document.activeElement;
-      // The dialog may already have returned focus and the user moved on.
       if (active !== document.body && active !== closingFocus) return;
       workbench.current?.querySelector<HTMLButtonElement>(`button[popovertarget="${CSS.escape(arrangeId)}"]`)?.focus();
     });
@@ -931,7 +913,6 @@ export function TileWorkbench({tiles, renderUserTile, definitions, unavailable, 
     closeAll();
     setDetachError(undefined);
     dispatch({type: 'reset'});
-    // The dialog may restore focus to a surviving pane as it unmounts.
     requestAnimationFrame(() => document.getElementById(tabId('chat'))?.focus());
   }
   function closeDetached(tile: Tile) {

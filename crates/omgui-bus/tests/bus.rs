@@ -87,7 +87,6 @@ fn full_text_reconciliation_persists_only_changes_and_preserves_patch_semantics(
 #[test]
 fn checked_in_journals_open_and_rewrite_byte_for_byte() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal");
-    // Format 1 snapshots predate node insert times; opening them must still match a full replay.
     let v1 = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal-v1");
     let bytes = |root: &Path| ["s", "f"].map(|id| files(&root.join(id)).iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>());
     let old = tempfile::tempdir().unwrap();
@@ -311,7 +310,6 @@ async fn failed_batches_leave_pending_projections_and_peer_history_untouched() {
 fn failed_checkpoints_back_off_without_losing_patches() {
     let (tmp, store, _) = store(4, &[]);
     let snapshot = |seq| snapshot_path(tmp.path(), seq);
-    // The snapshot rename fails, but the journal and batch lock remain writable.
     fs::create_dir(snapshot(4)).unwrap();
     fs::create_dir(snapshot(68)).unwrap();
     let journal = Arc::new(store.open("s").unwrap());
@@ -320,7 +318,6 @@ fn failed_checkpoints_back_off_without_losing_patches() {
     for i in 0..130 {
         assert_eq!(writer.commit_at(draft(i), i as i64).unwrap().seq, i + 1);
     }
-    // If a retry just kept checking "due", one of these unblocked targets would exist.
     assert!((5..=130).all(|seq| seq == 68 || !snapshot(seq).exists()));
     assert_eq!(store.read("s").unwrap(), writer.with_dom(Dom::clone));
     writer.commit_batch_if_revision(130, (130..132).map(draft)).unwrap();
@@ -449,12 +446,10 @@ fn recent_suffix_seeks_to_its_first_frame_and_checks_the_whole_batch() {
         }
         let suffix = |seq| journal.patches(seq)?.collect::<Result<Vec<_>>>();
         assert_eq!(suffix(19).unwrap(), patches[18..]);
-        // Damage outside the requested frames must not be read to find the suffix.
         flip(&path, batch - 1);
         assert_eq!(suffix(529).unwrap(), patches[528..]);
         assert_eq!(suffix(525).unwrap_err().code, Errc::Corrupt);
         flip(&path, batch - 1);
-        // Starting inside the batch must still validate its prefix.
         flip(&path, batch + 8);
         assert_eq!(suffix(529).unwrap_err().code, Errc::Corrupt);
         flip(&path, batch + 8);

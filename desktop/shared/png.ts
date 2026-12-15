@@ -1,4 +1,3 @@
-// Inspect the fixed PNG header before handing compressed data to a decoder.
 export function pngSize(header: Uint8Array): {width: number; height: number} | null {
   if (header.byteLength < 33) return null;
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);

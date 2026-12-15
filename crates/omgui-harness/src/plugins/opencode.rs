@@ -1,5 +1,3 @@
-//! OpenCode 1.x `plugin` declarations. OpenCode alone resolves and executes plugins.
-
 use super::{Action, ActionKind, Capability, Details, Installed, Listing, Outcome, Plugin, Preview, Source};
 use jsonc_parser::ast::{Array, Object, Value};
 use jsonc_parser::common::Ranged;
@@ -183,7 +181,6 @@ impl Paths {
             Scope::Project => {
                 if self.project_disabled { return Err("Project configuration is disabled by OPENCODE_DISABLE_PROJECT_CONFIG.".into()) }
                 let cwd = self.project.as_ref().map_err(Clone::clone)?;
-                // OpenCode walks up to the worktree. Never write to an ancestor from a selected subdirectory.
                 let mut dirs = Vec::new();
                 if self.is_user_config(cwd) { return Err("The selected directory is OpenCode's user configuration, not a project.".into()) }
                 for directory in cwd.ancestors() {
@@ -350,8 +347,6 @@ impl<'a> Config<'a> {
 
 fn substituted(value: &str) -> bool { value.contains("{env:") || value.contains("{file:") }
 
-/// The span parser accepts missing separators. Check JSON grammar before trusting its edit ranges.
-/// Mask only JSONC comments and trailing commas to use the strict JSON parser without reserializing.
 fn validate_jsonc(text: &str) -> Result<(), ()> {
     let mut clean = None;
     let mut pending_comma = None;
@@ -404,7 +399,6 @@ impl<'a> Entry<'a> {
         } else if let Some((name, version)) = exact_npm(self.spec) {
             (name.into(), Source::Npm(self.spec.into()), version.map(str::to_owned))
         } else {
-            // Native-only references may contain credentials. Do not expose them even in IPC IDs.
             ("Custom plugin source".into(), Source::Other("Manage in OpenCode".into()), None)
         };
         let mut editable = editable && !matches!(source, Source::Other(_));
@@ -431,7 +425,6 @@ impl<'a> Entry<'a> {
 }
 
 fn row_id(path: &Path, spec: &str, mode: &str) -> String {
-    // Paths containing `#` are encoded so provenance and the exact spec cannot alias another row.
     let origin = Url::from_file_path(path).map(|url| String::from(url)).unwrap_or_else(|()| path.display().to_string());
     format!("opencode:{mode}:{origin}#{spec}")
 }
@@ -604,8 +597,6 @@ fn draft(paths: &Paths, action: &Action, previous: Option<&Plugin>) -> Result<Dr
         (file.path.clone(), changes, effect)
     } else {
         let parent = paths.default_target(scope);
-        // Preserve the user's chosen file. Prefer the effective user `plugin` field over an existing
-        // higher-priority file without a `plugin` field, which would replace the whole user array.
         let existing = (scope == Scope::User).then(|| files.iter().zip(&configs)
             .position(|((file, _), config)| file.editable && config.plugin.is_some())).flatten()
             .or_else(|| files.iter().position(|(file, text)| file.editable && text.is_some()));
@@ -663,7 +654,6 @@ impl Edit {
 
 fn quoted(spec: &str) -> String { serde_json::to_string(spec).expect("string serialization") }
 
-/// Append a member without changing the existing entries, comments, or trailing-comma style.
 fn append(text: &str, start: usize, close: usize, last: Option<Range<usize>>, member: &str) -> Vec<(Range<usize>, String)> {
     let mut changes = Vec::with_capacity(2);
     let trailing = last.as_ref().is_some_and(|last| comma(text, last.end, close).is_some());

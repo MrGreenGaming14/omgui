@@ -1,7 +1,5 @@
 import {painter, type GlowPainter, type GlowUpdate} from './glowPainter';
 
-// The transferred canvas presents directly to Chromium; no frame bitmaps
-// or animation ticks cross the renderer's main thread.
 let canvas: OffscreenCanvas;
 let paint: GlowPainter;
 let previous: GlowUpdate | undefined;

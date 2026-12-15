@@ -1,4 +1,3 @@
-// Generated from @astryxdesign/theme-neutral 0.7.19. Run npm run theme:generate.
 use super::{ColorRole as C, RadiusRole, SpaceRole, TextRole};
 use crate::model::Color;
 

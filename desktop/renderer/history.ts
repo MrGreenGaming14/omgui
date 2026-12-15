@@ -110,8 +110,6 @@ export function createSessionHistoryLoader(
   }
 
   function invalidate() {
-    // The subscription handshakes with a resync or an unavailable status.
-    // Read immediately after that baseline instead of reading twice on boot.
     if (!task && !rows && failure === undefined) return void refresh({background: true});
     if (timer !== undefined) return;
     timer = setTimeout(() => { void refresh({background: true}); }, historyCoalesceMs);
@@ -131,7 +129,6 @@ export function createSessionHistoryLoader(
           for (let index = 0; index < next.length; index++) {
             const row = next[index];
             const before = previous.get(row.id);
-            // A short turn may end before a history read sees it running.
             const completed = row.id !== selection && row.bound && !row.working && before
               && (before.done || before.working || row.updated > before.updated);
             const done = completed ? true : row.done;
@@ -162,7 +159,6 @@ export function createSessionHistoryLoader(
     clearTimeout(timer);
     timer = undefined;
     pending = false;
-    // The IPC call can't be aborted, but must not publish after cleanup.
     generation++;
   }
 

@@ -1,6 +1,3 @@
-//! Delegation qualification is stricter than ordinary CLI availability. The
-//! cached result is for advertising targets only; recheck the selected binary
-//! before every delegated launch, including native resumes and forks.
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Availability, AvailabilityStatus, SessionConfig};
 use omgui_util::{error::{Errc, Error, Result, fail}, exec, workload};
@@ -74,8 +71,6 @@ pub(crate) async fn prepare(config: &mut SessionConfig, default: &Path, harness:
     Ok(())
 }
 
-// Only inherit basic process settings. The native CLI owns its sign-in;
-// provider secrets, shell initialization and caller policy are not forwarded.
 fn base_environment(cmd: &mut Command) {
     cmd.env_clear();
     for key in ["HOME", "USER", "PATH", "LANG", "TERM", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",

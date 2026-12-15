@@ -1,7 +1,6 @@
 use crate::{Dom, ElementKind as K, Node, attr};
 use std::collections::HashMap;
 
-/// Whether a todo directly under the session root belongs to its harness.
 pub fn is_harness_root_todo(root: &Node, node: &Node) -> bool {
     if root.kind != K::Session || node.parent != root.id || node.kind != K::Todo {
         return false;
@@ -9,8 +8,6 @@ pub fn is_harness_root_todo(root: &Node, node: &Node) -> bool {
     if let Some(origin) = node.attr(attr::ORIGIN) {
         return origin.as_str() == Some("harness");
     }
-    // Only adopt older rows with an adapter-specific marker. In particular, an
-    // anonymous root todo could be an application's plan-mode step.
     match root.str_attr(attr::HARNESS) {
         Some("omp") => node.attr(attr::TODO_SERIES).is_none()
             && node.str_attr(attr::ID).is_some_and(|id| id.parse::<usize>().is_ok()),
@@ -21,8 +18,6 @@ pub fn is_harness_root_todo(root: &Node, node: &Node) -> bool {
     }
 }
 
-/// Harness-owned root todos and the latest row of each Claude Task series, in DOM order.
-/// This includes terminal rows; unmarked legacy Claude TodoWrite rows remain turn history.
 pub fn current_todos(dom: &Dom) -> Vec<&Node> {
     let Some(root) = dom.root() else { return Vec::new() };
     let claude = root.str_attr(attr::HARNESS) == Some("claude-code");
@@ -42,8 +37,6 @@ pub fn current_todos(dom: &Dom) -> Vec<&Node> {
     todos
 }
 
-/// Todo rows for consumers that also need historical and application todos, in DOM order.
-/// Explicit series collapse to their latest row; todos without a series are independent.
 pub fn latest_todos(dom: &Dom) -> Vec<&Node> {
     let mut todos = dom.iter().filter(|node| node.kind == K::Todo).collect();
     retain_latest_series(&mut todos, |node| node.str_attr(attr::TODO_SERIES));

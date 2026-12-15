@@ -3,16 +3,11 @@ import {lstat, mkdir, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {WebServerState, WebState, WebStatus} from '../shared/webAccess';
 
-/** The part of {@link WebServer} that serving drives. */
 export interface WebRuntime {
   state(): WebServerState;
   setEnabled(enabled: boolean): Promise<WebServerState>;
 }
 
-/**
- * Marks the explicit choice to serve the web app. It lives in the data folder,
- * so quitting, updating or replacing the app keeps it. Paired browsers never imply it.
- */
 export const WEB_APP_FLAG = 'web-app-enabled';
 const retryDelays = [2_000, 5_000, 10_000, 20_000, 30_000];
 
@@ -20,12 +15,6 @@ function message(error: unknown) {
   return error instanceof Error && error.message ? error.message : String(error);
 }
 
-/**
- * Keeps the web server in line with the desktop's saved choice. Choices apply in
- * order and only the latest one acts, so a later Off always wins. While the choice
- * is On and serving fails (Tailscale still starting, signed out), it retries with
- * backoff without starting a sign-in.
- */
 export class WebServing {
   private readonly flag: string;
   private readonly loaded: Promise<void>;
@@ -84,7 +73,6 @@ export class WebServing {
     return this.snapshot();
   }
 
-  /** Serves the web app if the saved choice is On. Returns at once; startup never waits for Tailscale. */
   restore(): void {
     void this.retry();
   }
@@ -110,8 +98,6 @@ export class WebServing {
   }
 
   private async turnOn(choice: number) {
-    // A fresh file renamed into place replaces whatever sits at the marker path
-    // itself, so a symlink there is never followed and its target never written.
     const tmp = `${this.flag}.${randomUUID()}.tmp`;
     try {
       await mkdir(this.dataDir, {recursive: true, mode: 0o700});
@@ -119,7 +105,6 @@ export class WebServing {
       await rename(tmp, this.flag);
     } catch (error) {
       await rm(tmp, {force: true}).catch(() => {});
-      // Never leave a marker behind for a choice reported as Off.
       await rm(this.flag, {force: true}).catch(() => {});
       if (choice === this.choice) {
         this.desired = false;
@@ -134,7 +119,6 @@ export class WebServing {
 
   private async turnOff() {
     let failure: string | null = null;
-    // Stop first: a failed save must never keep the app reachable.
     await this.runtime.setEnabled(false).catch(error => { failure = `Couldn't stop the web app cleanly: ${message(error)}`; });
     await rm(this.flag, {force: true}).catch(error => {
       failure = `The web app is off, but the setting couldn't be saved, so it may turn on again the next time Oh My GUI starts: ${message(error)}`;
@@ -142,7 +126,6 @@ export class WebServing {
     this.error = failure;
   }
 
-  /** Runs in the queue. */
   private async attempt() {
     if (this.closed || !this.desired || this.pauses) return;
     try {
@@ -184,13 +167,8 @@ export class WebServing {
     this.timer = undefined;
   }
 
-  /**
-   * Stops serving while `work` changes Tailscale, keeping the saved choice. Serving
-   * resumes afterwards only if the choice is still On, and waits for Tailscale to be ready.
-   */
   async pauseFor<T>(work: () => Promise<T>): Promise<T> {
     this.pauses++;
-    // A pause replaces the last start failure as the reason nothing is served.
     if (this.desired) this.error = null;
     this.cancelRetry();
     this.changed();
@@ -206,7 +184,6 @@ export class WebServing {
     }
   }
 
-  /** Stops serving for quit or an update restart. The saved choice stays for the next launch. */
   shutdown(): Promise<void> {
     this.closed = true;
     this.cancelRetry();

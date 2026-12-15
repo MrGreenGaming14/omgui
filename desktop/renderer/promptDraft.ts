@@ -11,7 +11,6 @@ export type DraftFile = {id: number; file: File};
 
 export interface Draft {
   text: string;
-  // Retain recent inactive bindings for native undo without reusing evicted numbers.
   images: DraftImage[];
   lastImage: number;
   files: DraftFile[];
@@ -54,7 +53,6 @@ export function* imageTokens(text: string) {
   }
 }
 
-// The bridge sends buffers in first-reference order. Repeated tokens share a file.
 export function activeImages({text, images}: Pick<Draft, 'text' | 'images'>) {
   if (!images.length) return images;
   const active: DraftImage[] = [];
@@ -141,8 +139,6 @@ export function pasteImages(draft: Draft, files: File[], start: number, end: num
     do { number++; } while (used.has(number));
     return {number, file};
   });
-  // Separate a token from the preceding word when inserting at a
-  // bare caret, and leave a trailing space for the next word.
   const prefix = start === end && start > 0 && !/\s/u.test(draft.text[start - 1]) ? ' ' : '';
   const inserted = `${prefix}${added.map(image => imageToken(image.number)).join(' ')} `;
   const next = {
@@ -157,8 +153,6 @@ export function pasteImages(draft: Draft, files: File[], start: number, end: num
   return {draft: retainImages(draft, next, active), inserted};
 }
 
-// One native editing operation removes every copy of the token and maps the
-// old selection through the deleted ranges.
 export function removeImage(text: string, number: number, anchor: number, focus: number) {
   const token = imageToken(number);
   const start = text.indexOf(token);
@@ -173,7 +167,6 @@ export function removeImage(text: string, number: number, anchor: number, focus:
   return {start, end, inserted, selectionStart, selectionEnd};
 }
 
-// Typing can continue while a send is in flight. Restore both drafts on failure.
 export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
   if (!unsent || sent === unsent) return sent;
   const sentNumbers = occupiedNumbers(sent);
@@ -250,7 +243,6 @@ export async function sendDraft(session: string, draft: Draft, mode?: BusySendMo
   try {
     return await send(...args);
   } catch (error) {
-    // Losing the response is not proof that the session never received the prompt.
     return {state: 'unconfirmed', message: error instanceof Error && error.message
       ? error.message : 'The desktop service did not confirm the send.'};
   }

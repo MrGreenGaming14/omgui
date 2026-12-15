@@ -127,7 +127,6 @@ async fn session_wait_ignores_sibling_text_but_observes_a_turn_waiting_under_a_r
         assert!(!events.receiver.has_changed().unwrap());
         if with_questions {
             second.commit(Draft::set(turn_b, attr::STATUS, TurnStatus::Waiting)).unwrap();
-            // Overrun the app broadcast before the orchestration reader can run.
             let mut stalled = app.subscribe();
             for _ in 0..257 {
                 app.publish(crate::AppEvent::Problem { session: a.clone(), message: "unrelated".into() });
@@ -212,7 +211,6 @@ async fn pressure_delegate_queue_deduplicates_cancels_and_wakes_one_per_sample()
     assert!(admission.recovering);
     assert!(adapter.seen().configs.is_empty());
 
-    // A sample changes without an app command. The scheduled wake must admit the first child.
     sample(&app, PressureState::Watch, 11, true, false);
     until(|| app.binding(first_id)).await;
     assert_eq!(tool(&app, "task_status", json!({"id": last_id})).await["status"], "queued");

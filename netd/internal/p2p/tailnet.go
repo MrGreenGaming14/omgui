@@ -41,8 +41,6 @@ func (s *Service) refreshTailnetListener() {
 	go tr.acceptTCP(tcpListener{Listener: listener, classify: s.tailnet.Kind})
 }
 
-// Use the same TLS and yamux handshake for LAN and tailnet TCP. A tailnet
-// address is never sent to the OS resolver while the embedded route is active.
 func (s *Service) dial(ctx context.Context, tr *Transport, expected ed25519.PublicKey, hints []string, alpn string) (*Conn, error) {
 	var lan, tail []string
 	for _, hint := range hints {

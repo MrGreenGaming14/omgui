@@ -258,7 +258,6 @@ mod omp_run {
 mod omp_scoped_run {
     use super::*;
 
-    /// A fake `omp plugin list --json` that prints one marketplace item per state line.
     const LIST: &str = r#"if [ "$2" = list ]; then
   printf '{"npm":[],"marketplace":['
   first=1
@@ -349,7 +348,6 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
         assert_eq!(outcome.summary, "omp could not install code-review@team (exit 1). boom");
     }
 
-    /// A fake omp whose `plugin list --json` prints `list` verbatim.
     fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
         crate::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
     }
@@ -423,7 +421,6 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
 mod claude_run {
     use super::*;
 
-    /// A fake `claude plugin list --json` that prints one entry per state line.
     const LIST: &str = r#"if [ "$2" = list ]; then
   printf '['
   first=1
@@ -455,10 +452,8 @@ fi
         preview(Action { harness: "claude".into(), kind, target: "code-review@team".into(), scope: Some(scope.into()) }, program, cwd).unwrap()
     }
 
-    /// A shell line printing one Claude Code JSON result.
     fn result(json: &str) -> String { format!("printf '%s\\n' '{json}'") }
 
-    /// A fake claude whose `plugin list --json` prints `list` verbatim.
     fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
         crate::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
     }
@@ -733,7 +728,6 @@ async fn failed_readback_keeps_the_successful_commands_evidence() {
 mod codex_run {
     use super::*;
 
-    /// A fake `codex plugin list --json`: a WARNING line, then one row per state line.
     const LIST: &str = r#"if [ "$1" = plugin ] && [ "$2" = list ]; then
   printf 'WARNING: ignoring PATH aliases\n'
   printf '{"installed":['

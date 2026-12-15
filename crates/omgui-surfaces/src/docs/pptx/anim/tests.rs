@@ -14,7 +14,6 @@ fn node(src: &str) -> xml::Node {
     if n.name.is_empty() { n.children.into_iter().next().unwrap() } else { n }
 }
 
-/// Slide 1 of the fixture with its timing replaced by `click_pars` inside a main sequence.
 fn with_timing(doc: &PptxDoc, click_pars: &str) -> SlideModel {
     let src = format!(
         r#"<p:timing xmlns:p="p"><p:tnLst><p:par><p:cTn id="1" dur="indefinite" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{click_pars}</p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
@@ -53,7 +52,6 @@ fn steps_states_and_transitions_follow_the_timing_tree() {
     let doc = fixture();
     let pres = doc.model();
 
-    // Fixture slide 1: fade (click) + fly (with) + zoom (after, 750 ms delay) in one click step.
     let a = doc.animation(0).unwrap();
     assert_eq!(a.steps.len(), 1);
     assert!(!a.steps[0].auto);
@@ -75,7 +73,6 @@ fn steps_states_and_transitions_follow_the_timing_tree() {
         assert_eq!(done.shape(id), ShapeState::default(), "shape {id}");
     }
 
-    // Slide 2: exit fade, spin, motion path; push up.
     let a = doc.animation(1).unwrap();
     assert_eq!(a.steps.iter().map(|s| s.duration_ms).collect::<Vec<_>>(), [500, 2000, 2000]);
     assert_eq!(a.steps[1].summary, ["Spin Rounded Rectangle 3"]);
@@ -90,7 +87,6 @@ fn steps_states_and_transitions_follow_the_timing_tree() {
     let end = anim.frame(3, 0).shape(5).offset;
     assert!(near(end.0, 0.4 * pres.size.width) && near(end.1, -0.1 * pres.size.height), "{end:?}");
 
-    // Slide 3: build by paragraph, one paragraph per click; wipe right.
     let a = doc.animation(2).unwrap();
     assert_eq!(a.steps.len(), 3);
     assert_eq!(a.steps[1].summary, ["Fade in Content Placeholder 2 (paragraph 2)"]);
@@ -105,10 +101,8 @@ fn steps_states_and_transitions_follow_the_timing_tree() {
     let slides = doc.query(&crate::docs::DataQuery::Slides).unwrap().unwrap();
     assert_eq!(slides[2]["builds"][0][0], "Fade in Content Placeholder 2 (paragraph 1)");
 
-    // Slide 4: transition only.
     assert_eq!(doc.animation(3).unwrap().steps, []);
 
-    // In-test timing: click / with / after + delay, auto steps, wipe, colour change.
     let fade = |spid| format!(r#"<p:animEffect transition="in" filter="fade">{}</p:animEffect>"#, bhvr(spid, 500, 0, ""));
     let wipe = format!(r#"<p:animEffect transition="in" filter="wipe(down)">{}</p:animEffect>"#, bhvr(4, 1000, 0, ""));
     let clr = format!(r#"<p:animClr clrSpc="rgb" dir="cw">{}<p:to><a:srgbClr xmlns:a="a" val="FF0000"/></p:to></p:animClr>"#, bhvr(5, 500, 0, "fillcolor"));
@@ -130,7 +124,6 @@ fn steps_states_and_transitions_follow_the_timing_tree() {
     assert!(anim.frame(1, 100).shape(3).visible && !anim.frame(1, 300).shape(3).visible);
     assert_eq!(anim.frame(2, 0).shape(4).reveal, None);
 
-    // Unknown transitions fall back to fade with a note.
     let t = SlideTransition { effect: Some("vortex".into()), speed: "med".into(), duration_ms: 1500, direction: Some("l".into()), options: Vec::new(), advance_on_click: true, advance_after_ms: None };
     let (tr, note) = transition(&t);
     assert_eq!((tr.kind, tr.duration_ms, tr.direction), (TransitionKind::Fade, 1500, (0.0, 0.0)));

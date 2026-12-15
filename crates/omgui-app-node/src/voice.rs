@@ -17,8 +17,6 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::runtime::{Lease, blocking};
 use crate::{operation_error, validate_session_id};
 
-// One capture across the desktop, including while a previous one stops.
-// Either OMP owns the devices, or it signals a single desktop WebRTC peer.
 static CAPTURE: Mutex<Option<Arc<Capture>>> = Mutex::new(None);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -145,8 +143,6 @@ fn available(app: Option<&Application>, id: &str) -> Result<bool> {
     let Some(harness) = dom.root().filter(|root| root.kind == ElementKind::Session)
         .and_then(|root| root.str_attr(attr::HARNESS)) else { return Ok(false) };
     let adapter = app.adapter(harness).or_else(|| {
-        // History can be inspected without a loaded application; constructing
-        // registry metadata must not launch a CLI to populate a passive control.
         find(harness).map(|registration| (registration.build)(&HarnessEnv::default(), None))
     });
     Ok(adapter.is_some_and(|adapter| adapter.capabilities().has(Feature::LiveVoice)))
@@ -228,7 +224,7 @@ pub(crate) async fn voice_stop(data_dir: String, session: String, token: String)
     validate_token(&token)?;
     let lease = Lease::acquire(data_dir).await?;
     let Some(capture) = capture_for(lease.data_dir(), &session, &token) else { return Ok(None) };
-    drop(lease); // Workspace shutdown may need to reap the harness while we wait.
+    drop(lease);
     let mut control = capture.control.subscribe();
     capture.control.send_if_modified(|state| {
         if *state != Control::Running { return false }
@@ -259,8 +255,6 @@ async fn bind(lease: &Lease, capture: &Capture) -> Result<Option<(Application, A
 
 async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Control>, mut mutes: mpsc::Receiver<bool>, start: AudioCommand) -> Option<String> {
     if *control.borrow() != Control::Running { return None }
-    // Do not cancel a domain launch mid-resume. Check cancellation again before
-    // giving the process microphone access.
     let binding = bind(&lease, capture).await;
     drop(lease);
     if *control.borrow() != Control::Running { return None }
@@ -333,8 +327,6 @@ async fn run(capture: &Capture, lease: Lease, mut control: watch::Receiver<Contr
             }
         }
     };
-    // The start request may have reached OMP even if its response failed. Do
-    // not admit another microphone owner until stop or process shutdown.
     drop(reply);
     capture.status.locked().reset(Phase::Stopping, None);
     let stop_error = stop(&app, &capture.session, &running, &mut events, &capture.status).await;

@@ -16,11 +16,6 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// TestConnectWithSignedHostCertificate exercises Service.connect against a real
-// loopback SSH and SFTP server whose host key is a certificate signed by a CA.
-// A trusted CA line in known_hosts lets the connection and SFTP operations
-// succeed; once the same CA is also marked @revoked, a fresh connection must
-// fail with an Auth error naming the revoked CA before any SFTP session exists.
 func TestConnectWithSignedHostCertificate(t *testing.T) {
 	ca := makeSigner(t)
 	hostKey := makeSigner(t)

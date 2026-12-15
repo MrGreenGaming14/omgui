@@ -13,11 +13,6 @@ const PROFILE_TAB_IDS: ReadonlyMap<Tile, string> = new Map(
   Object.entries(LEGACY_TILE_IDS).map(([legacy, tile]) => [tile, legacy] as const),
 );
 
-/**
- * Maps a tab ID from an `omgui-settings::app` profile layout to an Electron tile: legacy
- * IDs through `LEGACY_TILE_IDS`, scripted tiles (`tile.<id>`, `tile.<id>#<n>`) to a new
- * user tile instance, and tile-placed button bars (`bar.<id>`) to the Buttons tile.
- */
 export function profileTabToTile(tab: string, newInstanceId: () => string = () => crypto.randomUUID()): Tile | null {
   const user = PROFILE_USER_TAB.exec(tab);
   if (user) return resolveTileId(`user:${user[1]}:${newInstanceId()}`);
@@ -29,11 +24,6 @@ function profileRatio(ratio: number): number {
   return Number.isFinite(ratio) ? Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratio)) : 0.5;
 }
 
-/**
- * Converts a profile layout into an Electron layout. Tabs Electron does not know are
- * dropped, detached windows open as tabs in the focused pane, and hidden stacks keep
- * their restore position beside the pane that holds their anchor tab.
- */
 export function profileLayoutToElectronLayout(
   layout: ProfileLayout,
   newInstanceId: () => string = () => crypto.randomUUID(),
@@ -55,7 +45,6 @@ export function profileLayoutToElectronLayout(
       tabs.push(tile);
       if (index === active) selected = tile;
     });
-    // An all-unknown stack keeps a placeholder so decoding collapses it like any empty pane.
     if (!tabs.length) tabs.push('unknown');
     return {id, tabs, active: selected ?? tabs[0]};
   }
@@ -95,10 +84,6 @@ export function profileLayoutToElectronLayout(
   return decodeLayout({root, focus, locked: false, maximized: null, hidden});
 }
 
-/**
- * Converts an Electron layout into the stored profile format: legacy IDs are
- * restored and user tile instances become `tile.<id>` tabs.
- */
 export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout {
   const instances = new Map<string, number>();
   const tabs = new Map<Tile, string>();
@@ -142,10 +127,6 @@ export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout
   return {main, hidden, windows: []};
 }
 
-/**
- * The layout to store when leaving a profile. An untouched layout returns nothing, so a
- * switch never rewrites unsupported detached windows or tabs this app does not know.
- */
 export function profileLayoutForSave(snapshot: LayoutSnapshot | undefined): ProfileLayout | undefined {
   return snapshot?.dirty ? electronLayoutToProfileLayout(snapshot.layout) : undefined;
 }

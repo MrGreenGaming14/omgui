@@ -6,8 +6,6 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-/// What an unpacked payload must hold for one archive entry. Executable bits are kept only
-/// where `unpack` applies them, so the same archive describes Windows and Unix payloads.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
     Dir,
@@ -15,8 +13,6 @@ pub(crate) enum Entry {
     Symlink(PathBuf),
 }
 
-/// The tree `unpack` would write, read by streaming the archive rather than extracting it.
-/// Parents are implied, a later entry replaces an earlier one and a hard link copies its target.
 pub(crate) fn expected_tree(format: ArchiveFormat, artifact: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
     let mut tree = BTreeMap::new();
     let mut file = fs::File::open(artifact).context(artifact.display())?;

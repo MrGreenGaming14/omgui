@@ -1,5 +1,3 @@
-//! Read omp's native plugin metadata without launching the harness or migrating its configuration.
-
 use super::{Installed, Inventory, Listing, Plugin, Source, catalog, proven_dir, read_json};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,7 +60,6 @@ pub(super) fn list(home: &Path, cwd: &Path) -> Inventory {
     list_at(home, cwd, &config, &paths.base, &paths.root)
 }
 
-/// The omp profile directories that hold `marketplaces.json`; shared by listing and the marketplace action.
 #[derive(Clone, Debug)]
 pub(super) struct MarketplacePaths {
     pub base: PathBuf,
@@ -77,7 +74,6 @@ pub(super) fn marketplace_paths(home: &Path) -> Result<MarketplacePaths, String>
     Ok(MarketplacePaths { base, root })
 }
 
-/// The registered marketplace names, read without letting omp migrate the legacy registry.
 pub(super) fn marketplace_names(paths: &MarketplacePaths) -> Result<BTreeSet<String>, String> {
     let mut result = read_json::<Marketplaces>(&paths.root.join("marketplaces.json"));
     if matches!(result, Ok(None)) && paths.root != paths.base {
@@ -190,7 +186,6 @@ fn package_name(name: &str) -> bool {
 fn read_marketplaces(inventory: &mut Inventory, home: &Path, base: &Path, root: &Path) {
     let path = root.join("marketplaces.json");
     let mut result = read_json::<Marketplaces>(&path);
-    // Read the legacy catalog in place instead of triggering omp's migration.
     if matches!(result, Ok(None)) && root != base {
         result = read_json(&base.join("marketplaces.json"));
     }

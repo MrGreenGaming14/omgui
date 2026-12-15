@@ -88,8 +88,6 @@ struct RunDetail {
     incidents: Vec<IncidentSnapshot>,
 }
 
-// Share only the rendered details, never the source JSON or scheduler data.
-// A separate history slot keeps the primary hot when the selection changes.
 #[derive(Default)]
 pub(super) struct RunSnapshots {
     primary: Mutex<Option<CachedDetail>>,
@@ -164,8 +162,6 @@ struct ActivitySnapshot {
     text: String,
 }
 
-// Read only the declarations and execution fields needed by the desktop, not
-// the rest of the stored graph or scheduler state (including environment variables and outputs).
 #[derive(Deserialize)]
 struct RunState {
     #[serde(default)]
@@ -291,7 +287,6 @@ struct CommandRecord {
 impl NodeRecord {
     fn take_runtime(&mut self, agent: Option<AgentRecord>, program: Option<ProgramRecord>) -> Option<RuntimeSnapshot> {
         if let Some(agent) = agent { return Some(RuntimeSnapshot::Agent(agent.start)); }
-        // After a live Exec retires, only the saved display command is known.
         let command = self.pending.take().map(|record| (record.command, CommandState::Pending))
             .or_else(|| self.invocation.take().map(|record| (record.command, CommandState::Dispatched)));
         if program.is_none() && command.is_none() { return None; }
@@ -301,8 +296,6 @@ impl NodeRecord {
     }
 }
 
-/// Desktop calls use the local human viewer, but only on this session's
-/// delegation root. Ancestor lookup also follows lineage in local journals.
 pub(super) fn session_board_root(runtime: &Runtime<'_>, session_id: &str) -> Result<Option<String>, String> {
     match delegation::ancestors(runtime, session_id) {
         Ok(mut ancestors) => Ok(ancestors.pop()),
@@ -311,8 +304,6 @@ pub(super) fn session_board_root(runtime: &Runtime<'_>, session_id: &str) -> Res
     }
 }
 
-// The scheduler's exact approval key includes environment data. Only send
-// a process-local fingerprint to the renderer, never the key itself.
 pub(super) fn review_token(root: &str, run: &Run, node: &omgui_jam::run::NodeRun) -> Option<String> {
     static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     let key = node.pending.as_ref()?.reviewed_key()?;
@@ -364,8 +355,6 @@ fn program_reviews(root: &str, revision: &str, run: &Run) -> String {
 }
 
 impl Application {
-    /// Chat and Decisions follow run changes without projecting the board,
-    /// graph, or agent prompts. Reading an archived hold must not boot a run.
     pub fn session_jam_reviews_since(&self, session: &str, known: Option<&str>) -> Result<Option<String>, String> {
         let empty = || (known != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned());
         let Some(root) = self.try_orchestration(|runtime| session_board_root(runtime, session))?? else { return Ok(empty()) };
@@ -379,20 +368,16 @@ impl Application {
                 .map(|run| program_reviews(&root, &revision, run))
         })?;
         if live.is_some() { return Ok(live); }
-        // Never deserialize an archived graph under the orchestration lock.
         let board = services.boards.load(&root).map_err(|error| error.to_string())?;
         let Some(entry) = board.runs.last() else { return Ok(empty()) };
         let run = services.run_store.load(&root, &entry.id).map_err(|error| error.to_string())?;
         Ok(Some(program_reviews(&root, &revision, &run)))
     }
 
-    /// Read the local human's Jam Board without joining or marking anything read.
     pub fn session_jam_snapshot(&self, session_id: &str) -> Result<JamSnapshot, String> {
         Ok(self.session_jam_snapshot_since(session_id, None, None)?.expect("no revision was supplied"))
     }
 
-    /// A matching revision means the caller can keep its current view. Pass
-    /// no known revision when requesting details for a different run.
     pub fn session_jam_snapshot_since(
         &self, session_id: &str, known: Option<&str>, detail: Option<&str>,
     ) -> Result<Option<JamSnapshot>, String> {
@@ -403,12 +388,8 @@ impl Application {
         })??;
         let empty = || (known != Some("")).then(JamSnapshot::default);
         let Some((root, boards, run_store, snapshots)) = context else { return Ok(empty()); };
-        // Capture these before reading run data so a concurrent write cannot
-        // be acknowledged by a revision whose data the caller has not seen.
         let run_revision = run_store.revision(&root);
         let presence = boards.presence(&root);
-        // Presence is ephemeral and has no journal entry. Fold it into the
-        // board component while keeping the run-store revision independent.
         let presence_offset = presence.iter().filter(|(_, state)| **state != AutoState::Idle)
             .fold(0u64, |revision, (member, state)| {
                 let mut hash = DefaultHasher::new();
@@ -428,7 +409,6 @@ impl Application {
             BoardSnapshot::Changed { revision, board } => (revision, board),
         };
 
-        // The human viewer sees every channel, including agent-only channels.
         let channels = board.channels.iter().map(|channel| ChannelSnapshot {
             name: channel.name.clone(),
             private: channel.members.is_some(),
@@ -443,8 +423,6 @@ impl Application {
         }).collect();
         let label = board.label(USER);
         let posts = board.posts.iter().rev().map(|post| post_snapshot(&board, post, label)).collect();
-        // A running node may show its member's journaled status, but never
-        // ephemeral presence. Key details on the unmodified board sequence.
         let runs = run_snapshots(&run_store, &board, detail, &snapshots, (seq, run_revision))?;
         let revision = format!("{root}:{}:{run_revision}", seq.wrapping_add(presence_offset));
         Ok(Some(JamSnapshot { revision, root: Some(root), channels, members, posts, runs }))
@@ -502,7 +480,6 @@ fn run_snapshots(
             id: entry.id.clone(), title: entry.graph.clone(), state, outcome, open_incidents, detailed: false, detail: None,
         });
     }
-    // Only the primary run and the requested history entry need graph data.
     let primary = live.unwrap_or(0);
     let history = history.filter(|&index| index != primary);
     for (index, slot) in [(Some(primary), &snapshots.primary), (history, &snapshots.history)] {
@@ -547,13 +524,11 @@ fn run_detail(run_store: &RunStore, board: &Board, id: &str) -> Result<Option<Ru
         nodes: Vec::with_capacity(recorded.len()),
         edges: Vec::new(),
     };
-    // The scheduler keys live launch data by index into the saved node rows.
     for (index, row) in recorded.iter_mut().enumerate() {
         row.runtime = row.take_runtime(agents.remove(&index), programs.remove(&index)).map(Arc::new);
         graph.rows.entry(&row.instance).or_default().entry(&row.node).or_default().push(row);
     }
     graph.scope(&loaded.root, "");
-    // A graph edit can remove an instance or node that still has run history.
     while let Some((prefix, key)) = graph.opened.pop_first() { graph.scope(key, prefix); }
     for row in std::mem::take(&mut graph.rows).into_values().flat_map(BTreeMap::into_values).flatten() {
         graph.recorded_node(None, row);
@@ -566,7 +541,6 @@ fn run_detail(run_store: &RunStore, board: &Board, id: &str) -> Result<Option<Ru
 }
 
 fn incident_snapshots(id: &str, incidents: Vec<Incident>, state: &str, graph: &str) -> Result<Vec<IncidentSnapshot>, String> {
-    // Only open incidents need scheduler data to resolve the allowed outcomes.
     let run = if incidents.iter().any(|incident| incident.resolution.is_none()) {
         let loaded = serde_json::from_str(graph).map_err(|error| format!("Read graph for jam run {id}: {error}"))?;
         Some(Run::from_parts(state, loaded).map_err(|error| format!("Read jam run {id}: {error}"))?)
@@ -644,7 +618,6 @@ impl GraphProjection<'_> {
                     }
                 }
                 if !opened {
-                    // Older records used the declared graph names as their keys.
                     let target = targets.and_then(|targets| targets.get(&node.id)).unwrap_or(graph);
                     self.scope(target, &id);
                 }

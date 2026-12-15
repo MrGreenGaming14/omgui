@@ -1,8 +1,6 @@
 use super::{Action, FaultKind, Incident, NodeState, Resolution, Resolve, Run, Visit};
 
 impl Run {
-    /// Record an execution fault. A `failed` edge owns the fault when present; otherwise
-    /// the row holds its group open without taking up a concurrency slot.
     pub fn fault(&mut self, path: &str, kind: FaultKind, detail: &str) -> Vec<Action> {
         let agent = self.agent_row(path);
         let Some(row) = agent.or_else(|| self.program_row(path)) else { return Vec::new() };

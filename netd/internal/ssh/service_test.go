@@ -132,10 +132,6 @@ func TestHostCallbacksKeepHashedPinsRevocationsAndCertificateAuthorities(t *test
 	}
 }
 
-// GO-2026-5021: a host certificate whose signing CA is simultaneously
-// trusted (@cert-authority) and @revoked must be rejected. The full
-// callback must reject it upstream, and Service.verify must refuse even
-// when a raw pin matches the certificate's underlying key.
 func TestHostCallbacksRejectCertificatesFromRevokedAuthority(t *testing.T) {
 	replacement, authority := makeSigner(t), makeSigner(t)
 	addr := "host.example:2222"

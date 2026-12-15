@@ -64,7 +64,7 @@ fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
         let journal = cut.fork(&store, name, PublicKey([1; 32]), PublicKey([2; 32])).unwrap();
         let mut view = journal.load().unwrap();
         assert!(view.iter().all(|node| node.str_attr(attr::ID) != Some("private-task")));
-        assert_eq!(view.get(first).unwrap().text, "Unrelated"); // Node numbers changed in the peer fork.
+        assert_eq!(view.get(first).unwrap().text, "Unrelated");
         let series = |view: &Dom| view.iter().filter(|n| n.str_attr(attr::TODO_SERIES) == Some("series"))
             .map(|n| (n.text.clone(), n.str_attr(attr::STATE).unwrap().to_owned())).collect::<Vec<_>>();
         assert_eq!(series(&view), [("First".into(), "pending".into()), ("Renamed".into(), "done".into())]);
@@ -167,8 +167,6 @@ fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas()
         assert!(accepted(&mut projection, patch, &|_, _, _| true).is_none());
     }
 
-    // Decode the unfiltered frames an older owner would send before the
-    // fork journals them. A following public update must still apply.
     let append = source.commit(Draft::append(second.node, " done"), 6).unwrap();
     let received = [&root, &first, &second, &marker, &update, &append];
     let mut replica = Dom::new();
@@ -206,21 +204,17 @@ fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive(
     assert_eq!(hidden_node.str_attr(attr::STATUS), Some("running"));
     assert_eq!(projection.visible.get(visible_delegated).unwrap().str_attr(attr::SESSION), Some("shared-delegated-id"));
 
-    // Live Set updates on the nondelegated job are dropped for both private attrs…
     let set_path = source.commit(Draft::set(hidden, attr::SESSION, "file:///owner/new-private-run.jsonl"), 4).unwrap();
     assert!(accepted(&mut projection, &set_path, &|_, _, _| true).is_none());
     let set_details = source.commit(Draft::set(hidden, attr::RUN_DETAILS, details.encode()), 5).unwrap();
     assert!(accepted(&mut projection, &set_details, &|_, _, _| true).is_none());
-    // …while authorized fields still flow.
     let set_tool = source.commit(Draft::set(hidden, attr::CURRENT_TOOL, "bash"), 6).unwrap();
     let patch = accepted(&mut projection, &set_tool, &|_, _, _| true).unwrap();
     assert_eq!(patch.op, Op::Set { name: attr::CURRENT_TOOL.into(), value: Some("bash".into()) });
-    // Delegated jobs keep updating their visible session link.
     let set_delegated = source.commit(Draft::set(delegated, attr::SESSION, "shared-new-id"), 7).unwrap();
     let patch = accepted(&mut projection, &set_delegated, &|_, _, _| true).unwrap();
     assert_eq!(patch.op, Op::Set { name: attr::SESSION.into(), value: Some("shared-new-id".into()) });
 
-    // A re-seed after all updates still hides both private attrs.
     let (reseed, _) = Projection::seeded(source, &|_, _, _| true, true, &[]).unwrap();
     let reseen_hidden = reseed.visible.get(reseed.ids[&hidden]).unwrap();
     assert!(reseen_hidden.str_attr(attr::SESSION).is_none());

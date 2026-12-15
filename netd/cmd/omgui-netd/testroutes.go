@@ -1,7 +1,5 @@
 //go:build omgui_netd_test
 
-// Test-only control routes compiled into omgui-netd when the
-// omgui_netd_test build tag is set. Production builds omit this file.
 package main
 
 import (
@@ -32,9 +30,7 @@ func init() {
 	}
 
 	extraControl = append(extraControl, func(p *ipc.Peer, tokens *ipc.Tokens) {
-		// test.sign {payload_b64} signs the base64-encoded transcript through
-		// the Rust node identity and returns {sig_b64}; the Rust-side rejection
-		// (e.g. a grant-proof payload) propagates unchanged as a *RPCError.
+
 		p.Handle("test.sign", func(ctx context.Context, params json.RawMessage) (any, error) {
 			var req struct {
 				PayloadB64 string `json:"payload_b64"`
@@ -57,9 +53,6 @@ func init() {
 			return map[string]any{"sig_b64": base64.StdEncoding.EncodeToString(sig)}, nil
 		})
 
-		// test.echo_stream {} registers a data token and replies {stream_token};
-		// the connecting data stream is echoed byte-for-byte until EOF, then
-		// half-closed.
 		p.Handle("test.echo_stream", func(ctx context.Context, params json.RawMessage) (any, error) {
 			token, connCh, err := tokens.Register(ctx)
 			if err != nil {
@@ -81,17 +74,29 @@ func init() {
 		compatRevision, compatValue, compatNote := "rev2", "", ""
 		var compatSeq uint64
 		p.Handle("test.compat", func(_ context.Context, params json.RawMessage) (any, error) {
-			var req struct {
+			compatMu.Lock()
+			defer compatMu.Unlock()
+			type rev1Request struct {
 				Op       string `json:"op"`
 				Revision string `json:"revision"`
 				Value    string `json:"value"`
-				Note     string `json:"note"`
 			}
-			if err := json.Unmarshal(params, &req); err != nil {
+			var req rev1Request
+			var note string
+			var err error
+			if compatRevision == "rev2" {
+				var extended struct {
+					rev1Request
+					Note string `json:"note"`
+				}
+				err = json.Unmarshal(params, &extended)
+				req, note = extended.rev1Request, extended.Note
+			} else {
+				err = json.Unmarshal(params, &req)
+			}
+			if err != nil {
 				return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: err.Error()}
 			}
-			compatMu.Lock()
-			defer compatMu.Unlock()
 			switch req.Op {
 			case "set_revision":
 				if req.Revision != "rev1" && req.Revision != "rev2" {
@@ -106,7 +111,7 @@ func init() {
 				compatSeq++
 				compatValue = req.Value
 				if compatRevision == "rev2" {
-					compatNote = req.Note
+					compatNote = note
 				}
 			case "v2_only":
 				if compatRevision != "rev2" {
@@ -132,8 +137,6 @@ func init() {
 	})
 }
 
-// echoStream copies every byte read from conn back onto conn until EOF, then
-// half-closes the write side and exits.
 func echoStream(conn net.Conn) {
 	defer conn.Close()
 	buf := make([]byte, 64*1024)

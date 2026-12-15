@@ -1,4 +1,3 @@
-/* Keep the chat's 700-wide reading column and 64-high header inside its pane. */
 html,
 body,
 #root {
@@ -77,7 +76,6 @@ body,
   }
 }
 
-/* Astryx clips its dialog content column, so the page scrolls itself and Close stays visible. */
 .page-dialog-body {
   flex: 1 1 auto;
   min-block-size: 0;
@@ -111,7 +109,6 @@ body,
 
 .session-sidebar {
   inline-size: 100%;
-  /* A long session or project name must not widen the pane past its tile. */
   min-inline-size: 0;
   block-size: 100%;
   min-block-size: 0;
@@ -231,8 +228,6 @@ body,
 }
 
 .session-entry .session-row {
-  /* Skip only the label's contents. A display lock around the entire row
-     forces layout for every offscreen button when a dialog records focus. */
   content-visibility: auto;
   contain-intrinsic-block-size: auto var(--spacing-6);
   flex: 1 1 0;
@@ -278,7 +273,6 @@ body,
 }
 
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
-  /* Keep the actions in the tab order; focusing any of them reveals the row. */
   .session-entry:not(:hover, :has(:focus-visible)) .sidebar-row-actions {
     max-inline-size: 0;
     margin-inline-start: 0;
@@ -289,7 +283,6 @@ body,
 }
 
 @media (hover: none), (pointer: coarse), (any-pointer: coarse) {
-  /* One touch disclosure instead of permanently showing every action. */
   .session-entry .sidebar-action-toggle {
     display: inline-flex;
     margin-inline-start: var(--spacing-1);
@@ -316,8 +309,6 @@ body,
   padding-block: var(--spacing-2);
 }
 
-/* In a narrow Linux window share the top line with navigation, leaving
-   session details the full width below it. Other windows keep one row. */
 .chat-header-row > .compact-navigation {
   display: contents;
 }
@@ -416,8 +407,6 @@ body,
   margin-inline: auto;
 }
 
-/* Astryx pads the message and dock wrappers differently. Measure the
-   theme gutter once from their shared pane, not from either wrapper. */
 .chat-layout :is(.astryx-chat-message-list, .composer-area) {
   max-inline-size: calc(100cqi - 2 * var(--omgui-gutter, var(--spacing-3)));
 }
@@ -427,20 +416,15 @@ body,
 }
 
 .chat-content .composer-input {
-  /* Leave room in this pane (not the whole window) for the toolbar, footer
-     and a readable transcript. The textarea can still show one full line. */
   --composer-input-room: calc(100cqb - 4 * var(--spacing-12));
 }
 
 @container chat-content (height < 16rem) {
-  /* Don't spend the remaining visible transcript on padding below the reply. */
   .chat-layout > :has(> .astryx-chat-message-list),
   .chat-layout .astryx-chat-message-list > :first-child {
     padding-block-end: var(--spacing-1);
   }
 
-  /* Astryx reserves the jump control's full row even when it is hidden.
-     Float it over the transcript instead of covering the latest reply. */
   .chat-layout > :has(.composer-area) > :has(> .astryx-chat-layout-scroll-button) {
     position: absolute;
     inset-inline: 0;
@@ -449,7 +433,6 @@ body,
   }
 }
 
-/* The tiny +/- glyphs need text-strength ink on the diff row tints. */
 :is(.astryx-markdown[data-transcript-message], [data-transcript-message] .astryx-markdown) .astryx-code-block {
   --color-syntax-added-marker: var(--color-syntax-string);
   --color-syntax-removed-marker: var(--color-syntax-tag);
@@ -721,7 +704,6 @@ body,
 
 .conversation-composer > :has(.composer-input:focus) {
   border-color: var(--color-border-control);
-  /* Keep Astryx's keyboard focus indicator, but paint it over the same edge. */
   outline-offset: calc(-1 * var(--focus-outline-width));
 }
 
@@ -762,8 +744,6 @@ body,
   }
 
   @media (height < 20rem) {
-    /* Keep the title and harness on one line in short windows. The full
-       context returns when there is room without covering the transcript. */
     .chat-header-row[data-existing-session='true'] .session-context-primary {
       flex-wrap: nowrap;
     }
@@ -794,7 +774,6 @@ body,
   min-inline-size: 0;
 }
 
-/* Keep the regular message rhythm, but use a tight gap inside an activity run. */
 .transcript-activity + .transcript-activity {
   margin-block-start: calc(var(--spacing-1) - var(--spacing-4));
 }
@@ -812,7 +791,6 @@ body,
   color: var(--color-text-error);
 }
 
-/* Reveal one dot at a time without changing the status width or accessible name. */
 .transcript-activity-status[data-active]::after {
   content: '…' / '';
   display: inline-block;
@@ -871,7 +849,6 @@ body,
   color: var(--color-text-primary);
 }
 
-/* Truncate the directory end first; keep the filename visible in narrow tiles. */
 .transcript-file-header samp {
   direction: rtl;
   text-align: start;
@@ -924,7 +901,6 @@ body,
 }
 
 [data-omgui-theme] .transcript-activity-detail .transcript-activity-preview {
-  /* Keep wheel, touch and keyboard scrolling without a blank scrollbar gutter. */
   scrollbar-width: none;
 }
 
@@ -956,7 +932,6 @@ body,
   font: inherit;
 }
 
-/* Adjust glyph paint only. Token hues still come from the active theme. */
 .transcript-activity-preview :is(code, [class^='astryx-token-']) {
   -webkit-text-fill-color: oklch(from currentColor calc(l + var(--preview-ink-shift)) calc(c * 1.45) h);
 }

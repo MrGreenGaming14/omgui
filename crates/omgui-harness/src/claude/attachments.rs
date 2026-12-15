@@ -8,7 +8,6 @@ use tokio::io::AsyncReadExt;
 const PDF_FILE_LIMIT: usize = 20_000_000;
 pub(super) const PDF_SESSION_LIMIT: usize = 28_000_000;
 
-// Local memory limits for inline image encoding. Claude can enforce stricter limits.
 const IMAGE_FILE_LIMIT: usize = 5_000_000;
 const IMAGE_PROMPT_LIMIT: usize = 20_000_000;
 
@@ -29,7 +28,6 @@ async fn block(attachment: &Attachment, pdf_bytes: &mut usize, image_bytes: &mut
         return Ok(json!({"type": "text", "text": format!("Attached file: {}", attachment.path.display())}));
     };
 
-    // Claude validates PDF page limits. The app limits the bytes read and encoded locally.
     let pdf = mime == "application/pdf";
     let (kind, file_limit, remaining, file_error, budget_error) = if pdf {
         ("document", PDF_FILE_LIMIT, PDF_SESSION_LIMIT.saturating_sub(*pdf_bytes),

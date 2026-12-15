@@ -42,10 +42,8 @@ export const TOOLS_NATIVE_EXPORTS = [
   'sandboxRunDetail', 'sandboxRunApply',
 ] as const satisfies readonly (keyof ToolsNative)[];
 
-/** The parts of a confirmation the host shows before a command it did not plan itself runs. */
 export interface Confirmation {title: string; message: string; detail: string; button: string}
 
-/** Make renderer-supplied text safe to show in a native dialog: no bidi or line controls can disguise it. */
 export function dialogText(text: string): string {
   return text.replace(/[\p{Cf}\p{Zl}\p{Zp}\p{Cc}]/gu, ' ');
 }
@@ -59,7 +57,6 @@ export function serverConfirmation(name: string, command: string): Confirmation 
   };
 }
 
-/** Starting a registered server runs its configured command; the review names the server but never its arguments. */
 export function serverStartConfirmation(name: string): Confirmation {
   return {
     title: 'Start MCP server?',
@@ -69,7 +66,6 @@ export function serverStartConfirmation(name: string): Confirmation {
   };
 }
 
-/** Trusting or replacing an SSH host key is a permission change; the native dialog shows the real fingerprint. */
 export function hostKeyConfirmation(prompt: Pick<HostPrompt, 'title' | 'body'>): Confirmation {
   return {
     title: 'Trust this SSH host key?',
@@ -79,7 +75,6 @@ export function hostKeyConfirmation(prompt: Pick<HostPrompt, 'title' | 'body'>):
   };
 }
 
-/** A path allowlist grants reach even on a read-only host, and every widening needs a review. */
 export function limitsNeedReview(limits: HostLimits): boolean {
   return !limits.readOnly || limits.commands || limits.autoApprove || limits.allowedPaths.length > 0;
 }
@@ -118,7 +113,6 @@ export function sandboxConfirmation(settings: SandboxSettings): Confirmation {
   };
 }
 
-/** Applying a sandbox result mutates the original workspace, so the review names every file. */
 export function sandboxApplyConfirmation(detail: SandboxRunDetail): Confirmation {
   const shown = detail.files.slice(0, 12).map(file => file.path.length > 200 ? `${file.path.slice(0, 200)}…` : file.path);
   const more = detail.filesTotal > shown.length ? ` and ${detail.filesTotal - shown.length} more` : '';
@@ -150,8 +144,6 @@ const PLAN_TTL_MS = 5 * 60_000;
 
 export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDir: string, openExternal: (url: string) => Promise<void>): void {
   const prompting = new WeakSet<BrowserWindow>();
-  // One window can show several plans at once (Configs and a docked Tools tile); each is addressed
-  // by its opaque ID, so previewing or canceling one never removes another.
   const plans = new WeakMap<BrowserWindow, Map<number, PendingPlan<PluginPreview>>>();
 
   function surfacePlans(window: BrowserWindow): Map<number, PendingPlan<PluginPreview>> {
@@ -192,14 +184,12 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   });
   handle(requests.toolsAddServer, async (window, form) => {
     const body = JSON.stringify(form);
-    // Validate first so a field error never asks to run anything.
     const checked = json<FormResult>(await native.toolsAddServer(dataDir, body, false));
     if (checked.errors) return checked;
     if (!form.http && !await confirm(window, serverConfirmation(form.name.trim(), form.command.trim()))) return null;
     return json<FormResult>(await native.toolsAddServer(dataDir, body, true));
   });
   handle(requests.toolsImportScan, async (_window, project) => json<ImportScan>(await native.toolsImportScan(dataDir, project)));
-  // Import registers servers stopped; starting one goes through the Start confirmation above.
   handle(requests.toolsImportSubmit, async (_window, scan, indices) =>
     json<ImportResult[]>(await native.toolsImportSubmit(dataDir, scan, indices)));
   handle(requests.toolsAddHost, async (_window, form) => json<FormResult>(await native.toolsAddHost(dataDir, JSON.stringify(form))));
@@ -213,7 +203,6 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   handle(requests.toolsAudit, async (_window, alias) => json<AuditRow[]>(await native.toolsAudit(dataDir, alias)));
   handle(requests.toolsHostPrompts, async () => json<HostPrompt[]>(await native.toolsHostPrompts(dataDir)));
   handle(requests.toolsAnswerHostPrompt, async (window, id, value) => {
-    // Confirm against the host's own copy of the question, never renderer-supplied text.
     const prompts = json<HostPrompt[]>(await native.toolsHostPrompts(dataDir));
     const prompt = prompts.find(entry => entry.id === id);
     if (!prompt) throw new Error('This host question is no longer waiting');
@@ -233,7 +222,6 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   });
   handle(requests.toolsPluginCancel, async (window, id) => {
     const plansForWindow = surfacePlans(window);
-    // Only this window's pending plan can be canceled; another surface's ID is ignored.
     if (!plansForWindow.has(id)) return;
     cancelPlan(plansForWindow, id, Date.now());
     await native.toolsPluginCancel(dataDir, id);
@@ -262,7 +250,6 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
   });
   handle(requests.sandboxRunDetail, async (_window, run) => json<SandboxRunDetail>(await native.sandboxRunDetail(dataDir, run)));
   handle(requests.sandboxRunApply, async (window, run) => {
-    // The native board is the authority; a run applied elsewhere has nothing left to review.
     const detail = json<SandboxRunDetail>(await native.sandboxRunDetail(dataDir, run));
     if (!detail.pending) throw new Error('This run has no patch left to apply');
     if (!await confirm(window, sandboxApplyConfirmation(detail))) return null;

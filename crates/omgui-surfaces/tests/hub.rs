@@ -216,7 +216,6 @@ async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
                 }
             }
         };
-        // A stalled or fallen-back encoder must fail the test, not hang CI.
         let Ok(shown) = tokio::time::timeout(PATIENCE, wait).await else {
             panic!("no {encoding:?} frame within {PATIENCE:?}; other frames: {seen:?}; stream: {:?}", network.stream());
         };

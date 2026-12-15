@@ -36,7 +36,6 @@ function cleanLabel(raw: string): string {
   return `${chars.slice(0, MAX_LABEL_CHARS - 1).join('').trimEnd()}…`;
 }
 
-/** The scheme the host's `normalize_url` adds before opening a scheme-less address. */
 function hostNormalized(url: string): string {
   if (!url || url.includes('://') || /^(?:about|data|file|chrome):/.test(url)) return url;
   return url.startsWith('localhost') || url.startsWith('127.') ? `http://${url}` : `https://${url}`;

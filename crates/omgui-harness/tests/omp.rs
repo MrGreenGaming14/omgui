@@ -58,7 +58,6 @@ fn details<'a>(dom: &'a Dom, id: &str) -> (&'a Node, RunDetails) {
     (node, RunDetails::from_job(node).expect("run details snapshot"))
 }
 
-// Envelope and nested field names follow the pinned OMP task RPC types.
 fn lifecycle(id: &str, status: &str, owner: &[(&str, Value)]) -> Value {
     let mut payload = json!({"id": id, "agent": "builder", "index": 0, "status": status});
     for (key, value) in owner {
@@ -364,7 +363,6 @@ fn native_import_times_calls_from_omp_start_and_result_stamps() {
     sink.commit(Draft::insert(turn, ElementKind::Message, vec![(attr::ROLE, omgui_core::Value::from("user"))], "go")).unwrap();
     let call = sink.commit(Draft::insert(turn, ElementKind::Call, vec![(attr::CALL_ID, omgui_core::Value::from("x")), (attr::TOOL, "bash".into()), (attr::STARTED, 2_000_i64.into()), (attr::ENDED, 7_000_i64.into())], "")).unwrap().node;
     sink.commit(Draft::insert(call, ElementKind::Result, Vec::<(&str, omgui_core::Value)>::new(), "ok")).unwrap();
-    // The second tool began streaming arguments but never executed.
     let draft = sink.commit(Draft::insert(turn, ElementKind::Call, [(attr::CALL_ID, "draft"), (attr::TOOL, "edit"), (attr::STATUS, "cancelled")], "")).unwrap().node;
     sink.commit(Draft::insert(draft, ElementKind::Input, [(attr::FORMAT, "json")], r#"{"input":"[notes.txt#ABCD]"#)).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -553,7 +551,6 @@ fn check_omp_selector_switch(role: &str, initial: &str, selection: &str) {
     });
     assert_eq!(export(&imported), native, "an untouched export must preserve the active branch and native selection");
 
-    // This is the saved selection updated by set_model; no turn is added.
     DomWriter::new(&imported).set(root, attr::MODEL, selection).unwrap();
     let switched = export(&imported);
     let appended = switched.strip_prefix(&native).expect("historical response and other native entries must remain byte-identical");
@@ -706,7 +703,6 @@ const DELEGATION_HELP: &str = r#"
   --no-extensions    Disable extension discovery
 "#;
 
-/// A stock OMP help page with every flag a sandbox-only launch needs.
 #[cfg(unix)]
 const SANDBOX_HELP: &str = r#"
   --no-tools    Allow only the built-in tools named in --tools; load no MCP,
@@ -804,7 +800,6 @@ async fn goal_continuation_defaults_to_rpc_without_overriding_explicit_omp_confi
             let args = fake.args();
             assert_eq!(args.windows(2).any(|pair| pair == ["--resume", "native.jsonl"]), resume);
 
-            // Resolve the launched process's overlays in OMP's precedence order.
             let files = fake.env().remove("PI_CONFIG_FILES").unwrap_or_default();
             let paths: Vec<_> = std::env::split_paths(&files).filter(|path| !path.as_os_str().is_empty()).collect();
             if overlays {
@@ -1135,12 +1130,10 @@ async fn omp_interop_probe_retries_failure_and_caches_negative_support() {
     let probes = || std::fs::metadata(&count).unwrap().len();
     let adapter = adapter(dir.path(), &fake);
 
-    // Concurrent launch preparations wait for one detection instead of spawning their own.
     futures::join!(adapter.ensure_capabilities(), adapter.ensure_capabilities());
     assert_eq!(probes(), 1, "concurrent launches share one probe");
     assert!(!adapter.capabilities().has(Feature::McpPluginDirs));
 
-    // A later launch retries a failed probe; successful support (including none) is cached.
     std::fs::remove_file(failure).unwrap();
     adapter.ensure_capabilities().await;
     assert_eq!(probes(), 2, "a failed probe is retried on the next launch");
@@ -1149,7 +1142,6 @@ async fn omp_interop_probe_retries_failure_and_caches_negative_support() {
     adapter.ensure_capabilities().await;
     assert_eq!(probes(), 2, "a warm launch spawns no probe");
 
-    // Explicit availability refreshes detection; the lazy hook reuses its result.
     assert!(adapter.availability().await.is_ready());
     assert_eq!(probes(), 3);
     assert!(adapter.availability().await.is_ready());
@@ -1542,8 +1534,6 @@ async fn omp_reopens_pending_calls_for_inspection_and_accepts_an_explicit_new_tu
 #[tokio::test]
 async fn omp_pending_call_warning_is_redacted_from_an_exit_before_ready() {
     let dir = tempfile::tempdir().unwrap();
-    // The command argument is unescaped: a convincing footer can itself be
-    // followed by sensitive content. Neither reaches the retained diagnostics.
     let fake = FakeProcess::install(dir.path(), concat!(
         "stderr earlier diagnostic\n",
         "stderr \x1b[33mPrevious session ended while 1 tool call remained pending: bash old command `private-first-line\x1b[39m\n",
@@ -1668,7 +1658,6 @@ async fn rejected_startup_shuts_down_with_a_full_event_queue() {
     script.push_str(&notification.repeat(1024));
     script.push_str(&failure("get_state", "private-startup-value"));
     script.push_str(notification);
-    // Keep the fake from reaching stdin EOF while stdout is blocked on the full queue.
     script.push_str("> ");
     script.extend(std::iter::repeat_n(' ', 256 * 1024));
     script.push('\n');
@@ -1874,8 +1863,6 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     }
     drop(waiter);
 
-    // The wire has no request ID on agent_start. Don't allow eight ambiguous
-    // submissions to accumulate while the first one could still execute.
     for _ in 1..8 {
         let error = tokio::time::timeout(Duration::from_secs(1), session.send(Prompt {
             text: "y".repeat(256 * 1024), ..Default::default()
@@ -1895,8 +1882,6 @@ async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
     assert_eq!(overlap.code, Errc::Busy);
     std::fs::write(dir.path().join("complete-turn"), "").unwrap();
     tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
-    // A terminal result naming the request is enough. The next submission
-    // need not wait for the old ACK, and that ACK must not settle the new send.
     let mut waiter = Box::pin(session.send(Prompt { text: "after identified result".into(), by: "third author".into(), ..Default::default() }));
     tokio::select! {
         biased;
@@ -2619,7 +2604,6 @@ await-file finish-bash
             session.interrupt().await.unwrap();
             std::fs::write(dir.path().join("reject-abort"), "").unwrap();
 
-            // An interrupt that beats the rejection is still deduplicated.
             loop {
                 session.interrupt().await.unwrap();
                 if fake.received().iter().filter(|frame| frame["type"] == "abort_bash").count() == 2 {
@@ -2678,7 +2662,6 @@ await-file finish-bash
             session.interrupt().await.unwrap();
             std::fs::write(dir.path().join("reject-stale-abort"), "").unwrap();
             assert_eq!((&mut stale).await.unwrap_err().code, Errc::Rejected);
-            // The newer job already had its abort accepted.
             session.interrupt().await.unwrap();
             std::fs::write(dir.path().join("finish-bash"), "").unwrap();
         });
@@ -3063,16 +3046,16 @@ fn run_details_unchanged_and_duration_only_ticks_add_no_journal_entries() {
         (row.int_attr(attr::DURATION_MS), row.int_attr(attr::TOTAL_TOKENS))
     };
     assert_eq!(usage(&dom), (Some(1000), Some(1200)));
-    frames.push(tick(1000, 1200)); // identical tick
+    frames.push(tick(1000, 1200));
     let (_, dom) = feed(Mapper::new, &frames);
     assert_eq!(dom.seq(), base, "identical tick journals nothing");
     assert_eq!(dom.iter().count(), nodes);
     assert_eq!(usage(&dom), (Some(1000), Some(1200)));
-    frames.push(tick(2000, 1200)); // duration-only heartbeat
+    frames.push(tick(2000, 1200));
     let (_, dom) = feed(Mapper::new, &frames);
     assert_eq!(dom.seq(), base, "duration-only heartbeat journals nothing");
     assert_eq!(usage(&dom), (Some(1000), Some(1200)));
-    frames.push(tick(3000, 5000)); // a real change publishes the latest duration with it
+    frames.push(tick(3000, 5000));
     let (_, dom) = feed(Mapper::new, &frames);
     assert!(dom.seq() > base, "a changed tick journals");
     assert_eq!(dom.iter().count(), nodes, "updates happen in place, no new nodes");

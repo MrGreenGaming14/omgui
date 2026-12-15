@@ -187,8 +187,6 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
           data-image-color={imageColor(number)} data-image-number={number}>{token}</mark>);
         end = start + token.length;
       }
-      // Files sent from this editor follow first-reference order. If the
-      // transcript does not establish a one-to-one mapping, keep native labels.
       if (numbers.size === images.length && images.every(image => image.key)) numberByIndex = [...numbers];
     }
     return (
@@ -228,7 +226,6 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
   const shown = visibleActivity(thoughtStream, role, activity);
   if (shown === null) return null;
   const full = thoughtStream === 'omp' && !!shown;
-  // Reset manual disclosure choices on a mode change, not on each stream update.
   return <MessageContent key={shown && thoughtStream} sessionId={sessionId} role={role} text={text} activity={shown}
     autoExpandPreview={shown && thoughtStream !== 'omgui' ? full : autoExpandPreview} fullActivity={full} working={working} />;
 });
@@ -431,9 +428,7 @@ interface ConversationOptions extends QueuedControls {
   compactNav?: ReactNode;
   mobileActions?: MobileActions;
   compactNew?: ReactNode;
-  /** The active profile's topbar button bars, shown in the chat header. */
   topbarControls?: ReactNode;
-  /** The active profile's composer button bars, shown with the composer controls. */
   composerControls?: ReactNode;
   busyMessageMode: BusySendMode;
   send: (mode?: BusySendMode, turn?: string) => void;
@@ -542,7 +537,6 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
   draftSession.current = id;
-  // Only the composer subscribes. Workspace reads the current draft at action time.
   const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
   const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
@@ -565,11 +559,8 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
   }, [onControlAccess]);
   const applicableControls = controlAccess?.session === id && controlAccess.state.harness === effectiveHarness &&
     (id || controlAccess.project === (project ?? null)) ? controlAccess : undefined;
-  // Handle /role locally when the running omp version doesn't register it.
   const localRole = Boolean(applicableControls?.state.bound &&
     !commands?.some(command => command.name === 'role' || command.aliases?.includes('role')));
-  // Other harnesses offer the commands their session advertises (ACP
-  // available_commands_update); omp also gets the app's model controls.
   const availableCommands = useMemo(() => !ompSession ? (id ? commands : undefined)
     : !id ? draftModelCommands
     : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [ompSession, id, localRole, commands]);
@@ -598,15 +589,12 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
       ? current?.session === id && current.token.kind === token.kind && sameCompletion(current.token, token) ? current : {session: id, token}
       : null);
   }
-  // setRangeText bypasses React's value tracker. A subsequent native deletion
-  // back to the old value can then leave the removed image in the draft.
   function setEditorValue(input: HTMLTextAreaElement, text: string, caret: number) {
     input.value = text;
     input.setSelectionRange(caret, caret);
   }
   function replaceDraftText(input: HTMLTextAreaElement, start: number, end: number, value: string) {
     input.setSelectionRange(start, end);
-    // Use Chromium's editor operation so the replacement participates in Undo.
     if (!input.ownerDocument.execCommand('insertText', false, value)) {
       setEditorValue(input, input.value.slice(0, start) + value + input.value.slice(end), start + value.length);
       updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
@@ -653,7 +641,6 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
   const hasSubmittableDraft = hasDraftContent(draft) && !sending && (id !== null || !newSession.starting);
-  // Local slash model commands update the draft selection without launching.
   const localModelCommand = effectiveHarness === 'omp' && !id && !isNonlocal && Boolean(applicableControls) &&
     draftModelCommand(draft.text) !== undefined;
   const canSubmit = hasSubmittableDraft && (id !== null || canStart || localModelCommand);
@@ -751,7 +738,6 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
     if (!edit) return;
     input.focus({preventScroll: true});
     input.setSelectionRange(edit.start, edit.end);
-    // A Chromium editing command keeps deletion/replacement in native undo.
     input.ownerDocument.execCommand(edit.inserted ? 'insertText' : 'delete', false, edit.inserted);
     input.setSelectionRange(edit.selectionStart, edit.selectionEnd, selectionDirection);
     drafts.setError(id, undefined);
@@ -889,7 +875,7 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
                 }}
                 onPaste={event => {
                   const files = Array.from(event.clipboardData.files);
-                  if (!files.length) return; // Ordinary clipboard text stays native.
+                  if (!files.length) return;
                   event.preventDefault();
                   void attachFiles(files);
                 }}
@@ -938,7 +924,6 @@ function ReadError({message, retry}: {message: string; retry: () => void}) {
   );
 }
 
-// Match ChatLayout's default threshold for resuming follow at the bottom.
 const followThreshold = 10;
 
 function isNearBottom(scroller: HTMLElement) {
@@ -960,8 +945,6 @@ function visibleRow(scroller: HTMLElement, button: HTMLButtonElement | null) {
   if (!first || !button?.parentElement) return null;
   const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
   if (first.getBoundingClientRect().bottom > viewportTop) return first;
-  // Find the visible anchor without walking all the rendered rows when
-  // Find reveals the remaining history from well below the boundary.
   const rows = button.parentElement.children;
   let lo = 0;
   let hi = rows.length - 1;
@@ -980,8 +963,6 @@ function afterScrollFrame(scroller: HTMLElement, run: () => void, afterGrowth = 
     observer.disconnect();
     run();
   });
-  // Astryx can jump in its mount rAF or its content ResizeObserver.
-  // Write after both, so Astryx sees the upward move before its next spring tick.
   let frame = view.requestAnimationFrame(() => {
     if (afterGrowth) frame = view.requestAnimationFrame(() => observer.observe(scroller));
     else observer.observe(scroller);
@@ -1002,8 +983,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   const lastTopRef = useRef(0);
   const viewportHeight = useRef(0);
   const composerAttachedRef = useRef<{id: string | null; ready: boolean; hasComposer: boolean} | null>(null);
-  // Conversation is keyed by session. Start at the latest page on first
-  // delivery, then keep that boundary stable as the live turn grows.
   const [start, setStart] = useState(() => id ? positions.get(id)?.first : undefined);
   const count = messages?.length ?? 0;
   const first = messages ? activityPageStart(messages, Math.min(start ?? Infinity, Math.max(0, count - messagePageSize))) : 0;
@@ -1053,8 +1032,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       queueUp(pixels);
       return true;
     }
-    // Let native scrolling operate normally except at the boundary where it
-    // cannot generate a scroll event.
     if (!firstRef.current || scroller.scrollTop >= 1) return false;
     prepend('page');
     return true;
@@ -1105,13 +1082,9 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       const waitForGrowth = followingRef.current && scroller.scrollTop === 0;
       goHome();
       if (waitForGrowth) {
-        // With no upward movement yet, Astryx can still be following. Give
-        // growth from this commit time to produce a real scroll to interrupt.
         return afterScrollFrame(scroller, goHome, true);
       }
     } else {
-      // Anchor to a surviving row rather than to growth at the other end
-      // of the transcript (a streaming reply can resize in the same commit).
       if (anchor === 'bottom') scroller.scrollTop = scroller.scrollHeight;
       else if (anchor.row?.isConnected) {
         const shift = anchor.row.getBoundingClientRect().top - anchor.top;
@@ -1120,8 +1093,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       rememberAnchor();
     }
     if (anchor === 'bottom' && first) {
-      // A flexed message list can stay the same height after a short page
-      // is added. Recheck after the commit even without a resize notification.
       const view = scroller.ownerDocument.defaultView!;
       const frame = view.requestAnimationFrame(fillHistory);
       return () => view.cancelAnimationFrame(frame);
@@ -1136,7 +1107,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       setStart(jumpIndex);
       return;
     }
-    // Let ChatLayout finish its mount/fill restore before positioning the requested row.
     return afterScrollFrame(scroller, () => {
       const target = transcript.current?.querySelector<HTMLElement>(
         `[data-activity-chat-anchor="${CSS.escape(jump.anchor)}"]`);
@@ -1165,7 +1135,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     let touch: {x: number; y: number} | undefined;
     let queuedGesture = false;
     const preserveButtonFocus = (event: FocusEvent) => {
-      // Blink can deliver the focus-induced scroll after the next rAF.
       focusingEarlier = event.target === earlier.current;
     };
     const clearButtonFocusScroll = () => { focusingEarlier = false; };
@@ -1175,8 +1144,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       const movement = scrollTop - lastTopRef.current;
       if (!movement) return;
       const bottom = scroller.scrollHeight - clientHeight;
-      // Blink can clamp the offset when the pane grows, then deliver scroll
-      // after the draft has already reflowed and opened a new gap below it.
       const clamped = followingRef.current && viewportHeight.current > 0 && clientHeight > viewportHeight.current &&
         lastTopRef.current > bottom;
       lastTopRef.current = scrollTop;
@@ -1193,7 +1160,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
         positions.delete(id);
         followingRef.current = true;
       } else if (movement < 0 || !followingRef.current) {
-        // Don't save intermediate positions while Astryx is following new content.
         positions.set(id, {first: firstRef.current, top: scrollTop});
         followingRef.current = false;
         if (towardHistory) prepend('page');
@@ -1228,7 +1194,6 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     };
     const jumpToLatest = (event: MouseEvent) => {
       if (!(event.target as Element).closest('.astryx-chat-layout-scroll-button button')) return;
-      // A switch during Astryx's jump animation should still return to latest.
       stopRestore?.();
       stopRestore = undefined;
       restoringRef.current = false;
@@ -1320,16 +1285,11 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       previousComposerHeight = composerHeight;
       if (!height || (!resized && growth <= 0) || restoringRef.current || !followingRef.current) return;
 
-      // A send can grow both the transcript and the composer. Let ChatLayout
-      // follow the new messages rather than jumping ahead of its animation.
       const start = scroller.scrollTop;
       const bottom = scroller.scrollHeight - height;
       const gap = bottom - start;
       if (gap <= 0 || (!resized && gap > Math.ceil(growth))) return;
 
-      // Reflow can also start ChatLayout's spring, even for a small gap.
-      // Its first tick may be scheduled after ours in the same resize pass.
-      // Only fill a stationary gap, never overtake the spring or a reader.
       view.cancelAnimationFrame(frame);
       frame = view.requestAnimationFrame(() => {
         frame = view.requestAnimationFrame(() => {
@@ -1545,7 +1505,6 @@ function Conversation({options, read, messages: projected, shown, detached, posi
   const toast = useToast();
   const bindChatZoom = useCallback((node: HTMLDivElement | null) => {
     if (!node || !shown) return;
-    // The composer is portaled here; use the DOM path, not its React ancestry.
     return bindTileZoom(node, direction => {
       void stepChatTextSize(direction).catch(cause => toast({body: `Could not set Chat zoom: ${errorMessage(cause)}`, type: 'error'}));
     });
@@ -1619,8 +1578,6 @@ function Conversation({options, read, messages: projected, shown, detached, posi
   );
 }
 
-// The same live controls can move between Chat and separate tiles without
-// remounting the textarea or discarding a decision's form/submission state.
 function usePaneSlot(onAttach?: () => void) {
   const [host] = useState(() => document.createElement('div'));
   const attach = useCallback((slot: HTMLElement | null) => {
@@ -1749,8 +1706,6 @@ export function ConversationTilesProvider({options, children}: {options: Convers
         transcriptReady={data !== undefined && !revalidating} onTranscript={voiceTranscript.update} onSignal={setSignal}
         onLabel={setVoiceLabel} />, voice.host)}
     </>;
-    // A visited tile can be parked in an offscreen grid mount. It should
-    // never take the shared controls away from their visible destination.
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':

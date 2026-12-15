@@ -85,9 +85,6 @@ pub(crate) async fn run(omp: Option<(&Adapters, &Path)>, new: &Path, review: Opt
     checks
 }
 
-/// Release notes above this size go to the reviewer in several requests, split
-/// between releases, so a long version jump stays within the model's context
-/// and the per-request timeout.
 const REVIEW_CHUNK: usize = 96 * 1024;
 const REVIEW_PARALLEL: usize = 4;
 
@@ -103,8 +100,6 @@ async fn review_changelog(summarize: &Summarize, notes: &str) -> Result<Changelo
     })
 }
 
-/// Splits `changelog_text` output at release headings into chunks of at most
-/// `limit` bytes; a single release larger than `limit` stays whole.
 fn changelog_chunks(notes: &str, limit: usize) -> Vec<&str> {
     let mut starts: Vec<usize> = notes.match_indices("\n## ").map(|(at, _)| at + 1).collect();
     starts.push(notes.len());

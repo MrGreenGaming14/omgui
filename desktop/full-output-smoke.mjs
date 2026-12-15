@@ -15,9 +15,6 @@ const nativeSession = root => join(root, 'home', `${sessionId}.jsonl`);
 const spillDirectory = root => join(root, 'home', sessionId, 'local');
 const spill = root => join(spillDirectory(root), '0.log');
 
-// Replay OMP's RPC at the process boundary, without a model. The shell data
-// comes from a real seq; the journal, native addon, IPC, renderer and clipboard
-// are production code. The negative result names the very same file in text.
 async function serve() {
   const session = process.argv.includes('rpc-ui');
   if (!session && !process.argv.includes('rpc')) { console.log('omp 19.0.0'); return; }
@@ -175,8 +172,6 @@ export async function exerciseFullOutput(window, clipboard, {clickButton, clickT
     await checkRow('jobs', omitted, 'unavailable', copyLabel);
   }
 
-  // Delete a previously authorized artifact. Both mounted surfaces must report
-  // the failure without copying the excerpt or clobbering existing clipboard data.
   await unlink(artifact);
   await clipboard.writeText(sentinel);
   for (const surface of ['jobs', 'chat']) {

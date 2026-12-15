@@ -286,7 +286,6 @@ fn same_reference_name_as_root_in_a_different_file_is_not_recursive() {
 #[test]
 fn depth_is_checked_even_when_child_was_already_loaded() {
     let mut jams = Jams::new();
-    // Visit n3 directly before encountering it at depth 4, where n4 is too deep.
     jams.put("root", "[[node]]\nid = 'direct'\ngraph = 'n3'\n[[node]]\nid = 'deep'\ngraph = 'n1'\n");
     let nested = |next| format!("[interface]\noutcomes = ['ok']\n[[node]]\nid = 'next'\ngraph = '{next}'\n");
     jams.put("n1", &nested("n2"));
@@ -596,7 +595,6 @@ fn jam_folders_load_before_toml_and_resolve_sibling_graphs_first() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("ci.jam"), format!("description = 'folder'\n{INSTANCE}args = {{ x = '1' }}\n")).unwrap();
     std::fs::write(folder.join("child.jam"), format!("{CHILD}{NODE}")).unwrap();
-    // Same names outside the folder lose: the `.toml` to the folder, the global child to the sibling.
     jams.put("ci", &format!("description = 'flat'\n{NODE}"));
     jams.put("child", "[interface]\noutcomes = ['other']\n");
     let loaded = jams.load("ci").unwrap();
@@ -607,7 +605,6 @@ fn jam_folders_load_before_toml_and_resolve_sibling_graphs_first() {
     let ci: Vec<_> = listed.iter().filter(|config| config.name == "ci").collect();
     assert_eq!(ci.len(), 1);
     assert_eq!((ci[0].path.as_path(), ci[0].description.as_str()), (folder.join("ci.jam").as_path(), "folder"));
-    // A sibling `.jam` is not a top-level config, and a `.toml` jam has no folder.
     assert!(!listed.iter().any(|config| config.path == folder.join("child.jam")));
     assert_eq!(jams.load("child").unwrap().top().folder(), None);
 }

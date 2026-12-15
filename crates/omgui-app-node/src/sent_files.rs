@@ -191,7 +191,6 @@ fn sanitize_inline_snippet(text: &str) -> String {
 }
 
 pub(crate) fn persist(session: &Path, files: Vec<RawPromptFile>) -> io::Result<(tempfile::TempDir, String)> {
-    // Session storage is app-owned; do not write through a substituted session folder.
     if session.canonicalize()? != session {
         return Err(io::ErrorKind::PermissionDenied.into());
     }

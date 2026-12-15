@@ -26,10 +26,6 @@ pub fn unsupported(harness: &str, what: &str) -> Error {
     Error::new(Errc::Unsupported, format!("{harness} doesn't support {what}"))
 }
 
-/// Refuse a launch marked sandbox-only unless the adapter enforces that policy.
-///
-/// Adapters that don't implement it call this before starting, so a worker's harness can never
-/// fall back to the caller's unrestricted launch.
 pub fn refuse_sandbox_launch(harness: &str, config: &SessionConfig) -> Result<()> {
     if config.sandbox_only { return Err(unsupported(harness, "sandbox-only launches")) }
     Ok(())
@@ -49,7 +45,6 @@ impl RewindBinding {
     }
 }
 
-/// Native changes to apply with the confirmed journal truncation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RewindReceipt {
     pub binding: RewindBinding,
@@ -57,14 +52,11 @@ pub struct RewindReceipt {
     pub root_attrs: Vec<(String, Option<String>)>,
 }
 
-/// An adapter receipt extension, not a session attribute. An empty snapshot clears the list.
 pub const OMP_REWIND_TODOS_ATTR: &str = "x-omp-rewind-todos";
 
-/// A row in OMP's ordered current-todo snapshot: text, state, and optional phase.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OmpRewindTodo(pub String, pub TodoState, pub Option<String>);
 
-/// Current OMP todos, in root sibling order, including the legacy unmarked numeric slots.
 pub fn omp_root_todos(dom: &Dom) -> impl Iterator<Item = &Node> {
     dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some("omp")).into_iter()
         .flat_map(move |root| dom.children(root.id).filter(move |node| is_harness_root_todo(root, node)))
@@ -77,14 +69,12 @@ pub enum RewindOutcome {
     Unknown(Error),
 }
 
-/// Persist the confirmation before the adapter updates its local projection.
 pub type RewindRecorder = dyn Fn(&RewindReceipt) -> Result<()> + Send + Sync;
 
 pub type CheckpointFork = Pin<Box<dyn Future<Output = Result<Box<dyn HarnessSession>>> + Send>>;
 pub type LaunchRewindFork = Box<dyn FnOnce(SessionConfig, Dom, Arc<dyn PatchSink>) -> CheckpointFork + Send>;
 type PrepareRewindFork = dyn Fn(&SessionConfig, &Dom) -> Result<PreparedRewindFork> + Send + Sync;
 
-/// The initial journal changes and their corresponding native fork launch.
 pub struct PreparedRewindFork {
     drafts: Vec<Draft>,
     launch: LaunchRewindFork,
@@ -98,7 +88,6 @@ impl PreparedRewindFork {
     pub fn into_parts(self) -> (Vec<Draft>, LaunchRewindFork) { (self.drafts, self.launch) }
 }
 
-/// Adapter-owned proof of a native fork at one exact retained prefix.
 #[derive(Clone)]
 pub struct VerifiedRewindCheckpoint(Arc<PrepareRewindFork>);
 
@@ -107,7 +96,6 @@ impl VerifiedRewindCheckpoint {
         Self(Arc::new(prepare))
     }
 
-    /// Prepare the fork's journal changes without launching the native process.
     pub fn prepare(&self, config: &SessionConfig, dom: &Dom) -> Result<PreparedRewindFork> {
         (self.0)(config, dom)
     }
@@ -125,9 +113,7 @@ pub struct McpAuthStatus {
     pub connected: Vec<String>,
 }
 
-/// A UI snapshot from a successful MCP tool result in this live local session.
 pub struct McpApp {
-    /// The live provider supports app-initiated calls scoped to this server.
     pub server_tools: bool,
     pub result: NodeId,
     pub server: String,
@@ -138,7 +124,6 @@ pub struct McpApp {
     pub output: serde_json::Value,
 }
 
-/// A native permission request from the harness while an MCP app tool is running.
 pub struct McpAppPermission {
     pub view: u64,
     pub result: NodeId,
@@ -193,16 +178,12 @@ pub enum SessionEvent {
     NativeTitleReady,
 }
 
-/// The OMP session that started a delegated child, for attributing the child's model usage to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageParent {
-    /// OMP's own session id (`native_id` on the parent's root).
     pub session_id: String,
-    /// OMP's session file for that session, when the parent runs on omp.
     pub session_file: Option<PathBuf>,
 }
 
-/// A session-scoped route to the app's shared language server. Never log its credential.
 #[derive(Clone)]
 pub struct LspBroker {
     pub command: PathBuf,
@@ -222,17 +203,9 @@ pub struct SessionConfig {
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
     pub delegated_access: Option<AccessLevel>,
-    /// Command prefixes a delegated child may run without asking, from the harness's interop settings.
-    /// `None` leaves the harness defaults in place; an empty list allows no commands.
     pub delegated_commands: Option<Vec<String>>,
-    /// The original caller's working directory for delegated policy, not the worker's checkout.
-    /// Writable grants can also originate from opted-in Antigravity, Claude Code and Codex roots.
-    /// Read-only native tool provenance requires OMP lineage. This path grants no access itself.
     pub delegation_source_cwd: Option<PathBuf>,
-    /// An app-owned folder for a delegated child's private harness state (settings, scratch files).
-    /// The adapter may create anything inside it and keeps it between launches of the same child.
     pub private_dir: Option<PathBuf>,
-    /// The OMP session a delegated child belongs to; model usage the child's harness reports is attributed to it.
     pub usage_parent: Option<UsageParent>,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
@@ -240,20 +213,9 @@ pub struct SessionConfig {
     pub mcp_servers: Vec<McpServerSpec>,
     pub host_tools: Vec<ToolSpec>,
     pub disabled_tools: Vec<String>,
-    /// The private Rust language-server route for an eligible native OMP session.
     pub lsp_broker: Option<LspBroker>,
-    /// Tools the harness may run without asking, in its native naming.
     pub allowed_tools: Vec<String>,
-    /// Launch a sandbox worker's outer harness with only the explicitly registered host tools:
-    /// no native tools, extensions, MCP servers, skills, rules or tool configuration. Only an
-    /// adapter that reports [`Capabilities::sandbox_only`] may receive this; every other adapter
-    /// refuses the launch instead of starting with the caller's full-access session.
     pub sandbox_only: bool,
-    /// Launch with the app's Plan-mode restriction: no host tools, MCP servers, extensions,
-    /// LSP, skills, rules, project context or titles, and only a verified built-in read roster.
-    /// The app sets this for harnesses that cannot enforce Plan mode natively; the adapter must
-    /// verify the resulting tool roster before accepting a prompt. It is never persisted as an
-    /// ordinary launch preference.
     pub app_plan: bool,
     pub env: BTreeMap<String, String>,
     pub executable: Option<PathBuf>,
@@ -271,25 +233,19 @@ impl std::fmt::Debug for SessionConfig {
     }
 }
 
-/// A file the harness loads and runs at startup without asking, shown to the user before a delegated launch.
-/// Two reviews match only when every file has the same `level`, file name and full `content`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchReviewFile {
     pub path: PathBuf,
-    /// How many folders above the session folder the file's `.agents` folder sits (0 = the session folder).
     pub level: usize,
-    /// The file's full content; files too large or unreadable to show refuse the launch instead.
     pub content: String,
 }
 
 impl LaunchReviewFile {
-    /// Whether `other` is the same startup file: same place relative to the session folder, same name, same bytes.
     pub fn same(&self, other: &Self) -> bool {
         self.level == other.level && self.path.file_name() == other.path.file_name() && self.content == other.content
     }
 }
 
-/// Whether two launch reviews list the same startup files in the same order; see `LaunchReviewFile::same`.
 pub fn same_launch_review(a: &[LaunchReviewFile], b: &[LaunchReviewFile]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
 }
@@ -315,12 +271,9 @@ pub fn mention(path: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
     pub text: String,
-    /// App-supplied information for the model, separate from authored text.
     pub context: Option<String>,
     pub attachments: Vec<Attachment>,
-    /// Ordered keys for app-managed images. Only written to the local journal.
     pub sent_images: Vec<String>,
-    /// Local editor references used to compose this prompt, preserved on its journal message.
     pub editor_files: DraftAttachments,
     pub by: String,
 }
@@ -367,7 +320,6 @@ pub enum SessionState {
     Closed,
 }
 
-/// A worker in the live harness process, scoped to the owning session and attempt.
 #[derive(Clone, Debug)]
 pub struct NativeWorkerConfig {
     pub attempt_id: String,
@@ -397,47 +349,32 @@ pub enum NativeWorkerState {
 pub trait Adapter: Send + Sync {
     fn harness(&self) -> &'static str;
 
-    /// Initial conversation mode for a desktop launch. Adapters with native permission
-    /// state can defer this decision until they attach to the host journal.
     fn launch_session_mode(&self, projected: Option<SessionMode>) -> Option<SessionMode> {
         Some(projected.unwrap_or(SessionMode::Normal))
     }
 
-    /// Display the persisted effective permission for the current host preference.
     fn saved_approval_mode<'a>(&self, _journal: &'a Dom, _configured: Option<&str>, _selection: Option<&str>) -> Option<&'a str> { None }
 
     async fn availability(&self) -> Availability {
         Availability::unavailable(AvailabilityStatus::Unknown, format!("{} doesn't report availability", self.harness()))
     }
 
-    /// Availability for the harness picker, which only needs to know whether the executable runs.
-    /// Adapters may skip launch-only capability probes here; full availability still performs them.
     async fn picker_availability(&self) -> Availability {
         self.availability().await
     }
 
-    /// Detect capability facts that only a process probe can provide (for example whether the
-    /// installed harness supports per-launch plugin directories). Launch preparation awaits this
-    /// before reading [`Self::capabilities`]. The default is a no-op, and a failed probe leaves
-    /// the adapter usable so the launch can fall back to root-only tools.
     async fn ensure_capabilities(&self) {}
 
     fn capabilities(&self) -> Capabilities;
 
     fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
 
-    /// An adapter-level restriction on both using app interop tools and being a
-    /// delegation target. User preferences cannot override this restriction.
     fn interop_restriction(&self) -> Option<&'static str> { None }
 
-    /// Whether this adapter can ever enforce a delegation ceiling; a later
-    /// executable probe may still show that no access level is available.
     fn can_be_delegation_target(&self) -> bool {
         self.interop_restriction().is_none() && !self.delegation_access().is_empty()
     }
 
-    /// Files in or above `cwd` that this harness would load and run at startup without asking
-    /// (hooks, MCP servers). A delegated launch shows them to the user and waits for approval.
     fn launch_review(&self, _cwd: &Path) -> Result<Vec<LaunchReviewFile>> { Ok(Vec::new()) }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>>;
@@ -448,20 +385,16 @@ pub trait Adapter: Send + Sync {
         Err(unsupported(self.harness(), "reconnecting to rewind"))
     }
 
-    /// Restore adapter lineage on a local journal. The loader returns its copied parent prefix,
-    /// or None when the host created this journal independently.
     fn restore_fork_lineage(&self, _dom: &Dom, _prefix: &dyn Fn() -> Result<Option<Dom>>) -> Result<Vec<Draft>> {
         Ok(Vec::new())
     }
 
-    /// Initialize adapter lineage before publishing a new fork journal.
     fn prepare_fork(&self, _dom: &Dom) -> Result<Vec<Draft>> { Ok(Vec::new()) }
 
     async fn fork(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(unsupported(self.harness(), "fork"))
     }
 
-    /// Whether the journal identifies this user message as an in-place rewind target.
     fn can_rewind_message(&self, dom: &Dom, target: NodeId) -> bool {
         dom.get(target).is_some_and(|node| node.is_user_message())
     }
@@ -544,7 +477,6 @@ pub enum SessionOption {
     Interrupt(InterruptMode),
 }
 
-/// A recovered draft can be discarded only after the adapter observes native acceptance.
 #[derive(Debug)]
 pub enum DeliveryError { Rejected(Error), Uncertain(Error) }
 
@@ -559,8 +491,6 @@ pub enum RecoveredInput {
     Shell { command: String, exclude: bool },
 }
 
-/// Reserve dispatch before the host removes a notice from its queue. While waiting,
-/// the host can withdraw a result or question that no longer needs delivery.
 pub type NoticeSender = Box<dyn FnOnce(Prompt) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send>;
 pub enum NoticeAdmission {
     Ready(NoticeSender),
@@ -569,18 +499,13 @@ pub enum NoticeAdmission {
 
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
-    /// Whether this process actually runs an app-enforced restricted tool surface. Launch
-    /// admission and every prompt delivery compare it with the journal's mode.
     fn plan_only(&self) -> bool { false }
 
     async fn send(&self, prompt: Prompt) -> Result<()>;
-    /// Send normally, preserving definite rejection for callers that own staged files.
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         self.send(prompt).await.map_err(DeliveryError::Uncertain)
     }
 
-    /// Submit input to the specified active journal turn at the next native steering
-    /// boundary. Never intentionally dispatch it as a new turn or interrupt the turn.
     async fn steer_with_delivery(&self, _turn: NodeId, _prompt: Prompt) -> Result<(), DeliveryError> {
         Err(DeliveryError::Rejected(Error::new(Errc::Unsupported,
             "This harness does not support steering a running turn. Use Queue to send after the turn ends.")))
@@ -612,7 +537,6 @@ pub trait HarnessSession: Send + Sync {
 
     fn mcp_apps(&self) -> Option<tokio::sync::watch::Receiver<Vec<Arc<McpApp>>>> { None }
 
-    /// Run a call confirmed by the user, scoped to this result's live app server.
     async fn call_mcp_app_tool(&self, _view: u64, _app: NodeId, _tool: &str, _arguments: serde_json::Value) -> Result<serde_json::Value> {
         Err(unsupported(self.harness(), "MCP Apps"))
     }
@@ -633,18 +557,14 @@ pub trait HarnessSession: Send + Sync {
 
     async fn compact(&self, _instructions: Option<String>) -> Result<()> { Err(unsupported(self.harness(), "compact")) }
 
-    /// A live adapter may project the acknowledged title into the journal itself.
     fn publishes_rename(&self) -> bool { false }
 
-    /// This recovered input is a native rename control and will not start a turn.
     fn is_recovered_rename(&self, _prompt: &Prompt) -> bool { false }
 
-    /// Apply an explicit offline title edit only to the confirmed destination.
     async fn restore_offline_title(&self, _destination: &str, _title: &str) -> Result<()> { Err(unsupported(self.harness(), "offline rename")) }
 
     fn effective_approval_mode(&self) -> Option<String> { None }
 
-    /// An app-authorized ceiling, separate from a mode reported by the agent.
     fn delegation_approval_mode(&self) -> Option<String> { None }
 
     async fn rename(&self, _name: String) -> Result<()> { Err(unsupported(self.harness(), "rename")) }
@@ -653,11 +573,8 @@ pub trait HarnessSession: Send + Sync {
 
     async fn cancel_subagent(&self, _id: &str) -> Result<bool> { Err(unsupported(self.harness(), "cancel_subagent")) }
 
-    /// Access levels this live native transport can enforce for a worker.
     fn native_worker_access(&self) -> &'static [AccessLevel] { &[] }
 
-    /// Registers the host's attempt-scoped tools before sending the native start.
-    /// Only `Unsupported` guarantees no request was sent and permits a session fallback.
     async fn start_native_worker(&self, _config: NativeWorkerConfig, _tools: Vec<ToolSpec>) -> Result<NativeWorkerStatus> {
         Err(unsupported(self.harness(), "native jam workers"))
     }
@@ -666,7 +583,6 @@ pub trait HarnessSession: Send + Sync {
         Err(unsupported(self.harness(), "native jam workers"))
     }
 
-    /// Cancellation may still be running; query status on the same binding until it settles.
     async fn cancel_native_worker(&self, _attempt_id: &str) -> Result<NativeWorkerStatus> {
         Err(unsupported(self.harness(), "native jam workers"))
     }
@@ -695,7 +611,6 @@ pub trait HarnessSession: Send + Sync {
         RewindOutcome::Unchanged(unsupported(self.harness(), "rewind in place"))
     }
 
-    /// Rebind runtime caches to the committed DOM after local rewind recovery.
     fn rewind_applied(&self, _dom: &Dom) {}
 
     async fn stats(&self) -> Result<SessionStats> {
@@ -737,7 +652,6 @@ pub trait HarnessSession: Send + Sync {
 
     fn audio_events(&self) -> Option<tokio::sync::broadcast::Receiver<AudioEvent>> { None }
 
-    /// Queues the command immediately, preserving order when a stop follows a pending start.
     fn audio_request(&self, _command: AudioCommand) -> Result<AudioRequest> {
         Err(unsupported(self.harness(), "audio capture"))
     }
@@ -753,14 +667,10 @@ pub trait HarnessSession: Send + Sync {
     fn harness(&self) -> &'static str;
 
     fn state(&self) -> SessionState;
-    /// Diagnostic for a lost live transport, not for an idle or deliberately closed session.
     fn disconnect_reason(&self) -> Option<String> { None }
 
-    /// Wait for transport shutdown independently of the current turn.
     async fn wait_closed(&self) { std::future::pending().await }
 
-    /// Whether already submitted input still occupies the foreground when the desktop
-    /// journal shows no open turn. Read consistently with the adapter's journal writes.
     fn has_pending_input(&self) -> bool { false }
 
     async fn wait_idle(&self) -> Result<()>;

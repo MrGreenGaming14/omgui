@@ -11,8 +11,6 @@ const emptyWorkflow: Workflow = {role: '', models: [], rules: emptyRules};
 
 type RoutingReader = (isCurrent: () => boolean) => Promise<Map<string, boolean> | undefined> | undefined;
 function routingReader(session: string | null, pending: Set<string | null>): RoutingReader {
-  // Only reuse this session's projection after native validation, and never
-  // extend its lifetime on a hit. The next regular poll reads the files again.
   let recent: {stamp: string; enabled: Map<string, boolean>; until: number} | undefined;
   let expiry: number | undefined;
   async function read(isCurrent: () => boolean) {
@@ -24,7 +22,6 @@ function routingReader(session: string | null, pending: Set<string | null>): Rou
     const enabled = new Map<string, boolean>();
     for (const agent of listing.agents) enabled.set(agent.name, !!enabled.get(agent.name) || agent.enabled);
     recent = listing.stamp ? {stamp: listing.stamp, enabled, until: now + POLL_MS} : undefined;
-    // A form left on raw Markdown stops polling; release even the compact map.
     window.clearTimeout(expiry);
     if (recent) expiry = window.setTimeout(() => { recent = undefined; }, POLL_MS);
     return enabled;
@@ -45,7 +42,6 @@ function ManagedFields({rules, loadAgents, update}: {
   const routing = useRef<HTMLFieldSetElement>(null);
   const {value: agents, error, reload} = useDomainResource(loadAgents, routing);
   const rows = useMemo(() => {
-    // Keep listing order, then any names still referenced by the draft.
     const access = new Map<string, Access>();
     if (agents) for (const name of agents.keys()) access.set(name, '');
     for (const name of rules.allowed) access.set(name, 'allow');

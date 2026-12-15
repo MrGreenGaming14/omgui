@@ -1,14 +1,9 @@
-//! Text bodies: `bodyPr` and list-style inheritance, paragraphs, runs, bullets and fields.
-
 use super::model::*;
 use super::parse::{Loader, Scope, emu_attr};
 use super::xml::Node;
 
-/// One step of text-property inheritance, applied base first.
 pub(crate) enum TextLayer<'n> {
-    /// A list style (`lstStyle`, `txStyles/*Style`, `defaultTextStyle`): `defPPr` and `lvlNpPr`.
     List(&'n Node),
-    /// Overrides from a shape style's `fontRef` or a table style's `tcTxStyle`.
     Font { font: Option<String>, color: Option<Color>, bold: Option<bool>, italic: Option<bool> },
 }
 
@@ -75,7 +70,6 @@ fn spacing(n: &Node) -> Option<Spacing> {
     n.child("spcPts").map(|p| Spacing::Points(p.num("val").unwrap_or(0.0) as f32 / 100.0))
 }
 
-/// `arabicPeriod`, `alphaLcParenR`, `romanUcPlain`, … for number `n`.
 pub(crate) fn auto_number(scheme: &str, n: u32) -> String {
     let alpha = |n: u32| {
         let n = n.max(1) - 1;
@@ -113,8 +107,6 @@ pub(crate) fn auto_number(scheme: &str, n: u32) -> String {
 }
 
 impl Loader<'_> {
-    /// `tx` is the `txBody`; `bodies` the inherited `bodyPr`s (base first); `layers` the inherited
-    /// list styles and overrides, to which the body's own `lstStyle` is appended.
     pub(crate) fn text_body<'n>(&self, s: &Scope<'_>, tx: &'n Node, bodies: &[&Node], mut layers: Vec<TextLayer<'n>>) -> TextBody {
         let mut body = default_body();
         for b in bodies.iter().copied().chain(tx.child("bodyPr")) {

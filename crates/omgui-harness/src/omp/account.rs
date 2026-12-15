@@ -401,7 +401,6 @@ impl OmpSettingsValidator {
         spec.current_dir = Some(dir.path().to_path_buf());
         let out = process::output(&spec).await?;
         if file == "models.yml" && (out.code != Some(0) || out.stderr.contains("models.yml")) {
-            // OMP diagnostics can include source excerpts, including literal credentials.
             let reason = if out.stderr.contains("\"apiKey\" is required") {
                 "Select None for a keyless endpoint or set the API key variable for each custom provider."
             } else {

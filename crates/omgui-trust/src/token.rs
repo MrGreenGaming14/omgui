@@ -106,8 +106,6 @@ pub(crate) fn attenuate(parent: &Chain, holder: &NodeIdentity, grant: &GrantId, 
     parent.biscuit.append_third_party(pair.public(), signed).and_then(|b| b.to_vec()).map_err(engine)
 }
 
-// Biscuit's 1 ms default is intended for lightweight queries. Scope display runs
-// one query per resource kind and Biscuit charges the queries cumulatively.
 const GRANT_LIMITS: AuthorizerLimits = AuthorizerLimits {
     max_facts: 1000,
     max_iterations: 100,

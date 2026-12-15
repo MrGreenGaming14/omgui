@@ -1,12 +1,7 @@
-/* Runtime recipe declarations use Astryx's stable astryx-* targets. This file
-   paints app-specific surfaces and consumes their validated theme variables. */
-/* Keep text in the selected typeface. Chromium loads this offline fallback
-   only when a run needs glyphs the preceding fonts do not provide. */
 @font-face {
   font-family: 'OMGUI Emoji';
   src: url('@fontsource/noto-color-emoji/files/noto-color-emoji-emoji-400-normal.woff2') format('woff2');
   font-display: swap;
-  /* The bundled emoji face includes #, * and 0–9; keep ASCII in text fonts. */
   unicode-range: U+0080-10FFFF;
 }
 
@@ -78,8 +73,6 @@
   line-height: var(--omgui-line-terminal, var(--text-code-leading));
   caret-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
 }
-/* Keep the reading column and workspace fonts at their theme sizes. Only the
-   transcript's typography tokens are scaled, including Markdown and code. */
 .chat-layout {
   --omgui-chat-body-size: var(--text-body-size);
   --omgui-chat-supporting-size: var(--text-supporting-size);
@@ -109,8 +102,6 @@
 }
 [data-omgui-theme] .astryx-code-block { --color-syntax-background: var(--color-background-surface); }
 
-/* Astryx also ships these targets via a runtime <style>; Electron's CSP
-   refuses that tag, so provide the trusted highlight paint in the bundle. */
 .astryx-code-block code::highlight(astryx-keyword), .astryx-codeeditor code::highlight(astryx-keyword),
 .astryx-token-keyword { color: var(--color-syntax-keyword); }
 .astryx-code-block code::highlight(astryx-string), .astryx-codeeditor code::highlight(astryx-string),
@@ -164,7 +155,6 @@
 }
 
 [data-omgui-theme] .sidebar-list {
-  /* The rail belongs to the viewport, so it does not scroll with the labels. */
   border-inline-start: var(--omgui-rail-width, 0px) solid var(--omgui-rail-color, transparent);
   padding-inline-start: var(--omgui-rail-gap, 0px);
 }
@@ -186,7 +176,6 @@
 [data-omgui-theme] [data-image-color='4'] { --prompt-image-color: var(--omgui-color-chip-4, var(--color-text-green)); }
 [data-omgui-theme] [data-image-color='5'] { --prompt-image-color: var(--omgui-color-chip-5, var(--color-text-pink)); }
 
-/* The profile's explicit reading width has priority over a theme's default. */
 [data-omgui-theme] .pane-session-title {
   inline-size: min(100%, var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
 }
@@ -235,7 +224,6 @@
   height: var(--omgui-layout-scrollbar-width, 6px);
 }
 
-/* The face, not the focus hitbox, is clipped for diagonal tab/button corners. */
 [data-omgui-theme] :is(.tile-tab, .new-session, [data-omgui-recipe='tile.tab'], [data-omgui-recipe='button.new_session']) {
   position: relative;
   isolation: isolate;
@@ -258,7 +246,6 @@
   background: var(--omgui-cut-bg, transparent);
 }
 
-/* Ground layers: palette colour, gradient, local image, pattern, contrast tint. */
 [data-omgui-ground] .tile-workbench { background-color: transparent; }
 :is([data-omgui-ground='window'] :is(.workspace, .detached-tile), [data-omgui-ground='tile'] :is(.tile-viewport, .detached-tile-body)) {
   position: relative;
@@ -285,8 +272,6 @@
   background-size: 100% 100%, var(--omgui-ground-pattern-size, auto);
 }
 
-/* Frost the pane once. Rows, code and nested cards borrow the light through
-   their recipe tints rather than each creating a compositing layer. */
 [data-omgui-glass] {
   --omgui-glass-frost: blur(var(--spacing-6));
   --omgui-glass-sheen: linear-gradient(165deg,
@@ -314,9 +299,6 @@
   background-color: color-mix(in srgb, var(--color-background-surface) 42%, transparent);
   backdrop-filter: var(--omgui-glass-frost);
 }
-/* A translucent backdrop-filter on the pane makes it a backdrop root:
-   Chromium then composites the dock's blur over still-sharp messages.
-   Paint the pane frost behind its contents instead. */
 [data-omgui-glass] :is(.tile-pane[data-active-tile='chat'], [data-detached-tile='chat'] .detached-tile-body) {
   backdrop-filter: none;
   position: relative;
@@ -358,8 +340,6 @@
     var(--omgui-glass-sheen);
   backdrop-filter: var(--omgui-glass-frost);
 }
-/* Astryx's fixed-height blur sits just after the jump button. Follow the
-   sticky dock as todos and drafts grow, keeping the button above the frost. */
 [data-omgui-glass] .chat-layout > :has(.composer-area) > :has(> .astryx-chat-layout-scroll-button) + * {
   height: 100%;
   z-index: -1;
@@ -392,7 +372,6 @@
   visibility: var(--omgui-spinner-fallback, visible);
 }
 
-/* The explicit preference takes precedence over OS motion; neither is a theme value. */
 [data-omgui-theme]:not([data-omgui-reduce-motion='true']) :is(.astryx-spinner:not(:has(.astryx-text)), .astryx-spinner > span:first-child) > span:has(> svg) {
   animation: var(--omgui-motion-rotor, omgui-theme-spin) var(--omgui-motion-cycle, 1800ms) linear infinite;
 }

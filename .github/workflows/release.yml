@@ -48,13 +48,10 @@ jobs:
           fi
           channel='' version='' draft=false
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            # Nightlies are for merged pull requests only: the pushed SHA must be
-            # a PR's merge commit (merge, squash or rebase), not a direct push.
             merged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
               --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\") | .number] | first // empty")"
             if [ -n "$merged" ]; then
               channel=nightly
-              # A new workflow's run_number resets; keep versions newer than old CI nightlies.
               version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-nightly.${GITHUB_RUN_ID}"
               echo "Nightly for pull request #$merged"
             else
@@ -100,8 +97,6 @@ jobs:
         with:
           cache-key: release
           save-cache: 'true'
-          # Nightlies stamp every workspace crate with a unique run ID.
-          # Keep the dependency cache, not one-use workspace compilations.
           trusted: 'false'
           sccache: 'false'
       - uses: actions/setup-go@v5
@@ -113,7 +108,6 @@ jobs:
           node-version: '24'
       - run: npm ci
         working-directory: desktop
-      # After the rust action, so the version is not part of the cache key.
       - name: Set release workspace version
         shell: bash
         run: |
@@ -126,14 +120,12 @@ jobs:
           ' Cargo.toml > Cargo.toml.new
           mv Cargo.toml.new Cargo.toml
           grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
-          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
           cargo update --workspace
       - name: Stage and validate app release archive
         shell: bash
         env:
           OMGUI_RELEASE_PROFILE: release
         run: bash scripts/stage-release.sh
-      # The updater's completeness check must accept the exact archive users download.
       - name: Verify the updater accepts the staged archive
         shell: bash
         env:
@@ -151,9 +143,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # nightly.yml must stay the file that attests: installed apps trust only
-  # attestations naming .github/workflows/nightly.yml@refs/heads/main, and a
-  # called workflow's certificate names the called file, not this one.
   publish:
     needs: [checks, setup, package]
     if: needs.setup.outputs.channel != ''

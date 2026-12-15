@@ -45,7 +45,7 @@ async fn grouped_processes_do_not_survive_their_desktop() {
             timeout(Duration::from_secs(30), async {
                 let (mut crashed, old_group) = start().await;
                 let (mut peer, peer_group) = start().await;
-                crashed.kill().await.unwrap(); // Abrupt termination bypasses desktop destructors.
+                crashed.kill().await.unwrap();
                 let (mut restarted, new_group) = start().await;
                 for mut connection in old_group {
                     match connection.read(&mut [0]).await {
@@ -70,8 +70,6 @@ async fn grouped_processes_do_not_survive_their_desktop() {
 async fn grouped_child_cleanup_closes_inherited_pipes_after_leader_exit_or_stop() {
     for force_stop in [false, true] {
         let mut cmd = Command::new("/bin/sh");
-        // The worker holds stdout open after the leader exits. Its timeout also
-        // bounds the fixture lifetime if cleanup fails.
         cmd.args(["-c", "(printf 'ready\\n'; exec sleep 10) & read -r finish; exit 7"]);
         let Piped { mut child, mut stdin, stdout, .. } = spawn_piped(cmd).unwrap();
         let mut stdout = BufReader::new(stdout);

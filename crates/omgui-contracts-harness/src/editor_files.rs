@@ -28,7 +28,6 @@ impl DraftAttachments {
 }
 
 impl Prompt {
-    /// Reconstruct sent text for matching a native transcript to its local journal entry.
     pub fn model_text_from_message(node: &Node) -> Cow<'_, str> {
         model_text_with_context(&node.text, node.str_attr(attr::APP_CONTEXT))
     }
@@ -54,8 +53,6 @@ impl DraftAttachments {
     }
 }
 
-// Keep journal v2's string representation for ordinary paths. Serde's native
-// OsString representation preserves otherwise unrepresentable filesystem names.
 mod image_paths {
     use super::*;
     use serde::{Deserializer, Serializer, ser::SerializeMap};
@@ -77,8 +74,6 @@ mod image_paths {
         #[serde(untagged)]
         enum StoredPath { Text(String), Native(OsString) }
 
-        // A flattened rewind operation buffers its JSON keys as strings before
-        // passing them to this deserializer.
         let images = BTreeMap::<String, StoredPath>::deserialize(deserializer)?;
         images.into_iter().map(|(key, path)| {
             let n = key.parse().map_err(serde::de::Error::custom)?;

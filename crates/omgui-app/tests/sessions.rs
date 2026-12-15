@@ -45,7 +45,6 @@ async fn approval_survives_close_and_resume_with_the_same_history() {
     let decision = waiting(&app, "session", DecisionKind::Approval, &mut feed).await;
     app.answer("session", decision, decide(answer::ALLOW_ONCE)).await.unwrap();
     app.close("session", false).await.unwrap();
-    // Read the closed journal after dropping runtime writer state, then reattach it.
     let closed = app.snapshot("session").unwrap();
     assert_eq!(closed.get(decision).unwrap().str_attr(attr::STATUS), Some(DecisionStatus::Answered.as_str()));
     assert_eq!(closed.get(decision).unwrap().str_attr(attr::BY), Some("operator"));
@@ -89,7 +88,6 @@ async fn queue_waits_through_approval_and_drains_in_fifo_order() {
         else { panic!("the duplicate must remain independently withdrawable"); };
     let PromptDelivery::Queued { receipt: mut second, .. } = app.send_with_mode(id, prompt("follow up"), Some(PromptMode::Queue)).await.unwrap()
         else { panic!("the last prompt must wait for both turns"); };
-    // Withdrawal removes only the selected submission, even with identical text.
     assert!(app.withdraw_queued_message(id, sequence));
     assert_eq!(cancelled.await.unwrap().unwrap(), QueuedDelivery::Withdrawn);
     assert!(!app.withdraw_queued_message(id, sequence));
@@ -209,7 +207,7 @@ async fn a_direct_binding_publishes_before_registration_and_wakes_its_queue_afte
     let seed = writer.seq();
     app.bind(id, Arc::from(running)).unwrap();
     let close = app.request_close(id).unwrap();
-    tokio::task::yield_now().await; // first observer poll, before any patches
+    tokio::task::yield_now().await;
     assert!(app.binding(id).is_none());
     drop(close);
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
@@ -247,7 +245,6 @@ async fn a_retired_observer_cannot_publish_over_a_replacement_on_the_same_writer
     tokio::task::yield_now().await;
     let retiring = app.retire(id, &first).unwrap();
     drop(close);
-    // Keep the old task alive until its deferred review has had a chance to run.
     let seed = writer.commit(Draft::set(root, attr::MODEL, "new")).unwrap().seq;
     let next = ScriptedAdapter::new("scripted").resume(config, &writer.with_dom(Dom::clone), writer.clone()).await.unwrap();
     let mut feed = app.subscribe();
@@ -306,8 +303,6 @@ async fn retiring_a_busy_binding_rejects_queued_input_before_rebinding() {
     app.shutdown().await.unwrap();
 }
 
-// Reserve synchronously inside a harness call, after the app has admitted the
-// binding but before the observer or the mode transition can continue.
 struct ReserveOnPlan {
     inner: Box<dyn HarnessSession>,
     sink: Arc<dyn PatchSink>,
@@ -369,7 +364,6 @@ async fn start_with_close(app: &Application, adapter: ScriptedAdapter, config: S
 async fn binding_reviews_the_first_completed_plan_at_the_cut_or_in_order_after_it() {
     use omgui_core::{Draft, Role};
     use TurnStatus::{Done, Running};
-    // First completion encoding, pre-bind seed, post-bind status filler, competing completion.
     for (initial, preexisting, filler, second) in [
         (Running, true, 0, false),
         (Running, false, 0, true),
@@ -478,7 +472,6 @@ async fn the_same_live_writer_keeps_completion_order_without_a_binding() {
                 }
                 assert_eq!(Arc::ptr_eq(&app.library().live(id).unwrap().writer, &writer), schedule != "restored");
                 let review = waiting(&app, id, DecisionKind::Plan, &mut feed).await;
-                // A snapshot has no live ordering evidence. Keep the latest usable turn there.
                 let expected = if reverse || schedule == "restored" && second == Done { "B" } else { "A" };
                 let dom = app.snapshot(id).unwrap();
                 assert_eq!(dom.iter().filter(|n| n.is_waiting_decision()).map(|n| n.text.as_str()).collect::<Vec<_>>(),
@@ -701,7 +694,6 @@ async fn binding_before_or_after_a_legacy_step_preserves_the_first_eligible_plan
                 let bind_early = || {
                     if !late {
                         app.bind(id, running.clone()).unwrap();
-                        // Exercise an already populated eligibility cache.
                         writer.commit(Draft::set_text(old, "updated history")).unwrap();
                     }
                 };
@@ -794,8 +786,6 @@ async fn plan_retries_a_refusal_only_after_the_competing_claim_releases() {
         drop(reservation);
         for _ in 0..burst { writer.commit(Draft::append(msg, "x")).unwrap(); }
         let (_, mut writes) = writer.subscribe(omgui_bus::Policy::every_patch(16));
-        // The harness reserves close on delivery. The answer must survive
-        // cancellation and the subsequent journal drain exactly once.
         drop(tokio::time::timeout(wait, denied).await.unwrap().unwrap());
         let through = writer.seq();
         tokio::time::timeout(wait, async {
@@ -892,8 +882,6 @@ async fn a_plan_retry_after_advisor_selection_precedes_the_next_ready_turn() {
         for _ in 0..before { writer.commit(Draft::set(filler, attr::STATUS, Cancelled)).unwrap(); }
         let a = turn(Running);
         let m = message(a, "A1");
-        // The status review sees a blank message. Restore it synchronously
-        // during advisor selection, before the binding consumes A2's retry.
         let restore = writer.clone();
         let selections = Arc::new(AtomicUsize::new(0));
         let count = selections.clone();
@@ -906,8 +894,6 @@ async fn a_plan_retry_after_advisor_selection_precedes_the_next_ready_turn() {
         message(turn(Done), "B");
         if advisor { writer.commit(Draft::set_text(m, "")).unwrap(); }
         if let (Some(answer), Some(reservation)) = (answer, reservation) {
-            // Park A on the answer lock, then release the answer with close
-            // reserved. Nothing may submit or select an advisor until cancel.
             tokio::task::yield_now().await;
             answer.await.unwrap();
             let close = reservation.await.unwrap();
@@ -1180,7 +1166,6 @@ async fn omp_plan_rebinds_after_session_grant_and_restores_normal() {
     let (data, app, adapter) = plan_application();
     let mut feed = app.subscribe();
     app.start("omp", plan_config(&data, "plan", None)).await.unwrap();
-    // A grant made for this session belongs to this process; Plan mode must retire it.
     app.send("plan", prompt("ask")).await.unwrap();
     let approval = waiting(&app, "plan", DecisionKind::Approval, &mut feed).await;
     app.answer("plan", approval, decide(answer::ALLOW_SESSION)).await.unwrap();
@@ -1352,7 +1337,6 @@ async fn writable_binding_on_plan_journal_is_rejected_including_queue_drain() {
     let approval = waiting(&app, "guard", DecisionKind::Approval, &mut feed).await;
     let PromptDelivery::Queued { receipt, .. } = app.send_with_mode("guard", prompt("queued"), Some(PromptMode::Queue)).await.unwrap()
         else { panic!("the waiting approval must make the queue hold the next prompt") };
-    // A writable process attached to a Plan journal must never receive that prompt.
     let live = app.library().live("guard").unwrap();
     let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
     live.writer.commit(omgui_core::Draft::set(root, attr::MODE, SessionMode::Plan)).unwrap();
@@ -1381,13 +1365,11 @@ async fn plan_approval_is_refused_while_running_or_reviewing() {
     app.send("busy", prompt("working")).await.unwrap();
     let PromptDelivery::Queued { receipt: _held, .. } = app.send_with_mode("busy", prompt("queued"), Some(PromptMode::Queue)).await.unwrap()
         else { panic!("a running turn must hold the queued prompt") };
-    // Raise a review the user could approve while the turn still runs.
     let live = app.library().live("busy").unwrap();
     let root = live.writer.with_dom(Dom::clone).root().unwrap().id;
     let review = live.writer.commit(omgui_core::Draft::insert(root, ElementKind::Decision, [
         (attr::KIND, Value::from("plan")), (attr::STATUS, Value::from("waiting")),
     ], "1. Do it")).unwrap().node;
-    // Wait for the observer to register the inserted review before answering it.
     tokio::time::timeout(Duration::from_secs(2), feed.recv()).await.expect("the review is published").expect("the feed is open");
     let error = app.answer("busy", review, decide(answer::APPROVE)).await.unwrap_err();
     assert_eq!(error.code, Errc::Busy, "{}", error.msg);

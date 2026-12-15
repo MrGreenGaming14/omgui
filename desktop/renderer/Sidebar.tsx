@@ -113,8 +113,6 @@ function RowAction({label, target, icon, onClick, isDisabled}: {
 
 type ObserveRow = (row: HTMLElement, update: (visible: boolean) => void) => () => void;
 
-// Dialog focus restoration walks the opener's neighboring controls. Keep every
-// session in the tab order, but only mount action toolbars near the viewport.
 function createRowObserver(): ObserveRow {
   const rows = new Map<Element, (visible: boolean) => void>();
   let observer: IntersectionObserver | undefined;
@@ -176,8 +174,6 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
       onFocus={() => setFocused(true)}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
       data-actions-open={showActions ? '' : undefined} gap={0} vAlign="center">
-      {/* A status row's tooltip names the row in full. Otherwise the label's Text shows a cut name on
-          hover, and Button shows it on keyboard focus, so no row needs its own tab stop or title. */}
       <Button label={label} tooltip={status ? `${label} · ${status}` : undefined} aria-description={status}
         aria-current={kind === 'Session' && active ? 'true' : undefined} aria-expanded={expanded}
         className="session-row" variant="ghost" size="sm" isDisabled={isDisabled} onClick={onClick}>
@@ -198,8 +194,6 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
   );
 }
 
-// History retains unchanged rows. Keep the per-row actions and their callbacks
-// inside the memo boundary so selection only updates the old and new rows.
 const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, onPin, onAction, observe, mobile}: {
   row: SessionRow;
   active: boolean;

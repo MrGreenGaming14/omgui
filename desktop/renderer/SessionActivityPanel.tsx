@@ -82,7 +82,6 @@ function recordName(entry: TimelineEntry) {
 }
 
 export function SessionActivityPanel({shown, ...props}: SessionActivityPanelProps) {
-  // Close both the timeline feed and any comparison reads when the tile is hidden.
   return shown ? <SessionActivityContent {...props} /> : null;
 }
 
@@ -254,7 +253,6 @@ function ActivityTimeline({tree, metrics, ...actions}: RowActions & {
     syncScroll();
   }
 
-  // The inspector can change the viewport height after a keyboard selection.
   useLayoutEffect(() => {
     if (selected) bringIntoView(selected);
   }, [selectedId]);

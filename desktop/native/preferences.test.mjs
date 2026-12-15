@@ -27,7 +27,6 @@ test('Rules lists ordered global and project instructions, and never scans unrel
     join(project, '.omp', 'rules', 'review.md'), join(home, '.omp', 'agent', 'rules', 'style.md'),
     join(project, 'not-an-instruction.md'), join(project, '.omp', 'rules', 'notes.txt'),
   ]) await writeFile(file, '# Instructions');
-  // Use a separate process so the behavior doesn't depend on the machine's ~/.omp or mutate this runner's environment.
   const addon = fileURLToPath(new URL('./omgui_app.node', import.meta.url));
   const {stdout} = await promisify(execFile)(process.execPath, ['-e', `
     const [addon, data, project] = process.argv.slice(1);

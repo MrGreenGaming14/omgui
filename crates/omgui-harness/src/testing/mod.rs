@@ -71,8 +71,6 @@ impl FakeProcess {
         std::fs::write(dir.join("script"), script)?;
         std::fs::write(dir.join("version"), "19.0.0\n")?;
         let fixture = env!("OMGUI_FAKE_HARNESS");
-        // Reinstalling replaces the transcript, not the executable (which can
-        // still be held open on Windows). Never copy over one of our hardlinks.
         if !executable.is_file() {
             match std::fs::hard_link(fixture, &executable) {
                 Ok(()) => {}
@@ -91,7 +89,6 @@ impl FakeProcess {
         std::fs::read_to_string(self.dir.join("args")).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default()
     }
 
-    /// The environment the fake harness was last started with.
     pub fn env(&self) -> BTreeMap<String, String> {
         let text = std::fs::read_to_string(self.dir.join("env")).unwrap_or_default();
         text.lines().filter_map(|line| line.split_once('=').map(|(key, value)| (key.to_owned(), value.to_owned()))).collect()

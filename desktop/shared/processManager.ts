@@ -21,7 +21,6 @@ export type WorkloadSnapshot = Decoded<typeof snapshotFields> & {recentMemory?: 
 export type WorkloadStopTicket = Decoded<typeof ticketFields>;
 
 export type RustSharingStatus = Decoded<typeof rustSharingFields> & {
-  /** Determined by the Electron host, not the renderer or a translated status message. */
   environmentOverride: boolean;
 };
 
@@ -124,7 +123,6 @@ const usageFields = {
   oomKills: counter,
 };
 
-// Only Windows Job Objects report allocation-limit notifications, never cgroup throttles.
 function parseUsage(value: unknown, label: string): WorkloadUsage {
   const usage: WorkloadUsage = project(usageFields, value, label);
   const hits = plainRecord(value, label).memoryLimitHits;
@@ -173,7 +171,6 @@ const pressureFields = {
   psiScope: (value: unknown, label: string) => value === null ? null : psiScope(value, label),
   memorySomeAvg10Pct: optionalPercent,
   memoryFullAvg10Pct: optionalPercent,
-  // Byte readings and events come from the managed workload cgroup, not the PSI fallback scope.
   memoryCurrentBytes: optionalCounter,
   memoryHighBytes: optionalCounter,
   swapCurrentBytes: optionalCounter,
@@ -262,7 +259,6 @@ const ticketFields = {
 const memorySampleFields = {
   groupId: parseWorkloadGroupId,
   sampledAtUnixMs: (value: unknown, label: string) => int(value, 0, 8_640_000_000_000_000, label),
-  /** Concurrent process RSS by class at the group's highest observed sample. */
   peakBytes: (value: unknown, label: string) => int(value, 0, Number.MAX_SAFE_INTEGER, label),
   analyzerBytes: counter,
   compilerBytes: counter,

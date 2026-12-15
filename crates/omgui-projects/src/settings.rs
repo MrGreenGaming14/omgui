@@ -115,8 +115,6 @@ impl FileSettingsStore {
         Ok(names)
     }
 
-    /// Include legacy notes that have no settings file (for example, from projects
-    /// that existed only in session history).
     pub fn note_projects(&self) -> Result<BTreeSet<String>> {
         let mut names: BTreeSet<_> = self.names()?.into_iter().collect();
         for entry in self.entries()? {
@@ -147,7 +145,6 @@ impl FileSettingsStore {
         Ok(matches)
     }
 
-    /// Match a folder only when exactly one registered project owns it.
     pub fn project_for_folder(&self, folder: &Path) -> Result<Option<String>> {
         let folder = omgui_util::fs::canonicalize(folder)?;
         let mut matches = self.matching_folders(&folder)?;
@@ -193,8 +190,6 @@ impl FileSettingsStore {
         unreachable!()
     }
 
-    /// Use exact directory entries, not path lookup alone: on a case-insensitive
-    /// filesystem a differently cased session-only project can coexist logically.
     pub(crate) fn project_files(&self, project: &str) -> Result<[Option<PathBuf>; 2]> {
         let paths = [self.file(project, SETTINGS), self.file(project, NOTES)];
         let mut files = [None, None];
@@ -280,7 +275,6 @@ impl FileSettingsStore {
         if shared { fields.insert("ideas_in_context".to_owned(), Value::Bool(true)); }
         else { fields.remove("ideas_in_context"); }
         let bytes = serde_json::to_vec_pretty(&json).with_context(|| path.display())?;
-        // Never publish an old note during opt-in or new private text during opt-out.
         if !shared { settings_file.save_checked(&bytes)?; }
         let file = if seen.text()? == text { seen } else { self.save_notes(project, seen, text)? };
         if shared {

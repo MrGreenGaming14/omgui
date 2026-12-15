@@ -11,8 +11,6 @@ export interface ProjectToolsNative extends DiffProjectFs, ProjectFilesNative {
 
 export function registerProjectTools(handle: DesktopHandle, native: ProjectToolsNative, dataDir: string) {
   const terminals = new ProjectTerminalHost();
-  // Files and Diff name the checkout they are showing so a chat that moved to
-  // another project is refused instead of resolving the newly registered folder.
   const root = (session: string, project?: string) =>
     native.sessionProjectRoot(dataDir, session, undefined, project);
   handle(requests.listProjectFiles, async (_, session, segments, project) =>

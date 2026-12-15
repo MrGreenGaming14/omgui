@@ -111,7 +111,6 @@ test('login updates track phase, cancellation, and optimistic signed-in status',
   await settle();
   assert.equal(flow()?.phase, 'browser');
 
-  // Local cancellation ignores late non-cancelled updates for the same session.
   store.close(id, flow()!);
   assert.deepEqual(cancelled, [loginBase.sessionId]);
   assert.equal(signInActionLabel(signedOut, flow()), 'Sign in');
@@ -120,7 +119,6 @@ test('login updates track phase, cancellation, and optimistic signed-in status',
   assert.equal(flow()?.phase, 'cancelled');
   assert.deepEqual(store.getState().providers, [signedOut]);
 
-  // A new login session succeeding updates the provider row optimistically.
   await store.start(signedOut, 'login');
   success.resolve({...nextLogin, seq: 2, phase: 'succeeded', account: 'Alice'});
   await settle();
@@ -155,18 +153,15 @@ test('replacing provider identity invalidates pending sign-out confirmation and 
   const first = flow()!;
   assert.equal(first.phase, 'confirm');
 
-  // Identity unchanged -> confirmation stays open.
   await store.refresh();
   assert.equal(flow()?.phase, 'confirm');
 
-  // Identity changed -> confirmation is invalidated.
   entry = {...claudeEntry, auth: {kind: 'login', signedIn: true, account: 'Bob'}};
   await store.refresh();
   assert.equal(flow(), undefined);
   await store.remove(key, first, tickets[0]);
   assert.deepEqual(removed, []);
 
-  // Residual auth warning survives provider reload while removing.
   await store.start(entry, 'signOut');
   const second = flow()!;
   await store.remove(key, second, tickets[0]);
@@ -176,7 +171,6 @@ test('replacing provider identity invalidates pending sign-out confirmation and 
   await store.refresh();
   assert.equal(flow()?.phase, 'removing');
 
-  // Stale request result is ignored; matching request completes with warning.
   await store.remove(key, first, tickets[0]);
   await store.remove(key, second, tickets[1]);
   assert.deepEqual(removed, [tickets[1]]);

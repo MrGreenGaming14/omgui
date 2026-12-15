@@ -47,7 +47,6 @@ fn spec(bg: Option<Paint>, fg: Option<C>, border: Option<Paint>, radius: Option<
     Some(StyleSpec { bg, fg: fg.map(Paint::Role), border, radius, ..StyleSpec::default() })
 }
 
-/// A state array with `entries` set and every other state empty.
 fn states(entries: &[(StyleState, Option<StyleSpec>)]) -> [Option<StyleSpec>; StyleState::COUNT] {
     let mut s = [None; StyleState::COUNT];
     for (state, spec) in entries {

@@ -208,8 +208,7 @@
   },
   {
     "id": "omgui-theme:theme_files",
-    "covers": "Built-in and user themes, overrides, typography, assets, path safety and documented keys.",
-    "inputs": ["docs/themes.md"]
+    "covers": "Built-in and user themes, overrides, typography, assets and path safety."
   },
   {
     "id": "omgui-tile-api:conformance",

@@ -4,8 +4,6 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     if env::var_os("CARGO_FEATURE_TESTING").is_none() { return; }
 
-    // These std-only helpers also serve tests in dependent crates, where Cargo
-    // doesn't provide this package's CARGO_BIN_EXE_* variables.
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
     let suffix = if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" { ".exe" } else { "" };

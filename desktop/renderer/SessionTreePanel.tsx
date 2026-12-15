@@ -24,7 +24,6 @@ export function SessionTreePanel(props: SessionTreeProps) {
 }
 
 function SessionTreeContent({sessionId, shown, onSelectSession, onForked, onRewound}: SessionTreeProps) {
-  // A newly created descendant isn't present in the current rows yet.
   const {current, refresh} = useSessionSnapshot(sessionId, shown, loadTree, 'all');
   const canNavigate = usePanelNavigationGuard();
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());

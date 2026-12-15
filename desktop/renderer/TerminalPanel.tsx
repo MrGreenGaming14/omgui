@@ -8,7 +8,6 @@ import {terminalRuns} from './terminalPalette';
 
 const pollMs = 200;
 
-/** The shared terminal transcript: SGR paint, a bounded scrollback and follow-tail. */
 export function TerminalOutput({text, label}: {text: string; label: string}) {
   const runs = useMemo(() => terminalRuns(text), [text]);
   const transcript = useRef<HTMLPreElement>(null);

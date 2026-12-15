@@ -27,8 +27,6 @@ function LoginPrompt({prompt, api, sessionId}: {
     setSubmitting(true);
     setError(undefined);
     try {
-      // Only the login stream replaces the prompt. A late acknowledgement
-      // belongs to this draft, not the next prompt or a new login.
       await api.accountsLoginInput(sessionId, draft);
       setDraft('');
     } catch (cause) {

@@ -104,13 +104,10 @@ export interface ProfileImportResult {
   snapshot: ProfilesSnapshot;
 }
 
-/** One action the native script compiler collected, in run order. */
 export type ButtonAction =
   | {kind: 'command' | 'prompt' | 'insert' | 'shell' | 'open' | 'close' | 'focus' | 'theme' | 'profile' | 'notify' | 'copy'; value: string}
   | {kind: 'set'; key: string; value: string};
 
-/** Imported buttons may only invoke the Diff command. Check the exact retained
- * action, not the renderer destination (which can have other aliases). */
 export function importedPolicyViolation(action: ButtonAction): string | null {
   let command: string;
   switch (action.kind) {
@@ -127,7 +124,6 @@ export function isShellStep(action: ButtonAction): boolean {
   return action.kind === 'shell' && !!action.value.trim();
 }
 
-/** The read-only values a Rhai button may inspect. Everything here is untrusted for authorization. */
 export interface ProfileButtonContext {
   session: string | null;
   busy: boolean;
@@ -139,7 +135,6 @@ export interface ProfileButtonContext {
   draft: string;
 }
 
-/** A compiled button run: the native compiler decides the actions and the trusted shell folder. */
 export interface PreparedButton {
   id: string;
   origin: ProfileOrigin;
@@ -208,7 +203,6 @@ export function parseProfileSlug(value: unknown): string {
   return value;
 }
 
-/** Plan IDs are opaque; the host only checks their shape and its own lease table. */
 export function parsePlanId(value: unknown): string {
   if (typeof value !== 'string' || !PLAN_ID_RE.test(value)) throw new TypeError('Invalid button run ID');
   return value;
@@ -232,7 +226,6 @@ function parseProfileName(value: unknown): string {
   return text;
 }
 
-// Names stored by other tools are shown as-is; only type and size are checked.
 function parseStoredText(value: unknown, maxBytes: number, label: string): string {
   if (typeof value !== 'string' || !fitsUtf8(value, maxBytes)) throw new TypeError(`Invalid ${label}`);
   return value;
@@ -258,7 +251,6 @@ function parseAxis(value: unknown): 'row' | 'column' {
   throw new TypeError('Invalid layout axis');
 }
 
-// Stored ratios can exceed the drag limits, so finite ratios are clamped.
 function parseRatio(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value >= 1) {
     throw new TypeError('Invalid layout ratio');
@@ -341,7 +333,6 @@ export function parseProfileLayout(value: unknown): ProfileLayout {
   return {main: parsedMain, hidden: parsedHidden, windows: parsedWindows};
 }
 
-/** `stored` buttons come from the profile file, whose labels and steps Rust does not validate. */
 function parseButton(value: unknown, stored: boolean): ProfileButton {
   const raw = hasExactKeys(
     value,

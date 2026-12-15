@@ -3581,7 +3581,6 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
- "omgui-harness",
  "omgui-mcp",
  "omgui-util",
  "prost 0.14.6",

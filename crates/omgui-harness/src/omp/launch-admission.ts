@@ -1,5 +1,3 @@
-// OMGUI prepends this to its explicitly loaded OMP extensions. The file is a
-// one-byte decision from the desktop sampler, never an agent credential.
 import { readFileSync as readAdmission } from 'node:fs';
 
 function registerLaunchAdmission(pi: ExtensionAPI, brokered: boolean) {

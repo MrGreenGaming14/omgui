@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {GlowCadence} from './glowPainter';
 
-// One second of display callbacks at Chromium's rounded timestamp precision.
 function draws(cadence: GlowCadence, hz: number, start = 0, missed?: number) {
   const frames: number[] = [];
   for (let i = 1; i <= hz; i++) {

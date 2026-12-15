@@ -23,7 +23,6 @@ pub struct PptxDoc {
     slides: Vec<Slide>,
 }
 
-/// The `slides` query's view of a slide.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Slide {
     pub index: usize,
@@ -33,9 +32,7 @@ pub struct Slide {
     pub shapes: Vec<Shape>,
     pub hidden: bool,
     pub section: Option<String>,
-    /// Why the slide could not be read.
     pub error: Option<String>,
-    /// Summaries of the effects each click step runs, in order.
     pub builds: Vec<Vec<String>>,
 }
 
@@ -161,7 +158,6 @@ impl PptxDoc {
         Ok(Self { model, slides })
     }
 
-    /// The resolved presentation model the renderer and animation engine draw from.
     pub fn model(&self) -> &Presentation {
         &self.model
     }
@@ -227,7 +223,6 @@ impl Paged for PptxDoc {
         })
     }
 
-    /// The slide as edited: every shape shown, no animation applied.
     fn render(&self, index: usize, scale: f32, fonts: &Fonts, opts: &RenderOpts) -> Result<Rgba> {
         let slide = page_at(&self.model.slides, index)?;
         render::render_slide(&self.model, slide, scale, fonts, opts, &|_| model::ShapeState::default(), &|_, _| None)
@@ -248,7 +243,6 @@ impl Paged for PptxDoc {
 
     fn text_boxes(&self, index: usize) -> Vec<TextBox> {
         let Some(slide) = self.model.slides.get(index) else { return Vec::new() };
-        // Same faces the viewer renders with, loaded once per process.
         static FONTS: std::sync::LazyLock<Fonts> = std::sync::LazyLock::new(Fonts::system);
         render::text_boxes(&self.model, slide, &FONTS)
     }

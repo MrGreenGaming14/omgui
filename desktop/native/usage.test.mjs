@@ -18,7 +18,6 @@ async function workspace(t) {
   const home = join(dir, 'home');
   const agent = join(home, 'agent');
   await mkdir(agent, {recursive: true});
-  // No inherited provider API keys, auth broker settings, or user credential directories.
   const env = {PATH: process.env.PATH, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, OMP_PROFILE: 'default'};
   async function useExecutable(exe, native = false) {
     await writeFile(join(dir, 'config.toml'), `version = 1\n[harness.executables]\nomp = ${JSON.stringify(exe)}\n`
@@ -134,7 +133,6 @@ test('native usage reads real SQLite windows through the installed OMP history C
   const {dir, agent, env, useExecutable, report} = await workspace(t);
   const omp = resolve(realOmp);
   await useExecutable(omp);
-  // Let OMP create its native schema in the isolated, credential-free agent directory.
   await run(omp, ['usage', '--history', '--days', '1', '--json'], {cwd: dir, env, timeout: 10_000});
   const db = new DatabaseSync(join(agent, 'agent.db'));
   const recordedAt = Date.now() - 30_000;

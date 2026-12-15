@@ -30,8 +30,6 @@ interface RustSharingDialogs {
   showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<MessageBoxReturnValue>;
 }
 
-// The native confirmation must show both paths in full, without embedded line
-// breaks, bidi overrides or other invisible formatting.
 function reviewablePath(path: string): string {
   if (!isAbsolute(path) || path.length > 1024 || /[\p{C}\p{Zl}\p{Zp}]/u.test(path)) {
     throw new Error('This path cannot be displayed safely for review.');
@@ -126,7 +124,6 @@ export function registerProcessManager(
       buttons: ['Cancel', 'Trust and enable'], cancelId: 0, defaultId: 0, noLink: true,
     });
     if (response === 1 && current()) {
-      // Native rechecks both canonical paths and the exact digest reviewed above.
       await native.processManagerRustTrust(dataDir, workspace, executable, sha256);
     }
   }));

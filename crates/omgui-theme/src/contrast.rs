@@ -1,5 +1,3 @@
-//! WCAG contrast and alpha compositing on an opaque sRGB backdrop.
-
 pub type Rgb = [f32; 3];
 
 pub fn luminance(c: Rgb) -> f32 {

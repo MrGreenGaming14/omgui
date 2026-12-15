@@ -11,14 +11,10 @@ import subprocess
 
 import ci_integrations as integrations
 
-
-# Include build and dev dependencies, even those enabled only on other platforms.
 DESKTOP_DEPS = re.compile(r"^(?:(?:iced|wgpu)(?:[-_]\S*)?|winit) v")
-
 
 def cargo_output(*args):
     return subprocess.check_output(("cargo", *args), encoding="utf-8")
-
 
 def check_dependencies(selection):
     tree = cargo_output(
@@ -29,14 +25,11 @@ def check_dependencies(selection):
     if forbidden:
         raise SystemExit("Headless packages pull in desktop dependencies:\n" + "\n".join(forbidden))
 
-
 def artifact_key(metadata, package, profile, *extra_inputs):
     """Exact CI binaries, unlike Cargo's reusable third-party build cache."""
     root = Path(metadata["workspace_root"])
     packages = {Path(pkg["manifest_path"]).parent: pkg for pkg in metadata["packages"]}
     dependencies = integrations.build_dependencies(packages, root / "crates" / package)
-    # Keep all manifests and embedded assets. Top-level tests and fixtures are
-    # runtime inputs, not part of either production binary.
     files = subprocess.check_output([
         "git", "ls-files", "--stage", "-z", "--", ".cargo", ".gitattributes", "Cargo.toml",
         "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/actions/rust/action.yml",
@@ -54,7 +47,6 @@ def artifact_key(metadata, package, profile, *extra_inputs):
     digest = hashlib.sha256(files)
     digest.update(json.dumps(build, sort_keys=True).encode())
     return f"{package}-{os.environ['RUNNER_OS']}-{os.environ['RUNNER_ARCH']}-{digest.hexdigest()}"
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -97,11 +89,8 @@ def main():
         targets = {key for key in targets if key.startswith("omgui-surfaces:")}
     elif packages is not None:
         selection = [arg for package in sorted(packages) for arg in ("-p", package)]
-        # Match the cached workspace's third-party features on broad builds.
-        # Don't pull the whole feature graph into a cold leaf-crate build.
         if packages & {"omgui-app", "omgui-app-node", "omgui-harness", "omgui-mcp", "omgui-surfaces"}:
             selection.extend(("-p", "omgui-ci-features"))
-        # Keep the features normally enabled on these crates by other workspace members.
         features = {f"{dep['name']}/{feature}" for pkg in metadata["packages"]
                     for dep in pkg["dependencies"] if dep.get("path") and dep["name"] in packages
                     for feature in dep["features"]}
@@ -123,7 +112,6 @@ def main():
         target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
         stub = (target_dir / "ci" / f"omgui-sandbox-stub{suffix}").resolve()
         if actions:
-            # Restore or build the helper separately from the nextest binaries.
             with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
                 print(f"OMGUI_SANDBOX_STUB={stub}", file=env)
         else:
@@ -144,7 +132,6 @@ def main():
     for name in names:
         build.extend(("--test", name))
     if args.compile_to:
-        # Same runner and target directory: reuse the binaries without packing an archive.
         with args.compile_to.open("wb") as metadata:
             subprocess.run(("cargo", "nextest", "list", "--list-type", "binaries-only",
                             "--message-format", "json", *build), stdout=metadata, check=True)
@@ -153,7 +140,6 @@ def main():
         integrations.check_targets(targets, actual)
     else:
         subprocess.run(("cargo", "nextest", "run", "--no-fail-fast", *build), check=True)
-
 
 if __name__ == "__main__":
     main()

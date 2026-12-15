@@ -27,7 +27,6 @@ const ACTION_LABELS: Record<PluginActionKind, string> = {
 };
 const SECTIONS: [ToolsSection, string][] = [['builtin', 'Built in'], ['plugins', 'Plugins'], ['servers', 'MCP servers'], ['hosts', 'Remote hosts'], ['peers', 'Peers']];
 
-
 interface Load<T> {value?: T; error?: string}
 
 function toneClass(tone: Tone): string { return `tools-tone-${tone}`; }
@@ -50,7 +49,6 @@ function Card({title, count, actions, children}: {title: string; count?: number;
   </Stack>;
 }
 
-/** Detail rows shown under a tool: provider availability with the reason it can't run. */
 function ProviderDetails({details}: {details: ProviderStatus[]}) {
   if (!details.length) return null;
   return <ul className="tools-details">{details.map(detail => <li key={`${detail.kind}:${detail.label}`}>
@@ -59,12 +57,9 @@ function ProviderDetails({details}: {details: ProviderStatus[]}) {
   </li>)}</ul>;
 }
 
-// A write can outlive its form or project selection. Refresh the current Tools and Configs
-// views, never the project captured by the button that started the write.
 type RefreshBatch = Map<string, Promise<[ToolsSnapshot, HostPrompt[]]>>;
 const toolsViews = new Set<(batch: RefreshBatch) => Promise<void>>();
 
-// A focus or visibility change supersedes the pending poll.
 function watchTools(load: (quiet: boolean) => Promise<void>, initial = true) {
   let timer: number | undefined;
   let generation = 0;
@@ -102,7 +97,6 @@ function useToolChange() {
     setError(undefined);
     setNotice(undefined);
     try {
-      // Start IPC in the input event. A declined review or invalid form keeps its draft.
       await operation();
     } catch (cause) {
       setError(String(cause));
@@ -114,7 +108,6 @@ function useToolChange() {
   function change(commit: () => Promise<void | 'unchanged'>) {
     return run(async () => {
       if (await commit() === 'unchanged' || !toolsViews.size) return;
-      // Never reuse a read started before this write, even if it is still in flight.
       const batch: RefreshBatch = new Map();
       await Promise.all(Array.from(toolsViews, refresh => refresh(batch)));
     });
@@ -122,7 +115,6 @@ function useToolChange() {
   return {busy, error, notice, setError, setNotice, run, change};
 }
 
-/** One tool with its per-project switch; toggling records the choice in the app config. */
 function ToolRows({tools, onToggle, busy}: {tools: ToolRow[]; onToggle: (tools: ToolId[], enabled: boolean) => void; busy: boolean}) {
   const [all, setAll] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -156,10 +148,6 @@ function ServerTools({server, onToggle, busy}: {server: ServerRow; onToggle: (to
   </>;
 }
 
-/**
- * The sandbox tile and the Tools page's Sandbox card read one shared snapshot, so opening both
- * tiles probes the providers once and a recheck in either place updates both.
- */
 let sandboxState: Load<SandboxSnapshot> = {};
 let sandboxPending: Promise<void> | undefined;
 const sandboxListeners = new Set<() => void>();
@@ -173,7 +161,6 @@ function publishSandbox(next: Load<SandboxSnapshot>) {
 function subscribeSandbox(notify: () => void) {
   sandboxListeners.add(notify);
   if (sandboxListeners.size === 1) {
-    // Runs appear as they start and finish; polling the snapshot never re-probes the providers.
     stopSandbox = watchTools(() => fetchSandbox('poll').catch(() => {}), false);
   }
   return () => {
@@ -200,15 +187,12 @@ function useSandbox(detached: boolean): Load<SandboxSnapshot> {
   useEffect(() => {
     const initial = first.current;
     first.current = false;
-    // A tile that opens with a snapshot already in the store shows it without another probe;
-    // showing or detaching the tile later reloads it, and concurrent mounts share one request.
     if (initial && (sandboxState.value || sandboxState.error)) return;
     void fetchSandbox('poll').catch(() => {});
   }, [detached]);
   return snapshot;
 }
 
-/** One run's result, read after the tile selects it so a snapshot never carries patches. */
 function RunDetailCard({detail, applying, onApply}: {detail: SandboxRunDetail; applying: boolean; onApply: () => void}) {
   return <>
     <strong>{detail.label} · {detail.state}{detail.isolated ? ' · isolated checkout' : ''}</strong>
@@ -237,7 +221,6 @@ const GUEST_FIELDS = [
   ['vmKernel', 'QEMU guest kernel (optional)'],
 ] as const;
 
-/** Saved sandbox settings and the providers this machine can actually run. */
 export function SandboxPanel({detached = false}: {detached?: boolean}) {
   const snapshot = useSandbox(detached);
   const [edit, setEdit] = useState<Pick<SandboxSnapshot, 'settings' | 'revision'>>();
@@ -255,11 +238,9 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
   }
 
   const selectedState = snapshot.value?.runs.find(run => run.run === selected)?.state;
-  // A run pruned from the native board has no result left to show.
   useEffect(() => {
     if (selected !== undefined && snapshot.value && !snapshot.value.runs.some(run => run.run === selected)) setSelected(undefined);
   }, [selected, snapshot.value]);
-  // Reload the result when the selected run changes or its state moves from running to done.
   useEffect(() => {
     if (selected === undefined) {
       setDetail({});
@@ -311,8 +292,6 @@ export function SandboxPanel({detached = false}: {detached?: boolean}) {
         return;
       }
       setNotice('Sandbox settings saved.');
-      // A poll that began before this save may still resolve with the previous settings.
-      // Recheck after it finishes, keeping the reviewed draft until a fresh read succeeds.
       await fetchSandbox('recheck');
       setEdit(undefined);
     });
@@ -763,7 +742,6 @@ function HostsSection({hosts, query, busy}: {hosts: RemoteHostRow[]; query: stri
 function HostPrompts({prompts, busy}: {prompts: HostPrompt[]; busy: boolean}) {
   const {busy: working, error, change} = useToolChange();
 
-  // The host confirms a trust change itself; declining leaves the question waiting.
   function answer(prompt: HostPrompt, value: 'Trust' | 'Reject') {
     void change(() => window.omgui.toolsAnswerHostPrompt(prompt.id, value));
   }
@@ -813,8 +791,6 @@ function PeersSection({snapshot, query}: {snapshot: ToolsSnapshot; query: string
   </Card>;
 }
 
-/** A reply can only update the entry that requested it. Refresh keeps the last good
- * listing on failure, but clearing inspections retires even in-flight detail reads. */
 function usePluginReads<T>() {
   const [entries, setEntries] = useState<Record<string, Load<T> & {pending?: Promise<T>}>>({});
   async function read(key: string, pending: Promise<T>) {
@@ -978,7 +954,6 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   }
 
   useEffect(() => {
-    // Showing the tile again must not start a remote catalog download.
     requested.current.clear();
     catalogs.clear();
     refreshPlugins(PLUGIN_HARNESSES);
@@ -1284,7 +1259,6 @@ export function ToolsPanel({detached = false}: {detached?: boolean}) {
     setSnapshot({});
   }, [load]);
 
-  // The workbench restarts this effect each time it shows the tile; it polls while the tab or detached window is visible.
   useEffect(() => {
     const refresh = (batch: RefreshBatch) => load(true, batch);
     toolsViews.add(refresh);

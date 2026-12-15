@@ -1,6 +1,3 @@
-//! A native rewind crosses the journal and an external process. Only a durable,
-//! bound receipt authorizes local truncation. The journal remains authoritative
-//! for the draft until the editor has successfully handed it off.
 use crate::library::Live;
 use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt, omp_root_todos};
 use omgui_core::{Dom, Draft, ElementKind, Node, NodeId, Op, PatchSink, Value, attr};
@@ -86,12 +83,10 @@ struct ConfirmedReceipt {
     omp_todos: Option<Vec<OmpRewindTodo>>,
 }
 
-/// Even an unreadable recovery marker must survive empty-session cleanup for inspection.
 pub fn has_recovery_state(dom: &Dom) -> bool {
     dom.root().is_some_and(|root| root.attr(MARKER).is_some())
 }
 
-/// Inspect admission without settling an editor delivery or applying a rewind receipt.
 pub fn recovery_block(dom: &Dom) -> Result<Option<&'static str>> {
     Ok(match read(dom)? {
         Some(Record::Rewind(_)) => Some("Recover this rewind before continuing"),
@@ -102,8 +97,6 @@ pub fn recovery_block(dom: &Dom) -> Result<Option<&'static str>> {
     })
 }
 
-/// A copied prefix owns its conversation history, while its recovery state
-/// and editor belong to the original journal.
 pub(crate) fn detach_for_fork(dom: &Dom) -> Option<Draft> {
     let root = dom.root()?;
     root.attr(MARKER).map(|_| Draft::clear(root.id, MARKER))
@@ -128,8 +121,6 @@ fn read(dom: &Dom) -> Result<Option<Record>> {
     Ok(Some(record))
 }
 
-/// Return the original draft and checkpoint even when a concurrent edit prevents
-/// completing the confirmed operation. The adapter must still verify the prefix.
 pub fn checkpoint(live: &Live) -> Result<Option<(u64, RewindDraft)>> {
     match live.writer.with_dom(read)? {
         Some(Record::Rewind(op)) => Ok(Some((op.checkpoint, op.draft))),
@@ -164,7 +155,6 @@ fn write(live: &Live, state: Option<Record>, expected: Option<u64>) -> Result<()
     live.journal.sync()
 }
 
-/// Compute the suffix removed by an in-place rewind of this snapshot.
 pub fn truncate_from(dom: &Dom, target: NodeId) -> Vec<NodeId> {
     let Some(node) = dom.get(target) else { return Vec::new() };
     let turn = if node.kind == ElementKind::Turn { target } else { node.parent };
@@ -253,7 +243,6 @@ pub fn confirm(live: &Live, operation: NodeId, receipt: &RewindReceipt) -> Resul
     write(live, Some(Record::Rewind(op)), None)
 }
 
-/// May only be called when the adapter positively reports no native change.
 pub fn reject(live: &Live, operation: NodeId) -> Result<()> {
     let _guard = live.rewind.locked();
     if !matches!(current(live, operation)?.phase, Phase::Pending) {
@@ -262,8 +251,6 @@ pub fn reject(live: &Live, operation: NodeId) -> Result<()> {
     write(live, None, None)
 }
 
-// Accept partially applied projections written by earlier versions. A concurrent
-// turn or edit to the captured history is a different timeline and requires review.
 fn verified_revision(live: &Live, op: &Operation, root: &Node, receipt: &ConfirmedReceipt, removals: &[NodeId]) -> Result<u64> {
     let revision = live.writer.seq();
     let mut confirmed = false;
@@ -281,8 +268,6 @@ fn verified_revision(live: &Live, op: &Operation, root: &Node, receipt: &Confirm
                     _ => return fail(Errc::Conflict, "rewind operation changed during recovery"),
                 }
             }
-            // OMP navigation may clear extension status/widgets while the receipt is in flight.
-            // This is session chrome, not turn state or part of the native rewind projection.
             Op::Set { name, .. } if omp && patch.node == root.id && name == attr::STATUS => {}
             Op::Set { name, value } if confirmed && patch.node == root.id &&
                 receipt.root_attrs.iter().any(|(key, text)| key == name && value.as_ref().and_then(|v| v.as_str()) == text.as_deref()) => {}
@@ -335,7 +320,6 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
     match &op.phase {
         Phase::Pending => Ok(Some(Recovery::Unconfirmed { operation: op.id, target: op.binding.target, draft: op.draft, checkpoint: op.checkpoint })),
         Phase::Confirmed(receipt) => {
-            // A previous sync may have errored after appending the receipt.
             live.journal.sync()?;
             let before = live.journal.load_at(op.source_revision)?;
             let removals = truncate_from(&before, op.binding.target);
@@ -365,7 +349,6 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
     }
 }
 
-// A recovery fork replaces the copied editor state with its own draft before publication.
 pub(crate) fn fork_draft(dom: &Dom, draft: RewindDraft) -> Result<Draft> {
     let root = dom.root().ok_or_else(crate::no_session)?.id;
     let draft = EditorDraft {
@@ -377,7 +360,6 @@ pub(crate) fn fork_draft(dom: &Dom, draft: RewindDraft) -> Result<Draft> {
     Ok(Draft::set(root, MARKER, serde_json::to_string(&Record::EditorDraft(draft))?))
 }
 
-/// Stage a draft in an explicitly chosen recovery destination before presenting it.
 pub fn stage_draft(live: &Live, draft: impl Into<RewindDraft>) -> Result<()> {
     let draft = draft.into();
     let _guard = live.rewind.locked();
@@ -389,7 +371,6 @@ pub fn stage_draft(live: &Live, draft: impl Into<RewindDraft>) -> Result<()> {
     write(live, Some(Record::EditorDraft(draft)), Some(revision))
 }
 
-/// Keep edits to the composer separate from a prompt already submitted to the harness.
 pub fn update_draft(live: &Live, operation: NodeId, text: &str) -> Result<bool> {
     update_editor(live, operation, text, None)
 }
@@ -405,8 +386,6 @@ pub fn update_editor(live: &Live, operation: NodeId, text: &str, attachments: Op
     save_editor(live, operation, text, attachments, false)
 }
 
-/// A live editor may hold undo/redo revisions after its visible text is cleared.
-/// Reopening still consumes an empty draft once that editor history is gone.
 pub fn save_editor(live: &Live, operation: NodeId, text: &str, attachments: Option<DraftAttachments>, keep_empty: bool) -> Result<bool> {
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
@@ -424,7 +403,6 @@ pub fn save_editor(live: &Live, operation: NodeId, text: &str, attachments: Opti
     Ok(true)
 }
 
-/// Reserve delivery before dispatch and verify the composer still owns the saved draft.
 pub fn submit_draft(live: &Live, operation: NodeId, text: &str) -> Result<NodeId> {
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
@@ -441,12 +419,10 @@ pub fn submit_draft(live: &Live, operation: NodeId, text: &str) -> Result<NodeId
     Ok(id)
 }
 
-/// Mark the point after which a crash can leave delivery uncertain.
 pub fn dispatch_draft(live: &Live, operation: NodeId, id: NodeId) -> Result<()> {
     advance_delivery(live, operation, id, DeliveryState::Dispatched)
 }
 
-/// Save the native result before exposing it to the desktop event loop.
 pub fn record_delivery(live: &Live, operation: NodeId, id: NodeId, accepted: bool) -> Result<()> {
     let state = if accepted { DeliveryState::Accepted } else { DeliveryState::Rejected };
     advance_delivery(live, operation, id, state)
@@ -487,7 +463,6 @@ pub enum DeliveryResult {
     Stale,
 }
 
-/// Apply a result only to the attempt whose task produced it.
 pub fn finish_delivery(live: &Live, operation: NodeId, id: NodeId) -> Result<DeliveryResult> {
     let _guard = live.rewind.locked();
     let Some(Record::EditorDraft(saved)) = live.writer.with_dom(read)? else { return Ok(DeliveryResult::Stale) };

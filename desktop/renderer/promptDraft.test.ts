@@ -44,7 +44,6 @@ test('removing a tile erases all copies of its token without moving other bindin
   assert.equal(remaining, 'A [Image #2] B end');
   assert.equal(remaining.slice(edit.selectionStart, edit.selectionEnd), '[Image #2] B end');
   assert.deepEqual(activeImages({text: remaining, images}), [images[1]]);
-  // A native undo restores the token, not a different file under the same number.
   assert.deepEqual(activeImages({text, images}), images);
 });
 

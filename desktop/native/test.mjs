@@ -49,7 +49,6 @@ test('history and transcript read journals added after an empty result', async t
   const dataDir = await temporaryDataDir(t);
   assert.deepEqual(JSON.parse(await listSessions(dataDir)), []);
   await assert.rejects(transcript(dataDir, 's'), /doesn't exist/);
-  // The journal fixture contains a 40-patch session and a fork with no session root.
   await cp(journals, join(dataDir, 'sessions'), {recursive: true});
 
   const json = await listSessions(dataDir);
@@ -111,7 +110,7 @@ test('harnesses defers omp2 by default and probes it only when explicitly reques
 });
 
 test('harness retry honors executable edits and resets after the runtime is loaded', {
-  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+  skip: process.platform === 'win32',
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
@@ -124,7 +123,6 @@ test('harness retry honors executable edits and resets after the runtime is load
   const override = join(root, 'codex-override');
   const missing = join(root, 'missing-configured-codex');
   const config = join(data, 'config.toml');
-  // Keep a different, absent harness as the saved default across every reload.
   const base = 'version = 1\n[harness]\ndefault = "claude-code"\n';
   await Promise.all([
     writeFile(join(bin, 'codex'), shim, {mode: 0o700}),
@@ -234,7 +232,7 @@ test('invalid send and start arguments are rejected before opening the workspace
 });
 
 test('failed native starts never publish a provisional recent session', {
-  skip: process.platform === 'win32', // The OMP fixture uses an executable shebang.
+  skip: process.platform === 'win32',
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
   const data = join(root, 'data');
@@ -304,7 +302,7 @@ setInterval(() => {
 });
 
 test('sent PNGs are inspectable in order without a reply, including after restart', {
-  skip: process.platform === 'win32', // The offline Codex executable uses the same shell shim as desktop smoke.
+  skip: process.platform === 'win32',
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
@@ -421,7 +419,7 @@ test('sent PNGs are inspectable in order without a reply, including after restar
 });
 
 test('a harness exit rejects pending messages and requires reconnect before sending', {
-  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+  skip: process.platform === 'win32',
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
   const data = join(root, 'data');
@@ -518,7 +516,6 @@ test('a harness exit rejects pending messages and requires reconnect before send
     }
   `, fileURLToPath(addon), data, root, feedbackTurn, png], options);
 
-  // A fresh runtime reads the same journal as history and may resume on send.
   await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
@@ -539,7 +536,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
 });
 
 test('busy OMP steers with images before completion and drains queued follow-ups in FIFO order', {
-  skip: process.platform === 'win32', // The offline OMP executable uses a POSIX shebang.
+  skip: process.platform === 'win32',
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
   const data = join(root, 'data');
@@ -945,7 +942,7 @@ capabilities = ["session.read"]
   assert.equal(definition.granted, false);
   assert.equal(await text(definition.revision), '1');
 
-  await writeFile(profile, siblingOnly); // The script is still present; only the declaration was removed.
+  await writeFile(profile, siblingOnly);
   const undeclared = await read(restored.revision);
   assert.deepEqual(undeclared.definitions, [sibling]);
   assert.deepEqual(undeclared.unavailable, []);
@@ -961,7 +958,7 @@ test('preview has no session access and a replaced script cannot inherit a grant
   const key = instance('reader');
   const run = async () => JSON.parse(await runUserTile(dataDir, key, 's', null)).props.text;
   assert.match(await run(), /tok0-0/);
-  await saveTile(dataDir, 'other', counter); // An unrelated manifest edit must not revoke the reader's grant.
+  await saveTile(dataDir, 'other', counter);
 
   const draft = transcriptReader.replace('"No transcript"', '"Preview only"');
   assert.equal(JSON.parse(await userTilePreview(draft, true)).props.text, 'Preview only');
@@ -993,7 +990,7 @@ test('runtime-built state cannot exceed tile value nesting limits', async t => {
 });
 
 test('general file attachments stage privately, keep PNG attachments separate, project safely, and clean up on rejection or withdrawal', {
-  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+  skip: process.platform === 'win32',
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
   const bin = join(root, 'bin');
@@ -1095,7 +1092,6 @@ test('general file attachments stage privately, keep PNG attachments separate, p
   const {batchDir} = JSON.parse(stdout);
   const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const turn = frames.find(frame => frame.method === 'turn/start');
-  // Only the PNG image goes in Prompt.attachments (localImage); general files go in <app-context>.
   assert.equal(turn.params.input.length, 2);
   assert.equal(turn.params.input[1].type, 'localImage');
   const modelText = turn.params.input[0].text;

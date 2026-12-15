@@ -9,11 +9,9 @@ fn scales_and_labels_are_round() {
 
 #[test]
 fn hostile_ranges_give_bounded_finite_ticks() {
-    // Values whose span overflows f64, and non-finite input, fall back to a unit scale.
     assert_eq!(nice_scale(-f64::MAX, f64::MAX), (0.0, 1.0, 0.2));
     assert_eq!(nice_scale(f64::NAN, 1.0), (0.0, 1.0, 0.2));
     assert_eq!(nice_scale(0.0, f64::INFINITY), (0.0, 1.0, 0.2));
-    // A tiny step over a huge range is thinned to at most MAX_TICKS + 1 values.
     let many = ticks(0.0, 1e12, 1.0);
     assert!(many.len() <= MAX_TICKS + 1 && many.first() == Some(&0.0), "{}", many.len());
     assert!(ticks(0.0, f64::INFINITY, 1.0).is_empty());

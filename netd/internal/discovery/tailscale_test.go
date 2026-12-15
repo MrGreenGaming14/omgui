@@ -73,7 +73,6 @@ func TestDNSNameValidation(t *testing.T) {
 	}
 }
 
-// ipName returns a candidate name that resolves locally without DNS traffic.
 func ipName(i int) string {
 	return net.IPv4(192, 0, 2, byte(i+1)).String()
 }
@@ -153,7 +152,7 @@ func TestScanPreservesInputOrderAndSkipsMisses(t *testing.T) {
 	miss := net.JoinHostPort(ipName(2), "31415")
 	probe := func(_ context.Context, addr string) (string, error) {
 		if addr == miss {
-			return "", nil // miss: no omgui node
+			return "", nil
 		}
 		return addr, nil
 	}

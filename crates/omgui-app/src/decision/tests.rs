@@ -67,8 +67,6 @@ fn armed_token(app: &Application, id: NodeId) -> Option<u64> {
     }
 }
 
-// Take the real armed token before yielding to the spawned timer; the dispatch below still
-// runs through the binding lane, answer mutex, live journal, and adapter.
 fn take_timeout(app: &Application, id: NodeId) -> DispatchClaim {
     app.claim_timeout(SESSION, id, armed_token(app, id).expect("the decision has no armed timeout")).unwrap()
 }
@@ -94,7 +92,6 @@ async fn removing_a_decision_after_a_text_burst_disarms_its_timeout() {
     }).await.unwrap();
     assert!(armed_token(&test.app, id).is_none());
 
-    // With an empty watch, removal must not eclipse an insertion in the same batch.
     let next = writer.commit(Draft::insert(turn, omgui_core::ElementKind::Decision, [
         (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, Value::from(DecisionStatus::Waiting)),
     ], "next")).unwrap().node;
@@ -295,7 +292,6 @@ async fn abandonment_after_the_dispatch_boundary_does_not_retry() {
     let mut claim = test.app.claim_answer(SESSION, Some(&running), Some(&writer), id, reply(answer::ALLOW_ONCE)).unwrap();
     let origin = claim.origin.clone();
     assert_eq!(test.app.deny_for_plan(SESSION, &origin, id).await.unwrap_err().code, Errc::Busy);
-    // The owner might have received this answer even though a cancelled caller never received its result.
     writer.with_dom(|dom| claim.begin_dispatch(dom, None)).unwrap();
     drop(claim);
     assert!(test.app.released_denials(SESSION, &origin).is_empty());

@@ -204,7 +204,6 @@ impl BrowserServer {
     }
 
     pub(super) async fn launch_app(mut config: BrowserConfig) -> Result<Self> {
-        // MCP app documents always get a fresh, sandboxed headless browser.
         config.xvfb = None;
         config.sandbox = true;
         let shared = Some(Instance::launch(&config, None, true).await?);
@@ -234,7 +233,6 @@ impl BrowserServer {
         let input_slots = tokio::sync::Semaphore::new(super::tab::WHEEL_WINDOW as usize);
         let tab = Arc::new(Tab { uri, page, instance, log, size, mapper: Default::default(), input_slots, label, capture });
         let opened = tab.navigate(url).await.and_then(|_| {
-            // Shutdown may have drained the registry while this tab was opening.
             let mut tabs = self.tabs.locked();
             if self.closed.load(Ordering::Acquire) {
                 return Err(closed());

@@ -225,7 +225,6 @@
   padding: var(--spacing-1);
 }
 
-/* The tile owns the full pane. Only the virtual list and its sibling inspector scroll. */
 .activity-timeline-panel {
   container: trace / size;
   flex: 1;
@@ -397,7 +396,6 @@
   outline-offset: calc(-2 * var(--border-width));
 }
 
-/* One session-wide scale. A hollow start has no inferred extent. */
 .activity-track {
   position: relative;
   align-self: stretch;

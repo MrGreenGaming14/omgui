@@ -1,10 +1,4 @@
 name: nightly
-# Attest and publish the archives built by release.yml on main after its CI passes.
-#
-# Keep this file's name. Installed apps accept only build attestations whose
-# certificate names .github/workflows/nightly.yml@refs/heads/main
-# (crates/omgui-updater/src/service.rs), and for a called workflow that is the
-# called file, not the caller.
 on:
   workflow_call:
     inputs:
@@ -22,8 +16,6 @@ on:
         default: false
 jobs:
   publish:
-    # Any public repository can call this workflow, and the certificate would
-    # still name this file on main. Only this repository's main may attest.
     if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
@@ -46,7 +38,6 @@ jobs:
             stable) [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
             *) echo "::error::Unknown channel '$CHANNEL'"; exit 1 ;;
           esac
-          # Drafts have no tag yet, so look for the release too.
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "::error::Release v$VERSION already exists"
             exit 1
@@ -64,7 +55,6 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          # Check package's sidecar, then rewrite it here so both platforms share one format.
           for asset in omgui-linux-x64.tar.gz omgui-windows-x64.tar.gz; do
             sha256sum --check "$asset.sha256"
             sha256sum "$asset" > "$asset.sha256"
@@ -89,7 +79,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Nightlies list changes since the previous nightly, stable releases since the previous stable one.
           if [ "$CHANNEL" = nightly ]; then
             prev="$(git tag --list 'v*-nightly.*' --sort=-creatordate --merged "$GITHUB_SHA" | grep -vx "v$VERSION" | head -n1 || true)"
           else
@@ -105,12 +94,7 @@ jobs:
           {
             echo "$header"
             echo
-            # shellcheck disable=SC2086
             git log --no-merges --format='- %s (%h)' $range
-            echo
-            docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs"
-            printf '%s\n' \
-              "[Install and verify](<$docs/install.md>) · [First run](<$docs/first-run.md>) · [Troubleshooting](<$docs/troubleshooting.md>)"
           } > notes.md
       - name: Create release
         shell: bash

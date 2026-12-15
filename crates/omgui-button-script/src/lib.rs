@@ -1,6 +1,3 @@
-//! Profile button steps and Rhai scripts: compilation, action collection and the
-//! local shell runner.
-
 mod api;
 mod process;
 mod steps;

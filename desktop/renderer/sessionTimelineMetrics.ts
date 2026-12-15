@@ -123,7 +123,6 @@ function countCall(scope: Scope, status: ActivityRow['status']) {
 }
 
 function recordModel(scope: Scope, row: ActivityRow) {
-  // A turn row is already an aggregate for this turn in either usage mode.
   if (scope.turn?.usage) return;
   if (row.usageGroup === undefined) {
     addReading(scope.usage ??= usageTotals(), row.usage);
@@ -133,7 +132,6 @@ function recordModel(scope: Scope, row: ActivityRow) {
   const previous = groups.get(row.usageGroup);
   if (previous && !row.usage) return;
   if (previous?.usage && row.usage) {
-    // A cumulative reading replaces step readings for this native message.
     if (previous.usage.mode !== row.usage.mode && row.usage.mode !== 'cumulative') return;
     if (previous.usage.mode === row.usage.mode && compareActivityIds(row.id, previous.id) <= 0) return;
   }
@@ -145,8 +143,6 @@ function tokensForScope(scope: Scope, session: UsageTotals): TokenMetrics {
   if (scope.turn?.usage) addReading(scope.usage ??= usageTotals(), scope.turn.usage);
   if (scope.usage && scope.turn && openTurn(scope.turn)) scope.usage.units++;
   const metrics = tokenMetrics(scope.usage);
-  // A recorded turn with no parent usage is a gap, not a zero-token turn. The
-  // unattached scope is expected only if it contains model records.
   if (scope.turn || scope.usage) {
     session.units++;
     for (const field of tokenFields) {
@@ -157,8 +153,6 @@ function tokensForScope(scope: Scope, session: UsageTotals): TokenMetrics {
   return metrics;
 }
 
-// A lack of canonical call rows is meaningful for the audited call adapters.
-// ACP's token domain is agent-specific; OpenCode's may vary by provider.
 const harnessAccounting: Partial<Record<string, {comparableTokens?: true}>> = {
   omp: {comparableTokens: true}, 'claude-code': {comparableTokens: true}, codex: {comparableTokens: true},
   omp2: {}, opencode: {},
@@ -175,7 +169,6 @@ function scopeMetrics(scope: Scope, harness: string, turns: number, wallMs: Acti
   };
 }
 
-/** Summarize the current canonical projection, never transcript or child-job usage. */
 export function summarizeActivity(rows: readonly ActivityRow[], harness: string): ActivitySummary {
   let jobs: Set<string> | undefined;
   for (const row of rows) if (row.kind === 'job') (jobs ??= new Set()).add(row.id);
@@ -207,8 +200,6 @@ export function summarizeActivity(rows: readonly ActivityRow[], harness: string)
   for (const [id, group] of scopes) {
     const row = group.turn!;
     const active = openTurn(row);
-    // A duration without endpoints can describe this turn but cannot extend
-    // the session's wall-clock interval.
     let wallMs: ActivityMetric = active || row.durationMs === undefined ? unreported : {coverage: 'partial', value: row.durationMs};
     if (!active && interval(row)) {
       first = Math.min(first, row.started);
@@ -245,7 +236,6 @@ export type ActivityComparison =
 
 const sharedMetrics: Partial<Record<keyof ActivityMetrics, true>> = {wallMs: true, turns: true, calls: true, failures: true};
 
-/** Compare reported journal stats, not underlying task quality or price. */
 export function compareActivityMetric(key: keyof ActivityMetrics, sample: ActivitySummary | undefined, baseline: ActivitySummary | undefined): ActivityComparison {
   if (!sample || !baseline) return {kind: 'unavailable'};
   const a = sample.session[key];

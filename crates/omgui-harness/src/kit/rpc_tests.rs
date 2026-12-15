@@ -71,8 +71,6 @@ fn failed_writes_release_output_before_reporting_exit() {
         assert!(matches!(core.send(&Json::Null), Err(RpcError::Closed)));
 
         let failed_write = core.enqueue(b"null\n".to_vec(), || {
-            // Stop exactly at error resolution. Detect the retained guard without
-            // deadlocking, then let exit run on another thread before resolving it.
             assert!(core.out.try_lock().is_ok(), "output guard retained with sender_present={sender_present}");
             std::thread::scope(|scope| scope.spawn(|| core.exited(&exit)).join().unwrap());
             Err(core.gone())
@@ -146,7 +144,6 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
         }
 
         async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {
-            // Session event queues can still be full when the transport exits.
             let _ = self.events.send(json!("closed")).await;
         }
     }
@@ -158,12 +155,10 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
     let rpc = StdioRpc::spawn(cmd, TestFraming, Arc::new(Notifications { events, dispatching })).unwrap();
 
     tokio::time::timeout(Duration::from_secs(3), async {
-        // Resuming consumption after backpressure delivers both notifications in order.
         drop(observed.wait_for(|&last| last == 2).await.unwrap());
         assert_eq!(received.recv().await, Some(json!(1)));
         assert_eq!(received.recv().await, Some(json!(2)));
 
-        // The fourth dispatch now waits behind the third. Do not drain the receiver.
         drop(observed.wait_for(|&last| last == 4).await.unwrap());
         let status = rpc.shutdown(Duration::from_millis(20)).await.unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL));
@@ -196,7 +191,6 @@ async fn natural_child_exit_resolves_pending_requests_even_when_stdout_dispatch_
     let error = tokio::time::timeout(Duration::from_secs(3), async {
         let pending = rpc.begin_request_as(json!(1), "test", Json::Null).unwrap();
         dispatching.notified().await;
-        // Exit only after stdout dispatch reaches the full event queue.
         rpc.send(&json!(2)).unwrap();
         pending.await
     }).await.expect("a full event queue must not hide the child's exit").unwrap_err();
@@ -248,7 +242,6 @@ type CallGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 struct WireCall {
     gate: Mutex<Option<CallGate>>,
-    // The task holds this Arc through its reply attempt, including enqueue.
     _settled: oneshot::Sender<()>,
 }
 
@@ -337,7 +330,6 @@ async fn host_call_cancellation_matches_the_wire_id_type() {
 async fn transport_exit_releases_a_pending_stdin_write() {
     use tokio::io::AsyncReadExt;
 
-    // A single two-byte write pauses midway on the in-process stream.
     let (mut input, mut peer) = tokio::io::duplex(1);
     let writer = async move { let _ = input.write_all(b"ok").await; };
     wait_with_writer(writer, async {
@@ -387,8 +379,6 @@ async fn cancelled_host_call_cannot_reply_after_id_reuse() {
 
 async fn check_paused_reply(cancel: Option<&[u8]>) {
     struct EchoCall {
-        // The task's Arc outlives its reply attempt, so dropping the sender
-        // signals completion without inspecting the ownership table.
         _done: oneshot::Sender<()>,
     }
 
@@ -474,8 +464,6 @@ async fn requests_during_stderr_drain_receive_final_exit_diagnostics() {
             }
         });
         core.send(&json!(0)).unwrap();
-        // A full one-byte pipe proves the write has begun without making room
-        // for the second byte before status is ready.
         let mut first = [0u8];
         peer.read_exact(&mut first).await.unwrap();
         assert_eq!(first, *b"0");

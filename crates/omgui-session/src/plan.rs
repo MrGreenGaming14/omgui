@@ -16,7 +16,6 @@ user to review. Do not make any changes yet.";
 
 const DENY_REASON: &str = "Plan mode is read-only: write a plan for the user to review instead.";
 
-/// Marks a Todo as a plan step the app created, not a harness todo list entry.
 const STEP_ORIGIN: &str = "plan";
 const BEGIN_STEP: &str = "Write and review a plan";
 const REVISE_STEP: &str = "Revise the plan";
@@ -39,16 +38,12 @@ pub fn begin(dom: &Dom, sink: &dyn PatchSink) -> Result<NodeId> {
     ensure_step(dom, sink)
 }
 
-/// Keep exactly one open plan step. Idempotent, so a resumed session that already has one
-/// doesn't grow a second card source.
 pub fn ensure_step(dom: &Dom, sink: &dyn PatchSink) -> Result<NodeId> {
     if let Some(step) = open_step(dom) { return Ok(step); }
     let root = dom.root().ok_or_else(no_session)?.id;
     insert_step(sink, root, BEGIN_STEP)
 }
 
-/// A resumed restricted process needs a step only if no review survived.
-/// Project the root id, not a second copy of the entire transcript.
 pub fn rearm(writer: &SessionWriter) -> Result<()> {
     let root = writer.with_dom(|dom| {
         let root = dom.root()?;
@@ -66,8 +61,6 @@ fn insert_step(sink: &dyn PatchSink, root: NodeId, text: &str) -> Result<NodeId>
     Ok(sink.commit(Draft::insert(root, ElementKind::Todo, attrs, text))?.node)
 }
 
-/// Whether a Todo is a plan step this app owns. Journals written before the origin marker are
-/// recognized by their fixed step texts.
 fn app_step(node: &Node) -> bool {
     match node.str_attr(attr::ORIGIN) {
         Some(origin) => origin == STEP_ORIGIN,
@@ -81,32 +74,20 @@ fn is_open_step(node: &Node) -> bool {
 
 type Rank = (u64, Reverse<NodeId>);
 
-/// Permission to service one committed interval. The observer's drain or
-/// subscription sequence can limit scheduling, but cannot grant permission.
 pub struct ReviewWait {
     interval: u64,
     restored: Option<(Rank, u64)>,
 }
 
-/// The journaled app review is the committed cutoff, independent of any
-/// observer installation. The host-only marker survives a removed card.
 pub struct ReviewWindow {
     step: Option<NodeId>,
     reconsider: bool,
     last_card: NodeId,
-    // Step changes range over Done turns only. Withdrawal keeps the old
-    // precedence for a later Done, but cannot cost work on each step change.
     ready: BTreeMap<NodeId, u64>,
     withdrawn: BTreeMap<NodeId, u64>,
-    // FIFO precedence survives withdrawal. Eligibility for a wake before
-    // an advisor or denial starts afresh when the turn becomes permitted.
     candidates: BTreeMap<Rank, u64>,
-    // Adjacent Plan wakes coalesce, even if a reader drained midway.
-    // Only an intervening advisor or denial separates their intervals.
     interval_start: u64,
-    // Only dispatch under the answer lock can let a blank head yield.
     yielded: Option<Rank>,
-    // A pure fact about this commit, never a cursor into the FIFO.
     usable: OnceCell<Option<(Rank, u64)>>,
 }
 
@@ -121,8 +102,6 @@ impl ReviewWindow {
             ready: BTreeMap::new(), withdrawn: BTreeMap::new(), candidates: BTreeMap::new(),
             interval_start: 0, yielded: None, usable: OnceCell::new(),
         };
-        // A restored snapshot has no completion order. Prefer its latest usable
-        // turn, then older survivors, ahead of all subsequent live completions.
         if let Some(root) = dom.root().filter(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())) {
             window.step = open_step(dom);
             for &turn in root.children.iter().rev() {
@@ -148,7 +127,6 @@ impl ReviewWindow {
     fn select_step(&mut self, dom: &Dom) {
         let next = open_step(dom);
         if next == self.step { return; }
-        // Only turns between the two steps can gain or lose permission.
         match (self.step, next) {
             (_, None) => self.candidates.clear(),
             (Some(old), Some(new)) if old < new => {
@@ -168,7 +146,6 @@ impl ReviewWindow {
     }
 
     fn update_turn(&mut self, turn: &Node, patch: &Patch) {
-        // Membership is atomic, but an advisor runs after the Done edge.
         if turn.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str()) {
             if let Some(seq) = self.withdrawn.remove(&turn.id) {
                 self.offer(turn.id, seq, self.interval_start);
@@ -210,8 +187,6 @@ impl ReviewWindow {
         let previous = self.last_card;
         let mut events = events.iter().peekable();
         for patch in patches {
-            // A ready edge belongs before its own advisor. Order comes from
-            // staging, but only the committed DOM can confer membership.
             let since = self.interval_start;
             self.observe_patch(dom, patch);
             if let Some(&(seq, turn)) = events.next_if(|(seq, _)| *seq == patch.seq)
@@ -238,7 +213,6 @@ impl ReviewWindow {
         }
     }
 
-    /// Committed batches, not intermediate edits, determine membership.
     fn committed(&mut self, dom: &Dom, patches: &[Patch], events: &[(u64, NodeId)]) {
         self.usable.take();
         self.reconsider = false;
@@ -252,8 +226,6 @@ impl ReviewWindow {
             self.step = None;
             return;
         }
-        // A changed permission can expose older completions even when no
-        // message changes. Only a root Todo can change the selected step.
         if patches.iter().any(|patch| Some(patch.node) == self.step || dom.get(patch.node)
             .is_some_and(|node| is_open_step(node) && dom.root().is_some_and(|root| node.parent == root.id))
             || matches!(&patch.op, Op::Set { name, .. } if name == attr::MODE))
@@ -272,9 +244,6 @@ impl ReviewWindow {
         })
     }
 
-    // Until the blank head yields, the first opportunity belongs to the
-    // earlier of its interval and the first usable proposal's. Reinstatement
-    // can give an older FIFO rank a *later* interval than its successor.
     fn due(&self, dom: &Dom, through: u64) -> Option<(Rank, Rank, u64)> {
         let (&head, &since) = self.candidates.first_key_value()?;
         let (live, live_since) = (*self.usable.get_or_init(|| {
@@ -286,8 +255,6 @@ impl ReviewWindow {
     }
 }
 
-/// Created before the writer escapes the library. The writer lock serializes
-/// both commit and subscription; bindings never own or consume the turn ranks.
 #[derive(Clone)]
 pub struct ReviewOrder(Arc<Mutex<ReviewWindow>>);
 
@@ -308,12 +275,9 @@ impl ReviewOrder {
         window.includes(turn) && window.ready.contains_key(&turn)
     }
 
-    /// A wait cannot outlive the callback interval that admitted it.
     pub fn opportunity(&self, dom: &Dom, through: u64) -> Option<ReviewWait> {
         let window = self.0.locked();
         let (head, live, interval) = window.due(dom, through)?;
-        // A restored head has first refusal, but its interval cannot be
-        // transferred to a successor across an advisor or denial boundary.
         if window.yielded == Some(live) && let Some((_, successor)) = window.usable_from(dom, Excluded(head))
             && successor <= through
         {
@@ -335,7 +299,6 @@ impl ReviewOrder {
     }
 }
 
-/// Leave Plan mode and cancel only the reviews and steps this app raised.
 pub fn end(dom: &Dom, sink: &dyn PatchSink) -> Result<()> {
     let root = dom.root().ok_or_else(no_session)?.id;
     sink.commit(Draft::set(root, attr::MODE, SessionMode::Normal))?;
@@ -358,8 +321,6 @@ pub fn submit(sink: &dyn PatchSink, session: NodeId, step: NodeId, plan: &str) -
 
 pub fn is_app_plan(dom: &Dom, decision: NodeId) -> bool {
     let Some(node) = dom.get(decision) else { return false };
-    // A free-text editor request is also journaled as a plan decision, but it carries an
-    // explicit (usually empty) option list; app reviews never do.
     node.kind == ElementKind::Decision
         && node.str_attr(attr::KIND) == Some(DecisionKind::Plan.as_str())
         && node.attr(attr::OPTIONS).is_none()
@@ -390,8 +351,6 @@ fn ready_turn(dom: &Dom, turn: NodeId) -> bool {
         && dom.children(turn).any(|message| message_text(message).is_some())
 }
 
-/// A turn may already be Done when its first usable text arrives. Capture the
-/// turn at publication: the message itself can disappear before review.
 pub fn ready_patch(dom: &Dom, patch: &Patch) -> Option<NodeId> {
     match &patch.op {
         Op::Set { name, .. } if name == attr::STATUS => {

@@ -38,11 +38,9 @@ pub struct CallCtx {
     pub harness: Option<String>,
     pub approval_mode: Option<String>,
     pub parent: Option<String>,
-    /// The session reaches app tools over its MCP server, not only through host tools.
     pub mcp: bool,
 }
 
-/// Normalize app-owned LOA MCP names; similarly named third-party servers do not match.
 pub fn interop_tool(name: &str) -> Option<&str> {
     let Some(rest) = name.strip_prefix("mcp__") else { return Some(name) };
     if let Some(tool) = rest.strip_prefix("loa__").or_else(|| rest.strip_prefix("loa_")) { return Some(tool); }
@@ -50,7 +48,6 @@ pub fn interop_tool(name: &str) -> Option<&str> {
     (plugin.len() == 8 && plugin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(tool)
 }
 
-/// The app's `subagent` tool is a fallback for sessions without OMP's native task transport.
 pub fn supports_session_subagent(harness: &str) -> bool {
     !matches!(harness, "" | "omp" | "omp2")
 }

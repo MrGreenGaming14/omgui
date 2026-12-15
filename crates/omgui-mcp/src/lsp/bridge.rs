@@ -1,5 +1,3 @@
-//! The bridge owns no language server and has no fallback command. Never pass
-//! protocol bytes to a recycled loopback port without authenticating both ends.
 use omgui_util::error::{Errc, Error, Result, fail};
 use std::{env, io::{self, Read, Write}, net::{Shutdown, SocketAddr, TcpStream}, time::Duration};
 
@@ -20,7 +18,6 @@ pub(crate) fn bridge() -> Result<()> {
     socket.read_exact(&mut proof)?;
     if proof != token[32..] { return fail(Errc::Auth, "Shared LSP endpoint did not authenticate"); }
     socket.set_read_timeout(None)?;
-    // Don't hold process shutdown hostage to a blocked stdin after the broker exits.
     let mut upstream = socket.try_clone()?;
     std::thread::Builder::new().spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut upstream);

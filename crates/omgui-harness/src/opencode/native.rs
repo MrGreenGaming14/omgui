@@ -159,8 +159,6 @@ impl Ctx<'_> {
             let mut owner_of = |out: &mut Vec<Out>| self.owner(out, &mut synthetic, owner, &user_id, started, node.id);
             let (message, mut part) = match node.kind {
                 K::Ext if node.str_attr(attr::HARNESS) == Some(HARNESS) && node.str_attr(attr::TYPE) == Some(EXT_MESSAGE) => {
-                    // Projected envelopes have no native identity. The ordinary
-                    // assistant nodes below reconstruct their shared conversation.
                     let Some(id) = owner else {
                         if node.text == "{}" { continue }
                         return fail(Errc::Parse, format!("message ext {} has no x-message", node.id));
@@ -171,7 +169,6 @@ impl Ctx<'_> {
                     continue;
                 }
                 K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) && node.str_attr(attr::HARNESS) == Some(HARNESS) => {
-                    // A projected part is a label without an exportable payload.
                     let Some(id) = node.str_attr(X_PART) else { continue };
                     let mut part = object(node.str_attr(X_FILE).unwrap_or(&node.text), node)?;
                     put(&mut part, "/id", json!(id));

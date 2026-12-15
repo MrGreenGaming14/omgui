@@ -1,5 +1,3 @@
-//! Node-API entry points for the Files tile and file search; the work is in `omgui-project-files`.
-
 use std::path::Path;
 
 use napi::{Error, Result};
@@ -8,7 +6,6 @@ use omgui_project_files::{inspect, search};
 
 #[napi]
 async fn project_files(root: String, segments: Vec<String>, read: bool) -> Result<String> {
-    // IPC already checks these. The crate checks again so the native capability is safe when called directly.
     tokio::task::spawn_blocking(move || inspect(Path::new(&root), &segments, read)).await
         .map_err(|_| Error::from_reason("Could not inspect project files"))?
         .ok_or_else(|| Error::from_reason("Invalid project file path"))

@@ -28,16 +28,13 @@ export function createSessionChangeFeed(loadActivity: (id: string) => Promise<Se
   const listeners = new Set<(changes: StateChange) => void>();
   function publish(changes: SessionInvalidation) {
     for (const listener of transcripts) listener(changes);
-    // Appending assistant text doesn't change controls or the job/agent roster.
     const changed = sessionStateIds(changes);
     if (!changes.resync && !changed.length && !changes.removed.length) return;
-    // Even a different session can be a delegated child of the pending read.
     pending.clear();
     const state = changes.deltas ? {resync: changes.resync, changed, removed: changes.removed} : changes;
     for (const listener of listeners) listener(state);
   }
   return {
-    // Chat, Agents and Jobs use the same native projection. Never cache a settled read.
     activity(id: string) {
       const existing = pending.get(id);
       if (existing) return existing;

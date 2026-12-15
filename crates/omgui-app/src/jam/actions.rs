@@ -4,7 +4,6 @@ use serde::Deserialize;
 use crate::Application;
 use super::{exec, incident_action, runner, snapshot::{review_token, session_board_root}};
 
-/// Desktop actions use the human board principal, never an agent tool caller.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum JamAction {
@@ -24,10 +23,7 @@ pub enum JamAction {
 }
 
 impl Application {
-    /// Apply an action to the Jam containing this live or archived session.
-    /// Neither the board root nor a graph definition can be supplied in the action.
     pub fn session_jam_action(&self, session: &str, action: JamAction) -> Result<(), String> {
-        // Moving a card is a presentation edit, not a request to restore or launch work.
         if !matches!(action, JamAction::Place { .. } | JamAction::ResetLayout { .. }) {
             self.start_orchestration();
         }

@@ -117,7 +117,6 @@ fn jam_library_copies_bundle_assets_and_validates_at_the_new_location() {
     assert!(!jams.join("copy/routes.jam").exists());
     assert_eq!(fs::read_to_string(&original).unwrap(), main);
 
-    // Publishing this name would shadow a global graph and turn the child into a recursive inclusion.
     let global = project.app.data_dir().join("jams");
     fs::create_dir_all(&global).unwrap();
     fs::write(global.join("fallback.toml"), child).unwrap();

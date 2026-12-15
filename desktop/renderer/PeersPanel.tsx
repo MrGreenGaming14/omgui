@@ -82,7 +82,6 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
     setNotice(undefined);
     try {
       const result = await work();
-      // Screen and grant actions change the snapshot too; don't wait for the poll.
       if (result && 'found' in result) {
         peersFeed.commit(started, result.snapshot);
         setNotice(scanNotice(result.found));
@@ -101,7 +100,6 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
   };
 
   const node = snapshot?.node;
-  // A poll must not overwrite a hostname or SSH draft the user is still editing.
   const tailscaleSynced = useRef<{hostname: string; sshRouting: boolean}>(undefined);
   useEffect(() => {
     const value = snapshot?.tailscale;
@@ -156,7 +154,6 @@ export function PeersTile({screen, onSessionForked}: {screen: boolean; onSession
 
   if (screen && snapshot && snapshot.screen.kind !== 'panel') {
     const current = snapshot.screen;
-    // A different screen instance never inherits the previous screen's draft.
     return current.kind === 'folder'
       ? <FolderScreen key={current.id} screen={current} busy={busy} error={error} onRun={run} />
       : <RemoteScreen key={current.id} screen={current} busy={busy} error={error} onRun={run}
@@ -539,7 +536,6 @@ function RemoteScreen({screen, busy, error, onRun, fork}: {
   const [transcript, setTranscript] = useState<Transcript>();
   const [readError, setReadError] = useState<string>();
   const [draft, setDraft] = useState('');
-  // A different screen instance never inherits the previous session's draft.
   useEffect(() => remoteFeed(() => window.omgui.peersRemoteTranscript(screen.id), REMOTE_SESSION_REFRESH_MS)
     .subscribe(setTranscript, setReadError), [screen.id]);
 

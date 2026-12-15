@@ -14,8 +14,6 @@ interface Reading {
   pending?: Promise<UsageReport>;
 }
 
-// Share reads across windows so opening a detached page or a compact sidebar
-// does not launch its own native probes. Live usage is only requested by details.
 export function registerUsage(handle: DesktopHandle, native: UsageNative, dataDir: string) {
   const readings: Record<UsageMode, Reading> = {history: {until: 0}, live: {until: 0}};
   let resetTickets = new Map<string, {target: string; expiresAt: number}>();

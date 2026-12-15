@@ -1,4 +1,3 @@
-# CI selects this package alongside scoped tests. No application crate depends on it.
 hakari-package = "omgui-ci-features"
 dep-format-version = "4"
 resolver = "3"

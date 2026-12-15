@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 
-/// `OMGUI_SANDBOX_STUB`, else the stub cargo builds for this workspace.
 static STUB: LazyLock<PathBuf> = LazyLock::new(|| {
     if let Some(stub) = std::env::var_os("OMGUI_SANDBOX_STUB") { return PathBuf::from(stub); }
     let output = std::process::Command::new(env!("CARGO"))
@@ -102,13 +101,9 @@ struct Scripted {
     asks: bool,
     check: Option<fn(&SessionConfig)>,
     log: Arc<Mutex<Vec<String>>>,
-    /// Report no sandbox-only launch support, for the adapters that must be refused.
     without_sandbox: bool,
-    /// Keeps the worker busy until its run is cancelled.
     hang: bool,
-    /// Signals that a worker session started.
     started: Arc<Notify>,
-    /// Signals that a worker session's shutdown returned.
     closed: Arc<Notify>,
 }
 
@@ -291,7 +286,6 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
     let repo = repository();
-    // Reaching this provider would report a spawn error; the admission must answer first.
     let seen = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&seen);
     let service = service().with_stub(Some(std::env::temp_dir().join("omgui-missing-sandbox-stub")))
@@ -316,7 +310,6 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
     assert!(events.try_recv().is_err(), "a denied caller starts nothing and emits no run");
     assert_eq!(seen.load(Ordering::Relaxed), 0, "a denied caller never reaches the run lifecycle");
 
-    // Options are refused, never narrowed into a privilege override.
     let refused = (spec.run)(CallCtx { session_id: "parent".into(), ..Default::default() },
         serde_json::json!({"task": "x", "kind": "local", "options": {"network": true}})).await.unwrap_err();
     assert_eq!(refused.code, Errc::PermissionDenied);

@@ -1,5 +1,3 @@
-// Package discovery implements local peer discovery for netd:
-// mDNS announcement/browsing and Tailscale status scanning.
 package discovery
 
 import (
@@ -15,24 +13,21 @@ import (
 )
 
 const (
-	// mDNSServiceType is the fully-qualified DNS-SD service type.
 	mDNSServiceType = "_omgui._udp.local."
-	// mDNSService is the service type without the domain.
+
 	mDNSService = "_omgui._udp"
-	// mDNSDomain is the mDNS discovery domain.
+
 	mDNSDomain = "local."
-	// mDNSInstancePrefix prefixes service instance names, followed by 16 hex chars.
+
 	mDNSInstancePrefix = "omgui-"
-	// mDNSLabelChars is the number of node-hex characters used in the instance label.
+
 	mDNSLabelChars = 16
 
-	// SourceMdns marks peers discovered via mDNS.
 	SourceMdns = "mdns"
-	// SourceTailscale marks peers discovered via Tailscale.
+
 	SourceTailscale = "tailscale"
 )
 
-// Peer is a discovered peer. The JSON shape is the stable wire format.
 type Peer struct {
 	PeerHex   string   `json:"peer_hex"`
 	Name      string   `json:"name"`
@@ -40,12 +35,6 @@ type Peer struct {
 	Source    string   `json:"source"`
 }
 
-// StartMDNS announces this node over mDNS and browses for other omgui nodes.
-//
-// It returns an error when the mDNS multicast sockets cannot be created, the
-// announcement cannot be registered, or browsing cannot start. On success it
-// runs in the background until ctx is canceled, calling emit for every peer
-// discovered (never the local node). Calls to emit are serial; emit should return promptly.
 func StartMDNS(ctx context.Context, nodeHex, name string, udpPort, tcpPort uint16, emit func(Peer)) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -83,9 +72,6 @@ func StartMDNS(ctx context.Context, nodeHex, name string, udpPort, tcpPort uint1
 		}
 	}()
 
-	// Browse sends the initial query synchronously; zeroconf closes entries when
-	// ctx expires, which lets the consumer above finish and the goroutine below
-	// unregister the announcement.
 	if err := resolver.Browse(ctx, mDNSService, mDNSDomain, entries); err != nil {
 		<-consumed
 		server.Shutdown()
@@ -98,7 +84,6 @@ func StartMDNS(ctx context.Context, nodeHex, name string, udpPort, tcpPort uint1
 	return nil
 }
 
-// mdnsInstance builds the mDNS instance label "omgui-<16hex>".
 func mdnsInstance(nodeHex string) (string, bool) {
 	if !validNodeHex(nodeHex) {
 		return "", false
@@ -119,7 +104,6 @@ func validNodeHex(node string) bool {
 	return true
 }
 
-// mdnsTXT builds the TXT record values announced with the service.
 func mdnsTXT(nodeHex, name string, tcpPort uint16) []string {
 	txt := []string{
 		"node=" + nodeHex,
@@ -131,8 +115,6 @@ func mdnsTXT(nodeHex, name string, tcpPort uint16) []string {
 	return txt
 }
 
-// txtValue looks up a TXT key case-insensitively (RFC 6763 keys are
-// case-insensitive) and returns its value.
 func txtValue(text []string, key string) (string, bool) {
 	for _, kv := range text {
 		k, v, found := strings.Cut(kv, "=")
@@ -143,8 +125,6 @@ func txtValue(text []string, key string) (string, bool) {
 	return "", false
 }
 
-// parseEntry converts a resolved mDNS service entry into a Peer. It returns
-// false for foreign services, malformed entries, and the local node itself.
 func parseEntry(entry *zeroconf.ServiceEntry, ownHex string) (Peer, bool) {
 	if entry == nil || entry.Port <= 0 || entry.Port > 65535 {
 		return Peer{}, false

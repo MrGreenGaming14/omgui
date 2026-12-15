@@ -1,5 +1,3 @@
-//! Bounded, read-only inspection of an installed plugin bundle.
-
 use super::{Component, ComponentKind, COMPONENT_KINDS, Details, Plugin, read_json};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +20,6 @@ fn inspect(plugin: &Plugin) -> Details {
     let mut components: BTreeMap<ComponentKind, BTreeSet<String>> = BTreeMap::new();
     let mut problems = Vec::new();
 
-    // Claude-format and Codex-format bundles each carry their own manifest; read whichever exist.
     for relative in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
         match object(root, relative) {
             Ok(Some(manifest)) => {
@@ -37,7 +34,6 @@ fn inspect(plugin: &Plugin) -> Details {
             Err(problem) => problems.push(problem),
         }
     }
-    // Codex connector plugins name hosted apps the plugin signs in to and calls.
     match object(root, ".app.json") {
         Ok(Some(apps)) => {
             let apps = named(&apps, "apps");
@@ -106,12 +102,10 @@ fn inspect(plugin: &Plugin) -> Details {
     details
 }
 
-/// Whether `path` is a regular file reached without following a final symlink.
 fn is_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
 }
 
-/// One bounded regular JSON object under the bundle root; absent is `Ok(None)`, anything malformed is an error.
 fn object(root: &Path, relative: &str) -> Result<Option<Value>, String> {
     let path = omgui_util::fs::confine(root, Path::new(relative)).map_err(|err| format!("{relative}: {err}"))?;
     match std::fs::symlink_metadata(&path) {
@@ -147,7 +141,6 @@ fn extension_name(extension: &Value) -> Option<String> {
     extension.as_str().map(str::to_owned).or_else(|| text(extension, "name")).or_else(|| text(extension, "id"))
 }
 
-/// Server names from an object map, an array of names, or an array of `{name}` objects.
 fn named(value: &Value, key: &str) -> Vec<String> {
     let Some(servers) = value.get(key) else { return Vec::new() };
     match servers {
@@ -171,7 +164,6 @@ fn listed(items: &[String]) -> String {
     text
 }
 
-/// Direct children of a directory inside the bundle: symlinks are skipped, and an oversized listing is an error.
 fn children(root: &Path, relative: &str) -> Result<Vec<(PathBuf, String)>, String> {
     let dir = omgui_util::fs::confine(root, Path::new(relative)).map_err(|err| format!("{relative}: {err}"))?;
     match std::fs::symlink_metadata(&dir) {

@@ -8,7 +8,6 @@ use tokio::sync::{Notify, watch};
 
 pub trait Persist: Send {
     fn append(&mut self, patch: &Patch) -> Result<()>;
-    /// Publish the entire batch or leave the log unchanged.
     fn append_batch(&mut self, _patches: &[Patch]) -> Result<()> {
         fail(Errc::Unsupported, "this session log does not support atomic batches")
     }
@@ -45,14 +44,10 @@ enum Observation<'a> {
 
 type Observer = Box<dyn FnMut(Observation<'_>) -> bool + Send>;
 
-/// Single-consumer projection. Never expose a watch borrow to code that might
-/// take the writer lock: publication holds that lock while updating the batch.
 pub struct Changes<T>(watch::Receiver<Mutex<Option<T>>>);
 
 impl<T> Drop for Changes<T> {
     fn drop(&mut self) {
-        // The writer can stay idle indefinitely. Leave a tombstone so a
-        // publication racing teardown cannot refill the abandoned batch.
         let pending = self.0.borrow().locked().take();
         drop(pending);
     }
@@ -83,8 +78,6 @@ impl SessionWriter {
         Self { session, owner, local, authorize, inner: Mutex::new(inner) }
     }
 
-    /// Track the last commit that could affect a consumer's projection.
-    /// The filter must return true only for patches that cannot change it.
     pub fn with_projection_filter(mut self, is_neutral: fn(&Patch) -> bool) -> Self {
         self.inner.get_mut().unwrap_or_else(PoisonError::into_inner).projection_neutral = Some(is_neutral);
         self
@@ -95,7 +88,6 @@ impl SessionWriter {
     pub fn seq(&self) -> u64 { self.inner.locked().dom.seq() }
     pub fn with_dom<R>(&self, read: impl FnOnce(&Dom) -> R) -> R { read(&self.inner.locked().dom) }
 
-    /// Read the snapshot and its projection's revision under the same lock.
     pub fn with_dom_and_projection_revision<R>(&self, read: impl FnOnce(&Dom, u64) -> R) -> R {
         let inner = self.inner.locked();
         read(&inner.dom, inner.projection_revision)
@@ -112,10 +104,6 @@ impl SessionWriter {
         (inner.dom.clone(), Subscription { queue })
     }
 
-    /// Project ordered events from intermediate DOMs during validation. Apply
-    /// them once per successful commit, with the final DOM and the full patch
-    /// slice (including patches with no event). Only `apply` advances the
-    /// producer cursor. All callbacks run under the writer lock; never block.
     pub fn watch<S, C: Send + 'static, T: Default + Send + 'static, E: Send + 'static>(&self, seed: impl FnOnce(&Dom) -> (S, C),
         project: fn(&Dom, &Patch) -> Option<E>, apply: fn(&mut T, &mut C, &Dom, &[Patch], &mut [(u64, E)])) -> (S, Changes<T>)
     {
@@ -133,7 +121,6 @@ impl SessionWriter {
         (initial, Changes(rx))
     }
 
-    /// A writer-lifetime projection, including commits between subscriptions.
     pub fn track<E: Send + 'static>(&self, project: fn(&Dom, &Patch) -> Option<E>,
         apply: impl FnMut(&Dom, &[Patch], &mut [(u64, E)]) + Send + 'static)
     {
@@ -148,7 +135,6 @@ impl SessionWriter {
         inner.write(patch)
     }
 
-    /// Commit a local edit only if the snapshot used to prepare it is still current.
     pub fn commit_if_revision(&self, revision: u64, draft: Draft) -> Result<Patch> {
         let mut inner = self.writable()?;
         inner.check_revision(Some(revision))?;
@@ -156,7 +142,6 @@ impl SessionWriter {
         inner.write(patch)
     }
 
-    /// Project a sequence of local edits under a single revision check.
     pub fn commit_batch_if_revision(&self, revision: u64, drafts: impl IntoIterator<Item = Draft>) -> Result<()> {
         let mut inner = self.writable()?;
         inner.check_revision(Some(revision))?;
@@ -173,7 +158,6 @@ impl SessionWriter {
             }
             Ok(patches)
         });
-        // An empty slice discards staged facts without touching pending changes.
         let committed = result.as_deref().unwrap_or_default();
         let Inner { observers, dom, .. } = &mut *inner;
         observers.retain_mut(|observe| observe(Observation::Finish(dom, committed)));

@@ -72,8 +72,6 @@ async fn unattended_ssh_denial_finishes_the_producer_not_the_harness() {
     }).await.expect("the headless decision times out and resolves the SSH tool");
     assert!(app.pending_host_prompts().is_empty());
 
-    // The scripted harness consumes its one waiting turn on *any* answer call.
-    // The genuine answer still succeeds only if the SSH timer never called it.
     app.answer("session", harness_question, Answer { values: vec!["Blue".into()], ..Default::default() }).await.unwrap();
     app.shutdown().await.unwrap();
 }

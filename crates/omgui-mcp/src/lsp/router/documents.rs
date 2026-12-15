@@ -1,6 +1,3 @@
-//! A single RA overlay per file, with independent OMP version spaces. OMP's
-//! writethrough may sync *before* saving; only its author can advance that
-//! overlay until disk catches up, another write wins, or the author detaches.
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
@@ -64,8 +61,6 @@ fn path(uri: &str) -> Option<PathBuf> {
     url.to_file_path().ok()
 }
 
-// Check nested locations, file operations, WorkspaceEdit.changes map keys,
-// diagnostic maps and opaque command arguments, not only textDocument.uri.
 fn collect(value: &Value, paths: &mut HashSet<PathBuf>) -> Option<()> {
     match value {
         Value::Array(items) => for item in items { collect(item, paths)?; },
@@ -91,7 +86,6 @@ fn collect(value: &Value, paths: &mut HashSet<PathBuf>) -> Option<()> {
 
 fn confined(root: &Path, file: &Path) -> Option<PathBuf> {
     let real = confine(root, file.strip_prefix(root).ok()?).ok()?;
-    // A removed/replaced root must not silently rebase a running router.
     real.starts_with(root).then_some(real)
 }
 
@@ -105,7 +99,6 @@ async fn disk(root: &Path, file: &Path) -> Option<Option<String>> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Some(None),
             Err(_) => return None,
         };
-        // Don't block the actor reading devices or allocate unbounded snapshots.
         const MAX_SOURCE: u64 = 8 * 1024 * 1024;
         if !metadata.is_file() || metadata.len() > MAX_SOURCE { return None; }
         let mut text = String::with_capacity(metadata.len() as usize);
@@ -131,8 +124,6 @@ impl Documents {
         tokio::task::spawn_blocking(move || paths.iter().all(|file| confined(&root, file).is_some())).await.unwrap_or(false)
     }
 
-    // Reconcile external writes even if no client watcher observed them. A
-    // still-unchanged disk is not grounds to undo an in-flight OMP write.
     async fn refresh(&mut self, file: &Path, upstream: &mut Vec<Value>) -> Option<()> {
         let Some(doc) = self.open.get_mut(file) else { return Some(()) };
         let text = disk(&self.root, file).await?;
@@ -207,8 +198,6 @@ impl Documents {
             } else if !opening { return None; }
             let can_change = !opening && doc.current(peer) && doc.author.is_none_or(|author| author == peer);
             doc.views.insert(peer, view);
-            // A stale view stays recorded but cannot overwrite the shared text.
-            // Its requests fail with ContentModified until its next resync.
             if content == doc.content || !can_change { return Some(()); }
             doc.content = content;
             doc.author = (doc.disk != Some(content)).then_some(peer);
@@ -254,14 +243,11 @@ impl Documents {
     ) -> Result<Option<Snapshot>, Rejection> {
         if !self.scoped(params).await { return Err(Rejection::Outside); }
         if !self.visible(peer) {
-            // The writer may have committed between sync and didSave.
             let dirty: Vec<_> = self.open.iter().filter(|(_, doc)| doc.author.is_some_and(|owner| owner != peer))
                 .map(|(file, _)| file.clone()).collect();
             for file in dirty { self.refresh(&file, upstream).await.ok_or(Rejection::Stale)?; }
             if !self.visible(peer) { return Err(Rejection::Stale); }
         }
-        // Workspace searches have no textDocument to reconcile. A file may
-        // have changed on disk without a watcher event reaching this tunnel.
         if params.get("textDocument").is_none() {
             let files: Vec<_> = self.open.keys().cloned().collect();
             for file in files { self.refresh(&file, upstream).await.ok_or(Rejection::Stale)?; }
@@ -311,8 +297,6 @@ impl Documents {
         Some(mapped)
     }
 
-    // A WorkspaceEdit is atomic for confinement purposes: never return just
-    // the in-root subset or translate a stale version into a current one.
     pub(super) fn edits(&self, peer: Id, value: &mut Value) -> Option<()> {
         match value {
             Value::Array(values) => for value in values { self.edits(peer, value)?; },

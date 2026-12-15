@@ -113,7 +113,6 @@ export function formatLargestWorkload(sample: WorkloadSnapshot): string | null {
   const group = sample.groups.find(group => group.id === sample.largestGroupId);
   if (!group) return null;
   const charge = group.usage.memory;
-  // The parent and leaf cgroups are read separately, so a racing sample can exceed the total.
   const share = sample.total.memory > 0 && charge <= sample.total.memory
     ? ` (${(100 * charge / sample.total.memory).toFixed(1)}% of shared charge)`
     : '';
@@ -128,7 +127,6 @@ export function formatCgroupPressure(pressure: WorkloadPressure) {
   const {memoryCurrentBytes, memoryHighBytes, swapCurrentBytes, swapMaxBytes,
     memoryHighEvents, memoryHighDelta, oomKillCount} = pressure;
   const delta = memoryHighDelta === null ? '—' : `+${memoryHighDelta}`;
-  // The reader reports both a missing file and the kernel's "max" as null.
   const noLimit = 'unlimited or unavailable';
   return {
     memory: `memory.current ${reading(memoryCurrentBytes)} · Adaptive memory.high ${reading(memoryHighBytes, noLimit)}`,

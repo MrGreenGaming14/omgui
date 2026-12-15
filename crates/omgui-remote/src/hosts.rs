@@ -45,7 +45,6 @@ impl Host {
 #[derive(Debug)]
 struct Entry {
     host: Host,
-    /// Stable only while this exact host entry remains continuously configured.
     generation: u64,
 }
 
@@ -70,8 +69,6 @@ impl HostRegistry {
         self.0.read_ok().get(name).map(|entry| entry.host.clone())
     }
 
-    /// The host plus a generation that changes whenever this entry is removed, replaced or
-    /// its policy changes, even if an identical entry is later re-added.
     pub(crate) fn snapshot(&self, name: &str) -> Option<(Host, u64)> {
         self.0.read_ok().get(name).map(|entry| (entry.host.clone(), entry.generation))
     }

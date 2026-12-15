@@ -199,9 +199,6 @@ func TestBidirectionalIDs(t *testing.T) {
 	go p.Run(context.Background())
 	defer p.Close()
 
-	// Fire several interleaved round trips; every response must resolve to its
-	// own request despite both sides using their own id sequences (both start
-	// at 1).
 	const n = 12
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
@@ -246,7 +243,6 @@ func TestLargeFrame(t *testing.T) {
 func TestOversizeFrameRejected(t *testing.T) {
 	ts := startTestServer(t, runEchoHandlers)
 
-	// Authenticate on the raw connection so a malformed frame can be crafted.
 	conn, err := net.Dial("tcp", ts.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +305,6 @@ func TestCallCancellation(t *testing.T) {
 		t.Fatal("handler never started")
 	}
 
-	// The peer remains fully usable after a canceled call.
 	var s string
 	if err := p.Call(context.Background(), "echo", "still-alive", &s); err != nil {
 		t.Fatalf("echo after cancel: %v", err)
@@ -341,7 +336,7 @@ func TestShutdownCancelsHandlersAndCalls(t *testing.T) {
 		t.Fatal("handler never started")
 	}
 
-	ts.cancel() // server shutdown
+	ts.cancel()
 
 	select {
 	case <-handlerDone:
@@ -383,24 +378,20 @@ func TestAuthRejection(t *testing.T) {
 		return err
 	}
 
-	// Wrong secret must be closed without an ack.
 	wrong := ts.secret
 	wrong[0] ^= 0xff
 	if err := rawDial(append([]byte{authControl}, wrong[:]...)); err == nil {
 		t.Fatal("connection with wrong secret was accepted")
 	}
 
-	// Unknown mode byte must be closed.
 	if err := rawDial([]byte{0x7f}); err == nil {
 		t.Fatal("unknown auth mode was accepted")
 	}
 
-	// A valid control session must still be possible afterwards.
 	p := dialControl(t, ts)
 	go p.Run(context.Background())
 	defer p.Close()
 
-	// A second control session must be rejected even with the correct secret.
 	if err := rawDial(append([]byte{authControl}, ts.secret[:]...)); err == nil {
 		t.Fatal("second control session was accepted")
 	}
@@ -441,8 +432,6 @@ func TestServeCancelInterruptsIdleAccept(t *testing.T) {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- Serve(ctx, ln, secret, nil, nil) }()
 
-	// Cancel before any control connection authenticates: Serve is blocked in
-	// Accept and must still return promptly, closing the listener.
 	cancel()
 	select {
 	case err := <-serveErr:
@@ -453,7 +442,6 @@ func TestServeCancelInterruptsIdleAccept(t *testing.T) {
 		t.Fatal("serve did not return after context cancellation")
 	}
 
-	// The listener must be closed so a fresh daemon can rebind.
 	if _, err := net.Dial("tcp", ln.Addr().String()); err == nil {
 		t.Fatal("listener still accepting connections after cancel")
 	}

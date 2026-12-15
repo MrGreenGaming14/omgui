@@ -16,7 +16,6 @@ export function useLayout() {
       } catch {
         loaded = defaultLayout();
       }
-      // A profile applied before the disk read finished wins.
       if (cancelled || sent.current) return;
       sent.current = loaded;
       setSnapshot(current => current ?? {layout: loaded, dirty: false});
@@ -27,7 +26,6 @@ export function useLayout() {
   useLayoutEffect(() => {
     if (!layout || layout === sent.current) return;
     sent.current = layout;
-    // Queue at commit: the host serializes writes and drains them on quit.
     void window.omgui.saveLayout(layout).catch(error => {
       if (sent.current === layout) console.warn('Could not save the pane layout.', error);
     });

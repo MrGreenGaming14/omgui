@@ -1,4 +1,3 @@
-//! Background launches share one recovery budget. Interactive sessions and sends do not use it.
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use omgui_core::NodeId;
@@ -81,7 +80,6 @@ impl Queue {
 
     pub(crate) fn has_task_room(&self, need: u64) -> bool {
         let Some(budget) = self.task_reading() else { return true; };
-        // If even an empty cgroup couldn't fit this reservation, defer to the kernel cap.
         let Some(remaining) = need.checked_add(TASK_HEADROOM).and_then(|required| budget.limit.checked_sub(required)) else {
             return true;
         };
@@ -160,8 +158,6 @@ impl Queue {
     }
 }
 
-/// Retry independently eligible work in queue order. An unrelated paused run, capacity limit,
-/// or discovery probe must not starve the other launch types.
 pub(crate) fn drive(app: &mut Runtime) -> Effects {
     if app.state.admission.driving || app.state.admission.entries.is_empty() { return Effects::none(); }
     app.state.admission.driving = true;
@@ -190,7 +186,6 @@ pub(crate) fn drive(app: &mut Runtime) -> Effects {
                 effects.push(effect);
             }
         }
-        // An attempt can remove other queued entries (e.g. a failed Jam run).
         index = index.min(app.state.admission.entries.len());
     }
     app.state.admission.driving = false;

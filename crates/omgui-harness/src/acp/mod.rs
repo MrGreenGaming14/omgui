@@ -22,7 +22,6 @@ use tokio::process::Command;
 
 pub const HARNESS: &str = "acp";
 const PROTOCOL_VERSION: u64 = 1;
-/// The ACP mode that asks before acting; a delegated child runs in it so its permission requests reach the user.
 const ASK_MODE: &str = "default";
 
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
@@ -98,11 +97,8 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
         let label = if agy { "Antigravity" } else { "ACP" };
         let boot = async {
             if read_only {
-                // Persist the ceiling before a native id can make the journal resumable.
                 e.with(|m, w| w.set(m.root(), attr::DELEGATED_ACCESS, AccessLevel::ReadOnly.as_str()))?;
             }
-            // A delegated child never gets to write through this client or run its terminals; agy writes nothing
-            // through ACP itself, so this mostly denies a misbehaving or malicious agent.
             let capabilities = if config.delegated_access.is_some() {
                 json!({ "fs": { "readTextFile": !read_only, "writeTextFile": false }, "terminal": false })
             } else {
@@ -126,8 +122,6 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             }
             let info = &init["agentInfo"];
             let verified_policy = agy && config.delegated_access.is_some() && info["version"].as_str().is_some_and(antigravity::policy_verified);
-            // The app records the original grant. A child downgraded to Ask must
-            // not receive a session bearer that can delegate the higher grant.
             let downgraded = agy && config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !verified_policy;
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
@@ -176,7 +170,6 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
             };
             adopt(&e, config, &offered).await.map_err(|error| Error::new(error.code, format!("Could not start {label} (config): {}", error.msg)))?;
-            // Automatic approvals need a verified version, default mode and an established native session.
             if verified_policy {
                 e.with(|m, _| {
                     if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
@@ -234,7 +227,6 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         if config.mode != Some(omgui_core::SessionMode::Plan)
             && let Some(approval) = approval.filter(|mode| m.modes.iter().any(|offered| offered == mode))
         {
-            // Only launch settings may raise the ceiling. Publish it only once setup succeeds.
             m.caller_mode = Some(approval.to_owned());
             return Ok((Some(Some(approval.to_owned())), true));
         }
@@ -265,7 +257,6 @@ async fn switch_mode(e: &Engine<AcpMapper>, target: &str) -> Result<()> {
     })
 }
 
-/// Client-side actions a delegated child may never take, whatever it asks for.
 fn client_action_refused(method: &str) -> bool {
     method == "fs/write_text_file" || method.starts_with("terminal/")
 }
@@ -290,7 +281,6 @@ async fn set_config_option(e: &Engine<AcpMapper>, category: &str, wanted: &str) 
         Ok((value, params))
     })?;
     if let Some(params) = params {
-        // The engine hands the reply to the mapper (which stores its `configOptions`) before `request` returns.
         e.request("session/set_config_option", params).await?;
     }
     let current = e.with(|m, _| Ok(select_option(&m.config_options, category).and_then(|option| option["currentValue"].as_str().map(str::to_owned))))?;
@@ -301,8 +291,6 @@ async fn set_config_option(e: &Engine<AcpMapper>, category: &str, wanted: &str) 
     fail(Errc::Protocol, format!("the agent didn't apply {label} {wanted}{still}"))
 }
 
-/// Maps a requested value onto one of the option's choices: an exact `value`, else the unique choice whose
-/// `value` or `name` matches once case and punctuation are normalized (`gemini-3.8-flash` finds `Gemini 3.8 Flash`).
 fn resolve_choice(option: &Json, label: &str, wanted: &str) -> Result<String> {
     let choices: Vec<(&str, &str)> = select_values(option).filter_map(|choice| {
         let value = choice["value"].as_str()?;
@@ -491,7 +479,6 @@ fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
     }
     blocks
 }
-
 
 #[cfg(test)]
 mod mcp_tests;

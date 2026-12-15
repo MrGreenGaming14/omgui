@@ -7,7 +7,6 @@ type Invocations = AsyncApi & {
   sessionChangesSnapshot(): Promise<SessionChangesMessage>;
 };
 
-/** Infer the result from the request channel, never from the handler. */
 export type DesktopHandle = <Name extends keyof Invocations, Args extends unknown[]>(
   request: Request<Args, Name>,
   run: (window: BrowserWindow, ...args: Args) => ReturnType<Invocations[NoInfer<Name>]>,

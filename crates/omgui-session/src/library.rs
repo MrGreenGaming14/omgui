@@ -27,7 +27,6 @@ pub struct Live {
 }
 
 impl Live {
-    /// Return a launchable snapshot after durably migrating any adapter-specific fork lineage.
     pub fn restore_fork_lineage(&self, adapter: &dyn Adapter) -> Result<Dom> {
         let _guard = self.rewind.locked();
         let dom = self.writer.with_dom(Dom::clone);
@@ -38,7 +37,6 @@ impl Live {
         } else if dom.root().is_none_or(|root| root.attr(attr::PARENT_SESSION).is_none()) {
             return Ok(dom);
         }
-        // A previous migration may have committed its batch before its sync failed.
         self.journal.sync()?;
         Ok(self.writer.with_dom(Dom::clone))
     }
@@ -68,7 +66,6 @@ impl Creating {
     pub fn sync(&self) -> Result<()> { self.staged.journal().sync() }
 }
 
-/// Reserves a particular writer for shutdown without closing it to final patches.
 pub struct Closing {
     library: Arc<Library>,
     writer: Arc<SessionWriter>,
@@ -183,7 +180,6 @@ impl Library {
     }
 
     fn writer(&self, id: &str, journal: Arc<Journal>, dom: Dom) -> SessionWriter {
-        // The catalog refreshes title and sequence separately from history.
         SessionWriter::new(WriterConfig {
             session: id.into(),
             owner: self.local,
@@ -219,13 +215,10 @@ impl Library {
         self.live.locked().get(id).filter(|entry| !entry.closing).map(|entry| entry.live.clone())
     }
 
-    /// Read a session in this local library without opening it for writing.
-    /// Closing writers still own the canonical state until their last commit.
     pub fn live_for_read(&self, id: &str) -> Option<Live> {
         self.live.locked().get(id).map(|entry| entry.live.clone())
     }
 
-    /// Project only local journal state. A current live reader borrows the writer's DOM.
     pub fn activity_timeline(&self, id: &str, after: Option<u64>) -> Result<TimelineUpdate> {
         let read_live = |live: Live| live.writer.with_dom(|dom| -> Result<_> {
             let current = dom.seq();
@@ -280,7 +273,6 @@ impl Library {
     }
 
     fn finish_close(&self, entries: &mut BTreeMap<SessionId, Entry>, id: &str, delete: bool) -> Result<bool> {
-        // Keep the name reserved through journal close and deletion.
         let entry = entries.remove(id);
         if let Some(entry) = &entry {
             entry.live.writer.close();
@@ -320,8 +312,6 @@ impl Library {
 
     fn cache_saved(&self, id: &str, fingerprint: JournalFingerprint, dom: Dom) -> Arc<Dom> {
         let dom = Arc::new(dom);
-        // Key by the fingerprint sampled before reading. If a writer changed
-        // the journal concurrently, the next lookup must refresh this view.
         let mut cache = self.cache.locked();
         cache.retain(|(cached, _, _)| cached != id);
         cache.push_front((id.to_owned(), fingerprint, Arc::clone(&dom)));
@@ -347,7 +337,6 @@ impl Library {
         for listing in self.store.list()? {
             match listing {
                 Listing::Session(info) => {
-                    // Both groups are ID-sorted; a copied journal can repeat the preceding saved ID.
                     if ids.last() != Some(&info.id) && ids[..live].binary_search(&info.id).is_err() { ids.push(info.id); }
                 }
                 Listing::Unreadable { id, error } => tracing::warn!(session = %id, %error, "skipping an unreadable session journal"),

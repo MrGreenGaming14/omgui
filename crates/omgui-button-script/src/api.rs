@@ -1,5 +1,3 @@
-//! Public contracts and the Rhai action-collection engine (#488).
-
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -13,13 +11,10 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
 
 use crate::steps::{is_nested_button, parse_step, resolve_script_file};
 
-/// The maximum number of actions a single run may collect (#488).
 pub const MAX_ACTIONS: usize = 64;
 
-/// A single collected action, in the order it was produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Run a palette command, e.g. `session.new`.
     Command(String),
     Prompt(String),
     Insert(String),
@@ -35,7 +30,6 @@ pub enum Action {
 }
 
 impl Action {
-    /// The wire kind for the Electron host (`lowerCamelCase`).
     pub fn kind(&self) -> &'static str {
         match self {
             Action::Command(_) => "command",
@@ -55,8 +49,6 @@ impl Action {
 }
 
 impl Serialize for Action {
-    /// `{kind, value}` for unary actions and commands, `{kind: "set", key, value}`
-    /// otherwise. This is the shared button-action tuple both frontends consume.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let Action::Set(key, value) = self {
             let mut action = serializer.serialize_struct("ButtonAction", 3)?;
@@ -86,7 +78,6 @@ impl Serialize for Action {
     }
 }
 
-/// Rhai functions and step prefixes that map to a single-text action.
 pub const UNARY_ACTIONS: &[(&str, fn(String) -> Action)] = &[
     ("prompt", Action::Prompt),
     ("insert", Action::Insert),
@@ -100,35 +91,27 @@ pub const UNARY_ACTIONS: &[(&str, fn(String) -> Action)] = &[
     ("copy", Action::Copy),
 ];
 
-/// A compiled button program: pre-parsed steps or a Rhai script with its approval digest (#490).
 #[derive(Clone, Debug)]
 pub enum Program {
     Steps { actions: Vec<Action>, digest: String },
     Script { ast: rhai::AST, digest: String },
 }
 
-/// The read-only execution context exposed to scripts as the `ctx` object.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Context {
-    /// The active session id, or none.
     #[serde(default)]
     pub session: Option<String>,
-    /// Whether the active session is busy.
     pub busy: bool,
-    /// The active project id, or none.
     #[serde(default)]
     pub project: Option<String>,
     pub cwd: String,
     pub profile: String,
     pub theme: String,
-    /// The ids of the tiles shown in the layout.
     pub tiles: Vec<String>,
-    /// The composer text.
     pub draft: String,
 }
 
-/// Compiles one of `steps`/`script`/`file` (regular file under `profile_dir/scripts/`, no symlinks) into a [`Program`] (#488, #490).
 pub fn compile(button: &Button, profile_dir: &Path) -> Result<Program, String> {
     let has_steps = !button.steps.is_empty();
     let script = button.script.as_deref().unwrap_or("");
@@ -163,20 +146,12 @@ pub fn compile(button: &Button, profile_dir: &Path) -> Result<Program, String> {
 }
 
 impl Program {
-    /// The canonical SHA-256 hex digest of the exact source this program was
-    /// compiled from (#490): the format/version tag, mode, button id, and
-    /// source parts in order.
     pub fn digest(&self) -> &str {
         match self {
             Program::Steps { digest, .. } | Program::Script { digest, .. } => digest,
         }
     }
 
-    /// Collects the actions for one run against `ctx`.
-    ///
-    /// A run is all-or-nothing: if a script is rejected (nested button
-    /// reference, action-cap overflow, ctx access violation, any error),
-    /// no actions are returned and the error is `Err`.
     pub fn actions(&self, ctx: Context) -> Result<Vec<Action>, String> {
         match self {
             Program::Steps { actions, .. } => {
@@ -194,22 +169,16 @@ impl Program {
         }
     }
 }
-/// Format/version tag for the canonical approval-digest encoding (#490).
 const DIGEST_DOMAIN: &[u8] = b"omp-gui:script:v1";
 
-// Stable on-disk approval encoding; do not change discriminants.
 #[repr(u8)]
 enum DigestMode { Steps = 0, Inline = 1, File = 2, Tile = 3 }
 
-/// Canonical SHA-256 hex digest of a tile: its definition (as TOML) and script source,
-/// so approvals lapse when either the script or its declared capabilities change.
 pub fn tile_digest(def: &TileDef, source: &[u8]) -> String {
-    // Validated defs always encode; Debug is a deterministic fallback for anything else.
     let canonical = toml::to_string(def).unwrap_or_else(|_| format!("{def:?}"));
     digest(DigestMode::Tile, &def.id, [canonical.as_bytes(), source].into_iter())
 }
 
-/// Canonical SHA-256 hex digest of a button's compiled source (#490).
 fn digest<'a>(mode: DigestMode, id: &str, parts: impl ExactSizeIterator<Item = &'a [u8]>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(DIGEST_DOMAIN);
@@ -241,13 +210,11 @@ fn compile_script(src: &str) -> Result<rhai::AST, String> {
     engine.compile(src).map_err(fmt_parse)
 }
 
-/// Formats a Rhai runtime error, appending the line when available.
 fn fmt_eval(e: &mut EvalAltResult) -> String {
     let position = e.take_position();
     with_line(e, position)
 }
 
-/// Formats a Rhai parse error, appending the line when available.
 fn fmt_parse(e: rhai::ParseError) -> String {
     with_line(e.err_type(), e.position())
 }
@@ -259,7 +226,6 @@ fn with_line(message: impl std::fmt::Display, position: Position) -> String {
     }
 }
 
-/// Rejections survive a Rhai `catch`, including overflow in `print`.
 #[derive(Clone)]
 struct Collector(Rc<RefCell<Result<Vec<Action>, &'static str>>>);
 
@@ -300,7 +266,6 @@ fn runtime_error(reason: &str) -> Box<EvalAltResult> {
 }
 
 fn register_context(engine: &mut Engine) {
-    // A constant Rhai map still permits inserting missing keys.
     engine.register_type::<Context>();
     engine.register_get("session", |c: &mut Context| c.session.clone().map_or(Dynamic::UNIT, Dynamic::from));
     engine.register_get("project", |c: &mut Context| c.project.clone().map_or(Dynamic::UNIT, Dynamic::from));
@@ -314,7 +279,6 @@ fn register_context(engine: &mut Engine) {
     engine.register_get("draft", |c: &mut Context| c.draft.clone());
 }
 
-/// Builds a configured engine with the typed action API registered (#488).
 fn base_engine(collector: Collector) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(200_000);
@@ -338,7 +302,6 @@ fn base_engine(collector: Collector) -> Engine {
         c.push(|| Action::Set(key.to_string(), value.to_string()))
     });
 
-    // `print` maps to `notify`; `debug` is silenced (no direct I/O).
     engine.on_print(move |s: &str| {
         let _ = collector.push(|| Action::Notify(s.to_string()));
     });

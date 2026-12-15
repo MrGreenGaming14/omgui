@@ -57,7 +57,6 @@ type Waiters = HashMap<Arc<[String]>, watch::Sender<()>>;
 
 #[derive(Clone, Debug)]
 pub struct WaitEvents {
-    // Drop the receiver before checking whether this was the last listener.
     pub(super) receiver: watch::Receiver<()>,
     _registration: Registration,
 }
@@ -104,8 +103,6 @@ impl State {
 
     pub(super) fn notify(&mut self) { self.wake(None); }
 
-    // Lifecycle and lineage changes can invalidate a whole subtree. Input on an
-    // already-live child only matters to requests that named that descendant.
     pub(super) fn wake(&mut self, child: Option<&str>) {
         let Some(waiters) = &self.waiters else { return; };
         for (ids, events) in waiters.locked().iter() {
@@ -200,8 +197,6 @@ pub(crate) fn with_local_dom<T>(app: &Runtime, id: &str, read: impl FnOnce(&Dom)
 
 impl Descendant {
     fn with_transcript<T>(&self, app: &Runtime, read: impl FnOnce(&Dom) -> T) -> Option<T> {
-        // A parent job can outlive a failed launch, deleted journal or copied transcript.
-        // Require the child record to point back to the same app-created delegation.
         with_local_dom(app, &self.id, |dom| {
             let root = dom.root()?;
             (self.call.is_some() && root.int_attr(attr::PARENT_CALL) == self.call
@@ -313,7 +308,6 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, operation: &Operation, acc
         Operation::Send(args) => send_prompt(app, caller, find(&args.id)?, args, access),
         Operation::Wait(ids) => {
             let states = ids.iter().map(|id| find(id).map(|child| child.info(app))).collect::<Result<Vec<_>, _>>()?;
-            // Snapshot and registration are atomic. Only a surviving caller formats the reply.
             let events = states.iter().all(|state| state["status"] == "working")
                 .then(|| app.state.interop.session_tools.subscribe(ids));
             Ok((Answer::Wait(states, events), Effects::none()))

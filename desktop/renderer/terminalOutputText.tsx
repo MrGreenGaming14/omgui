@@ -2,7 +2,6 @@ import {Fragment, type ReactNode} from 'react';
 import {Text} from '@astryxdesign/core/Text';
 import {type TerminalOutput, terminalEmphasis} from './terminalPalette';
 
-/** Render a visible-text slice, retaining SGR state established before its start. */
 export function paintTerminalRange({text, spans}: TerminalOutput, start = 0, end = text.length): ReactNode {
   if (!spans || start >= end) return text.slice(start, end);
   let first = 0;

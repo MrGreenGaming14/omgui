@@ -1,33 +1,11 @@
-//! Animation engine: the `p:timing` tree → click steps ([`AnimationStep`]) and per-shape /
-//! per-paragraph [`ShapeState`]s at any instant, plus `p:transition` → [`Transition`].
-//!
-//! Behaviours are evaluated generically (so presets come out right from the file's own
-//! keyframes and formulas): `set`/`anim` on `style.visibility`, `style.opacity`, `ppt_x`,
-//! `ppt_y`, `ppt_w`, `ppt_h`, `r`/`style.rotation`; `animEffect` `fade`, `wipe(dir)` (a
-//! [`Reveal`]) and `barn(…)` (split, drawn as a one-axis scale from the centre); `animScale`;
-//! `animRot`; `animMotion` (path walked at constant speed). Colour, font and other attribute
-//! changes, the remaining `animEffect` filters (blinds, dissolve, wheel, …), media and OLE verbs
-//! are reported as ` (not animated)`; their visibility changes still apply. Time runs linearly:
-//! `accel`/`decel` easing is ignored. `repeatCount` and `autoRev` are honoured; an indefinite
-//! repeat counts one cycle toward the step's duration.
-//!
-//! A click par starts on its first definite start condition (PowerPoint writes
-//! `<p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0">` when the first effect is
-//! With/After Previous), so such a par is an automatic step. Trigger-driven effects
-//! (`interactiveSeq`) can't be fired in the viewer: their shapes stay in their unanimated state
-//! (entrances are not hidden) and each effect is listed as `… on click of <trigger> (not
-//! animated)` in the first step's summary, or as a notice when the slide has no click steps.
-
 use super::model::*;
 use crate::docs::{AnimationStep, Transition, TransitionKind};
 use std::collections::{HashMap, HashSet};
 
-/// A shape (`None`) or one of its paragraphs.
 type Key = (u32, Option<usize>);
 
 struct Item<'a> {
     begin: f32,
-    /// One cycle.
     dur: f32,
     repeat: f32,
     reverse: bool,
@@ -40,7 +18,6 @@ impl Item<'_> {
         self.dur * cycles * if self.reverse { 2.0 } else { 1.0 }
     }
 
-    /// Progress 0..=1 at local time `t` (ms since the step began), with repeat and auto-reverse.
     fn progress(&self, t: f32) -> f32 {
         let local = t - self.begin;
         if self.dur <= 0.0 {
@@ -104,7 +81,6 @@ struct Plan {
     duration: f32,
 }
 
-/// Geometry an animation needs about one shape.
 #[derive(Copy, Clone)]
 struct Geo {
     cx: f32,
@@ -113,12 +89,10 @@ struct Geo {
     h: f32,
 }
 
-/// A slide's animation, ready to answer step lists and frame states.
 pub(crate) struct SlideAnimation<'a> {
     effects: Vec<Effect<'a>>,
     plans: Vec<Plan>,
     hidden: HashSet<Key>,
-    /// Trigger-driven effects, described for the step list or notices.
     interactive: Vec<String>,
     names: HashMap<u32, &'a str>,
     paragraphs: HashMap<u32, usize>,
@@ -126,7 +100,6 @@ pub(crate) struct SlideAnimation<'a> {
     size: (f32, f32),
 }
 
-/// Shape and paragraph states at one instant.
 pub(crate) struct Frame {
     shapes: HashMap<u32, ShapeState>,
     paragraphs: HashMap<(u32, usize), ShapeState>,
@@ -137,7 +110,6 @@ impl Frame {
         self.shapes.get(&id).copied().unwrap_or_default()
     }
 
-    /// A built paragraph's state composed with its shape's; `None` when the paragraph isn't built separately.
     pub fn paragraph(&self, id: u32, index: usize) -> Option<ShapeState> {
         let p = self.paragraphs.get(&(id, index))?;
         let s = self.shape(id);
@@ -167,7 +139,6 @@ fn index_elements<'a>(elements: &'a [Element], anim: &mut SlideAnimation<'a>) {
     }
 }
 
-/// The first definite start delay; `None` when every condition waits indefinitely (a click).
 fn delay(c: &CommonTime) -> Option<f32> {
     if c.start.is_empty() {
         return Some(0.0);
@@ -230,7 +201,6 @@ impl<'a> Builder<'a> {
         self.effects.len() - 1
     }
 
-    /// Lays `node` out from `begin` (ms into the step); returns its end.
     fn walk(&mut self, node: &'a TimeNode, begin: f32, inherited: Option<f32>, effect: Option<usize>) -> f32 {
         match node {
             TimeNode::Par(Container { common, children }) | TimeNode::Excl(Container { common, children }) => {
@@ -330,7 +300,6 @@ impl<'a> SlideAnimation<'a> {
                 TimeNode::Par(c) | TimeNode::Excl(c) => (delay(&c.common).is_some(), delay(&c.common).unwrap_or(0.0)),
                 _ => (false, 0.0),
             };
-            // The click par's own delay is the wait before an automatic step.
             let end = match click {
                 TimeNode::Par(Container { children, .. }) | TimeNode::Excl(Container { children, .. }) => {
                     children.iter().fold(start, |end, child| end.max(builder.walk(child, start, None, None)))
@@ -341,7 +310,6 @@ impl<'a> SlideAnimation<'a> {
         }
         anim.effects = builder.effects;
         anim.effects.sort_by(|a, b| (a.step, a.begin).partial_cmp(&(b.step, b.begin)).unwrap_or(std::cmp::Ordering::Equal));
-        // Shapes whose first effect is an entrance start hidden.
         let mut seen = HashSet::new();
         let counts = anim.paragraphs.clone();
         let paragraphs = |id: u32| counts.get(&id).copied().unwrap_or(0);
@@ -373,7 +341,6 @@ impl<'a> SlideAnimation<'a> {
         steps
     }
 
-    /// Trigger-driven effects as notices, for slides with no click steps to list them under.
     pub fn notices(&self) -> Vec<String> {
         if self.plans.is_empty() { self.interactive.clone() } else { Vec::new() }
     }
@@ -406,7 +373,6 @@ impl<'a> SlideAnimation<'a> {
         }
     }
 
-    /// States after `step` complete click steps and `elapsed_ms` into the next one.
     pub fn frame(&self, step: usize, elapsed_ms: u32) -> Frame {
         let paragraphs = |id: u32| self.paragraphs.get(&id).copied().unwrap_or(0);
         let mut acc: HashMap<Key, Acc> = self.hidden.iter().map(|k| (*k, Acc { visible: false, ..Acc::default() })).collect();
@@ -510,7 +476,6 @@ impl<'a> SlideAnimation<'a> {
     }
 }
 
-/// Running state of one key while effects are applied in order.
 #[derive(Clone, Copy)]
 struct Acc {
     visible: bool,
@@ -577,7 +542,6 @@ impl Acc {
     }
 }
 
-/// `#ppt_x` etc.: the shape's centre and size as slide fractions.
 struct Vars {
     x: f32,
     y: f32,
@@ -615,8 +579,6 @@ fn value_of(v: &AnimValue, vars: &Vars, dollar: Option<f32>) -> Option<f32> {
     }
 }
 
-/// `tavLst` at progress `p`: linear (or discrete) between keyframes; a keyframe's `fmla` is
-/// evaluated with `$` = the interpolated value.
 fn keyframe_value<'v>(keys: &'v [Keyframe], p: f32, discrete: bool, vars: &Vars) -> (Option<f32>, Option<&'v str>) {
     let n = keys.len();
     let time = |i: usize| keys[i].time.unwrap_or(if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 });
@@ -644,9 +606,8 @@ fn keyframe_value<'v>(keys: &'v [Keyframe], p: f32, discrete: bool, vars: &Vars)
     (value, text)
 }
 
-/// Point at fraction `p` of the path's length, in slide fractions relative to the shape.
 fn path_point(path: &[MotionSegment], p: f32) -> (f32, f32) {
-    let mut points: Vec<((f32, f32), bool)> = Vec::new(); // (point, drawn-to)
+    let mut points: Vec<((f32, f32), bool)> = Vec::new();
     let mut cur = (0.0, 0.0);
     let mut start = cur;
     for seg in path {
@@ -697,13 +658,9 @@ fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
 }
 
-/// Longest formula evaluated; real presets are a few dozen bytes.
 const MAX_FORMULA_LEN: usize = 4096;
-/// Deepest nesting of unary operators, powers and parentheses evaluated.
 const MAX_FORMULA_DEPTH: u32 = 64;
 
-/// Evaluates an animation formula (`0-#ppt_w/2`, `#ppt_x+sin(pi*$)*0.1`, …); `None` if it isn't
-/// one, or is longer than [`MAX_FORMULA_LEN`] or nested deeper than [`MAX_FORMULA_DEPTH`].
 fn eval(src: &str, vars: &Vars, dollar: Option<f32>) -> Option<f32> {
     if src.len() > MAX_FORMULA_LEN {
         return None;
@@ -780,7 +737,6 @@ impl Expr<'_> {
         Some(base.powf(exp?))
     }
 
-    /// Parentheses and function arguments recurse through here; prefix signs do too.
     fn unary(&mut self) -> Option<f32> {
         if self.depth >= MAX_FORMULA_DEPTH {
             return None;
@@ -874,7 +830,6 @@ impl Expr<'_> {
                     ("sin", _) => a.sin(),
                     ("sqrt", _) => a.sqrt(),
                     ("tan", _) => a.tan(),
-                    // `rand(x)`: deterministic midpoint so frames are reproducible.
                     ("rand", _) => a / 2.0,
                     ("max", Some(b)) => a.max(*b),
                     ("min", Some(b)) => a.min(*b),
@@ -985,7 +940,6 @@ fn preset_name(class: PresetClass, id: Option<u32>) -> &'static str {
     }
 }
 
-/// `p:transition` → the viewer's [`Transition`], plus a note when the effect is shown as another kind.
 pub(crate) fn transition(t: &SlideTransition) -> (Transition, Option<String>) {
     let effect = t.effect.as_deref();
     let (kind, exact) = match effect {

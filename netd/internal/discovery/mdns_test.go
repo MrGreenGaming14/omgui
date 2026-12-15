@@ -49,25 +49,21 @@ func TestMDNSAnnounceAndParseWithoutMulticast(t *testing.T) {
 		t.Fatalf("addresses = %v, want %v", peer.Addresses, want)
 	}
 
-	// Self messages must be filtered.
 	if _, ok := parseEntry(entry, nodeHex); ok {
 		t.Fatal("expected self entry to be filtered")
 	}
 
-	// Zero port entries are rejected.
 	entry.Port = 0
 	if _, ok := parseEntry(entry, ""); ok {
 		t.Fatal("expected zero-port entry to be rejected")
 	}
 
-	// Missing node TXT is rejected.
 	entry.Port = 31415
 	entry.Text = []string{"name=someone"}
 	if _, ok := parseEntry(entry, ""); ok {
 		t.Fatal("expected entry without node key to be rejected")
 	}
 
-	// Foreign service types are rejected.
 	other := zeroconf.NewServiceEntry(instance, "_nope._udp", mDNSDomain)
 	other.Port = 31415
 	if _, ok := parseEntry(other, ""); ok {
