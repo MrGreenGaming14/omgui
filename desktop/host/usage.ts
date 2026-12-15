@@ -38,6 +38,16 @@ export function registerUsage(handle: DesktopHandle, native: UsageNative, dataDi
           reportError: 'Could not read usage.',
         };
       }
+      if (mode === 'history' && report.reportError) {
+        const fresh = report.providers;
+        const previous = state.report?.providers ?? [];
+        report = {
+          ...report,
+          providers: fresh.length === 0 ? previous : [
+            ...previous.filter(old => !fresh.some(provider => provider.id === old.id)), ...fresh,
+          ],
+        };
+      }
       if (mode === 'live') {
         const tickets = new Map<string, {target: string; expiresAt: number}>();
         for (const provider of report.providers) for (const account of provider.accounts) {
