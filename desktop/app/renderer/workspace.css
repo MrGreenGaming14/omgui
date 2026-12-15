@@ -420,6 +420,14 @@ body,
 }
 
 @container chat-content (height < 16rem) {
+  .composer-toolbar {
+    padding-inline: var(--spacing-1);
+  }
+
+  .composer-area {
+    padding-block-end: var(--spacing-1);
+  }
+
   .chat-layout > :has(> .astryx-chat-message-list),
   .chat-layout .astryx-chat-message-list > :first-child {
     padding-block-end: var(--spacing-1);

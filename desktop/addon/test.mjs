@@ -7,7 +7,7 @@ import {dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {feedbackTurn, interruptTurn, orchard, protocolLog} from '../smoke/smoke-codex.mjs';
+import {feedbackTurn, interruptTurn, orchard, protocolLog} from '../../tooling/driver/fixtures/codex.mjs';
 
 const addon = new URL('../native/omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
@@ -118,7 +118,7 @@ test('harness retry honors executable edits and resets after the runtime is load
   const home = join(root, 'home');
   await Promise.all(['bin', 'data', 'home', 'orchard', 'station'].map(name => mkdir(join(root, name))));
   const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke/smoke-codex.mjs', import.meta.url));
+  const fixture = fileURLToPath(new URL('../../tooling/driver/fixtures/codex.mjs', import.meta.url));
   const shim = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`;
   const override = join(root, 'codex-override');
   const missing = join(root, 'missing-configured-codex');
@@ -310,7 +310,7 @@ test('sent PNGs are inspectable in order without a reply, including after restar
   const home = join(root, 'home');
   await Promise.all(['bin', 'home', 'orchard', 'station'].map(name => mkdir(join(root, name))));
   const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke/smoke-codex.mjs', import.meta.url));
+  const fixture = fileURLToPath(new URL('../../tooling/driver/fixtures/codex.mjs', import.meta.url));
   await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
 
   const red = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
@@ -427,7 +427,7 @@ test('a harness exit rejects pending messages and requires reconnect before send
   const bin = join(root, 'bin');
   await Promise.all([mkdir(data), mkdir(home), mkdir(bin), mkdir(join(root, 'station'))]);
   const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke/smoke-codex.mjs', import.meta.url));
+  const fixture = fileURLToPath(new URL('../../tooling/driver/fixtures/codex.mjs', import.meta.url));
   await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
   await Promise.all(['read-timetable', 'retry-provider'].map(name => writeFile(join(root, name), '')));
   const options = {
@@ -1000,7 +1000,7 @@ test('general file attachments stage privately, keep PNG attachments separate, p
   await Promise.all([mkdir(bin), mkdir(data), mkdir(home), mkdir(workspace)]);
   await cp(journals, join(data, 'sessions'), {recursive: true});
   const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  const fixture = fileURLToPath(new URL('../smoke/smoke-codex.mjs', import.meta.url));
+  const fixture = fileURLToPath(new URL('../../tooling/driver/fixtures/codex.mjs', import.meta.url));
   await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
   await writeFile(join(workspace, 'notes.txt'), 'project file must not be overwritten');
 

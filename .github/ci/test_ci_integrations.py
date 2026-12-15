@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ci_classification as classification
 import ci_electron as electron
 import ci_integrations as ci
 
@@ -24,8 +25,8 @@ class ElectronSelection(unittest.TestCase):
 
     def test_desktop_only_keeps_unit_checks_without_the_addon(self):
         paths = ['desktop/features/theme/renderer/theme.css', 'desktop/app/shared/bridge.ts',
-                 'desktop/app/shared/ipc.ts', 'desktop/smoke/smoke.mjs',
-                 'desktop/features/composer/smoke/composer-smoke.mjs', 'desktop/build/build.mjs',
+                 'desktop/app/shared/ipc.ts',
+                 'desktop/features/composer/verify/composer.mjs', 'desktop/build/build.mjs',
                  'desktop/ui/LICENSE-lucide', 'desktop/build/dev.mjs']
         jobs, _, _, native = scope(paths, ci.inventory(), 'pull_request', '', 'select')
         self.assertEqual(jobs, {'electron'})
@@ -33,8 +34,8 @@ class ElectronSelection(unittest.TestCase):
             self.assertEqual(native.command(platform, 'select'), 'none')
 
     def test_shared_fixtures_run_every_reader(self):
-        for path in ('desktop/features/images/smoke/image-smoke.mjs', 'desktop/smoke/chat-smoke-fixture.mjs',
-                     'desktop/smoke/smoke-codex.mjs'):
+        for path in ('desktop/features/images/verify/image.mjs', 'tooling/driver/fixtures/chat.mjs',
+                     'tooling/driver/fixtures/codex.mjs'):
             self.assertEqual(set(self.select(path).command('linux', 'select').split()),
                              {'addon/test.mjs', 'features/images/native/local-image.test.mjs',
                               'features/projects/native/project-root.test.mjs'})
@@ -105,7 +106,7 @@ class ElectronSelection(unittest.TestCase):
 
     def test_unregistered_test_or_stale_input_disables_narrowing(self):
         for inputs in (electron.INPUTS | {'desktop/features/notes/native/unknown.test.mjs': ()},
-                       electron.INPUTS | {'desktop/addon/test.mjs': ('desktop/smoke/missing-fixture.mjs',)}):
+                       electron.INPUTS | {'desktop/addon/test.mjs': ('tooling/driver/fixtures/missing.mjs',)}):
             with patch.object(electron, 'INPUTS', inputs):
                 self.assertEqual(self.select('desktop/features/theme/renderer/theme.css').command('linux', 'select'), 'full')
 
@@ -128,9 +129,77 @@ class ElectronSelection(unittest.TestCase):
             self.assertEqual(set(self.select(*order).command('windows', 'select').split()), shared_tests)
             for shared in ('desktop/package-lock.json', 'desktop/addon/build.mjs',
                            'desktop/features/notes/native/new.test.mjs', 'desktop/addon/src/runtime.rs',
-                           'crates/omgui-settings/src/lib.rs', '.github/ci/ci_electron.py', '.github/workflows/ci.yml'):
+                           'crates/omgui-settings/src/lib.rs', '.github/workflows/ci.yml'):
                 with self.subTest(shared=shared):
                     self.assertEqual(self.select(*order, shared).command('linux', 'select'), 'full')
+
+    def test_tooling_and_selection_changes_need_no_product_builds(self):
+        paths = ['tooling/cli/index.ts', 'tooling/verification/catalog.ts', 'tooling/lint/imports.ts',
+                 'tooling/driver/control.mjs', '.github/ci/ci_electron.py', '.github/ci/ci-scope.py',
+                 '.github/ci/ci_integrations.py', '.github/ci/test_ci_integrations.py']
+        jobs, _, _, native = scope(paths, ci.inventory(), 'pull_request', '', 'select')
+        self.assertFalse(jobs)
+        self.assertEqual(electron.matrix(paths, native, 'select', 'base'), [])
+        mixed = paths + ['desktop/features/notes/native/notes.test.mjs']
+        self.assertEqual(self.select(*mixed).command('linux', 'select'), 'features/notes/native/notes.test.mjs')
+
+    def test_tooling_dependencies_do_not_hide_product_changes(self):
+        package = 'desktop/package.json'
+        lock = 'desktop/package-lock.json'
+        old = {'devDependencies': {'electron': '1'}}
+        new = {'devDependencies': {'electron': '1', 'parser': '2'}}
+        def manifests(root, parser):
+            return {package: root | {'scripts': {'lint': 'check'}},
+                    lock: {'lockfileVersion': 3, 'packages': {'': root, **parser}}}
+        before = manifests(old, {})
+        after = manifests(new, {'node_modules/parser': {'dev': True}})
+        lean = driver['tooling_change']
+        self.assertTrue(lean(before, after))
+        self.assertFalse(lean(before, manifests(new, {'node_modules/parser': {'dev': False}})))
+        self.assertFalse(lean(before, manifests(new, {'node_modules/parser': {'dev': True, 'hasInstallScript': True}})))
+        for change in [{'dependencies': {'react': '2'}}, {'devDependencies': {'electron': '2'}},
+                       {'scripts': {'postinstall': 'install'}}]:
+            self.assertFalse(lean(before, after | {package: after[package] | change}))
+        self.assertFalse(lean(after, before))
+
+    def test_desktop_matrix_only_provisions_consumed_artifacts(self):
+        def plan(*paths):
+            jobs, _, _, native = scope(paths, ci.inventory(), 'pull_request', '', 'select')
+            self.assertNotIn('rust', jobs)
+            return {row['platform']: row for row in electron.matrix(paths, native, 'select', 'base')}
+
+        css = 'desktop/features/theme/renderer/theme.css'
+        unit = 'desktop/app/host/appIdentity.test.ts'
+        native = 'desktop/features/voice/native/voice.test.mjs'
+        rows = plan(css)
+        self.assertEqual(set(rows), {'linux'})
+        self.assertTrue(rows['linux']['bundle'])
+        self.assertFalse(any(rows['linux'][key] for key in ('addon', 'smoke', 'units', 'typecheck')))
+        rows = plan(unit)
+        self.assertEqual(set(rows), set(electron.PLATFORMS))
+        self.assertTrue(rows['linux']['typecheck'])
+        for row in rows.values():
+            self.assertTrue(row['units'] and row['base'])
+            self.assertFalse(row['bundle'] or row['addon'])
+        rows = plan(native)
+        self.assertEqual(set(rows), {'linux'})
+        self.assertTrue(rows['linux']['addon'])
+        self.assertFalse(rows['linux']['bundle'] or rows['linux']['units'] or rows['linux']['smoke'])
+        for row in plan('desktop/addon/test.mjs').values():
+            self.assertEqual(row['native'], 'addon/test.mjs')
+            self.assertFalse(row['bundle'])
+        rows = plan('desktop/features/usage/verify/quota.runtime.mjs')
+        self.assertEqual(rows, plan('tooling/driver/fixtures/seed.mjs'))
+        self.assertEqual(set(rows), {'linux'})
+        self.assertTrue(all(rows['linux'][key] for key in ('bundle', 'addon', 'smoke')))
+        self.assertEqual(rows['linux']['native'], 'none')
+        self.assertEqual(plan(unit, css, native), plan(native, css, unit))
+        rows = plan('desktop/features/diff/host/projectDiff.ts')
+        self.assertTrue(rows['linux']['bundle'])
+        self.assertFalse(rows['windows']['bundle'])
+        for row in rows.values():
+            self.assertTrue(row['units'] and row['addon'])
+            self.assertEqual(row['native'], 'features/diff/native/project-diff.test.mjs')
 
     def test_main_manual_full_and_uncertain_comparisons_force_electron(self):
         for paths, event, ref, mode in [
@@ -141,15 +210,59 @@ class ElectronSelection(unittest.TestCase):
         ]:
             with self.subTest(event=event, mode=mode):
                 jobs, _, _, native = scope(paths, ci.inventory(), event, ref, mode)
-                self.assertIn('electron', jobs)
-                for platform in electron.PLATFORMS:
-                    self.assertEqual(native.command(platform, mode), 'full')
+                rows = electron.matrix(paths, native, mode, 'base', event, ref)
+                self.assertEqual({row['platform'] for row in rows}, set(electron.PLATFORMS))
+                for row in rows:
+                    self.assertEqual(row['native'], 'full')
+                    self.assertTrue(row['units'] and row['bundle'] and row['typecheck'] and row['addon'])
+                    self.assertFalse(row['base'])
+                    self.assertEqual(row['smoke'], row['platform'] == 'linux')
         preview = self.select('desktop/addon/src/voice.rs', mode='shadow')
         self.assertEqual(preview.command('windows', 'shadow'), 'full')
         self.assertEqual(preview.command('linux', 'shadow'), 'full')
         voice = 'desktop/features/voice/native/voice.test.mjs'
         self.assertEqual(preview.decision('linux', voice)[0], 'Run')
         self.assertEqual(preview.decision('windows', voice)[0], 'Skip')
+
+
+class ClassificationCoverage(unittest.TestCase):
+    def test_cycle_and_shared_dependency_require_both_consumers(self):
+        cert = classification.Certificate(['src'])
+        cert.edges['file:src'].add('shared')
+        cert.edges['shared'].update(('file:src', 'one', 'two'))
+        for name in ('one', 'two', 'unrelated'):
+            cert.register(name, name == 'one')
+        data = cert.export()
+        self.assertEqual(set(data['marked']) & set(data['tests']) - set(data['selected']), {'two'})
+
+    def test_runtime_checks_follow_supported_platforms_including_windows(self):
+        files = ['desktop/features/projects/verify/workspace.lifecycle.mjs', 'desktop/features/usage/verify/quota.runtime.mjs']
+        graph = {'runtime': files, 'checks': [{'file': files[0], 'platforms': ['linux', 'win32']},
+                                             {'file': files[1], 'platforms': ['linux']}]}
+        runtime = classification.runtime_files(graph)
+        self.assertEqual(runtime, {'linux': files, 'windows': [files[0]]})
+        rows = electron.matrix(files, None, 'select', 'base', runtime=runtime)
+        self.assertEqual({row['platform'] for row in rows if row['bundle'] and row['smoke'] and row['addon']},
+                         set(electron.PLATFORMS))
+
+    def test_rust_graph_respects_dev_boundaries_and_reviewed_behavior(self):
+        tests = ci.inventory()
+        for paths in [['crates/omgui-harness/src/claude/driver.rs'], ['crates/omgui-models/src/lib.rs'],
+                      ['netd/go.mod'], ['crates/omgui-harness/fixtures/fake-harness.rs']]:
+            with self.subTest(paths=paths):
+                jobs, plan, _, _ = scope(paths, tests, 'pull_request', '', 'select')
+                cert = classification.Certificate(paths)
+                cert.backend(ci.workspace(), tests, jobs, plan)
+                data = cert.export()
+                required = set(data['marked']).intersection(data['tests'])
+                self.assertTrue(required)
+                self.assertFalse(required - cert.selected)
+                if 'claude' in paths[0]:
+                    self.assertIn('integration:omgui-harness:claude_driver', required)
+                    self.assertNotIn('integration:omgui-app:jam_runner', required)
+                if 'models' in paths[0]:
+                    self.assertIn('unit:omgui-harness', required)
+                    self.assertNotIn('unit:omgui-app', required)
 
 
 class IntegrationSelection(unittest.TestCase):
@@ -343,7 +456,6 @@ class IntegrationSelection(unittest.TestCase):
             (['README.md'], 'pull_request', '', 'full'),
             (None, 'pull_request', '', 'select'),
             (['Cargo.lock'], 'pull_request', '', 'select'),
-            (['.github/ci/ci_integrations.py'], 'pull_request', '', 'select'),
             (['crates/removed/src/lib.rs'], 'pull_request', '', 'select'),
             (['crates/omgui-app/Cargo.toml'], 'pull_request', '', 'select'),
         ]:
