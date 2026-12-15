@@ -92,7 +92,7 @@ def changed_paths(base, head):
         return product_paths([os.fsdecode(path) for path in diff.stdout.split(b'\0') if path], base, head)
     return None
 
-def scope(paths, tests, event, ref, mode, skipped=None):
+def scope(paths, tests, event, ref, mode, skipped=None, native_inputs=None):
     jobs = classify(paths, tests) if paths is not None else ALL.copy()
     if ref == 'refs/heads/main' or event == 'workflow_dispatch' or mode == 'full':
         jobs.add('rust')
@@ -103,7 +103,7 @@ def scope(paths, tests, event, ref, mode, skipped=None):
         except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
             return jobs | {'electron'}, 'full', dict.fromkeys(tests, 'Cargo metadata unavailable'), \
                 electron.NativePlan('Cargo metadata unavailable')
-    native = electron.select(paths, metadata, event, ref, mode)
+    native = electron.select(paths, metadata, event, ref, mode, native_inputs)
     if native:
         jobs.add('electron')
     if 'rust' not in jobs:
@@ -131,7 +131,7 @@ def summary_text(reason):
 def native_summary(native, mode):
     label = 'Electron native integrations' + (' (shadow: running all)' if mode == 'shadow' else '')
     lines = [f'### {label}', '', '| Test | Linux | Windows |', '|---|---|---|']
-    for name in sorted(electron.INPUTS):
+    for name in sorted(electron.native_files()):
         cells = []
         for platform in electron.PLATFORMS:
             decision, reason = native.decision(platform, name)
@@ -152,10 +152,10 @@ def main():
     event = 'pull_request' if args.pr else os.getenv('GITHUB_EVENT_NAME', 'local')
     skipped = {}
     ref = os.getenv('GITHUB_REF')
-    jobs, plan, selected, native = scope(paths, tests, event, ref, mode, skipped)
     graph = classification.catalog(paths)
+    jobs, plan, selected, native = scope(paths, tests, event, ref, mode, skipped, graph['native'])
     runtime = classification.runtime_files(graph)
-    rows = electron.matrix(paths, native, mode, args.base, event, ref, runtime)
+    rows = electron.matrix(paths, native, mode, args.base, event, ref, runtime, graph['unitInput'])
     for row in rows:
         row['unit_files'] = graph['units'] if row['base'] else []
         files = runtime[row['platform']]

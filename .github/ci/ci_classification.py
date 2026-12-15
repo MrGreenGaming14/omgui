@@ -1,6 +1,7 @@
 """Translate repository dependency declarations and the emitted CI plan to Lean's graph."""
 from collections import defaultdict, deque
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -10,8 +11,9 @@ import ci_integrations as rust
 
 def catalog(paths):
     return json.loads(subprocess.check_output([
-        'desktop/node_modules/.bin/tsx', '--tsconfig', 'tooling/tsconfig.json', 'tooling/verification/ci.ts',
-    ], cwd=rust.ROOT, input=json.dumps(paths), text=True))
+        'node', '--import', 'tsx', '../tooling/verification/ci.ts',
+    ], cwd=rust.ROOT / 'desktop', env={**os.environ, 'TSX_TSCONFIG_PATH': '../tooling/tsconfig.json'},
+        input=json.dumps(paths), text=True, encoding='utf-8'))
 
 
 def supported(check, platform):
@@ -60,12 +62,35 @@ class Certificate:
                 self.edges[source].add('typecheck')
             if not path.startswith(('desktop/app/', 'desktop/ui/', 'desktop/assets/', 'desktop/features/')):
                 continue
+            parts = path.split('/', 4)
+            if len(parts) == 5 and parts[1] == 'features' and parts[3] in ('native', 'verify'):
+                continue
             if path.endswith(('.tsx', '.ts')):
                 self.edges[source].add('typecheck')
-            if not path.endswith(('.test.ts', '.test.tsx')) and not {'native', 'verify'}.intersection(path.split('/')):
+            if not path.endswith(('.test.ts', '.test.tsx')):
                 self.edges[source].add('bundle')
+        adjacency = defaultdict(set)
         for source, target in graph['edges']:
             self.edges['file:' + source].add('file:' + target)
+            adjacency[source].add(target)
+        native_files = {check['file'] for check in graph['checks'] if check['tier'] == 'native'}
+        unreviewed = native_files - desktop.INPUTS.keys()
+        native_roots = defaultdict(set)
+        for path in self.paths or ():
+            reached = {path}
+            queue = deque(reached)
+            while queue:
+                for consumer in adjacency.get(queue.popleft(), ()):
+                    if consumer not in reached:
+                        reached.add(consumer)
+                        queue.append(consumer)
+            reviewed = {file for file, inputs in desktop.INPUTS.items() if any(
+                path == p or (p.endswith('/') and path.startswith(p)) for p in inputs)}
+            required = reached & native_files
+            if reviewed:
+                required.update(reviewed | unreviewed)
+            for file in required:
+                native_roots[file].add(path)
         for platform in desktop.PLATFORMS:
             row = next((r for r in rows if r['platform'] == platform), {})
             unit_files = set(row.get('unit_files', ()))
@@ -76,15 +101,15 @@ class Certificate:
                     continue
                 file = check['file']
                 name = platform + ':' + file
-                self.edges['file:' + file].add(name)
+                if check['tier'] != 'native':
+                    self.edges['file:' + file].add(name)
                 if check['tier'] == 'unit':
                     enabled = row.get('units') and (not row.get('base') or file in unit_files)
                 elif check['tier'] == 'native':
                     enabled = row.get('addon') and (native == 'full' or file.removeprefix('desktop/') in native.split())
-                    for source in desktop.INPUTS[file]:
-                        for path in self.paths or ():
-                            if (path == source or (source.endswith('/') and path.startswith(source))) and desktop.binding_supported(path, platform):
-                                self.edges['file:' + path].add(name)
+                    for path in native_roots[file]:
+                        if desktop.binding_supported(path, platform):
+                            self.edges['file:' + path].add(name)
                     self.edges['addon:' + platform].add(name)
                 else:
                     enabled = row.get('smoke') and row.get('bundle') and row.get('addon') and file in runtime
@@ -116,11 +141,12 @@ class Certificate:
             if path in ('crates/omgui-theme/tools/astryx-tokens.mjs', 'crates/omgui-theme/src/astryx.rs',
                         'desktop/package.json', 'desktop/package-lock.json'):
                 self.edges[source].add('theme')
-            inputs = {key for key, entry in registry.items() if any(
+            explicit = {key for key, entry in registry.items() if any(
                 path == p or (p.endswith('/') and path.startswith(p)) for p in entry.get('inputs', []))}
+            inferred = {key for key, entry in registry.items() if path in entry.get('inferred', [])}
             if path in sources:
-                inputs.add(sources[path])
-            self.edges[source].update('integration:' + key for key in inputs)
+                explicit.add(sources[path])
+            self.edges[source].update('integration:' + key for key in explicit | inferred)
             if path == 'crates/omgui-bus/tests/fixtures/journal/s/journal.loaj':
                 self.edges[source].add('unit:omgui-app-node')
             if path == 'crates/omgui-harness/fixtures/opencode/native.json':
@@ -132,8 +158,9 @@ class Certificate:
             package = packages[owner]
             if file.relative_to(owner).parts[0] in ('tests', 'fixtures'):
                 self.edges[source].add('unit:' + package)
-                if not inputs:
-                    self.edges[source].update('integration:' + key for key in registry if key.startswith(package + ':'))
+                if path not in sources:
+                    self.edges[source].update('integration:' + key for key, entry in registry.items()
+                                              if key.startswith(package + ':') and (not explicit or 'covers' not in entry))
             else:
                 groups[package, behaviors.get(file), not desktop.required(path)].add(source)
         for index, ((package, behavior, shared), roots) in enumerate(groups.items()):

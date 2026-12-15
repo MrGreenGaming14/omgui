@@ -24,6 +24,7 @@ jobs:
       desktop: ${{ steps.scope.outputs.desktop }}
       theme: ${{ steps.scope.outputs.theme }}
       rust_plan: ${{ steps.scope.outputs.rust_plan }}
+      observe: ${{ steps.audit.outputs.observe }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -70,6 +71,16 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
+      - name: Audit coverage against the PR base
+        if: github.event_name == 'pull_request'
+        id: audit
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          ./omgui-dev audit --base "$BASE" | tee "$RUNNER_TEMP/audit.json"
+          echo "observe=$(jq -c .changedChecks "$RUNNER_TEMP/audit.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/lean.tar.zst
@@ -91,11 +102,9 @@ jobs:
           fi
           echo "455c6df09d5bd54d2a51b137939c47e2dda816d512ac789c4b3642c9bf98bde8  $archive" | sha256sum -c -
           tar --zstd -xf "$archive" --strip-components=1 -C "$dir"
-          python3 .github/ci/ci-scope.py "$BASE" "$HEAD" --certificate "$dir/graph.json" > "$dir/plan"
-          "$dir/bin/lean" -DwarningAsError=true --run .github/ci/Classification.lean "$dir/graph.json"
-          "$dir/bin/lean" -DwarningAsError=true --run .github/ci/Coverage.lean |
-            python3 .github/ci/ci_electron.py --check-coverage
-          cat "$dir/plan" >> "$GITHUB_OUTPUT"
+          PATH="$dir/bin:$PATH" ./omgui-dev prove --base "$BASE" --head "$HEAD" > "$dir/proof.json"
+          jq -er '.classification, .scheduler' "$dir/proof.json"
+          jq -er '.plan' "$dir/proof.json" >> "$GITHUB_OUTPUT"
 
   lint:
     needs: setup
@@ -159,6 +168,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       NATIVE_TESTS: ${{ matrix.native }}
+      OMGUI_OBSERVE_FILES: ${{ matrix.platform == 'linux' && needs.setup.outputs.observe || '[]' }}
       OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
       ADDON_PROFILE: ci
     defaults:
@@ -177,6 +187,19 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
+      - name: Prepare verification telemetry
+        shell: bash
+        run: |
+          echo "OMGUI_TIMINGS=$RUNNER_TEMP/omgui-timings.json" >> "$GITHUB_ENV"
+          if [[ "$OMGUI_OBSERVE_FILES" != '[]' ]] && ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y strace
+          fi
+      - uses: actions/cache/restore@v4
+        with:
+          key: desktop-timings-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: desktop-timings-v1-${{ runner.os }}-
+          path: ${{ runner.temp }}/omgui-timings.json
       - run: npm run postinstall
         if: matrix.smoke
       - run: npm run typecheck
@@ -245,6 +268,11 @@ jobs:
           display=()
           if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a); fi
           "${display[@]}" npm run --silent omgui-dev -- verify --files "${tests[@]}"
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.units || matrix.smoke || matrix.native != 'none')
+        with:
+          key: desktop-timings-v1-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/omgui-timings.json
       - name: Save tested native addon
         if: env.NATIVE_TESTS != 'none' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

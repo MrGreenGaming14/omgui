@@ -10,7 +10,6 @@ ADDON = ADDON_DIR + '/src/'
 ADDON_TEST = ADDON_DIR + '/test.mjs'
 FILES = 'crates/omgui-project-files/src/'
 MACOS_ONLY = {FILES + 'macos.rs', FILES + 'helper.rs', FILES + 'sandbox.rs', FILES + 'bin/omgui-files.rs'}
-JOURNALS = 'crates/omgui-bus/tests/fixtures/journal/'
 CODEX = ('tooling/driver/fixtures/codex.mjs', 'desktop/features/images/verify/image.mjs',
          'tooling/driver/fixtures/chat.mjs')
 
@@ -18,42 +17,36 @@ LINUX_ONLY = set(json.loads(Path(__file__).with_name('linux-native.json').read_t
 PLATFORMS = ('linux', 'windows')
 
 INPUTS = {
-    ADDON_TEST: (*CODEX, JOURNALS, ADDON + 'chrome.rs', ADDON + 'chrome/'),
+    ADDON_TEST: (ADDON + 'chrome.rs', ADDON + 'chrome/'),
     'desktop/features/domain-screens/native/domain-screens.test.mjs': (ADDON + 'domain_screens.rs',),
-    'desktop/features/images/native/local-image.test.mjs': (*CODEX, ADDON + 'local_image.rs', ADDON + 'local_image_unix.rs'),
+    'desktop/features/images/native/local-image.test.mjs': (ADDON + 'local_image.rs', ADDON + 'local_image_unix.rs'),
     'desktop/features/mermaid/native/mermaid.test.mjs': (ADDON + 'mermaid.rs',),
     'desktop/features/notes/native/notes.test.mjs': (),
     'desktop/features/preferences/native/preferences.test.mjs': (),
     'desktop/features/diff/native/project-diff.test.mjs': (
-        'desktop/features/diff/host/projectDiff.ts', 'desktop/features/diff/shared/projectDiff.ts',
         ADDON + 'project_diff.rs', FILES + 'lib.rs', FILES + 'linux.rs', FILES + 'windows.rs',
     ),
     'desktop/features/files/native/project-files.test.mjs': (ADDON + 'project_files.rs', FILES),
-    'desktop/features/projects/native/project-root.test.mjs': CODEX,
-    'desktop/features/session-activity/native/session-activity.test.mjs': (
-        'crates/omgui-harness/fixtures/omp/native/call_timing.jsonl',
-        'crates/omgui-harness/fixtures/omp/native/18.22.2.jsonl',
-        'crates/omgui-harness/fixtures/claude/native/11111111-2222-4333-8444-555555555555.jsonl',
-        'crates/omgui-harness/fixtures/codex/rollout-basic.jsonl',
-        'crates/omgui-harness/fixtures/opencode/native.json',
-    ),
+    'desktop/features/projects/native/project-root.test.mjs': (),
+    'desktop/features/session-activity/native/session-activity.test.mjs': (),
     'desktop/features/sessions/native/session-pins.test.mjs': (),
-    'desktop/features/projects/native/sidebar-projects.test.mjs': (JOURNALS,),
-    'desktop/features/sessions/native/sidebar-sessions.test.mjs': (JOURNALS,),
-    'desktop/features/theme/native/theme.test.mjs': (
-        'desktop/features/theme/native/fixtures/Figtree-Regular.ttf', ADDON + 'theme.rs', 'crates/omgui-theme/src/',
-    ),
+    'desktop/features/projects/native/sidebar-projects.test.mjs': (),
+    'desktop/features/sessions/native/sidebar-sessions.test.mjs': (),
+    'desktop/features/theme/native/theme.test.mjs': (ADDON + 'theme.rs', 'crates/omgui-theme/src/'),
     'desktop/features/usage/native/usage.test.mjs': (ADDON + 'usage.rs',),
     'desktop/features/voice/native/voice.test.mjs': (ADDON + 'voice.rs',),
 }
 
-def registration_error():
+def native_files():
     actual = {file.relative_to(ROOT).as_posix()
               for file in ROOT.glob('desktop/features/*/native/*.test.mjs') if file.is_file()}
     if (ROOT / ADDON_TEST).is_file():
         actual.add(ADDON_TEST)
-    if missing := actual ^ INPUTS.keys():
-        return f'Native test registration mismatch: {sorted(missing)}'
+    return actual
+
+def registration_error(actual):
+    if missing := INPUTS.keys() - actual:
+        return f'Unknown native tests in binding inputs: {sorted(missing)}'
     if unknown := LINUX_ONLY - actual:
         return f'Unknown Linux-only tests: {sorted(unknown)}'
     for name, inputs in INPUTS.items():
@@ -66,8 +59,7 @@ def registration_error():
 
 def readers(path):
     for name, inputs in INPUTS.items():
-        if path == name or any(
-                path == p or (p.endswith('/') and path.startswith(p)) for p in inputs):
+        if any(path == p or (p.endswith('/') and path.startswith(p)) for p in inputs):
             yield name
 
 def required(path):
@@ -133,7 +125,7 @@ def binding_supported(path, platform):
         return path != FILES + 'linux.rs'
     return path not in {FILES + 'windows.rs', ADDON + 'chrome.rs'} and not path.startswith(ADDON + 'chrome/')
 
-def select(paths, metadata, event, ref, mode):
+def select(paths, metadata, event, ref, mode, native_inputs=None):
     """A missing plan means no native inputs; an empty plan needs no native tests."""
     if paths is None:
         return NativePlan('Diff unavailable')
@@ -144,15 +136,23 @@ def select(paths, metadata, event, ref, mode):
     backend = [p for p in paths if rust_input(p) and not required(p)]
     if backend and (reason := dependency_reason(backend, metadata)):
         return NativePlan(reason)
-    if not any(required(p) for p in paths):
+    if not any((native_inputs and p in native_inputs) or required(p) for p in paths):
         return None
     if event not in ('pull_request', 'push') or mode not in ('select', 'shadow'):
         return NativePlan(f'Full run: {event} ({mode})')
-    if error := registration_error():
+    actual = native_files()
+    if error := registration_error(actual):
         return NativePlan(error)
+    unreviewed = actual - INPUTS.keys()
     plan = NativePlan()
     for path in paths:
-        if matches := list(readers(path)):
+        reviewed = set(readers(path))
+        matches = set(native_inputs.get(path, ())) if native_inputs else set()
+        if path in actual:
+            matches.add(path)
+        if reviewed:
+            matches.update(reviewed | unreviewed)
+        if matches:
             for platform, tests in plan.selected.items():
                 if not binding_supported(path, platform):
                     continue
@@ -171,12 +171,13 @@ QUOTA_INPUTS = {
     'tooling/driver/ui.mjs', 'tooling/driver/fixtures/journal.mjs', 'tooling/driver/fixtures/seed.mjs', *CODEX,
 }
 
-def matrix(paths, native, mode, base, event='pull_request', ref='', runtime=None):
+def matrix(paths, native, mode, base, event='pull_request', ref='', runtime=None, unit_input=False):
     full = (paths is None or mode in ('shadow', 'full') or ref == 'refs/heads/main'
             or event == 'workflow_dispatch' or bool({'.github/workflows/ci.yml', '.gitattributes'}.intersection(paths)))
     if event != 'pull_request' or mode != 'select' or full:
         base = ''
-    units = check = bundle = quota = False
+    units = unit_input
+    check = bundle = quota = False
     for path in paths or ():
         if path in QUOTA_INPUTS:
             quota = True
@@ -235,6 +236,9 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--check-coverage']:
         check_coverage(sys.stdin)
     else:
-        if error := registration_error():
+        from ci_classification import catalog
+        actual = native_files()
+        if error := registration_error(actual):
             raise SystemExit(error)
-        print(json.dumps(INPUTS))
+        graph = catalog(None)
+        print(json.dumps({'tests': sorted(actual), 'edges': graph['edges']}))

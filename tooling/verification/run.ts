@@ -1,13 +1,15 @@
 import {spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {existsSync, mkdirSync, mkdtempSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import type {Check, Tier} from './catalog.ts';
-import {fingerprint, openHistory, readHistory} from './result-state.ts';
+import {createObserver} from './observe.ts';
+import {optimize} from './optimize.ts';
+import {fingerprint, openHistory, readHistory, saveTimings, timings} from './result-state.ts';
 
-const tiers: Tier[] = ['static', 'unit', 'native', 'runtime', 'lifecycle'];
 const testRunner = fileURLToPath(new URL('./result-tests.ts', import.meta.url));
 const scripts: Partial<Record<string, string>> = {'repo.lint': 'lint', 'repo.typecheck': 'typecheck', 'repo.tooling': 'test:tooling'};
 
@@ -29,6 +31,7 @@ export interface Result extends Outcome {
   tier: Tier;
   file: string;
   finishedAt: string;
+  batch?: {id: string; durationMs: number; size: number};
   platform: string;
   stale: boolean;
 }
@@ -36,6 +39,7 @@ export interface Result extends Outcome {
 interface Options {
   artifacts?: string;
   verbose?: boolean;
+  observe?: ReadonlySet<string>;
 }
 
 interface Invocation {
@@ -90,7 +94,8 @@ async function invoke(command: string, args: string[], options: Invocation): Pro
   return {durationMs: Math.round(performance.now() - start), started, error, output: output.trimEnd()};
 }
 
-async function execute(checks: Check[], root: string, verbose?: boolean, screenshot?: string): Promise<Outcome[]> {
+async function execute(checks: Check[], root: string, verbose?: boolean, screenshot?: string,
+    trace?: ReturnType<ReturnType<typeof createObserver>>): Promise<Outcome[]> {
   const [{tier, id}] = checks;
   const desktop = join(root, 'desktop');
   if (tier === 'static') {
@@ -107,9 +112,10 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
   const expected = new Set(files);
   const reports = new Map<string, Outcome>();
   let lastReportMs = 0;
-  const {durationMs, error, output} = await invoke(process.execPath, tests
-    ? ['--experimental-strip-types', testRunner, tier, verbose ? 'verbose' : 'quiet', ...files]
-    : [join(root, 'tooling/driver/run.mjs'), ...files], {
+  const args = tests ? ['--experimental-strip-types', testRunner, tier, verbose ? 'verbose' : 'quiet', ...files]
+    : [join(root, 'tooling/driver/run.mjs'), ...files];
+  const invocation = trace?.wrap(process.execPath, args);
+  const {durationMs, error, output} = await invoke(invocation?.command ?? process.execPath, invocation?.args ?? args, {
     cwd: tests ? desktop : root, verbose, screenshot,
     read(line, elapsed) {
       const json = line.trimStart();
@@ -159,59 +165,70 @@ async function execute(checks: Check[], root: string, verbose?: boolean, screens
 export async function run(root: string, checks: Check[], options: Options = {}): Promise<Result[]> {
   if (!checks.length) return [];
   root = resolve(root);
+  const costs = timings(root);
+  const plan = optimize(checks, costs, options.observe);
+  const observer = options.observe?.size ? createObserver(root) : undefined;
   const history = openHistory(root);
   const executed: Result[] = [];
   const inputs = new Map<string, string | null>();
   let artifacts: string | undefined;
   let artifactNumber = 0;
-  function record(check: Check, outcome: Outcome) {
+  function record(check: Check, outcome: Outcome, batch?: Result['batch']) {
     const {id, feature, tier, file} = check;
     const result: Result = {
-      id, feature, tier, file, ...outcome, platform: process.platform, finishedAt: new Date().toISOString(), stale: false,
+      id, feature, tier, file, ...outcome, batch, platform: process.platform, finishedAt: new Date().toISOString(), stale: false,
     };
     history.save(result, inputs.get(file) ?? null);
     executed.push(result);
   }
+  async function launch(index: number) {
+    const batch = plan.batches[index].filter(check => {
+      if (check.platforms && !check.platforms.includes(process.platform)) {
+        record(check, {status: 'skipped', executed: false, durationMs: 0, message: `Not supported on ${process.platform}`});
+        return false;
+      }
+      if (!inputs.has(check.file)) inputs.set(check.file, fingerprint(join(root, check.file)));
+      if (inputs.get(check.file) !== null) return true;
+      record(check, {status: 'failed', executed: false, durationMs: 0, message: `Missing check file: ${check.file}`});
+      return false;
+    });
+    if (!batch.length) return;
+    const {tier, id, group} = batch[0];
+    let screenshot: string | undefined;
+    if (options.artifacts && (tier === 'runtime' || tier === 'lifecycle')) {
+      if (!artifacts) {
+        const directory = resolve(root, options.artifacts);
+        mkdirSync(directory, {recursive: true});
+        artifacts = mkdtempSync(join(directory, 'omgui-'));
+      }
+      const name = (group ?? id).replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 80);
+      screenshot = join(artifacts, `${++artifactNumber}-${name}.png`);
+    }
+    const trace = options.observe?.has(id) ? observer?.(batch) : undefined;
+    const start = performance.now();
+    let outcomes: Outcome[] | undefined;
+    try {
+      outcomes = await execute(batch, root, options.verbose, screenshot, trace);
+    } finally {
+      if (trace) {
+        const passed = outcomes?.[0].status === 'passed';
+        if (!trace.finish(passed ? [id] : []) && passed) throw new Error(`${id}: no file access evidence collected`);
+      }
+    }
+    const measurement = {id: randomUUID(), durationMs: Math.round(performance.now() - start), size: batch.length};
+    for (const [i, check] of batch.entries()) record(check, outcomes[i], measurement);
+  }
   try {
-    for (const tier of tiers) {
-      const batches: Check[][] = [];
-      const groups = new Map<string, Check[]>();
-      for (const check of checks) {
-        if (check.tier !== tier) continue;
-        if (!inputs.has(check.file)) inputs.set(check.file, fingerprint(join(root, check.file)));
-        if (check.platforms && !check.platforms.includes(process.platform)) {
-          record(check, {status: 'skipped', executed: false, durationMs: 0, message: `Not supported on ${process.platform}`});
-        } else if (inputs.get(check.file) === null) {
-          record(check, {status: 'failed', executed: false, durationMs: 0, message: `Missing check file: ${check.file}`});
-        } else {
-          const key = tier === 'unit' || tier === 'native' ? tier : tier === 'static' ? undefined : check.group;
-          const existing = key === undefined ? undefined : groups.get(key);
-          if (existing) existing.push(check);
-          else {
-            const batch = [check];
-            batches.push(batch);
-            if (key !== undefined) groups.set(key, batch);
-          }
-        }
-      }
-      for (const batch of batches) {
-        let screenshot: string | undefined;
-        if (options.artifacts && (tier === 'runtime' || tier === 'lifecycle')) {
-          if (!artifacts) {
-            const directory = resolve(root, options.artifacts);
-            mkdirSync(directory, {recursive: true});
-            artifacts = mkdtempSync(join(directory, 'omgui-'));
-          }
-          const name = (batch[0].group ?? batch[0].id).replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 80);
-          screenshot = join(artifacts, `${++artifactNumber}-${name}.png`);
-        }
-        const outcomes = await execute(batch, root, options.verbose, screenshot);
-        for (const [index, check] of batch.entries()) record(check, outcomes[index]);
-      }
+    for (const stage of plan.stages) {
+      const lanes = await Promise.allSettled(stage.map(async lane => {
+        for (const index of lane) await launch(index);
+      }));
+      for (const lane of lanes) if (lane.status === 'rejected') throw lane.reason;
     }
   } finally {
     history.close();
   }
+  saveTimings(costs, executed);
   return executed;
 }
 

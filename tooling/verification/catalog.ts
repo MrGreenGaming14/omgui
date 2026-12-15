@@ -3,6 +3,7 @@ import {join, posix} from 'node:path';
 import ts from 'typescript';
 import {consumersOf, featureOf, importGraph, parseSource, product} from './graph.ts';
 import type {Graph} from './graph.ts';
+import {fixtureFile, scriptFile, standaloneTest} from './discovery-tests.ts';
 
 export type Tier = 'static' | 'unit' | 'native' | 'runtime' | 'lifecycle';
 
@@ -167,7 +168,7 @@ export function discover(root: string): Catalog {
   }
   function infer(file: string, area: string, path: string, tier: 'unit' | 'native') {
     const feature = posix.basename(area);
-    const qualifiers = path.split('/');
+    const qualifiers = path.split('/').filter(part => part !== '__tests__');
     const behavior = qualifiers.pop()!;
     if (![behavior, ...qualifiers].every(part => segment.test(part))) throw new Error(`${file}: invalid check id`);
     const check: Check = {id: `${feature}.${behavior}`, feature, tier, file};
@@ -175,12 +176,15 @@ export function discover(root: string): Catalog {
     inferred.push({check, qualifiers: qualifiers.length ? qualifiers : [tier]});
   }
   for (const file of files) {
+    if (fixtureFile.test(file)) continue;
     const scenario = outcome.exec(file);
-    const match = scenario && scenarioName.exec(scenario[2]);
-    if (scenario && match) {
-      const [, feature] = scenario;
+    const match = scenarioName.exec(posix.basename(file));
+    if (match && (scenario || scriptFile.test(file))) {
       const [, behavior, tier, extension] = match;
-      if (!segment.test(behavior) || extension !== 'mjs') throw new Error(`${file}: expected <behavior>.${tier}.mjs directly in verify/`);
+      if (!scenario || scenario[2] !== posix.basename(file) || !segment.test(behavior) || extension !== 'mjs') {
+        throw new Error(`${file}: expected <behavior>.${tier}.mjs directly in a feature's verify/`);
+      }
+      const [, feature] = scenario;
       const parsed = parseSource(root, file);
       add({id: `${feature}.${behavior}`, feature, tier: tier as 'runtime' | 'lifecycle', file, ...scenarioMetadata(parsed)});
       scenarios.set(file, parsed);
@@ -191,6 +195,9 @@ export function discover(root: string): Catalog {
     if (unit) infer(file, unit[1], unit[2], 'unit');
     else if (native) infer(file, native[1], native[2], 'native');
     else if (file === addonFile) infer(file, 'desktop/addon', 'test', 'native');
+    else if (standaloneTest(root, file)) {
+      throw new Error(`${file}: unclassified desktop test; use *.test.ts[x] under app/, ui/ or features/, *.test.mjs directly in a feature's native/, or addon/test.mjs`);
+    }
   }
   for (const file of linuxOnly) {
     if (!files.has(file)) throw new Error(`Missing native check: ${file}`);

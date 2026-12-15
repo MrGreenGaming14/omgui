@@ -131,6 +131,64 @@ test('keeps changed check files and referenced fixtures narrow but includes shar
   assert.deepEqual(ids(catalog, {affected: ['desktop/package.json']}), full);
 });
 
+test('discovers literal file reads, deleted fixture descendants and declared subprocess inputs', t => {
+  const helper = `${alpha}/native/fixture.mjs`;
+  const local = `${alpha}/native/fixtures/input.json`;
+  const external = 'test-data/saved/';
+  const declared = 'test-data/subprocess.toml';
+  const unit = `${beta}/renderer/model.test.ts`;
+  const unrelated = `${alpha}/native/unrelated.test.mjs`;
+  const root = fixture(t, {
+    [native]: `import './fixture.mjs';
+      import {createRequire as loader} from 'node:module';
+      loader(import.meta.url)('./worker.cjs');`,
+    [helper]: `import path from 'node:path';
+      import * as fs from 'node:fs';
+      const input = path.join(import.meta.dirname, 'fixtures', 'input.json');
+      fs.promises.readFile(input);
+      path.join(import.meta.dirname, 'fixtures', 'unused.json');`,
+    [`${alpha}/native/worker.cjs`]: `const {readdirSync: entries} = require('node:fs');
+      entries('../${external.slice(0, -1)}');`,
+    [quota]: `${script}\nexport const verificationInputs = ['${declared}'];`,
+    [unit]: `import {readFileSync as read} from 'node:fs'; read('../${declared}');`,
+    [unrelated]: '',
+    [local]: '{}',
+    [declared]: '',
+  });
+  const catalog = discover(root);
+  assert.deepEqual(ids(catalog, {affected: [local]}), ['alpha.binding', ...statics]);
+  assert.deepEqual(ids(catalog, {affected: [`${external}removed.json`]}), ['alpha.binding', ...statics]);
+  assert.deepEqual(ids(catalog, {affected: [declared]}), ['alpha.quota', 'beta.model', ...statics]);
+  assert.deepEqual(ids(catalog, {affected: [`${alpha}/native/fixtures/unused.json`], tiers: ['native']}), ['alpha.binding', 'alpha.unrelated']);
+});
+
+test('validates explicit inputs before they can broaden selection', t => {
+  for (const inputs of ["['../outside']", "['fixtures//input']", "['fixtures/*']", "['same', 'same']", 'load()']) {
+    const root = fixture(t, {[quota]: `${script}\nexport const verificationInputs = ${inputs};`});
+    assert.throws(() => ids(discover(root), {affected: ['fixtures/input']}), /verificationInputs must be a literal array/);
+  }
+  const root = fixture(t, {[quota]: `${script}\nexport const verificationInputs = ['fixtures'];`, 'fixtures/input': ''});
+  assert.throws(() => ids(discover(root), {affected: ['fixtures/input']}), /must end in \/ only for directories/);
+});
+
+test('reports unclassified standalone tests without treating fixtures or test factories as checks', t => {
+  for (const [file, text] of [
+    ['desktop/app/regr.spec.ts', ''],
+    ['desktop/build/check.test.js', ''],
+    [`${alpha}/native/nested/regression.test.mjs`, ''],
+    [`${alpha}/shared/regression.ts`, "import {test as runCase} from 'node:test'; runCase('case', () => {});"],
+    ['desktop/build/probe.cjs', "const {test} = require('node:test'); test('probe', () => {});"],
+  ]) {
+    assert.throws(() => discover(fixture(t, {[file]: text})), /unclassified desktop test/);
+  }
+  const root = fixture(t, {
+    [`${alpha}/verify/fixtures/sample.test.mjs`]: "import test from 'node:test'; test('sample', () => {});",
+    [`${alpha}/shared/__tests__/helper.ts`]: "import {test} from 'node:test'; export function factory() { test('factory', () => {}); }",
+    [`${alpha}/shared/__tests__/model.test.ts`]: '',
+  });
+  assert.deepEqual(ids(discover(root), {tiers: ['unit']}), ['alpha.model']);
+});
+
 test('rejects malformed or missing scenario promises during discovery', t => {
   const cases: [Record<string, string>, RegExp][] = [
     [{[quota]: 'export default async function run() {}'}, /missing.*run/],
