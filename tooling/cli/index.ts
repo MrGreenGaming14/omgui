@@ -12,7 +12,12 @@ const tiers: Tier[] = ['static', 'unit', 'native', 'runtime', 'lifecycle'];
 const help = {
   features: 'features — list feature directories and registered checks',
   dependencies: 'dependencies <feature> — production imports and their reverse edges',
-  coverage: 'coverage [feature|feature.behavior] [--check] — registration and last observed results; --check requires fresh passes',
+  coverage: `coverage [feature|feature.behavior] [--tier <name> | --max-tier <name>] [--check]
+    Counts registered checks for this platform and selection, not lines of code.
+    A test file counts once, not once per assertion. Runtime and lifecycle checks count by behavior.
+    executed counts current runs, including failures. Stale, skipped and unrun checks do not count.
+    --check requires a nonempty selection with a fresh pass for every check.
+    Example: omgui-dev verify composer.submit && omgui-dev coverage composer.submit --check`,
   verify: `verify <feature|feature.behavior> | --all | --affected [--base <ref>] | --failed | --files <paths...>
     --plan                    show selected checks without running them
     --tier <name>             only this tier (repeatable)
