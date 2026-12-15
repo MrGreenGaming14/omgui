@@ -10,13 +10,13 @@ pub(super) struct Preset {
     name: &'static str,
     pub policy: &'static str,
     pub sandbox: &'static str,
-    sandbox_type: &'static str,
+    pub sandbox_type: &'static str,
 }
 
 pub(super) const AUTO: Preset = Preset { name: "auto", policy: "on-request", sandbox: "workspace-write", sandbox_type: "workspaceWrite" };
-const READ_ONLY: Preset = Preset { name: "read-only", policy: "on-request", sandbox: "read-only", sandbox_type: "readOnly" };
-const ASK: Preset = Preset { name: "ask", policy: "untrusted", sandbox: "workspace-write", sandbox_type: "workspaceWrite" };
-const FULL: Preset = Preset { name: "full", policy: "never", sandbox: "danger-full-access", sandbox_type: "dangerFullAccess" };
+pub(super) const READ_ONLY: Preset = Preset { name: "read-only", policy: "on-request", sandbox: "read-only", sandbox_type: "readOnly" };
+pub(super) const ASK: Preset = Preset { name: "ask", policy: "untrusted", sandbox: "workspace-write", sandbox_type: "workspaceWrite" };
+pub(super) const FULL: Preset = Preset { name: "full", policy: "never", sandbox: "danger-full-access", sandbox_type: "dangerFullAccess" };
 const PRESETS: &[Preset] = &[AUTO, READ_ONLY, ASK, FULL];
 
 /// The first entry is the default for a new session, not an implicit delegation grant.
@@ -52,6 +52,7 @@ pub(super) struct Approval {
     pub thread_id: Option<Arc<str>>,
     pub effective: Option<&'static str>,
     pub caller: Option<&'static str>,
+    pub lock_broken: bool,
 }
 
 impl Approval {

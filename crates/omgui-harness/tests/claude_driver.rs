@@ -1905,15 +1905,131 @@ async fn claude_refuses_a_sandbox_only_worker_launch() {
 
 #[tokio::test]
 async fn unqualified_claude_delegations_never_start_a_process() {
-    let adapter = claude();
-    assert!(adapter.delegation_access().is_empty());
     let files = Files::new();
+    #[cfg(target_os = "linux")]
+    let adapter = {
+        let exe = files.dir.path().join("claude");
+        omgui_util::exec::write_executable(&exe, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.2.0 (Claude Code)'; else touch args; fi\n").unwrap();
+        ClaudeAdapter::with_executable(exe)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let adapter = claude();
+    #[cfg(target_os = "linux")]
+    assert!(adapter.availability().await.is_ready());
+    assert!(adapter.delegation_access().is_empty());
     for level in AccessLevel::ALL {
-        let config = SessionConfig { delegated_access: Some(level), ..files.config(None) };
+        let config = SessionConfig {
+            executable: None, private_dir: Some(files.dir.path().join("private")),
+            delegated_access: Some(level), ..files.config(None)
+        };
         let error = adapter.start(config, Arc::<WatchSink>::default()).await.err().unwrap();
         assert_eq!(error.code, Errc::Unsupported);
     }
     assert!(!files.dir.path().join("args").exists());
+}
+
+#[cfg(target_os = "linux")]
+fn delegated_fixture(files: &Files, level: AccessLevel) -> (ClaudeAdapter, SessionConfig) {
+    let exe = files.dir.path().join("claude");
+    omgui_util::exec::write_executable(&exe, include_str!("claude_delegated_cli.sh")).unwrap();
+    let mut config = SessionConfig {
+        executable: None, private_dir: Some(files.dir.path().join("private")),
+        approval_mode: Some("bypassPermissions".into()), allowed_tools: vec!["Bash".into(), "Write".into()],
+        delegated_access: Some(level), ..files.config(None)
+    };
+    config.env.insert("ANTHROPIC_API_KEY".into(), "fixture-parent-token".into());
+    (ClaudeAdapter::with_executable(exe), config)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn delegated_claude_reapplies_the_grant_on_start_resume_and_fork() {
+    for (level, flag) in [
+        (AccessLevel::ReadOnly, "plan"), (AccessLevel::Ask, "manual"),
+        (AccessLevel::Edits, "acceptEdits"), (AccessLevel::Full, "bypassPermissions"),
+    ] {
+        let files = Files::new();
+        let (adapter, mut config) = delegated_fixture(&files, level);
+        assert!(adapter.delegation_access().is_empty());
+        assert!(adapter.availability().await.is_ready());
+        assert_eq!(adapter.delegation_access(), &AccessLevel::ALL);
+        let sink = Arc::<WatchSink>::default();
+        let session = adapter.start(config.clone(), sink.clone()).await.unwrap();
+        let assert_policy = || {
+            let args = files.args();
+            assert!(args.windows(2).any(|args| args[0] == "--permission-mode" && args[1] == flag));
+            assert!(args.windows(2).any(|args| args[0] == "--setting-sources" && args[1].is_empty()));
+            assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+            assert!(!args.iter().any(|arg| arg == "--allowedTools" || arg == "--allow-dangerously-skip-permissions"));
+            assert_eq!(args.iter().any(|arg| arg == "--restricted"), level != AccessLevel::Full);
+            args
+        };
+        assert_policy();
+        let env = std::fs::read_to_string(files.dir.path().join("env")).unwrap();
+        assert_eq!(env, format!("{}\nunset\n", config.private_dir.as_ref().unwrap().display()));
+        let registered = files.stdin().iter().any(|frame| frame["request"]["subtype"] == "mcp_set_servers");
+        assert_eq!(registered, level == AccessLevel::Full);
+        let root = sink.inner.dom().root().unwrap().id;
+        let writer = DomWriter::new(&sink.inner);
+        writer.set(root, attr::PARENT_SESSION, "delegating-session").unwrap();
+        writer.set(root, attr::DELEGATED_ACCESS, level.as_str()).unwrap();
+        session.send(prompt("settle fixture")).await.unwrap();
+        session.wait_idle().await.unwrap();
+        session.shutdown().await.unwrap();
+        let dom = sink.inner.dom();
+        let native = dom.root().unwrap().str_attr(attr::NATIVE_ID).unwrap();
+        config.delegated_access = None;
+        let resumed = adapter.resume(config.clone(), &dom, sink_from(&dom)).await.unwrap();
+        assert!(assert_policy().contains(&format!("--resume={native}")));
+        resumed.shutdown().await.unwrap();
+        let forked = adapter.fork(config, &dom, sink_from(&dom)).await.unwrap();
+        let args = assert_policy();
+        assert!(args.iter().any(|arg| arg == "--fork-session"));
+        assert!(args.contains(&format!("--resume={native}")));
+        forked.shutdown().await.unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn delegated_claude_approvals_are_one_shot_and_self_escalation_is_refused() {
+    let files = Files::new();
+    let (adapter, config) = delegated_fixture(&files, AccessLevel::Edits);
+    let sink = Arc::<WatchSink>::default();
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    session.send(prompt("approval probe")).await.unwrap();
+    sink.until("Claude command approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
+    let decision = sink.inner.with_dom(|dom| find(dom, ElementKind::Decision)[0].id);
+    let vote = |value: &str| Answer { values: vec![value.into()], reason: None, by: "alice".into() };
+    assert_eq!(session.answer(decision, vote(answer::ALLOW_SESSION)).await.unwrap_err().code, Errc::Protocol);
+    assert!(files.stdin().iter().all(|frame| frame["response"]["request_id"] != "bash-permission"));
+    session.answer(decision, vote(answer::ALLOW_ONCE)).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert!(files.stdin().iter().any(|frame| {
+        let response = &frame["response"];
+        response["request_id"] == "bash-permission" && response["response"]["behavior"] == "allow"
+            && response["response"].get("updatedPermissions").is_none()
+    }));
+    session.shutdown().await.unwrap();
+
+    let files = Files::new();
+    let (adapter, config) = delegated_fixture(&files, AccessLevel::ReadOnly);
+    let sink = Arc::<WatchSink>::default();
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    assert_eq!(session.set_mode(SessionMode::Normal).await.unwrap_err().code, Errc::PermissionDenied);
+    session.send(prompt("self-escalation probe")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert!(sink.inner.with_dom(|dom| find(dom, ElementKind::Decision).is_empty()));
+    let frames = files.stdin();
+    assert!(frames.iter().all(|frame| frame["request"]["subtype"] != "set_permission_mode"));
+    assert!(frames.iter().any(|frame| frame["response"]["request_id"] == "native-raise" && frame["response"]["subtype"] == "error"));
+    for request in ["exit-plan", "bash-permission"] {
+        assert!(frames.iter().any(|frame| frame["response"]["request_id"] == request && frame["response"]["response"]["behavior"] == "deny"));
+    }
+    session.send(prompt("mode drift probe")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), session.wait_closed()).await.unwrap();
+    assert_eq!(session.effective_approval_mode().as_deref(), Some("plan"));
+    session.shutdown().await.unwrap();
 }
 
 #[test]
