@@ -115,7 +115,6 @@ impl Connection {
     pub fn kind(&self) -> TransportKind { self.inner.kind }
     pub fn remote_addr(&self) -> Option<SocketAddr> { self.inner.remote_addr }
 
-
     pub async fn open_stream(&self) -> Result<Stream> {
         let resp: Value = self.inner.netd.call("p2p.open_stream", &json!({ "conn_id": self.inner.conn_id }))
             .await.map_err(|e| Error::new(e.code, format!("opening a stream on {}: {}", self.inner.peer, e.msg)))?;
@@ -312,7 +311,6 @@ pub(crate) struct Net {
     conns: Arc<Mutex<BTreeMap<u64, Link>>>,
     closed_ids: Arc<Mutex<BTreeMap<u64, String>>>,
     events: JoinHandle<()>,
-    /// Set by `close`, so dropping this handle later can't stop the epoch a restart bound since.
     closed: AtomicBool,
 }
 

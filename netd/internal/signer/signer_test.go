@@ -23,7 +23,6 @@ import (
 	"time"
 )
 
-// mockCaller simulates the Rust side of auth.sign_tls_verify.
 type mockCaller struct {
 	mu     sync.Mutex
 	calls  int
@@ -31,8 +30,7 @@ type mockCaller struct {
 	params json.RawMessage
 	sign   func(transcript []byte) ([]byte, error)
 	err    error
-	// sigB64Override, when non-empty, replaces the normally encoded signature
-	// in the response, letting tests inject malformed results.
+
 	sigB64Override string
 }
 
@@ -299,10 +297,6 @@ func TestIpcSignerTLS13MutualHandshake(t *testing.T) {
 	}
 }
 
-// strictRustSigner mirrors the domain-separation validation of
-// NodeIdentity::sign_tls13_verify (#501): only RFC 8446 §4.4.3 CertificateVerify
-// signed messages (64 space bytes + context + 32/48-byte hash) are accepted.
-// This pins the exact transcript Go's crypto/tls hands to the signer.
 func strictRustSigner(t *testing.T, priv ed25519.PrivateKey) func([]byte) ([]byte, error) {
 	t.Helper()
 	return func(transcript []byte) ([]byte, error) {

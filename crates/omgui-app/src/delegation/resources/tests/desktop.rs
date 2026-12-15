@@ -9,7 +9,6 @@ const SERVER: &str = "#!/bin/sh\nexit 1\n";
 
 fn setup(dir: &Path) -> (Application, ScriptedAdapter, PathBuf, String) {
     let (app, adapter) = host(dir);
-    // Model an ordinary desktop launch, independent of the test process's env.
     app.with_rust_resources(|slot| *slot = None);
     let executable = dir.join("rust-analyzer");
     write_executable(&executable, SERVER).unwrap();
@@ -80,8 +79,6 @@ async fn desktop_trust_is_local_persistent_and_bound_to_the_exact_executable() {
     fs::create_dir(&nested).unwrap();
     assert_eq!(service.key(&routed, params(&nested)).err().unwrap().code, Errc::PermissionDenied);
     let index = service.key(&routed, params(&root)).unwrap();
-    // The launch key, file length and timestamp can all be unchanged. A new
-    // process must still be refused before anything invokes the mux.
     let modified = exe.metadata().unwrap().modified().unwrap();
     fs::write(&exe, SERVER.replace('1', "2")).unwrap();
     fs::File::options().write(true).open(&exe).unwrap().set_modified(modified).unwrap();

@@ -2,8 +2,6 @@ import type {ThemeApi, ThemeEdit, ThemeSnapshot} from '../shared/theme';
 
 type State = {snapshot: ThemeSnapshot | null; error: string | null};
 
-/** One native read at a time. A change during a read schedules a fresh pass rather
- * than publishing the stale result. Keep the last good paint on transient I/O errors. */
 export function createThemeStore(api: ThemeApi, dark: () => boolean) {
   let state: State = {snapshot: null, error: null};
   let pending: Promise<void> | undefined;

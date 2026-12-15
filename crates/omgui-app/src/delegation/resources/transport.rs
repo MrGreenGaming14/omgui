@@ -15,8 +15,6 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 const MAX_PEERS: usize = 16;
 
 pub(super) async fn listen(socket: TcpListener, token: String, client: Arc<Client>, service: Arc<LanguageServers>) {
-    // One listener per registration. Aborting it also drops the JoinSet, so a
-    // replacement session cannot inherit active tunnels, even with the same ID.
     let mut peers = JoinSet::new();
     let token = Arc::<str>::from(token);
     loop {
@@ -57,8 +55,6 @@ async fn connect(mut stream: TcpStream, token: &str, client: &Client, service: &
         Ok::<_, Error>(lease)
     };
     let lease = tokio::select! {
-        // No messages are legal before initialize returns. Don't leave an
-        // abandoned client driving an expensive cold start.
         _ = reader.fill_buf() => return fail(Errc::Closed, "Client left during LSP initialization"),
         result = acquire => match result {
             Ok(lease) => lease,
@@ -86,8 +82,6 @@ async fn connect(mut stream: TcpStream, token: &str, client: &Client, service: &
         }
         Ok(())
     };
-    // A server can exit immediately after a successful reply. Keep the writer
-    // alive to drain both that reply and the exit notification, even on error.
     tokio::pin!(write);
     let result = tokio::select! {
         result = lease.serve(id, incoming, outgoing) => result,

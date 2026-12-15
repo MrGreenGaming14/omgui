@@ -68,7 +68,6 @@ export function createDraftStore(): DraftStore {
     },
     moveNewDraft(session, initial, stillHere) {
       const {draft, error} = getSnapshot(null);
-      // If the user navigated away, a newer draft belongs to their next launch.
       if (draft === emptyDraft || (!stillHere && draft !== initial)) return;
       replace(null, emptyDraft, error);
       const changed = replace(session, draft, getSnapshot(session).error);

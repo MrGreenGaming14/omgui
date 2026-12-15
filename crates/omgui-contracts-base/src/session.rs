@@ -3,14 +3,11 @@ use omgui_core::{Dom, NodeId, Op, Patch};
 
 pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
 
-/// OpenCode extension text stores opaque native records for lossless export.
 pub fn is_opencode_record(kind: ElementKind, attrs: &omgui_core::Attrs) -> bool {
     kind == ElementKind::Ext && attrs.get(attr::HARNESS).and_then(|v| v.as_str()) == Some("opencode")
         && matches!(attrs.get(attr::TYPE).and_then(|v| v.as_str()), Some("part" | "message"))
 }
 
-/// Visible conversation text and tool output have dedicated DOM nodes. Expose
-/// only known part labels from native records, including those in older journals.
 pub fn shared_text<'a>(kind: ElementKind, attrs: &omgui_core::Attrs, text: &'a str) -> &'a str {
     if !is_opencode_record(kind, attrs) { return text }
     if attrs.get(attr::TYPE).and_then(|v| v.as_str()) == Some("message") { return "{}" }
@@ -55,15 +52,12 @@ impl SessionSummary {
         Self::project(dom).map(|(summary, _)| summary)
     }
 
-    /// Retain the first prompt's identity for renames, even when an explicit
-    /// title currently hides it. The activity scan already visits every node.
     pub fn project(dom: &Dom) -> Option<(Self, TitleSource)> {
         let root = dom.root().filter(|n| n.kind == ElementKind::Session)?;
         let mut updated = root.int_attr(attr::CREATED).unwrap_or(0);
         let waiting = dom.waiting_decisions().len() != 0;
         let mut first = None;
         for e in dom.iter() {
-            // A follow-up can arrive mid-turn. Tool and job endings aren't chat completions.
             let activity = match e.kind {
                 ElementKind::Turn => e.int_attr(attr::ENDED),
                 _ if e.is_user_message() => {
@@ -82,7 +76,6 @@ impl SessionSummary {
     }
 }
 
-/// Valid until a change other than a title or neutral progress edit.
 #[derive(Default)]
 pub struct TitleSource {
     prompt: Option<NodeId>,
@@ -109,8 +102,6 @@ fn prompt_title(first: Option<&omgui_core::Node>) -> String {
     first.and_then(|prompt| prompt_line(&prompt.text)).unwrap_or_else(|| UNTITLED.to_owned())
 }
 
-/// Known model, run and usage updates do not affect the session-list or tree
-/// projection. Keep structural edits and all other attributes conservative.
 pub fn is_summary_neutral_progress(patch: &Patch) -> bool {
     matches!(&patch.op, Op::Set { name, .. } if matches!(name.as_str(),
         attr::MODEL | attr::CONTEXT_TOKENS | attr::CONTEXT_WINDOW | attr::CURRENT_TOOL |

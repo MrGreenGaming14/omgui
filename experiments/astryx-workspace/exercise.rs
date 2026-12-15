@@ -108,7 +108,6 @@ async fn eval<T: DeserializeOwned>(tab: &Tab, source: impl Into<String>) -> T {
 async fn present(tab: &Tab, host: &Host<'_>) -> (usize, f64, f64) {
     let start = Instant::now();
     let snapshot = host.snapshot().to_string();
-    // The JSON parses in the isolated renderer; it is not executable JS or HTML.
     let script = format!("window.workspace.present(JSON.parse({}))", serde_json::to_string(&snapshot).unwrap());
     let js_ms = eval(tab, script).await;
     (snapshot.len(), js_ms, start.elapsed().as_secs_f64() * 1000.0)

@@ -23,14 +23,12 @@ omgui_util::str_enum! { pub ThoughtStreamMode { Omgui => "omgui", Omp => "omp", 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChromePaint { System, Paint(Paint) }
 
-/// A linear gradient behind the window; `stops` offsets are 0..=1 and sorted ascending.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundGradient { pub angle: f32, pub stops: Vec<(Paint, f32)> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundPattern { pub kind: PatternKind, pub color: Paint, pub spacing: f32, pub size: f32, pub seed: u64 }
 
-/// One `[window.ground]` layer; `image` is absolute, validated inside the theme layer's folder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundSpec {
     pub image: Option<PathBuf>,
@@ -71,7 +69,6 @@ impl Default for WindowSpec {
 pub struct IconSpec {
     pub stroke: Option<f32>,
     pub scale: f32,
-    /// `<theme folder>/icons` when `set = "custom"`; None for Lucide.
     pub dir: Option<PathBuf>,
 }
 
@@ -87,7 +84,6 @@ pub struct MotionSpec {
 
 impl Default for MotionSpec { fn default() -> Self { Self { shimmer_cycle_ms: 1800, shimmer_band: 3.0, spinner_turns: 2.0, frame_ms: 16 } } }
 
-/// Chat-surface presentation preferences.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChatSpec {
     pub thought_stream: ThoughtStreamMode,
@@ -102,7 +98,6 @@ pub struct StyleKey {
 }
 
 impl StyleKey {
-    /// The recipe supplying fields not set by this component.
     pub fn fallback(self) -> Option<Self> {
         Some(match (self.component, self.part) {
             ("editor", "field") | ("input", "bare") => Self { component: "input", part: "field" },
@@ -115,7 +110,6 @@ impl StyleKey {
     }
 }
 
-/// One state of a style recipe; every field is optional and falls back to the base state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleSpec {
     pub bg: Option<Paint>,
@@ -136,7 +130,6 @@ pub struct StyleSpec {
 }
 
 impl StyleSpec {
-    /// `self` laid field by field over `base`.
     fn over(self, base: Self) -> Self {
         Self {
             bg: self.bg.or(base.bg),
@@ -157,8 +150,6 @@ impl StyleSpec {
         }
     }
 
-    /// Only fields that differ from the inherited recipe, so a child doesn't
-    /// freeze unrelated parent fields when it is saved from profile overrides.
     fn without(self, inherited: Self) -> Self {
         let mut patch = self;
         macro_rules! subtract {
@@ -186,10 +177,7 @@ pub struct Look {
     pub shadow: Shadow,
     pub padding_x: Option<f32>,
     pub padding_y: Option<f32>,
-    /// Diagonal corner cuts in logical pixels, before fitting to the widget's bounds.
-    /// Zero leaves the corner's radius in effect.
     pub cut: Corners<f32>,
-    /// Layout decoration for the sidebar list; independent of the face's border.
     pub rail: Option<Rail>,
 }
 
@@ -216,11 +204,8 @@ pub struct TokenSet {
     pub lines: [f32; LineRole::COUNT],
     pub text_scale: f32,
     pub space_scale: f32,
-    /// Bit `r as usize` is set once a theme or override sets `color.<r>`; unset roles with a fallback follow it.
     pub explicit_colors: u128,
-    /// Font files shipped by the source theme folder (`fonts/`), absolute; empty for built-in and flat themes.
     pub fonts: Vec<PathBuf>,
-    /// `[window.ground]` layer; None until a theme sets any ground key.
     pub ground: Option<GroundSpec>,
     pub window: WindowSpec,
     pub icon: IconSpec,
@@ -242,22 +227,18 @@ impl TokenSet {
         }
         self.colors[r as usize]
     }
-    /// `ground` unless `window.plain`.
     pub fn active_ground(&self) -> Option<&GroundSpec> {
         if self.window.plain { None } else { self.ground.as_ref() }
     }
 
-    /// `window.opacity`, or 1.0 when `window.plain`.
     pub fn window_opacity(&self) -> f32 {
         if self.window.plain { 1.0 } else { self.window.opacity }
     }
 
-    /// `window.backdrop`, or `Backdrop::None` when `window.plain`.
     pub fn window_backdrop(&self) -> Backdrop {
         if self.window.plain { Backdrop::None } else { self.window.backdrop }
     }
 
-    /// Resolves a chrome colour; `None` for `System`.
     pub fn chrome(&self, p: ChromePaint) -> Option<Color> {
         match p {
             ChromePaint::System => None,
@@ -293,12 +274,10 @@ impl TokenSet {
         self.interaction_slots(key, state.into())
     }
 
-    /// Shared by the resolver and inspector so provenance follows the same precedence.
     pub(super) fn interaction_slots(&self, key: StyleKey, interaction: Interaction) -> impl Iterator<Item = (StyleKey, StyleState)> {
         use StyleState::*;
         std::iter::successors(Some((key, interaction)), |&(key, mut state)| {
             if (key.component, key.part) == ("editor", "field") && self.state_entry(key, Hover).is_none() {
-                // Editors don't inherit the input's idle hover border.
                 state.hovered = false;
             }
             Some((key.fallback()?, state))
@@ -328,16 +307,10 @@ impl TokenSet {
             .fold(StyleSpec::default(), |stronger, weaker| stronger.over(weaker))
     }
 
-    /// The effective recipe for a single state, with unset fields inherited.
     pub fn spec_of(&self, key: StyleKey, state: StyleState) -> StyleSpec {
         self.merge_slots(self.recipe_slots(key, state))
     }
 
-    /// Resolve independent states field by field. Within a recipe the order from
-    /// weakest to strongest is base, hover, selected, selected-hover, pressed and
-    /// focused. Pressed uses hover when no pressed recipe is set. Disabled keeps
-    /// selection but suppresses hover, press and focus. A more specific recipe's
-    /// fields take precedence over those of its fallback recipe.
     pub fn spec_with(&self, key: StyleKey, interaction: Interaction) -> StyleSpec {
         self.merge_slots(self.interaction_slots(key, interaction))
     }
@@ -367,19 +340,15 @@ impl TokenSet {
         }
     }
 
-    /// The effective look for a single state.
     pub fn look(&self, key: StyleKey, state: StyleState) -> Look {
         self.look_for(key, self.spec_of(key, state))
     }
 
-    /// The effective look for the control's composed interaction state.
     pub fn look_with(&self, key: StyleKey, interaction: Interaction) -> Look {
         self.look_for(key, self.spec_with(key, interaction))
     }
 
     fn look_for(&self, key: StyleKey, mut spec: StyleSpec) -> Look {
-        // While a ground is active the built-in `container.ground` bg becomes transparent so the
-        // ground shows through; an explicitly themed bg is kept.
         if self.active_ground().is_some() && key.component == "container" && key.part == "ground" && spec.bg == Some(Paint::Role(ColorRole::Ground)) {
             spec.bg = None;
         }
@@ -452,8 +421,6 @@ impl TokenSet {
         Some((key, state, field))
     }
 
-    /// Applies `<component>.<part>.<state>.<field>`, or `<component>.<state>.<field>` when the
-    /// component has a `field` part (or only one part); nothing changes when the path or value is bad.
     fn apply_style(&mut self, path: &str, v: &TokenValue) -> Option<()> {
         let (key, state, field) = self.style_path(path)?;
         let number = match v { TokenValue::Number(n) if n.is_finite() => Some(*n), _ => None };
@@ -508,8 +475,6 @@ impl TokenSet {
         self.apply_table_in(t, None)
     }
 
-    /// `apply_table` plus the folder of the theme layer being applied, which resolves
-    /// `window.ground.image` and `icon.set = "custom"` against that layer's folder.
     pub fn apply_table_in(&mut self, t: &toml::Table, folder: Option<&Path>) -> Vec<Error> {
         self.apply_table_traced(t, folder, |_, _| {})
     }
@@ -542,7 +507,6 @@ impl TokenSet {
                     other => errors.push(Error::new(Errc::InvalidArgument, format!("bad value for `{k}`: {other}"))),
                 }
             } else if k == "ground" || k.starts_with("ground.") {
-                // `[ground]` aliases `[window.ground]`; canonical wins per key below, keys combine.
                 let canonical = if k == "ground" { String::from("window.ground") } else { format!("window.ground{}", &k[6..]) };
                 alias.push((canonical, *v));
             } else if k == "window.ground" || k.starts_with("window.ground.") || k == "window" || k.starts_with("window.") || k == "icon" || k.starts_with("icon.") || k == "motion" || k.starts_with("motion.") || k == "chat" || k.starts_with("chat.") {
@@ -754,7 +718,7 @@ impl TokenSet {
                 if arr.len() > 256 { errors.push(bad("at most 256 stops are supported")); return }
                 if arr.len() < 2 { errors.push(bad("need at least 2 stops")); return }
                 let mut stops = Vec::with_capacity(arr.len());
-                let mut form: Option<bool> = None; // Some(true) = colour names, Some(false) = [colour, offset] pairs
+                let mut form: Option<bool> = None;
                 for item in arr {
                     let is_pair = matches!(item, toml::Value::Array(pair) if pair.len() == 2);
                     let is_name = matches!(item, toml::Value::String(_));
@@ -908,7 +872,6 @@ impl TokenSet {
         }
     }
 
-    /// Every token with its resolved value, as a theme table (`[color]`, `[text]`, …, `[style.<component>.<part>.<state>]`).
     pub fn export_table(&self) -> toml::Table {
         fn section<R: Copy>(all: &[R], name: impl Fn(R) -> &'static str, value: impl Fn(R) -> toml::Value) -> toml::Value {
             toml::Value::Table(all.iter().map(|r| (name(*r).to_owned(), value(*r))).collect())
@@ -1038,7 +1001,6 @@ impl TokenSet {
         }
     }
 }
-/// Resolves a regular `window.ground.image` inside the theme folder's `images/`.
 fn resolve_ground_image(rel: &str, folder: Option<&Path>) -> Result<PathBuf, String> {
     let Some(folder) = folder else { return Err("needs a folder theme".into()) };
     use std::path::Component;
@@ -1064,7 +1026,6 @@ fn resolve_ground_image(rel: &str, folder: Option<&Path>) -> Result<PathBuf, Str
 }
 
 fn number(v: f32) -> toml::Value {
-    // Go through the shortest decimal form so 0.55f32 is written as 0.55, not 0.550000011920929.
     toml::Value::Float(v.to_string().parse::<f64>().unwrap_or(f64::from(v)))
 }
 
@@ -1114,7 +1075,6 @@ fn export_spec(s: &StyleSpec, out: &mut toml::Table) {
     if !rail.is_empty() { out.insert("rail".into(), toml::Value::Table(rail)); }
 }
 
-/// The family name of a named font; `None` for generic monospace.
 pub fn font_name(f: &Font) -> Option<&str> {
     match &f.family {
         Family::Name(name) => Some(name),
@@ -1133,7 +1093,6 @@ pub fn export_font(f: &Font) -> toml::Value {
     toml::Value::Table(t)
 }
 
-/// What one `font.<role>` entry (string or table) changes.
 #[derive(Default)]
 struct FontPatch<'a> {
     family: Option<&'a str>,
@@ -1157,7 +1116,6 @@ impl FontPatch<'_> {
     }
 }
 
-/// Records one flattened `font.<role>[.<field>]` entry into `fonts`.
 fn font_entry<'a>(fonts: &mut Vec<(&'a str, FontPatch<'a>)>, key: &str, path: &'a str, v: &'a toml::Value) -> Result<(), Error> {
     let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
     let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
@@ -1249,7 +1207,6 @@ pub(super) fn flatten<'a>(prefix: &str, t: &'a toml::Table, out: &mut Vec<(Strin
     for (k, v) in t {
         let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
         match v {
-            // `window.glass` is a leaf, even if a table was provided instead of a boolean.
             toml::Value::Table(inner) if key != "window.glass" => flatten(&key, inner, out),
             v => out.push((key, v)),
         }

@@ -1,4 +1,3 @@
-// Tile IDs are persisted and cross IPC. Labels, icons and actions belong to the renderer.
 export const BUILTIN_TILES = [
   'sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'process-manager', 'surfaces', 'diff',
   'jam', 'jam.board', 'jam.graph', 'agents', 'jobs', 'session', 'session-activity', 'btw', 'harnesses', 'tools', 'usage', 'screen.updates',
@@ -26,7 +25,6 @@ export function parseUserTileInstance(value: unknown): { definitionId: string } 
   return { definitionId };
 }
 
-// Legacy tile IDs used when decoding Electron layouts or applying profile layouts.
 export const LEGACY_TILE_IDS: Readonly<Record<string, BuiltinTile>> = {
   'screen.decisions': 'decisions',
 };
@@ -187,7 +185,6 @@ function readPane(value: unknown, ctx: ReadContext, hidden: boolean): PaneResult
 }
 
 function readTree(value: unknown, ctx: ReadContext, depth: number): TreeResult {
-  // Every leaf needs a distinct tile, so no valid root-to-leaf path is deeper.
   if (depth >= MAX_LAYOUT_TILES) return {malformed: true};
   if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'type') && (value as RecordValue).type === 'pane') {
     return readPane(value, ctx, false);
@@ -243,12 +240,10 @@ function readLayout(raw: unknown, repair: boolean): LayoutState | null {
   return {...state, hidden};
 }
 
-/** Validates persisted data without replacing an invalid layout with a default. */
 export function parseLayout(raw: unknown): LayoutState | null {
   return readLayout(raw, false);
 }
 
-/** Decodes persisted data, aliasing legacy tile IDs and collapsing unknown or duplicate tabs. */
 export function decodeLayout(raw: unknown): LayoutState {
   return readLayout(raw, true) ?? defaultLayout();
 }

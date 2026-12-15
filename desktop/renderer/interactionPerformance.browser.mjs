@@ -1,4 +1,3 @@
-// Run from desktop with: xvfb-run -a node renderer/interactionPerformance.browser.mjs [--session-controls]
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
@@ -12,7 +11,6 @@ if (process.versions.electron) {
   const file = process.argv.at(-1);
   app.setPath('userData', join(dirname(file), 'electron'));
   app.disableHardwareAcceleration();
-  // Keep animation-frame assertions running when another window covers the fixture.
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
   void app.whenReady().then(async () => {
     const window = new BrowserWindow({width: 1200, height: 850});

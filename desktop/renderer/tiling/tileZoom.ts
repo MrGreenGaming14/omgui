@@ -24,7 +24,6 @@ export function bindZoomKeys(node: HTMLElement, zoom: Zoom, insideOwnDialog = fa
     const direction = zoomDirection(event, insideOwnDialog ? node.closest<HTMLDialogElement>('dialog[open]') : null);
     if (!direction) return;
     event.preventDefault();
-    // Keep the chord out of editors and live surfaces without blocking ordinary input.
     event.stopPropagation();
     zoom(direction);
   }
@@ -32,7 +31,6 @@ export function bindZoomKeys(node: HTMLElement, zoom: Zoom, insideOwnDialog = fa
   return () => node.removeEventListener('keydown', onKeyDown, true);
 }
 
-/** Chat and Surfaces supply native zoom so their controls and shortcuts agree. */
 export function bindTileZoom(node: HTMLElement, zoom: Zoom, insideOwnDialog = false) {
   node.setAttribute('data-tile-zoom-target', '');
   zoomTargets.set(node, zoom);

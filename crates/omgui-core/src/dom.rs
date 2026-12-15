@@ -24,7 +24,6 @@ pub struct Node {
     pub children: Vec<NodeId>,
     pub attrs: Attrs,
     pub text: String,
-    /// When the node was inserted: its insert patch's timestamp in Unix ms (0 when unknown).
     #[serde(default)]
     pub created: i64,
 }
@@ -159,7 +158,6 @@ impl Dom {
     pub fn has_open_turn(&self) -> bool { self.activity.open_turns != 0 }
     pub fn has_running_shell(&self) -> bool { self.activity.running_shells != 0 }
 
-    /// Document order, including decisions nested inside tool calls.
     pub fn waiting_decisions(&self) -> impl ExactSizeIterator<Item = &Node> {
         self.activity.waiting.iter().map(|id| &self.nodes[id])
     }
@@ -256,8 +254,6 @@ impl Dom {
     }
 
     fn add_activity(&mut self, id: NodeId, activity: Activity) {
-        // Indexed inserts and re-opened decisions need not follow ID order.
-        // Only overlapping waits need ordering work; root appends go last.
         if activity == Activity::Waiting && !self.activity.waiting.is_empty()
             && self.root().and_then(|root| root.children.last()) != Some(&id)
         {

@@ -1,4 +1,3 @@
-//! Provider quota windows reported by OMP, together with signed-in account inventory.
 mod history;
 mod inventory;
 
@@ -33,7 +32,6 @@ impl ResetTarget {
         }
     }
 
-    /// Targets exposed as redeemable by the current OMP CLI use a positive integer credential ID.
     pub fn parse(value: &str) -> Option<Self> {
         let (provider, id) = value.split_once('/')?;
         (!provider.is_empty() && provider.len() <= 128
@@ -71,7 +69,6 @@ pub struct Account {
     email: Option<Email>,
     pub source: AccountSource,
     pub reset_target: Option<ResetTarget>,
-    /// Timestamp of the reset-credit observation, independent of quota window timestamps.
     pub reset_reported_at: Option<i64>,
     pub limits: Vec<Limit>,
     pub resets: (u64, u64),
@@ -182,7 +179,6 @@ fn account_identity<'a>(email: Option<&str>, names: impl IntoIterator<Item = &'a
 
 fn safe_account_name(value: &str) -> Option<&str> {
     let name = display_text(value)?;
-    // Accept human words, not opaque handles or numbered account placeholders.
     let mut has_word = false;
     let mut after_account = false;
     if name.chars().count() > 64 { return None; }
@@ -202,8 +198,6 @@ fn safe_account_name(value: &str) -> Option<&str> {
 }
 
 fn email_in(value: &str) -> Option<&str> {
-    // Sign-in labels can wrap a mailbox in a display name. Don't guess when
-    // the string includes more than one address.
     let mut addresses = value.split(|c: char| c.is_whitespace()
         || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | ',' | ';' | ':' | '=' | '·' | '—' | '–' | '|' | '，' | '；'))
         .map(|part| part.trim_end_matches('.'))
@@ -260,7 +254,6 @@ fn provider_name(id: &str) -> String {
 
 async fn omp(program: &Path, args: &[String], failure: &str) -> Result<String, String> {
     let command = omgui_util::exec::command(program, args, &[], None);
-    // CLI diagnostics may include credentials from the request or provider response.
     let command = track_tokio(command, Owner::Job(format!("OMP {} {}", args[0], args[1]))).map_err(|_| failure.to_owned())?;
     tokio::time::timeout(Duration::from_secs(30), omgui_util::exec::run_checked(command))
         .await.map_err(|_| failure.to_owned())?.map_err(|_| failure.to_owned())

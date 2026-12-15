@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Stage the portable Electron release without publishing it. The archive
-# root is the runtime directory that the installer and updater launch intact.
-#
-# Usage: bash scripts/stage-release.sh
-# Run npm ci --prefix desktop first to install the locked Electron runtime.
-# Environment:
-#   OMGUI_RELEASE_PROFILE    cargo profile: "release" (default) or "ci"
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -43,17 +36,14 @@ payload="$staging/app"
 verify="$staging/verify"
 mkdir "$payload" "$verify"
 
-# Build the native addon and the standalone Rust helpers packaged beside Electron.
 npm --prefix desktop run build:native -- --profile "$profile" -p omgui-sandbox-stub
 npm --prefix desktop run build
 helpers=(omgui-sandbox-stub omgui-bridge)
 for helper in "${helpers[@]}"; do
   cp "$CARGO_TARGET_DIR/$profile/$helper$suffix" "$payload/"
 done
-# The tagged netd is only for tests and must never ship.
 go build -C netd -tags= -o "$payload/omgui-netd$suffix" ./cmd/omgui-netd
 
-# Log the actual compiler pair that produced the staged binaries.
 rustc --version
 go version "$payload/omgui-netd$suffix"
 
@@ -66,7 +56,6 @@ cp -R desktop/dist "$app/"
 cp desktop/native/omgui_app.node "$app/native/"
 cp desktop/assets/LICENSE-omp desktop/renderer/LICENSE-{lucide,LobeHub} "$app/"
 
-# The updater authenticates this manifest and matches it to the Rust build version.
 cargo metadata --locked --no-deps --format-version 1 | node -e '
   const fs = require("node:fs");
   const { version } = JSON.parse(fs.readFileSync(0, "utf8")).packages.find(p => p.name === "omgui-app-node");
@@ -79,8 +68,6 @@ cargo metadata --locked --no-deps --format-version 1 | node -e '
 ' "$app/package.json"
 
 if [[ ! $suffix ]]; then
-  # An unprivileged archive must not install a setuid binary. Chromium's user
-  # namespace sandbox works without it where the OS permits user namespaces.
   chmod 755 "$payload"/{omgui,omgui-bridge,omgui-netd,omgui-sandbox-stub,chrome-sandbox,chrome_crashpad_handler}
 fi
 (cd "$payload" && tar -czf "$staging/$archive" -- *)
@@ -96,7 +83,6 @@ if [[ ! $suffix ]]; then
     [[ -x "$verify/$file" && ! -u "$verify/$file" ]]
   done
 fi
-# Exercise the archive's Electron executable and native addon without a display.
 (cd "$verify" && ELECTRON_RUN_AS_NODE=1 "./omgui$suffix" -e 'require("./resources/app/native/omgui_app.node")')
 (cd "$staging" && sha256sum "$archive" > "$archive.sha256")
 mv "$staging/$archive" "$staging/$archive.sha256" "$out/"

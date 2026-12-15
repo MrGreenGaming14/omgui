@@ -1,4 +1,3 @@
-//! Bounded in-process evidence for workloads that disappear between UI refreshes.
 #[cfg(target_os = "linux")]
 use super::{CGROUP, MANAGER};
 use crate::{LockExt, workload::MemorySample};
@@ -37,11 +36,9 @@ fn read_group(dir: &Path, now: u64) -> Option<MemorySample> {
         let Ok(status) = fs::read_to_string(path.join("status")) else { continue; };
         let Some(rss) = status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse::<u64>().ok()) else { continue; };
         let Some(name) = status.lines().next().and_then(|s| s.strip_prefix("Name:")) else { continue; };
-        // A pinned /proc/.../fd/N executable can have a numeric comm. Never retain the path.
         let name = name.trim();
         let executable = name.parse::<u32>().ok().and_then(|_| fs::read_link(path.join("exe")).ok());
         let name = executable.as_deref().and_then(Path::file_name).and_then(|s| s.to_str()).unwrap_or(name);
-        // Exits and PID reuse during the sample must not import unrelated process data.
         if fs::read_to_string(path.join("cgroup")).is_ok_and(|text| text.lines().any(|line| line.strip_prefix("0::") == Some(group))) {
             account(&mut sample, name, rss * 1024);
         }
@@ -74,7 +71,6 @@ pub(super) fn record(readings: Vec<(u64, Option<MemorySample>)>) {
 #[cfg(target_os = "linux")]
 pub(crate) fn sample(now: u64) {
     let Some(Ok(manager)) = MANAGER.get() else { return; };
-    // Don't hold the launch/stop lock over procfs reads or hold a leaf alive for accounting.
     let ids: Vec<_> = manager.groups.locked().rows.keys().copied().collect();
     let readings = ids.into_iter().filter_map(|id| {
         let dir = manager.root.join(id.to_string());

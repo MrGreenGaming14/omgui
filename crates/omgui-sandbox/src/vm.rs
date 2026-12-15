@@ -71,7 +71,6 @@ pub(crate) const QEMU: Provider = Provider {
 async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let Some(disk) = m.config.vm_disk else { return fail(Errc::InvalidArgument, "vm: set a guest disk image") };
     guest_file("Guest disk", &disk).map_err(|e| omgui_util::error::Error::new(Errc::InvalidArgument, e))?;
-    // QEMU's -drive option uses a comma separator; double commas are literal.
     let disk = disk.to_str().ok_or_else(|| omgui_util::error::Error::new(Errc::InvalidArgument, "QEMU disk path must be UTF-8"))?.replace(',', ",,");
     let mut cmd = Command::new(program(QEMU_BIN)?);
     let scratch = tempfile::Builder::new().prefix("omgui-qemu-").tempdir()?;
@@ -126,8 +125,6 @@ async fn firecracker_reply(reader: impl tokio::io::AsyncRead + Unpin, path: &str
             if content_length.replace(length).is_some() { return Err(invalid()); }
         }
     }
-    // micro_http keeps the connection open. A successful 204 has no body,
-    // and for an error we only need the declared diagnostic, never EOF.
     if (200..300).contains(&code) { return Ok(()); }
     let mut body = vec![0; content_length.unwrap_or(0).min(MAX_ERROR_BODY)];
     reader.read_exact(&mut body).await?;
@@ -159,7 +156,6 @@ async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     guest_file("Kernel", &kernel).and_then(|()| guest_file("Root filesystem", &image))
         .map_err(|e| Error::new(Errc::InvalidArgument, e))?;
     let binary = program("firecracker")?;
-    // The blocking copy owns its temporary directory, even if the launch future is dropped.
     let run_dir = tokio::task::spawn_blocking(move || -> Result<_> {
         let dir = tempfile::Builder::new().prefix("omgui-fc-").tempdir()?;
         std::fs::copy(&image, dir.path().join("rootfs")).with_context(|| format!("firecracker: copying {}", image.display()))?;

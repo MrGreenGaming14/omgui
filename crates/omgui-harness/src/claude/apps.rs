@@ -84,7 +84,6 @@ async fn servers(writer: &Writer<ClaudeControl>) -> Result<Vec<Value>> {
 }
 
 fn name_part(name: &str) -> String {
-    // Claude's JavaScript normalization replaces each UTF-16 code unit independently.
     name.encode_utf16().map(|unit| match u8::try_from(unit) {
         Ok(c) if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') => char::from(c),
         _ => '_',
@@ -169,7 +168,6 @@ pub(super) async fn capture(writer: &Writer<ClaudeControl>, candidate: Candidate
 }
 
 fn mcp_rule(rule: &str) -> bool {
-    // Claude also checks aliases that the live status API does not report.
     let name = rule.trim_start().split(['(', ',', ' ']).next().unwrap_or_default();
     name.starts_with("mcp__") || name.contains('*') || name.starts_with("MCP")
 }
@@ -227,7 +225,6 @@ pub(super) async fn call<F: Future<Output = Result<Value>>>(
     tokio::time::timeout(CALL_TIMEOUT, work).await.map_err(|_| Error::new(Errc::Timeout, "The MCP app tool did not reply in time. If a dispatched call stays unconfirmed, Claude will close so you can resume the session."))?
 }
 
-/// Checked calls use a distinct CLI tool-use ID. These events stay out of the model transcript.
 pub(super) fn is_direct_tool_use(value: &Value) -> bool {
     value["tool_use_id"].as_str().is_some_and(|id| id.starts_with("toolu_mcp_call_"))
 }

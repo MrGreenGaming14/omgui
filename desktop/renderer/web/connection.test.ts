@@ -71,7 +71,6 @@ function setup({statuses = [] as Status[], rpc = (() => null) as Rpc} = {}) {
     settle,
     stream: () => streams.at(-1)!,
     phase: () => web.connection.get().phase,
-    /** Runs due timers in order, letting fetches settle between them. */
     async advance(ms: number) {
       const end = time + ms;
       for (;;) {
@@ -85,7 +84,6 @@ function setup({statuses = [] as Status[], rpc = (() => null) as Rpc} = {}) {
       time = end;
       await settle();
     },
-    /** A phone asleep: the clock moves, but no timer runs. */
     sleep(ms: number) {
       time += ms;
     },

@@ -65,7 +65,6 @@ test('keyboard scrolling keeps the selected row in view after the popup shrinks'
   assert.equal(suggestionScrollOffset(125, 155, 100, 40), 15);
   assert.equal(suggestionScrollOffset(99.5, 129.5, 100, 40), -1);
   assert.equal(suggestionScrollOffset(160, 190.5, 100, 80), 11);
-  // If the available area is shorter than one row, show its start.
   assert.equal(suggestionScrollOffset(125, 155, 100, 18), 25);
   assert.equal(suggestionScrollOffset(125, 155, 100, 0), 0);
 });

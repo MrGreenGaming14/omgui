@@ -50,7 +50,6 @@ export function NotesPanel({project, onClose, closeRequest}: {
   const [choosing, setChoosing] = useState(false);
   const [chooseError, setChooseError] = useState<string>();
   const [editor, setEditor] = useState<Editor | null>(null);
-  // A native close request must see edits even before React commits the next render.
   const currentEditor = useRef<Editor | null>(null);
   const writeEditor = useCallback((next: Editor | null) => {
     currentEditor.current = next;
@@ -69,7 +68,6 @@ export function NotesPanel({project, onClose, closeRequest}: {
 
   const dirty = hasChanges(editor);
   const requested = selected ?? project;
-  // Session changes must not replace an unsaved draft or retarget a pending write.
   const target = editor && (dirty || editor.pending) ? editor.project : requested;
   const note = editor?.project === target ? editor : null;
   const locked = dirty || !!note?.pending || closing;
@@ -188,7 +186,6 @@ export function NotesPanel({project, onClose, closeRequest}: {
     if (!closeRequest) return;
     closeRequest.current = async id => {
       closeId.current = id;
-      // An in-flight save can make the editor clean, or leave it dirty on failure.
       setClosing(true);
       await operation.current;
       if (!hasChanges(currentEditor.current)) {
@@ -207,7 +204,6 @@ export function NotesPanel({project, onClose, closeRequest}: {
     : note ? 'All changes saved' : 'Loading notes…';
   const closeBusy = !!operation.current || answering;
   const promptError = closeError ?? editor?.error;
-  // Use the workspace document even if the tile is hidden or portaled into another window.
   const closeDialog = prompt && editor && createPortal(
     <Dialog aria-label="Unsaved project notes" aria-describedby={promptDescription} isOpen purpose="info" width="min(90vw, 30rem)"
       onOpenChange={open => { if (!open && !closeBusy) void answerClose('cancel'); }}>

@@ -9,7 +9,7 @@ type Reference = MarkdownExtensionNode<typeof plugin, 'reference', {label: strin
 type Note = MarkdownExtensionNode<typeof plugin, 'note', {label: string; content: string; number?: number}, 'block'>;
 export type FootnoteNode = Reference | Note;
 
-const labelSpan = 1002; // 999 label characters plus [^ and ].
+const labelSpan = 1002;
 const definitionSpan = 64 * 1024;
 const labelPattern = /^\[\^([^\s[\]\\]{1,999})\]/u;
 const continuationIndent = /^(?: {4}| {0,3}\t)/;
@@ -28,8 +28,6 @@ function tokenizeReference(input: MarkdownTokenizerInput): MarkdownTokenizeResul
   if (!match) return noMatch;
   const {source, offset, lineStart} = input;
   const end = offset + match[0].length;
-  // A definition-shaped line that did not make a block (e.g. an empty note)
-  // is not a reference to another definition of the same label.
   if (source[end] === ':' && /^ *$/.test(source.slice(lineStart, offset))) return noMatch;
   return {status: 'match', end, node: {
     type: 'extension', plugin, name: 'reference', display: 'inline', data: {label: match[1]},
@@ -48,9 +46,6 @@ function containsProtectedProbe(node: MarkdownAstNode, probe: string, inLink = f
 }
 
 function insideProtectedInline({source, lineStart, end}: MarkdownTokenizerInput, contentStart: number): boolean {
-  // Block extensions can interrupt a paragraph, but not a multiline inline
-  // code span, link label or image description. Ask the stock parser whether
-  // the candidate is inside one rather than duplicating its delimiter rules.
   if (lineStart === 0) return false;
   const previousStart = source.lastIndexOf('\n', lineStart - 2) + 1;
   if (source.slice(previousStart, lineStart - 1).trim() === '') return false;
@@ -93,7 +88,7 @@ function tokenizeDefinition(input: MarkdownTokenizerInput): MarkdownTokenizeResu
     start = stop + 1;
   }
   if (contentLines === 0 || insideProtectedInline(input, colon + 1)) return noMatch;
-  lines.length = contentLines; // Blank lines belong to the note only between its lines.
+  lines.length = contentLines;
   return {status: 'match', end: last, node: {
     type: 'extension', plugin, name: 'note', display: 'block', data: {label: match[1], content: lines.join('\n')},
   }};
@@ -112,8 +107,6 @@ function numberReferences(node: MarkdownAstNode, definitions: Map<string, Defini
       used.push(definition);
       definition.number = used.length;
     }
-    // A changed extension is synthetic: authored provenance is valid only on
-    // the original token and its original data.
     const reference: Reference = {type: 'extension', plugin, name: 'reference', display: 'inline',
       data: {label: node.data.label, number: definition.number}};
     return reference;
@@ -126,14 +119,10 @@ function numberReferences(node: MarkdownAstNode, definitions: Map<string, Defini
     if (next !== child && !children) children = node.children.slice(0, index);
     children?.push(next);
   }
-  // Replacing one inline reference with another preserves each parent's child types.
   return children ? {...node, children} as MarkdownAstNode : node;
 }
 
 function inheritedLinkDefinitions(document: MarkdownAstRoot<MarkdownExtensionNode>, source: string): string {
-  // Core removes reply-wide link definitions before tokenizing blocks. They
-  // are in the gaps between authored block ranges, not in the note's source.
-  // Let Core recognize them again when Markdown renders the detached note.
   let previousEnd = 0;
   const definitions: string[] = [];
   const takeGap = (end: number) => {
@@ -163,8 +152,6 @@ export function createTranscriptFootnotes(renderers: MarkdownExtensionRenderers<
       for (const node of document.children) {
         if (!isMarkdownExtensionNode<Note>(node, plugin, 'note')) continue;
         const {start, end} = node.position ?? {};
-        // Stripping stock link definitions must not make disjoint raw lines
-        // look like note continuations. Leave such a definition literal.
         if (start?.offset !== undefined && end?.offset !== undefined && node.source !== undefined) {
           let marker = start.offset;
           while (marker < start.offset + 3 && source[marker] === ' ') marker++;

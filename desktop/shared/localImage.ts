@@ -30,8 +30,6 @@ export function isRasterLink(destination: string): boolean {
   return rasterExtension.test(referenceName(destination));
 }
 
-// A Markdown destination is untrusted pathname text, not a URL. Decode exactly
-// once, reject ambiguous forms, and leave the absolute boundary to the host.
 export function localImagePath(destination: string, windows: boolean): string | 'unsupported' | 'disallowed' {
   const path = decodePath(destination);
   if (!path || invalidText.test(path)) return 'disallowed';

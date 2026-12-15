@@ -69,8 +69,6 @@ function jobOutputPreview(output: TerminalOutput) {
   if (!text) return null;
   const line = text.slice(text.lastIndexOf('\n') + 1).trimStart();
   const start = text.length - line.length;
-  // The native preview limits the last nonblank line to 200 characters.
-  // ANSI bytes must neither consume that budget nor lose paint from earlier lines.
   let end = start;
   for (let count = 0; count < 200 && end < text.length; count++) {
     end += text.codePointAt(end)! > 0xffff ? 2 : 1;
@@ -183,7 +181,6 @@ function TranscriptPreview({sessionId, agent, refreshVersion}: {
         if (!active) return;
         setPreview(messages);
         setError(undefined);
-        // Native agents can stream without updating their parent's activity snapshot.
         if (presence === 'live') timer = window.setTimeout(read, 2_500);
       } catch (cause) {
         if (active) setError(errorMessage(cause));

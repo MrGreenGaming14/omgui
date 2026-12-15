@@ -130,10 +130,6 @@ const MISTRAL_FAMILY = /^(?:mistral|mixtral|codestral|devstral|ministral|magistr
 const CLAUDE_CODE_BARE_ALIASES = /^(?:default|sonnet|opus|haiku|opusplan)(?:$|\[|[-._:\s])/;
 const DOTTED_VENDOR_PREFIX = /^(?:[a-z]+(?:-[a-z]+)?\.)?(anthropic|openai|google|mistral)\./;
 
-/**
- * Splits a model identifier using the same first-slash boundary as Rust's
- * `ModelRef::split`, plus any nested upstream vendor namespace used by proxies.
- */
 export function parseModelId(id: string): ParsedModelId {
   const slash = id.indexOf('/');
   if (slash > 0 && slash < id.length - 1) {
@@ -170,8 +166,6 @@ export function resolveModelBrand(id: string, harness?: string | null): ModelBra
     const key = provider.toLowerCase();
     if (Object.hasOwn(FIRST_PARTY_PROVIDER_BRANDS, key)) return FIRST_PARTY_PROVIDER_BRANDS[key];
 
-    // Proxies/aggregators may carry an explicit upstream author segment (e.g. openrouter/anthropic/...).
-    // Never brand the proxy itself, and do not guess past a non-target explicit vendor.
     if (upstreamVendor !== null) {
       const key = upstreamVendor.toLowerCase();
       return Object.hasOwn(UPSTREAM_VENDOR_BRANDS, key) ? UPSTREAM_VENDOR_BRANDS[key] : null;

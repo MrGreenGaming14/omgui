@@ -46,7 +46,6 @@ async fn a_deleted_session_takes_its_surfaces_with_it() {
     close_owned(dir.path(), "gone").await;
     assert!(surfaces.hub.opened(&opened.info.uri).is_none(), "a deleted session leaves no surface open");
     assert!(surfaces.hub.open_surfaces().is_empty());
-    // An open that lands after the sweep is refused instead of resurrecting the deleted owner.
     assert!(surfaces.hub.open_document(&image, Some("gone".into())).await.is_err());
     assert!(surfaces.hub.open_surfaces().is_empty());
     shutdown(dir.path()).await;
@@ -66,7 +65,6 @@ async fn an_agent_show_opens_the_document_for_its_session() {
     assert_eq!(opened[0].origin.server(), "docs");
     assert!(surfaces.files.locked().contains_key(&opened[0].info.uri), "the shown file is watched for changes");
 
-    // The desktop has no editor tab: a format it can't render is not opened as a surface.
     let text = dir.path().join("notes.txt");
     std::fs::write(&text, "hello").unwrap();
     surfaces.show_agent_file(text, Some("a".into())).await;
@@ -93,7 +91,6 @@ fn pictures_compose_regions_and_pass_whole_jpegs_through() {
     assert_eq!((shown.mime, shown.width, shown.height), ("image/jpeg", 4, 2));
     assert_eq!(shown.data.as_ref(), whole.as_slice(), "a whole JPEG is shown as sent");
 
-    // A region over the JPEG paints on the decoded picture, which then goes out as PNG.
     let blue = [0, 0, 255, 255].repeat(2);
     viewer.show(&frame(4, 2, Rect { x: 3, y: 0, width: 1, height: 2 }, Encoding::Rgba, blue));
     let shown = viewer.encoded().unwrap().unwrap();
@@ -201,7 +198,6 @@ fn test_hub(dir: &Path) -> Arc<SurfaceHub> {
     SurfaceHub::new(config)
 }
 
-// Keep the hub free of browser and MCP backends, and drive file checks explicitly.
 fn tile_workspace(dir: &str) -> Arc<Surfaces> {
     let path = Path::new(dir);
     let surfaces = Surfaces::new(test_hub(path), path.to_owned(), None);
@@ -260,7 +256,6 @@ async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
         assert!(surfaces.opened_entry(opened.clone(), other.as_deref()).is_err());
         assert!(surfaces.opened_entry(opened, None).is_err());
 
-        // Documents provide pages, not a live picture or an input target.
         let frame = surfaces_frame(dir.into(), owner.clone(), uri.into(), None, None).await;
         assert!(matches!(frame, Err(error) if error.reason.contains("no live picture")));
         let input = r#"{"kind":"text","text":"edit"}"#;
@@ -275,7 +270,6 @@ async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
         let pixels = image::load_from_memory(&page).unwrap().into_rgba8();
         assert_eq!(pixels.get_pixel(0, 0).0, [10, 20, 30, 255]);
 
-        // An incomplete write reports a problem but leaves the last good document usable.
         std::fs::write(&image, b"partial").unwrap();
         surfaces.check_files().await;
         let failed = tile_snapshot(dir, owner.clone()).await;
@@ -283,7 +277,6 @@ async fn documents_are_scoped_to_their_session_and_reload_from_disk() {
         assert!(failed["open"][0]["problem"].as_str().unwrap().contains("Reloading"));
         assert_eq!(response(surfaces_document(dir.into(), owner.clone(), uri.into()).await), doc);
 
-        // A complete replacement must refresh both the layout and the picture.
         std::fs::write(&image, RgbaImage::filled(5, 2, [200, 0, 0, 255]).to_png().unwrap()).unwrap();
         surfaces.check_files().await;
         let changed = response(surfaces_snapshot(dir.into(), owner.clone(), revision, None).await.map(Option::unwrap));

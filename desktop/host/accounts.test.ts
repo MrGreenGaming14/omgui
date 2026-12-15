@@ -90,7 +90,6 @@ test('auto-opens login URL once via shell.openExternal, hides copyUrl from rende
   assert.ok(!JSON.stringify(state).includes('launch-secret'));
   assert.deepEqual(opened, ['https://auth.example/authorize']);
 
-  // Another window cannot open or copy this login session.
   await assert.rejects(invoke(win2, accountsRequests.accountsLoginOpenUrl.channel, sessionId), /no longer available/);
   await assert.rejects(invoke(win2, accountsRequests.accountsLoginCopyUrl.channel, sessionId), /no longer available/);
 
@@ -99,12 +98,10 @@ test('auto-opens login URL once via shell.openExternal, hides copyUrl from rende
   assert.deepEqual(opened, ['https://auth.example/authorize', 'https://auth.example/authorize']);
   assert.deepEqual(copied, ['http://localhost:8123/launch-secret']);
 
-  // Progress update with unchanged urlSeq does not re-trigger auto-open.
   const next = await invoke(win1, accountsRequests.accountsLoginUpdates.channel, sessionId, 2, 0) as AccountLoginState;
   assert.equal(next.progress, 'Checking browser…');
   assert.equal(opened.length, 2);
 
-  // Terminal update closes the session for further browser opens.
   const done = await invoke(win1, accountsRequests.accountsLoginUpdates.channel, sessionId, 3, 0) as AccountLoginState;
   assert.equal(done.phase, 'succeeded');
   await assert.rejects(invoke(win1, accountsRequests.accountsLoginOpenUrl.channel, sessionId), /already ended/);

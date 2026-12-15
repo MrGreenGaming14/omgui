@@ -1,4 +1,3 @@
-//! Portable profile ZIP archives with bounded extraction and atomic staging.
 use crate::app::schema::ThemeRef;
 use super::{Origin, PROFILE_FILE, Profile, ProfileStore, slug_from_name, walk_files};
 use crate::app::invalid;
@@ -25,9 +24,6 @@ fn io_error(e: std::io::Error) -> Error {
     Error::new(Errc::Io, format!("zip: {e}"))
 }
 
-/// Whether `s` is a plain, portable single path component: not empty, no separators
-/// or ADS colons, no control characters, no trailing dot/space, and neither a
-/// Windows-reserved device name nor one with an extension (`CON.txt`, `nul.rhai` …).
 fn plain_component(s: &str) -> bool {
     let stem = s.split('.').next().unwrap_or(s);
     !s.is_empty()
@@ -40,8 +36,6 @@ fn plain_component(s: &str) -> bool {
         && !super::RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
 }
 
-/// Validates an archive entry name and returns its portable relative path, or `None`
-/// for a directory entry (name ending in `/`); garbage is an error, not a warning.
 fn entry_rel(name: &str) -> Result<Option<PathBuf>> {
     if name.is_empty() {
         return Err(invalid("archive", "an entry name is empty"));
@@ -85,8 +79,6 @@ fn limit_notice(kind: &str, rel: &Path) -> String {
     format!("{kind} `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024))
 }
 
-/// Optional files must be fully readable before starting a ZIP entry: a
-/// partial write cannot be skipped. Reuse the same bounded staging buffer.
 struct Bundle {
     zip: zip::ZipWriter<tempfile::NamedTempFile>,
     slots: usize,
@@ -193,7 +185,6 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
     Ok(bundle.notices)
 }
 
-/// Prefer a flat theme. Only an absent file permits a real folder fallback.
 fn theme_path(themes: &Path, id: &str) -> (PathBuf, Option<PathBuf>) {
     let flat = themes.join(format!("{id}.toml"));
     let folder = themes.join(id);
@@ -206,8 +197,6 @@ fn theme_path(themes: &Path, id: &str) -> (PathBuf, Option<PathBuf>) {
 }
 
 impl Bundle {
-    /// Theme fonts share the profile namespace. Compare before admission so
-    /// identical duplicates stay silent even when the archive is full.
     fn theme_fonts(&mut self, fonts_dir: &Path, theme_id: &str, taken: &mut HashMap<String, PathBuf>) -> Result<()> {
         if !std::fs::symlink_metadata(fonts_dir).is_ok_and(|meta| meta.is_dir()) {
             return Ok(());
@@ -222,7 +211,6 @@ impl Bundle {
             .filter(|name| FONT_EXTS.iter().any(|ext| ext_is(Path::new(name), ext)))
             .collect();
         names.sort_unstable();
-        // A clash must not steal an original name later in this folder.
         let reserved: HashSet<_> = names.iter().filter_map(|name| name.to_str()).map(str::to_ascii_lowercase).collect();
         for name in names {
             let Some(name) = name.to_str().filter(|n| plain_component(n)) else {
@@ -282,8 +270,6 @@ impl Bundle {
             let (path, folder) = theme_path(&themes, &id);
             if !self.read(&path, "Theme", Path::new(&id), format_args!("`{id}`")) { break; }
             let parent = theme_extends(&self.bytes);
-            // Older importers expect flat TOML unless media requires a folder.
-            // Discover each subtree once, in archive order, before writing TOML.
             let [images, icons] = ["images", "icons"].map(|sub| {
                 folder.as_ref().map_or_else(Vec::new, |dir| collect(&dir.join(sub), &[]))
             });
@@ -307,7 +293,6 @@ impl Bundle {
     }
 }
 
-/// Invalid theme bytes are still portable; only a parsed string extends the chain.
 fn theme_extends(bytes: &[u8]) -> Option<toml::Spanned<String>> {
     #[derive(serde::Deserialize)]
     struct Theme {
@@ -331,12 +316,6 @@ fn free_theme_id(dir: &Path, id: &str, slug: &str) -> String {
     }).expect("free theme file name")
 }
 
-/// Installs a theme file in `dir` without ever overwriting an existing one: a target
-/// that already holds identical bytes is reused, anything else gets a fresh suffixed
-/// name, and the write is an exclusive persist (`create_new` semantics) so a
-/// concurrent creation can't be clobbered. A folder theme occupying the id counts as
-/// an existing target: writing the flat file would silently shadow its fonts.
-/// Returns the id the bytes were installed under.
 fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Result<String> {
     std::fs::create_dir_all(dir).with_context(|| dir.display())?;
     let mut candidate = dir.join(format!("{id}.toml"));
@@ -370,10 +349,6 @@ fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Re
     fail(Errc::Io, format!("can't find a free theme file name in {}", dir.display()))
 }
 
-/// Installs a folder theme (`<dir>/<id>/theme.toml` + `images/`/`icons/`) without
-/// ever overwriting an existing theme: an identical existing folder is reused, a
-/// different theme holding the id (flat or folder) moves the newcomer to a fresh
-/// suffixed id, and every file write is exclusive (`create_new`).
 fn install_theme_folder_exclusive(
     dir: &Path,
     id: &str,
@@ -412,8 +387,6 @@ fn install_theme_folder_exclusive(
 fn same_bytes(path: &Path, want: &[u8]) -> bool {
     std::fs::read(path).is_ok_and(|existing| existing == want)
 }
-/// Whether two files hold identical bytes, compared in bounded chunks without
-/// loading either fully.
 fn same_file_bytes(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
     if ma.len() != mb.len() {
@@ -434,8 +407,6 @@ fn same_file_bytes(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// A theme found in an archive: either a flat `themes/<id>.toml` file or a
-/// folder `themes/<id>/` with a `theme.toml` and media trees.
 #[derive(Default)]
 struct ArchivedTheme {
     flat: Option<Vec<u8>>,
@@ -444,8 +415,6 @@ struct ArchivedTheme {
     icons: Vec<(PathBuf, Vec<u8>)>,
 }
 
-/// Collision names only append a portable slug and possibly a number. Insert
-/// that suffix inside the parsed string, keeping even the original escapes.
 fn append_theme_suffix(bytes: &mut Vec<u8>, span: std::ops::Range<usize>, suffix: &str) {
     let value = &bytes[span.clone()];
     let delimiter = if value.starts_with(b"\"\"\"") || value.starts_with(b"'''") { 3 } else { 1 };
@@ -506,9 +475,6 @@ fn classify(rel: &Path) -> Kind {
     Kind::Ignored
 }
 
-/// Writes `bytes` to a brand-new file at `path` (`create_new`, never replacing), so a
-/// path that already exists — including one that only differs by case or Unicode
-/// normalization on Windows — fails instead of silently overwriting.
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
@@ -548,8 +514,6 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
             return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
         }
         let remaining = MAX_BYTES.saturating_sub(read_total);
-        // A `None` rel means a directory entry; both directory entries and
-        // `Kind::Ignored` files are streamed to a sink under the size cap.
         let notice = match entry_rel(&name)? {
             Some(rel) => match classify(&rel) {
                 Kind::Ignored => true,
@@ -612,10 +576,6 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     profile.origin = Origin::Imported;
     let slug = store.free_slug(&slug_from_name(&profile.name));
 
-    // Install the profile's user theme and every theme in its `extends` chain
-    // (deepest first, so a rewritten `extends` reference always sees its parent's
-    // installed id). A different theme already holding an id moves the newcomer
-    // to a fresh suffixed id; identical themes are reused under their own id.
     let themes_dir = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes");
     let theme_id = &profile.appearance.theme.0;
     let mut retargeted = false;
@@ -673,8 +633,6 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
             std::fs::create_dir_all(parent).with_context(|| parent.display())?;
             write_new(&path, &bytes).with_context(|| path.display())?;
         }
-        // Keep the durability of the former post-import save without ever
-        // publishing a profile pointed at the wrong theme.
         if retargeted {
             file.sync_all().and_then(|()| omgui_util::fs::sync_dir(staging)).with_context(|| staging.display())?;
         }

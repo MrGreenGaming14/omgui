@@ -24,7 +24,6 @@ async fn legacy_subscription_keeps_decisions_and_updates_after_call_link_changes
     let scope = Scope::new(Resource::Session { id: session.into() }, [Action::Drive]).unwrap();
     owner.node.issue_grant(&guest.node.key().to_string(), vec![scope], None, false).await.unwrap();
     assert_eq!(owner.grants.issued().unwrap().len(), 1);
-    // Default protobuf fields encode the original two-field Subscribe on the wire.
     let request_body = Body::Subscribe(Subscribe { session: session.into(), ..Default::default() });
     let (_conn, mut stream) = request(&guest.node, owner.node.key(), request_body).await.unwrap();
     let Body::Seed(seed) = next(&mut stream.recv).await else { panic!("expected seed") };

@@ -3,7 +3,6 @@ import test from 'node:test';
 import {pngSize} from './png';
 
 function header(width: number, height: number) {
-  // A view need not start at byte zero in its backing buffer (e.g. a Node Buffer).
   const bytes = new Uint8Array(new ArrayBuffer(64), 7, 33);
   bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
   const view = new DataView(bytes.buffer, bytes.byteOffset);

@@ -12,7 +12,6 @@ pub(crate) struct Projection {
     source: Dom,
     visible: Dom,
     ids: HashMap<NodeId, NodeId>,
-    // Source-space referrers, including visible records waiting for a future Call.
     referrers: HashMap<NodeId, HashSet<NodeId>>,
 }
 
@@ -89,7 +88,6 @@ impl Projection {
         let removed_ids: HashSet<NodeId> = if removing { self.source.descendants(source_patch.node).map(|node| node.id).collect() } else { HashSet::new() };
         let remove_allowed = removing && access(&self.source, Action::View, Some(source_patch.node));
         let mut patches = Vec::new();
-        // Clear surviving links before removing their target, so observers never see a dangling link.
         let mut clear = Vec::new();
         for target in &removed_ids {
             if let Some(refs) = self.referrers.get(target) {
@@ -188,8 +186,6 @@ impl Projection {
     }
 
     fn visible_call(&self, call: NodeId, access: Access<'_>) -> Option<NodeId> {
-        // A single-patch subscriber cannot clear a cross-node attribute and remove its target in one update.
-        // Omit these optional links from its entire projection, including seeds and subsequent Set operations.
         if !self.project_call_links { return None; }
         let visible = *self.ids.get(&call)?;
         viewable_call(&self.source, call, access).then_some(visible)
@@ -206,10 +202,6 @@ impl Projection {
         visible
     }
 
-    /// A legacy session reference on a job names a local transcript. Only
-    /// nondelegated subagent jobs inside omp sessions carry such paths; hide
-    /// them everywhere a peer could read them while keeping delegated links
-    /// and other job fields public.
     fn hides_legacy_session(&self, node: NodeId) -> bool {
         let Some(node) = self.source.get(node) else { return false };
         if node.kind != ElementKind::Job || node.str_attr(attr::KIND) != Some("subagent") { return false; }

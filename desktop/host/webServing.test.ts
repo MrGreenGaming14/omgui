@@ -9,7 +9,6 @@ import {WEB_APP_FLAG, WebServing} from './webServing';
 
 const origin = 'https://studio.example.ts.net';
 
-/** A runtime whose start can be held open or made to fail, like Tailscale that isn't ready yet. */
 function runtime() {
   let url: string | null = null;
   const fake = {
@@ -49,7 +48,6 @@ const noop = () => {};
 
 test('only an explicit choice serves; it survives reopening the same data folder and Off clears it', async t => {
   const dir = await folder(t);
-  // Browsers paired by an earlier version must not turn serving on by themselves.
   const grants = JSON.stringify([{id: 'old', origin, expires: Date.now() + 60_000}]);
   await writeFile(join(dir, 'web-browsers.json'), grants);
 
@@ -102,13 +100,11 @@ test('Off overtakes a pending or slow start and stops later retries', async t =>
   const serving = new WebServing(web, dir, noop, [5]);
   t.after(() => serving.shutdown());
 
-  // Queued On replaced before it runs never starts.
   const skipped = serving.setEnabled(true);
   await serving.setEnabled(false);
   await skipped;
   assert.deepEqual(web.calls, [false]);
 
-  // On still starting when Off arrives ends stopped, with no saved choice.
   let release!: () => void;
   web.hold = new Promise(resolve => { release = resolve; });
   const slow = serving.setEnabled(true);
@@ -121,7 +117,6 @@ test('Off overtakes a pending or slow start and stops later retries', async t =>
   assert.equal(web.calls.at(-1), false);
   assert.ok(!existsSync(join(dir, WEB_APP_FLAG)));
 
-  // A retry already scheduled never starts after Off.
   web.hold = null;
   web.failure = new Error('not ready');
   await serving.setEnabled(true);
@@ -189,7 +184,6 @@ test('turning on replaces a symlinked marker without writing through it', {skip:
   assert.equal(await readFile(target, 'utf8'), 'keep me');
   assert.ok((await lstat(join(dir, WEB_APP_FLAG))).isFile());
 
-  // The marker that replaced the symlink restores on the next launch.
   const reopened = new WebServing(runtime(), dir, noop);
   t.after(() => reopened.shutdown());
   assert.equal((await reopened.state()).desired, true);

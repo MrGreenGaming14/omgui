@@ -43,7 +43,7 @@ async function delegate(server, args) {
           text = text.slice(newline + 1);
           if (!line.startsWith('data:')) continue;
           const data = line.slice(5).trim();
-          if (!data) continue; // The server primes the SSE stream with an empty event.
+          if (!data) continue;
           const frame = JSON.parse(data);
           if (frame.id === id) return frame.result;
         }
@@ -81,7 +81,6 @@ async function claude(args) {
       emit({type: 'assistant', parent_tool_use_id: null, session_id, uuid: 'fixture-call', message: {
         id: 'fixture-call', role: 'assistant', model: 'fixture/claude', content: [{type: 'tool_use', id: 'toolu_orchard', name: 'mcp__loa__delegate', input}],
       }});
-      // The HTTP request is made only after the child process emits the actual typed call.
       const content = await delegate(loa, input);
       emit({type: 'user', parent_tool_use_id: null, session_id, uuid: 'fixture-tool-result', message: {
         role: 'user', content: [{type: 'tool_result', tool_use_id: 'toolu_orchard', content, is_error: false}],
@@ -105,7 +104,6 @@ async function omp(args) {
     stage = 'one-shot title';
     assert.ok(args.includes('--no-tools'), 'The one-shot title process must not have tools');
     for await (const _ of process.stdin) {
-      // Consume the prompt but return no title, leaving the existing title intact.
     }
     return;
   }
@@ -187,7 +185,7 @@ export async function exerciseInterop(window, {clickButton, expectPage, mouseCli
   await screenshot(contents, 'interop-streaming');
   const pid = Number(await readFile(join(root, 'interop-child-pid'), 'utf8'));
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'The delegated fixture must record its process ID');
-  process.kill(pid, 0); // The child is still alive before Stop.
+  process.kill(pid, 0);
   const stopStarted = performance.now();
   await clickButton(contents, 'Stop child', 'main');
   await expectPage(contents, 'Stopped and the partial transcript retained', ({main}, first) => {
@@ -389,8 +387,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (harness === 'omp') await omp(args);
     else assert.fail('Unknown fixture harness');
   } catch (error) {
-    // Input frames and MCP config include session credentials; never print
-    // arguments, payloads, or the raw exception from a protocol parser.
     const detail = error instanceof assert.AssertionError ? `: ${error.message}` : '';
     const diagnostic = `Interop fixture failed during ${stage}${detail}`;
     await log(diagnostic);

@@ -35,20 +35,17 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
   function stop(capture: Owner): Promise<VoiceStatus | null> {
     return capture.stopping ??= capture.admitted.then(
       async () => parseVoiceStatus(await native.voiceStop(dataDir, capture.session, capture.token)),
-      () => null, // Admission failed; the harness never acquired this capture.
+      () => null,
     ).finally(() => release(capture));
   }
 
   handle(voiceRequests.voiceAvailable, (_window, session) => native.voiceAvailable(dataDir, session));
 
   handle(voiceRequests.voiceStart, async (window, session, token, offer?: string) => {
-    // The preload additionally requires an active browser user gesture.
     if (!window.isFocused()) throw new Error('Focus the main desktop window before starting live voice');
     if (owner) throw new Error('The microphone is in use by another session');
     const contents = window.webContents;
     const cleanup = () => {
-      // No renderer remains to report failure to. The native stop path reaps
-      // the harness if it cannot confirm microphone release.
       void stop(capture).catch(() => {});
     };
     const navigate = ({isMainFrame, isSameDocument}: {isMainFrame: boolean; isSameDocument: boolean}) => {
@@ -105,7 +102,6 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
     return capture ? stop(capture) : null;
   });
 
-  // Only an accepted live_connect call can authorize one audio-only request.
   return (contents: WebContents) => {
     if (!owner || owner.stopping || owner.microphone !== 'ready' || owner.window.webContents !== contents ||
         !owner.window.isFocused()) return false;

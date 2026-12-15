@@ -15,7 +15,6 @@ fn colours_resolve_through_the_map_and_transforms() {
     let color = |xml: &str| colors.color(&parse(xml).unwrap()).unwrap().0;
     assert_eq!(color(r#"<a:schemeClr val="tx1"/>"#), [0x11, 0x11, 0x11, 255]);
     assert_eq!(Colors { map: &swapped, ..colors }.color(&parse(r#"<a:schemeClr val="tx1"/>"#).unwrap()).unwrap().0, [0xFE, 0xFE, 0xFE, 255]);
-    // Office's "Accent 1, lighter 40%" (8FAADC) and "darker 50%" (1F3864, Office rounds the red down).
     assert_eq!(color(r#"<a:schemeClr val="accent1"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr>"#), [0x8F, 0xAA, 0xDC, 255]);
     assert_eq!(color(r#"<a:schemeClr val="accent1"><a:lumMod val="50000"/></a:schemeClr>"#), [0x20, 0x38, 0x64, 255]);
     assert_eq!(color(r#"<a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr>"#), [255, 0, 0, 128]);

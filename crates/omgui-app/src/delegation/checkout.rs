@@ -29,7 +29,6 @@ impl Checkout {
             name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(".agents")
         }) { return Err(OUTSIDE); }
 
-        // Registration alone isn't enough: a nested or replaced checkout may belong to a different repo.
         let info = git(&cwd, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], None).map_err(|_| OUTSIDE)?;
         let mut paths = info.lines().map(|path| directory(Path::new(path)));
         let common = common_dir(&source).ok_or(OUTSIDE)?;

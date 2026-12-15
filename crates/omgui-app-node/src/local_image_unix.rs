@@ -10,8 +10,6 @@ use rustix::io::Errno;
 const DIR_FLAGS: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 const FILE_FLAGS: OFlags = OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
 
-// Do not canonicalize a path and reopen it. Pin each directory and open the
-// next component relative to that descriptor, never through a symbolic link.
 fn workspace(path: &Path) -> rustix::io::Result<OwnedFd> {
     let mut parts = path.components();
     if parts.next() != Some(Component::RootDir) || parts.clone().next().is_none() {
@@ -29,8 +27,6 @@ fn open_beneath(root: OwnedFd, path: &Path) -> rustix::io::Result<OwnedFd> {
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{ResolveFlags, openat2};
-        // When available, let the kernel enforce ancestry even if directories
-        // are renamed during lookup. Also reject crossing into mounted trees.
         let flags = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV;
         match openat2(&root, path, FILE_FLAGS, Mode::empty(), flags) {
             Err(Errno::NOSYS) => {},

@@ -28,8 +28,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: netd/go.mod
-          # setup-go saves only on a miss. Don't let an ordinary daemon build
-          # populate this immutable key without the race-instrumented packages.
           cache-dependency-path: |
             netd/go.mod
             netd/go.sum
@@ -68,14 +66,13 @@ jobs:
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
-      # --target all --all-features covers Windows, the addon and remote-video.
       - name: Check workspace dependencies for all targets and features
         if: runner.os == 'Linux'
         run: python3 scripts/ci-rust.py backend --check-only
       - name: Check integration selection and registrations
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s scripts -p test_ci_integrations.py
-      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814
         with:
           tool: cargo-nextest@0.9.152
       - name: Compile backend unit, binary and integration tests
@@ -106,7 +103,6 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.OMGUI_NETD }}
-          # go.mod pins Go; include the build recipe and all source, embed and workspace inputs.
           key: netd-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('netd/**', 'go.work', 'go.work.sum', '.gitattributes', '.github/workflows/ci-platform.yml') }}
       - uses: actions/setup-go@v5
         if: steps.compile.outputs.netd == 'true' && steps.netd.outputs.cache-hit != 'true'
@@ -149,11 +145,9 @@ jobs:
             --run-ignored only --no-tests fail -E 'package(=omgui-mcp) & test(=bridge::tests::real_omp_rpc_smoke)'
       - name: Run backend unit and binary tests
         id: units
-        # A selected library can contain no unit cases on this OS.
         run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'not kind(test)' --no-tests "${{ env.CI_RUST_PLAN == 'full' && 'fail' || 'warn' }}"
       - name: Run backend integration tests
         if: "!cancelled() && steps.units.outcome != 'skipped' && steps.compile.outputs.integrations == 'true'"
-        # A selection can contain only ignored or platform-gated cases.
         run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/backend.json" --no-fail-fast -E 'kind(test)' --no-tests warn
       - name: Run backend doctests
         if: runner.os == 'Linux'

@@ -18,11 +18,8 @@ fn varints_are_little_endian_and_bounded() {
     let mut bytes = &[0xac, 0x02][..];
     assert_eq!(varint(&mut bytes), Ok(300));
     assert!(bytes.is_empty());
-    // Truncated: the continuation bit promises another byte.
     assert_eq!(varint(&mut &[0x80][..]), Err(()));
-    // Ten continuation bytes are more than a u64.
     assert_eq!(varint(&mut &[0xff; 10][..]), Err(()));
-    // The tenth byte may only carry the top bit.
     assert_eq!(varint(&mut &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02][..]), Err(()));
     assert_eq!(varint(&mut &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01][..]), Ok(u64::MAX));
 }
@@ -30,11 +27,9 @@ fn varints_are_little_endian_and_bounded() {
 #[test]
 fn only_varint_and_length_delimited_fields_are_understood() {
     assert_eq!(keys(&[0x08, 0x01, 0x12, 0x01, 0x00]), [(1, 0), (2, 2)]);
-    // Fixed32 (wire type 5), fixed64 (1) and a group (3) are not in the verified format.
     assert_eq!(fields_bad(&[0x0d, 0, 0, 0, 0]), true);
     assert_eq!(fields_bad(&[0x09, 0, 0, 0, 0, 0, 0, 0, 0]), true);
     assert_eq!(fields_bad(&[0x0b]), true);
-    // Field number zero is invalid.
     assert_eq!(fields_bad(&[0x00]), true);
 }
 
@@ -46,11 +41,9 @@ fn fields_bad(bytes: &[u8]) -> bool {
 
 #[test]
 fn an_oversized_length_is_rejected_not_allocated() {
-    // Field 9, length-delimited, claiming 127 bytes with only one present.
     let mut fields = Fields::new(&[0x4a, 0x7f, 0x08, 0x01]);
     assert!(fields.next().is_none());
     assert!(fields.bad);
-    // A length varint that doesn't fit a usize.
     let mut fields = Fields::new(&[0x4a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
     assert!(fields.next().is_none());
     assert!(fields.bad);
@@ -58,17 +51,13 @@ fn an_oversized_length_is_rejected_not_allocated() {
 
 #[test]
 fn a_truncated_usage_message_is_rejected() {
-    // Field 9 says two bytes but the varint key alone needs one more.
     assert_eq!(parse_usage(&[0x4a, 0x02, 0x08]), Err(()));
-    // Field 9 is present but is a varint, not a message.
     assert_eq!(parse_usage(&[0x48, 0x01]), Err(()));
 }
 
 #[test]
 fn a_known_counter_with_the_wrong_wire_type_is_unreadable() {
-    // Field 2 (input) as length-delimited inside the usage message.
     assert_eq!(parse_usage(&[0x4a, 0x03, 0x12, 0x01, 0x00]), Err(()));
-    // An unknown length-delimited field is still fine.
     assert_eq!(parse_usage(&[0x4a, 0x03, 0x3a, 0x01, 0x00]), Ok(Some(Tokens::default())));
 }
 
@@ -182,7 +171,6 @@ fn an_unfinished_row_is_reported_once_it_finishes() {
     std::fs::remove_file(&db).unwrap();
     let connection = rusqlite::Connection::open(&db).unwrap();
     connection.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB)").unwrap();
-    // idx 0 finished, idx 1 still running with the same counters as step 1 of the fixture.
     connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (1, 3, x'4a080805100718034801')", []).unwrap();
     connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (2, 1, x'4a080805100718034801')", []).unwrap();
     drop(connection);
@@ -229,7 +217,6 @@ fn an_unverified_version_reports_nothing() {
 
 #[test]
 fn every_verified_patch_reads_the_fixture_identically() {
-    // A decoder pinned to exactly 1.5.25 would report nothing for the patches the range covers.
     let calls = |dir: &Path| {
         lines(dir).into_iter().map(|line| (line["id"].clone(), line["input_tokens"].clone(), line["output_tokens"].clone(), line["cache_read_tokens"].clone())).collect::<Vec<_>>()
     };
@@ -257,7 +244,6 @@ fn a_database_that_isnt_agy_format_reports_nothing() {
     recorder.flush();
     assert!(lines(dir.path()).is_empty());
 
-    // A database of the right shape but with an unreadable step reports nothing for any step.
     let db = dir.path().join("conversations").join(format!("{CONVERSATION}.db"));
     std::fs::remove_file(&db).unwrap();
     let connection = rusqlite::Connection::open(&db).unwrap();

@@ -1,4 +1,3 @@
-// Validate the selector without loading the addon or executing test modules.
 import {readFileSync, statSync} from 'node:fs';
 import {dirname, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -17,7 +16,7 @@ function dependencies(file) {
       throw new Error(`${file}: use a literal local import or fixture URL so CI can check it`);
     }
     const spec = arg.text;
-    if (!url && !spec.startsWith('.')) return; // Node builtins and npm packages
+    if (!url && !spec.startsWith('.')) return;
     const path = resolve(dirname(file), spec);
     if (path === resolve(root, 'desktop/native/omgui_app.node')) return;
     const target = url ? path : ts.resolveModuleName(spec, file, {

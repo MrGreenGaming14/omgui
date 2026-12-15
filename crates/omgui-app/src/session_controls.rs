@@ -1,5 +1,3 @@
-//! Model, reasoning, chat mode and permission selections for local session journals.
-
 use std::{collections::BTreeMap, path::PathBuf};
 
 use omgui_contracts_base::{delegation::AccessLevel, session::role_note};
@@ -163,8 +161,6 @@ fn permission_ceiling(root: &Node) -> Option<&'static str> {
     permission_is_locked(root).then(|| root.str_attr(attr::DELEGATED_ACCESS).and_then(|mode| AccessLevel::parse(mode).ok()).unwrap_or(AccessLevel::ReadOnly).as_str())
 }
 
-// Drafts may read a registered project's model role assignments, but the
-// catalog must not start omp in that project before the user starts a session.
 fn omp_probe(launch: &OmpLaunch) -> OmpService {
     OmpService::new(OmpLaunch { cwd: None, ..launch.clone() })
 }
@@ -270,8 +266,6 @@ impl Application {
                 }
             };
             check_model_effort(&draft_catalog(&omp).await?, model.as_deref(), &effort)?;
-            // Freeze the resolved model so a role/default change between validation
-            // and launch cannot silently apply this effort to a different model.
             config.model = model;
             config.effort = Some(effort);
         }
@@ -303,8 +297,6 @@ impl Application {
         draft_cwd: Option<PathBuf>, resolved_files: Option<OmpFiles>) -> Result<Controls>
     {
         let running = session.and_then(|id| self.binding(id));
-        // The native mapper can write into the journal while it holds its own lock.
-        // Read native state first instead of acquiring those locks in reverse order.
         let live_effective = running.as_deref().and_then(HarnessSession::effective_approval_mode);
         let settings = self.config().load()?;
         let project = |dom: Option<&Dom>| -> Result<_> {
@@ -316,7 +308,6 @@ impl Application {
             let override_pref = dom.and_then(journal_approval);
             let pref = override_pref.as_ref().or_else(|| settings.harness.approval_modes.get(harness));
             let permission = (delegated_access.is_none() && !reg.approval_modes.is_empty()).then(|| {
-                // An unlaunched Antigravity process may use the agent's own default.
                 if harness == "antigravity" && running.is_none() && pref.is_none() { return String::new(); }
                 project_access(reg.adapter.as_ref(), reg.approval_modes, live_effective, running.is_some(), dom, pref)
             }).filter(|mode| !mode.is_empty());
@@ -377,8 +368,6 @@ impl Application {
         };
         let (roles, role_models, roles_unavailable, project_default) = match role_result {
             Ok((roles, project_default)) => {
-                // A successful empty RPC catalog is a real missing model, not a
-                // reason to present role candidates as discovered choices.
                 let missing_catalog = draft && harness == OMP && model_unavailable.is_none();
                 if models.is_empty() && !bound && !missing_catalog {
                     models.extend(roles.iter().flat_map(|role| &role.candidates)
@@ -420,8 +409,6 @@ impl Application {
             model_pending, permission_on_resume: !bound && has_permission_override, model_unavailable, roles_unavailable })
     }
 
-    /// Serialize changes with binding retirement, resume and prompt dispatch. Journal policy,
-    /// not the renderer's harness or current selection, authorizes each write.
     pub async fn set_session_control(&self, id: &str, selection: Selection) -> Result<Option<String>> {
         if let Selection::Mode(mode) = &selection {
             let dom = self.snapshot(id)?;

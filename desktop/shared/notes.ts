@@ -8,8 +8,6 @@ export interface ProjectNote {
 }
 
 export function parseNoteProject(value: unknown): string {
-  // This is a project name, not a filesystem path. The legacy project store
-  // encodes the name before using it as a filename.
   if (typeof value !== 'string' || value.length === 0 || value.length > 1024 || /[\0\uD800-\uDFFF]/u.test(value)) {
     throw new TypeError('Invalid project name');
   }

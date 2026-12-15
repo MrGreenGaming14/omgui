@@ -176,8 +176,6 @@ fn ordered<T>((mut files, mut broken): Listing<T>, key: impl Fn(&T) -> (&str, &P
     (files, broken)
 }
 
-// A complete directory walk returns the paths whose metadata was deferred.
-// Full listings include every candidate, so their deferred vector stays empty.
 fn scan<T>(
     agent_dir: &Path,
     project: Option<&Path>,
@@ -205,8 +203,6 @@ fn scan<T>(
             let enabled = name.ends_with(".md");
             if !(enabled || name.ends_with(".md.disabled")) { continue }
             if let Some(matches) = &mut select {
-                // A directory or symlink cannot supply a draft. Check its metadata
-                // now: even a non-file can be in an unsearchable directory.
                 if entry.file_type().is_ok_and(|kind| !kind.is_file()) {
                     if complete && path.symlink_metadata().is_err() { complete = false; }
                     continue;
@@ -223,8 +219,6 @@ fn scan<T>(
     complete.then_some(deferred)
 }
 
-/// Resolve an opaque selection against the same roots and filenames as the editor.
-/// Only a failed read needs to check whether every sibling was inspectable.
 pub fn find_path(
     agent_dir: &Path, project: Option<&Path>, mut matches: impl FnMut(&Path) -> bool,
 ) -> Option<(PathBuf, impl FnOnce() -> bool)> {
@@ -252,7 +246,6 @@ pub fn list(agent_dir: &Path, project: Option<&Path>) -> Listing<AgentFile> {
     ordered(listing, |file| (file.definition.name(), &file.path))
 }
 
-/// A pre-read snapshot for callers that can skip loading unchanged definitions.
 pub struct Discovery {
     entries: Vec<(Candidate, std::fs::Metadata)>,
     listing: Listing<AgentSummary>,
@@ -272,12 +265,9 @@ impl Discovery {
         self.complete.then(|| self.entries.iter().map(|(file, meta)| (file.path.as_path(), meta)))
     }
 
-    /// Validate the entire file as UTF-8, but retain only the routing fields and sort key.
     pub fn load(self) -> Listing<AgentSummary> {
         let (mut files, mut broken) = self.listing;
         for (Candidate { path, enabled, .. }, _) in self.entries {
-            // Keep the regular-file check next to the read, even when discovery
-            // was earlier. A vanished or non-regular entry invalidates the hint.
             let name = match path.symlink_metadata() {
                 Ok(meta) if meta.is_file() => read(&path).and_then(|text| {
                     let (_, front) = parse_front(&text)?;

@@ -1,5 +1,3 @@
-//! Journal-backed jam boards and their immutable projections.
-
 mod store;
 #[cfg(test)]
 mod tests;
@@ -55,7 +53,6 @@ pub struct Post {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunEntry { pub id: String, pub graph: String, pub status: String, pub created: i64 }
 
-/// Immutable snapshot of one board.
 #[derive(Debug)]
 pub struct Board {
     pub root: String,
@@ -129,7 +126,6 @@ impl Board {
         out.into_iter().map(|(_, row)| row).collect()
     }
 
-    /// Test a known post or reply's read state. The caller must check channel visibility.
     pub fn is_unread(&self, viewer: &str, id: &str, author: &str) -> bool {
         viewer != author && !self.read.get(viewer).is_some_and(|read| read.contains(id))
     }
@@ -238,7 +234,6 @@ fn add_mentions(text: &str, labels: &mut Vec<String>) {
     }
 }
 
-/// Byte ranges for every mention token, including the leading `@`.
 pub fn mention_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let mut end = 0;
     text.match_indices('@').filter_map(move |(at, _)| {

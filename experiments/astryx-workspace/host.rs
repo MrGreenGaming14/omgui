@@ -120,7 +120,6 @@ impl Host<'_> {
                     prompt.editor_files = DraftAttachments { images: BTreeMap::from([(1, path)]), ..Default::default() };
                 }
                 session.harness.send(prompt).await?;
-                // Keep the accepted attachment path valid for journal projection until teardown.
                 if let Some((_, file)) = session.attachment.take() { file.keep().map_err(|error| error.error)?; }
             }
             Action::Answer { decision, allow } => {

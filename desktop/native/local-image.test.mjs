@@ -14,7 +14,7 @@ const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
 const run = promisify(execFile);
 
 test('reopened local history only inspects verified rasters in its recorded workspace', {
-  skip: process.platform !== 'linux', // Requires a profile-local identity independent of the system keychain.
+  skip: process.platform !== 'linux',
 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-local-image-')));
   t.after(() => rm(root, {recursive: true, force: true}));

@@ -79,7 +79,6 @@ impl OpenCodeAdapter {
     }
 
     async fn attach(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, mapper: impl AsyncFnOnce(&Client, &DomWriter, &SessionConfig) -> Result<Mapper>) -> Result<Box<dyn HarnessSession>> {
-        // An OpenCode server owns its own tool policy; this adapter can't isolate a sandbox worker.
         refuse_sandbox_launch(HARNESS, &config)?;
         let client = Client::new(&self.base, &config.cwd.to_string_lossy());
         let events = client.endpoint(Method::GET, "/event", None).await?;

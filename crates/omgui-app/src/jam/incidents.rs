@@ -155,7 +155,6 @@ pub(crate) fn answer_card(app: &mut Runtime, root: &SessionId, decision: NodeId,
         archived = app.services.run_store.load(&key.0, &key.1).ok()?;
         &archived
     };
-    // Looking up the run under the answering session makes the card lead-only.
     let incident = run.incidents.iter().find(|incident| incident.id == id)?;
     if !waiting || incident.resolution.is_some() { return Some(Err("This Jam incident is no longer waiting".into())); }
     let [option] = answer.values.as_slice() else { return Some(Err("Choose one of the incident options".into())) };
@@ -163,7 +162,6 @@ pub(crate) fn answer_card(app: &mut Runtime, root: &SessionId, decision: NodeId,
     let by = if answer.by.is_empty() { USER } else { &answer.by };
     Some((|| {
         let mut card = Ok(());
-        // The scheduler saves its resolution first, then gives this card precedence over cancellation.
         let after_save = |_: &Runtime| { card = DomWriter::new(writer.as_ref()).answer(decision, answer.values.clone(), by, answer.reason.as_deref()); };
         let effects = match option.as_str() {
             CANCEL => runner::user_control_by(app, &key.0, &key.1, Control::Cancel, by, after_save),
@@ -233,7 +231,6 @@ pub(crate) fn release(app: &mut Runtime, root: &SessionId) -> Effects {
             let prompt = wake.prompt(app);
             return sessions::send_notice(app, root.clone(), prompt, sender);
         }
-        // Hold newer wakes until the in-flight steer has accepted or returned custody.
         inbox.steering = true;
         let prompt = wake.prompt(app);
         return sessions::steer_notice(root.clone(), prompt, move |app, root, rejected| {

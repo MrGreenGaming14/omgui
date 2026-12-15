@@ -1,6 +1,4 @@
 import {requestsFor} from './request';
-// One face per distinct resolved style, indexed by interaction mask:
-// selected=1, hover=2, pressed=4, focus=8, disabled=16 (alone or selected).
 export interface ThemeRecipe {
   states: number[];
   faces: Record<string, string>[];

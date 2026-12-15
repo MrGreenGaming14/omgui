@@ -117,7 +117,6 @@ pub struct ProjectService {
 }
 
 impl ProjectService {
-    /// Edit project data without starting digest workers or managing links in project folders.
     pub fn local(sessions: LiveSessions, settings: FileSettingsStore) -> Self {
         Self { sessions, settings, settings_write: Arc::default(), rebuild: None, manage_links: false }
     }
@@ -282,7 +281,6 @@ impl ProjectService {
         let settings = self.settings.load(project)?;
         let mut sessions = Vec::new();
         let mut latest: Option<Arc<ProjectMember>> = None;
-        // On an activity tie prefer the last session in creation-descending, ID-ascending order.
         let priority = |m: &ProjectMember| (m.last_active, std::cmp::Reverse(m.created));
         self.sessions.library.visit_project(project, |member, dom| {
             if member.cwd.is_some() && latest.as_ref().is_none_or(|old|

@@ -1,10 +1,7 @@
-//! Steps grammar parsing and script-file path constraints (#488).
-
 use std::path::{Component, Path, PathBuf};
 
 use crate::api::{Action, UNARY_ACTIONS};
 
-/// Parses one step string into an action; nested `button.<id>` references are rejected.
 pub fn parse_step(step: &str) -> Result<Action, String> {
     let step = step.trim();
     if step.is_empty() {
@@ -32,12 +29,10 @@ pub fn parse_step(step: &str) -> Result<Action, String> {
     Ok(Action::Command(step.to_string()))
 }
 
-/// Reject the entire dispatcher prefix, regardless of how `id` was formed.
 pub fn is_nested_button(id: &str) -> bool {
     id.trim().starts_with("button.")
 }
 
-/// Resolves a `file` under `profile_dir/scripts/`, rejecting symlinks and escapes.
 pub fn resolve_script_file(file: &Path, profile_dir: &Path) -> Result<PathBuf, String> {
     if file.as_os_str().is_empty() {
         return Err("script file must be relative to scripts/".into());

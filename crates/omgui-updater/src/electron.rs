@@ -5,8 +5,6 @@ use omgui_util::error::{Context, Errc, Error, Result};
 use semver::Version;
 use serde::Deserialize;
 
-/// These loose archives are the Linux and Windows x64 desktop releases. Their
-/// root executable also serves as the handoff target for older installed launchers.
 pub const ELECTRON_RELEASE_SUPPORTED: bool = cfg!(all(target_arch = "x86_64", any(target_os = "linux", windows)));
 
 #[derive(Deserialize)]
@@ -41,8 +39,6 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
     if package.version != *version || package.main != "dist/main.cjs" {
         return Err(invalid("package version or entry point does not match the release"));
     }
-    // Keep these lists in step with the archive check in scripts/stage-release.sh. The release
-    // job runs real_archive_is_accepted_by_the_updater against every staged archive.
     for name in ["omgui-bridge", "omgui-netd", "omgui-sandbox-stub"] {
         file(&format!("{name}{suffix}"), true)?;
     }

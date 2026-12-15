@@ -58,8 +58,6 @@ impl X11Capture {
         Ok(Self { conn, root, screen_width, screen_height, layout, previous: None })
     }
 
-    /// Set the compositor clock on our private, single-output Xvfb before Chrome
-    /// starts. Wheel hit testing waits for this clock; capture still runs at 60 Hz.
     pub(super) fn set_refresh_rate(&self, hz: u32) -> Result<()> {
         let conn = &self.conn;
         randr::query_version(conn, 1, 3).map_err(x11)?.reply().map_err(x11)?;
@@ -68,7 +66,6 @@ impl X11Capture {
         let &[crtc] = resources.crtcs.as_slice() else { return Err(x11("expected one virtual CRTC")) };
         let (width, height) = (self.screen_width as u16, self.screen_height as u16);
         const NAME: &[u8] = b"omgui-input";
-        // A virtual output has no physical blanking intervals.
         let info = ModeInfo { width, height, hsync_start: width, hsync_end: width, htotal: width,
             vsync_start: height, vsync_end: height, vtotal: height,
             dot_clock: self.screen_width * self.screen_height * hz, name_len: NAME.len() as u16, ..Default::default() };
@@ -135,7 +132,6 @@ fn to_rgba(data: &mut [u8], layout: PixelLayout) {
 
 #[derive(Default)]
 struct Demand {
-    // The only sender lives here, so stopping closes even a retained tab's stream.
     feed: Option<FrameFeed>,
     baseline: bool,
     requested: bool,
@@ -205,7 +201,6 @@ impl CaptureTarget {
             let input_seq = log.locked().seq_before(captured_us);
             match grab(width, height, keyframe) {
                 Ok(Some(frame)) => {
-                    // A subscription or resize during GetImage invalidates this in-flight frame.
                     let demand = self.demand.locked();
                     let Some(feed) = &demand.feed else { return };
                     if !demand.baseline {

@@ -1,5 +1,3 @@
-// Run with `node model-reload-smoke.mjs` after build:native. Uses stock OMP,
-// an isolated agent directory and a loopback-only OpenAI-compatible responder.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
@@ -37,8 +35,6 @@ if (process.argv[2] !== '--isolated') {
     res.writeHead(200, {'Content-Type': 'text/event-stream'});
     const send = (delta, finish_reason) => res.write(`data: ${JSON.stringify({id:'local', model, object:'chat.completion.chunk', created:1, choices:[{index:0, delta, finish_reason}]})}\n\n`);
     send({role:'assistant', content:`answer from ${model}`}, null);
-    // OMP can also request a title on the same model. Release all such
-    // requests together, including ones arriving after the main response.
     if (model === 'alpha') await firstTurn.promise;
     send({}, 'stop');
     res.end('data: [DONE]\n\n');

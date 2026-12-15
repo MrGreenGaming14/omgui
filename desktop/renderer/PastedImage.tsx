@@ -16,7 +16,6 @@ function ImageGlyph(props: SVGProps<SVGSVGElement>) {
 const imageExtension = /\.(?:apng|avif|bmp|gif|heic|heif|ico|jfif|jpe?g|jxl|png|svg|tiff?|webp)$/i;
 
 async function svgPreview(file: File, doc: Document) {
-  // SVG is only loaded in image mode, where scripts and external resources are disabled.
   const source = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
@@ -35,7 +34,6 @@ function useImagePreview(file: File | undefined, svg = false) {
   useLayoutEffect(() => {
     if (!file) return;
     let active = true;
-    // This row may now belong to another draft or file. Clear it before paint.
     const canvas = preview.current!;
     canvas.width = canvas.height = 1;
     setDimensions('');
@@ -52,7 +50,6 @@ function useImagePreview(file: File | undefined, svg = false) {
         const image = await svgPreview(file, canvas.ownerDocument);
         paint(image, image.naturalWidth || 300, image.naturalHeight || 150);
       } else {
-        // Decode the original file directly; no copy, network request, or blob URL.
         const bitmap = await createImageBitmap(file);
         try {
           paint(bitmap, bitmap.width, bitmap.height);

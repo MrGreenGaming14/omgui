@@ -59,7 +59,6 @@ function isActivity({role}: Messages[number]) {
   return role === 'tool' || role === 'reasoning';
 }
 
-// A page boundary must never split one disclosure into two histories.
 export function activityPageStart(messages: Messages, first: number) {
   if (first && isActivity(messages[first])) {
     while (first && isActivity(messages[first - 1])) first--;
@@ -67,17 +66,14 @@ export function activityPageStart(messages: Messages, first: number) {
   return first;
 }
 
-// IRC messages and Jam notices are status updates, not conversation turns.
 export function isNotice(role: string) {
   return role === 'irc' || role === 'jam';
 }
 
-// Unlike tool previews, notices fold even for pending input or reasoning.
 export function isLatestNotice(messages: Messages, index: number) {
   return index === messages.length - 1 && isNotice(messages[index].role);
 }
 
-// Jam notices start with a fixed lead-in; the header summarizes it.
 export function jamNoticeLabel(text: string) {
   if (text.startsWith('Jam board pings:')) {
     let count = 0;
@@ -105,7 +101,6 @@ export function activityHistory(messages: Messages, start: number, latest: numbe
     if (messages[end].activity?.status === 'error') failed++;
     end++;
   }
-  // A single activity already has its own disclosure.
   if (end - start < 2) return;
   const thoughts = end - start - tools;
   const label = [
@@ -184,8 +179,6 @@ function startStream(token: string, messages: Messages): ActiveStream {
 
 const outputIdleMs = 2000;
 
-// Live appends carry text, not provider counts. Use the project's four UTF-8
-// bytes per token estimate, measuring only the intervals between deliveries.
 function recordOutput(stream: ActiveStream, bytes: number, at: number) {
   const sample = stream.output;
   if (!sample || at - sample.last >= outputIdleMs) {
@@ -197,7 +190,6 @@ function recordOutput(stream: ActiveStream, bytes: number, at: number) {
   const ms = at - sample.since;
   if (ms < 500) return;
 
-  // Smooth batched arrivals without retaining a history of individual deltas.
   const rate = sample.bytes / 4 * 1000 / ms;
   sample.rate = sample.rate === undefined ? rate : (sample.rate + rate) / 2;
   sample.bytes = 0;
@@ -230,7 +222,6 @@ function flushAppends(data: Transcript, stream: ActiveStream, messages?: Message
 }
 
 function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas: readonly TranscriptDelta[], defer: boolean, at: number) {
-  // Check the entire batch before changing either the text or the cursor.
   let next = stream.next;
   for (const delta of deltas) {
     if (delta.session !== id || delta.stream !== stream.token) continue;
@@ -247,8 +238,6 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
     stream.assistant = role === 'assistant' ? rowId : undefined;
     bytes += utf8Length(text);
     const rows = stream.rows[role];
-    // Only look up a row on its first append after a snapshot. Live rows
-    // normally sit at the tail, even in a transcript with years of history.
     let index = rows.get(rowId);
     if (index === undefined) {
       for (let i = data.messages.length - 1; i >= 0; i--) {
@@ -268,7 +257,6 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
         row.activity = streamingThought;
         thinking = true;
       }
-      // New rows are always at the journal tail, before the queued suffix.
       (messages ??= data.messages.slice()).splice(stream.insert, 0, row);
       rows.set(rowId, stream.insert++);
     }
@@ -277,8 +265,6 @@ function appendDeltas(id: string, data: Transcript, stream: ActiveStream, deltas
   return defer ? withMessages(data, messages, thinking) : flushAppends(data, stream, messages, thinking);
 }
 
-// The active transcript can be arbitrarily large. Do not retain it on switch
-// if its text and entries would overwhelm the inactive cache.
 function transcriptCacheCost(data: Transcript) {
   let cost = (data.cwd?.length ?? 0) + (data.branch?.length ?? 0) + (data.mode?.length ?? 0)
     + data.status.length + (data.disconnect?.length ?? 0) + (data.composerActivity?.detail?.length ?? 0);
@@ -323,8 +309,6 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
   function publish(read: TranscriptRead, textOnly = false) {
     if (read === snapshot) return;
     snapshot = read;
-    // The composer, voice anchors and decisions need row insertions and status
-    // changes, but not edits to the text of a row already on screen.
     if (!textOnly) layout = read;
     for (const listener of listeners) listener();
   }
@@ -380,8 +364,6 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     if (!latest) return false;
     if (entry.superseded === latest.stream) return true;
     if (loading && entry.timer === undefined) {
-      // A revalidation may still be showing an inactive cached read. Do not
-      // remember it on another switch once a push has advanced the session.
       entry.dirty = true;
       return true;
     }
@@ -397,7 +379,6 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       queueRead(entry);
       return true;
     }
-    // Watch notifications are ordered. Older tokens cannot follow this one.
     entry.superseded = undefined;
     entry.checkedAt = at;
     if (stream.appends && stream.frame === undefined) {
@@ -417,8 +398,6 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
     return true;
   }
 
-  // A late push from the previous read is harmless. Older unknown tokens
-  // use gap recovery rather than retaining every token for the entire session.
   function retireStream(entry: ActiveTranscript, token: string | undefined) {
     if (token !== undefined) entry.superseded = token;
   }
@@ -449,8 +428,6 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
           if (!entry.pending) {
             const stream = startStream(data.stream, next.messages);
             const early = loading.early;
-            // After observing this token, a different token is necessarily
-            // newer. Otherwise unmatched pushes may predate the snapshot.
             const superseded = early && early.at(-1)!.stream !== stream.token && early.some(delta => delta.stream === stream.token);
             const reconciled = superseded ? undefined : early ? appendDeltas(entry.id, next, stream, early, false, now()) : next;
             if (reconciled) {
@@ -573,8 +550,6 @@ export function createTranscriptStore(load: (id: string) => Promise<Transcript>,
       } else if (resync) {
         queueRead(entry);
       } else if (changed.includes(entry.id) && !receiveDeltas(entry, deltas)) {
-        // Start turns immediately. Keep the existing throttle for tool output
-        // and history-only sources, which still need full projections.
         const data = entry.read.data;
         if ((data?.stream !== undefined && data.composerActivity?.kind !== 'tool') || entry.loading?.early) {
           queueRead(entry);

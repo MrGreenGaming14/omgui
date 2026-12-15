@@ -75,9 +75,6 @@ export function ComposerStatus({phase, transcript, canInterrupt, rotateWords}: {
   rotateWords?: boolean;
 }) {
   const activity = phase === 'working' ? transcript?.composerActivity : undefined;
-  // Rotating words replace tool/think detail while working; explicit retries
-  // keep their label. The aria status stays a stable "Working…" so screen
-  // readers are not spammed by word changes.
   const rotating = rotateWords === true && phase === 'working' && activity?.kind !== 'retry';
   const reduceMotion = useReducedMotion(rotating);
   const word = useRotatingWord(rotating && !reduceMotion);

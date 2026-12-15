@@ -216,7 +216,6 @@ pub(crate) async fn session_activity(data_dir: String, session_id: String) -> Re
         .await
 }
 
-/// Find a subagent job's transcript through its delegated session, recorded reference or live agent.
 async fn agent_transcript(data_dir: String, session_id: String, node_id: String) -> Result<(String, Arc<Dom>)> {
     validate_session_id(&session_id)?;
     let node_id = parse_node_id(&node_id)?;
@@ -318,7 +317,6 @@ pub(crate) async fn session_timeline(data_dir: String, session_id: String, revis
     }).transpose()?;
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {session_id} doesn't exist")))?;
-        // Same local-journal boundary as Chat. Never dispatch to a grant or child stream.
         let update = app.library().activity_timeline(&session_id, after)
             .map_err(|error| operation_error("Read session activity timeline", error))?;
         let live = app.binding(&session_id).is_some_and(|binding|
@@ -338,7 +336,6 @@ pub(crate) async fn session_agent_transcript(
     Ok(serde_json::json!({ "title": title, "transcript": sanitize_readonly_transcript(&dom) }).to_string())
 }
 
-/// The Live Agents card shows only this tail, so the rest of the transcript never leaves native code.
 #[napi]
 pub(crate) async fn session_agent_transcript_preview(
     data_dir: String,
@@ -569,7 +566,6 @@ pub(crate) async fn harnesses_set_executable(
     if entry.traits.server_url {
         return Err(invalid("Server-based harnesses do not use a local executable path"));
     }
-    // The host passes only a path the user picked in a native file dialog, or none to reset.
     if let Some(value) = executable.as_deref()
         && (value.is_empty() || value.len() > MAX_EXECUTABLE_BYTES || value.chars().any(char::is_control)
             || !Path::new(value).is_absolute() || !Path::new(value).is_file())

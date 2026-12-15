@@ -1,4 +1,3 @@
-// Offline smoke provider: OMP still invokes its own BashTool and writes its own session log.
 export default function (api: {registerProvider(name: string, provider: object): void}) {
   let called = false;
   api.registerProvider('shell-replay', {

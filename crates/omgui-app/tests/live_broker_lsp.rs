@@ -1,4 +1,3 @@
-//! Stock OMP RPC agents, a loopback-only scripted model and real rust-analyzer processes.
 #![cfg(target_os = "linux")]
 
 use futures::future::join_all;
@@ -75,15 +74,12 @@ async fn native_lsp_shares_only_compatible_worktrees() {
         return;
     }
 
-    // Re-exec so even the app's daemon launcher inherits no user settings, credentials,
-    // session IDs or socket addresses. Never mutate the test runner's environment.
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path().canonicalize().unwrap();
     let bridge = PathBuf::from(env::var_os("OMGUI_LSP_BRIDGE").expect("set OMGUI_LSP_BRIDGE"));
     assert!(bridge.is_absolute() && bridge.is_file());
     let real = which("rust-analyzer").expect("rust-analyzer on PATH");
     let wrapper = d.join("rust-analyzer");
-    // Also put the probe first on PATH: a private fallback must not escape the count.
     write_executable(&wrapper, format!(r#"#!/bin/sh
 case "$1" in --version|-V) ;; *) echo "$$ $PPID" >> {} ;; esac
 exec {} "$@"
@@ -119,7 +115,6 @@ async fn worktrees(d: &Path) -> (PathBuf, PathBuf) {
     ] {
         assert!(Command::new("git").args(args).current_dir(&root).kill_on_drop(true).status().await.unwrap().success());
     }
-    // Same commit, same paths and names, different reference locations.
     fs::write(other.join("src/calls.rs"), format!("// alternate checkout\n\n{CALLS}")).unwrap();
     (root, other)
 }
@@ -133,8 +128,6 @@ struct Agent {
 
 impl Agent {
     async fn start(app: &Application, adapter: &ScriptedAdapter, root: &Path, number: usize, other: bool) -> Self {
-        // Use the normal Jam scheduler and delegated launch lane, including
-        // board and lead checks, rather than synthesizing a Full child config.
         let id = if number == 1 {
             let lead = "agent-0";
             app.orchestration_boards().unwrap().create(lead, "lead", "full").unwrap();
@@ -168,8 +161,6 @@ impl Agent {
         options.env.push(("PI_CODING_AGENT_DIR".into(), state.join("agent").into()));
         configure_lsp_broker(&route, root, &plugin, &mut options).unwrap();
 
-        // OmpExecutor supplies --offline, the local provider and real RPC prompt/tool events.
-        // Its blanket --no-extensions would disable the app's explicit routing guard.
         let mut executor = OmpBridgeConfig::new(root, &state);
         executor.tools = vec!["lsp".into()];
         executor.env = options.env;
@@ -227,7 +218,6 @@ fn rss(pid: u32) -> u64 {
 
 async fn concurrent(agents: &[Agent], expected: usize) {
     let start = Instant::now();
-    // Interleave distinct queries: returning the right count to the wrong caller is a failure.
     join_all(agents.iter().enumerate().map(|(i, agent)| agent.references(i % 2 == 1))).await;
     let elapsed = start.elapsed();
     let pids = launches();
@@ -336,11 +326,9 @@ async fn exercise(d: &Path) {
 async fn crash_and_recover(root: &Path, agents: &[Agent]) {
     let before = launches();
     let (pid, _) = before[0];
-    // Only signal the process recorded by this private wrapper, still in this fixture.
     assert_eq!(fs::read_link(format!("/proc/{pid}/cwd")).unwrap(), root);
     assert!(Command::new("kill").arg("-KILL").arg(pid.to_string()).status().await.unwrap().success());
     exited(pid).await;
-    // The independent worktree must stay usable, even before recovery.
     agents[3].references(true).await;
     let started = Instant::now();
     join_all(agents[..3].iter().enumerate().map(|(i, agent)| agent.references(i == 1))).await;

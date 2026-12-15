@@ -6,11 +6,8 @@ import {surfaceTarget} from './surfaceTarget';
 
 export type PreviewItem = {url: string; label: string; image: boolean};
 
-// What models put between previews: spaces, line breaks, commas and dots.
 const separator = /^[\s.,·]*$/u;
 
-// A preview card shows a local file, a surface or a safe local image; never a
-// web page, a remote image or a path the image reader refuses.
 function previewable(url: string, windows: boolean): boolean {
   const target = surfaceTarget(url);
   if (target) return target.kind !== 'url';
@@ -23,7 +20,6 @@ function item(url: string, label: string, image: boolean, windows: boolean): Pre
   return previewable(url, windows) ? {url, label, image} : undefined;
 }
 
-// A preview, null for a separator, or undefined for anything else.
 type Piece = PreviewItem | null | undefined;
 
 function collect<Child>(children: readonly Child[], piece: (child: Child, windows: boolean) => Piece, windows: boolean) {
@@ -62,11 +58,6 @@ function settledPiece(child: InlineNodeWithMath, windows: boolean): Piece {
   return undefined;
 }
 
-/**
- * The previews of a top-level block made only of previews and separators: a
- * standalone image, or a paragraph of images and plain-label links. Prose,
- * formatting, nested links and other blocks return undefined.
- */
 export function blockPreviews(node: MarkdownAstBlockContent<MarkdownAstExtensionNode>, windows: boolean): PreviewItem[] | undefined {
   if (node.type === 'image') {
     const found = item(node.url, node.alt, true, windows);
@@ -75,27 +66,16 @@ export function blockPreviews(node: MarkdownAstBlockContent<MarkdownAstExtension
   return node.type === 'paragraph' ? collect(node.children, astPiece, windows) : undefined;
 }
 
-/**
- * A cheap source check for whether a message can hold two previews: two
- * inline destinations, or a definition that reference-style images and links
- * resolve through. Ordinary text skips the grouping pass.
- */
 export function mayGroupPreviews(text: string): boolean {
   const first = text.indexOf('](');
   return first !== -1 && text.includes('](', first + 2) || text.includes(']:');
 }
 
-/** The `blockPreviews` test for a settled block from the incremental parser. */
 export function isSettledPreview(node: BlockNodeWithMath, windows: boolean): boolean {
   if (node.type === 'image') return previewable(node.src, windows);
   return node.type === 'paragraph' && collect(node.children, settledPiece, windows) !== undefined;
 }
 
-/**
- * Replaces each run of adjacent preview blocks holding two or more previews
- * with one group. A lone preview keeps its block. Returns undefined when
- * nothing was grouped.
- */
 export function groupPreviews<Node extends MarkdownAstBlockContent<MarkdownAstExtensionNode>, Group>(
   nodes: readonly Node[], windows: boolean, group: (items: PreviewItem[]) => Group,
 ): (Node | Group)[] | undefined {

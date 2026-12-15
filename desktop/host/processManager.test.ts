@@ -70,7 +70,6 @@ test('only a native review of both resolved paths and the file digest can grant 
     choices[1] = alias;
   }
   state.confirm = async () => {
-    // A replacement must not silently change the digest native is asked to recheck.
     await writeFile(executable, 'replacement');
     return 1;
   };

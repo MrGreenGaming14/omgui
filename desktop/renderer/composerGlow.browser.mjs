@@ -1,6 +1,3 @@
-// From desktop: xvfb-run -a node renderer/composerGlow.browser.mjs
-// Add --stream to measure typing, follow-scroll and glow during a live Markdown reply.
-// Set OMGUI_GLOW_SCREENSHOTS=1 to also save the visible states under the temporary directory.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
@@ -69,10 +66,9 @@ if (process.versions.electron) {
     let baseline;
     for (const mode of ['disabled', 'working', 'hidden', 'reduced', 'waiting', 'voice']) {
       if (mode === 'hidden') {
-        // Hide a running animation, not an already idle or unmounted composer.
         window.hide();
         await run('visibility(true)');
-        await sleep(80); // Drain paints posted before the worker saw visibilitychange.
+        await sleep(80);
         await run('draws = 0');
       } else {
         if (mode === 'voice') {
@@ -93,7 +89,6 @@ if (process.versions.electron) {
         }
       }
 
-      // No renderer polling, screenshots or layout reads inside the measurement interval.
       const initial = await run('draws');
       const before = app.getAppMetrics();
       const start = performance.now();

@@ -2,8 +2,6 @@ import {Fragment, memo} from 'react';
 import {Text} from '@astryxdesign/core/Text';
 import type {JamIncident, JamNode} from '../shared/jam';
 
-// This is a display string, not shell source. The inspector also shows argv
-// boundaries verbatim: one argument containing spaces is not two arguments.
 function command(argv: string[] | null, shell: string | null) {
   return shell ?? argv?.map(arg => /^[\w./:@%+=,-]+$/u.test(arg) ? arg : JSON.stringify(arg)).join(' ') ?? '';
 }

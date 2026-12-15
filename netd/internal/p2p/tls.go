@@ -10,18 +10,6 @@ import (
 	"fmt"
 )
 
-// TLSConfig builds the TLS 1.3 configuration the transport uses on both the
-// client and server side.
-//
-// The transport authenticates node identity with a single self-signed
-// Ed25519 leaf certificate: certDER must parse to such a certificate whose
-// public key equals pub and whose key matches signer (a crypto.Signer, e.g.
-// an *IpcSigner backed by the daemon control channel). Chain verification is
-// intentionally not performed; instead the peer's leaf is validated by
-// VerifyPeerCertificate (exactly one certificate, Ed25519) and the dialer
-// compares the proven key against the peer it expected. alpns is offered on
-// the server side for ALPN negotiation; a dialer narrows it to the single
-// protocol it wants.
 func TLSConfig(pub ed25519.PublicKey, certDER []byte, signer crypto.Signer, alpns []string) (*tls.Config, error) {
 	if signer == nil {
 		return nil, errors.New("p2p: nil signer")
@@ -49,8 +37,7 @@ func TLSConfig(pub ed25519.PublicKey, certDER []byte, signer crypto.Signer, alpn
 			PrivateKey:  signer,
 		}},
 		NextProtos: alpns,
-		// Identity is verified by VerifyPeerCertificate below and by
-		// Dial's expected-key check, never through the system roots.
+
 		InsecureSkipVerify: true,
 		ClientAuth:         tls.RequireAnyClientCert,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {

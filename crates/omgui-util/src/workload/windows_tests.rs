@@ -17,7 +17,6 @@ async fn nested_windows_workloads() {
         assert!(allocation.is_null(), "a 64 MiB job must reject a 128 MiB commitment");
         return;
     }
-    // The manager has process-wide state. Isolate limits and shutdown from parallel tests.
     if std::env::var_os("OMGUI_TEST_JOB_CHILD").is_none() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "workload::platform::tests::nested_windows_workloads", "--nocapture"])
@@ -92,7 +91,6 @@ async fn nested_windows_workloads() {
     assert!(matches!(snapshot().groups.as_slice(), [Group { owner: Owner::Terminal { .. }, .. }]));
     assert!(recent_memory().iter().any(|s| s.group_id == id.to_string() && s.exited));
 
-    // Exceed the leaf process cap with a suspended child; it must not run.
     let job = reserve(Owner::Job("limited".into()), false).unwrap().unwrap();
     let spawn = || {
         Command::new("cmd.exe").creation_flags(SUSPENDED).spawn().unwrap()
@@ -108,7 +106,6 @@ async fn nested_windows_workloads() {
     let _ = excess.kill();
     excess.wait().unwrap();
     assert!(denied.is_err());
-    // Hard-limit packets are best effort. Verify the real port routing independently.
     let key = m.groups.locked().next as usize;
     unsafe {
         PostQueuedCompletionStatus(handle(&m.port), JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, key, None).unwrap();

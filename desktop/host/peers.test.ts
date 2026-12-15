@@ -67,7 +67,6 @@ test('a grant may only share the single, window-bound folder picker result', asy
   assert.equal(issueGrant.mock.calls[0]!.arguments[2], 'C:\\shared');
   assert.deepEqual(JSON.parse(issueGrant.mock.calls[0]!.arguments[1] as string), tokenGrant('folder'));
 
-  // A picker token is consumed on first use and cannot be replayed.
   await assert.rejects(call('peersIssueGrant', tokenGrant(picked.token)), /Choose a folder to share first/);
   assert.equal(issueGrant.mock.callCount(), 1);
 

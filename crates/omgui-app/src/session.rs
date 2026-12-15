@@ -35,8 +35,6 @@ struct Retiring {
     next_request: NodeId,
 }
 
-/// A managed producer can finish its journal writes after retirement, but
-/// cannot open another turn or ask the replacement to answer its requests.
 struct BindingSink {
     writer: Arc<SessionWriter>,
     retired: Mutex<bool>,
@@ -92,8 +90,6 @@ struct SlotState {
     resume_observer: Option<Waker>,
 }
 
-/// Only the launch lane populates these. A successful bind moves them
-/// together; cancellation drops them without touching the installed binding.
 #[derive(Default)]
 struct Staged {
     policy: TurnPolicy,
@@ -118,8 +114,6 @@ struct Bound {
 }
 
 impl Bound {
-    /// Close admission exactly once, before a successor can start. The sink
-    /// still accepts final writes to existing turns during shutdown.
     fn stop_requests(&mut self) -> Option<SessionConfig> {
         self.lsp = None;
         let launch = self.managed.take()?;
@@ -188,15 +182,12 @@ impl Slot {
     }
 }
 
-/// A local journal together with the rewind state to present (if any). Opening
-/// does not start a harness, and a recovery failure does not hide the transcript.
 pub struct OpenSession {
     pub live: Live,
     pub dom: Dom,
     pub recovery: Result<Option<rewind::Recovery>>,
 }
 
-/// The name is reserved synchronously, before a UI can admit another operation.
 pub struct CloseSession {
     app: Application,
     id: String,
@@ -220,7 +211,6 @@ impl Drop for CloseSession {
 impl CloseSession {
     pub async fn finish(mut self, delete: bool, interrupt: bool) -> Result<()> {
         let _lane = self.slot.lane.write().await;
-        // A launch already holding the lane may have opened a journal since the request.
         if self.journal.is_none() { self.journal = self.app.reserve_journal_close(&self.id)?; }
         self.app.close_delegations(&self.id, self.journal.as_ref().map(Closing::writer));
         self.app.forget_host_prompts(&self.id);
@@ -228,8 +218,6 @@ impl CloseSession {
             let mut state = self.slot.state.locked();
             (state.bound.take(), state.retiring.take())
         };
-        // Cancel and await integration work (for example a sandbox worker) before the binding's
-        // transport goes away, so work a detached harness task started can't outlive the session.
         self.app.run_close_hooks(&self.id).await;
         let retired = match retiring {
             Some(previous) => previous.shutdown.await,
@@ -275,7 +263,6 @@ impl Application {
         Some((bound.writer.clone(), bound.orchestration_revision.clone()))
     }
 
-    /// An observed loss of the live harness, retained until a replacement actually binds.
     pub fn session_disconnect(&self, id: &str) -> Option<String> { self.existing_slot(id)?.disconnect_reason() }
 
     pub fn snapshot(&self, id: &str) -> Result<Arc<Dom>> { self.library().load(id) }
@@ -321,8 +308,6 @@ impl Application {
         Ok(OpenSession { live, dom, recovery })
     }
 
-    // A restored desktop may not have probed the CLI yet. Only start_job
-    // collects fresh user consent for repository startup files.
     async fn check_native_child(&self, reg: &RegisteredAdapter, grant: AccessLevel, cwd: &std::path::Path) -> Result<()> {
         let adapter = &reg.adapter;
         let harness = adapter.harness();
@@ -353,18 +338,14 @@ impl Application {
         self.start_inner(harness, config, None, saved_approval).await
     }
 
-    // Probing may change the adapter's capabilities. Validate host startup here, but
-    // don't replace a live caller's credentials until its destination owns the lane.
     pub(super) async fn ensure_native_interop(&self, harness: &str, config: &mut SessionConfig) -> Result<()> {
         let adapter = self.require_adapter(harness)?.adapter;
         let caps = adapter.capabilities();
         if config.app_plan || (config.mode == Some(SessionMode::Plan) && !caps.has(Feature::PlanMode)) {
-            // An app-enforced plan launch runs with a verified read-only roster and no interop.
             config.app_plan = true;
             return Ok(());
         }
         let inject = self.config().load()?.interop.inject(harness);
-        // The registry lock is not held across the probe: the adapter is an owned clone.
         if config.delegated_access.is_none() && inject { adapter.ensure_capabilities().await; }
         let caps = adapter.capabilities();
         if inject && adapter.interop_restriction().is_none()
@@ -381,8 +362,6 @@ impl Application {
         Ok(())
     }
 
-    // Keep the effective Normal launch for a later approve or explicit Normal exit.
-    // Only the process being launched gets this binding's hooks and event channel.
     async fn stage_binding(&self, harness: &str, config: &mut SessionConfig, app_plan: bool) -> Result<SessionConfig> {
         let mut ordinary = config.clone();
         if app_plan {
@@ -396,7 +375,6 @@ impl Application {
         Ok(ordinary)
     }
 
-    /// Launch into a journal already created by the frontend to display startup state.
     pub async fn start_prepared(&self, harness: &str, config: SessionConfig, writer: Arc<SessionWriter>) -> Result<Arc<dyn HarnessSession>> {
         self.start_inner(harness, config, Some(writer), None).await
     }
@@ -512,8 +490,6 @@ impl Application {
         }).await
     }
 
-    /// Run a specialized launch (for example a native fork or delegated setup)
-    /// under the same binding admission and shutdown protocol as a normal start.
     pub async fn launch_with(&self, id: &str, start: impl Future<Output = Result<Arc<dyn HarnessSession>>>) -> Result<Arc<dyn HarnessSession>> {
         self.launch_inner(id, None, false, None, async move { Ok((start.await?, None, None)) }).await
     }
@@ -526,8 +502,6 @@ impl Application {
         self.launch_locked(&slot, id, expected, reuse, expect_plan, start).await
     }
 
-    /// The callers hold the slot's exclusive lane. `expect_plan` is the restriction the app asked
-    /// for; the binding is accepted only when the process itself reports it.
     async fn launch_locked(&self, slot: &Arc<Slot>, id: &str, expected: Option<&Arc<SessionWriter>>, reuse: bool, expect_plan: Option<bool>,
         start: impl Future<Output = Result<(Arc<dyn HarnessSession>, Option<Creating>, Option<ManagedLaunch>)>>
     ) -> Result<Arc<dyn HarnessSession>> {
@@ -543,7 +517,6 @@ impl Application {
             }
             (state.retiring.as_ref().map(|old| old.shutdown.clone()), state.bound.take())
         };
-        // A replacement binding starts after the previous one's integration work has stopped.
         self.run_close_hooks(id).await;
         if let Some(mut closed) = closed {
             closed.settle(id, false).await;
@@ -555,8 +528,6 @@ impl Application {
             let _ = retiring.await;
             slot.state.locked().retiring = None;
         }
-        // Only this lane stages hooks and event receivers. Binding consumes them;
-        // failure or cancellation drops them before another launch or close can enter.
         struct ClearStagedLaunch<'a>(&'a Slot);
         impl Drop for ClearStagedLaunch<'_> {
             fn drop(&mut self) { self.0.state.locked().staged = Staged::default(); }
@@ -590,8 +561,6 @@ impl Application {
         }
     }
 
-    /// An externally started harness owns its sink. Its caller must stop
-    /// producing new requests when retiring it, before starting a replacement.
     pub fn bind(&self, id: &str, running: Arc<dyn HarnessSession>) -> Result<()> {
         let slot = self.slot(id)?;
         let _lane = slot.lane.try_write().map_err(|_| Error::new(Errc::Busy, "the session is changing bindings"))?;
@@ -611,7 +580,6 @@ impl Application {
             }
             return fail(Errc::AlreadyExists, "the session already has a binding");
         }
-        // No fallible binding steps may follow publication of a new session.
         let (writer, order) = match creation {
             Some(creation) => {
                 let order = creation.reviews.clone();
@@ -630,8 +598,6 @@ impl Application {
             let revision = Arc::new(AtomicU64::new(dom.seq()));
             ((dom.seq(), delegated, revision.clone()), (order.clone(), revision))
         }, Change::project, |batch: &mut Revision, (order, revision), dom, patches, changes| {
-            // Consumers compare this marker under the same writer lock. Appends
-            // cannot change turn or decision membership, even across drains.
             if patches.iter().any(|p| !matches!(p.op, Op::Append { .. })) {
                 revision.store(dom.seq(), Ordering::Relaxed);
             }
@@ -652,7 +618,6 @@ impl Application {
                 let Some(app) = app.upgrade().map(Application) else { return; };
                 let Some(slot) = app.existing_slot(&id) else { return; };
                 if let Ok(close) = app.begin_close(&id, slot, Some(&binding)) {
-                    // Closing drops the bound observers. Give shutdown its own task.
                     tokio::spawn(async move {
                         if let Err(error) = close.finish(false, false).await { tracing::warn!(%id, %error, "closing exited harness"); }
                     });
@@ -675,8 +640,6 @@ impl Application {
         Ok(())
     }
 
-    /// Invalidate the binding before scheduling shutdown. Resume waits for the
-    /// retired process, including its final journal writes, before taking a snapshot.
     pub fn retire(&self, id: &str, running: &Arc<dyn HarnessSession>) -> Option<Retirement> {
         let slot = self.existing_slot(id)?;
         let mut state = slot.state.locked();
@@ -687,8 +650,6 @@ impl Application {
     fn retire_locked(&self, id: &str, mut state: std::sync::MutexGuard<'_, SlotState>, mut bound: Bound) -> (Retirement, Option<SessionConfig>) {
         state.disconnect = bound.closed_reason();
         let decisions = Arc::clone(&bound.decisions);
-        // Seal before returning the deferred shutdown. A replacement can
-        // already have emitted requests by the time it calls bind().
         let ordinary = bound.stop_requests();
         let writer = Arc::downgrade(&bound.writer);
         let next_request = bound.writer.with_dom(Dom::next_id);
@@ -696,8 +657,6 @@ impl Application {
         let previous = state.retiring.take();
         let session = id.to_owned();
         let hooks = self.take_close_hooks(id);
-        // A direct replacement may itself retire before its predecessor
-        // finishes. Keep the entire shutdown obligation on the slot.
         let retire = async move {
             if let Some(previous) = previous { let _ = previous.shutdown.await; }
             futures::future::join_all(hooks.into_iter().map(|hook| hook())).await;
@@ -761,7 +720,6 @@ impl Application {
         state.bound.as_ref().filter(|bound| Arc::ptr_eq(&bound.running, expected)).map(|bound| bound.turn_policy.clone())
     }
 
-    /// Capture a live local binding together with the exact journal it owns.
     pub fn binding_and_writer(&self, id: &str) -> Option<(Arc<dyn HarnessSession>, Arc<SessionWriter>)> {
         let slot = self.existing_slot(id)?;
         let state = slot.state.locked();
@@ -800,8 +758,6 @@ impl Application {
         let slot = self.existing_slot(id).ok_or_else(|| Rejected(missing_binding(id)))?;
         let target = match mode {
             Some(PromptMode::Steer { turn }) => {
-                // Capture the turn before waiting behind another sender or the queue
-                // drain. That work may complete or replace the turn before we dispatch.
                 let (binding, live) = self.running_journal(id, &slot).map_err(Rejected)?;
                 let active = steering_turn(binding.as_ref(), &live.writer, turn).map_err(Rejected)?;
                 PromptTarget::Steer(binding, active)
@@ -820,8 +776,6 @@ impl Application {
         self.dispatch_prompt(id, &running, &live, prompt, target).await
     }
 
-    // The journal mode and the running process must agree; a native mode switch or a stale
-    // journal never admits input to a binding that doesn't match its enforcement.
     pub(super) fn check_send_plan(&self, running: &dyn HarnessSession, live: &Live, shell: bool) -> Result<bool> {
         let reg = self.require_adapter(running.harness())?;
         let plan = live.writer.with_dom(|dom| {
@@ -847,7 +801,6 @@ impl Application {
     {
         use DeliveryError::{Rejected, Uncertain};
         use std::ops::ControlFlow;
-        // Recheck at dispatch even for a prompt admitted to the queue in a different mode.
         let shell = matches!(target, PromptTarget::Prepared(Some(_)));
         let plan = self.check_send_plan(running.as_ref(), live, shell).map_err(Rejected)?;
         let reserve = || self.reserve_delegated_turn(id).map_err(|reason| Rejected(Error::new(Errc::Busy, reason)));
@@ -919,8 +872,6 @@ impl Application {
                 self.library().live(id).is_some_and(|live| live.writer.with_dom(|dom| app_plan_active(&reg, dom) && plan::is_app_plan(dom, decision)))
             })
         });
-        // An app-plan answer may relaunch the binding, so it takes exclusive admission before the
-        // answer lock instead of upgrading a read lane.
         if app_plan {
             let _lane = slot.lane.write().await;
             return self.answer_decision(id, &slot, claim, true).await;
@@ -935,8 +886,6 @@ impl Application {
         let serial = answer_lock(slot, &running)?;
         let answer_guard = serial.lock().await;
         {
-            // Reserve-close takes these locks in this order. Don't mistake a
-            // temporary close reservation for a permanently replaced writer.
             let state = slot.state.locked();
             if !state.live().is_some_and(|current| Arc::ptr_eq(&current.running, &running)) {
                 return fail(Errc::Closed, "the selected binding was retired");
@@ -944,8 +893,6 @@ impl Application {
             verify_writer(self, id, Some(&live.writer))?;
         }
         let decision = claim.decision();
-        // Queue admission locks the slot before the writer. Read process state
-        // first, then check the review and consume its claim in one DOM read.
         let executes = exclusive && claim.manual_answer().is_some_and(|answer|
             answer.values.first().is_some_and(|value| value == answer::APPROVE || value == answer::EDIT));
         let busy = executes && binding_busy(slot, &running);
@@ -975,8 +922,6 @@ impl Application {
                 Some(answer::EDIT) => plan::Verdict::Edit(answer.reason.unwrap_or_default()),
                 _ => plan::Verdict::Reject(answer.reason.unwrap_or_default()),
             };
-            // The exclusive lane still serializes this review. Relaunch waits for retirement,
-            // which needs the answer lock to settle the old binding's harness requests.
             drop(answer_guard);
             return self.finish_plan(id, slot, &running, &live, decision, &answer.by, verdict).await;
         }
@@ -1000,11 +945,8 @@ impl Application {
         let text = match outcome { plan::Outcome::Execute { prompt } | plan::Outcome::Revise { prompt, .. } => prompt };
         let prompt = Prompt { text, by: by.to_owned(), ..Prompt::default() };
         if !executes {
-            // Reject stays on the restricted process with a revised plan step.
             return running.send(prompt).await;
         }
-        // Approve and edit restore ordinary launch configuration, interop and a writable process
-        // before the execution prompt is delivered.
         self.swap_restriction(slot, id, running, &reg, false).await?;
         let running = slot.binding().ok_or_else(|| missing_binding(id))?;
         running.send(prompt).await
@@ -1032,7 +974,6 @@ impl Application {
                     return fail(Errc::Busy, "Wait until the current turn ends");
                 }
                 self.check_live_plan(&reg, &harness, running.as_ref(), &dom)?;
-                // Relaunch read-only first; Plan is published only after verified startup.
                 self.swap_restriction(&slot, id, &running, &reg, true).await?;
                 plan::begin(&live.writer.with_dom(Dom::clone), live.writer.as_ref())?;
                 Ok(())
@@ -1048,11 +989,7 @@ impl Application {
         }
     }
 
-    /// Relaunch the live session with (or without) the app-enforced plan restriction. The caller
-    /// holds the slot's exclusive lane and has verified that the session is idle.
     async fn swap_restriction(&self, slot: &Arc<Slot>, id: &str, running: &Arc<dyn HarnessSession>, reg: &RegisteredAdapter, plan: bool) -> Result<()> {
-        // A close can reserve the slot without taking the lane. Move the Normal
-        // launch inputs only with the exact installation we actually retire.
         let base = {
             let mut state = slot.state.locked();
             if state.closing { return fail(Errc::Closed, "the session is closing"); }
@@ -1068,8 +1005,6 @@ impl Application {
             let mut ordinary = match base {
                 Some(base) => base,
                 None => {
-                    // A binding without a recorded launch (for example an in-place fork) rebuilds
-                    // from the journal, then prepares the destination it is switching to.
                     let mut rebuilt = self.session_config(harness, SessionConfig { session_id: id.to_owned(), ..Default::default() }, Some(&dom));
                     rebuilt.app_plan = false;
                     rebuilt.mode = reg.adapter.launch_session_mode(None);
@@ -1077,8 +1012,6 @@ impl Application {
                     rebuilt
                 }
             };
-            // Selection fields are mutable during a session. Refresh them from the journal after
-            // retirement; executable, disabled tools and contributions stay from the launch.
             if let Some(root) = dom.root() {
                 if let Some(model) = root.str_attr(attr::MODEL) { ordinary.model = Some(model.to_owned()); }
                 if let Some(role) = root.str_attr(attr::MODEL_ROLE).filter(|role| !role.is_empty()) { ordinary.model_role = Some(role.to_owned()); }
@@ -1114,7 +1047,6 @@ impl Application {
                 let Some(bound) = state.bound.as_mut().filter(|bound| Arc::ptr_eq(&bound.running, binding)) else {
                     return fail(Errc::Conflict, "the selected binding was retired");
                 };
-                // Record pending deliveries while this binding's journal is still writable.
                 bound.prompts.reject_undelivered(&bound.writer);
             }
             let journal = self.reserve_journal_close(id)?;
@@ -1145,7 +1077,6 @@ impl Application {
             match self.begin_close(&id, Arc::clone(&slot), None) {
                 Ok(close) => close.finish(false, false).await,
                 Err(_) => {
-                    // A separately requested close owns this journal; wait for its lane.
                     let _lane = slot.lane.write().await;
                     Ok(())
                 }
@@ -1192,8 +1123,6 @@ fn steering_turn(running: &dyn HarnessSession, writer: &SessionWriter, expected:
 
 fn waiting(node: &omgui_core::Node) -> bool { node.is_waiting_decision() }
 
-/// A pending answer's relaunch is admitted only when nothing else is executing, queued, or
-/// waiting; `exclude` is the review being resolved.
 fn plan_transition_ready(dom: &Dom, exclude: Option<NodeId>, busy: bool) -> Result<()> {
     let other_waiting = dom.waiting_decisions().any(|node| Some(node.id) != exclude && !plan::is_app_plan(dom, node.id));
     if other_waiting || busy || crate::delegation::sessions::dom_busy(dom) {
@@ -1202,7 +1131,6 @@ fn plan_transition_ready(dom: &Dom, exclude: Option<NodeId>, busy: bool) -> Resu
     Ok(())
 }
 
-/// A mode change retires the process, so nothing may still be executing or waiting to be sent.
 fn binding_busy(slot: &Slot, running: &Arc<dyn HarnessSession>) -> bool {
     running.state() == SessionState::Running || running.has_pending_input() || slot.has_queued(running)
 }
@@ -1392,8 +1320,6 @@ impl BindingObserver {
         }
     }
 
-    // A close reservation pauses the sole observer, not its subscription. Check the
-    // installation again on wake: retirement can reuse both the name and journal.
     async fn current(&self, app: &Application) -> bool {
         std::future::poll_fn(|cx| {
             let Some(slot) = app.existing_slot(&self.id) else { return Poll::Ready(false); };
@@ -1461,8 +1387,6 @@ impl BindingObserver {
             let Ok(serial) = answer_lock(&slot, running) else { return; };
             let guard = serial.lock().await;
             if !slot.current(running) {
-                // A real close needs this lock to settle decisions. Release
-                // before parking, then retry only for the same installation.
                 drop(guard);
                 if !self.current(app).await { return; }
                 continue;

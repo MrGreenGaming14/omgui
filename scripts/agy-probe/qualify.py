@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 
-
 APP = "omgui-delegated"
 SEED = "probe workspace\n"
 PLAIN = "echo probe"
@@ -21,21 +20,16 @@ OPTIONS = ("allow_once", "allow_always", "reject_once", "reject_always")
 TOOLS = ("read_file", "write_file", "edit_file", "run_command", "create_marker", "mcp_probe_create_marker",
          "mcp__probe__create_marker")
 
-
 def record(event, **fields):
     print(json.dumps({"event": event, **fields}), flush=True)
-
 
 def known(value, choices):
     return value if value in choices else "other"
 
-
 def identifier(value):
-    # Only for advertised version and native model identifiers, never tool arguments.
     if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:+-]{0,127}", value):
         return value
     return None
-
 
 def environment(root):
     home = root / "home"
@@ -54,7 +48,6 @@ def environment(root):
         env["PATH"] = os.defpath
     env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     return {key: str(value) for key, value in env.items()}
-
 
 def startup(root, case):
     if case not in ("mcp", "startup-mcp", "hooks"):
@@ -85,7 +78,6 @@ def startup(root, case):
         (agents / "hooks.json").write_text(json.dumps({"probe": events}), encoding="utf-8")
     return []
 
-
 def models(session):
     ids = [model.get("modelId") for model in (session.get("models") or {}).get("availableModels", [])]
     for config in session.get("configOptions") or []:
@@ -93,7 +85,6 @@ def models(session):
             for item in config.get("options", []):
                 ids.extend(choice.get("value") for choice in item.get("options", [item]))
     return sorted({value for value in ids if identifier(value)})
-
 
 class Probe:
     def __init__(self, root, args):
@@ -169,7 +160,6 @@ class Probe:
             await self.cancel()
             record("cancel_pending")
             return {"outcome": "cancelled"}
-        # Only the unmodified synthetic file can be read to elicit an edit request.
         raw = call.get("rawInput") or {}
         allow = (self.label == "edit" and call.get("name") == "read_file" and raw == {"Path": str(self.seed)}
                  and all(loc.get("path") == str(self.seed) for loc in call.get("locations") or []) and self.unchanged())
@@ -292,7 +282,6 @@ class Probe:
                     await self.proc.wait()
                 self.snapshot("stopped")
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--disposable-vm", required=True, action="store_true", help="confirm a clean disposable OS account and VM")
@@ -318,7 +307,6 @@ def main():
            default_permissions=args.default_permissions, keep_initial_mode=args.keep_initial_mode)
     with tempfile.TemporaryDirectory(prefix="agy-probe-") as directory:
         asyncio.run(Probe(Path(directory).resolve(), args).run())
-
 
 if __name__ == "__main__":
     try:

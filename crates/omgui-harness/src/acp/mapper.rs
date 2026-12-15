@@ -24,8 +24,6 @@ const X_OPTION_KINDS: &str = "x-acp-option-kinds";
 const X_OPTION: &str = "x-acp-option";
 const X_STOP_REASON: &str = "x-acp-stop-reason";
 const X_PRIORITY: &str = "x-acp-priority";
-/// The notification an ACP agent uses to advertise its slash commands; the node
-/// carries the `availableCommands` list of the newest advertisement.
 pub const COMMANDS: &str = "available_commands_update";
 
 omgui_util::str_enum! { StopReason { EndTurn => "end_turn", MaxTokens => "max_tokens", MaxTurnRequests => "max_turn_requests", Refusal => "refusal", Cancelled => "cancelled" } }
@@ -37,11 +35,6 @@ fn commands_key(raw: &Json) -> &'static str {
     if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
 }
 
-/// Read the newest advertised command list, in the shape the renderer consumes:
-/// `name`, an optional `description`, and an optional `input.hint` placeholder.
-/// An empty list is a real advertisement that clears every earlier command; a
-/// malformed or foreign update invalidates the inventory rather than falling
-/// back to an older list.
 pub fn latest_commands(dom: &Dom) -> Option<Vec<Json>> {
     let listed = dom.iter().filter(|node| node.kind == E::Ext && node.str_attr(attr::TYPE) == Some(COMMANDS)).max_by_key(|node| node.id)?;
     if listed.str_attr(attr::HARNESS) != Some(HARNESS) { return None; }
@@ -170,7 +163,6 @@ fn cancelled(id: Json) -> Json {
     respond(id, json!({ "outcome": { "outcome": "cancelled" } }))
 }
 
-/// A delegated child's scratch folder, removed when the session closes (or the mapper is dropped).
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -196,11 +188,8 @@ pub struct AcpMapper {
     replay: bool,
     pub(super) host: Arc<Host>,
     scratch: Option<Scratch>,
-    /// Reports the model usage of this session's harness, when it can be read; only Antigravity has one.
     pub(super) usage: Option<Recorder>,
-    /// A delegated child may read the client's files but never write them or run client terminals.
     pub(super) delegated: bool,
-    /// Answers some permission requests itself; only a delegated Antigravity child ever gets one (#842).
     pub(super) policy: Policy,
 }
 
@@ -363,9 +352,6 @@ impl AcpMapper {
                 return self.mode_changed(w, update["currentModeId"].as_str().unwrap_or_default());
             }
         }
-        // Replayed history is already in the DOM, except the command inventory:
-        // it describes the session's current state, so a resumed session keeps
-        // the commands the agent re-advertises during `session/load`.
         if self.replay && update["sessionUpdate"] != COMMANDS { Ok(()) } else { self.update(w, update) }
     }
 
@@ -412,7 +398,6 @@ impl AcpMapper {
             TurnEnd::Closed { shutdown: false } => w.ext(node, HARNESS, "error", "the agent exited").map(drop)?,
         }
         self.ledger.end_turn(w, turn_status, |_| {})?;
-        // The turn's tokens are already spent, whatever ended it; a usage problem must never fail it.
         if let Some(usage) = self.usage.as_mut() {
             usage.turn_end(self.native.as_deref(), self.model.as_deref());
         }
@@ -576,7 +561,6 @@ impl AcpMapper {
         };
         let read_only = self.policy.is_read_only();
         if read_only { request.options.retain(|option| option.kind != OptionKind::AllowAlways); }
-        // Auto-approval only applies to this session's own requests, and only once the native id exists.
         let ours = self.native.as_deref().is_some_and(|native| request.session_id.as_deref() == Some(native));
         let decision = if ours && (!read_only || self.mode_id() == Some(super::ASK_MODE)) {
             self.policy.classify(self.host.root(), &PolicyRequest {

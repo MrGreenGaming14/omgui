@@ -128,7 +128,6 @@ struct Inner {
     installations: BTreeMap<String, RwLock<()>>,
 }
 
-/// Keeps an installation stable through startup, including adapter retries.
 #[must_use = "keep the lease alive until the launch completes"]
 pub struct LaunchLease<'a> {
     _guard: RwLockReadGuard<'a, ()>,
@@ -192,7 +191,6 @@ impl Updater {
         self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
     }
 
-    /// The running app build, which also identifies the gate code in use.
     fn app_version(&self) -> Option<&Version> {
         app_version(&self.0.config.products)
     }
@@ -253,7 +251,6 @@ impl Updater {
         self.current(self.product(id).ok()?).ok().flatten()?.executable
     }
 
-    /// Keep this lease until startup has finished so activation cannot race with the launch.
     pub async fn launch(&self, id: &str) -> Result<LaunchLease<'_>> {
         let lease = self.installation(id)?.read().await;
         let executable = match self.active(id)? {
@@ -332,7 +329,6 @@ impl Updater {
         self.stage_product(id, None).await
     }
 
-    /// Authenticate and validate an Electron archive before publishing a staged payload.
     pub async fn stage_electron_app(&self, expected: &Version) -> Result<Version> {
         self.stage_product(crate::APP, Some(expected)).await
     }
@@ -481,8 +477,6 @@ impl Updater {
         self.swap_locked(id, turns)
     }
 
-    /// Activate a complete, authenticated Electron install without overwriting the running
-    /// installation (including DLLs open on Windows). Old launchers follow the active pointer.
     pub async fn install_electron_app(&self, expected: &Version) -> Result<PathBuf> {
         let id = crate::APP;
         let _installation = self.installation(id)?.write().await;
@@ -509,9 +503,6 @@ impl Updater {
         }).await?
     }
 
-    /// The managed Electron build this app can restore: the active pointer's predecessor,
-    /// only while the running app is that active build and the predecessor is strictly older.
-    /// Reads the pointer alone; the payload is checked when the restore is requested.
     pub fn electron_previous(&self) -> Result<Option<Version>> {
         let Some(running) = self.app_version() else { return Ok(None) };
         let Some(active) = self.active(crate::APP)? else { return Ok(None) };
@@ -521,19 +512,12 @@ impl Updater {
         Ok(active.previous.filter(|previous| previous < running))
     }
 
-    /// The build a restore selected while this displaced build is still running, so the desktop
-    /// can say a restart is needed instead of offering another restore.
     pub fn electron_pending_restore(&self) -> Result<Option<Version>> {
         let Some(running) = self.app_version() else { return Ok(None) };
         let Some(active) = self.active(crate::APP)? else { return Ok(None) };
         Ok((active.restored_from.as_ref() == Some(running) && active.current < *running).then_some(active.current))
     }
 
-    /// Restore the verified managed predecessor of the running Electron build and return its
-    /// executable. Refuses while turns are active, when the pointer moved on, and when the
-    /// predecessor's proof, layout or unpacked payload no longer holds. The displaced build
-    /// stays installed and is recorded as restored from, so a launcher running it follows the
-    /// restore, while any other newer build installed here by hand does not downgrade.
     pub async fn restore_electron_app(&self, expected: &Version, turns: &TurnGate) -> Result<PathBuf> {
         let id = crate::APP;
         let _installation = self.installation(id)?.write().await;
@@ -557,8 +541,6 @@ impl Updater {
                 let exe = updater.verified_restored(&target)?;
                 let restored = Active { current: target, previous: None, restored_from: Some(running) };
                 write_json_atomic(&updater.active_path(id), &restored)?;
-                // A swap queued for the displaced build would move the pointer forward again.
-                // Clear it only once the restore is committed, so a refusal keeps the queue.
                 updater.edit(|state| state.pending_swap.remove(id))?;
                 Ok(exe)
             })();
@@ -566,18 +548,12 @@ impl Updater {
         }).await?
     }
 
-    /// Follow a newer Electron build on startup. Unlike the legacy launcher, this never
-    /// follows a staged payload whose layout or authenticated proof is missing. A restore the
-    /// running build displaced is followed even though it is older; anything else newer
-    /// than the running build keeps running.
     pub fn electron_handoff(&self) -> Result<Option<PathBuf>> {
         let Some(running) = self.app_version() else { return Ok(None) };
         let Some(active) = self.active(crate::APP)? else { return Ok(None) };
         if active.current > *running {
             return self.verified_electron(&active.current).map(Some);
         }
-        // The restore already compared the payload with its archive. Like a forward handoff,
-        // a launch re-checks proof and layout only, so a pinned displaced build starts promptly.
         if active.current < *running && active.restored_from.as_ref() == Some(running) {
             return self.verified_electron(&active.current).map(Some);
         }
@@ -590,8 +566,6 @@ impl Updater {
         crate::electron::executable(&self.staged(crate::APP, version)?.payload(), version)
     }
 
-    /// A build is restorable only while its archive proof holds and the unpacked payload is
-    /// still byte-for-byte what that authenticated archive holds. Checked once, at restore.
     fn verified_restored(&self, version: &Version) -> Result<PathBuf> {
         let product = self.product(crate::APP)?;
         let staged = self.staged(crate::APP, version)?;

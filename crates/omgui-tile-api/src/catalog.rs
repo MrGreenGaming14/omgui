@@ -1,7 +1,3 @@
-//! The v1 catalog as data: nodes, effects, subscriptions, capabilities and
-//! limits. Validation, the JSON schema and the Rhai helpers all read these
-//! tables, so a released version is frozen in one place.
-
 use std::collections::HashSet;
 
 use serde_json::{json, Map, Value};
@@ -36,39 +32,24 @@ const ALIGN: &[&str] = &["start", "center", "end"];
 const DIRECTION: &[&str] = &["vertical", "horizontal", "both"];
 const SURFACE: &[&str] = &["card", "raised", "well", "attention", "none"];
 
-/// The type of a prop or effect/subscription field.
 #[derive(Clone, Copy)]
 pub(crate) enum Ty {
     Str,
     Bool,
     Num,
-    /// A number in `0..=1`.
     Fraction,
-    /// A non-negative integer.
     Uint,
-    /// One of the listed strings.
     OneOf(&'static [&'static str]),
-    /// `"fill"`, `"shrink"` or a pixel number.
     Length,
-    /// A string or a number.
     Scalar,
-    /// Any JSON value.
     Any,
-    /// `[{value, label}]`.
     Options,
-    /// `[{id, text, detail?, badge?, tone?}]`.
     Items,
-    /// `[{id, title, sortable?, width?}]`.
     Columns,
-    /// `[{id, cells: [string|number]}]`.
     Rows,
-    /// `[{id, text, children?: [..]}]`.
     TreeNodes,
-    /// `[string]`.
     Ids,
-    /// `[string|number]`.
     Cells,
-    /// `{column, desc}`.
     Sort,
 }
 
@@ -78,7 +59,6 @@ impl Ty {
             let props: Map<String, Value> = fields
                 .iter()
                 .map(|(name, ty, required)| {
-                    // Tree nodes nest; name the recursion instead of expanding it.
                     let ty = if matches!(ty, Ty::TreeNodes) { json!("tree nodes") } else { ty.schema() };
                     (name.to_string(), json!({ "type": ty, "required": required }))
                 })
@@ -127,20 +107,13 @@ pub(crate) enum Children {
     Many,
 }
 
-/// How the `ui.<type>(..)` helper takes its arguments.
 #[derive(Clone, Copy)]
 pub(crate) enum Helper {
-    /// `(children)` / `(props, children)`.
     Container,
-    /// `(child)` / `(props, child)`.
     Single,
-    /// `()` / `(props)`.
     Bare,
-    /// `(<prop>)` / `(<prop>, props)`.
     Primary(&'static str),
-    /// `(id, <prop>)` / `(id, <prop>, props)`.
     Labeled(&'static str),
-    /// `(id, title, children)` / `(id, title, props, children)`.
     Section,
 }
 
@@ -160,7 +133,6 @@ impl Helper {
 
 pub(crate) struct NodeSpec {
     pub kind: &'static str,
-    /// Interactive, collection and section nodes need a view-unique `id`.
     pub id: bool,
     pub children: Children,
     pub props: &'static [(&'static str, Ty, bool)],
@@ -454,8 +426,6 @@ pub(crate) fn node_spec(kind: &str) -> Option<&'static NodeSpec> {
     NODES.iter().find(|n| n.kind == kind)
 }
 
-/// An effect or subscription: wire tag, fields in helper argument order, and
-/// the capability it needs.
 pub(crate) struct CallSpec {
     pub name: &'static str,
     pub fields: &'static [(&'static str, Ty)],
@@ -506,7 +476,6 @@ pub(crate) fn cap_name(cap: Capability) -> &'static str {
     CAPABILITIES.iter().find(|(c, _)| *c == cap).map_or("", |(_, n)| n)
 }
 
-/// Events the app sends that do not come from a node.
 const APP_EVENTS: &[(&str, &str)] = &[
     ("effect_result", "task: {ok, code, stdout, stderr}; read_file: {ok, text, error}"),
     ("timer", "int ms since epoch"),
@@ -516,7 +485,6 @@ const APP_EVENTS: &[(&str, &str)] = &[
     ("exit", "int exit code"),
 ];
 
-/// The capability an effect needs, if any.
 pub fn required(effect: &Effect) -> Option<Capability> {
     let name = serde_json::to_value(effect).ok()?.get("effect")?.as_str()?.to_string();
     EFFECTS.iter().find(|e| e.name == name).and_then(|e| e.cap)
@@ -531,7 +499,6 @@ pub fn required_sub(sub: &Sub) -> Capability {
     }
 }
 
-/// The machine-readable description of an API version.
 pub fn schema(api: u32) -> Option<Value> {
     let limits = limits(api)?;
     let nodes: Map<String, Value> = NODES
@@ -587,7 +554,6 @@ pub fn schema(api: u32) -> Option<Value> {
     }))
 }
 
-/// Strictly checks a view tree against the catalog of `api`.
 pub fn validate_node(api: u32, node: &Node) -> Result<(), String> {
     let limits = limits(api).ok_or_else(|| format!("unsupported tile api {api}"))?;
     let mut walk = Walk { ids: HashSet::new(), count: 0, max: limits.nodes };
@@ -646,7 +612,6 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// Checks `value` against `ty`; the error names the offending sub-path.
 pub(crate) fn check(ty: Ty, value: &Value) -> Result<(), String> {
     let fail = |want: &str| Err(format!("expected {want}, got {}", short(value)));
     match ty {
@@ -698,7 +663,6 @@ fn object(fields: &[(&str, Ty, bool)], value: &Value) -> Result<(), String> {
     }
 }
 
-/// A one-word description of a value for error messages.
 pub(crate) fn short(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",

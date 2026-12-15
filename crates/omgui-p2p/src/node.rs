@@ -113,8 +113,6 @@ pub struct NodeStatus {
 pub enum NodeEvent {
     Changed,
     TailscaleChanged,
-    // `origin` is the local journal authorized by the request, not a wire field.
-    // Consumers must not replay a queued request against a replacement journal.
     PromptRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, text: String },
     AnswerRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
 }
@@ -145,7 +143,6 @@ fn timed_out(what: &str) -> Error { Error::new(Errc::Timeout, format!("{what} ti
 
 fn not_running() -> Error { Error::new(Errc::Closed, "the peer endpoint is not running") }
 
-/// Map an IPv4-mapped IPv6 address back to plain IPv4 (dual-stack listeners report these).
 fn unmapped(ip: IpAddr) -> IpAddr {
     match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4), ip => ip }
 }
@@ -410,7 +407,6 @@ impl Node {
         if current.mode != settings.mode && let Some(net) = net {
             net.web_stop().await?;
         }
-        // Startup applies the latest settings once its listener is ready.
         if auth_key.is_some() || !matches!(self.status().endpoint, Endpoint::Stopped | Endpoint::Starting) {
             self.apply_tailscale(&settings, auth_key).await?;
         }

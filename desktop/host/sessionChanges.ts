@@ -41,8 +41,6 @@ export function startSessionChanges(
         continue;
       }
       if (stop.signal.aborted) return;
-      // A fresh watch has no earlier cursor, even if the service reports no edits.
-      // Always wake subscribers waiting for startup or recovery.
       if (cursor === null && !changes.resync) {
         changes = {cursor: changes.cursor, resync: true, changed: [], removed: changes.removed};
       }
@@ -54,7 +52,6 @@ export function startSessionChanges(
 
   void watch();
   return {
-    // Late subscribers must be able to reconcile without replaying main's history.
     snapshot: (): SessionChangesMessage => ({
       revision,
       changes: cursor === null ? null : {cursor, resync: true, changed: [], removed: []},

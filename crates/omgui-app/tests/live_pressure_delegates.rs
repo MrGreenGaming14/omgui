@@ -1,5 +1,3 @@
-//! Opt-in capacity experiment: requires Linux systemd user delegation, a configured OMP model,
-//! and consent for ten model calls. All sessions and work files are confined to a temporary directory.
 #![cfg(target_os = "linux")]
 use omgui_app::{Application, delegation::Delegate};
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};

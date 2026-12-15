@@ -11,7 +11,6 @@ const OUTPUT: usize = 1_600;
 #[derive(Default)]
 pub(in crate::omp) struct AgentRunUpdate {
     pub details: RunDetails,
-    // RunDetails treats empty vectors as omitted. Only explicit arrays can clear history.
     pub clear_tools: bool,
     pub clear_output: bool,
     pub model: Option<String>,
@@ -62,7 +61,6 @@ impl SubagentProgress {
     }
 
     pub(in crate::omp) fn is_live(&self) -> bool {
-        // Unlike an absent status, an unknown wire status cannot resolve a live tie.
         self.progress["status"].as_str().is_none() || self.status() == Some(JobStatus::Running)
     }
 
@@ -137,8 +135,6 @@ fn live_activity(p: &Json, details: &mut RunDetails) {
     };
 }
 
-/// The caller verifies this result belongs to a `task` call and correlates each
-/// entry to that call's run. Top-level content and arbitrary detail keys are not snapshots.
 pub(in crate::omp) fn task_run_results(result: &Json) -> impl Iterator<Item = (&str, AgentRunUpdate)> {
     array(&result["details"], "results").filter_map(|r| {
         let id = r["id"].as_str()?.trim();
@@ -184,7 +180,6 @@ fn common(p: &Json) -> AgentRunUpdate {
         array(p, "modelOverride").take(8).filter_map(|s| model_selector(s.as_str()?)).collect()
     };
     let usage = &p["usage"];
-    // Unlike the run's cumulative `tokens`, Usage.totalTokens includes cache reads.
     let counts = [
         (attr::TOTAL_TOKENS, p["tokens"].as_i64()),
         (attr::INPUT_TOKENS, usage["input"].as_i64()),
@@ -270,15 +265,12 @@ fn tool_preview(value: &Json, key: &str, key_name: &str) -> Option<String> {
         Some("path" | "file_path" | "url") => {
             return availability(value, key).filter(|present| *present).map(|_| "[redacted]".into());
         }
-        // The executor projects only these display arguments, never arbitrary values.
         None | Some("command" | "pattern" | "query" | "task" | "prompt") => {}
         Some(_) => return None,
     }
     text(value, key, PREVIEW)
 }
 
-// Model selectors legitimately contain `/` (including namespaced model IDs).
-// Treat them as identifiers rather than free-form text, but reject paths and URLs.
 fn model_selector(selector: &str) -> Option<String> {
     let selector = selector.trim();
     let first = selector.split('/').next()?;
@@ -304,14 +296,9 @@ fn sensitive(lower: &str) -> bool {
             .any(|word| PREFIXES.iter().any(|prefix| word.len() > prefix.len() + 5 && word.starts_with(prefix)))
 }
 
-/// Produce a bounded display preview, not a copy of the underlying payload.
-/// Redact a whole suspect line so quoted paths and credential values with spaces
-/// cannot survive a token-level replacement, then cap the sanitized characters.
 pub(in crate::omp) fn safe_run_text(input: &str, limit: usize) -> Option<String> {
     if limit == 0 { return None; }
     let input = input.trim();
-    // Serialized structured output, patch bodies and fenced payloads do not
-    // belong in the snapshot, even if the producer also exposes them as text.
     if input.starts_with(['{', '"']) || input.starts_with("[\n") || input.starts_with("[\"") ||
         input.starts_with("diff --git") || input.starts_with("*** Begin Patch") {
         return None;
@@ -336,7 +323,6 @@ pub(in crate::omp) fn safe_run_text(input: &str, limit: usize) -> Option<String>
             continue;
         }
         if line.starts_with("diff --git") || line.starts_with("*** Begin Patch") || line.starts_with("@@") { break; }
-        // Never allocate an unbounded lowercase copy of a raw log line.
         let line = if line.len() > 4_096 || private_key {
             "[redacted]"
         } else {

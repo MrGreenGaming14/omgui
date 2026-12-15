@@ -41,7 +41,6 @@ export function harnessRecovery(choices: readonly HarnessChoice[]): Map<string, 
 }
 
 export function harnessConfigLocation(platform: string) {
-  // Match the Electron host’s data directory precedence without exposing the user's environment.
   if (platform.startsWith('Win')) {
     return 'Use %XDG_DATA_HOME%\\omgui\\config.toml if XDG_DATA_HOME is an absolute path. Otherwise use .local\\share\\omgui\\config.toml under HOME (if set) or your user profile. If no home is available, OMGUI uses omgui\\config.toml under an absolute APPDATA or the system temporary folder.';
   }

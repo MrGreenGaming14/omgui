@@ -114,7 +114,6 @@ impl Lease {
         read(self.history_app()?.as_ref())
     }
 
-    /// The loaded workspace, else a history-only view of its sessions, or nothing when none were ever saved.
     pub(crate) fn history_app(&self) -> Result<Option<Application>> {
         if let Some(app) = self.app() {
             return Ok(Some(app.clone()));
@@ -122,7 +121,6 @@ impl Lease {
         if !self.data_dir.join("sessions").try_exists().map_err(|error| operation_error("Inspect session store", error))? {
             return Ok(None);
         }
-        // Reading history must work without starting adapters or loading the user's identity.
         self.open_history().map(Some)
     }
 
@@ -143,7 +141,6 @@ impl Lease {
         blocking(move || operation(&self, &mut transaction)).await
     }
 
-    // Hold across launch until its initial project membership has been recorded.
     pub(crate) async fn lock_projects(&self) -> OwnedMutexGuard<()> {
         Arc::clone(&self.state.projects).lock_owned().await
     }
@@ -160,7 +157,6 @@ impl Lease {
     }
 }
 
-/// Read from an already loaded workspace without creating a slot or opening history.
 pub(crate) async fn with_loaded_app<T: Send + 'static>(
     data_dir: String,
     read: impl FnOnce(&Application) -> Result<T> + Send + 'static,
@@ -173,13 +169,11 @@ pub(crate) async fn with_loaded_app<T: Send + 'static>(
     let state = slot.read_owned().await;
     let Some(app) = state.app.get().cloned() else { return Ok(None); };
     blocking(move || {
-        // Keep the read lease until projection is complete, as with other workspace reads.
         let _state = state;
         read(&app).map(Some)
     }).await
 }
 
-/// Stop new desktop operations from admitting a harness launch until activation finishes.
 pub(crate) async fn exclusive<T, F: Future<Output = Result<T>>>(
     data_dir: String,
     run: impl FnOnce(PathBuf, Option<Application>, Arc<updates::Slot>) -> F,
@@ -196,7 +190,6 @@ pub(crate) async fn exclusive<T, F: Future<Output = Result<T>>>(
 
 pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
     let (path, slot) = workspace(data_dir).await?;
-    // Wait for admitted calls and prevent any later call from starting another runtime.
     let mut state = slot.write().await;
     state.closed = true;
     state.plans.close_all();
@@ -236,7 +229,6 @@ fn workspace_path(path: &Path) -> Result<PathBuf> {
     canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))
 }
 
-// Resolve aliases without creating a fresh data directory just to read history.
 fn canonical_dir(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

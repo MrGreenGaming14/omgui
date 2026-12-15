@@ -102,9 +102,6 @@ impl RunStore {
         Ok(run)
     }
 
-    /// The desktop's history index needs no graph, layout, or scheduler rows.
-    /// Warm entries are maintained by `save`; for older runs project just
-    /// these fields from state and cache the result after the first read.
     pub fn summary(&self, root: &str, run_id: &str) -> Result<Option<(RunStatus, usize)>> {
         #[derive(Deserialize)]
         struct State {
@@ -130,10 +127,8 @@ impl RunStore {
         let Some(state) = optional_text(&path)? else { return Ok(None); };
         let State { status, incidents } = serde_json::from_str(&state).with_context(|| path.display())?;
         let summary = (status, incidents.iter().filter(|incident| incident.resolution.is_none()).count());
-        // A concurrent save may have populated the cache while we read.
         let mut cache = cache.locked();
         if let Some(cached) = cache.runs.get(run_id) { return Ok(Some(cached.summary.clone())); }
-        // A failed publication can instead have evicted the old summary.
         if cache.revision == revision {
             cache.runs.insert(run_id.to_owned(), CachedRun { hash: None, summary: summary.clone() });
         }
@@ -144,8 +139,6 @@ impl RunStore {
         optional_text(&self.run_dir(root, run_id)?.join("state.json"))
     }
 
-    /// Use the revision decoded with the state, not the latest revision.
-    /// Graphs are immutable even if a newer state has since been published.
     pub fn read_graph(&self, root: &str, run_id: &str, revision: u32) -> Result<String> {
         let path = graph_path(&self.run_dir(root, run_id)?, revision);
         fs::read_to_string(&path).with_context(|| path.display())
@@ -193,8 +186,6 @@ impl RunStore {
         let result = match write_atomic(path, bytes, None) {
             Ok(()) => write_atomic(revision, next.to_string().as_bytes(), None).with_context(|| revision.display()),
             Err(error) => {
-                // Directory sync can fail after rename. Only skip live
-                // invalidation if we can rule out publication.
                 let visible = match fs::metadata(path) {
                     Ok(meta) => meta.is_file() && meta.len() == bytes.len() as u64
                         && !fs::read(path).is_ok_and(|contents| contents != bytes),

@@ -154,8 +154,6 @@ async fn a_replacement_binding_keeps_its_own_waiting_decision() {
     let running = app.start("omp", config(name, cwd.clone())).await.unwrap();
     let original = waiting_approval(&app, name).await;
 
-    // Retire without awaiting it here: the replacement launch must wait for the settlement inside
-    // the retirement, so it can neither start first nor have its own decision cancelled.
     let retirement = app.retire(name, &running).unwrap();
     let replacement = app.resume(name, config(name, cwd)).await.unwrap();
     let replacement_decision = waiting_approval(&app, name).await;
@@ -179,7 +177,6 @@ async fn retiring_does_not_overwrite_an_answer_in_flight() {
     let (app, cwd) = app_in(&directory);
     let reply = || Answer { values: vec![answer::ALLOW_ONCE.into()], by: "owner".into(), ..Default::default() };
 
-    // An answer already delivered is not a waiting decision, so the retirement must leave it alone.
     let answered = "answered";
     let running = app.start("omp", config(answered, cwd.clone())).await.unwrap();
     let decision = waiting_approval(&app, answered).await;
@@ -191,8 +188,6 @@ async fn retiring_does_not_overwrite_an_answer_in_flight() {
     assert_eq!(node.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [answer::ALLOW_ONCE]);
     assert_eq!(node.str_attr(attr::REASON), None, "a cancellation reason never replaces the answer's");
 
-    // An answer racing the retirement either lands whole or not at all; it is never left answered
-    // with a cancellation reason.
     let raced = "raced";
     let running = app.start("omp", config(raced, cwd)).await.unwrap();
     let decision = waiting_approval(&app, raced).await;

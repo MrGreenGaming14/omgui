@@ -1,4 +1,3 @@
-//! The macOS helper end to end, and the kernel enforcement it relies on.
 #![cfg(target_os = "macos")]
 
 use std::collections::BTreeMap;
@@ -27,7 +26,6 @@ fn helper(request: &Value) -> (bool, String) {
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
-    // Seatbelt matches the kernel's spelling, so tests use the real path behind /var.
     let base = temp.path().canonicalize().unwrap();
     for dir in ["project/docs", "outside"] {
         fs::create_dir_all(base.join(dir)).unwrap();
@@ -40,9 +38,6 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     (temp, base)
 }
 
-/// A thread blocked in open(2) until the FIFO gets a reader, which then writes one byte. Opening
-/// the FIFO anywhere releases it, so a byte arriving at our own reader shows nothing opened it before.
-/// Best effort: the head start usually, but not provably, puts the thread inside open(2) first.
 struct BlockedWriter {
     pipe: PathBuf,
     thread: Option<thread::JoinHandle<()>>,
@@ -64,7 +59,6 @@ impl BlockedWriter {
         self.release() == Some(true)
     }
 
-    /// Opens the FIFO to release the writer, joins it and reports whether this reader got its byte.
     fn release(&mut self) -> Option<bool> {
         let thread = self.thread.take()?;
         let nonblocking = OFlags::NONBLOCK.bits() as i32;
@@ -104,10 +98,8 @@ fn the_helper_lists_previews_and_searches_inside_the_project_only() {
     assert_eq!(serde_json::from_str::<Value>(&found).unwrap()["paths"], json!(["docs/f.txt"]));
     assert!(writer.still_blocked(), "a lookup released the FIFO's writer");
 
-    // /tmp is a link to /private/tmp; a linked root is refused before the helper confines itself.
     assert_eq!(helper(&json!({"op": "inspect", "root": "/tmp", "segments": [], "read": false})),
         (true, r#"{"status":"unavailable"}"#.to_owned()));
-    // A request the addon would have refused fails rather than being served.
     assert!(!inspect(&["..", "outside", "secret.txt"], true).0);
 }
 
@@ -136,7 +128,6 @@ fn the_kernel_refuses_what_the_confined_helper_must_never_open() {
     assert!(writer.still_blocked(), "opening the FIFO released its writer");
 }
 
-/// Confines itself to `project`, then opens with raw syscalls and none of the backend's checks.
 #[test]
 #[ignore = "runs only as the confined child of the_kernel_refuses_what_the_confined_helper_must_never_open"]
 fn confined_child() {

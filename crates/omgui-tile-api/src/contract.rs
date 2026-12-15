@@ -1,10 +1,6 @@
-//! Plain values exchanged with a tile. Shapes here are part of every released
-//! API version: change them only by adding a new version.
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// A view node: `#{ type, id, props, children }`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     #[serde(rename = "type")]
@@ -17,7 +13,6 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
-/// An input to `update`: `#{ kind, id, value }`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub kind: String,
@@ -26,7 +21,6 @@ pub struct Event {
     pub value: Value,
 }
 
-/// A request returned from `update`; the app performs it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum Effect {
@@ -47,7 +41,6 @@ pub enum Effect {
     ReadFile { req: String, path: String },
 }
 
-/// A data source a tile wants; the app diffs the list between calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "sub", rename_all = "snake_case")]
 pub enum Sub {
@@ -57,7 +50,6 @@ pub enum Sub {
     Stream { id: String, cmd: String },
 }
 
-/// A permission a tile definition requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Capability {
     #[serde(rename = "shell")]
@@ -74,7 +66,6 @@ pub enum Capability {
     App,
 }
 
-/// The read-only snapshot passed to `view`, `update` and `subscriptions`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ctx {
     pub session: Option<String>,
@@ -95,14 +86,12 @@ pub struct Size {
     pub height: f32,
 }
 
-/// What `update` produced.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Update {
     pub state: Value,
     pub effects: Vec<Effect>,
 }
 
-/// Fixed limits of one API version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Limits {
     pub operations: u64,

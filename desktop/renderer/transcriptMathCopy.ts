@@ -26,7 +26,6 @@ function includesMath(range: Range) {
   return false;
 }
 
-// Project selected text and safe formatting, never cloning live UI into the mirror.
 function appendSelected(target: HTMLElement, selected: Node, range: Range, equations: Equation[]) {
   if (!range.intersectsNode(selected)) return;
   if (selected.nodeType === Node.TEXT_NODE) {
@@ -47,7 +46,6 @@ function appendSelected(target: HTMLElement, selected: Node, range: Range, equat
       target.append(element);
       return;
     }
-    // Astryx uses div[role=paragraph]; a p gives innerText two line breaks.
     const tag = node.getAttribute('role') === 'paragraph' ? 'p' : node.localName;
     if (Object.hasOwn(richTags, tag)) {
       const element = target.ownerDocument.createElement(tag);
@@ -72,7 +70,6 @@ export function copyTranscriptMath(event: ClipboardEvent, document: Document) {
   const end = mathAt(selected.endContainer);
   if (!start && !end && !includesMath(selected)) return;
 
-  // Range endpoints are in document order even for a backwards selection.
   const range = selected.cloneRange();
   if (start) range.setStartBefore(start);
   if (end) range.setEndAfter(end);
@@ -81,8 +78,6 @@ export function copyTranscriptMath(event: ClipboardEvent, document: Document) {
   appendSelected(mirror, range.commonAncestorContainer, range, equations);
   if (!equations.length) return;
 
-  // Let Chromium lay out the prose, then substitute the verbatim TeX so its
-  // whitespace never goes through layout's whitespace normalization.
   let token = '\uE000';
   const prose = mirror.textContent ?? '';
   while (prose.includes(token)) token += '\uE001';

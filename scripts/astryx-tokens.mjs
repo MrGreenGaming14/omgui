@@ -14,8 +14,6 @@ function token(name, depth = 0) {
   return ref ? token(ref[1], depth + 1) : value.trim();
 }
 
-// Native semantic roles. The terminal and attachment chips have no web
-// component equivalent; use Neutral's syntax/status colors for those roles.
 const palette = {
   Ground: 'background-surface', Side: 'background-body', Card: 'background-card',
   Raised: 'background-muted', Hover: 'overlay-hover', Selected: 'accent-muted',
@@ -64,7 +62,6 @@ function lengths(name, roles, names) {
 }
 
 const source = [
-  `// Generated from @astryxdesign/theme-neutral ${version}. Run npm run theme:generate.`,
   'use super::{ColorRole as C, RadiusRole, SpaceRole, TextRole};',
   'use crate::model::Color;',
   '',

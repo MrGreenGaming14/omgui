@@ -103,8 +103,6 @@ fn rejected_opening_write_is_ineligible_for_rewind_and_fork() {
     mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":previous})).unwrap();
 
     let error = mapper.submit_opening_prompt(&prompt, &rejected, OpeningEvidence::Ordinary, || {
-        // This fixture has no RPC writer. While submitting, the retained
-        // prefix must still fork at the last confirmed prompt.
         let dom = sink.dom();
         assert!(resume_args(&dom, true, None).unwrap().contains(&format!("--resume-session-at={previous}")));
         shared.write(&json!({"type":"user","uuid":rejected}))
@@ -139,7 +137,6 @@ async fn opening_enqueued_after_child_stdin_closed_never_becomes_a_checkpoint() 
         while shared.mapper.locked().native_id() != Some(native.as_str()) { state.changed().await.unwrap(); }
     }).await.unwrap();
 
-    // The child has closed stdin. The first local enqueue still succeeds.
     session.send(Prompt { text: "lost prompt".into(), ..Default::default() }).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while shared.write(&json!({"type":"keep_alive"})).is_ok() { tokio::task::yield_now().await; }
@@ -457,7 +454,6 @@ fn only_consumed_steers_are_ordered_native_checkpoints_live_and_after_attach() {
     mapper.steer(prompt.clone(), &first).unwrap();
     mapper.steer(prompt.clone(), &second).unwrap();
     mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Before steering"}]}})).unwrap();
-    // Acknowledgements arrive in a different order from the original submissions.
     for id in [&second, &first] {
         mapper.handle(json!({"type":"command_lifecycle","state":"started","command_uuid":id})).unwrap();
     }

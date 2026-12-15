@@ -2,13 +2,11 @@ import type {
   SurfaceButton, SurfaceEntry, SurfaceInput, SurfaceLink, SurfaceModifiers, SurfaceMode, SurfacesSnapshot,
 } from '../shared/surfaces';
 
-/** The tab that shows the launcher instead of a surface. */
 export const LAUNCHER = 'launcher';
 const TAB_LABEL_CHARS = 18;
 const LINE_PX = 40;
 export const ZOOM = {min: 0.25, max: 4, step: 1.25} as const;
 
-/** The surface the tile shows: the user's choice while it is open, else the first open one. */
 export function activeSurface(open: readonly SurfaceEntry[], choice: string | null): SurfaceEntry | null {
   if (choice === LAUNCHER) return null;
   return open.find(entry => entry.uri === choice) ?? open[0] ?? null;
@@ -60,14 +58,12 @@ export interface Placement {
   y: number;
 }
 
-/** Where a picture of `size` sits when fitted into `box`, centered, as `object-fit: contain` puts it. */
 export function placement(box: Size, size: Size): Placement | null {
   if (box.width <= 0 || box.height <= 0 || size.width <= 0 || size.height <= 0) return null;
   const scale = Math.min(box.width / size.width, box.height / size.height);
   return {scale, x: (box.width - size.width * scale) / 2, y: (box.height - size.height * scale) / 2};
 }
 
-/** A point in the box as surface pixels; outside the picture it is null unless clamped (a drag). */
 export function toSurface(point: {x: number; y: number}, place: Placement, size: Size, clamp: boolean):
   {x: number; y: number} | null {
   const x = (point.x - place.x) / place.scale;
@@ -85,7 +81,6 @@ export function mouseButton(button: number): SurfaceButton | null {
   return (['left', 'middle', 'right', 'back', 'forward'] as const)[button] ?? null;
 }
 
-/** Wheel movement in surface pixels; positive scrolls down and right, as the DOM does. */
 export function wheelDelta(event: {deltaX: number; deltaY: number; deltaMode: number}, scale: number, pageHeight: number):
   {dx: number; dy: number} {
   const unit = event.deltaMode === 1 ? LINE_PX : event.deltaMode === 2 ? pageHeight : 1;
@@ -95,23 +90,15 @@ export function wheelDelta(event: {deltaX: number; deltaY: number; deltaMode: nu
 
 type KeyEvent = Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey'>;
 
-/** A press that keeps a key or a mouse button down on the surface until its release. */
 type Press = Extract<SurfaceInput, {pressed: boolean}>;
 
 function heldId(input: Press): string {
   return input.kind === 'key' ? `key:${input.code}` : `button:${input.button}`;
 }
 
-/**
- * Sends a surface's input one event at a time, in order. Pointer moves that pile up
- * behind a slow send collapse into the newest, so input never lags far behind the pointer.
- * The keys and buttons it delivers are tracked so that `releaseHeld` and `close` can let
- * go of exactly what the surface holds, and no more.
- */
 export class InputQueue {
   private pending: SurfaceInput[] = [];
   private readonly pressed = new Map<string, Press>();
-  /** Presses the sender took: a close releases them, and never the ones it dropped. */
   private readonly started = new Set<string>();
   private point = {x: 0, y: 0};
   private modifiers: SurfaceModifiers = {shift: false, ctrl: false, alt: false, meta: false};
@@ -128,7 +115,6 @@ export class InputQueue {
     return false;
   }
 
-  /** Printable keys without a shortcut modifier type text. Only consume a keyup for a held key. */
   key(event: KeyEvent, pressed: boolean): boolean {
     const {key, code} = event;
     if (!key || key === 'Unidentified' || key === 'Dead' || key === 'Process') return false;
@@ -144,10 +130,8 @@ export class InputQueue {
     if ('pressed' in input) {
       const id = heldId(input);
       if (input.pressed) this.pressed.set(id, input);
-      // A missing press also suppresses late physical releases after blur or capture loss.
       else if (!this.pressed.delete(id)) return false;
     }
-    // The newest pointer position and modifier state, for a release built without an event.
     if ('x' in input) this.point = input;
     if ('modifiers' in input) this.modifiers = input.modifiers;
     const last = this.pending.at(-1);
@@ -162,11 +146,6 @@ export class InputQueue {
     return this.pending.length;
   }
 
-  /**
-   * Lets go of the keys and buttons the surface still holds, newest press first, so a
-   * click made with a shortcut down releases the button before the modifier. Only input
-   * this queue accepted is released, and a second call sends nothing more.
-   */
   releaseHeld(kind?: Press['kind']): void {
     if (!this.pressed.size) return;
     for (const [id, press] of [...this.pressed].reverse()) {
@@ -181,15 +160,9 @@ export class InputQueue {
     if (!this.sending && this.pending.length) void this.drain();
   }
 
-  /**
-   * Stops the queue: input the sender has not taken belongs to a surface the tile no
-   * longer shows, so it is dropped. Presses the sender already took are released, along
-   * with releases queued behind them, so the surface is not left holding them.
-   */
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    // A queued up/down/up for the same code owes just the first release.
     this.pending = this.pending.filter(input =>
       'pressed' in input && !input.pressed && this.started.delete(heldId(input)));
     this.releaseHeld();
@@ -216,11 +189,6 @@ export class InputQueue {
   }
 }
 
-/**
- * Reads the session's surfaces until stopped, passing on each snapshot that changed.
- * A read is dropped when it lands after the tile stopped (a session switch or unmount),
- * so one session's surfaces never appear under another, and a failed read retries.
- */
 export async function followSurfaces(
   read: (revision: string | null) => Promise<SurfacesSnapshot | null>,
   show: (snapshot: SurfacesSnapshot) => void,
@@ -252,7 +220,6 @@ export function nextZoom(zoom: number, larger: boolean): number {
   return larger ? Math.min(zoom * ZOOM.step, ZOOM.max) : Math.max(zoom / ZOOM.step, ZOOM.min);
 }
 
-/** The link under a point of a page, in page units. */
 export function linkAt(links: readonly SurfaceLink[], x: number, y: number): {link: SurfaceLink; index: number} | null {
   const index = links.findIndex(link => x >= link.x && y >= link.y && x <= link.x + link.width && y <= link.y + link.height);
   return index < 0 ? null : {link: links[index]!, index};

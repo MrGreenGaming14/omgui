@@ -28,7 +28,7 @@ func newBackend(cfg Config) (Backend, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
 		return nil, err
 	}
-	// A caller may reuse existing state, but it must never be redirected.
+
 	info, err := os.Lstat(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -51,7 +51,7 @@ func newBackend(cfg Config) (Backend, error) {
 			host = strings.TrimRight(host[:63], "-")
 		}
 	}
-	// UserLogf may contain the login URL. Keep it on authenticated IPC.
+
 	return &tsnetBackend{Server: &tsnet.Server{
 		Dir: cfg.StateDir, Hostname: host, AuthKey: cfg.AuthKey,
 		UserLogf: func(string, ...any) {},
@@ -155,8 +155,7 @@ func (b *tsnetBackend) Logout(ctx context.Context) error {
 }
 
 func (b *tsnetBackend) wipeState() error {
-	// Remove the embedded node's persistence file. Keep the directory and
-	// diagnostics so unrelated files in a user-selected data dir survive.
+
 	err := os.Remove(filepath.Join(b.Dir, "tailscaled.state"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

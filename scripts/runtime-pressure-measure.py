@@ -1,4 +1,4 @@
-"""Bounded offline rust-analyzer comparison. See docs/contributing.md for the unit sandbox."""
+"""Bounded offline rust-analyzer comparison inside the omgui-pressure-measure transient service."""
 
 import argparse
 import asyncio
@@ -10,10 +10,8 @@ import sys
 import tempfile
 import time
 
-
 def emit(**fields):
     print(json.dumps(fields), flush=True)
-
 
 def prepare_unit():
     if sys.platform != 'linux':
@@ -21,7 +19,7 @@ def prepare_unit():
     entry = Path('/proc/self/cgroup').read_text().strip()
     relative = Path(entry.removeprefix('0::/'))
     if not entry.startswith('0::/') or relative.is_absolute() or '..' in relative.parts or relative.name != 'omgui-pressure-measure.service':
-        sys.exit('Use the dedicated transient service in docs/contributing.md')
+        sys.exit('Run inside the dedicated omgui-pressure-measure.service transient unit')
     unit = Path('/sys/fs/cgroup') / relative
     if (unit / 'cgroup.procs').read_text().split() != [str(os.getpid())]:
         sys.exit('Expected a dedicated empty service')
@@ -29,13 +27,11 @@ def prepare_unit():
         value = (unit / name).read_text().strip()
         if not value.isdecimal() or int(value) > cap:
             sys.exit(f'Missing sandbox limit: {name}')
-    # A domain controller can only be enabled at an unpopulated internal node.
     monitor = unit / 'monitor'
     monitor.mkdir()
     (monitor / 'cgroup.procs').write_text('0')
     (unit / 'cgroup.subtree_control').write_text('+memory +pids')
     return unit
-
 
 def memory(group):
     fields = {}
@@ -49,14 +45,13 @@ def memory(group):
         fields['psi_avg10_pct'][scope] = float(avg10.removeprefix('avg10='))
     return fields
 
-
 def descendants(leaf, root_pid):
     rows = []
     for pid in (leaf / 'cgroup.procs').read_text().split():
         try:
             status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines())
         except (FileNotFoundError, ProcessLookupError):
-            continue  # A short-lived Cargo/rustc helper exited mid-sample.
+            continue
         name = status['Name'].strip()
         rows.append(dict(role='analyzer' if int(pid) == root_pid else 'descendant',
                          direct_child=int(status['PPid']) == root_pid,
@@ -64,12 +59,10 @@ def descendants(leaf, root_pid):
                          rss_kib=int(status['VmRSS'].split()[0]) if 'VmRSS' in status else None))
     return rows
 
-
 def fixture(root):
     (root / 'src').mkdir(parents=True)
     (root / 'Cargo.toml').write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
     (root / 'src/lib.rs').write_text(''.join(f'pub fn item_{i}() -> usize {{ {i} }}\n' for i in range(128)))
-
 
 async def call(proc, method, params, request_id=None):
     message = dict(jsonrpc='2.0', method=method, params=params)
@@ -89,7 +82,6 @@ async def call(proc, method, params, request_id=None):
                 raise RuntimeError(f'{method} failed: {reply["error"]["code"]}')
             return reply['result']
 
-
 async def connect(proc, root):
     options = {'cargo': {'sysroot': None, 'buildScripts': {'enable': False}},
                'procMacro': {'enable': False}, 'checkOnSave': False, 'numThreads': 2}
@@ -103,13 +95,11 @@ async def connect(proc, root):
     if not symbols or not any(symbol['name'] == 'item_127' for symbol in symbols):
         raise RuntimeError('Missing fixture symbol')
 
-
 async def disconnect(proc):
     await call(proc, 'shutdown', None, 3)
     await call(proc, 'exit', None)
     if await proc.wait() != 0:
         raise RuntimeError('Unexpected analyzer exit')
-
 
 async def measure(unit, mode, home, analyzer):
     roots = [home / 'one', home / ('one' if mode == 'same' else 'two')]
@@ -130,7 +120,6 @@ async def measure(unit, mode, home, analyzer):
     async def start(key, root):
         leaf = unit / key
         leaf.mkdir()
-        # Enroll before exec so all analyzer helpers inherit the same leaf.
         diagnostics = home / f'{key}.stderr'
         with diagnostics.open('wb') as stderr:
             proc = await asyncio.create_subprocess_exec(
@@ -173,7 +162,6 @@ async def measure(unit, mode, home, analyzer):
                 emit(mode=mode, phase='requested_cleanup', leaf=key)
                 (leaves[key] / 'cgroup.kill').write_text('1')
                 await proc.wait()
-
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

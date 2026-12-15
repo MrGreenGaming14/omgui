@@ -50,7 +50,6 @@ interface LiveVoiceProps {
   onSignal: (voice: VoiceSignal | null) => void;
 }
 
-/** The keyed child ends its capture before controls for another session can start one. */
 export function LiveVoice({session, ...props}: LiveVoiceProps) {
   return session === null ? null : <SessionVoice key={session} session={session} {...props} />;
 }
@@ -204,7 +203,6 @@ function SessionVoice({session, controlsHost, after, transcriptReady, onTranscri
     setMuteRequest(true);
     setError(null);
     try {
-      // Silence outgoing audio immediately; only unmute on confirmation.
       if (!status.muted) capture.peer?.setMuted(true);
       capture.muteRevision++;
       await window.omgui.voiceMute(session, capture.token, !status.muted);

@@ -12,8 +12,6 @@ export function systemNotifier(show: Notifier, setting = process.env.OMGUI_NO_SY
   return setting === '1' ? undefined : show;
 }
 
-// Called in order by the host's session watcher, not by the renderer. Keep
-// tracking while focused so that blurring won't announce an already seen card.
 export function decisionNotices(native: DecisionNoticesNative, dataDir: string,
     isBackground: () => boolean, notify: Notifier, reportError: (error: unknown) => void) {
   let waiting = new Map<string, Set<string>>();

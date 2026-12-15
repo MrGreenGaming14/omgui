@@ -20,10 +20,8 @@ FULL_RUST = {
     'go.work', 'go.work.sum',
 }
 
-
 def global_input(path):
     return path in FULL_RUST or path.startswith(('.cargo/', '.config/', '.github/actions/rust/', '.github/actions/sccache/'))
-
 
 def classify(paths, tests):
     jobs = set()
@@ -41,7 +39,6 @@ def classify(paths, tests):
             jobs.add('theme')
     return jobs
 
-
 def changed_paths(base, head):
     if not base or not head or set(base) == {'0'}:
         return None
@@ -49,7 +46,6 @@ def changed_paths(base, head):
     if diff.returncode == 0:
         return [os.fsdecode(path) for path in diff.stdout.split(b'\0') if path]
     return None
-
 
 def scope(paths, tests, event, ref, mode, skipped=None):
     jobs = classify(paths, tests) if paths is not None else ALL.copy()
@@ -60,7 +56,6 @@ def scope(paths, tests, event, ref, mode, skipped=None):
         try:
             metadata = integrations.workspace()
         except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
-            # Unknown dependency edges must not suppress either integration suite.
             return jobs | {'electron'}, 'full', dict.fromkeys(tests, 'Cargo metadata unavailable'), \
                 electron.NativePlan('Cargo metadata unavailable')
     native = electron.select(paths, metadata, event, ref, mode)
@@ -85,10 +80,8 @@ def scope(paths, tests, event, ref, mode, skipped=None):
     })
     return jobs, plan, selected, native
 
-
 def summary_text(reason):
     return html.escape(reason).replace('|', '&#124;').replace('\n', ' ').replace('\r', ' ')
-
 
 def native_summary(native, mode):
     label = 'Electron native integrations' + (' (shadow: running all)' if mode == 'shadow' else '')
@@ -100,7 +93,6 @@ def native_summary(native, mode):
             cells.append(f'{decision}: {summary_text(reason)}')
         lines.append(f'| `{name}` | {" | ".join(cells)} |')
     return lines + ['']
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -140,7 +132,6 @@ def main():
                 print(*lines, sep='\n', file=file)
         else:
             print(*lines, sep='\n', file=sys.stderr)
-
 
 if __name__ == '__main__':
     main()

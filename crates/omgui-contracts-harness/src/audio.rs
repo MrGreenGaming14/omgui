@@ -28,7 +28,6 @@ pub enum LivePhase { Connecting, Listening, Working, Speaking, Muted, Error }
 #[serde(rename_all = "snake_case")]
 pub enum LiveRole { User, Assistant }
 
-/// Ephemeral audio updates. Transcript text is delivered outside the session journal.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum AudioEvent {

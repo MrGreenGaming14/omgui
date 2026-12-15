@@ -2,8 +2,6 @@ use super::{BTreeMap, Errc, Error, Launch, Path, PathBuf, Result, Value, fail, j
 use omgui_util::fs::canonicalize;
 use url::Url;
 
-// Never forward session credentials, plugin configuration or arbitrary overrides
-// from a client. Only variables that actually affect the analyzer participate.
 pub(super) const ENV: &[&str] = &[
     "HOME", "PATH", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTFLAGS", "CARGO_HOME", "CARGO",
     "CARGO_BUILD_JOBS", "CARGO_NET_OFFLINE", "RAYON_NUM_THREADS",
@@ -31,7 +29,6 @@ pub(super) fn launch(executable: &Path, session: &Path, overrides: &BTreeMap<Str
         }
     }
     let uri = Url::from_file_path(&root).map_err(|_| Error::new(Errc::InvalidArgument, "Invalid workspace root"))?;
-    // The process the server watches must outlive individual OMP clients.
     init["processId"] = json!(std::process::id());
     init["rootUri"] = json!(uri.as_str());
     init["rootPath"] = json!(root);
@@ -41,8 +38,6 @@ pub(super) fn launch(executable: &Path, session: &Path, overrides: &BTreeMap<Str
         let value = overrides.get(key).cloned().or_else(|| std::env::var(key).ok())?;
         Some((key.to_owned(), value))
     }).collect();
-    // A server path may be a rustup proxy. Preserve argv[0], but invalidate on
-    // executable replacement or toolchain selection changes, even for a warm slot.
     let mut revision = Vec::new();
     let mut record = |path: PathBuf| -> Result<()> {
         let metadata = std::fs::metadata(&path)?;
@@ -60,9 +55,6 @@ pub(super) fn launch(executable: &Path, session: &Path, overrides: &BTreeMap<Str
         .or_else(|| env.get("HOME").or_else(|| env.get("USERPROFILE")).map(|p| Path::new(p).join(".rustup"))) {
         let settings = home.join("settings.toml");
         if settings.is_file() { record(settings)?; }
-        // rustup replaces the selected toolchain binary without replacing the
-        // proxy. Include installed revisions conservatively instead of running
-        // a probe that could install a toolchain before admission.
         if let Ok(entries) = std::fs::read_dir(home.join("toolchains")) {
             let binary = if cfg!(windows) { "rust-analyzer.exe" } else { "rust-analyzer" };
             for entry in entries {

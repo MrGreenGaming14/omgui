@@ -1,5 +1,3 @@
-//! Host-only Rust trust. The workspace list grants neither session access nor
-//! permission to launch an arbitrary command supplied by an LSP client.
 use super::{Resources, LanguageServers, CAPACITY, IDLE};
 use crate::Application;
 use omgui_util::{LockExt, error::{Errc, Error, Result, fail}, exec::{is_executable, which}, fs::{canonicalize, read_json, write_atomic}};
@@ -66,13 +64,11 @@ pub(super) fn verified_file(executable: &Path, expected: &str) -> Result<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1); // FILE_SHARE_READ only
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
     let mut file = options.open(executable)?;
     if !file.metadata()?.is_file() || digest(&mut file)? != expected {
         return fail(Errc::PermissionDenied, CHANGED);
     }
-    // A hard-linked rustup proxy can have the right basename, yet select an
-    // entirely different binary at runtime based on the workspace toolchain.
     let rustup = executable.with_file_name(if cfg!(windows) { "rustup.exe" } else { "rustup" });
     if rustup.metadata().is_ok_and(|meta| meta.is_file() && file.metadata().is_ok_and(|f| f.len() == meta.len()))
         && digest(&mut File::open(rustup)?)? == expected {
@@ -82,12 +78,10 @@ pub(super) fn verified_file(executable: &Path, expected: &str) -> Result<File> {
 }
 
 impl Application {
-    /// Desktop-only details. Never send these paths to a workload_status caller.
     pub fn rust_sharing_status(&self) -> Value {
         self.with_rust_resources(|slot| report(slot.as_ref()))
     }
 
-    /// Inspect an unopened desktop without creating a node identity or opening sessions.
     pub fn saved_rust_sharing_status(data: &Path) -> Value {
         report(Resources::configured(data).as_ref())
     }
@@ -96,7 +90,6 @@ impl Application {
         if !canonical(workspace) || !workspace.is_dir() {
             return fail(Errc::InvalidArgument, "Select an existing canonical local workspace folder.");
         }
-        // Never perform the large file read under the orchestration lock.
         verified_file(executable, sha256)?;
         self.with_rust_resources(|slot| {
             let mut workspaces = match slot.as_ref().map(|resources| &resources.scope) {
@@ -126,8 +119,6 @@ impl Application {
         self.with_rust_resources(|slot| {
             let Some(resources) = slot else { return fail(Errc::NotFound, "No saved Rust workspace"); };
             let mut grant = resources.scope.saved().cloned().ok_or_else(|| Error::new(Errc::NotFound, "No saved Rust workspace"))?;
-            // Use the exact reviewed spelling, even if the directory was deleted
-            // or a symlink has replaced it. Never resolve it into another grant.
             if !grant.workspaces.remove(workspace) { return fail(Errc::NotFound, "No saved Rust workspace"); }
             save(self.data_dir(), &grant)?;
             let remaining = (!grant.workspaces.is_empty()).then_some(grant);

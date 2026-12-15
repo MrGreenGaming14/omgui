@@ -106,7 +106,6 @@
   text-align: start;
 }
 
-/* Astryx wraps custom label content for truncation. Rows use the entire available label width. */
 .jam-board-row > span > span:has(> :is(.jam-board-row-content, .jam-board-member-content)) { inline-size: 100%; }
 
 .jam-board-row-content {

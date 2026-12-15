@@ -104,8 +104,6 @@ impl ClaudeAdapter {
     }
 
     async fn launch_with_retry(&self, mut config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
-        // Claude Code has no verified launch that runs a sandbox worker without host tools,
-        // extensions or project settings, so it must not start one with the caller's policy.
         refuse_sandbox_launch(HARNESS, &config)?;
         crate::target::prepare(&mut config, &self.executable, HARNESS, target::LEVELS).await?;
         if let Some(grant) = config.delegated_access { target::prepare(&mut config, grant)?; }
@@ -147,7 +145,6 @@ impl ClaudeAdapter {
         command.env_remove("CLAUDECODE");
         if !resume.is_empty() {
             command.env("CLAUDE_CODE_RESUME_REASON", "user_resume");
-            // A resumed process must wait for the app to send a new prompt.
             command.env_remove("CLAUDE_CODE_RESUME_INTERRUPTED_TURN");
         }
         let mut mapper = if let Some(grant) = grant { mapper.lock_delegated_mode(target::mode(grant)) } else { mapper.with_endpoint(&config).await };
@@ -338,7 +335,6 @@ fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<
     let context = config.context.as_deref().filter(|c| !c.is_empty());
     let disabled = (config.delegated_access.is_none() && !config.disabled_tools.is_empty()).then(|| config.disabled_tools.join(","));
     let allowed = (config.delegated_access.is_none() && !config.allowed_tools.is_empty()).then(|| config.allowed_tools.join(","));
-    // The CLI takes `manual` for default permissions but reports `default` over stdio.
     let permission = if config.delegated_access == Some(AccessLevel::Ask) { Some("manual") } else { permission };
     let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", permission), ("--append-system-prompt", context)];
     for (name, value) in optional.into_iter().chain([("--disallowedTools", disabled.as_deref()), ("--allowedTools", allowed.as_deref())]) {
@@ -510,7 +506,6 @@ impl Adapter for ClaudeAdapter {
             let mapper = Mapper::attach(sink, dom)?.expect_fork(fork.destination);
             return self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await;
         }
-        // A fresh recovery destination can close before its first prompt assigns a native ID.
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
         if fork.is_none() && root.str_attr(attr::NATIVE_ID).is_none()
             && root.attr(RESUME_AT_ATTR).is_none() && root.attr(REWIND_RESET_ATTR).is_none()
@@ -554,7 +549,6 @@ impl Adapter for ClaudeAdapter {
         let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude journal identity"))?;
         if root.str_attr(FORK_OWNER_ATTR) == Some(owner) { return Ok(Vec::new()) }
         let mut drafts = vec![Draft::set(root.id, FORK_OWNER_ATTR, owner)];
-        // Linked sessions created by compaction start in their own journal without a copied prefix.
         let Some(prefix) = prefix()? else {
             if [FORK_OWNER_ATTR, RECOVERY_FORK_ATTR, ORDINARY_FORK_ATTR].iter().any(|key| root.attr(key).is_some()) {
                 return fail(Errc::Conflict, "The local Claude fork prefix is unavailable");
@@ -572,8 +566,6 @@ impl Adapter for ClaudeAdapter {
             OrdinaryFork::read(dom)?;
             return Ok(drafts);
         }
-        // An old ordinary fork could crash just after journal publication, before its
-        // adapter cleared the copied recovery marker or received a distinct native init.
         let fork = OrdinaryFork::from_prefix(&prefix)?;
         drafts.push(fork.record(root.id));
         if recovery.is_some() { drafts.push(Draft::clear(root.id, RECOVERY_FORK_ATTR)); }
@@ -597,7 +589,6 @@ impl Adapter for ClaudeAdapter {
 
     async fn fork(&self, mut config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         target::inherit(&mut config, dom)?;
-        // Session journals stage these drafts atomically. Direct adapter callers supply an unprepared copy.
         let fork = OrdinaryFork::from_prefix(dom)?;
         let mut staged_todos = None;
         if dom.root().is_some_and(|root| root.attr(attr::NATIVE_ID).is_some()) {
@@ -620,8 +611,6 @@ impl Adapter for ClaudeAdapter {
         if !user.str_attr(attr::ID).is_some_and(|id| Uuid::parse_str(id).is_ok())
             || dom.children(user.parent).find(|node| node.is_user_message()).is_none_or(|first| first.id != target)
         { return false }
-        // Resetting the native conversation is valid only for the first desktop prompt.
-        // A later target needs a confirmed user cursor in the retained prefix.
         let Some(root) = dom.root() else { return false };
         let mut earlier = dom.descendants(root.id).take_while(|node| node.id != target).filter(|node| node.is_user_message()).peekable();
         earlier.peek().is_none() || earlier.any(|node| confirmed_message(node)
@@ -717,8 +706,6 @@ impl Framing for ClaudeControl {
         if stderr.is_empty() || !self.auth_started.load(Ordering::Relaxed) {
             return stderr;
         }
-        // Claude can write auth data asynchronously. Once auth starts, only emit
-        // fixed diagnostic text selected from known error codes, never raw lines.
         stderr.lines().rev()
             .filter_map(|line| line.trim_start().strip_prefix("Error: ")?.split_once(':').map(|(code, _)| code))
             .find_map(|code| match code {
@@ -924,8 +911,6 @@ impl Inbound for Shared {
             return;
         }
         if kind == "system" && msg["subtype"] == "init" && self.reset.locked().is_some() {
-            // The reset init can describe model and mode changes as well as the new
-            // native ID. Leave the journal untouched until the correlated receipt.
             return;
         }
         let epoch = *self.capture_epoch.locked();
@@ -1145,13 +1130,10 @@ impl ClaudeSession {
     }
 
     fn record_effort(&self, preference: Option<&str>, settings: &Value) -> Result<()> {
-        // The flag acknowledgement confirms storage. Only applied.effort accounts for
-        // the active model and policy. Older CLIs may omit it or reject get_settings.
         self.shared.mapped(|mapper| mapper.record_effort(preference, settings["applied"]["effort"].as_str()))
     }
 
     async fn request_control(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
-        // These controls may carry credentials in requests or replies.
         let prefix = if subtype.starts_with("mcp_") || subtype == "get_settings" { PRIVATE_REQUEST } else { "omgui_" };
         let id = Value::from(format!("{prefix}{}", self.rpc.next_id()));
         self.rpc.request_as(id, subtype, request).await
@@ -1190,7 +1172,6 @@ impl ClaudeSession {
     }
 
     async fn request_permission(&self, subtype: &str, request: Value) -> (std::result::Result<Value, RpcError>, PermissionRequest) {
-        // Startup and live mode switches issue one permission request at a time.
         let id = format!("omgui_{}", self.rpc.next_id());
         let sent = self.shared.mapper.locked().permission_revision();
         *self.shared.permission_request.locked() = Some(PermissionRequest { id: id.clone(), sent, received: None });
@@ -1201,8 +1182,6 @@ impl ClaudeSession {
 
     async fn switch_permission_mode(&self, requested: &str) -> Result<()> {
         if let Some(grant) = self.shared.config.delegated_access {
-            // A lower native mode alone doesn't change the launch tool roster.
-            // Reopen at the lower grant so it gets the right roster and rules.
             return if requested == target::mode(grant) { Ok(()) } else {
                 fail(Errc::PermissionDenied, "Delegated Claude permissions are locked; reopen the session to lower access")
             };
@@ -1219,8 +1198,6 @@ impl ClaudeSession {
             }
             Err(error) => return Err(control_error(error)),
         };
-        // Explicit replies are ordered at dispatch. For older replies without an
-        // effective mode, only infer the requested mode if no native update arrived.
         let (applied, revision) = native_mode(&response["mode"])
             .map_or((fallback, revision.sent), |mode| (mode, revision.at_reply()));
         let current = self.shared.mapped(|mapper| {
@@ -1272,7 +1249,6 @@ impl ClaudeSession {
                     if mapper.confirmed_destination() != Some(expected) {
                         return Err(Rejected(Error::new(Errc::Conflict, "Claude has not confirmed the destination for the offline rename")));
                     }
-                    // A live rename or native title event after launch supersedes the stopped edit.
                     if mapper.title_revision() != 0 { return Ok(()) }
                     Some(expected.to_owned())
                 }
@@ -1352,9 +1328,6 @@ impl ClaudeSession {
                 if matches!(&intent, PromptIntent::Recovered(_)) {
                     return fail(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft");
                 }
-                // Native `next` reads after outstanding tools, without cancelling
-                // them. Claude may drain it as another turn if the runner ends
-                // after this local check but before its native steering boundary.
                 line["priority"] = "next".into();
                 mapper.steer(prompt, uuid)?;
                 if let Err(error) = write(&line) {
@@ -1405,7 +1378,6 @@ impl ClaudeSession {
         let (attached, detached) = oneshot::channel::<()>();
         let mut state = self.shared.state.subscribe();
         let rpc = Arc::downgrade(&self.rpc);
-        // The reader can now receive the reply even if the calling view disappears.
         let pending = tokio::spawn(async move {
             let _gate = gate;
             tokio::pin!(response);
@@ -1420,14 +1392,10 @@ impl ClaudeSession {
                 biased;
                 result = &mut response => result.map_err(error),
                 _ = deadline => {
-                    // The outcome is unknown. Reap this process group before the session
-                    // accepts any more work. Its native history remains available to resume.
                     if let Some(rpc) = rpc.upgrade() {
                         rpc.kill();
                         let _ = rpc.closed().await;
                     }
-                    // on_closed publishes Closed after finalizing the mapper. If the
-                    // session was dropped, its normal subprocess-drop path does the same.
                     let _ = state.wait_for(|state| *state == SessionState::Closed).await;
                     fail(Errc::Timeout, "Claude closed after an unconfirmed MCP app call. Resume the session to continue.")
                 }
@@ -1586,13 +1554,11 @@ impl HarnessSession for ClaudeSession {
         let Some(turn) = turn else { return Ok(()) };
         let shared = self.shared.clone();
         let rpc = self.rpc.clone();
-        // Continue processing an issued Stop even if the UI drops its reply task.
         tokio::spawn(async move {
             let id = Value::from(format!("omgui_{}", rpc.next_id()));
             let until = Instant::now() + INTERRUPT_GRACE;
             let reason = match tokio::time::timeout_at(until, rpc.request_as(id, "interrupt", json!({}))).await {
                 Ok(Ok(_)) => {
-                    // Wait for both frames before exposing Idle, regardless of their order.
                     shared.mapped(|mapper| mapper.acknowledge_stop(turn))?;
                     if tokio::time::timeout_at(until, shared.wait_for_stop(turn)).await.is_ok() {
                         return Ok(());
@@ -1935,8 +1901,6 @@ impl HarnessSession for ClaudeSession {
     }
 
     fn state(&self) -> SessionState {
-        // A DOM subscriber can receive the final patch before map_progress updates the watch.
-        // Read under the mapper lock so the subscriber observes the completed transition.
         self.shared.mapper.locked().state()
     }
 
@@ -1947,7 +1911,6 @@ impl HarnessSession for ClaudeSession {
     }
 
     fn has_pending_input(&self) -> bool {
-        // A consumed steer may already have opened its next turn ahead of desktop feed delivery.
         matches!(self.state(), SessionState::Running | SessionState::Waiting)
     }
 

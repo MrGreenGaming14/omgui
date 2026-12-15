@@ -362,8 +362,6 @@ async fn check_stop_order(initial_prompt: &str, release: &str) {
     let stopping = session.clone();
     let mut stopped = tokio::spawn(async move { stopping.interrupt().await });
     files.wait_for_interrupt().await;
-    // This RPC follows the first Stop frame on stdout. The fixture
-    // holds the other frame until a separate request.
     session.set_model(ModelSelection { model: "fixture-model".into(), role: None }).await.unwrap();
     assert!(tokio::time::timeout(Duration::from_millis(100), &mut stopped).await.is_err());
     assert_eq!(session.state(), SessionState::Running);
@@ -827,7 +825,6 @@ async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     let native = original.root().unwrap().str_attr(attr::NATIVE_ID).unwrap();
     let transcript = std::fs::read(transcripts.path().join(native)).unwrap();
 
-    // Reconstruct the published journal format from before forks staged their native lineage.
     let legacy = library.fork(&config.session_id, original.seq(), "legacy").unwrap();
     let before = legacy.writer.with_dom(Dom::clone);
     let error = adapter.resume(config.clone(), &before, legacy.writer.clone()).await.err().unwrap();
@@ -844,8 +841,6 @@ async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     let mut recovery_config = config.clone();
     recovery_config.session_id = "recovery".into();
     let (recovery, _, _) = library.fork_rewind(&config.session_id, original.seq(), &recovery_config, &checkpoint, "draft").unwrap();
-    // Older recovery forks lack the app-session ownership attribute. Their own staged recovery
-    // marker differs from the source prefix, both before and after the first init.
     let root = original.root().unwrap().id;
     let recovery_writer = DomWriter::new(&*recovery.writer);
     const OWNER: &str = "x-omgui-host-claude-fork-owner";
@@ -861,8 +856,6 @@ async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     assert_eq!(confirmed_recovery.root().unwrap().attr(RECOVERY), Some(marker));
     assert_eq!(confirmed_recovery.root().unwrap().str_attr(attr::NATIVE_ID), Some(destination));
 
-    // An ordinary fork that crashed before its adapter ran carries the exact parent recovery
-    // marker and native identity. Its own first launch must fork the parent's destination.
     let cloned = library.fork("recovery", confirmed_recovery.seq(), "legacy-child").unwrap();
     let copied = cloned.writer.with_dom(Dom::clone);
     assert_eq!(adapter.restore_fork_lineage(&copied, &|| Ok(None)).unwrap_err().code, Errc::Conflict);
@@ -966,7 +959,6 @@ async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed
     let dir = files.dir.path().join("fixture-config/projects/another-project");
     std::fs::create_dir_all(&dir).unwrap();
     let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
-    // A local subagent directory cannot identify the parent's native transcript.
     std::fs::create_dir_all(dir.parent().unwrap().join(project).join(SESSION).join("subagents")).unwrap();
     let path = dir.join(format!("{SESSION}.jsonl"));
     let row = |kind, uuid, message: Value| json!({"type":kind,"uuid":uuid,"sessionId":SESSION,"message":message});
@@ -1479,7 +1471,6 @@ async fn fork_and_resume_scope_native_plan_changes_to_the_host_selection() {
     assert_eq!(forked.effective_approval_mode().as_deref(), Some("plan"));
     forked.shutdown().await.unwrap();
 
-    // Editing the settings file can preserve the selection token.
     let mut edited = config.clone();
     edited.approval_mode = Some("dontAsk".into());
     assert_eq!(claude().saved_approval_mode(&dom, Some("dontAsk"), edited.approval_selection.as_deref()), None);
@@ -1500,7 +1491,6 @@ async fn fork_and_resume_scope_native_plan_changes_to_the_host_selection() {
     assert_eq!(resumed.effective_approval_mode().as_deref(), Some("plan"));
     resumed.shutdown().await.unwrap();
 
-    // Legacy journals have only the public projections and possibly an older selection ID.
     writer.clear(root, "x-omgui-host-claude-launch-permission").unwrap();
     writer.set(root, "x-omgui-host-claude-approval-selection", "reselected-plan").unwrap();
     config.approval_mode = Some("dontAsk".into());
@@ -1871,8 +1861,6 @@ async fn a_silent_dispatched_app_call_closes_the_cli_and_resumes_without_replay(
             assert_eq!(call.await.unwrap_err().code, Errc::Timeout);
         }
         assert_eq!(session.send(prompt("too soon")).await.unwrap_err().code, Errc::Busy);
-        // The worker can observe detachment on any scheduler turn. Keep driving its
-        // virtual grace period while giving the real child time to exit.
         let started = std::time::Instant::now();
         while session.state() != SessionState::Closed {
             assert!(started.elapsed() < Duration::from_secs(15), "Claude did not close after the unconfirmed call");

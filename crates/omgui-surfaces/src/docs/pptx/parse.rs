@@ -1,6 +1,3 @@
-//! Package → [`Presentation`]: masters, layouts, slides, inheritance, shapes, fills and lines.
-//! Text lives in `text.rs`, tables in `table.rs`, charts in `chart.rs`.
-
 use super::model::*;
 use super::text::TextLayer;
 use super::theme::{ClrMap, Colors, Theme};
@@ -28,7 +25,6 @@ pub(crate) fn emu_attr(node: &Node, name: &str) -> Option<f32> {
 pub(crate) struct Rel {
     pub id: String,
     pub kind: String,
-    /// Package part name, or the raw URL when `external`.
     pub target: String,
     pub external: bool,
 }
@@ -45,7 +41,6 @@ impl Rels {
         self.0.iter().find(|r| r.kind.ends_with(suffix))
     }
 
-    /// Internal part a relationship id points at.
     pub fn part(&self, id: &str) -> Option<&str> {
         self.get(id).filter(|r| !r.external).map(|r| r.target.as_str())
     }
@@ -63,7 +58,6 @@ impl Master {
         Self { root: Node::default(), rels: Rels::default(), theme: Theme::default(), clr_map: ClrMap::default() }
     }
 
-    /// `txStyles` list for a placeholder family.
     pub fn text_style(&self, kind: &str) -> Option<&Node> {
         let name = match placeholder_family(kind) {
             "title" => "titleStyle",
@@ -80,14 +74,12 @@ pub(crate) struct Layout {
     pub master: Arc<Master>,
 }
 
-/// The part being converted and how its colours and placeholders resolve.
 pub(crate) struct Scope<'a> {
     pub rels: &'a Rels,
     pub colors: Colors<'a>,
     pub origin: Origin,
     pub master: &'a Master,
     pub layout: Option<&'a Layout>,
-    /// Slide index, for slide-number fields and relative jumps.
     pub index: usize,
 }
 
@@ -101,7 +93,6 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// Affine map from a part's EMU coordinates to slide points (through enclosing groups).
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Map {
     sx: f64,
@@ -157,7 +148,6 @@ impl Map {
         }
     }
 
-    /// Map for a group's children: `chOff`/`chExt` space onto the group's `off`/`ext`.
     pub fn group(&self, r: &RawXfrm) -> Map {
         let (chx, chy, chcx, chcy) = r.child.unwrap_or((r.x, r.y, r.cx, r.cy));
         let kx = if chcx > 0.0 { r.cx / chcx } else { 1.0 };
@@ -170,7 +160,6 @@ impl Map {
         }
     }
 
-    /// Map for a part drawn inside a frame at `r` whose own coordinates start at the frame origin.
     fn offset(&self, r: &RawXfrm) -> Map {
         Map { tx: self.tx + self.sx * r.x, ty: self.ty + self.sy * r.y, ..*self }
     }
@@ -184,7 +173,6 @@ pub(crate) fn placeholder_family(kind: &str) -> &str {
     }
 }
 
-/// The non-visual properties of a shape-like element (`nvSpPr`, `nvPicPr`, …).
 fn non_visual(node: &Node) -> Option<&Node> {
     node.children.iter().find(|c| c.name.starts_with("nv") && c.name.ends_with("Pr"))
 }
@@ -209,7 +197,6 @@ fn find_placeholder<'n>(root: &'n Node, kind: &str, idx: Option<u32>) -> Option<
     with_ph().find(|(_, p)| p.kind == kind).or_else(|| with_ph().find(|(_, p)| placeholder_family(&p.kind) == family)).map(|(n, _)| n)
 }
 
-/// The master and layout shapes a placeholder inherits from, base first.
 pub(crate) fn placeholder_sources<'a>(s: &Scope<'a>, ph: &Placeholder) -> Vec<&'a Node> {
     match s.origin {
         Origin::Slide => {
@@ -224,21 +211,16 @@ pub(crate) fn placeholder_sources<'a>(s: &Scope<'a>, ph: &Placeholder) -> Vec<&'
 
 pub(crate) struct Loader<'b> {
     pkg: RefCell<Package<'b>>,
-    /// Slide index → part (`None` when the presentation relationship is missing).
     pub slide_parts: Vec<Option<String>>,
     pub default_text: Option<Node>,
     pub table_styles: Option<Node>,
     masters: RefCell<HashMap<String, Arc<Master>>>,
     layouts: RefCell<HashMap<String, Arc<Layout>>>,
     pub media: RefCell<HashMap<String, Arc<[u8]>>>,
-    /// Problems of the slide being converted.
     pub notices: RefCell<Vec<String>>,
-    /// Shape trees currently being converted (the part's `spTree`, then one per nested group or SmartArt).
     pub tree_depth: std::cell::Cell<usize>,
 }
 
-/// Deepest group (`p:grpSp`/SmartArt) nesting converted; deeper content would recurse once per level
-/// in conversion, rendering and drop, so it is left out with a notice.
 pub(crate) const MAX_GROUP_DEPTH: usize = 64;
 
 pub(crate) fn parse_presentation(bytes: &[u8]) -> Result<Presentation> {
@@ -344,7 +326,6 @@ impl<'b> Loader<'b> {
         }
     }
 
-    /// Loads a media part into the presentation's media map; `None` when the part is missing.
     pub fn want(&self, part: &str) -> Option<String> {
         if self.media.borrow().contains_key(part) {
             return Some(part.to_owned());
@@ -461,14 +442,12 @@ impl<'b> Loader<'b> {
         self.fill_node(s, s.colors.with_placeholder(s.colors.color_in(r)), entry, &Fill::None)
     }
 
-    /// Drawn elements of a part's `spTree`: everything on slides, non-placeholders on masters and layouts.
     fn tree_of(&self, s: &Scope<'_>, root: &Node) -> Result<Vec<Element>> {
         let Some(tree) = root.path(&["cSld", "spTree"]) else { return Ok(Vec::new()) };
         self.tree(s, tree, &Map::ROOT, &Fill::None)
     }
 
     pub fn tree(&self, s: &Scope<'_>, tree: &Node, map: &Map, group_fill: &Fill) -> Result<Vec<Element>> {
-        // The part's own tree is depth 1, so groups may nest MAX_GROUP_DEPTH levels below it.
         let depth = self.tree_depth.get();
         if depth > MAX_GROUP_DEPTH {
             self.notice(format!("groups nested deeper than {MAX_GROUP_DEPTH} levels are not shown"));
@@ -612,7 +591,6 @@ impl<'b> Loader<'b> {
         self.fill_node(s, s.colors.with_placeholder(s.colors.color_in(r)), entry, &Fill::None)
     }
 
-    /// Line from the style's `lnRef`, then each `spPr/a:ln` layer (base first).
     pub fn line(&self, s: &Scope<'_>, style: Option<&Node>, props: &[&Node]) -> Option<Line> {
         let mut line = Line {
             width: 0.75,
@@ -698,7 +676,6 @@ impl<'b> Loader<'b> {
         parent.children.iter().find_map(|c| self.fill_node(s, colors, c, group_fill))
     }
 
-    /// One fill element; `None` when `node` is not a fill.
     pub fn fill_node(&self, s: &Scope<'_>, colors: Colors<'_>, node: &Node, group_fill: &Fill) -> Option<Fill> {
         Some(match node.name.as_str() {
             "noFill" => Fill::None,
@@ -825,7 +802,6 @@ impl<'b> Loader<'b> {
         Ok(None)
     }
 
-    /// SmartArt: the pre-rendered `dsp:drawing` part's shapes, placed in the frame.
     fn smart_art(&self, s: &Scope<'_>, ids: &Node, map: &Map, raw: &RawXfrm, name: &str) -> Result<Option<ElementKind>> {
         let mut drawing = None;
         if let Some(data_part) = ids.rel_attr("dm").and_then(|id| s.rels.part(id))
@@ -854,7 +830,6 @@ impl<'b> Loader<'b> {
         Ok(Some(ElementKind::Group(self.tree(&inner, &tree, &map.offset(raw), &Fill::None)?)))
     }
 
-    /// Resolves `hlinkClick` to a URL or a slide.
     pub fn link(&self, s: &Scope<'_>, h: &Node) -> Option<LinkTarget> {
         let action = h.attr("action").unwrap_or_default();
         let last = self.slide_parts.len().saturating_sub(1);
@@ -1020,7 +995,6 @@ fn builtin_guides(w: f64, h: f64) -> HashMap<String, f64> {
     g
 }
 
-/// Evaluates a DrawingML guide formula (angles in 60000ths of a degree).
 pub(crate) fn eval_guide(fmla: &str, guides: &HashMap<String, f64>) -> f64 {
     let mut parts = fmla.split_whitespace();
     let op = parts.next().unwrap_or("val");

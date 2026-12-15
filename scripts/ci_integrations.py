@@ -5,10 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-
 REGISTRY = Path(__file__).with_name('integration-tests.json')
 BEHAVIORS = REGISTRY.with_name('integration-behaviors.json')
-
 
 def inventory(registry=REGISTRY):
     tests = {}
@@ -24,7 +22,6 @@ def inventory(registry=REGISTRY):
             raise ValueError(f'{key}: always requires a reason')
         for path in entry.get('inputs', []):
             source = Path(path)
-            # Spelling must match Git paths literally (not e.g. ./docs/themes.md).
             if (not path or source.is_absolute() or '..' in source.parts or
                     source.as_posix() != path.removesuffix('/') or
                     not (source.is_dir() if path.endswith('/') else source.is_file())):
@@ -32,19 +29,14 @@ def inventory(registry=REGISTRY):
         tests[key] = entry
     return tests
 
-
 def readers(tests, path):
     for key, entry in tests.items():
         if any(path == p or (p.endswith('/') and path.startswith(p)) for p in entry.get('inputs', [])):
             yield key
 
-
 def workspace():
-    # --no-deps still includes all declared path edges (including inactive features,
-    # dev, build and non-host platforms) without downloading third-party packages.
     return json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--format-version=1', '--locked', '--no-deps'], encoding='utf-8'))
-
 
 def build_dependencies(packages, start):
     """Local normal and build dependencies, including optional and non-host targets."""
@@ -61,13 +53,11 @@ def build_dependencies(packages, start):
                 pending.append(child)
     return chains
 
-
 def check_targets(expected, actual):
     if missing := actual - expected:
         raise ValueError(f'Unregistered integration targets: {sorted(missing)}. Update {REGISTRY.name}')
     if stale := expected - actual:
         raise ValueError(f'Stale or missing integration targets: {sorted(stale)}. Check {REGISTRY.name}')
-
 
 def behavior_reviews(tests, packages, registry=BEHAVIORS):
     """Only exact source files and explicitly reviewed targets may narrow Cargo's result."""
@@ -105,7 +95,6 @@ def behavior_reviews(tests, packages, registry=BEHAVIORS):
             raise ValueError(f'{package}: behaviors with no owning test: {sorted(missing)}')
     return by_path, reviewed
 
-
 def affected_packages(changed, consumers, dev_consumers):
     """Expand production roots in place; dev edges only affect the consumer's own tests."""
     queue = deque(changed)
@@ -119,7 +108,6 @@ def affected_packages(changed, consumers, dev_consumers):
             affected[consumer] = changed[consumer]
             queue.append(consumer)
     return affected
-
 
 def select(tests, metadata, paths, skipped=None):
     """Return integration reasons and test packages. None means the whole workspace."""
@@ -163,7 +151,6 @@ def select(tests, metadata, paths, skipped=None):
         inputs.update(key for key, source in sources.items() if source == path)
         for key in inputs:
             selected[key] = path
-        # These paths are read across crate boundaries without a Cargo edge.
         if path == 'crates/omgui-bus/tests/fixtures/journal/s/journal.loaj':
             units.add('omgui-app-node')
         if path == 'crates/omgui-harness/fixtures/opencode/native.json':
@@ -182,7 +169,6 @@ def select(tests, metadata, paths, skipped=None):
         if relative.startswith(('tests/', 'fixtures/')):
             units.add(owner)
             if not inputs:
-                # Unclassified support files can be shared by any target in this crate.
                 for key in tests:
                     if key.startswith(owner + ':'):
                         selected[key] = f'shared test input: {path}'
@@ -191,8 +177,6 @@ def select(tests, metadata, paths, skipped=None):
         else:
             changed[owner] = owner
 
-    # Keep unscoped roots separate: a reviewed file must never narrow another
-    # changed dependency, even when both paths reach the same package.
     affected = affected_packages(changed, consumers, dev_consumers)
     units.update(affected)
     for key, entry in tests.items():
@@ -209,7 +193,6 @@ def select(tests, metadata, paths, skipped=None):
         reason = f'{package}: {", ".join(sorted(groups))}'
         roots = {package: reason}
         impacted = affected_packages(roots, consumers, dev_consumers)
-        # Behavior reviews narrow integrations, never unit coverage.
         units.update(impacted)
         for key, entry in tests.items():
             if key in selected:
@@ -226,15 +209,12 @@ def select(tests, metadata, paths, skipped=None):
             elif skipped is not None:
                 skipped.setdefault(key, []).append(reason)
 
-    # Cargo's --test selects a name across the workspace, not a package:name pair.
     names = {key.split(':')[1] for key in selected}
     for key in tests:
         if key.split(':')[1] in names:
             selected.setdefault(key, 'shared Cargo target name')
-    # One nextest invocation builds --lib, --bins and the selected --test names.
     units.update(key.split(':')[0] for key in selected)
     return selected, units
-
 
 def build_plan(tests, plan, metadata):
     """Reject a partial or stale plan as a whole, including its helper decisions."""
@@ -253,7 +233,6 @@ def build_plan(tests, plan, metadata):
         print('Invalid Rust selection; building the whole workspace', file=sys.stderr)
     return None, set(tests)
 
-
 def windows_targets(targets, metadata):
     """Only skip an explicit whole-crate gate, never a cfg on individual cases."""
     excluded = set()
@@ -266,13 +245,10 @@ def windows_targets(targets, metadata):
                 first = next((line.strip() for line in source if line.strip() and not line.startswith('//!')), '')
             if first in ('#![cfg(unix)]', '#![cfg(target_os = "linux")]'):
                 excluded.add(key)
-    # Cargo --test selects every binary of that name in the selected packages.
     enabled = {key.split(':')[1] for key in targets - excluded}
     return {key for key in targets if key.split(':')[1] in enabled}
 
-
 def runtime_requirements(tests, packages, targets):
-    # The P2P library itself starts two peers in a unit test.
     return {
         'netd': packages is None or 'omgui-p2p' in packages or any(
             'netd/' in tests[key].get('inputs', ()) for key in targets),

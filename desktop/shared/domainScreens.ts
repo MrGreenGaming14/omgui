@@ -11,7 +11,6 @@ export interface ModelOverride {selector: string; fields: Record<string, ModelFi
 interface ProviderEndpoint {id: string; baseUrl: string; api: string; models: string[]}
 export interface CustomProvider extends ProviderEndpoint {
   auth: 'none' | 'apiKey' | 'oauth';
-  /** null means an existing private credential; never send its contents to the renderer. */
   apiKeyEnv: string | null;
 }
 type ProviderEdit = ProviderEndpoint & {auth: CustomProvider['auth'] | 'keep'; apiKeyEnv: string};

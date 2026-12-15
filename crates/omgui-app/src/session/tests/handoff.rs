@@ -83,7 +83,6 @@ async fn parked(change: &str, schedule: &str, restore: bool) -> (bool, String) {
     assert!(futures::poll!(&mut next).is_pending(), "observer must already be parked");
     let second = next.await;
     let guard = if change == "remove A" {
-        // A disappeared during the first wait. B is now the blank head.
         let mut third = Box::pin(answers.lock());
         assert!(futures::poll!(&mut third).is_pending());
         drop(second);
@@ -377,12 +376,10 @@ async fn adjacent_wakes(restore_b: bool, early: bool) {
     assert!(futures::poll!(&mut next).is_pending());
     let second = next.await;
     let expected = if restore_b {
-        // Removing A cannot invalidate the wait that covers B and C.
         writer.commit(Draft::set_text(mb, "B3")).unwrap();
         drop(second);
         "B2"
     } else {
-        // A already yielded. Removing B must not make C wait behind A3.
         let mut third = Box::pin(serial.lock());
         assert!(futures::poll!(&mut third).is_pending());
         writer.commit(Draft::remove(b)).unwrap();

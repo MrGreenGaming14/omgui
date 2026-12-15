@@ -68,7 +68,6 @@ function MetricValue({metricKey, summary, baseline}: {
   </HStack>;
 }
 
-/** Mounted by the Activity tile only while shown and in comparison mode. */
 export function SessionActivityComparison({sessionId, sessions, onOpenTimeline}: SessionActivityComparisonProps) {
   const [selection, setSelection] = useState<ActivityComparisonSelection>(() => [sessionId, null, null]);
   const [baselineId, setBaselineId] = useState<string | null>(null);

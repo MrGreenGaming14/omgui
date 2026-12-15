@@ -58,9 +58,6 @@ interface SurfacesTileProps {
 }
 
 export function SurfacesTile(props: SurfacesTileProps) {
-  // Surfaces belong to the session that opened them, so switching sessions starts the
-  // tile over: the previous session's tabs, choice and in-flight actions never show
-  // under the new one while its first read is still on its way.
   return <SurfacesPane key={props.sessionId ?? ''} {...props} />;
 }
 
@@ -287,8 +284,6 @@ function PixelSurface({api, sessionId, entry, isVisible, skipResize}: {
   sizeRef.current = size;
   const uri = entry.uri;
 
-  // A queue belongs to this surface only while the tile shows it: hiding the tile or
-  // leaving the surface lets go of held input and stops input the surface never saw.
   const queue = useMemo(() => new InputQueue(
     input => api.surfacesInput(sessionId, uri, input),
     error => setProblem(errorMessage(error)),
@@ -321,15 +316,12 @@ function PixelSurface({api, sessionId, entry, isVisible, skipResize}: {
         }
       }
     })();
-    // Unmounting or hiding the tile stops the host composing this surface's frames.
     return () => {
       disposed = true;
       void api.surfacesRelease(sessionId, uri).catch(() => {});
     };
   }, [api, isVisible, sessionId, uri]);
 
-  // The surface follows the tile's size, as a browser window would.
-  // Compact/mobile full-screen overlays keep the agent's live surface size intact.
   useEffect(() => {
     const element = canvas.current;
     const view = element?.ownerDocument.defaultView;
@@ -364,7 +356,6 @@ function PixelSurface({api, sessionId, entry, isVisible, skipResize}: {
     return point && {point, place};
   }, []);
 
-  // React's wheel listener is passive; the surface takes the scroll, so the tile must not.
   useEffect(() => {
     const element = canvas.current;
     if (!element) return;
@@ -400,9 +391,6 @@ function PixelSurface({api, sessionId, entry, isVisible, skipResize}: {
   const onKey = (event: React.KeyboardEvent<HTMLCanvasElement>, pressed: boolean) => {
     if (queue.key(event, pressed)) event.preventDefault();
   };
-
-  // Losing focus or the pointer ends the gesture on the surface, whose own release never
-  // arrives when the pointer is captured elsewhere or let go outside the canvas.
 
   return (
     <VStack className="surfaces-body" gap={1} padding={2} minHeight={0}>

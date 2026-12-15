@@ -24,7 +24,6 @@ struct ResultData {
 }
 
 impl Application {
-    /// Inspect, copy or explicitly run a saved graph in the session's project.
     pub fn session_jam_library(&self, session: &str, request: &str) -> Result<String, String> {
         let request = serde_json::from_str(request).map_err(|e| e.to_string())?;
         if matches!(request, Request::Run { .. }) { self.start_orchestration(); }
@@ -34,7 +33,6 @@ impl Application {
 }
 
 fn handle(application: &Application, session: &str, request: Request) -> Result<ResultData, String> {
-    // File reads, graph validation and copying bundle assets must not block the scheduler.
     let (root, effective) = application.try_orchestration(|app| {
         let root = delegation::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
         runner::settings_for_root(app, &root).map(|effective| (root, effective))
@@ -154,7 +152,7 @@ fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt as _;
-        if meta.file_attributes() & 0x400 != 0 { return true; } // FILE_ATTRIBUTE_REPARSE_POINT
+        if meta.file_attributes() & 0x400 != 0 { return true; }
     }
     meta.is_symlink()
 }

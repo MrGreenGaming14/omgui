@@ -15,12 +15,10 @@ export interface RemoteFeed<T> {
   subscribe(accept: View<T>['accept'], report?: View<T>['report'], loading?: View<T>['loading']): () => void;
 }
 
-/** Share a read and its next deadline, not a cache of native state or ownership of a command. */
 export function remoteFeed<T>(load: (previous?: T) => Promise<T>, cadence?: number | 'focus'): RemoteFeed<T> {
   const views = new Set<View<T>>();
   let version = 0;
   let reading = false;
-  // Only the current read can owe a joining view the previous value on a hit.
   let validating: T | undefined;
   let timer: number | undefined;
 
@@ -68,8 +66,6 @@ export function remoteFeed<T>(load: (previous?: T) => Promise<T>, cadence?: numb
     refresh, validate,
     get observed() { return views.size > 0; },
     get version() { return version; },
-    // A returned projection supersedes a pending poll. If another reply could
-    // have overtaken this operation, ask native rather than order by arrival.
     commit(started, value) {
       if (started !== version) return refresh();
       window.clearTimeout(timer);

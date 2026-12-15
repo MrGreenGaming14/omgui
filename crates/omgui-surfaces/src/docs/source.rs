@@ -1,5 +1,3 @@
-//! The source behind a document: OOXML package parts as indented XML, PDF page content streams and objects.
-
 use crate::docs::ooxml::{Package, each_element, find_attr, xml_reader};
 use crate::docs::{Format, invalid, request};
 use omgui_util::error::{Errc, Error, Result};
@@ -9,7 +7,6 @@ use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::object::Object;
 use std::io::Cursor;
 
-/// Largest text `part_text` returns.
 pub const MAX_TEXT: usize = 8 << 20;
 
 const OBJECTS: &str = "objects";
@@ -17,7 +14,6 @@ const OBJECTS: &str = "objects";
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Part {
     pub name: String,
-    /// "xml", "pdf", "html" or "text".
     pub language: &'static str,
 }
 
@@ -117,7 +113,6 @@ fn is_xml(name: &str) -> bool {
     ["xml", "rels", "vml"].iter().any(|x| ext.eq_ignore_ascii_case(x))
 }
 
-/// The parts holding the document's pages, in page order: slides, worksheets, or the main document.
 fn page_parts(format: Format, bytes: &[u8]) -> Result<Vec<String>> {
     let mut package = Package::open(bytes, format)?;
     let main = package.rels("")?.into_iter().find(|r| r.kind.ends_with("/officeDocument")).map(|r| r.target);
@@ -161,7 +156,6 @@ fn rank(name: &str, pages: &[String]) -> u8 {
     }
 }
 
-/// Sort key comparing digit runs by value, so `slide10` follows `slide9`.
 fn natural(name: &str) -> Vec<(String, u64)> {
     let mut key = Vec::new();
     let mut rest = name;
@@ -174,14 +168,10 @@ fn natural(name: &str) -> Vec<(String, u64)> {
     key
 }
 
-/// Re-indents XML with two spaces per level, keeping markup, attributes, namespaces and text verbatim.
-/// Stops once the output passes `MAX_TEXT`, so deep nesting cannot blow up the indentation quadratically;
-/// the caller's `limit` then rejects the over-long result.
 fn pretty_xml(xml: &str) -> std::result::Result<String, String> {
     let mut reader = xml_reader(xml);
     let mut out = String::with_capacity(xml.len() + xml.len() / 4);
     let mut depth = 0usize;
-    // Whether the current line ends in an open tag whose content has not started, and whether text was written in it.
     let (mut open, mut inline) = (false, false);
     let mut pending_space = String::new();
     let utf8 = |s: &str| Ok::<_, String>(s.to_owned());

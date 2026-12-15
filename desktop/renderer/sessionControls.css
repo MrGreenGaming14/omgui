@@ -8,7 +8,6 @@
   flex: none;
 }
 
-/* Astryx's small button slot is narrower than the reference glyphs. */
 .astryx-button :has(> .composer-icon) {
   inline-size: fit-content;
   block-size: fit-content;
@@ -56,7 +55,6 @@
   .session-controls > .session-controls-fields {
     flex-wrap: nowrap;
   }
-  /* Shrink the model first so short effort labels stay readable. */
   .session-controls > .session-controls-fields > :is(.session-control-picker, .session-control-trigger):first-child {
     flex: 1 1 6rem;
     max-inline-size: fit-content;

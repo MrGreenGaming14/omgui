@@ -20,7 +20,6 @@ const X_LINE_END: &str = "x-line-end";
 const X_CODEX_END: &str = "x-codex-end";
 const X_IMPLICIT: &str = "x-codex-implicit";
 const OMGUI_KEY: &str = "x-omgui";
-/// Written by releases before the rename; still read so older rollouts keep their flags.
 const LEGACY_KEY: &str = "x-loa";
 const TEXT_PARTS: &[&str] = &["input_text", "output_text", "summary_text", "reasoning_text", "text"];
 const REASONING: &str = "\n\n";
@@ -129,12 +128,9 @@ enum CallLine {
     LocalShell,
 }
 
-/// What the rollout recorded about a call's outcome, beyond its call line.
 #[derive(Default)]
 struct Evidence {
-    /// An `item_completed` line for the call was seen.
     item: bool,
-    /// A result line carried omgui's own failure flag.
     flagged: bool,
 }
 
@@ -205,7 +201,6 @@ impl<'a> Importer<'a> {
                 ("event_msg", "turn_aborted") => self.task_end(l, TurnStatus::Cancelled)?,
                 ("event_msg", "token_count") => self.token_count(l)?,
                 ("event_msg", "item_completed") => {
-                    // Kept verbatim as an extension too: the item carries more than the call outcome.
                     self.item_completed(&l)?;
                     false
                 }
@@ -317,7 +312,6 @@ impl<'a> Importer<'a> {
         let evidence = self.evidence.entry(call).or_default();
         evidence.flagged |= is_error;
         match (evidence.item, is_error) {
-            // The item already settled the status and end; a result line has no outcome of its own.
             (true, false) => {}
             (true, true) => self.w().set(call, attr::STATUS, CallStatus::Error)?,
             (false, _) => self.w().close(call, if is_error { CallStatus::Error } else { CallStatus::Done })?,
@@ -326,8 +320,6 @@ impl<'a> Importer<'a> {
         Ok(true)
     }
 
-    /// Codex 0.177+ records a command's outcome and timing only here, keyed by the call's id.
-    /// A status it doesn't state is left unset rather than read as success.
     fn item_completed(&mut self, l: &Line) -> Result<()> {
         let Some(item) = l.payload.get("item") else { return Ok(()) };
         if str_at(item, "type") != Some("CommandExecution") { return Ok(()); }
@@ -413,8 +405,6 @@ impl<'a> Importer<'a> {
     fn token_count(&mut self, l: Line) -> Result<bool> {
         let last = l.payload.get("info").and_then(|info| info.get("last_token_usage"));
         let (Some(usage), Some(turn)) = (last.and_then(Json::as_object), &self.turn) else { return Ok(false) };
-        // The rollout window is capacity, not a used/window occupancy reading.
-        // `total_token_usage` is a different, accumulated accounting scope.
         let names = [
             ("input_tokens", attr::INPUT_TOKENS),
             ("output_tokens", attr::OUTPUT_TOKENS),
@@ -759,7 +749,6 @@ mod item_outcome_tests {
     use omgui_contracts_base::activity_timeline::{RowKind, snapshot};
     use omgui_core::MemorySink;
 
-    /// Line shapes observed from a Codex 0.177.3 `exec` run with one failing `ls`; paths and ids are synthetic.
     const OBSERVED: &str = r#"{"timestamp":"2026-12-12T09:08:34.900Z","type":"session_meta","payload":{"id":"thread-1","timestamp":"2026-12-12T09:08:34.900Z","cwd":"/work","cli_version":"0.177.3"}}
 {"timestamp":"2026-12-12T09:08:34.941Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","turn_attribution":{"turn_id":"turn-1","turn_trigger":"exec","parent_turn_id":null,"root_turn_id":"turn-1"}}}
 {"timestamp":"2026-12-12T09:08:34.950Z","type":"world_state","payload":{"full":true,"state":{}}}
@@ -805,7 +794,6 @@ mod item_outcome_tests {
         let outcome: Vec<_> = calls.iter().map(|row| (row.status.as_deref(), row.started, row.ended)).collect();
         assert_eq!(outcome, [
             (Some("error"), Some(1_797_066_514_991), Some(1_797_066_514_994)),
-            // The item states no status or exit code, so a result line alone doesn't make it a success.
             (None, Some(1_797_066_514_995), Some(1_797_066_514_996)),
         ]);
 

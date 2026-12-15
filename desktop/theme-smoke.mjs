@@ -58,12 +58,10 @@ async function measureProfile(contents, {rect, color}, theme) {
   const parsed = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
   assert.ok(parsed, `${theme}: expected opaque profile text, got ${color}`);
   const foreground = Number(parsed[1]) << 16 | Number(parsed[2]) << 8 | Number(parsed[3]);
-  // Only the text run is captured: the dominant pixel is the dialog surface
-  // behind the text, including any compositing by Chromium.
   const bitmap = (await contents.capturePage(rect)).toBitmap();
   const counts = new Map();
   for (let i = 0; i < bitmap.length; i += 4) {
-    const rgb = bitmap.readUInt32LE(i) & 0xffffff; // NativeImage's bitmap is BGRA on Linux.
+    const rgb = bitmap.readUInt32LE(i) & 0xffffff;
     counts.set(rgb, (counts.get(rgb) ?? 0) + 1);
   }
   const [background, count] = [...counts].reduce((max, pair) => pair[1] > max[1] ? pair : max, [0, 0]);
@@ -135,8 +133,6 @@ export async function exerciseAurora(window, ui) {
   });
   main.sendInputEvent({type: 'mouseWheel', ...wheel, deltaX: 0, deltaY: 480});
   for (const open of [true, false]) {
-    // Sample the empty gap between labels and controls, not the foreground.
-    // A computed blur alone doesn't prove Chromium actually frosted the text.
     const {rect, toggle} = await ui.expectPage(main, 'text behind the glass dock', ({main, transcript, point}, open) => {
       const todos = main.querySelector('.session-todos');
       if (todos.open !== open) return null;
@@ -252,7 +248,6 @@ export async function exerciseThemeFallback(window, data, draft, ui) {
   console.log(`Theme fallback smoke: sidebar ${inherited} → ${system} → ${inherited} for both failures; no stale success; notices, unchanged preference, retained draft and new saves confirmed`);
 }
 
-// Runs inside the isolated smoke profile with a live draft in a detached Composer.
 export async function exerciseTheme(window, detached, data, draft, {clickButton, expectPage, mouseClick, pressKey, screenshot}) {
   const main = window.webContents, child = detached.webContents;
   if (process.argv.includes('--themes-only')) {
@@ -291,8 +286,6 @@ export async function exerciseTheme(window, detached, data, draft, {clickButton,
   await writeFile(parent, draw('#3b2052', '#4c265e'));
   await colors('rgb(59, 32, 82)', 'rgb(76, 38, 94)');
   await screenshot(main, 'theme-after');
-  // Settings brought the main window to the front. Give the occluded child
-  // a compositor frame before asking Chromium to capture its surface.
   detached.focus();
   await settledPaint(child);
   await screenshot(child, 'theme-detached');

@@ -1,5 +1,3 @@
-// Check the real native snapshot first. Only this isolated smoke process then
-// supplies fixed readings; it never launches or controls a managed workload.
 const GiB = 1024 ** 3;
 
 function fixtureGroup(id, label, memory, resident) {
@@ -42,11 +40,8 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
       tile.querySelector('section[aria-label="Rust sharing"]')?.innerText.includes('Servers:') &&
       !tile.innerText.includes('Could not read workload usage');
   }, process.platform === 'win32');
-  // Stop above the shared budget: its charge leader can name a real workload.
   await captureSummary('native', 'Memory pressure');
 
-  // The higher-resident job is deliberately not the charge leader. Synthetic
-  // inputs are identified in the captured summary itself, not a painted overlay.
   const groups = [
     fixtureGroup('1', 'Fixture review', 2 * GiB, 1.5 * GiB),
     fixtureGroup('2', 'Fixture build (all readings synthetic)', 6 * GiB, GiB),
@@ -131,7 +126,6 @@ export async function exerciseProcessManager(contents, ipcMain, {clickButton, ex
       review?.innerText.includes('Charged memory 2.0 GB · Anonymous resident 1.5 GB') &&
       !review.innerText.includes('Largest charge');
   });
-  // The fixture label is visible above the crop boundary; group controls are below it.
   await captureSummary('fixture', 'Shared local budget');
   await expectPage(contents, 'reviewable Rust trust and compact memory history', ({button, ready}) => {
     const tile = document.querySelector('section[aria-label="Process Manager"]');

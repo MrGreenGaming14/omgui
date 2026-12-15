@@ -13,7 +13,6 @@ const workload = 'Controlling a workload requires a user gesture.';
 const surface = 'Opening or closing a surface requires a user gesture.';
 const tools = 'Changing tools requires a user gesture.';
 
-// These operations must see activation in the main document itself.
 const activationRequired: GestureReasons = {
   voiceStart: 'Starting live voice requires a user gesture.',
   terminalStart: 'Using the local shell requires a user gesture.',
@@ -37,7 +36,6 @@ const activationRequired: GestureReasons = {
   chooseNoteProject: 'Choosing a project folder requires a user gesture.',
 };
 
-// Main must additionally authorize borrowing a detached tile's input for this exact action.
 const gestureRequired: GestureReasons = {
   processManagerRustTrust: 'Changing Rust sharing trust requires a user gesture.',
   processManagerRustRevoke: 'Changing Rust sharing trust requires a user gesture.',
@@ -71,7 +69,6 @@ const gestureRequired: GestureReasons = {
 };
 
 export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string, argv: readonly string[]): boolean {
-  // A same-origin about:blank window may inherit preload, but must not get its own bridge.
   if (!isMainFrame) return false;
   const rendererURL = argv.find(arg => arg.startsWith(RENDERER_URL_ARG))?.slice(RENDERER_URL_ARG.length);
   return currentURL === rendererURL;
@@ -93,10 +90,6 @@ export function createOmguiBridge(
   hasUserActivation: () => boolean,
   detachedGesture: (action: string) => boolean = () => false,
 ): Omit<OmguiApi, 'watchSessionChanges' | 'onNotesCloseRequested'> {
-  // Detached tile portals run in this realm, so their genuine input never
-  // activates this document. Borrow main's action-scoped gesture only for the
-  // narrowed actions a detached tile may own; every other call keeps relying
-  // on this document's activation alone.
   function hasGesture(action: string): boolean {
     if (hasUserActivation()) return true;
     if (!DETACHED_GESTURE_ACTIONS.has(action)) return false;
@@ -181,7 +174,6 @@ export function createSessionChangesBridge(
     const previous = subscription.revision;
     if (previous !== undefined && revision <= previous) return;
     subscription.revision = revision;
-    // The first notification or a dropped push requires rereading the current state.
     if (changes && !changes.resync && (previous === undefined || revision > previous + 1)) {
       subscription.listener({cursor: changes.cursor, resync: true, changed: [], removed: []});
     } else {

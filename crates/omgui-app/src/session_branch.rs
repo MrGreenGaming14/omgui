@@ -21,8 +21,6 @@ impl Application {
     pub(super) async fn fork_source(&self, source: &Dom, historical: Option<&str>, config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
         let harness = source.root().and_then(|root| root.str_attr(attr::HARNESS)).ok_or_else(no_harness)?;
         let current = historical.filter(|_| harness == "codex").map(|id| self.snapshot(id)).transpose()?;
-        // A fork from a historical turn uses the current Codex workspace and
-        // permission pick, not the settings inherited from that earlier turn.
         let launch_from = (harness == "codex").then(|| current.as_deref().unwrap_or(source));
         let mut config = self.session_config(harness, config, launch_from);
         self.ensure_native_interop(harness, &mut config).await?;
@@ -62,7 +60,6 @@ impl Application {
         self.stage_turn_hooks(harness, config);
     }
 
-    /// Native compaction keeps the existing session. A translated compaction launches a successor.
     pub async fn compact(&self, id: &str, mut next: SessionConfig, instructions: Option<&str>) -> Result<Option<Arc<dyn HarnessSession>>> {
         let running = self.binding(id).ok_or_else(|| Error::new(Errc::Closed, "Compaction requires a live session"))?;
         next = self.session_config(running.harness(), next, None);
@@ -108,7 +105,6 @@ impl Application {
         let live = self.library().live(id).ok_or_else(no_harness)?;
         let root = live.writer.with_dom(|dom| dom.root().map(|root| root.id)).ok_or_else(no_harness)?;
         live.writer.commit(Draft::set(root, attr::TITLE, title.as_str()))?;
-        // A native rename is best effort, not part of durable branch creation.
         let _ = tokio::time::timeout(Duration::from_secs(10), running.rename(title)).await;
         Ok(())
     }

@@ -21,8 +21,6 @@ async function confirmStart(root: string, signal: AbortSignal, confirm: Confirm)
   } finally { listening.abort(); }
 }
 
-// Each Linux lookup is relative to an already-open parent and refuses links.
-// Keep the resulting descriptor open across consent and the child's chdir.
 async function openLinuxRoot(root: string): Promise<FileHandle> {
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   let current: FileHandle | undefined;
@@ -50,7 +48,6 @@ async function checkRoot(root: string, directory: FileHandle) {
 }
 
 function launchShell(directory: FileHandle) {
-  // Don't copy startup hooks, exported functions, loader settings, or app secrets into the shell.
   const env: NodeJS.ProcessEnv = {TERM: 'dumb'};
   for (const name of ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LANGUAGE', 'TMPDIR',
     'LC_ALL', 'LC_CTYPE', 'LC_NUMERIC', 'LC_TIME', 'LC_COLLATE', 'LC_MONETARY', 'LC_MESSAGES',
@@ -58,8 +55,6 @@ function launchShell(directory: FileHandle) {
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
-  // The Linux child inherits the descriptor through pre-exec chdir. Use its
-  // original slot: libuv and posix_spawn have different stdio remapping order.
   if (directory.fd < 3) throw unavailable();
   return spawn('/bin/sh', ['-s'], {cwd: `/proc/self/fd/${directory.fd}`, detached: true, env, stdio: 'pipe'});
 }
@@ -120,7 +115,6 @@ export class ProjectTerminalHost {
         terminal.child = child;
         child.stdout.setEncoding('utf8').on('data', (chunk: string) => append(terminal, chunk));
         child.stderr.setEncoding('utf8').on('data', (chunk: string) => append(terminal, chunk));
-        // A broken stdin is reported by the write callback; do not treat it as an unhandled stream error.
         child.stdin.on('error', () => {});
         child.once('exit', () => { if (!signal.aborted) terminateTree(child); });
         child.once('close', (code, killedBy) => {

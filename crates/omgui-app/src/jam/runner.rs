@@ -71,9 +71,7 @@ pub(super) fn suppress_ping(app: &Runtime, session: &str, channel_add: Option<&s
     if let Some(binding) = app.state.jam.runs.sessions.get(session) {
         return binding.terminal || channel_add.is_some_and(|channel| channel == binding.main || binding.channel.as_deref() == Some(channel));
     }
-    // Native workers can read board activity, but do not have a session notice inbox.
     if native::is_member(session) { return true; }
-    // Reopened workers from an earlier process no longer belong to a running node.
     let Some(open) = app.sessions().get(session).filter(|open| open.is_delegated()) else { return false };
     let parent = open.with_journal(|dom| dom.root()?.str_attr(attr::PARENT_SESSION).map(str::to_owned));
     parent.is_some_and(|parent| interop::runner_child(app, &parent, session))
@@ -92,7 +90,6 @@ pub fn done(app: &mut Runtime, caller: &str, args: DoneArgs) -> Result<String, S
     Ok("Outcome recorded. End this turn to complete the node.".into())
 }
 
-
 pub fn start_config(app: &mut Runtime, root: &str, name: &str, args: BTreeMap<String, String>, replace: bool) -> Result<Effects, String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
     let previous = board.live_run();
@@ -105,7 +102,6 @@ pub fn start_config(app: &mut Runtime, root: &str, name: &str, args: BTreeMap<St
     install_config(app, root, previous, run, agents, name, file.as_deref())
 }
 
-/// Start the exact bytes the user reviewed, without resolving the top-level name again for loading.
 pub(super) fn start_library_config(
     app: &mut Runtime, root: &str, name: &str, path: &Path, reviewed: &str,
     effective: Effective, verify_current: impl FnOnce(&Effective) -> Result<(), String>,
@@ -125,14 +121,12 @@ fn install_config(
     run.config = Some(name.into());
     let id = run.id.clone();
     let task = install_replacement(app, root, previous, run, agents, false)?;
-    // A layout arranged in the config's preview carries over to its runs.
     if let Some(layout) = file.and_then(|file| std::fs::read_to_string(graph::layout_path(file)).ok()) {
         app.report("Can't copy the jam layout", app.services.run_store.save_layout(root, &id, &layout));
     }
     Ok(task)
 }
 
-/// Saved jam configs a session can open, whether or not it is in a jam yet.
 pub fn list_for(app: &Runtime, session: &str) -> Result<Vec<graph::ConfigInfo>, String> {
     let root = interop::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
     Ok(graph::list_configs(&settings_for_root(app, &root)?.config_roots(app)?))
@@ -144,7 +138,6 @@ pub(super) fn settings_for_root(app: &Runtime, root: &str) -> Result<Effective, 
     effective_settings(app, root, &board)
 }
 
-/// A saved config loaded for display, its required args bound to blanks; nothing runs.
 pub fn preview(app: &Runtime, root: &str, name: &str) -> Result<(Loaded, PathBuf), String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
     let effective = effective_settings(app, root, &board)?;
@@ -204,7 +197,6 @@ fn install_replacement(app: &mut Runtime, root: &str, previous: Option<&RunEntry
     Ok(Effects::batch([stop, install_run(app, key, run, agents, actions)]))
 }
 
-/// Apply from the user-facing tile. Omitting the run ID creates a new run.
 pub fn apply_graph(app: &mut Runtime, root: &str, run: Option<&str>, source: &str, paused: bool, reviewed: Option<&[String]>) -> Result<(String, Effects), String> {
     apply_graph_inner(app, root, run, source, paused, USER, reviewed).map(|(id, _, task)| (id, task))
 }
@@ -234,7 +226,6 @@ fn apply_graph_inner(app: &mut Runtime, root: &str, id: Option<&str>, source: &s
     }).transpose()?;
     let (roots, agents) = graph_roots(app, &effective)?;
     let (mut run, actions, mut changes, approvals) = if let Some(current) = current {
-        // An edit retains the source path so scripts, bundled agents and sibling graphs keep resolving.
         let loaded = graph::load_source_at(source, &current.loaded.top().path, &roots, current.loaded.args.clone())
             .map_err(load_errors)?;
         let changes = node_changes(Some(current.loaded.top()), loaded.top());
@@ -370,7 +361,6 @@ pub fn configs(app: &Runtime, root: &str) -> Result<Vec<graph::ConfigInfo>, Stri
     Ok(graph::list_configs(&roots))
 }
 
-/// Unpack a zipped jam folder into the project's jam folder; returns the jam's name.
 pub fn import_config(app: &Runtime, root: &str, zip: &Path) -> Result<String, String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
     let dir = effective_settings(app, root, &board)?.project_graph_dir().ok_or("The jam's root session has no working directory.")?;
@@ -478,7 +468,6 @@ pub(super) fn user_control_by(
             if current.status == RunStatus::Paused { "paused" } else { "not paused" }));
     }
 
-    // Persist before changing the active scheduler or sending stop/start effects.
     let mut next = current.clone();
     next.set_clock(now_ms());
     let actions = next.control(control, by);
@@ -518,8 +507,6 @@ pub(super) fn user_rerun(app: &mut Runtime, root: &str, id: &str) -> Result<Effe
         return Err(format!("Jam run {id:?} is still live."));
     }
     let graph = run.loaded.graphs.get(&run.loaded.root).ok_or("The saved run has no root graph.")?;
-    // Like the Jam tile's Run again, retain the saved graph, bound arguments and
-    // source path; resolve dependencies and apply current approvals normally.
     start_source(app, root, &graph::to_toml(graph), Some(&graph.path), run.loaded.args, false, false)
 }
 
@@ -638,7 +625,6 @@ impl Agents {
     }
 
     fn resolve(mut self, run: &mut Run) -> Self {
-        // Several graphs can share one folder; load each referenced definition there once.
         let mut names_by_folder = BTreeMap::<&Path, BTreeSet<&str>>::new();
         for graph in run.loaded.graphs.values() {
             let Some(folder) = graph.folder() else { continue };
@@ -648,7 +634,6 @@ impl Agents {
                 _ => None,
             }));
         }
-        // Load original roles even if a retained visit's graph is no longer in the loaded graph.
         for (folder, name) in run.live_bundled_agents() {
             names_by_folder.entry(folder).or_default().insert(name);
         }
@@ -870,7 +855,6 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: &Key, path: &str) -> Attempt
                 let ready = app.probe_delegation_targets(Some(&harness)).await;
                 app.with_orchestration(|runtime| {
                     runtime.state.probe_for_jam = false;
-                    // Unknown probes are not cached; let the queue timer pace retries.
                     if ready {
                         let effects = drive(runtime);
                         runtime.launch(effects);

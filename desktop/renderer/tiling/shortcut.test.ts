@@ -43,7 +43,6 @@ test('matches Ctrl+Shift+L on non-macOS and Cmd+Shift+L on macOS', () => {
 });
 
 test('rejects wrong modifiers, wrong keys, and ignored event states', () => {
-  // Wrong platform modifier or missing/extra modifiers
   assert.equal(isLayoutLockShortcut(keyEvent({metaKey: true}), 'Win32'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({metaKey: true}), 'Linux x86_64'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({ctrlKey: true}), 'MacIntel'), false);
@@ -56,7 +55,6 @@ test('rejects wrong modifiers, wrong keys, and ignored event states', () => {
   assert.equal(isLayoutLockShortcut(keyEvent({ctrlKey: true, altKey: true}), 'Win32'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({metaKey: true, altKey: true}), 'MacIntel'), false);
 
-  // Ignored states
   assert.equal(isLayoutLockShortcut(keyEvent({ctrlKey: true, repeat: true}), 'Win32'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({ctrlKey: true, isComposing: true}), 'Win32'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({ctrlKey: true, defaultPrevented: true}), 'Win32'), false);
@@ -64,7 +62,6 @@ test('rejects wrong modifiers, wrong keys, and ignored event states', () => {
   assert.equal(isLayoutLockShortcut(keyEvent({metaKey: true, isComposing: true}), 'MacIntel'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({metaKey: true, defaultPrevented: true}), 'MacIntel'), false);
 
-  // Nonmatching keys
   assert.equal(isLayoutLockShortcut(keyEvent({ctrlKey: true, code: 'KeyK', key: 'K'}), 'Win32'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({metaKey: true, code: 'KeyK', key: 'k'}), 'MacIntel'), false);
   assert.equal(isLayoutLockShortcut(keyEvent({ctrlKey: true, code: 'Enter', key: 'Enter'}), 'Win32'), false);

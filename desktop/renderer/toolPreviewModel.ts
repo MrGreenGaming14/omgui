@@ -1,7 +1,5 @@
 import type {TranscriptActivity, TranscriptActivityPreview} from '../shared/api';
 
-// These are presentation units, not model tokens. Keep whitespace attached
-// to a visible token so indentation and newlines don't consume their own ticks.
 const lexicalToken = /\s*(?:[\p{L}\p{M}\p{N}_]+|[^\s])?\s*/uy;
 const maxAnimatedLength = 1_024;
 const maxRevealSteps = 9;
@@ -17,8 +15,6 @@ export function updatePreviewReveal(previous: PreviewReveal | undefined, text: s
   if (previous?.text === text && previous.animate === animate) return previous;
   const end = previous?.end ?? 0;
   const immediate = {text, animate, end: text.length};
-  // Only append-only snapshots are typed out. Compare against the full prior
-  // snapshot so a correction inside the unrevealed tail still takes effect now.
   if (!animate || end >= text.length || text.length - end > maxAnimatedLength
       || previous && !text.startsWith(previous.text)) return immediate;
 
@@ -27,7 +23,6 @@ export function updatePreviewReveal(previous: PreviewReveal | undefined, text: s
   while (lexicalToken.lastIndex < text.length && lexicalToken.test(text)) steps.push(lexicalToken.lastIndex);
   if (steps.length <= 1) return immediate;
 
-  // Coalesce a burst into a bounded number of ticks, without cutting a token.
   if (steps.length > maxRevealSteps) {
     const remaining = steps.length - 1;
     for (let i = 1; i < maxRevealSteps; i++) steps[i] = steps[Math.ceil(i * remaining / (maxRevealSteps - 1))];
@@ -69,23 +64,19 @@ function diffCounts(lines: string[], allowBareDiff: boolean): LineCounts | undef
   }
   if (hunk) return {added, removed};
 
-  // OMP also renders diffs without unified headers. Numbered rows identify
-  // this format even before both kinds of changes have streamed in.
   if (!allowBareDiff) return;
   let numbered = false;
   let bareMarker = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line || line === '\\ No newline at end of file') continue;
-    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) return; // Headers without a hunk.
+    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) return;
     numbered ||= numberedDiffRow.test(line);
     bareMarker ||= /^[+-]\S/.test(line);
     if (line[0] === '+') added++;
     else if (line[0] === '-') removed++;
     else if (line[0] !== ' ') return;
   }
-  // Unnumbered snippets need a change marker, not just indented status text
-  // or a list of status bullets.
   if (numbered || bareMarker || added > 0 && removed > 0) return {added, removed};
 }
 
@@ -134,9 +125,6 @@ export function filePreviewLineCounts({kind, input, output}: TranscriptActivityP
     return {added, source: 'write'};
   }
   if (status === 'error' || status === 'cancelled') return;
-  // A streaming diff can be behind the request. Keep the requested counts
-  // until execution finishes rather than summing two views of the same edit
-  // or replacing a full patch with the first few lines of its output.
   const requested = status === 'done' ? undefined : requestedPatchCounts(input);
   if (requested?.added || requested?.removed) return {...requested, source: 'request'};
   const actual = output && diffCounts(output.split(/\r?\n/), true);

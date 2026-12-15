@@ -5,7 +5,6 @@ const chrome = `button:not(${inlineText}), form, label, input, select, textarea,
 
 export function createTranscriptTextMatcher(query: string) {
   if (!query) return null;
-  // Match against original text so case folding never moves UTF-16 offsets.
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
   return function matchRun<T extends {data: string}>(
     parts: readonly T[], add: (first: T, start: number, last: T, end: number) => void,
@@ -20,7 +19,6 @@ export function createTranscriptTextMatcher(query: string) {
       const first = parts[part];
       const start = match.index - offset;
       const end = pattern.lastIndex;
-      // An end on a part boundary belongs to the part the match consumed.
       while (end > offset + parts[part].data.length) offset += parts[part++].data.length;
       add(first, start, parts[part], end - offset);
     }
@@ -64,8 +62,6 @@ export function findTranscriptMatches(scope: HTMLElement, query: string): Range[
       return;
     }
 
-    // The Link button can give its label a blockified box. The whole control
-    // still reads as inline prose, so keep its text in the surrounding run.
     const inline = inInlineText || element.matches(inlineText);
     const boundary = isMessage || (inMessage && !inline && display !== 'contents' && !display.startsWith('inline'));
     if (boundary) flush();

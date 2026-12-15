@@ -168,7 +168,6 @@ class IntegrationSelection(unittest.TestCase):
             ('crates/omgui-p2p/tests/support/peers.rs', 'omgui-p2p'),
             ('crates/omgui-trust/tests/fixtures/v1_reshared_token.bin', 'omgui-trust'),
             ('experiments/astryx-workspace/exercise.rs', 'omgui-surfaces'),
-            ('docs/themes.md', 'omgui-theme'),
         ]:
             with self.subTest(path=path):
                 self.assertIn(owner, self.build(path)[0])
@@ -247,7 +246,6 @@ class IntegrationSelection(unittest.TestCase):
             return {key for key, required in requirements.items() if required}
 
         self.assertEqual(needed('crates/omgui-app-node/src/lib.rs'), set())
-        self.assertEqual(needed('docs/themes.md'), {'integrations'})
         self.assertEqual(needed('crates/omgui-sandbox/tests/sandbox.rs'), {'stub', 'integrations'})
         self.assertEqual(needed('crates/omgui-surfaces/tests/hub.rs'), {'remote_video', 'integrations'})
         self.assertEqual(needed('netd/go.mod'), {'netd', 'integrations'})
@@ -323,10 +321,7 @@ class IntegrationSelection(unittest.TestCase):
         self.assertTrue({'rust', 'go'} <= jobs)
         self.assertTrue({'omgui-net:ipc', 'omgui-remote:remote'} <= selected.keys())
         self.assertIn('omgui-sandbox:sandbox', self.selected('crates/omgui-sandbox-stub/src/main.rs'))
-        jobs, _, selected, _ = scope(['docs/themes.md'], self.tests, 'pull_request', '', 'select')
-        self.assertIn('rust', jobs)
-        self.assertEqual(set(selected), {'omgui-theme:theme_files'})
-        jobs, _, _, _ = scope(['docs/install.md'], self.tests, 'pull_request', '', 'select')
+        jobs, _, _, _ = scope(['desktop/assets/tray.png'], self.tests, 'pull_request', '', 'select')
         self.assertNotIn('rust', jobs)
 
     def test_full_overrides_before_job_gating(self):
@@ -347,9 +342,9 @@ class IntegrationSelection(unittest.TestCase):
                 self.assertEqual(selected.keys(), self.tests.keys())
 
     def test_shadow_reports_subset_without_skipping(self):
-        _, plan, selected, _ = scope(['docs/themes.md'], self.tests, 'pull_request', '', 'shadow')
+        _, plan, selected, _ = scope(['crates/omgui-surfaces/tests/hub.rs'], self.tests, 'pull_request', '', 'shadow')
         self.assertEqual(plan, 'full')
-        self.assertEqual(set(selected), {'omgui-theme:theme_files'})
+        self.assertEqual(set(selected), {'omgui-surfaces:hub'})
 
     def test_empty_selection_is_not_a_missing_or_invalid_plan(self):
         jobs, plan, _, _ = scope(['crates/omgui-app-node/src/lib.rs'], self.tests, 'pull_request', '', 'select')
@@ -369,8 +364,8 @@ class IntegrationSelection(unittest.TestCase):
     def test_invalid_inputs_cannot_silently_miss_git_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = Path(directory) / 'inventory.json'
-            entry = self.tests['omgui-theme:theme_files']
-            for inputs in [['./docs/themes.md'], ['docs'], ['docs/missing-input.md'], 'docs/themes.md']:
+            entry = self.tests['omgui-net:ipc']
+            for inputs in [['./netd/go.mod'], ['netd'], ['netd/missing-input.go'], 'netd/go.mod']:
                 registry.write_text(json.dumps([entry | {'inputs': inputs}]), encoding='utf-8')
                 with self.subTest(inputs=inputs), self.assertRaises(ValueError):
                     ci.inventory(registry)

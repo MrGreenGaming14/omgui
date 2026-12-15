@@ -10,8 +10,6 @@ export function harnessIsReady(row: HarnessChoice | undefined): boolean {
   return Boolean(row && row.deferred !== true && row.unavailableReason === null);
 }
 
-// Keep an explicit choice selected even while deferred or unavailable, so a
-// failed probe cannot silently switch the draft to another harness.
 export function draftHarness(harnesses: readonly HarnessChoice[] | null | undefined, preferred: string): string {
   if (!harnesses) return '';
   const preferredRow = preferred ? harnesses.find(row => row.id === preferred) : undefined;
@@ -74,8 +72,6 @@ export interface HarnessProbeUpdate {
   harnessCheck?: DraftHarnessCheck;
 }
 
-// An explicit probe is resolved only by a concrete, non-deferred row. Keep the
-// old list when the probe fails or stays deferred so it cannot look ready.
 export function applyHarnessProbe(
   harnesses: HarnessChoice[] | null,
   id: string,

@@ -25,7 +25,6 @@ function findPane(node: Tree, id: string): Pane | undefined {
   return findPane(node.first, id) ?? findPane(node.second, id);
 }
 
-/** The active tab of every visible pane, without duplicates. */
 export function shownTileIds(layout: LayoutState | undefined): string[] {
   if (!layout) return [];
   if (layout.maximized !== null) {
@@ -37,10 +36,6 @@ export function shownTileIds(layout: LayoutState | undefined): string[] {
   return ids;
 }
 
-/**
- * Electron does not expose the session folder to this renderer, so `cwd` stays empty;
- * the native plan supplies the trusted shell folder and never authorizes from this value.
- */
 export function buildButtonContext(input: ButtonContextInput): ProfileButtonContext {
   return {
     session: input.session,

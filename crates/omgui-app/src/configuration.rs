@@ -11,9 +11,6 @@ use omgui_util::error::Error;
 use crate::{AppEvent, Application};
 
 impl Application {
-    /// Resolve launch policy from caller selections, saved preferences and the session journal.
-    /// The journal owns a resumed session's location and caps its delegated access. Native
-    /// sessions otherwise keep their harness's saved model unless the caller picks a new one.
     pub fn session_config(&self, harness: &str, mut config: SessionConfig, dom: Option<&Dom>) -> SessionConfig {
         if config.node.is_empty() { config.node.clone_from(&self.0.node); }
         let root = dom.and_then(Dom::root);
@@ -56,7 +53,6 @@ impl Application {
                 let projected = read(attr::MODE).and_then(SessionMode::parse);
                 config.mode = self.adapter(harness).and_then(|adapter| adapter.launch_session_mode(projected));
             }
-            // An explicit model without a role is a new selection, not the journal's workflow.
             if harness == OMP && config.instructions.is_none() {
                 let role = config.model_role.as_deref().or_else(|| {
                     if config.model.is_none() { read(attr::MODEL_ROLE) } else { None }
@@ -69,8 +65,6 @@ impl Application {
         config
     }
 
-    /// Attach the persisted context of a new project session before launching its adapter. Resumes
-    /// do not re-inject project digests, and delegated children get only their assigned context.
     pub async fn add_project_context(&self, config: &mut SessionConfig) {
         if config.delegated_access.is_some() { return; }
         let Some(project) = &config.project else { return };

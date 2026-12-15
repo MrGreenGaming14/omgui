@@ -17,7 +17,6 @@ impl Root {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        // Validate the registered root itself and its ancestors in the kernel, not by a realpath pre-check.
         let root = openat2(CWD, path, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(),
             ResolveFlags::NO_SYMLINKS)?;
         if fstatfs(&root)?.f_type == PROC_SUPER_MAGIC {
@@ -40,8 +39,6 @@ impl Root {
                 &joined
             }
         };
-        // Resolve the whole path in one operation. A sequence of openat calls would allow an opened
-        // intermediate directory to move outside the root before resolving its children.
         Ok(openat2(&self.0, path, access | OFlags::CLOEXEC, Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV)?)
     }
@@ -52,8 +49,6 @@ impl Root {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        // O_PATH lets us reject FIFOs and devices before opening them for IO. Reopen the
-        // proven regular inode through the kernel's descriptor link, never through its name.
         let proc = open("/proc/self/fd", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
         if fstatfs(&proc)?.f_type != PROC_SUPER_MAGIC {
             return Err(io::ErrorKind::Unsupported.into());

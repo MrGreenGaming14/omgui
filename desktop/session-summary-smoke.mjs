@@ -11,8 +11,6 @@ const reply = 'The orchard check is underway.';
 const progressGate = 'summary-release-progress';
 const finishGate = 'summary-release-finish';
 
-// The fake owns only the OMP RPC endpoint. The adapter, journal, native
-// session-change feed and Electron sidebar all run normally.
 async function serve() {
   if (!process.argv.includes('rpc-ui')) { console.log('omp 19.0.0'); return; }
   const root = process.env.OMGUI_SMOKE_ROOT;

@@ -23,11 +23,9 @@ test('a detached tile gesture needs native input and only authorizes that tile a
   assert.equal(grants.authorize(null, 'surfacesOpenFile'), false, 'no focused popup');
 
   grants.nativeInput(7);
-  // An action from another tile is refused and does not spend this gesture.
   assert.equal(grants.authorize(7, 'peersCopyKey'), false);
   assert.equal(grants.authorize(8, 'surfacesOpenFile'), false);
   assert.equal(grants.authorize(7, 'surfacesOpenLink'), true);
-  // Single use: the same input cannot authorize a second call.
   assert.equal(grants.authorize(7, 'surfacesOpenFile'), false);
 });
 

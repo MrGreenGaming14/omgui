@@ -54,7 +54,6 @@ pub struct Product {
     pub installed: Installed,
     pub executable: Option<String>,
     pub gates: Gates,
-    /// Workflows whose build attestations vouch for this product's artifacts.
     pub attesters: Vec<attest::Attester>,
 }
 
@@ -93,15 +92,12 @@ impl UpdaterState {
         Ok(state)
     }
 
-    /// Verdicts depend on the gate code of the build that produced them: once the app is a
-    /// different build, its reports and the holds they caused are dropped so the gate runs again.
     fn forget_stale_gates(&mut self, app: Option<&Version>) {
         let current = |r: &GateReport| r.gated_by.as_ref() == app;
         self.reports.retain(|_, r| current(r));
         self.held.retain(|_, h| current(&h.report));
     }
 
-    /// A hold is about one version; once a newer one is offered it no longer applies.
     fn supersede_hold(&mut self, product: &str, offered: &Version) {
         if self.held.get(product).is_some_and(|h| h.version < *offered) {
             self.held.remove(product);

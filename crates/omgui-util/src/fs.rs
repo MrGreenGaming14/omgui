@@ -126,7 +126,6 @@ pub fn data_dir(app: &str) -> Option<PathBuf> {
     Some(env_dir("XDG_DATA_HOME").or_else(local).or_else(|| env_dir("APPDATA"))?.join(app))
 }
 
-/// Renames `base/old` to `base/new` when only the old one exists; `Ok(true)` if it moved.
 pub fn migrate_data_dir(base: &Path, old: &str, new: &str) -> std::io::Result<bool> {
     let (from, to) = (base.join(old), base.join(new));
     if to.exists() || !from.exists() {
