@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 
 const draft = 'A draft to keep while changing how I read and write';
 
-// Measure painted text, not the settings payload. Use the existing reply and
-// editor even while the modal is open; neither should need a remount to scale.
 function chatPaint({visible}, reply, scale, narrowerThan) {
   const transcript = document.querySelector('[role="log"][aria-label="Transcript"]');
   const paragraph = [...(transcript?.querySelectorAll('.astryx-markdown [role="paragraph"].astryx-markdown-paragraph') ?? [])]
@@ -130,7 +128,6 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
 
   await typeMessage(contents, draft);
   await openAppearance('100');
-  // Compare scale before any theme or width change.
   await contents.executeJavaScript('document.fonts.ready.then(() => true)');
   await close();
   await closed();
@@ -173,7 +170,6 @@ export async function exerciseAppearance(contents, chat, relaunch, ui) {
   await expectField('Chat line length', '32');
   await unapplied();
 
-  // The backdrop is another dismissal path, not permission to lose the edit.
   mouseClick(contents, await expectPage(contents, 'a point outside the Settings dialog', ({settings}) => {
     const rect = settings?.getBoundingClientRect();
     return rect?.left > 8 ? {x: Math.floor(rect.left / 2), y: Math.floor(innerHeight / 2)} : null;

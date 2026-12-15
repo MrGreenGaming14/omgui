@@ -7,7 +7,6 @@ use std::sync::Arc;
 pub struct HarnessEnv {
     pub node: String,
     pub omp_dir: PathBuf,
-    /// The shared `agy-rate` folder Antigravity launches consult; empty disables the safeguards.
     pub agy_rate_dir: PathBuf,
 }
 

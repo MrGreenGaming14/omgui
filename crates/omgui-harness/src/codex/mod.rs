@@ -38,10 +38,6 @@ fn canonical(mut value: Json) -> String {
     value.to_string()
 }
 
-/// Approval presets apply when opening a thread (start, resume or fork).
-/// There is no in-place preset switch: retire the idle binding and resume it
-/// with the new `SessionConfig::approval_mode`. `set_mode` changes chat mode
-/// only, and answering an escalation never changes the caller's authority.
 #[derive(Clone, Debug)]
 pub struct CodexAdapter {
     executable: PathBuf,
@@ -200,8 +196,6 @@ impl Inbound for Shared {
         }
     }
 
-    // Process the open reply in wire order: a settings change can arrive
-    // before the task awaiting the response has attached its mapper.
     async fn on_response(&self, id: &str, result: &std::result::Result<Json, RpcError>) {
         if let Ok(result) = result {
             self.approval.locked().opened(id, result);
@@ -326,7 +320,6 @@ fn open_request(config: &SessionConfig, open: &Open<'_>, preset: &permission::Pr
         "cwd": config.cwd.to_string_lossy(),
         "approvalPolicy": preset.policy,
         "sandbox": preset.sandbox,
-        // Do not route escalation requests to an automatic reviewer.
         "approvalsReviewer": "user",
     });
     if config.delegated_access.is_some() {
@@ -495,8 +488,6 @@ impl HarnessSession for CodexSession {
         let input = turn_input(&prompt);
         let (node, expected, reply) = self.shared.mapped(|m, w| {
             let expected = m.steer_turn(turn)?.to_owned();
-            // Anchor the journal entry before native item events can overtake the
-            // acknowledgment. Retain its original text and editor attachments.
             let attrs = [(attr::ROLE, Role::User.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::BY, prompt.by.as_str())];
             let node = w.commit(prompt.journal_message(turn, attrs)?)?;
             let mut params = json!({ "threadId": self.thread_id.as_ref(), "expectedTurnId": expected });

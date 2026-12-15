@@ -14,8 +14,6 @@ import type {
 import {sessionStateChanged, useSessionFeed} from './sessionChanges';
 
 export const AGENT_TAIL_LINES = 200;
-// Activity snapshots clone and project a live session; bound their refresh rate
-// even when the journal publishes several changes in one animation frame.
 const FEED_REFRESH_MS = 200;
 
 interface SnapshotState<T> {
@@ -26,7 +24,6 @@ interface SnapshotState<T> {
 type ChangeScope<T> = 'all' | 'selected'
   | ((snapshot: T | undefined, changed: readonly string[], removed: readonly string[]) => boolean);
 
-// Consumers are keyed by session ID: snapshot state and actions belong to one selection.
 export function useSessionSnapshot<T>(
   sessionId: string | null,
   shown: boolean,
@@ -96,8 +93,6 @@ export function useSessionSnapshot<T>(
       if (typeof scope === 'function' && !sessionStateChanged(changes, id)
         && !scope(running ? undefined : snapshot, changes.changed, changes.removed)) return;
       if (queued || feedScheduled) return;
-      // A feed read supersedes the next presence/side-question poll, never
-      // postponing the deadline past the current snapshot's refresh interval.
       const delay = lastReadAt + FEED_REFRESH_MS - performance.now();
       if (delay <= 0) request();
       else {
@@ -129,7 +124,6 @@ function affectsAgents(
 }
 
 function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): number | undefined {
-  // A bound child's driver can change its pending-input state without a journal event.
   if (snapshot?.agents.some(agent => agent.childSessionId && agent.presence !== 'asleep')) return 2_500;
 }
 
@@ -144,7 +138,6 @@ export function useSessionActivity(sessionId: string | null, shown: boolean, inc
   return {current, refresh: refreshActivity};
 }
 
-// Async actions must not change the workbench selection after their panel has gone away.
 export function usePanelNavigationGuard() {
   const active = useRef(false);
   useLayoutEffect(() => {

@@ -1,5 +1,3 @@
-//! The live SSH prompt queue and its decision cards. A journal marker identifies
-//! the owner for dispatch; only the live card registration can authorize a reply.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -66,10 +64,6 @@ impl Card {
 }
 
 impl Application {
-    /// Opt in to SSH tools. Populate the returned service's host registry with
-    /// configured host limits, then contribute `omgui_remote::tools` to the
-    /// desired sessions. This does not expose a new endpoint or enable tools
-    /// for sessions automatically; all contributed tools share one prompt queue.
     pub fn configure_ssh(&self, audit: Audit, config: RemoteServiceConfig, netd: Option<(omgui_p2p::NetdSlot, omgui_trust::NodeIdentity)>) -> Arc<RemoteService> {
         let prompts = &self.0.host_prompts;
         prompts.service.get_or_init(|| Arc::new(match netd {
@@ -82,8 +76,6 @@ impl Application {
 
     pub fn subscribe_host_prompts(&self) -> watch::Receiver<u64> { self.0.host_prompts.queue.subscribe() }
 
-    /// Start routing SSH approvals on the current Tokio runtime. Call before
-    /// serving SSH tools; binding a native session also starts the observer.
     pub fn start_host_prompts(&self) {
         self.0.host_prompts.task.get_or_init(|| {
             let weak = Arc::downgrade(&self.0);
@@ -98,8 +90,6 @@ impl Application {
         });
     }
 
-    /// Operator action for a live queue entry. A host-key prompt is connection-
-    /// scoped, not session-scoped, so only an explicit operator reply can trust it.
     pub async fn answer_host_prompt(&self, prompt: u64, value: &str) -> Result<()> {
         let prompts = &self.0.host_prompts;
         match value {
@@ -107,7 +97,6 @@ impl Application {
             _ => {}
         }
         let (session, binding, writer, decision) = prompts.target(prompt).or_else(|| {
-            // The operator may have observed the queue before its journal card.
             self.sync_host_prompts();
             prompts.target(prompt)
         }).ok_or_else(unavailable)?;
@@ -158,7 +147,6 @@ impl Application {
         if !matching_marker || !card.binding.upgrade().is_some_and(|registered| Arc::ptr_eq(&registered, binding)) {
             return Some(Err(unavailable()));
         }
-        // Never grant remote execution or mutation merely because nobody replied.
         let approval = match (reply.by.as_str(), reply.values.as_slice()) {
             (by, [value]) if by != TIMEOUT_BY => Approval::from_answer(value, reply.reason.clone()),
             _ => None,

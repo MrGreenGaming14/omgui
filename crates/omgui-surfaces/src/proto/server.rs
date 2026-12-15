@@ -108,9 +108,6 @@ impl Session {
                 frame = frames.recv() => match frame {
                     Ok(frame) => {
                         if !encodings.contains(&frame.encoding) {
-                            // The feed is shared and subscribed before this viewer's negotiation, so a
-                            // frame encoded for another viewer can still be queued; skip it while the
-                            // surface's current stream is one this viewer decodes.
                             if surface.stream().is_some_and(|s| encodings.contains(&s.encoding)) {
                                 continue;
                             }

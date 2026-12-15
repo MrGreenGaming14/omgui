@@ -292,7 +292,6 @@ test('Surfaces open and close only on a user gesture and reject local paths, sch
   const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
   const uri = 'surface://browser/1';
 
-  // Reads, pictures and input follow the pointer, which is not a user activation.
   await api.surfacesSnapshot('local-session', null, 0);
   await api.surfacesFrame(null, uri, 3, 1_000);
   await api.surfacesInput('local-session', uri, {kind: 'mouseMove', x: 4, y: 5});

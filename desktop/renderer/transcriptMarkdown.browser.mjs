@@ -1,4 +1,3 @@
-// Run from desktop (with the native addon installed): xvfb-run -a node renderer/transcriptMarkdown.browser.mjs
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {copyFile, mkdtemp, rm} from 'node:fs/promises';
@@ -68,8 +67,6 @@ if (process.versions.electron) {
           return [pixels[offset + 2], pixels[offset + 1], pixels[offset]];
         };
         const at = (x, y) => pixelAt(Math.floor(x * scaleX), Math.floor(y * scaleY));
-        // Find the rendered pixel closest to the full-coverage ink. This
-        // excludes antialiasing fringes and still measures the screen paint.
         const ink = ({x, y, right, bottom}, css) => {
           const target = css.match(/\d+/g).slice(0, 3).map(Number);
           let best = Infinity;

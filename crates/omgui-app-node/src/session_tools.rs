@@ -1,8 +1,3 @@
-//! Project tool settings, MCP servers and remote tools for a native session launch.
-//!
-//! Everything here comes from the workspace the Tools tile already drives: one MCP registry,
-//! one audited SSH service and the same host prompt queue. A launch only receives what its
-//! harness declares it can consume, and the project's disabled names are applied first.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,8 +11,6 @@ use omgui_util::error::{Errc, Error, Result};
 use crate::runtime::{Lease, blocking};
 use crate::tools::SessionToolsLaunch;
 
-/// Give freshly started servers a moment to report their tools. A server that is slow, stopped
-/// or retrying doesn't hold the launch longer than this; the session simply starts without it.
 async fn await_ready(manager: &omgui_mcp::Manager) {
     let waits = manager.specs().into_iter().filter(|spec| spec.enabled).filter_map(|spec| manager.watch(&spec.name))
         .map(|mut status| async move {
@@ -28,19 +21,15 @@ async fn await_ready(manager: &omgui_mcp::Manager) {
     futures::future::join_all(waits).await;
 }
 
-/// The project filter for MCP tool names. Applying it to in-process host tools keeps a
-/// disabled server tool unreachable even if its server is still running.
 fn filter(settings: &ProjectTools) -> Arc<omgui_mcp::Filter> {
     let settings = settings.clone();
     Arc::new(move |server: &str, tool: &str| settings.mcp_tool_enabled(server, tool))
 }
 
-/// Drop contributed tools the project disabled by their harness-facing name.
 fn retain_allowed(tools: &mut Vec<ToolSpec>, disabled: &[String]) {
     tools.retain(|tool| !disabled.contains(&tool.name));
 }
 
-/// Scope execution to the bound local session and the same project policy that built its tool list.
 struct ToolScope {
     app: Application,
     session: String,
@@ -90,13 +79,7 @@ fn scope_tools(tools: &mut [ToolSpec], scope: Arc<ToolScope>) {
     }
 }
 
-/// Apply the project's tool settings and the workspace's shared servers to one launch.
-/// Harnesses that take host tools get the filtered servers and remote tools in process.
-/// MCP-only harnesses get one session-scoped localhost endpoint holding the same workspace
-/// tools, so a stored server starts once and a project-disabled tool is never offered.
-/// Remote calls still pass the host's limits and the application's single approval prompt.
 pub(crate) async fn contribute(lease: &Lease, app: &Application, harness: &str, config: &mut SessionConfig) -> Option<SessionToolsLaunch> {
-    // OpenCode's daemon registers MCP servers per directory, not per session.
     if config.delegated_access.is_some() || harness == "opencode" || app.binding(&config.session_id).is_some() { return None; }
     let capabilities = app.adapter(harness)?.capabilities();
     if !capabilities.mcp_servers && !capabilities.host_tools { return None; }
@@ -105,7 +88,6 @@ pub(crate) async fn contribute(lease: &Lease, app: &Application, harness: &str, 
     let runtime = lease.tools();
     let data_dir = lease.data_dir().to_path_buf();
 
-    // Fail closed: without the project's settings no MCP server, host tool or remote tool is granted.
     let saved = blocking({
         let data_dir = data_dir.clone();
         move || ConfigStore::in_dir(&data_dir).load()
@@ -136,8 +118,6 @@ pub(crate) async fn contribute(lease: &Lease, app: &Application, harness: &str, 
             None
         }
     };
-    // An unchanged config is already resolved in the shared service, so a new session does not
-    // run `ssh -G` for every host again. Edits refresh through the Tools remote-host paths.
     if service.is_some() {
         let refresh = blocking({
             let runtime = Arc::clone(&runtime);
@@ -181,13 +161,11 @@ pub(crate) async fn contribute(lease: &Lease, app: &Application, harness: &str, 
         app: app.clone(), session: config.session_id.clone(), harness: harness.to_owned(), project: config.project.clone(), policy: settings,
     }));
     if capabilities.host_tools {
-        // Use host tools even for adapters that also accept MCP; the app can enforce the project filter.
         config.host_tools.extend(tools);
         retain_allowed(&mut config.host_tools, &config.disabled_tools);
         return None;
     }
 
-    // Proxy the filtered workspace tools, never forward raw stdio specs that would start another server.
     if tools.is_empty() { return None; }
     match runtime.session_tools_spec(app, &config.session_id, tools).await {
         Ok((spec, pending)) => {

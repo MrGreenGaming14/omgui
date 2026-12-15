@@ -190,8 +190,6 @@ function Canvas({run, savedLayout, position, place, selected, choose, camera, se
       const base = pending?.camera ?? committed.current;
       const next = zoomAround(base, Math.exp(Math.max(-1, Math.min(1, -delta / 480))),
         minZoom, event.clientX - bounds.left, event.clientY - bounds.top);
-      // Chromium delivers trackpad pinch as control-wheel. Consume it at the
-      // zoom limit too so it doesn't start zooming the whole application.
       if (event.ctrlKey || next !== base) event.preventDefault();
       if (next === base) return;
       if (pending) pending.camera = next;
@@ -271,13 +269,10 @@ function Canvas({run, savedLayout, position, place, selected, choose, camera, se
     const pointer = {id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0,
       camera: committed.current, moved: false, painted: false};
     if (at !== undefined) {
-      // Capture on the button so a stationary pointer press still activates
-      // and focuses it normally.
       const capture = (event.target as Element).closest<HTMLButtonElement>('button[data-jam-index]')!;
       capture.setPointerCapture(event.pointerId);
       grab.current = {...pointer, capture, kind: 'node', node: run.nodes[at].id, origin: layout.nodes[at]};
     } else {
-      // The middle button starts Chromium's autoscroll if not handled.
       if (event.button === 1) event.preventDefault();
       const capture = event.currentTarget;
       capture.focus({preventScroll: true});
@@ -459,8 +454,6 @@ function RunGraph({run: snapshot, act}: {run: DetailedJamRun; act: (action: JamA
   const narrow = width > 0 && width < PANEL_BREAKPOINT;
   const [mode, setMode] = useState<Mode>();
   const [showHistory, setShowHistory] = useState(false);
-  // The declared node already shows its latest visit. Extra @N rows and
-  // removed definitions are history, but never hide a failure or active work.
   const compact = useMemo(() => snapshot.nodes.filter(node =>
     node.state !== 'done' || (node.definition !== null && !/@\d+$/.test(node.id))
   ), [snapshot.nodes]);
@@ -493,8 +486,6 @@ function RunGraph({run: snapshot, act}: {run: DetailedJamRun; act: (action: JamA
   function saveLayout(change: LayoutAction) {
     setLayoutError(undefined);
     setPending(queue => [...queue, change]);
-    // Serialize journal writes and keep both the active and queued changes
-    // visible until the corresponding action has refreshed the snapshot.
     writes.current = writes.current.then(async () => {
       try {
         await act(change);

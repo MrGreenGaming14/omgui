@@ -71,7 +71,6 @@ fn read_installed(path: &Path, config: &Path, cwd: &Path, out: &mut Listing) {
     }
 }
 
-/// The settings file that records `enabledPlugins` for one installed copy.
 fn settings_path(config: &Path, install: &Install) -> PathBuf {
     match (install.scope.as_deref(), &install.project_path) {
         (Some("project"), Some(project)) => project.join(".claude").join("settings.json"),
@@ -80,7 +79,6 @@ fn settings_path(config: &Path, install: &Install) -> PathBuf {
     }
 }
 
-/// `enabledPlugins` decides whether an installed copy is on; only an absent file or key means on.
 fn enabled(settings: &Path, id: &str) -> Option<bool> {
     match read_json::<Value>(settings) {
         Ok(None) => Some(true),
@@ -97,7 +95,6 @@ fn enabled(settings: &Path, id: &str) -> Option<bool> {
     }
 }
 
-/// `enabledPlugins[id]` for one scope, read through the same settings files `list` uses.
 pub(super) fn scope_enabled(scope: &str, cwd: &Path, config: Option<&Path>, id: &str) -> Option<bool> {
     let path = match scope {
         "project" => cwd.join(".claude").join("settings.json"),
@@ -146,7 +143,6 @@ fn visible(install: &Install, cwd: &Path, git: Option<&Path>) -> bool {
     }
 }
 
-/// Nearest ancestor that is a git work tree: `.git` is a repository directory (has `HEAD`) or a worktree/submodule `gitdir:` file. An empty `.git` directory is not a repository.
 fn git_root(path: &Path) -> Option<&Path> {
     path.ancestors().find(|dir| {
         let git = dir.join(".git");

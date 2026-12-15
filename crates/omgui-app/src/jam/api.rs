@@ -30,7 +30,6 @@ impl Application {
         self.jam_operation(caller, Op::Done(args))
     }
 
-    /// Applies a user-reviewed graph and returns its durable run ID.
     pub fn apply_jam_graph(&self, root: &str, run: Option<&str>, source: &str, paused: bool, reviewed: Option<&[String]>) -> Result<String, String> {
         self.start_orchestration();
         self.try_orchestration(|runtime| {

@@ -17,7 +17,6 @@ use tokio::io::AsyncWriteExt;
 pub(crate) const MANIFEST_FILE: &str = "staged.json";
 const SIGNATURE_LIMIT: u64 = 64 * 1024;
 const ATTESTATION_LIMIT: u64 = 1024 * 1024;
-/// Release asset beside `<artifact>` holding its Sigstore build attestation bundle.
 pub(crate) const ATTESTATION_SUFFIX: &str = ".sigstore.json";
 const MAX_ARTIFACT_SIZE: u64 = 1024 * 1024 * 1024;
 
@@ -35,7 +34,6 @@ pub(crate) struct StagedManifest {
     pub signature_name: Option<String>,
     #[serde(default)]
     pub attestation_name: Option<String>,
-    /// How the artifact was packed; staged before this was recorded it is inferred.
     #[serde(default)]
     pub format: Option<ArchiveFormat>,
 }
@@ -55,7 +53,6 @@ impl Staged {
         self.dir.join("artifact").join(name)
     }
 
-    /// The archive whose digest and signature the proof covers.
     pub(crate) fn artifact(&self) -> PathBuf {
         self.artifact_file(&self.manifest.artifact_name)
     }
@@ -232,14 +229,11 @@ fn single_name(name: &str) -> Result<()> {
     }
 }
 
-/// How a staged artifact proved where it came from.
 pub(crate) enum Proof {
     Attested,
     Signed,
 }
 
-/// Checks the staged artifact against its build attestation (by one of `attesters`) or its
-/// signature (by one of `trusted` keys). `NotFound` when it carries neither proof.
 pub(crate) fn verify_proof(staged: &Staged, trusted: &[VerifyingKey], attesters: &[Attester]) -> Result<Proof> {
     let artifact = staged.artifact_file(&staged.manifest.artifact_name);
     let unsigned = || Error::new(Errc::NotFound, format!("signature check failed: {} has no signature or build attestation", artifact.display()));
@@ -281,11 +275,6 @@ fn verify_signature(text: &[u8], digest: &[u8; 32], trusted: &[VerifyingKey], ar
     }
 }
 
-/// Checks that the unpacked payload still holds exactly the archive the proof covers: every
-/// entry, its bytes, executable bit and link target. The archive digest alone cannot see a
-/// payload file changed after unpacking, so restoration refuses a payload that differs
-/// rather than following a build whose running files are no longer the verified ones.
-/// The archive is streamed, never extracted a second time.
 pub(crate) fn verify_payload(staged: &Staged) -> Result<()> {
     let format = staged.format()?;
     let payload = staged.payload();

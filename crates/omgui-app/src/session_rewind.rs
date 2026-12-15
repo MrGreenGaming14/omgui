@@ -63,7 +63,6 @@ impl Application {
             None => {
                 let config = SessionConfig { session_id: id.to_owned(), ..config.unwrap_or_default() };
                 let config = self.session_config(harness, config, Some(&dom));
-                // Reconnect and shutdown of the temporary native process must not mutate the transcript.
                 let sink: Arc<dyn PatchSink> = Arc::new(MemorySink::from_dom(dom.clone()));
                 let adapter = reg.adapter.as_ref();
                 let source = &dom;
@@ -109,7 +108,6 @@ impl Application {
         let _lane = slot.lane.read().await;
         let (running, live) = self.running_journal(id, &slot)?;
         crate::session::check_binding(&running, expected)?;
-        // Unlike ordinary prompts, recovered prompts are wrapped before rename detection and hooks.
         let plan = self.check_send_plan(running.as_ref(), &live, matches!(input, RecoveredInput::Shell { .. }))?;
         if plan && let RecoveredInput::Prompt(prompt) = &mut input { prompt.text = plan::wrap_prompt(&prompt.text); }
         let policy = self.turn_policy(id, &running);

@@ -46,7 +46,6 @@ test('sessionActivityRequests validates channels, arity, IDs, questions, and exe
   assert.deepEqual(sessionActivityRequests.harnessesSetDefault.parse(['claude-code']), ['claude-code']);
   assert.deepEqual(sessionActivityRequests.harnessesChooseExecutable.parse(['omp']), ['omp']);
   assert.deepEqual(sessionActivityRequests.harnessesResetExecutable.parse(['omp']), ['omp']);
-  // The renderer can't hand the host a program path.
   assert.throws(() => sessionActivityRequests.harnessesChooseExecutable.parse(['omp', '/tmp/evil']));
 
   assert.throws(() => sessionActivityRequests.sessionActivity.parse([sessionId, 1]));

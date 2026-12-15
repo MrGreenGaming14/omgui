@@ -66,8 +66,6 @@ impl OmpAdapterConfig {
         opts.host_tools = session.host_tools.clone();
         opts.ctx = CallCtx { session_id: session.session_id.clone(), ..Default::default() };
         if session.app_plan {
-            // Plan mode is enforced by the process, not by prompt text: the launch flags are the
-            // policy and the startup roster check proves the installed OMP applied it.
             opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
             opts.host_tools.clear();
         }
@@ -100,11 +98,8 @@ impl OmpAdapterConfig {
             arg("--session-dir", dir.into());
         }
         if session.app_plan || session.sandbox_only {
-            // The sandbox runner pre-approves a worker's own tool calls and refuses everything
-            // else; a plan launch asks for everything and never inherits yolo.
             arg("--approval-mode", "always-ask".into());
         } else if session.delegated_access == Some(AccessLevel::Full) {
-            // The board and lead granted Full. OMP still honors per-tool policies in yolo.
             arg("--approval-mode", "yolo".into());
         } else if let Some(mode) = self.ordinary_approval(session) {
             arg("--approval-mode", mode.into());
@@ -116,17 +111,11 @@ impl OmpAdapterConfig {
             arg("--resume", file.into());
         }
         if session.sandbox_only {
-            // The worker harness runs on this host, so it must not reach any host tool source:
-            // no native tools, extensions, LSP, skills, rules, project context or memory. Its
-            // only tools are the host tools the app registers explicitly below.
             opts.args.extend(SANDBOX_FLAGS.map(OsString::from));
         } else if session.delegated_access == Some(AccessLevel::ReadOnly) {
             opts.args.extend(["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
         } else if !session.app_plan && !session.disabled_tools.is_empty() {
-            // A plan launch selects its own read roster after the help probe; never widen it with
-            // the ordinary default tool set.
             opts.args.push(tools_arg(&enabled_builtins(&session.disabled_tools)));
-            // Removing the visible tool alone still permits automatic diagnostics.
             if tool_disabled(&session.disabled_tools, "lsp") { opts.args.push("--no-lsp".into()); }
         }
         if let Some(effort) = &session.effort {
@@ -166,8 +155,6 @@ impl OmpAdapterConfig {
             options.args.extend(["--plugin-dir".into(), plugin.path().as_os_str().to_os_string()]);
         }
         if session.mcp_servers.iter().any(|server| server.name == "loa") {
-            // OMGUI binds a delegation to the exact running tool call and its typed input. OMP's
-            // command and eval presentations journal only the outer bash/eval call (#852).
             let direct_tools = plugin.path().join("direct-tools.yml");
             omgui_util::fs::write_atomic(&direct_tools, br#"{"tools":{"commands":false},"mcp":{"evalNamespaces":false}}"#, Some(0o600))?;
             options.args.extend(["--config".into(), direct_tools.into_os_string()]);
@@ -189,8 +176,6 @@ impl OmpAdapterConfig {
             }
         }
 
-        // OMP loads PI_CONFIG_FILES in order, before --config. The generated
-        // default must precede any user overlays, not replace them.
         const KEY: &str = "PI_CONFIG_FILES";
         let path = write_state_file(&self.state_dir, "goal-continuation.yml", GOAL_CONTINUATION)?;
         let Ok(mut files) = std::env::join_paths([std::path::absolute(path)?]) else { return Ok(()) };
@@ -214,15 +199,10 @@ impl OmpAdapterConfig {
 
 const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob", "find", "eval", "task", "wait", "todo", "ask", "web_search", "lsp", "ast_edit", "debug"];
 const READ_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
-/// The built-ins an app-enforced plan session may keep. `find` is excluded: installed OMP needs
-/// its native judge model for it and refuses a session whose only tools include it, so asking for
-/// it would make every Plan launch fail closed.
 const PLAN_READ_TOOLS: &[&str] = &["read", "grep", "glob"];
-/// Every source of host-side tools and startup configuration a sandbox-only worker must not load.
 const SANDBOX_FLAGS: [&str; 8] = ["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"];
 const ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-// OMP does not alias built-ins; its native task tool is the only wire spelling.
 const NATIVE_SUBAGENT_ROUTING: &str = "For ordinary subagent work, use OMP's built-in `task` tool when available. \
     Use LOA `delegate` only for an explicitly requested separate CLI session or another harness, \
     not as a fallback when native subagents are unavailable.";
@@ -255,8 +235,6 @@ fn drop_unavailable_tools(opts: &mut SpawnOptions, stderr: &str) -> bool {
     true
 }
 
-/// Host tools are exec-tier to OMP; grant only app-verified reads that
-/// don't shadow an operator policy or a default built-in.
 fn host_approvals(tools: &[ToolSpec], inherited: Option<&serde_json::Map<String, Json>>) -> serde_json::Map<String, Json> {
     tools.iter().filter_map(|tool| {
         let name = tool.name.as_str();
@@ -282,9 +260,6 @@ fn no_tools_help(help: &str) -> Option<String> {
     Some(flag_help(help, "--no-tools")?.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// Whether this installed OMP can launch a sandbox-only session. `--no-tools` must promise that it
-/// loads no MCP, extensions or custom tools, every disabling flag must exist, and the session must
-/// be able to force ask-before-run so no unknown tool executes unattended.
 fn sandbox_support(help: &str) -> bool {
     let strict_no_tools = no_tools_help(help).is_some_and(|description| {
         ["load no MCP", "extensions", "custom tools"].iter().all(|word| description.contains(word))
@@ -294,27 +269,22 @@ fn sandbox_support(help: &str) -> bool {
     strict_no_tools && flags && approval
 }
 
-/// The sandbox-only launch overlay: no extension roots, no project MCP startup, and no tool that
-/// isn't an explicitly registered host tool.
 fn sandbox_policy(host_tools: &[ToolSpec]) -> Json {
     let approvals: serde_json::Map<String, Json> =
         host_tools.iter().map(|tool| (tool.name.clone(), json!("allow"))).collect();
     json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}})
 }
 
-/// The first active tool in OMP's reported roster that isn't an explicitly registered host tool.
 fn unexpected_tool<'a>(dumped: &'a [Json], host_tools: &[ToolSpec]) -> Option<&'a str> {
     let registered: BTreeSet<&str> = host_tools.iter().map(|tool| tool.name.as_str()).collect();
     dumped.iter().filter_map(|tool| tool.get("name").and_then(Json::as_str))
         .find(|name| !registered.contains(name))
 }
 
-/// The built-in tools an app-enforced plan launch may keep: read-only investigation only.
 fn plan_read_tools(disabled: &[String]) -> Vec<&'static str> {
     PLAN_READ_TOOLS.iter().copied().filter(|name| !disabled.iter().any(|off| off.as_str() == *name)).collect()
 }
 
-/// The first reported tool outside the verified plan roster, or an unnamed entry.
 fn unexpected_roster_tool(dumped: &[Json], permitted: &[&str]) -> Option<String> {
     for tool in dumped {
         match tool.get("name").and_then(Json::as_str) {
@@ -348,7 +318,6 @@ fn delegation_support(help: &str, no_tools: Option<&str>) -> u8 {
 }
 
 fn same_effective_policy(source: &Json, target: &Json) -> bool {
-    // Compare effective values, not config-list provenance or unrelated preferences.
     const KEYS: &[&str] = &[
         "tools.approval", "tools.approvalMode", "tools.restrictedFolders", "tools.commands",
         "toolInterceptor.enabled", "toolInterceptor.rules", "workspace.additionalDirectories",
@@ -383,9 +352,6 @@ fn config_value<'a>(config: &'a Json, key: &str) -> Result<&'a Json> {
 }
 
 fn delegated_mode(access: AccessLevel, native: &str, app: Option<&str>) -> Result<&'static str> {
-    // Ask-and-remember can auto-approve writes from the persistent approval
-    // cache, yet ordinary always-ask would stop asking about file reads.
-    // OMP has no mode that intersects these two behaviors.
     if [Some(native), app].contains(&Some("always-ask-cached")) {
         return fail(Errc::Unsupported, "OMP can't cap cached approvals for this delegation; choose Always Ask or Write instead");
     }
@@ -406,25 +372,14 @@ fn writable_policy(config: &Json, access: AccessLevel, session: &SessionConfig) 
     let patterns = config_value(config, "bash.patterns")?.as_array()
         .ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't report Bash approval patterns"))?;
     if patterns.iter().any(|rule| is_allow(&rule["approval"])) {
-        // A matching Bash allow outranks the approval mode and user `prompt`
-        // policies. OMP selects the first eligible rule using its shell AST;
-        // inserting a catch-all prompt could mask a later deny, and nonempty
-        // overlays prepend rather than replacing the native rules.
         return fail(Errc::Unsupported, "OMP can't cap Bash allow patterns without changing ordered restrictions; remove the allow rules to delegate Ask or Edits access");
     }
     let mut approvals = host_approvals(&session.host_tools, Some(inherited));
-    // Mask only inherited grants. Don't replace deny or prompt (including
-    // rules for tools not known to this GUI) or enable otherwise-disabled tools.
     approvals.extend(inherited.iter().filter(|(_, value)| is_allow(value)).map(|(name, _)| (name.clone(), Json::Null)));
-    // Stock --tools can force-include session-managed tools. Keep explicit
-    // exclusions blocked even if OMP adds one of them to the roster.
     approvals.extend(session.disabled_tools.iter().map(|name| (name.clone(), json!("deny"))));
     if tool_disabled(&session.disabled_tools, "task") {
         approvals.insert("task".into(), json!("deny"));
     }
-    // --no-extensions still allows explicitly configured extension roots.
-    // Suppress those roots and project MCP startup, not native tools or
-    // operator-installed MCP; these sources can execute before an approval.
     Ok((mode, json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}})))
 }
 
@@ -436,7 +391,6 @@ fn is_allow(value: &Json) -> bool {
 struct ProbeFailure {
     stage: &'static str,
     status: Option<i32>,
-    // Retain the diagnostic without putting subprocess output in user-facing errors.
     #[allow(dead_code)]
     stderr: String,
 }
@@ -476,8 +430,6 @@ async fn access_probe(mut command: tokio::process::Command, stage: &'static str,
 
 fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<tempfile::NamedTempFile> {
     std::fs::create_dir_all(dir)?;
-    // OMP watches --config files, so a reopened session must not replace
-    // the policy file of an earlier one that is still shutting down.
     let mut file = tempfile::Builder::new().prefix("delegated-").suffix(".yml").tempfile_in(dir)?;
     file.write_all(policy.to_string().as_bytes())?;
     options.args.extend(["--config".into(), file.path().into()]);
@@ -498,28 +450,18 @@ fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A per-server omp MCP timeout above `task_wait`'s 25-minute cap plus omp's 30 s argument margin. The
-/// `OMP_MCP_TIMEOUT_MS` environment variable overrides every per-server timeout when it is set.
 const MCP_TIMEOUT_MS: u64 = 1_560_000;
 
-/// A per-launch omp plugin directory (`--plugin-dir`) holding the session's MCP servers and LSP route.
-/// `set_host_tools` registers tools in the root RPC session only, so native `task` subagents reach these MCP tools through
-/// omp's proxies. Dropping it removes the bearer token from disk with the session or a failed launch.
-///
-/// omp names a plugin's MCP tools `mcp__<plugin>_<server>_<tool>` and hashes names over 64 characters, so the
-/// directory name stays short: `omgui-<8 hex>`.
 struct PluginDir { root: PathBuf }
 
 impl PluginDir {
     fn create(state_dir: &Path, servers: &[McpServerSpec]) -> Result<Self> {
         let parent = std::path::absolute(state_dir)?.join("mcp");
         let mut builder = std::fs::DirBuilder::new();
-        // Windows: the app's per-user state directory inherits a user-only ACL, so the token stays private.
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.recursive(true).create(&parent)?;
         builder.recursive(false);
-        // The leaf is created exclusively, so a name another launch already holds is never shared or removed.
         let root = loop {
             let root = parent.join(format!("omgui-{}", omgui_util::text::random_hex(4)));
             match builder.create(&root) {
@@ -528,7 +470,6 @@ impl PluginDir {
                 Err(error) => return Err(error.into()),
             }
         };
-        // Own the directory before writing the token, so a failed write still removes it.
         let dir = Self { root };
         if servers.is_empty() { return Ok(dir); }
         let mut entries = serde_json::Map::new();
@@ -553,9 +494,6 @@ impl Drop for PluginDir {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
-/// Instance-local capability detection. `state` starts unknown and becomes ready only after a
-/// probe that reported the installed help page, so a failed probe leaves the next launch free
-/// to retry.
 #[derive(Debug, Default)]
 struct CapabilityProbe {
     lock: tokio::sync::Mutex<()>,
@@ -579,9 +517,6 @@ fn help_facts(help: &str) -> HelpFacts {
     }
 }
 
-/// OMP's availability help protocol is separate from launch and delegation capability probes.
-/// Concurrent probes share one process; completed or cancelled probes release the key so later
-/// probes refresh and failed probes retry.
 static OMP_HELP_PROBES: LazyLock<ProbeFlights<PathBuf, Result<HelpFacts, ProbeFailure>>> = LazyLock::new(ProbeFlights::default);
 
 #[derive(Clone, Debug)]
@@ -603,8 +538,6 @@ impl OmpAdapter {
         Self { config, delegation_support: Arc::default(), plugin_dirs: Arc::default(), probe: Arc::default() }
     }
 
-    /// Probe the installed executable and record the capability facts that depend on its help
-    /// page. Explicit `availability()` and the lazy launch hook share this result.
     async fn detect(&self) -> Availability {
         let availability = Availability::probe(&self.config.executable, &["--version"]).await;
         if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
@@ -618,7 +551,6 @@ impl OmpAdapter {
             }).await {
                 Ok(facts) => facts,
                 Err(failure) => {
-                    // Preserve verified support; the next launch retries detection.
                     self.probe.state.store(PROBE_FAILED, Ordering::Release);
                     return Availability {
                         status: AvailabilityStatus::Unknown,
@@ -644,9 +576,6 @@ impl OmpAdapter {
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
         if config.app_plan {
-            // Callers may contribute host tools or MCP servers before the app learns this journal
-            // is restricted; a plan process loads neither, so its only surface is the verified
-            // read roster.
             config.host_tools.clear();
             config.mcp_servers.clear();
         }
@@ -674,19 +603,15 @@ impl OmpAdapter {
                 return fail(Errc::Unsupported, "OMP can't launch a verified read-only plan session; update OMP");
             }
             let exact = no_tools_help(&help).is_some_and(|description| description.contains("only the built-in tools named in --tools"));
-            // Without exact built-in selection the verified fallback is zero native tools.
             Some(if exact { plan_read_tools(&config.disabled_tools) } else { Vec::new() })
         } else { None };
         let (mut options, mcp_plugin) = self.config.spawn_options_with_mcp(&config, resume)?;
         if let Some(tools) = &plan_tools && !tools.is_empty() {
-            // --no-tools is already present; --tools narrows it to the verified read roster.
             options.args.push(tools_arg(tools));
         }
         let policy_file = if config.app_plan {
             Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&[]))?)
         } else if config.sandbox_only {
-            // Explicit host-tool registration is the worker's whole tool surface. Everything else
-            // asks, and the sandbox runner answers that request with a denial.
             Some(add_config(&mut options, &self.config.state_dir, &sandbox_policy(&config.host_tools))?)
         } else if let Some(access) = config.delegated_access {
             if !config.mcp_servers.is_empty() {
@@ -720,7 +645,6 @@ impl OmpAdapter {
             let same_policy = if let Some(source) = relocated {
                 let mut command = probe();
                 command.current_dir(source);
-                // Scoped config may resolve differently in a worktree.
                 same_effective_policy(&effective_config(command).await?, settings.as_ref().expect("relocated settings were probed"))
             } else {
                 source.is_some()
@@ -730,8 +654,6 @@ impl OmpAdapter {
             }
             match access {
                 AccessLevel::ReadOnly => {
-                    // Without exact built-in selection or matching read policy,
-                    // keep the verified no-native-tools fallback.
                     if same_policy && exact_reads && settings.as_ref().is_some_and(Json::is_object) {
                         let reads: Vec<_> = READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)).collect();
                         if !reads.is_empty() { options.args.push(tools_arg(&reads)); }
@@ -756,8 +678,6 @@ impl OmpAdapter {
                     }
                     let settings = settings.expect("writable settings were probed");
                     let (mode, policy) = writable_policy(&settings, access, &config)?;
-                    // OMP can run project-supplied language-server launchers
-                    // before a tool call or from automatic write diagnostics.
                     options.args.extend(["--no-extensions".into(), "--no-lsp".into(), "--approval-mode".into(), mode.into()]);
                     Some(add_config(&mut options, &self.config.state_dir, &policy)?)
                 }
@@ -765,7 +685,6 @@ impl OmpAdapter {
             }
         } else { None };
         self.config.add_goal_default(&config, &mut options).await?;
-        // Never load extensions in restricted, delegated or sandbox launches.
         if !config.app_plan && !config.sandbox_only && config.delegated_access.is_none() {
             let extension = write_state_file(&self.config.state_dir, "model-refresh.ts", include_str!("model-refresh.ts"))?;
             options.args.extend(["--extension".into(), std::path::absolute(extension)?.into_os_string()]);
@@ -774,8 +693,6 @@ impl OmpAdapter {
         if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
             config.delegated_access.is_none() && !config.sandbox_only && !config.app_plan && config.disabled_tools.is_empty() {
             let probe = crate::kit::proc::session_command(&config, &self.config.executable);
-            // The launcher uses the native worker executor of this stock release.
-            // An unknown release must not be trusted to enforce its tool policy.
             if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(super::jam::compatible) {
                 let launcher = concat!(include_str!("launch-admission.ts"), "\n", include_str!("jam-launcher.ts"));
                 options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", launcher)
@@ -821,15 +738,12 @@ impl OmpAdapter {
         let state = match startup {
             Ok(state) => state,
             Err(error) => {
-                // No session reader will take over the queue; let stdout drain during graceful shutdown.
                 drop(events);
                 client.shutdown(self.config.shutdown_grace).await;
                 return Err(error);
             }
         };
         if config.sandbox_only || config.app_plan {
-            // The launch flags are the policy; the reported roster proves the installed OMP applied
-            // it. An unverifiable or wider roster fails the run before a prompt is sent.
             let Some(dumped) = state.extra.get("dumpTools").and_then(Json::as_array) else {
                 drop(events);
                 client.kill();
@@ -899,7 +813,6 @@ impl OmpAdapter {
         let mut mapper = Mapper::new(root).titled(titled || config.named);
         mapper.native_output_scope = state.session_id;
         if let Some((dom, rows)) = reopened {
-            // The new reader has not advertised anything yet; older RPC capabilities are history.
             w.set(root, COMMANDS_SINCE, dom.next_id())?;
             mapper.todos = CurrentTodos::adopt(dom);
             if let Some(rows) = rows {
@@ -945,13 +858,10 @@ impl Adapter for OmpAdapter {
     }
 
     async fn availability(&self) -> Availability {
-        // An explicit probe always refreshes after completion; concurrent probes coalesce in the
-        // shared version and help single-flights instead of spawning duplicate processes.
         self.detect().await
     }
 
     async fn picker_availability(&self) -> Availability {
-        // The composer needs only whether OMP runs; plugin and delegation facts come from help on launch.
         Availability::probe(&self.config.executable, &["--version"]).await
     }
 
@@ -960,8 +870,6 @@ impl Adapter for OmpAdapter {
         let seen = self.probe.attempts.load(Ordering::Acquire);
         let _guard = self.probe.lock.lock().await;
         if self.probe.state.load(Ordering::Acquire) == PROBE_READY { return; }
-        // A waiter wakes behind a probe that already ran; only the first caller of a launch burst
-        // probes, and the next launch retries a failed detection.
         if self.probe.attempts.load(Ordering::Acquire) != seen { return; }
         let availability = self.detect().await;
         self.probe.attempts.fetch_add(1, Ordering::Release);
@@ -1188,8 +1096,6 @@ impl Shared {
     fn feed_input(self: &Arc<Self>, input: Input) -> Result<()> {
         let replies = match &input {
             Input::Frame(Incoming::Event(Event::PromptResult { id: Some(id), .. })) => {
-                // A terminal result for this exact request proves delivery even
-                // if the ACK has not arrived. Anonymous events do not free the slot.
                 let mut pending = self.prompt_delivery.locked();
                 let delivery = pending.take_if(|delivery| delivery.id == *id);
                 let result = self.update(|mapper, w| {
@@ -1282,8 +1188,6 @@ impl Shared {
     }
 
     async fn finish(&self, message: String) -> Result<()> {
-        // Pending Bash replies have already been resolved by the RPC reader; let them
-        // publish their result before announcing that the session is closed.
         let _shell = self.shell.write().await;
         let mut pending = self.prompt_delivery.locked();
         let mut mapper = self.mapper.locked();
@@ -1321,7 +1225,6 @@ pub struct OmpSession {
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     live_voice: bool,
     approval_mode: Option<String>,
-    /// The app-enforced plan launch has no writer, delegate or native worker surface.
     plan_only: bool,
     _policy_file: Option<tempfile::NamedTempFile>,
     _mcp_plugin: Option<PluginDir>,
@@ -1418,8 +1321,6 @@ impl OmpSession {
         Ok((id.clone(), data))
     }
 
-    // OMP v19 rewinds a native user message to its parent. The NavigateTree response
-    // has no entry identity, so verify the active leaf with GetTree before confirming.
     async fn verify_navigation(client: &RpcClient, entry: &str, before: Option<Json>) -> Result<Json, NavigationError> {
         use NavigationError::{Unchanged, Unknown};
         let restoring = before.is_none();
@@ -1466,7 +1367,6 @@ impl OmpSession {
     async fn send_prompt(&self, prompt: Prompt, expected_turn: Option<NodeId>) -> Result<(), DeliveryError> {
         drop(self.shared.available_prompt_slot()?);
         let mut images = Vec::new();
-        // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
         let mut remaining_image_bytes = 20 * 1024 * 1024;
         for attachment in &prompt.attachments {
             if let Some((mime, data)) = crate::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await.map_err(DeliveryError::Rejected)? {
@@ -1475,15 +1375,11 @@ impl OmpSession {
         }
         let response = {
             let _change = self.changes.lock().await;
-            // The slot is locked through enqueueing; the reader cannot resolve
-            // the delivery until both its mapper entry and waiter are registered.
             let mut pending = self.shared.available_prompt_slot()?;
             let id = self.client.reserve_prompt_id();
             let message = prompt_message(prompt.model_text(), &prompt.editor_files.files).into_owned();
             let (reply, response) = tokio::sync::oneshot::channel();
             let sent = self.shared.update(|mapper, w| {
-                // Check again after reading attachments, under the same mapper lock
-                // as the write. OMP has no expected-turn field on the wire.
                 let state = mapper.state();
                 if expected_turn.is_some_and(|turn| mapper.turn() != Some(turn) || state != SessionState::Running) {
                     return Ok(false);
@@ -1542,7 +1438,6 @@ impl HarnessSession for OmpSession {
         let abort = {
             let mut active = self.shared.active_shell.locked();
             if let ShellState::Running(node) = *active {
-                // Enqueue while this job is still active: abort_bash has no target ID.
                 let reply = self.client.begin_request_as(self.client.reserve_id(), Command::AbortBash)?;
                 *active = ShellState::AbortRequested(node);
                 Some((node, reply))
@@ -1551,8 +1446,6 @@ impl HarnessSession for OmpSession {
             }
         };
         if let Some((node, reply)) = abort {
-            // Dropping the interrupt waiter must not drop the ACK or leave this
-            // shell permanently marked as aborting after a rejection.
             let shared = self.shared.clone();
             tokio::spawn(async move {
                 let result = reply.await;
@@ -1574,7 +1467,6 @@ impl HarnessSession for OmpSession {
         if !text.is_empty() {
             self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))?;
         }
-        // omp emits no closing event when it was already settled; give in-flight events a moment first
         let settled = self.request::<rpc::SessionState>(Command::GetState).await.is_ok_and(|s| s.is_settled.unwrap_or(!s.is_streaming));
         let stuck = settled && tokio::time::timeout(SETTLE_GRACE, self.wait_idle()).await.is_err();
         if stuck {
@@ -1734,8 +1626,6 @@ impl HarnessSession for OmpSession {
             *active = ShellState::Running(node);
             (node, reply)
         };
-        // Dropping the caller only detaches this task. The pending reply and the
-        // lease that makes session finish wait for the journal stay with it.
         let shared = self.shared.clone();
         tokio::spawn(async move {
             let _lease = lease;
@@ -1938,7 +1828,6 @@ impl HarnessSession for OmpSession {
 
     async fn shutdown(&self) -> Result<()> {
         self.client.shutdown(self.shutdown_grace).await;
-        // RPC exit is signalled before the mapper consumes the tail of the event stream.
         let mut reader = self.reader.lock().await;
         let Some(running) = reader.as_mut() else { return Ok(()) };
         let result = running.await;

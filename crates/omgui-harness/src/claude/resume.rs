@@ -48,8 +48,6 @@ pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&
         .iter()
         .filter(|node| confirmed_message(node))
         .flat_map(|node| match node.kind {
-            // Local turns repeat their opening UUID. A pending opening must
-            // not become a known native record through its parent.
             ElementKind::Turn if dom.children(node.id).any(|child| child.is_user_message() && child.str_attr(attr::ID) == node.str_attr(attr::ID)
                 && !confirmed_message(child)) => [None, None],
             ElementKind::Turn | ElementKind::Message => [node.str_attr(attr::ID), node.str_attr(UUID_ATTR)],
@@ -120,7 +118,6 @@ pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Arti
         Artifact::Subagents => PathBuf::from(id.to_string()).join("subagents"),
     };
     tokio::task::spawn_blocking(move || {
-        // Configured roots may themselves be aliases. All descendants must resolve in place.
         let projects = config_root.join("projects").canonicalize().ok()?;
         let direct = projects.join(project).join(&relative);
         if let Some(path) = artifact.resolve(direct) { return Some(path) }
@@ -145,7 +142,6 @@ async fn read_tail(path: &Path, limit: u64) -> Option<(Vec<u8>, bool)> {
     }
     let length = before.len().min(limit);
     let offset = before.len() - length;
-    // Retain the first line when the byte limit happens to fall on a line boundary.
     let start = offset.saturating_sub(1);
     file.seek(std::io::SeekFrom::Start(start)).await.ok()?;
     let mut tail = vec![0; (before.len() - start) as usize];
@@ -173,7 +169,6 @@ fn scan(tail: &[u8], clipped: bool, id: Uuid, known: &HashSet<&str>, mut resume_
     if !tail.ends_with(b"\n") {
         return audit;
     }
-    // A byte-limited read can start midway through a native record.
     let lines = if clipped {
         tail.splitn(2, |&byte| byte == b'\n').nth(1).unwrap_or_default()
     } else {
@@ -195,8 +190,6 @@ fn scan(tail: &[u8], clipped: bool, id: Uuid, known: &HashSet<&str>, mut resume_
         {
             continue;
         }
-        // Rewind leaves its discarded branch in the native JSONL. Claude's cutoff
-        // defines the history to audit, even when newer rows belong to the old branch.
         if let Some(cursor) = resume_at {
             if row["uuid"] != cursor {
                 continue;

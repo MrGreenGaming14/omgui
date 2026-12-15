@@ -64,7 +64,6 @@ pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
     which_in(program.as_ref(), std::env::var_os("PATH").as_deref(), std::env::var_os("PATHEXT").as_deref())
 }
 
-/// A POSIX `sh`: PATH first, then Git for Windows next to `git` or in its standard install folders.
 pub fn posix_sh() -> Option<PathBuf> { which("sh").or_else(git_sh) }
 
 #[cfg(windows)]
@@ -170,7 +169,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 pub fn job_tree(cmd: &mut process_wrap::tokio::CommandWrap) { tree(cmd.wrap(process_wrap::tokio::KillOnDrop)) }
 
-/// Own job object on Windows / own process group on Unix so `start_kill` ends the whole tree.
 pub fn tree(cmd: &mut process_wrap::tokio::CommandWrap) {
     #[cfg(windows)]
     cmd.wrap(process_wrap::tokio::JobObject).wrap(process_wrap::tokio::CreationFlags(windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(CREATE_NO_WINDOW)));
@@ -259,8 +257,6 @@ impl StderrTail {
         Self::spawn_filtered(r, lines, |_| true)
     }
 
-    /// Inspect complete lines before they enter the diagnostic ring. A filter
-    /// can consume sensitive protocol notices without retaining their payloads.
     pub fn spawn_filtered(
         r: impl AsyncRead + Unpin + Send + 'static, lines: usize, mut keep: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) -> Self {
@@ -278,12 +274,10 @@ impl StderrTail {
         tail
     }
 
-    /// Like `spawn`, but reads on a dedicated thread so a still-open pipe never blocks tokio runtime shutdown.
     pub fn spawn_reader(r: impl std::io::Read + Send + 'static, lines: usize) -> Self {
         let (done, closed) = tokio::sync::watch::channel(false);
         let tail = Self(Arc::default(), closed);
         let ring = tail.0.clone();
-        // The watch sender lives in the closure; if spawning fails it drops here and `closed()` resolves via the watch error.
         let _ = std::thread::Builder::new().name("stderr-tail".into()).spawn(move || {
             let (mut reader, mut line) = (std::io::BufReader::new(r), Vec::new());
             while std::io::BufRead::read_until(&mut reader, b'\n', &mut line).is_ok_and(|n| n > 0) {

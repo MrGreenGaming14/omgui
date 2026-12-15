@@ -38,7 +38,6 @@ async fn exercise(machine: &Machine, kind: SandboxKind, name: &str) {
         assert_eq!(std::fs::read(workspace.path().join("new.txt")).unwrap(), b"new in guest\n");
         Ok::<_, Error>(())
     }).await;
-    // Tear down without a guest Shutdown request, as happens on a cancelled run.
     sandbox.stop().await.expect("provider teardown");
     assert!(!Path::new("/proc").join(pid.to_string()).exists(), "provider process {pid} was not reaped");
     if let Some(scratch) = scratch { assert!(!scratch.exists(), "guest scratch directory survived teardown: {}", scratch.display()); }

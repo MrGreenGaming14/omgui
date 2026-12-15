@@ -16,8 +16,6 @@ function scrollDelta(start: number, end: number, near: number, far: number) {
 }
 
 function revealMatch(range: Range, scroller: HTMLElement, view: Window) {
-  // A hit can be in a wrapped bubble, a horizontally scrolling code block,
-  // or a scrolling output preview. Reveal the text, not the containing row.
   const start = range.commonAncestorContainer;
   let bounds = range.getBoundingClientRect();
   for (let box = start.nodeType === Node.ELEMENT_NODE ? start as Element : start.parentElement; box; box = box.parentElement) {
@@ -84,7 +82,6 @@ export function useConversationFind(enabled: boolean, detached: boolean,
     restore?.focus({preventScroll: true});
   }
 
-  // Docking moves the stable chat portal to a different document.
   useEffect(() => {
     if (!enabled) return;
     const doc = scroll.current?.ownerDocument;

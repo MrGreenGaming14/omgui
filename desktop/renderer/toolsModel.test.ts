@@ -97,7 +97,6 @@ test('plugin filters use row metadata, inspected components and the shared searc
   assert.deepEqual(search({...NO_FILTERS, component: 'lsp'}).rows, []);
   assert.deepEqual(search(NO_FILTERS, 'acme').rows, [plugin]);
   assert.deepEqual(search(NO_FILTERS, 'unrelated').rows, []);
-  // A row read from an unfiltered listing answers the component filter from details loaded later.
   const uninspected = {...plugin, details: null};
   const skills = {...NO_FILTERS, component: 'skill'};
   const read = {[detailKey('omp', plugin)]: {value: inspected}};

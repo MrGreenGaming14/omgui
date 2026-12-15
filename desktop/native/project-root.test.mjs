@@ -7,8 +7,6 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
-// Exercise the real native registry + journal with the existing offline adapter fixture.
-// Isolate both identity and adapter lookup from the developer's profile.
 test('project launches and tool roots stay tied to a canonical cwd across folder loss, restart and repair', {
   skip: process.platform !== 'linux',
 }, async t => {
@@ -23,8 +21,6 @@ test('project launches and tool roots stay tied to a canonical cwd across folder
   const data = join(root, 'station', 'profile');
   const foreign = join(root, 'foreign');
   const exec = promisify(execFile);
-  // Shutdown is final for a profile in one process. Reopen the same on-disk
-  // registry and journals in a new Node process for each restart.
   const run = async (profile, source, ...args) => {
     const {stdout} = await exec(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';

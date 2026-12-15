@@ -148,7 +148,6 @@ fn run_store_invalidates_visible_writes_even_when_directory_sync_fails() {
     let mut run = run(graph("top", vec![agent("review", "Review", &["ok"])], vec![]), vec![], 1);
     store.save("lead", &run).unwrap();
     let run_dir = dir.path().join("lead/run");
-    // Permit rename but deny opening the directory for sync (unless privileged).
     std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
     let can_sync = std::fs::File::open(&run_dir).is_ok();
     let mut changes = store.changes();

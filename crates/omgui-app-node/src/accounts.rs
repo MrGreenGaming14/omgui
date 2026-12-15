@@ -525,7 +525,6 @@ pub(crate) async fn accounts_login(
                 "A sign in is already running for this provider.",
             ));
         }
-        // Evict older finished sessions while preserving active ones.
         let mut finished: Vec<(String, u64)> = logins
             .iter()
             .filter(|(_, s)| {
@@ -742,7 +741,6 @@ pub(crate) async fn accounts_sign_out(
         .map_err(|e| operation_error("Serialize sign-out result", e))
 }
 
-/// Exercise file-backed screens without resolving paths through the installed omp.
 #[cfg(test)]
 pub(crate) async fn with_model_files(run: impl AsyncFnOnce(&str)) {
     use omgui_settings::models::files::OmpFiles;
@@ -778,7 +776,6 @@ mod tests {
     #[tokio::test]
     async fn stale_provider_fails_login_and_cannot_be_used_for_sign_out() {
         with_model_files(async |dir| {
-            // A provider can still be displayed after its harness becomes unavailable.
             let harness = "removed";
             let provider = "example";
             workspace_accounts(Path::new(dir)).providers.locked().push(ProviderEntry {
@@ -875,7 +872,6 @@ mod tests {
         assert_eq!(state.phase, LoginPhase::Starting);
         assert!(state.is_running());
 
-        // Prompts before Browser phase are ignored just like signin.rs.
         assert!(!state.apply(LoginUpdate::Prompt {
             message: "Early".into(),
             placeholder: None,
@@ -912,7 +908,6 @@ mod tests {
         assert!(state.submit_input());
         assert_eq!(state.prompt, None);
 
-        // Unsafe URLs are stripped rather than forwarded.
         assert!(state.apply(LoginUpdate::Url {
             url: "javascript:alert(1)".into(),
             launch_url: Some("file:///etc/passwd".into()),
@@ -925,7 +920,6 @@ mod tests {
         assert!(state.cancel());
         assert_eq!(state.phase, LoginPhase::Cancelled);
         assert!(!state.is_running());
-        // Updates after terminal cancellation are ignored.
         assert!(!state.apply(LoginUpdate::Succeeded {
             account: Some("alice".into()),
         }));

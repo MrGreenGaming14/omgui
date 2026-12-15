@@ -62,8 +62,6 @@ async function stream(chunks, send) {
   return snapshot;
 }
 
-// Replay omp RPC frames at the process boundary. The adapter, journal, IPC,
-// transcript polling and renderer all run as they do in the desktop app.
 async function serve() {
   if (!process.argv.includes('rpc-ui')) { console.log('omp 19.0.0'); return; }
   const emit = frame => console.log(JSON.stringify(frame));
@@ -120,8 +118,6 @@ async function serve() {
   }
 }
 
-// A DOM observer catches renderer-only tokens between RPC snapshots without
-// requiring the external polling loop to land on a frame of the animation.
 function trackMidLineReveals(streams) {
   const seen = new Set();
   window.liveToolSmokeReveals = seen;

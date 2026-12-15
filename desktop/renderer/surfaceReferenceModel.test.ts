@@ -44,7 +44,6 @@ test('canonicalWebUrl accepts http(s) without credentials and strips fragments',
   assert.equal(canonicalWebUrl('file:///etc/passwd'), undefined);
   assert.equal(canonicalWebUrl('javascript:alert(1)'), undefined);
   assert.equal(canonicalWebUrl('not a url'), undefined);
-  // The host opens scheme-less addresses the way normalize_url does.
   assert.equal(canonicalWebUrl('example.com/docs'), 'https://example.com/docs');
   assert.equal(canonicalWebUrl('localhost:3000'), 'http://localhost:3000/');
 });

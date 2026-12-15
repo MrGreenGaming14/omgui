@@ -27,7 +27,6 @@ test('next session steps forward across pinned, open projects, and recents and w
   assert.equal(sessionDestination(sections, pin.id, 'session.next'), shown.id);
   assert.equal(sessionDestination(sections, shown.id, 'session.next'), recent.id);
   assert.equal(sessionDestination(sections, recent.id, 'session.next'), pin.id);
-  // Selection null or hidden starts at the first visible session
   assert.equal(sessionDestination(sections, null, 'session.next'), pin.id);
   assert.equal(sessionDestination(sections, hidden.id, 'session.next'), pin.id);
 
@@ -49,17 +48,14 @@ test('first session follows sidebar order and skips reselecting the first row', 
   assert.equal(sessionDestination(all, null, 'session.first'), pin.id);
   assert.equal(sessionDestination(all, pin.id, 'session.first'), undefined);
 
-  // Without pins, a collapsed project is skipped for the first open one.
   const unpinned = sessionSections(groupSessions([recent, collapsed, shown], [], null), false, expanded, recent.id);
   assert.equal(sessionDestination(unpinned, recent.id, 'session.first'), shown.id);
-  // Open projects count in the order the sidebar shows them (e.g. after pinned projects sort first).
   const bothOpen = sessionSections(groupSessions([recent, collapsed, shown], [], null), false, new Map(), recent.id);
   for (const entry of bothOpen.projects) entry.open = true;
   assert.equal(sessionDestination(bothOpen, recent.id, 'session.first'), collapsed.id);
   bothOpen.projects.reverse();
   assert.equal(sessionDestination(bothOpen, recent.id, 'session.first'), shown.id);
 
-  // A search opens every project; the first match wins whether the selection is filtered out or below it.
   const terms = ['shown'];
   const filtered = sessionSections(groupSessions([recent, collapsed, shown], terms, null), true, expanded, recent.id);
   assert.equal(sessionDestination(filtered, recent.id, 'session.first'), shown.id);
@@ -76,7 +72,6 @@ test('stepProjectSession selects the first session of the next or previous non-e
   const c1 = {...baseRow, id: 'c1', project: 'Gamma'};
   const c2 = {...baseRow, id: 'c2', project: 'Gamma'};
   const groups = groupSessions([a1, a2, c1, c2], [], null);
-  // Add an empty project group in the middle
   groups.projects.set('Beta', []);
   const ordered = new Map([
     ['Alpha', groups.projects.get('Alpha')!],
@@ -88,7 +83,6 @@ test('stepProjectSession selects the first session of the next or previous non-e
   const atA2 = sessionSections(groups, false, new Map(), a2.id);
   assert.equal(stepProjectSession(atA2, a2.id, true), c1.id);
   assert.equal(stepProjectSession(atA2, a2.id, false), c1.id);
-  // Two commands in one button run still see the original rendered selection at A2.
   assert.equal(sessionDestination(atA2, c1.id, 'project.next', 'Gamma'), a1.id);
   assert.equal(sessionDestination(atA2, null, 'project.previous', null), c1.id);
 
@@ -96,17 +90,14 @@ test('stepProjectSession selects the first session of the next or previous non-e
   assert.equal(stepProjectSession(atC1, c1.id, true), a1.id);
   assert.equal(stepProjectSession(atC1, c1.id, false), a1.id);
 
-  // When no project is active, forward picks first project and backward picks last project
   const noneActive = sessionSections(groups, false, new Map(), null);
   assert.equal(stepProjectSession(noneActive, null, true), a1.id);
   assert.equal(stepProjectSession(noneActive, null, false), c1.id);
 
-  // Single non-empty project: selects first session if on another session, undefined if already on first
   const singleProject = sessionSections(groupSessions([a1, a2], [], null), false, new Map(), a2.id);
   assert.equal(stepProjectSession(singleProject, a2.id, true), a1.id);
   assert.equal(stepProjectSession(singleProject, a1.id, true), undefined);
 
-  // No project groups or only empty projects
   const onlyEmpty = sessionSections({pinned: [], projects: new Map([['Empty', []]]), recent: []}, false, new Map(), null);
   assert.equal(stepProjectSession(onlyEmpty, null, true), undefined);
   assert.equal(stepProjectSession(onlyEmpty, null, false), undefined);

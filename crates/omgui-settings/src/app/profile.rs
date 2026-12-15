@@ -16,10 +16,8 @@ mod tiles;
 
 pub use tiles::{TileInstance, next_tile_tab, parse_tile_tab, tile_tab};
 
-/// The file name of a profile's serialized state inside its directory.
 pub const PROFILE_FILE: &str = "profile.toml";
 
-/// Where a profile came from; imported profiles keep `Imported` until re-saved.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
@@ -35,7 +33,6 @@ pub enum Place {
     Composer,
     Tile,
 }
-/// Slash-based serde for `Button.file`: profile files stay portable across platforms.
 mod slash_path {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::path::{Path, PathBuf};
@@ -61,7 +58,6 @@ mod slash_path {
             .join("/")
     }
 
-    /// The same encoding for a required path.
     pub mod required {
         use serde::{Deserialize, Deserializer, Serializer};
         use std::path::PathBuf;
@@ -103,7 +99,6 @@ pub struct Bar {
     pub buttons: Vec<String>,
 }
 
-/// Whether a tile definition opens one tab (`tile.<id>`) or many (`tile.<id>#<n>`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Instances {
@@ -120,7 +115,6 @@ pub enum ParamType {
     Bool,
 }
 
-/// A per-instance parameter a tile asks for; `default` must match `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpec {
@@ -130,8 +124,6 @@ pub struct ParamSpec {
     pub default: Option<serde_json::Value>,
 }
 
-/// A scripted tile (#606): a Rhai file under `scripts/` implementing tile API `api`.
-/// Capabilities stay strings here; the host parses them against its API version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TileDef {
@@ -150,10 +142,8 @@ pub struct TileDef {
     pub capabilities: Vec<String>,
 }
 
-/// Composer bar whose actions stay visible in the chat-first workspace.
 pub const PINNED_COMPOSER_BAR: &str = "pinned";
 
-/// Where the activity bar is shown for this profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActivityBarPlacement {
@@ -166,7 +156,6 @@ pub enum ActivityBarPlacement {
     Hidden,
 }
 
-/// Per-tile presentation. `Preset` keeps the style of the workspace preset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TilePresentation {
@@ -188,7 +177,6 @@ impl TilePresentation {
     fn is_preset(&self) -> bool { *self == Self::Preset }
 }
 
-/// A saved layout, appearance and button set, serialized at `<slug>/profile.toml`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     #[serde(default = "current_version")]
@@ -214,10 +202,8 @@ pub struct Profile {
     pub activity_labels: bool,
     #[serde(default = "super::schema::yes")]
     pub compact_sessions: bool,
-    /// Ordered view and action IDs on the activity bar. An empty list hides all shortcuts.
     #[serde(default = "Profile::default_activity_pins")]
     pub activity_pins: Vec<String>,
-    /// Accepts both `theme = "light"` and `[theme] name = "light"` (plus any overrides).
     #[serde(rename = "theme", default)]
     pub appearance: Appearance,
     #[serde(default)]
@@ -240,7 +226,6 @@ impl Profile {
         Self::DEFAULT_ACTIVITY_PINS.into_iter().map(str::to_owned).collect()
     }
 
-    /// Creates a default-named profile with the selected workspace preset.
     pub fn new(appearance: Appearance, chat_first: bool) -> Self {
         Self {
             version: CURRENT_VERSION,
@@ -271,14 +256,12 @@ impl Default for Profile {
 
 fn current_version() -> u32 { CURRENT_VERSION }
 
-// Windows-reserved device names are legal `[a-z0-9-]` strings but unusable as directory names on Windows.
 const RESERVED: &[&str] = &[
     "con", "prn", "aux", "nul",
     "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
     "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// Whether `slug` is a safe profile directory name: lowercase `[a-z0-9-]+`, not reserved.
 pub fn valid_slug(slug: &str) -> bool {
     valid_control_id(slug) && !RESERVED.contains(&slug)
 }
@@ -298,8 +281,6 @@ fn slug_from_name(name: &str) -> String {
     if valid_slug(&slug) { slug } else { "profile".to_owned() }
 }
 
-/// A profile's `profile.toml` stamp: metadata plus a content fingerprint, so same-size
-/// same-timestamp rewrites still compare unequal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileStamp {
     pub modified: SystemTime,
@@ -307,8 +288,6 @@ pub struct ProfileStamp {
     pub fingerprint: u64,
 }
 
-/// On-disk stamps: the TOML bytes plus asset maps keyed by paths relative to the
-/// `scripts/` / `fonts/` roots.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileStamps {
     pub profile: Option<ProfileStamp>,
@@ -316,7 +295,6 @@ pub struct ProfileStamps {
     pub fonts: BTreeMap<PathBuf, Stamp>,
 }
 
-/// On-disk storage for profiles, rooted at `<data>/profiles`.
 #[derive(Clone, Debug)]
 pub struct ProfileStore {
     root: PathBuf,
@@ -337,7 +315,6 @@ impl ProfileStore {
         }
     }
 
-    /// All profiles as `(slug, name)`; broken ones appear with their slug as name.
     pub fn list(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let Ok(entries) = std::fs::read_dir(&self.root) else { return out };
@@ -358,7 +335,6 @@ impl ProfileStore {
         self.load_with_warnings(slug).map(|(profile, _)| profile)
     }
 
-    /// Like [`Self::load`], plus warnings for malformed control entries that were skipped.
     pub fn load_with_warnings(&self, slug: &str) -> Result<(Profile, Vec<String>)> {
         Self::check_slug(slug)?;
         let path = self.path(slug);
@@ -368,8 +344,6 @@ impl ProfileStore {
         Self::decode(&bytes)
     }
 
-    /// Parses `profile.toml` bytes (or an archive's entry) into a [`Profile`],
-    /// validating version and types; malformed control entries are skipped with warnings.
     pub fn decode(bytes: &[u8]) -> Result<(Profile, Vec<String>)> {
         let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
         let mut doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
@@ -415,7 +389,6 @@ impl ProfileStore {
         write_atomic(&path, Self::encode(profile)?.as_bytes(), None).with_context(|| format!("can't write {}", path.display()))
     }
 
-    // Stage assets and TOML before moving the complete profile into place.
     fn create_with(&self, name: &str, profile: &Profile, fill: impl FnOnce(&Path) -> Result<()>) -> Result<String> {
         let slug = self.free_slug(&slug_from_name(name));
         let mut profile = profile.clone();
@@ -443,8 +416,6 @@ impl ProfileStore {
         self.create_with(name, profile, |_| Ok(()))
     }
 
-    /// Like `create`, but copies the source profile's `scripts/`/`fonts/` trees
-    /// (never following symlinks) into the new profile; an absent source copies nothing.
     pub fn create_from(&self, name: &str, profile: &Profile, source_slug: &str) -> Result<String> {
         Self::check_slug(source_slug)?;
         let source = self.dir(source_slug);
@@ -454,7 +425,6 @@ impl ProfileStore {
         })
     }
 
-    /// Renames a profile: only the stored name changes, never the slug.
     pub fn rename(&self, slug: &str, name: &str) -> Result<()> {
         Self::check_slug(slug)?;
         if name.trim().is_empty() {
@@ -465,7 +435,6 @@ impl ProfileStore {
         self.save(slug, &profile)
     }
 
-    /// Deletes a profile, refusing the active profile and the last one.
     pub fn delete(&self, slug: &str, active_slug: &str) -> Result<()> {
         Self::check_slug(slug)?;
         if slug == active_slug {
@@ -478,19 +447,16 @@ impl ProfileStore {
         std::fs::remove_dir_all(&dir).with_context(|| dir.display())
     }
 
-    /// Stamps the profile TOML and its script and font files.
     pub fn stamps(&self, slug: &str) -> ProfileStamps {
         let mut stamps = ProfileStamps::default();
         if valid_slug(slug) {
             stamps.profile = self.profile_stamp(slug);
             scan_dir(&self.dir(slug).join("scripts"), &mut stamps.scripts, true);
-            scan_dir(&self.dir(slug).join("fonts"), &mut stamps.fonts, false); // fonts stay (modified, len): MB-sized, scanned every 500 ms tick
+            scan_dir(&self.dir(slug).join("fonts"), &mut stamps.fonts, false);
         }
         stamps
     }
 
-    /// The `profile.toml` stamp, reading its bytes so same-time same-size rewrites
-    /// still compare unequal; `None` for invalid slugs or a missing file.
     pub fn profile_stamp(&self, slug: &str) -> Option<ProfileStamp> {
         if !valid_slug(slug) {
             return None;
@@ -501,8 +467,6 @@ impl ProfileStore {
         Some(ProfileStamp { modified: meta.modified().ok()?, len: meta.len(), fingerprint: fingerprint(&bytes) })
     }
 
-    /// Writes a recovery copy of `profile` into `.recovery/` (never the active TOML)
-    /// with a unique name; fails if `.recovery` is a regular file.
     pub fn recover(&self, slug: &str, profile: &Profile) -> Result<PathBuf> {
         Self::check_slug(slug)?;
         let bytes = Self::encode(profile)?;
@@ -519,36 +483,26 @@ impl ProfileStore {
         fail(Errc::Io, format!("can't find a free recovery file name in {}", dir.display()))
     }
 
-    /// Writes a portable `.omgui-profile` zip of `slug` to `dest`: the profile TOML,
-    /// its `scripts/*.rhai` and `fonts/*.{ttf,otf,ttc}` trees, and the user theme it
-    /// references. Missing assets are skipped and reported as notices.
     pub fn export(&self, slug: &str, dest: &Path) -> Result<Vec<String>> {
         let profile = self.load(slug)?;
         self.export_snapshot(slug, &profile, dest)
     }
 
-    /// Like [`Self::export`], but archives `profile` as it is live in memory; the
-    /// assets still come from `slug`.
     pub fn export_snapshot(&self, slug: &str, profile: &Profile, dest: &Path) -> Result<Vec<String>> {
         Self::check_slug(slug)?;
         archive::export(self, slug, profile, dest)
     }
 
-    /// Imports a `.omgui-profile` zip: `profile.toml` is required and parsed before
-    /// anything is written, assets land in a staging directory renamed to a free slug,
-    /// and a referenced user theme is copied beside the profiles root, renamed with
-    /// `-<slug>` on a byte-different collision, the profile's reference rewritten.
     pub fn import(&self, src: &Path) -> Result<(String, Vec<String>)> {
         archive::import(self, src)
     }
 
     fn free_slug(&self, base: &str) -> String {
-        // Palette commands own these slugs; profiles created externally keep them.
         let taken: HashSet<String> = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries.flatten().filter_map(|e| e.file_name().to_str().map(|n| n.to_ascii_lowercase())).collect(),
             Err(_) => HashSet::new(),
         };
-        let free = |slug: &str| valid_slug(slug) && !taken.contains(slug); // valid slugs are already lowercase
+        let free = |slug: &str| valid_slug(slug) && !taken.contains(slug);
         if !matches!(base, "new" | "import" | "export" | "preview-chat-first") && free(base) {
             return base.to_owned();
         }
@@ -559,9 +513,6 @@ impl ProfileStore {
     }
 
 }
-/// Decodes one `buttons`/`bars` array out of `doc`, skipping malformed entries with a
-/// warning each while keeping survivors; a missing field yields an empty list and a
-/// non-array field is a strict structural error.
 fn decode_controls<T: serde::de::DeserializeOwned>(
     doc: &mut Table,
     key: &str,
@@ -617,7 +568,6 @@ fn walk_files(root: &Path, mut visit: impl FnMut(&Path, std::fs::DirEntry)) {
 
 const MAX_SCRIPT_STAMP_BYTES: u64 = 1024 * 1024;
 
-// FNV-1a 64-bit hash, so same-size rewrites with restored mtimes still compare unequal.
 fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for &b in bytes {
@@ -679,19 +629,15 @@ fn unique_suffix() -> String {
         .map_or_else(|_| "0".to_owned(), |d| d.as_nanos().to_string())
 }
 
-/// A layout tree node. One variant of `Tile` is serialized per node; serde's
-/// `untagged` discriminates on the present keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Tile {
-    /// A split of the available space, side by side (`Row`) or stacked (`Column`).
     Split {
         split: Axis,
         ratio: f32,
         a: Box<Tile>,
         b: Box<Tile>,
     },
-    /// A stack of tab ids; the active tab index defaults to 0.
     Stack {
         tabs: Vec<String>,
         #[serde(default)]
@@ -699,8 +645,6 @@ pub enum Tile {
     },
 }
 
-/// The direction of a split, in layout terms: `Row` = side by side
-/// (pane_grid `Axis::Vertical`), `Column` = stacked (pane_grid `Axis::Horizontal`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Axis {
@@ -708,26 +652,18 @@ pub enum Axis {
     Column,
 }
 
-/// A stack hidden from the grid, with enough information to put it back next
-/// to the same sibling at the same side and ratio.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HiddenStack {
     pub tabs: Vec<String>,
     pub active: usize,
-    /// A tab id of the surviving sibling stack to anchor the restore to.
     pub beside: String,
-    /// The last tab id of the surviving sibling when it spans a subtree,
-    /// anchoring the restore to the sibling's far edge. Omitted when the
-    /// sibling is a single stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside_end: Option<String>,
     pub axis: Axis,
-    /// `true` when the hidden stack sat after the sibling (right/bottom).
     pub after: bool,
     pub ratio: f32,
 }
 
-/// A tab popped out into its own OS window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowTab {
     pub tab: String,
@@ -735,7 +671,6 @@ pub struct WindowTab {
     pub height: f32,
 }
 
-/// The serialized tile layout. `hidden` and `windows` default to empty.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
     pub main: Tile,
@@ -749,7 +684,6 @@ impl Layout {
     pub const CHAT_FIRST_NAV_RATIO: f32 = 272.0 / 1280.0;
     pub const CHAT_FIRST_INSPECTOR_RATIO: f32 = 736.0 / 1008.0;
 
-    /// Two editable panes and a hidden Side questions inspector on the right.
     pub fn chat_first() -> Self {
         let stack = |tab: &str| Box::new(Tile::Stack { tabs: vec![tab.to_owned()], active: 0 });
         Self {

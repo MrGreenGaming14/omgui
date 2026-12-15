@@ -26,8 +26,6 @@ async fn with_local_image<T: Send + 'static>(data_dir: String, id: String, targe
 {
     validate_session_id(&id)?;
     let lease = Lease::acquire(data_dir).await?;
-    // Load the actual host identity (including keychain-backed identities), not the
-    // identity-free read-only store used by listSessions. No harness is started.
     lease.load().await?;
     lease.history(move |app| {
         let app = app.expect("workspace loaded before reading local images");
@@ -36,7 +34,6 @@ async fn with_local_image<T: Send + 'static>(data_dir: String, id: String, targe
     }).await
 }
 
-// These methods are consumed by the main process. Never return the workspace path.
 #[napi]
 pub(crate) async fn probe_session_image(data_dir: String, id: String, target: String) -> Result<String> {
     with_local_image(data_dir, id, target, |root, target| {
@@ -79,7 +76,6 @@ mod platform {
     }
 }
 
-// Open an existing file without following links or accepting hard-linked aliases.
 pub(crate) fn open_scoped_file(root: &Path, relative: &Path) -> io::Result<File> {
     #[cfg(windows)]
     return platform::open_for_history(root, relative);
@@ -90,9 +86,7 @@ pub(crate) fn open_scoped_file(root: &Path, relative: &Path) -> io::Result<File>
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
-// Metadata probes read at most this header. Check decoder dimensions only
-// when the user requests pixels.
-const HEADER_BYTES: usize = 33; // PNG signature and complete IHDR chunk
+const HEADER_BYTES: usize = 33;
 type ImageResult<T> = std::result::Result<T, Unavailable>;
 type Dimensions = (u32, u32);
 
@@ -153,10 +147,8 @@ fn strip_windows_root<'a>(target: &'a Path, root: &Path) -> Option<&'a Path> {
     let mut target = target.components();
     let (Some(Component::Prefix(root_prefix)), Some(Component::Prefix(target_prefix))) =
         (root.next(), target.next()) else { return None };
-    // A recorded root may have a verbatim disk prefix; authored targets may not.
     let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = root_prefix.kind() else { return None };
     if target_prefix.kind() != Prefix::Disk(drive) { return None; }
-    // Do not fold directory case: case-sensitive Windows directories can coexist.
     for part in root {
         if target.next() != Some(part) { return None; }
     }
@@ -271,8 +263,6 @@ fn read(root: Option<&Path>, target: &Path) -> Option<(Vec<u8>, Format, Dimensio
     Some((bytes, format, size))
 }
 
-/// Transcript links are untrusted. Never give the document renderer a path to reopen:
-/// a symlink swap between validation and rendering must not change the file read.
 pub(crate) async fn session_document(data_dir: String, id: String, target: String) -> Result<Option<(std::path::PathBuf, Vec<u8>)>> {
     with_local_image(data_dir, id, target, |root, target| {
         let root = root?;
@@ -296,7 +286,6 @@ pub(crate) async fn session_document(data_dir: String, id: String, target: Strin
     }).await
 }
 
-/// For matching an HTML link to a browser tab already opened by the host, not for filesystem access.
 pub(crate) async fn session_path(data_dir: String, id: String, target: String) -> Result<Option<std::path::PathBuf>> {
     with_local_image(data_dir, id, target, |root, target| Some(root?.join(relative_target(root?, target).ok()?))).await
 }
@@ -364,7 +353,6 @@ mod tests {
             assert_eq!((pixels.format.as_str(), pixels.width, pixels.height), ("PNG", 1, 1));
             assert_eq!(pixels.bytes.as_ref(), PNG);
 
-            // A previously ready image can be replaced between the metadata and pixel requests.
             fs::write(image, b"not an image").unwrap();
             assert!(read_session_image(dir.into(), "mine".into(), "orbit.png".into()).await.unwrap().is_none());
         }).await;

@@ -91,7 +91,6 @@ async fn cancelled_marketplace_plans_cannot_be_run() {
         assert!(plan["command"].as_str().unwrap().contains("plugin marketplace add"));
         let id = u32::try_from(plan["id"].as_u64().unwrap()).unwrap();
         tools_plugin_cancel(dir.into(), id).await.unwrap();
-        // Fail before reaching the external runner if cancellation regresses.
         let runtime = Lease::acquire(dir.into()).await.unwrap().tools();
         assert!(!runtime.preview.locked().contains_key(&u64::from(id)));
         let error = tools_plugin_run(dir.into(), id).await.unwrap_err();

@@ -5,7 +5,6 @@ export interface ProjectFilesNative {
   searchProjectFiles(root: string, query: string): Promise<string>;
 }
 
-/** The root must come from the host's registered-project lookup, never from IPC. */
 export async function listProjectFiles(native: ProjectFilesNative, root: string, segments: string[]): Promise<ProjectDirectoryResult> {
   return JSON.parse(await native.projectFiles(root, segments, false)) as ProjectDirectoryResult;
 }

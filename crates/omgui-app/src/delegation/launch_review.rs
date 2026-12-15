@@ -1,12 +1,8 @@
-//! A delegated launch whose harness reports repository files it would run at startup without asking.
-//! The user approves those files in the parent session before the child starts.
-
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_harness::{Answer, LaunchReviewFile, Prompt, same_launch_review};
 use omgui_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, JobStatus, NodeId, PatchSink, Value, answer, attr};
 use omgui_util::time::now_ms;
 use tokio::sync::mpsc;
-
 
 use super::{Effects, HOST_CAPACITY, Operation, ParentJournal, Request, Runtime, Spawn, caller_access, check_capacity, finish, launch_wait_reason, run_board_cap, run_native_mode, run_source_access, sessions, show_queued, working};
 use super::admission::{self, Attempt, Entry, SESSION_TASKS};
@@ -22,7 +18,6 @@ pub(super) fn timeout(app: &Runtime) -> std::time::Duration {
         .map_or(DEFAULT_TIMEOUT_MS, |default| default.timeout_secs.saturating_mul(1000)))
 }
 
-/// A validated delegation waiting for the user to approve the files its harness would run at startup.
 pub(super) struct Pending {
     pub spawn: Spawn,
     pub prompt: Prompt,
@@ -31,7 +26,6 @@ pub(super) struct Pending {
     pub graph: bool,
 }
 
-/// Shows `files` in the parent session's open turn and returns the approval card's node.
 pub(super) fn raise(app: &Runtime, writer: &ParentJournal, parent: &str, harness: &str, files: &[LaunchReviewFile]) -> Result<NodeId, &'static str> {
     if app.sessions().get(parent).is_none() { return Err("parent_not_active"); }
     let label = app.target_label(harness).unwrap_or(harness);
@@ -60,7 +54,6 @@ fn body(label: &str, files: &[LaunchReviewFile]) -> String {
     body
 }
 
-/// Answers the launch-review card. The queued internal request settles the launch, so a feed resync can't strand it.
 pub(crate) fn answer_card(app: &mut Runtime, id: &SessionId, decision: NodeId, reply: &Answer) -> Option<Result<(), String>> {
     let writer = app.sessions().writer(id.as_str())?;
     let owned = writer.with_dom(|dom| dom.get(decision).is_some_and(|node|
@@ -83,7 +76,6 @@ pub(crate) fn answer_card(app: &mut Runtime, id: &SessionId, decision: NodeId, r
     Some(result.map_err(str::to_owned))
 }
 
-/// Queues the launch's settlement on the interop request channel, even if the ordinary queue is full.
 fn enqueue(send: &mpsc::Sender<Request>, child: &str) -> Result<(), ()> {
     let request = Request { session: child.to_owned(), operation: Operation::LaunchReview(child.to_owned()), reply: Default::default(), retries: 0 };
     match send.try_send(request) {
@@ -100,7 +92,6 @@ fn enqueue(send: &mpsc::Sender<Request>, child: &str) -> Result<(), ()> {
     }
 }
 
-/// Deny immediately, or admit the reviewed launch with the same queue as other background work.
 pub(crate) fn settle(app: &mut Runtime, id: &str) -> Effects {
     let Some(pending) = app.state.interop.launches.get(id) else { return Effects::none() };
     if pending.approved != Some(true) { return fail_launch(app, id, "launch_review_declined"); }
@@ -149,7 +140,6 @@ fn validate(app: &Runtime, pending: &Spawn, graph: bool) -> Result<(), &'static 
     if pending.config.delegated_access.is_some_and(|grant| grant > access) { return Err("access_escalation_denied"); }
     if policy.max_live == 0 || !graph && policy.max_children == 0 { return Err("too_many_children_disabled"); }
     check_capacity(app, &pending.parent, id, policy, graph)?;
-    // A selected checkout is verified before reading it again in `start_child`.
     if pending.checkout.is_none() && !pending.adapter.launch_review(&pending.config.cwd)
         .is_ok_and(|files| same_launch_review(&files, &pending.files))
     {
@@ -164,7 +154,6 @@ fn fail_launch(app: &mut Runtime, id: &str, code: &str) -> Effects {
     Effects::batch([child, node])
 }
 
-/// Drops a waiting launch for a cancelled child and cancels its card.
 pub(crate) fn cancel(app: &mut Runtime, parent: &str, id: &str) -> bool {
     cancel_in(app, parent, id, None)
 }

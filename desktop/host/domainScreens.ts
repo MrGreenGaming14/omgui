@@ -37,7 +37,6 @@ export function registerDomainScreens(handle: DesktopHandle, native: DomainScree
   }
   async function project(window: BrowserWindow, target: AgentTarget) {
     if (target.projectToken !== null) return preferencesProject(window, target.projectToken);
-    // Sessions without a registered local folder still have access to user agents.
     return target.session === null ? null : native.sessionProjectRoot(dataDir, target.session, true).catch(() => null);
   }
 

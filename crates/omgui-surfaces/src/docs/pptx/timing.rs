@@ -1,5 +1,3 @@
-//! `p:timing` → [`Timing`] tree and `p:transition` → [`SlideTransition`].
-
 use super::model::*;
 use super::theme::Colors;
 use super::xml::Node;
@@ -59,7 +57,6 @@ fn time_node(node: &Node, colors: Colors<'_>) -> Option<TimeNode> {
 fn behavior(node: &Node, colors: Colors<'_>) -> Option<Behavior> {
     let bhvr = node.child("cBhvr")?;
     let point = |name: &str| {
-        // `<p:from><p:pt x y/></p:from>`
         let p = node.child(name)?;
         let p = p.child("pt").unwrap_or(p);
         Some((p.num("x").unwrap_or(100_000.0) as f32 / 100_000.0, p.num("y").unwrap_or(100_000.0) as f32 / 100_000.0))
@@ -237,8 +234,6 @@ fn target(tgt: &Node) -> Option<Target> {
     Some(Target { shape, sub })
 }
 
-/// `animMotion path`: `M x y L x y C x1 y1 x2 y2 x y Z E`, coordinates as slide fractions
-/// (lower-case commands are relative).
 pub(crate) fn motion_path(path: &str) -> Vec<MotionSegment> {
     let mut tokens = Vec::new();
     let mut number = String::new();
@@ -311,7 +306,6 @@ pub(crate) fn motion_path(path: &str) -> Vec<MotionSegment> {
     out
 }
 
-/// `p:transition` (after `mc:AlternateContent` resolution, so p14 effects arrive as elements).
 pub(crate) fn parse_transition(node: &Node) -> SlideTransition {
     let speed = node.attr("spd").unwrap_or("fast").to_owned();
     let speed_ms = match speed.as_str() {

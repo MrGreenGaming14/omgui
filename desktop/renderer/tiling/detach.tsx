@@ -22,8 +22,6 @@ function prepareDocument(child: Document, title: string) {
   policy.httpEquiv = 'Content-Security-Policy';
   policy.content = "script-src 'none'";
   child.head.append(policy);
-  // The blank document inherits the opener's origin and CSP. Use the existing
-  // bundled stylesheets, not scripts, inline CSS, or a second renderer entry.
   for (const source of document.head.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"][href]')) {
     const link = child.createElement('link');
     link.rel = 'stylesheet';
@@ -32,7 +30,6 @@ function prepareDocument(child: Document, title: string) {
     link.disabled = source.disabled;
     child.head.append(link);
   }
-  // Vite injects nonce-bearing style elements instead of bundled links.
   const devStyles = process.env.NODE_ENV === 'development' ? new MutationObserver(syncStyles) : null;
   function syncStyles() {
     for (const style of child.head.querySelectorAll('style[data-vite-dev-id]')) style.remove();
@@ -93,8 +90,6 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     }
     if (existing) redock(tile);
 
-    // The isolated preload authorizes this exact, one-use window name. Keep
-    // the open synchronous so the authorizing user activation remains valid.
     const name = window.omgui.authorizeTileWindow(tile);
     if (!name) return false;
     const popup = window.open('about:blank', name);
@@ -103,13 +98,11 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     try {
       if (popup.location.href === 'about:blank') child = popup.document;
     } catch {
-      // A window without same-origin DOM access cannot host a React portal.
     }
     if (!child) {
       popup.close();
       return false;
     }
-    // The opener retains its Window reference; the popup needs no reference back.
     popup.opener = null;
 
     const {root, dispose} = prepareDocument(child, title);
@@ -145,7 +138,6 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
   }, [disposeAll, entries]);
 
   useLayoutEffect(() => {
-    // Also reconcile a native window destroyed without a DOM unload event.
     const onFocus = () => {
       for (const [tile, record] of entries) {
         if (record.popup.closed) redock(tile);
@@ -177,8 +169,6 @@ export function DetachedTile({tile, window: detached, mount, onReturn, locked}: 
 }) {
   const body = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    // Move the stable tile portal container, so the workbench's existing React
-    // subtree follows it instead of rendering a second copy in this window.
     const slot = body.current!;
     slot.append(mount);
     return () => { if (mount.parentNode === slot) mount.remove(); };

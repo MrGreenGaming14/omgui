@@ -70,7 +70,6 @@ impl ConfigStore {
         Ok(config)
     }
 
-    /// Decodes the same on-disk config from an already captured file.
     pub fn decode(bytes: &[u8]) -> Result<Config> {
         let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
         let doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
@@ -82,7 +81,7 @@ impl ConfigStore {
         *self.cache.locked() = None;
         omgui_util::fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
         let mut cached = config.clone();
-        cached.legacy_theme = None; // what's on disk never keeps the legacy theme
+        cached.legacy_theme = None;
         *self.cache.locked() = stamp(&self.path).map(|at| (at, cached));
         Ok(())
     }
@@ -117,7 +116,6 @@ fn decode(mut doc: Table) -> Result<Config> {
         let key = e.path().to_string();
         invalid(if key == "." { "(top level)".to_owned() } else { key }, e.into_inner().message().to_owned())
     })?;
-    // These are the two disjoint sets of values that the legacy global picker wrote.
     if let Some(mode) = config.harness.approval_mode.take() {
         let adapter = match mode.as_str() {
             "always-ask" | "always-ask-cached" | "write" | "yolo" => Some("omp"),
@@ -139,7 +137,6 @@ fn encode(config: &Config) -> Result<String> {
     doc.insert("version".to_owned(), Value::Integer(CURRENT_VERSION.into()));
     for key in &config.unknown {
         let Some((last, parents)) = key.path.split_last() else { continue };
-        // A default glow is omitted, but newer versions may still have settings in its table.
         if parents.first().is_some_and(|key| key == "composer_glow") {
             doc.entry("composer_glow").or_insert_with(|| Value::Table(Table::new()));
         }

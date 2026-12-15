@@ -41,7 +41,6 @@ async function waitForOutput(host: ProjectTerminalHost, session: string, handle:
   return all;
 }
 
-// Use the system shell and real filesystem; output can't come from a renderer preview.
 test('each explicitly started terminal stays in its own project, and cwd survives submissions', linux, async t => {
   const {host, roots} = await fixture(t);
   const first = await host.start(owner, harbor, 'first', () => roots.harbor, async root => {

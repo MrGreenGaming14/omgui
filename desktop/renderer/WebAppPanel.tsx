@@ -32,7 +32,6 @@ export function WebAppPanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // Only the reply to the latest switch change may replace what the switch shows.
   const choice = useRef(0);
 
   const run = useCallback(async (action: () => Promise<WebState | void>) => {
@@ -49,7 +48,6 @@ export function WebAppPanel() {
     }
   }, []);
 
-  // Never disabled while a change runs, so Off can always overtake a slow start.
   const choose = useCallback(async (value: boolean) => {
     if (!api) return;
     const request = ++choice.current;

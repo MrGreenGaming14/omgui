@@ -9,7 +9,6 @@ import {dirname, join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
-// macOS reads project files in the sandboxed helper that build.mjs copies beside the addon.
 if (process.platform === 'darwin') process.env.OMGUI_FILES_HELPER ??= join(dirname(fileURLToPath(import.meta.url)), 'omgui-files');
 const {projectFiles, searchProjectFiles} = createRequire(import.meta.url)('./omgui_app.node');
 const inspect = async (root, path = [], read = false) => JSON.parse(await projectFiles(root, path, read));
@@ -139,7 +138,6 @@ test('FIFOs and direct file symlinks are refused without opening their data', {s
   await writeFile(join(root, 'regular.txt'), 'file');
   await symlink('regular.txt', join(root, 'linked.txt'));
   execFileSync('mkfifo', [pipe]);
-  // The writer reports, then blocks opening the FIFO until a reader opens it, and writes one byte.
   const script = "const fs = require('node:fs'); fs.writeSync(1, 'ready'); fs.writeSync(fs.openSync(process.argv[1], 'w'), 'x');";
   const writer = spawn(process.execPath, ['-e', script, pipe], {stdio: ['ignore', 'pipe', 'ignore']});
   const exited = once(writer, 'close');
@@ -155,8 +153,6 @@ test('FIFOs and direct file symlinks are refused without opening their data', {s
   assert.deepEqual(await inspect(root, ['pipe.txt'], true), {status: 'inaccessible'});
   assert.deepEqual(await search(root, '.txt'), {status: 'complete', paths: ['regular.txt']});
   await pause(50);
-  // Only a writer that is still blocked can deliver its byte to this reader. If a lookup had opened
-  // the FIFO, the writer would have been released into that reader and lost its byte or died.
   const reader = openSync(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     await exited;

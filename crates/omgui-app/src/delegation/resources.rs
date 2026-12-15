@@ -1,5 +1,3 @@
-//! Authenticated session routes into a shared resource pool. Only the host
-//! chooses the strategy, executable, launch environment and security scope.
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -37,8 +35,6 @@ pub(super) struct Resources {
     clients: HashMap<String, Weak<Route>>,
 }
 
-// Each pool belongs to a single strategy. Only local, unrestricted Full
-// sessions in the same project can share a launch, never a Git common dir.
 #[derive(Eq, PartialEq, Hash)]
 struct Key {
     project: Option<String>,
@@ -53,7 +49,6 @@ struct LanguageServers {
     sha256: Option<String>,
     failure: Mutex<Option<String>>,
     pool: Pool<Arc<Key>, Server>,
-    // Serialize cold admission and startup, not requests or warm attaches.
     starting: tokio::sync::Mutex<()>,
 }
 
@@ -82,8 +77,6 @@ impl Resources {
         let root = config.cwd.is_absolute().then(|| canonicalize(&config.cwd).ok()).flatten();
         if let (Scope::Desktop(grant), Some(cwd)) = (&self.scope, &root)
             && !grant.workspaces.contains(cwd) {
-            // An unrelated project keeps its native settings. A sibling checkout
-            // must be reviewed separately and cannot bypass the broker budget.
             let source = config.delegation_source_cwd.as_ref().and_then(|path| canonicalize(path).ok());
             let common = git_common(cwd);
             if grant.workspaces.iter().any(|path| cwd.starts_with(path) || config.cwd.starts_with(path)
@@ -115,7 +108,6 @@ impl Resources {
                 self.clients.insert(config.session_id.clone(), Arc::downgrade(&listener));
                 Some(listener)
             }
-            // Never restore a private server when an opted-in route cannot start.
             Err(error) => {
                 tracing::warn!(%error, "Shared LSP route unavailable");
                 self.bypass = Some("LSP disabled: could not open the local broker listener.");
@@ -186,7 +178,6 @@ fn disable_lsp(config: &mut SessionConfig) {
     if !config.disabled_tools.iter().any(|name| name == "lsp") { config.disabled_tools.push("lsp".into()); }
 }
 
-// Used only to *deny* unmanaged fallback, never to grant access or share an index.
 fn git_common(path: &Path) -> Option<PathBuf> {
     let git = path.ancestors().map(|dir| dir.join(".git")).find(|entry| entry.exists())?;
     if git.is_dir() { return canonicalize(git).ok(); }

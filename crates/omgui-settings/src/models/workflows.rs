@@ -18,7 +18,6 @@ const ALLOWED: &str = "- Allowed agents: ";
 const DISALLOWED: &str = "- Disallowed agents: ";
 const FIELD: &str = "<!-- omgui:workflow-field -->";
 const NOTES_FIELD: &str = "<!-- omgui:workflow-notes -->";
-// Markers written before the rename; existing RULES.md files may still hold them.
 const LEGACY_FIELD: &str = "<!-- loa:workflow-field -->";
 const LEGACY_NOTES_FIELD: &str = "<!-- loa:workflow-notes -->";
 
@@ -309,7 +308,6 @@ impl WorkflowFiles {
     }
 
     pub fn load_if(&self, needed: impl FnOnce(&WorkflowSnapshot) -> bool) -> Result<Option<(Vec<Workflow>, WorkflowSnapshot)>> {
-        // A broken RULES.md must still fail before we attempt to open config.yml.
         let rules = Snapshot::load(&self.rules).with_context(|| self.rules.display())?;
         let parsed = parse(rules.text()?)?;
         let config = Snapshot::load(&self.config).with_context(|| self.config.display())?;

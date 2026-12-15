@@ -106,7 +106,6 @@ fn ooxml_parts_are_ordered_paged_and_pretty_printed() {
 
 #[test]
 fn pretty_printing_deep_nesting_is_bounded() {
-    // 200k nested elements: 1.4 MiB of XML that would indent to ~40 GiB.
     let n = 200_000;
     let xml = format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
     let out = pretty_xml(&xml).unwrap();
@@ -117,7 +116,6 @@ fn pretty_printing_deep_nesting_is_bounded() {
     assert!(error.msg.contains("8 MiB"), "{error}");
 }
 
-/// A one-page PDF whose page content is an array of a FlateDecode stream and a plain one.
 pub(crate) fn tiny_pdf() -> Vec<u8> {
     let mut deflate = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     deflate.write_all(b"BT /F1 12 Tf 72 700 Td (Hello) Tj ET").unwrap();

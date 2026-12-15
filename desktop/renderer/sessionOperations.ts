@@ -7,7 +7,6 @@ import type {TranscriptStore} from './transcriptModel';
 
 type SessionKey = string | null;
 export type QueuedAction = 'edit' | 'cancel';
-// An observer can ignore the result. A dependent action needs affirmative success.
 export type SessionActionResult = true | string;
 type Feedback = {message: string; failed?: boolean};
 type Submission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
@@ -26,7 +25,6 @@ export function explain(message: string, error: unknown) {
   return error instanceof Error && error.message ? `${message} ${error.message}` : message;
 }
 
-// Async receipts and React read the same session state, including between renders.
 export function createSessionOperations({api, drafts, transcripts, navigation, focusEditor, invalidateHistory}: {
   api: Pick<OmguiApi, 'send' | 'awaitDelivery' | 'withdrawQueuedMessage' | 'interrupt' | 'reconnectSession'>;
   drafts: DraftStore;
@@ -93,7 +91,6 @@ export function createSessionOperations({api, drafts, transcripts, navigation, f
     let queue: Map<string, Submission> | undefined;
     if (result.state === 'queued') {
       const {rowId, receipt} = result;
-      // Drain the host receipt even when deletion raced the initial send.
       const delivery = api.awaitDelivery(id, receipt).catch((error): DeliveryOutcome => ({
         state: 'unconfirmed', message: explain('The delivery receipt was lost.', error),
       }));

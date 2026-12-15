@@ -27,7 +27,6 @@ pub(crate) fn first_key(batch: &tempfile::TempDir) -> String {
 }
 
 pub(crate) fn persist(session: &Path, images: Vec<Vec<u8>>) -> io::Result<(tempfile::TempDir, Vec<Attachment>, Vec<String>)> {
-    // Session storage is app-owned; do not write through a substituted session folder.
     if session.canonicalize()? != session {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -84,7 +83,7 @@ fn recorded_in_dom(dom: &Dom, session: &str, key: &str) -> bool {
 }
 
 pub(crate) fn read(data_dir: &Path, session: &str, key: &str) -> io::Result<Vec<u8>> {
-    let (batch, ordinal) = key.split_at(BATCH_LEN); // validated by the endpoint
+    let (batch, ordinal) = key.split_at(BATCH_LEN);
     let file = open(data_dir, session, &format!("{BATCH_PREFIX}{batch}"), &format!("{ordinal}.png"))?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_BYTES as u64 {

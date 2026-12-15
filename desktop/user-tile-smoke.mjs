@@ -16,8 +16,6 @@ const granted = 'Session access granted.';
 const privateText = [orchard, station, interruptTurn, seedInterruptTurn].flatMap(({prompt, reply}) => [prompt, reply]);
 privateText.push(approvalTurn.prompt, approvalTurn.partial, approvalTurn.remainder.trim(), approvalTurn.command);
 
-// The application still authenticates the IPC sender, owns the dialog and
-// persists the permission. Substitute only the native dialog's user response.
 export function interceptSessionConsent(dialog) {
   const prompts = [];
   let armed = false;
@@ -82,8 +80,6 @@ function expectChecklist(contents, expectPage, checklist, rows = [], draft = '',
 }
 
 function assertPrivateTextAbsent(text, hide = privateText) {
-  // Inspect only the user tile: the built-in Chat may still display this text.
-  // Use textContent so hidden DOM does not count as a successful redaction.
   for (const value of hide) assert.ok(!text.includes(value), `User tile exposed private text ${JSON.stringify(value)}`);
 }
 
@@ -301,8 +297,6 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await selectSession(contents, orchard, station);
 
   await createTile('Read-only transcript', transcriptTitle, source => {
-    // Render any delivered snapshot, so the script itself cannot mask a host
-    // leak by discarding data that did not match the current session context.
     source = replaceStarter(source, 'ctx.session == () || snapshot == () || snapshot.session != ctx.session', 'snapshot == ()');
     source = replaceStarter(source, 'ui.text(message.role,', 'ui.text("Note from " + message.role,');
     return replaceStarter(source, 'No session transcript available.', emptyNotes);
@@ -345,7 +339,6 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
       return /script missing/i.test(text) && text.includes(path) && ready(button(reload, author));
     }, draftTitle, draftSource, scriptPath, reload);
   async function captureRecovery(state) {
-    // Wait for Chromium to paint the new status before capturing the DOM state we just checked.
     await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await screenshot(contents, `user-tile-editor-script-${state}`);
   }
@@ -412,8 +405,6 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   mouseClick(contents, await expectPage(contents, 'the clickable Message composer', ({composer, point}) => point(composer)));
   await typeMessage(contents, seedInterruptTurn.prompt);
   await clickButton(contents, 'Send', {pane: 'composer'});
-  // Wait for the scripted tile before touching the UI again. Session switching
-  // or a workspace reload must not be necessary for it to receive live data.
   await expectNotes(contents, expectPage, transcript, {
     show: [orchard.reply, seedInterruptTurn.prompt, seedInterruptTurn.reply], hide: [station.prompt, station.reply],
   });
@@ -465,7 +456,6 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   const [[keyboardItem], [pointerItem]] = completedChecklist;
   const afterEnter = [[keyboardItem, 'normal']];
   await focusNewItem();
-  // Enter must use the last edit without waiting for another host view.
   await contents.insertText(keyboardItem.slice(0, -1));
   await contents.insertText(keyboardItem.slice(-1));
   pressKey(contents, 'Enter');
@@ -476,7 +466,6 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await contents.insertText(prefix);
   await expectChecklist(contents, expectPage, checklist, afterEnter, prefix);
   const {clipboard} = createRequire(import.meta.url)('electron');
-  // The UTF-8 bytes and escaped quotes together exceed the serialized event budget.
   clipboard.writeText('💬'.repeat(4_075) + '"'.repeat(24));
   try {
     contents.paste();
@@ -490,7 +479,6 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await clickButton(contents, 'Add', {userTile: instance});
   await expectChecklist(contents, expectPage, checklist, [...afterEnter, [pointerItem, 'normal']]);
   await clickButton(contents, pointerItem, {userTile: instance});
-  // The unchanged fixture toggles only when select sends the correct item ID.
   await expectChecklist(contents, expectPage, checklist, completedChecklist);
 
   await clickTab(contents, 'composer');
@@ -527,7 +515,6 @@ export async function exerciseUserTileRestart(window, consent, ui, checkpoint, r
         !text.includes(dataDir) && ready(button(reload, mount));
     }, transcript, scriptPath, dataDir, reload);
 
-  // Select a real stored session so the restored tile must still refuse access.
   await selectSession(contents, orchard, station);
   await expectChecklist(contents, expectPage, checklist, completedChecklist);
   await clickTab(contents, first);
@@ -554,7 +541,6 @@ export async function exerciseUserTileRestart(window, consent, ui, checkpoint, r
   await screenshot(contents, 'user-tile-script-manage');
 
   await restoreScript();
-  // Manage retains the Reload control even if the catalog watcher sees the file first.
   await clickButton(contents, reload, 'author');
   await expectPage(contents, 'both scripts available again in Manage tiles',
     ({author, button, ready, visible}, editTranscript, editCounter) =>

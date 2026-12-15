@@ -61,7 +61,6 @@ function useProjectTask(setError: (message?: string) => void) {
 
 const projectList = remoteFeed(() => window.omgui.listProjects(), 'focus');
 
-// A write may finish after Back, or while the project is open in both the tile and dialog.
 const overviews = new Map<string, RemoteFeed<ProjectOverview>>();
 
 export function ProjectsScreen(props: ProjectsScreenProps) {
@@ -156,7 +155,6 @@ export function ProjectsScreen(props: ProjectsScreenProps) {
 }
 
 function NewProject({back, onCreated}: {back: () => void; onCreated: (name: string) => void}) {
-  // Create form state
   const [newName, setNewName] = useState('');
   const [newFolder, setNewFolder] = useState<ChosenProjectFolder | null>(null);
   const [newInstructions, setNewInstructions] = useState('');
@@ -270,7 +268,6 @@ function ProjectDetail({
 }: ProjectsScreenProps & {
   projectName: string; now: number; back: () => void; setAction: (action: ProjectAction) => void; dialog: React.ReactNode;
 }) {
-  // Overview detail state
   const [editor, setEditor] = useState<ProjectEditor>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();

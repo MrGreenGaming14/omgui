@@ -3,7 +3,6 @@ import {compareActivityIds, type ActivityRow, type TimelineUpdate} from '../shar
 import {errorMessage} from './sessionActivityModel';
 import {useSessionFeed} from './sessionChanges';
 
-/** Upsert only projected metadata; a patch never requires a transcript read. */
 export function applyTimelineUpdate(previous: readonly ActivityRow[] | undefined, update: TimelineUpdate): readonly ActivityRow[] {
   const {removed, reset} = update;
   const compare = (a: ActivityRow, b: ActivityRow) => compareActivityIds(a.id, b.id);

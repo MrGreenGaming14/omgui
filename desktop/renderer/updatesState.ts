@@ -55,7 +55,6 @@ export function createUpdatesStore(getApi: () => UpdatesApi) {
         interval = result.checkIntervalSecs;
         return result;
       } finally {
-        // Set the deadline even when feeds fail; a disconnected desktop must not retry in a loop.
         nextCheck = Date.now() + (interval ?? 21_600) * 1_000;
       }
     });

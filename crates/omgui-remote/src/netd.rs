@@ -462,8 +462,6 @@ async fn write_shell_frames(mut pipe: BoxWriter, mut receiver: mpsc::Receiver<Sh
             return;
         }
     }
-    // A dropped writer releases the sender, including on Windows where the
-    // reader and writer share one pipe handle.
     let _ = pipe.write_all(&[CLOSE]).await;
 }
 

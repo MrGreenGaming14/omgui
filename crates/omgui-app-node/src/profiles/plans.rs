@@ -1,9 +1,3 @@
-//! Native retention of prepared button runs.
-//!
-//! A renderer only ever receives a plan id. The shell text, the profile source
-//! digest and the working directory stay here, so a later `run` call can only
-//! execute the exact action the host prepared and the user approved.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,18 +8,13 @@ use omgui_settings::app::Origin;
 use omgui_util::text::random_hex;
 use tokio::sync::watch;
 
-/// Concurrent prepared runs per workspace.
 pub(crate) const MAX_PLANS: usize = 8;
 
-/// How long an approved plan may wait before it must be prepared again.
 pub(crate) const PLAN_TTL: Duration = Duration::from_secs(5 * 60);
 
-/// Where a plan's shell working directory came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Workspace {
-    /// A saved local session; its journal owns the folder.
     Session { id: String },
-    /// A project with a folder in the native project store.
     Project { name: String },
 }
 
@@ -36,7 +25,6 @@ pub(crate) struct PlanSpec {
     pub origin: Origin,
     pub cwd: Option<PathBuf>,
     pub workspace: Option<Workspace>,
-    /// Aligned with the prepared action list; only shell actions have a command.
     pub commands: Vec<Option<String>>,
     pub ttl: Duration,
 }
@@ -79,8 +67,6 @@ impl Plan {
         Instant::now() >= self.expires
     }
 
-    /// Claims one prepared shell action for this run. The claim marks the
-    /// action used before the process starts, so a crashed run cannot retry it.
     pub(crate) fn claim(&self, index: usize) -> Result<String, String> {
         if self.expired() {
             return Err("This button run has expired; run the button again".into());
@@ -107,14 +93,12 @@ impl Plan {
         self.running.store(false, Ordering::SeqCst);
     }
 
-    /// Stops the run after a failure or a revocation. No further action runs.
     pub(crate) fn fail(&self) {
         self.failed.store(true, Ordering::SeqCst);
         self.cancel.send_replace(true);
         self.release();
     }
 
-    /// Sticky: a receiver that subscribes later still observes the stop.
     pub(crate) fn cancel(&self) {
         self.cancel.send_replace(true);
     }
@@ -123,13 +107,11 @@ impl Plan {
         *self.cancel.borrow()
     }
 
-    /// A sticky stop receiver for the process runner.
     pub(crate) fn cancel_receiver(&self) -> watch::Receiver<bool> {
         self.cancel.subscribe()
     }
 }
 
-/// All prepared runs of one desktop workspace.
 #[derive(Default)]
 pub(crate) struct ButtonPlans {
     plans: Mutex<HashMap<String, Arc<Plan>>>,
@@ -137,7 +119,6 @@ pub(crate) struct ButtonPlans {
 }
 
 impl ButtonPlans {
-    /// Retains one prepared run and returns its opaque id.
     pub(crate) fn insert(&self, spec: PlanSpec) -> Result<(String, Arc<Plan>), String> {
         if self.closed.load(Ordering::SeqCst) {
             return Err("The desktop workspace has shut down".into());
@@ -159,7 +140,6 @@ impl ButtonPlans {
         Ok((id, plan))
     }
 
-    /// Looks up a live plan, dropping it once its approval has expired.
     pub(crate) fn get(&self, id: &str) -> Result<Arc<Plan>, String> {
         let mut plans = self.plans.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(plan) = plans.get(id).cloned() else {
@@ -173,13 +153,11 @@ impl ButtonPlans {
         Ok(plan)
     }
 
-    /// Frees a plan, stopping any shell it still has in flight.
     pub(crate) fn finish(&self, id: &str) {
         let plan = self.plans.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
         if let Some(plan) = plan { plan.cancel(); }
     }
 
-    /// Stops every plan and refuses new ones; called from workspace shutdown.
     pub(crate) fn close_all(&self) {
         self.closed.store(true, Ordering::SeqCst);
         let plans = std::mem::take(&mut *self.plans.lock().unwrap_or_else(std::sync::PoisonError::into_inner));

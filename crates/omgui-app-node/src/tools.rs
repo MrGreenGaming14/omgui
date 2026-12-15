@@ -1,8 +1,3 @@
-//! The Tools tile: per-project tool toggles, MCP servers, Remote hosts, peer grants and harness plugins.
-//!
-//! The MCP registry is opened lazily, the first time the tile asks for it, and its servers stop with the
-//! workspace. Nothing here sends commands, arguments, environment variables, headers or credentials to the
-//! renderer: a stdio server shows its program name and an HTTP server its URL without user info or query.
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -40,9 +35,7 @@ const PLUGIN_HARNESSES: [&str; 5] = ["codex", "claude", OMP, AGY, OPENCODE];
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_PATHS: usize = 64;
 const RELIST_AFTER: Duration = Duration::from_secs(30);
-/// How long a previewed plugin action can be confirmed; stale plans are refused, not reused.
 const PREVIEW_TTL: Duration = Duration::from_secs(5 * 60);
-/// Pending plans kept before the oldest is dropped; the host caps each window well below this.
 const MAX_PLANS: usize = 16;
 const MAX_PLUGIN_LISTINGS: usize = 32;
 
@@ -54,28 +47,19 @@ enum OmpTools {
     Ready(Instant, std::result::Result<Vec<(String, String)>, String>),
 }
 
-/// Recent inventories keyed by harness, inventory kind and workspace. Separate windows can
-/// inspect the same harness in different projects without replacing each other's rows.
 type Listings = VecDeque<((&'static str, bool, PathBuf), Listing)>;
 
-/// The configured hosts whose resolution is published in the shared service.
 #[derive(Default)]
 struct HostPublication {
-    /// Allocated before SSH resolution; a lower ticket may never overwrite a higher one.
     ticket: u64,
-    /// The highest ticket that has reached a publication decision.
     published: u64,
-    /// The exact typed entries whose resolution is currently in the service.
     applied: Option<BTreeMap<String, RemoteHost>>,
-    /// The warnings from that publication, kept so a cached launch or status read still shows them.
     problems: Vec<String>,
 }
 
-/// A live session tool endpoint; the host is retained only so its listener and tokens live on.
 struct SessionEndpoint {
     id: u64,
     _host: HttpHost,
-    /// Dropping the endpoint stops its close watcher, which holds an Application handle.
     cleanup: tokio::task::AbortHandle,
 }
 
@@ -85,13 +69,11 @@ impl Drop for SessionEndpoint {
     }
 }
 
-/// One host-registry refresh: configured aliases and the hosts SSH could not resolve.
 pub(crate) struct HostRefresh {
     pub(crate) names: Vec<String>,
     pub(crate) problems: Vec<String>,
 }
 
-/// A provisional endpoint belongs to the exact launch that reserved it, not just its session id.
 pub(crate) struct SessionToolsLaunch {
     runtime: Arc<Runtime>,
     session: String,
@@ -111,14 +93,11 @@ impl Drop for SessionToolsLaunch {
     }
 }
 
-/// Tile state that outlives one request: the MCP registry, the SSH service, cached listings and the planned plugin action.
 #[derive(Default)]
 pub(crate) struct Runtime {
     registry: OnceCell<std::result::Result<Arc<Registry>, String>>,
     remote: std::sync::OnceLock<std::result::Result<Arc<omgui_remote::RemoteService>, String>>,
-    /// One authenticated localhost endpoint per session that takes workspace MCP tools.
     session_tools: Mutex<HashMap<String, SessionEndpoint>>,
-    /// Guards the final config recheck, registry replacement and cache update as one publication.
     host_publication: Mutex<HostPublication>,
     remote_tools: std::sync::OnceLock<Vec<(String, String)>>,
     omp_tools: Mutex<OmpTools>,
@@ -131,8 +110,6 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    /// The one MCP registry a workspace has. The Tools tile and every session launch share it,
-    /// so a stored server starts once and its process is shut down once.
     pub(crate) async fn mcp_registry(&self, data_dir: &Path) -> std::result::Result<Arc<Registry>, String> {
         let store = ConfigStore::in_dir(data_dir);
         self.registry.get_or_init(|| async move {
@@ -141,15 +118,10 @@ impl Runtime {
         }).await.clone()
     }
 
-    /// The registry's client, for callers that only need to list or call its servers.
     pub(crate) async fn mcp_manager(&self, data_dir: &Path) -> std::result::Result<Manager, String> {
         self.mcp_registry(data_dir).await.map(|registry| registry.manager().clone())
     }
 
-    /// The one audited SSH service a workspace has. It goes through the application so remote
-    /// approvals use the same prompt queue and decision cards as a native harness decision.
-    /// The run falls back to an in-memory audit log when the database can't be opened; it never
-    /// weakens an approval or skips the audit.
     pub(crate) fn remote_service(&self, data_dir: &Path, netd: &omgui_p2p::NetdSlot, app: &Application) -> std::result::Result<Arc<omgui_remote::RemoteService>, String> {
         self.remote.get_or_init(|| {
             let path = data_dir.join("remote-audit.db");
@@ -157,8 +129,6 @@ impl Runtime {
                 eprintln!("Can't open the remote audit log {} ({error}); this run logs in memory", path.display());
                 omgui_remote::Audit::memory()
             });
-            // The first caller decides the connector, so both Tools and RemoteShell pass the
-            // workspace's peer identity instead of silently falling back to the SSH helper.
             let identity = match load_app_identity(data_dir) {
                 Ok((identity, _)) => identity,
                 Err(_) => NodeIdentity::generate().map_err(|error| format!("Can't create a node key: {error}"))?,
@@ -168,11 +138,6 @@ impl Runtime {
         }).clone()
     }
 
-    /// Teach the shared service the hosts and limits saved in the app config. Launches pass
-    /// `force = false`, so an unchanged typed config reuses the resolved hosts; an edit, removal
-    /// or explicit open passes `true`. The final config recheck, registry replacement and cache
-    /// update happen under one short publication lock, so an earlier slow resolution can never
-    /// overwrite a later one. A resolution that fails leaves no host reachable.
     pub(crate) fn refresh_hosts(&self, data_dir: &Path, entries: &BTreeMap<String, RemoteHost>, force: bool) -> HostRefresh {
         let names = || entries.keys().cloned().collect::<Vec<_>>();
         let ticket = {
@@ -196,14 +161,11 @@ impl Runtime {
             }
         };
         let mut publication = self.host_publication.locked();
-        // A refresh started after this one has already decided; never publish behind it.
         if ticket <= publication.published {
             return HostRefresh { names: names(), problems };
         }
         match self.remote.get() {
             Some(Ok(service)) => {
-                // A concurrent edit may have replaced this config while SSH was resolving.
-                // Applying the older map would resurrect a host the edit removed.
                 match load_config(data_dir) {
                     Ok(current) if current.remote_hosts == *entries => {
                         service.hosts().replace_all(hosts);
@@ -211,10 +173,8 @@ impl Runtime {
                         publication.applied = Some(entries.clone());
                         publication.problems = problems.clone();
                     }
-                    // A stale snapshot must not fence another refresh that holds the current config.
                     Ok(_) => {}
                     Err(error) => {
-                        // Without a readable config, keep no host reachable.
                         service.hosts().replace_all(Vec::new());
                         publication.published = ticket;
                         publication.applied = None;
@@ -223,7 +183,6 @@ impl Runtime {
                     }
                 }
             }
-            // Nothing applied this resolution; the service's first user resolves again.
             _ => {
                 publication.published = ticket;
                 publication.applied = None;
@@ -232,9 +191,6 @@ impl Runtime {
         HostRefresh { names: names(), problems }
     }
 
-    /// Forget the host registry without resolving SSH again. Used when the config can no longer
-    /// be read, so a host removed or revoked beforehand is not still reachable. The ticket bump
-    /// also fences any resolution already in flight.
     pub(crate) fn clear_hosts(&self) {
         let mut publication = self.host_publication.locked();
         publication.ticket += 1;
@@ -246,9 +202,6 @@ impl Runtime {
         }
     }
 
-    /// Start an authenticated localhost MCP endpoint holding exactly the workspace tools this
-    /// session may use. One listener per session keeps its bearer token and tool view scoped;
-    /// the endpoint lives in the workspace and is dropped on deletion or shutdown.
     pub(crate) async fn session_tools_spec(
         self: &Arc<Self>,
         app: &Application,
@@ -270,16 +223,12 @@ impl Runtime {
                 })
             }
         };
-        // Discovery is allowed during the adapter handshake. The contributed tools separately
-        // validate the live binding and current project when called.
         let server = ToolServer::new(tools, "workspace")
             .with_instructions("Tools this session may use. Calls follow the project's tool settings and the host's limits.")
             .with_tool_filter(move |_, ctx| ctx.is_some_and(&matches_endpoint));
         let host = HttpHost::start(vec![("mcp".to_owned(), server)]).await.map_err(|error| format!("Can't serve session tools: {error}"))?;
         let token = host.token(CallCtx { session_id: session.to_owned(), ..CallCtx::default() });
         let spec = host.spec("workspace", "mcp", &token);
-        // A closed session takes its listener and bearer token with it; a newer endpoint for the
-        // same session is left alone because the id no longer matches.
         let mut endpoints = self.session_tools.locked();
         if endpoints.contains_key(session) {
             return Err("This session already has a workspace tool endpoint".to_owned());
@@ -291,7 +240,6 @@ impl Runtime {
                 match events.recv().await {
                     Ok(AppEvent::Closed { session }) if session == cleanup_session => break,
                     Ok(_) => {}
-                    // Missing an unrelated event is harmless; only a closed channel ends the watch.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => return,
                 }
@@ -311,13 +259,11 @@ impl Runtime {
         }
     }
 
-    /// Drop a deleted session's endpoint, which closes its listener and bearer token.
     pub(crate) fn forget_session(&self, session: &str) {
         self.session_tools.locked().remove(session);
     }
 
     pub(crate) async fn shutdown(&self) {
-        // Dropping every HttpHost cancels its accept loop and releases its bearer token.
         self.session_tools.locked().clear();
         if let Some(Ok(registry)) = self.registry.get() {
             registry.manager().shutdown().await;
@@ -370,7 +316,6 @@ pub(crate) fn program(config: &Config, id: &str) -> PathBuf {
 
 fn harness_label(id: &str) -> &str { find(registry_id(id)).map_or(id, |row| row.label) }
 
-/// The project a toggle applies to: none (`""`), one with saved tool settings, or a known project.
 fn tool_project(lease: &Lease, config: &Config, project: &str) -> Result<String> {
     if !project.is_empty() && !config.projects.contains_key(project) {
         crate::notes::require_project(lease, &omgui_projects::FileSettingsStore::in_data_dir(lease.data_dir()), project)?;
@@ -385,15 +330,12 @@ fn project_folder(lease: &Lease, project: &str) -> Result<Option<PathBuf>> {
     Ok(settings.folder.filter(|folder| folder.is_absolute() && folder.is_dir()))
 }
 
-/// Never fall back to the home folder when the user explicitly selected a project.
 fn plugin_cwd(lease: &Lease, project: &str) -> Result<PathBuf> {
     if project.is_empty() {
         return omgui_util::fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"));
     }
     project_folder(lease, project)?.ok_or_else(|| Error::from_reason("Choose a project with an existing local folder."))
 }
-
-// ---- Snapshot ----
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -485,7 +427,6 @@ struct Snapshot<'a> {
     peers_error: Option<String>,
 }
 
-/// Show a server's program or URL without arguments, environment, user info, query or fragment.
 fn transport_label(transport: &McpTransport) -> String {
     match transport {
         McpTransport::Stdio { command, .. } => Path::new(command).file_name().and_then(|name| name.to_str()).unwrap_or(command).to_owned(),
@@ -524,7 +465,6 @@ fn remote_tools() -> Vec<(String, String)> {
     omgui_remote::tools(Arc::new(service)).into_iter().map(|spec| (spec.name, first_line(&spec.description, ROW_CHARS))).collect()
 }
 
-/// Which tools each live grant lets a peer use, as the tools page's Peers section shows them.
 fn peers(issued: &[IssuedRecord], servers: &[ServerRow], hosts: &BTreeMap<String, RemoteHost>, now_ms: i64) -> Vec<PeerRow> {
     let mut scopes: BTreeMap<String, (String, Vec<&omgui_trust::Scope>)> = BTreeMap::new();
     for record in issued {
@@ -558,7 +498,6 @@ fn sandbox_tool(settings: &ProjectTools, statuses: Option<&[ProviderStatus]>) ->
     row
 }
 
-/// Start listing omp's tools once, again after a failure that is old enough to retry.
 fn load_omp_tools(runtime: &Arc<Runtime>, config: &Config, data_dir: &Path) {
     let mut state = runtime.omp_tools.locked();
     match &*state {
@@ -683,8 +622,6 @@ pub(crate) async fn tools_snapshot(data_dir: String, project: String, harness: O
     }).await
 }
 
-// ---- Tool toggles ----
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ToolId { server: String, tool: String }
@@ -709,8 +646,6 @@ pub(crate) async fn tools_set_enabled(data_dir: String, project: String, tools: 
         crate::preferences::edit_app_config(lease.data_dir(), |config| set_tools(config, project, tools, enabled))
     }).await
 }
-
-// ---- MCP servers ----
 
 #[napi]
 pub(crate) async fn tools_server_action(data_dir: String, name: String, action: String) -> Result<()> {
@@ -754,7 +689,6 @@ fn server_spec(form: &ServerForm, existing: &[ServerSpec]) -> std::result::Resul
     }
 }
 
-/// Validate a server; with `apply`, also add it, which starts it. The host confirms a stdio command first.
 #[napi]
 pub(crate) async fn tools_add_server(data_dir: String, form: String, apply: bool) -> Result<String> {
     let form: ServerForm = decode(&form)?;
@@ -828,8 +762,6 @@ pub(crate) async fn tools_import_submit(data_dir: String, scan: u32, indices: Ve
         if wanted.is_empty() || wanted.iter().any(|index| *index >= found.len()) { return Err(invalid("Invalid import selection")); }
         wanted.into_iter().map(|index| (index, found[index].clone())).collect()
     };
-    // Imports register stopped: the user reviews a server and starts it from the list, so a
-    // discovered stdio command never runs without that explicit step.
     let disabled: Vec<Found> = picked.iter().map(|(_, found)| {
         let mut found = found.clone();
         if let Ok(spec) = &mut found.spec { spec.enabled = false; }
@@ -848,8 +780,6 @@ pub(crate) async fn tools_import_submit(data_dir: String, scan: u32, indices: Ve
     }).collect();
     encode(rows)
 }
-
-// ---- Remote hosts ----
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -880,14 +810,11 @@ pub(crate) fn ssh() -> Result<omgui_remote::OpenSshCli> {
     Ok(omgui_remote::OpenSshCli::new(home.join(".ssh").join("config")))
 }
 
-/// Edit the hosts, then report any that the SSH config can't resolve, as the app does after each edit.
 fn edit_hosts(runtime: &Runtime, data_dir: &Path, change: impl FnOnce(&mut BTreeMap<String, RemoteHost>) -> std::result::Result<Option<String>, String>) -> Result<Option<String>> {
     let notice = crate::preferences::edit_app_config(data_dir, |config| change(&mut config.remote_hosts))?.map_err(Error::from_reason)?;
     let entries = match load_config(data_dir) {
         Ok(config) => config.remote_hosts,
         Err(error) => {
-            // The edit is committed but its hosts can't be read back: forget the old registry
-            // rather than keep a host this edit may have removed.
             runtime.clear_hosts();
             return Err(error);
         }
@@ -961,7 +888,6 @@ pub(crate) async fn tools_remove_host(data_dir: String, alias: String) -> Result
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Limits { read_only: bool, commands: bool, auto_approve: bool, allowed_paths: Vec<String> }
 
-// ConfigStore validates absolute paths and rejects `..` before saving the host edit.
 fn check_paths(paths: &[String]) -> std::result::Result<(), &'static str> {
     if paths.len() > MAX_PATHS { return Err("Too many allowed paths"); }
     let mut seen = BTreeSet::new();
@@ -1004,14 +930,10 @@ pub(crate) async fn tools_audit(data_dir: String, alias: String) -> Result<Strin
     }).await
 }
 
-// ---- SSH host key trust ----
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PromptCard { id: u64, title: String, body: String, options: Vec<&'static str> }
 
-/// Only host-key questions become cards here. Approving a command, write or edit stays in the
-/// session's own decision card, where the requesting session is known.
 fn host_prompt_cards(prompts: Vec<PromptView>) -> Vec<PromptCard> {
     prompts.into_iter().filter(|entry| matches!(&entry.prompt, Prompt::HostKey(_))).map(|entry| PromptCard {
         id: entry.id,
@@ -1021,23 +943,18 @@ fn host_prompt_cards(prompts: Vec<PromptView>) -> Vec<PromptCard> {
     }).collect()
 }
 
-/// Keep line breaks but drop controls, bidi overrides and other invisible characters, so a
-/// hostile key comment can't disguise the host or fingerprint on the trust card.
 fn prompt_text(value: String) -> String {
     value.chars().filter(|c| *c == '\n'
         || !(c.is_control() || matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{2028}' | '\u{2029}')))
         .collect()
 }
 
-/// SSH host-key questions waiting for the operator. Listing never answers one.
 #[napi]
 pub(crate) async fn tools_host_prompts(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     encode(lease.app().map_or_else(Vec::new, |app| host_prompt_cards(app.pending_host_prompts())))
 }
 
-/// Answer one live host-key question. The caller has to name the exact choice; anything else,
-/// and any prompt that is no longer waiting, is refused.
 #[napi]
 pub(crate) async fn tools_answer_host_prompt(data_dir: String, id: String, value: String) -> Result<()> {
     let id: u64 = id.parse().ok().filter(|id| *id > 0).ok_or_else(|| invalid("Invalid host question"))?;
@@ -1049,8 +966,6 @@ pub(crate) async fn tools_answer_host_prompt(data_dir: String, id: String, value
     }
     app.answer_host_prompt(id, &value).await.map_err(|error| operation_error("Answer host question", error))
 }
-
-// ---- Plugins ----
 
 fn plugin_harness(id: &str) -> Result<&'static str> {
     PLUGIN_HARNESSES.into_iter().find(|harness| *harness == id).ok_or_else(|| invalid("Unknown plugin harness"))
@@ -1146,7 +1061,6 @@ fn plugin_view(id: &str, plugin: &Plugin) -> PluginView {
 #[serde(rename_all = "camelCase")]
 struct ListingView { harness: &'static str, label: String, cwd: String, rows: Vec<PluginView>, notices: Vec<String>, capabilities: Vec<CapabilityView> }
 
-/// Read one harness's installed plugins or its available catalogs for the project's folder.
 #[napi]
 pub(crate) async fn tools_plugins(data_dir: String, harness: String, project: String, available: bool) -> Result<String> {
     let id = plugin_harness(&harness)?;
@@ -1226,7 +1140,6 @@ fn plugin_action(request: ActionRequest) -> Result<(PluginAction, Option<String>
     Ok((PluginAction { harness: harness.to_owned(), kind, target, scope: request.scope }, request.previous))
 }
 
-/// Plan without changing harness state. The opaque plan stays tied to the workspace shown in review.
 #[napi]
 pub(crate) async fn tools_plugin_preview(data_dir: String, project: String, action: String) -> Result<String> {
     let (action, previous) = plugin_action(decode(&action)?)?;
@@ -1286,7 +1199,6 @@ struct OutcomeView { harness: String, ok: bool, summary: String, code: Option<i3
 struct Running<'a>(&'a AtomicBool);
 impl Drop for Running<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
 
-/// Run the planned action (no shell). The host has already asked the user to confirm its command.
 #[napi]
 pub(crate) async fn tools_plugin_run(data_dir: String, id: u32) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;

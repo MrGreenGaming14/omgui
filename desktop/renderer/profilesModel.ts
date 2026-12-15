@@ -1,6 +1,5 @@
 import type {ProfileBar, ProfileButton, ProfilePlace, ProfileSummary} from '../shared/profiles';
 
-/** The profile bar shown in the compact composer. */
 export const PINNED_COMPOSER_BAR = 'pinned';
 
 export const BAR_PLACE_LABELS: Record<ProfilePlace, string> = {
@@ -9,7 +8,6 @@ export const BAR_PLACE_LABELS: Record<ProfilePlace, string> = {
   tile: 'Tile',
 };
 
-/** Derive IDs from lowercase ASCII words joined by hyphens. */
 export function deriveControlId(label: string): string {
   return label
     .toLowerCase()
@@ -41,10 +39,6 @@ export function unassignedButtons(bars: readonly ProfileBar[], buttons: readonly
   return buttons.filter(button => !assigned.has(button.id));
 }
 
-/**
- * The buttons shown at `place`, in bar order. The pinned composer bar comes first, and a
- * button on several bars at the same place is shown once.
- */
 export function placedButtons(bars: readonly ProfileBar[], buttons: readonly ProfileButton[], place: ProfilePlace): ProfileButton[] {
   const byId = new Map(buttons.map(button => [button.id, button]));
   const placed = bars.filter(bar => bar.place === place);

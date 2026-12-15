@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import {access, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
-// Use real local programs. The receipt exposes accidental execution during
-// preview, duplicate approval and an incorrect edge after editing the copy.
 export async function exerciseJam(window, {
   clickButton, clickTab, expectPage, focusButtonByKeyboard, mouseClick, pressKey, screenshot,
 }) {

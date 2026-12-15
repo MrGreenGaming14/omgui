@@ -19,8 +19,6 @@ function imageBlob({bytes, format}: InspectedImage) {
   return new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)], {type: mediaTypes[format]});
 }
 
-// Only user attachments can load automatically. Markdown paths still require a
-// gesture, even when they refer to an image in the session's project.
 type ChatImageProps = {name: string} & (
   | {file: File; session?: never; imageKey?: never}
   | {file?: never; session: string; imageKey: string}
@@ -62,7 +60,6 @@ function Thumbnail({load, alt}: {load: LoadImage; alt: string}) {
         bitmap.close();
       }
     }
-    // A long transcript should retain only the pixels near the viewport.
     const observer = new IntersectionObserver(entries => {
       const current = ++generation;
       if (!entries[entries.length - 1].isIntersecting) {
@@ -99,7 +96,6 @@ function Pixels({alt, request, retry, setUnavailable}: {
       try {
         if (!active) return;
         const surface = canvas.current!;
-        // JPEG and WebP metadata can rotate the pixels that Chromium paints.
         const straight = bitmap.width === width && bitmap.height === height;
         const rotated = format !== 'PNG' && bitmap.width === height && bitmap.height === width;
         if (!straight && !rotated) throw new Error('Invalid dimensions');

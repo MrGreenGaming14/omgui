@@ -1,14 +1,10 @@
-//! Read-only activity metadata from the canonical local session DOM.
-
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use omgui_core::{Dom, ElementKind as E, JobKind, Node, NodeId, Op, Patch, attr, schema::TEXT};
 use serde::{Deserialize, Serialize};
 
-/// Journal extension on Usage nodes. Historic adapters did not record this classification.
 pub const USAGE_MODE: &str = "x-omgui-usage-mode";
-/// Only a typed estimate flag on the node supplying both context counters is authoritative.
 const CONTEXT_ESTIMATED: &str = "x-omgui-context-estimated";
 const MAX_SAFE_NUMBER: i64 = 9_007_199_254_740_991;
 const DETAIL_CHARS: usize = 240;
@@ -132,7 +128,6 @@ impl Usage {
     }
 
     fn add(self, next: Self) -> Self {
-        // A counter missing from either reading is unknown for the scope, not zero.
         let add = |a: Option<i64>, b: Option<i64>| a.zip(b).map(|(a, b)| a + b).filter(|&n| n <= MAX_SAFE_NUMBER);
         Self {
             mode: UsageMode::Step,
@@ -153,9 +148,6 @@ struct Readings {
 
 fn readings(dom: &Dom, owner: &Node, harness: &str) -> Readings {
     let children = || dom.children_of_kind(owner.id, E::Usage);
-    // Legacy Codex imports inserted every `last_token_usage`; the live adapter
-    // inserted one already-reduced reading. A lone unmarked reading is equivalent
-    // numerically, but multiple unmarked readings aren't a replacement aggregate.
     let legacy_mode = match (owner.kind, harness) {
         (E::Turn, "codex") if children().nth(1).is_some() => UsageMode::Step,
         (E::Turn, "codex" | "claude-code" | "opencode") | (E::Job, "omp") => UsageMode::Cumulative,
@@ -421,7 +413,6 @@ pub fn snapshot(dom: &Dom) -> TimelineUpdate {
     projection.update(true, rows, Vec::new())
 }
 
-/// Compact invalidation from a committed journal patch. Never retains text or attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Neutral,
@@ -456,15 +447,12 @@ impl Change {
     }
 }
 
-/// Re-project only affected rows and explicit dependencies from a contiguous patch range.
 pub fn delta(dom: &Dom, changes: impl IntoIterator<Item = Change>) -> TimelineUpdate {
     let mut projection = Projection::new(dom);
     let mut changed = BTreeMap::<NodeId, bool>::new();
     for change in changes {
         let id = match change {
             Change::Neutral => continue,
-            // Remove has no before-image: descendants, coverage, usage owners and
-            // non-structural links may all be affected. Reset to drop them atomically.
             Change::Remove => return snapshot(dom),
             Change::Insert(id) | Change::Metadata(id) | Change::Harness(id) | Change::Identity(id) | Change::Link(id) | Change::Text(id) => id,
         };
@@ -487,7 +475,6 @@ pub fn delta(dom: &Dom, changes: impl IntoIterator<Item = Change>) -> TimelineUp
         changed.entry(id).and_modify(|gone| *gone |= may_disappear).or_insert(may_disappear);
         if node.kind == E::Message {
             if matches!(change, Change::Identity(_)) {
-                // The oldest canonical block is the group key; a role/ID correction can move it.
                 for sibling in dom.children_of_kind(node.parent, E::Message).filter(|n| assistant(n)) {
                     changed.entry(sibling.id).or_default();
                 }

@@ -1,7 +1,5 @@
 import {useMediaQuery} from '@astryxdesign/core/hooks';
 
-// Keep the workbench's native cutoff. A landscape phone can be wider than
-// that, but can't comfortably fit tiled panes above a software keyboard.
 const compact = '(width < 52rem)';
 const landscapePhone = '(pointer: coarse) and (width < 64rem) and (height <= 31.25rem)';
 

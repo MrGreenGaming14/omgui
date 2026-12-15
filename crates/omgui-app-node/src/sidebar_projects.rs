@@ -33,7 +33,6 @@ fn check_grants(data_dir: &Path, from: &str, to: Option<&str>) -> Result<()> {
     let grants = GrantStore::open_read_only(&path).and_then(|store| store.issued())
         .map_err(|error| operation_error("Read peer grants", error))?;
     let now = omgui_util::time::now_ms();
-    // A grant can still be renewed after an individual token expires.
     if grants.into_iter().any(|grant| grant.revoked_ms.is_none() && grant.until_ms.is_none_or(|until| now < until)
         && grant.scopes.is_some_and(|scopes| scopes.iter().any(|scope| matches!(&scope.resource,
             Resource::Project { id } if id == from || Some(id.as_str()) == to))))
@@ -170,7 +169,6 @@ fn map_project_session(row: SessionRow) -> ProjectSessionDto {
     }
 }
 
-// Only bind the fields this editor replaces. Folder, Notes and Jam have independent writers.
 fn settings_revision(settings: &ProjectSettings) -> String {
     let fields = (&settings.instructions, &settings.pinned, &settings.digest_model);
     digest(&serde_json::to_string(&fields).expect("project settings contain only strings and lists"))
@@ -211,7 +209,6 @@ fn apply_project_settings_edit(current: ProjectSettings, edit: ProjectSettingsEd
 }
 
 pub(crate) fn is_local_absolute(folder: &Path) -> bool {
-    // Reject network/device paths before a filesystem lookup.
     #[cfg(windows)]
     if !matches!(folder.components().next(), Some(std::path::Component::Prefix(prefix))
         if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
@@ -517,7 +514,6 @@ mod tests {
                 scopes: vec![Scope::new(Resource::Project { id: project.clone() }, [Action::View]).unwrap()],
                 ttl_ms: 60_000, until_ms: None, reshare: false,
             };
-            // The individual token has expired, but its holder can renew it.
             let now = omgui_util::time::now_ms();
             let grant = grants.issue(&owner, peer.public_key(), spec, now - 120_000).unwrap();
             let rename = || rename_project(dir.into(), project.clone(), "Private".into());

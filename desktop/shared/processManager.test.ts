@@ -206,7 +206,6 @@ test('preserves reclaim counters independently of kernel OOM events', () => {
   const parsed = parseWorkloadSnapshot(JSON.stringify({...baseSnapshot, pressure}));
   assert.deepEqual(parsed.pressure, pressure);
 
-  // The first sample can report a real zero count without a prior sample for a delta.
   const firstSample = parseWorkloadSnapshot(JSON.stringify({
     ...baseSnapshot,
     pressure: {...baseSnapshot.pressure, state: 'normal', sampleSeq: 1, lastReason: null,

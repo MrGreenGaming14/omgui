@@ -121,7 +121,6 @@ impl Sandbox {
     }
 
     pub async fn stop(self) -> Result<()> {
-        // Explicit stop owns its cleanup even if the waiting tool call is dropped.
         tokio::spawn(self.stop_owned()).await.map_err(|error| Error::new(Errc::Io, format!("Sandbox cleanup: {error}")))?
     }
 
@@ -330,7 +329,6 @@ async fn docker_cli(program: &Path, args: &[&str]) -> Result<String> {
 }
 
 async fn docker_endpoint(program: &Path) -> Result<String> {
-    // A context overrides DOCKER_HOST. Bind mounts must resolve on this machine, not an SSH/TCP host.
     let endpoint = if std::env::var_os("DOCKER_CONTEXT").is_none_or(|value| value.is_empty())
         && let Some(host) = std::env::var_os("DOCKER_HOST").filter(|value| !value.is_empty())
     {
@@ -392,8 +390,6 @@ async fn docker_remove(program: &Path, endpoint: &str, id: &str) -> Result<()> {
     {
         return Err(error);
     }
-    // --rm may be removing the container concurrently with our explicit remove.
-    // A transient response is not evidence of cleanup; query the exact immutable id.
     let filter = format!("id={id}");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -413,8 +409,6 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let network = if spec.options.network.unwrap_or(m.config.docker_network) { "bridge" } else { "none" };
     let stub = omgui_util::fs::canonicalize(stub)?;
     let source = stub.to_str().ok_or_else(|| Error::new(Errc::InvalidArgument, "Docker stub path must be UTF-8"))?;
-    // The stub is the only host mount. Copy project files over its protocol, including
-    // when the app can read an ovnfs mount that the Docker daemon cannot access.
     let mount = format!("type=bind,\"src={}\",dst={MOUNTED_STUB},readonly", source.replace('"', "\"\""));
     cmd.args(["create", "--pull=never", "--rm", "-i", "--name", &spec.name, "--network", network, "--workdir", "/workspace", "--mount"])
         .arg(mount);
@@ -424,8 +418,6 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     if let Some(cpus) = spec.options.cpus {
         cmd.arg("--cpus").arg(cpus.to_string());
     }
-    // The Docker CLI otherwise adds values from the user's proxy settings to the
-    // container environment, even with the network disabled.
     for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "FTP_PROXY", "ALL_PROXY",
                   "http_proxy", "https_proxy", "no_proxy", "ftp_proxy", "all_proxy"] {
         cmd.arg("--env").arg(format!("{proxy}="));
@@ -436,14 +428,10 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let image = spec.options.image.as_deref().unwrap_or(&m.config.docker_image);
     if !valid_image(image) { return fail(Errc::InvalidArgument, "invalid Docker image name"); }
     cmd.args(["--entrypoint", MOUNTED_STUB, "--", image, "/workspace"]);
-    // Keep creation supervised if the awaiting tool call drops. A successful result no
-    // longer held by a caller is dropped, triggering the same cleanup as an interrupted run.
     tokio::spawn(async move {
         let created = bounded_command(cmd.into(), "Docker container creation").await?;
         let id = created.trim();
         if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            // Creation succeeded but the CLI did not return the documented id;
-            // the unique name from the create request is the only handle left.
             command_deadline(Command::from(docker_rm_request(&program, &endpoint, &spec.name)), "Docker container cleanup").await?;
             return fail(Errc::Protocol, "Docker did not return a container id");
         }
@@ -453,7 +441,6 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
         match Sandbox::process("docker", attach.into(), WorkspaceMode::Copied, Some(cleanup)) {
             Ok(sandbox) => Ok(sandbox),
             Err(error) => {
-                // Container creation has succeeded but the attach client did not start.
                 docker_remove(&program, &endpoint, id).await?;
                 Err(error)
             }

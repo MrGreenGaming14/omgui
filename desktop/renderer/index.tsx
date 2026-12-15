@@ -116,7 +116,6 @@ export function Workspace() {
   const [inboxOpen, setInboxOpen] = useState(false);
   const workspacePage = useRef<HTMLDialogElement>(null);
   const sessionsPicker = useRef<HTMLDialogElement>(null);
-  // Settings registers while open, so anything that would replace it asks first about unapplied input.
   const settingsLeave = useRef<SettingsLeaveGuard | null>(null);
   const changePage = useCallback((next: WorkspacePage | null, then?: () => void) => {
     const go = () => {
@@ -129,7 +128,6 @@ export function Workspace() {
   }, []);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     changePage(name === 'Accounts' ? {name: 'Settings', accounts: true} : {name, selection}, () => {
-      // Keep the compact Sessions dialog beneath Usage so its opener survives.
       if (name !== 'Usage') setPicker(false);
     });
   }, [changePage]);
@@ -314,7 +312,6 @@ export function Workspace() {
       try {
         await reloadTiles();
       } catch {
-        // Keep watching so an unavailable profile can recover without a restart.
       } finally {
         if (!disposed) timer = window.setTimeout(() => void refresh(), tileRefreshMs);
       }
@@ -401,9 +398,6 @@ export function Workspace() {
     setHarnessCheck(probe ? {id: probe, status: 'checking'} : undefined);
     setHarnesses(null);
     setLoadFailed(false);
-    // Probe once in the background after history loads; navigating between
-    // sessions must not run every adapter's availability command again.
-    // Retrying harnesses re-probes the selected deferred harness explicitly.
     const probeRequest = probe ? window.omgui.harnesses(probe).then(
       rows => ({rows}),
       error => ({error: error instanceof Error ? error.message : String(error)}),
@@ -524,8 +518,6 @@ export function Workspace() {
     const layout = workbench.current?.snapshot?.layout;
     return layout && electronLayoutToProfileLayout(layout);
   }, []);
-  // Save an edited outgoing layout before switching. Leave untouched layouts alone
-  // so unsupported windows and unknown tabs survive.
   const switchProfile = useCallback(async (slug: string) => {
     if (profilesStore().getState().snapshot?.activeSlug === slug) return;
     const outgoing = profileLayoutForSave(workbench.current?.snapshot);
@@ -552,7 +544,6 @@ export function Workspace() {
         setShortcutsOpen(true);
         break;
       default: {
-        // A button can navigate again before React presents the previous destination.
         const project = current === id || !command.startsWith('project.') ? undefined
           : rows.find(row => row.id === current)?.project?.trim() ?? null;
         const destination = sessionDestination(sections, current, command, project);
@@ -583,7 +574,6 @@ export function Workspace() {
   const topbarButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'topbar') : [], [activeProfile]);
   const composerButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'composer') : [], [activeProfile]);
 
-  // The workbench dispatches built-in shortcuts; profile button chords only fill in what they leave free.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const options = {platform: navigator.platform, dialogOpen};
@@ -731,8 +721,6 @@ export function Workspace() {
     if (created && history.rows.some(row => row.id === created.id)) {
       setCreated(current => current === created ? undefined : current);
     }
-    // A feed removal is only a hint. Deselect only after a successful full
-    // read confirms that the previously listed selection vanished.
     if (id && history.rows.some(row => row.id === id)) listedSelection.current = id;
     else if (id && listedSelection.current === id) {
       listedSelection.current = null;
@@ -796,7 +784,6 @@ export function Workspace() {
     invalidateHistory();
   }, [id, invalidate, invalidateHistory]);
 
-  // Profile buttons run through the same renderer actions as the workspace's own controls.
   function createActionHost(): Omit<RendererActionHost, 'notify' | 'runShell'> {
     const target = createActionSession(id);
     return {
@@ -818,7 +805,6 @@ export function Workspace() {
       toggleSessionPin: async () => {
         const session = target.resolve();
         if (!session) return 'No active session to pin.';
-        // A prior step may already have changed the pin captured at the start of this run.
         const pinned = (await window.omgui.listSessionPins()).includes(session);
         return changePin('session', session, !pinned);
       },
@@ -938,7 +924,6 @@ export function Workspace() {
   const projectTool = (tile: keyof typeof projectPanels) =>
     ({detached}: TileView) => <ProjectTool tile={tile} active={active} detached={detached} projectsRevision={projectsRevision} />;
   const jam = (tile: 'jam' | 'jam.board' | 'jam.graph') => () => <JamPanel tile={tile} sessionId={id} />;
-  // Visibility belongs to the workbench: see each tile's lifecycle in tiling/catalog.ts.
   const tiles: TileRenderers = {
     sidebar: () => <Sidebar {...sidebarProps} />,
     chat: conversation('chat'),
@@ -946,7 +931,6 @@ export function Workspace() {
     decisions: conversation('decisions'),
     notes: () => <NotesPanel project={active?.project ?? null} closeRequest={notesCloseRequest} />,
     files: projectTool('files'),
-    // Hiding the terminal unmounts it, and its cleanup stops the shell.
     terminal: view => view.shown && projectTool('terminal')(view),
     diff: projectTool('diff'),
     'process-manager': ({shown, detached}) => <ProcessManagerTile isVisible={shown} isDetached={detached} />,

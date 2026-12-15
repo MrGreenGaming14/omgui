@@ -1,5 +1,3 @@
-//! Reusable non-UI projections for a session's Live Agents and Background Jobs.
-
 use crate::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool, transcript_ref};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, attr};
 use omgui_core::schema::native_attr::OMP_FULL_OUTPUT;
@@ -8,8 +6,6 @@ use serde::{Deserialize, Serialize};
 const TITLE_CHARS: usize = 240;
 const PREVIEW_CHARS: usize = 200;
 
-/// Live agents run a turn, idle ones finished it but keep their process in memory,
-/// and asleep ones exist only as a transcript on disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentPresence {
@@ -39,7 +35,6 @@ impl AgentPresence {
     }
 }
 
-/// Runtime state of a delegated child session observed by the application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChildSessionState {
     Busy,
@@ -159,7 +154,6 @@ pub enum FullOutputStatus {
 
 pub const MAX_FULL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Use only the final, structured OMP Bash producer metadata; never inspect its displayed text.
 pub fn omp_bash_spill(result: &serde_json::Value) -> Option<String> {
     let truncation = result.pointer("/details/meta/truncation")?.as_object()?;
     let id = truncation.get("artifactId").and_then(serde_json::Value::as_str);
@@ -194,8 +188,6 @@ pub fn omp_bash_result<'a>(dom: &Dom, result: &'a Node) -> Option<&'a str> {
         return None;
     }
     let marker = result.str_attr(OMP_FULL_OUTPUT)?;
-    // Versions of the GUI journal inherited by a fork must not point at a newly
-    // allocated, same-numbered log in the fork's different artifact namespace.
     let spill = root.str_attr(attr::NATIVE_ID).and_then(|id| marker.strip_prefix(id))
         .and_then(|suffix| suffix.strip_prefix(':')).unwrap_or_default();
     Some(spill)
@@ -286,7 +278,6 @@ pub fn running_jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> {
     })
 }
 
-/// Jobs of `kind`, newest `started` first; jobs without `started` count as newest, ties in reverse document order.
 pub fn recent_jobs(dom: &Dom, kind: JobKind) -> Vec<&Node> {
     let mut v: Vec<_> = jobs(dom, kind).collect();
     v.reverse();
@@ -294,7 +285,6 @@ pub fn recent_jobs(dom: &Dom, kind: JobKind) -> Vec<&Node> {
     v
 }
 
-/// The latest job of each subagent, newest first. A resumed agent keeps its ID across job rows.
 pub fn latest_subagent_jobs(dom: &Dom) -> Vec<&Node> {
     let mut latest: Vec<&Node> = Vec::new();
     for job in recent_jobs(dom, JobKind::Subagent) {
@@ -323,7 +313,6 @@ pub fn resolve_agent_presence(
     child_state: impl FnOnce(&str) -> ChildSessionState,
 ) -> AgentPresence {
     let running = !job_detached(job) && job_status(job) == JobStatus::Running;
-    // A native subagent lives inside its parent's process; once its run ends only the transcript remains.
     if job.attr(attr::DELEGATED_ACCESS).is_none() {
         return if running && parent_live {
             AgentPresence::Live
@@ -342,8 +331,6 @@ pub fn resolve_agent_presence(
     }
 }
 
-/// Filter and sort agents for a presence tab: running agents lead and live agents blocked on input follow;
-/// stable sort keeps newest first within each group.
 pub fn order_agents_for_presence<'a>(
     agents: &[(&'a Node, AgentPresence)],
     presence: AgentPresence,
@@ -357,7 +344,6 @@ pub fn order_agents_for_presence<'a>(
     shown
 }
 
-/// `s` cut to `max` chars plus an ellipsis, or `None` when it already fits.
 pub fn clip_text(s: &str, max: usize) -> Option<String> {
     s.char_indices().nth(max).map(|(i, _)| format!("{}…", &s[..i]))
 }
@@ -376,7 +362,6 @@ pub fn format_duration(ms: i64) -> String {
     }
 }
 
-/// Compact count for token totals: `950`, `12.3k`, `1.2M`.
 pub fn format_count(n: i64) -> String {
     match n.unsigned_abs() {
         ..1_000 => n.to_string(),

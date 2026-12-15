@@ -1,5 +1,3 @@
-//! Jam folders: `<name>/<name>.jam` next to the scripts, agents and child graphs it uses, shared as a zip.
-
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
@@ -10,13 +8,10 @@ use crate::graph::{self, Graph, JAM_EXT, valid_name};
 const MAX_ENTRIES: usize = 4096;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Save a run's graph as a new config, copying its assets if it belongs to a jam folder.
 pub fn save_as(graph: &Graph, into: &Path, name: &str) -> Result<(), String> {
     save_source_as(&graph::to_toml(graph), &graph.path, into, name, |_| Ok(()))
 }
 
-/// Save edited TOML verbatim, copying the originating bundle's assets when applicable.
-/// The caller can check the new entry against its copied assets before it becomes loadable.
 pub fn save_source_as(
     text: &str, origin: &Path, into: &Path, name: &str, validate: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -26,8 +21,6 @@ pub fn save_source_as(
     let source = origin.parent().filter(|_| origin.extension().is_some_and(|ext| ext == JAM_EXT))
         .map(|dir| omgui_util::fs::canonicalize(dir).map_err(|e| at(dir, e))).transpose()?;
     let into = if let Some(source) = &source {
-        // Resolve the existing parent before creating anything, so an alias cannot copy a
-        // bundle into itself or redirect cleanup if the alias is later changed.
         let path = std::path::absolute(into).map_err(|e| at(into, e))?;
         let mut parent = path.as_path();
         loop {
@@ -46,7 +39,6 @@ pub fn save_source_as(
     let dest = into.join(name);
     fs::create_dir_all(&into).map_err(|e| at(&into, e))?;
     fs::create_dir(&dest).map_err(|e| at(&dest, e))?;
-    // Both formats reserve the same name before checking or publishing a standalone entry.
     let mut cleanup = true;
     let result = (|| {
         match fs::symlink_metadata(&standalone) {
@@ -56,8 +48,6 @@ pub fn save_source_as(
         }
         let entry = if let Some(source) = &source {
             let entry = dest.join(entry);
-            // Reserve the entry under the filesystem's name rules without making it loadable,
-            // including when the bundle contains an asset with the same name but different case.
             fs::create_dir(&entry).map_err(|e| at(&entry, e))?;
             copy_assets(source, &dest, origin.file_name())?;
             entry
@@ -68,7 +58,6 @@ pub fn save_source_as(
         file.write_all(text.as_bytes()).map_err(|e| at(&entry, e))?;
         if source.is_some() {
             if let Err(error) = fs::remove_dir(&entry) {
-                // A competing writer may have replaced or populated the reservation.
                 cleanup = false;
                 return Err(at(&entry, error));
             }
@@ -122,11 +111,6 @@ fn copy_assets(source: &Path, dest: &Path, skip: Option<&OsStr>) -> Result<(), S
     Ok(())
 }
 
-/// Unpack a zipped jam into `into/<name>/` and return its name.
-///
-/// The archive holds either one top-level `<name>/` folder containing `<name>/<name>.jam`, or the folder's
-/// contents with `<zip file stem>.jam` at the top. An existing jam of that name, unsafe paths, symlinks and
-/// archives over the size limits are refused; nothing is left behind on failure.
 pub fn import_zip(zip: &Path, into: &Path) -> Result<String, String> {
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", zip.display());
     let file = std::fs::File::open(zip).map_err(|e| at(&e))?;
@@ -177,7 +161,6 @@ pub fn import_zip(zip: &Path, into: &Path) -> Result<String, String> {
     Ok(name)
 }
 
-/// `(name, prefix)`: the jam's name and the archive folder holding it.
 fn layout(paths: &[PathBuf], stem: &str) -> Option<(String, PathBuf)> {
     let mut tops = paths.iter().filter_map(|path| path.components().next());
     let first = tops.next()?.as_os_str();

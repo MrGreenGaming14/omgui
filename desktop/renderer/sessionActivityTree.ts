@@ -29,7 +29,6 @@ export interface ActivityTree {
   pending: number;
 }
 
-/** Input is in canonical ID order. Group by recorded links, never by nearby rows. */
 export function buildActivityTree(rows: readonly ActivityRow[]): ActivityTree {
   const byId = new Map<string, TimelineEntry>();
   let hasContext = false;
@@ -47,7 +46,6 @@ export function buildActivityTree(rows: readonly ActivityRow[]): ActivityTree {
     else if (row.status === 'running' || row.status === 'streaming') running++;
     if (row.status === 'error') failed++;
     if (row.kind === 'decision' && row.status === 'waiting') pending++;
-    // An open record contributes its start only. Durations alone have no position.
     if (row.started !== undefined && (row.ended === undefined || row.ended >= row.started)) {
       start = Math.min(start, row.started);
       end = Math.max(end, row.ended ?? row.started);
@@ -68,8 +66,6 @@ export function buildActivityTree(rows: readonly ActivityRow[]): ActivityTree {
   for (const entry of byId.values()) {
     const {row, turn} = entry;
     const parent = row.parent === undefined || row.kind === 'turn' ? undefined : byId.get(row.parent);
-    // An explicit parent must be in the same scope. If the parent is gone,
-    // the explicit turn still locates the row without guessing a new parent.
     entry.parent = parent && parent !== entry && (parent === turn
       || (parent.row.kind !== 'turn' && parent.row.turn === row.turn)) ? parent : turn;
     if (entry.parent) (entry.parent.children ??= []).push(entry);
@@ -110,7 +106,6 @@ export function activityWindow(count: number, first: number, visible: number) {
   return {start, end: Math.min(count, first + visible + overscan, start + maxMountedRows)};
 }
 
-/** Keep the same top row on a patch; if it was removed, prefer its next surviving neighbor. */
 export function relocateActivityAnchor(previous: ActivityTree, next: ActivityTree, index: number): number {
   if (previous.entries[index]?.row.id === next.entries[index]?.row.id) return index;
   for (let i = index; i < previous.entries.length; i++) {

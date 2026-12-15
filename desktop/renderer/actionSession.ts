@@ -1,7 +1,3 @@
-/**
- * One destination per button invocation. A sequence such as `session.new` then `prompt:`
- * cannot fall back to the previous selection, even if the user navigates during a send.
- */
 export function createActionSession(initial: string | null) {
   let destination: string | null | undefined = initial;
 

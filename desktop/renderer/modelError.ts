@@ -1,5 +1,3 @@
-// Native parser errors can include the offending YAML (including credentials).
-// Show the location, not the source excerpt or an Electron invocation wrapper.
 export function modelErrorText(error: unknown): string {
   const text = (error instanceof Error ? error.message : String(error)).trim()
     .replace(/^(?:Error: |Error invoking remote method '[^']+': )+/, '');

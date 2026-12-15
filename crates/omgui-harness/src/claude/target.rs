@@ -5,7 +5,6 @@ use omgui_util::error::{Errc, Result, fail};
 use serde_json::{Value, json};
 use std::{fs, io, path::Path};
 
-// Qualified against Claude Code 2.1.346 in a loopback-only Linux namespace.
 #[cfg(target_os = "linux")]
 pub(super) const LEVELS: &[AccessLevel] = &AccessLevel::ALL;
 #[cfg(not(target_os = "linux"))]
@@ -24,8 +23,6 @@ pub(super) fn inherit(config: &mut SessionConfig, dom: &Dom) -> Result<()> {
 }
 
 pub(super) fn prepare(config: &mut SessionConfig, grant: AccessLevel) -> Result<()> {
-    // Managed hooks are the exception to Claude's safe-mode and disableAllHooks
-    // flags. Don't start the CLI with an unqualified local managed configuration.
     for entry in ["managed-settings.json", "managed-settings.d", "managed-mcp.json"] {
         match fs::symlink_metadata(Path::new("/etc/claude-code").join(entry)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -33,8 +30,6 @@ pub(super) fn prepare(config: &mut SessionConfig, grant: AccessLevel) -> Result<
             Ok(_) => return fail(Errc::Unsupported, "Claude Code delegated launches do not support local managed settings"),
         }
     }
-    // Validate on reopen as well. Safe mode prevents even approved repository
-    // configuration from becoming a permission or startup execution source.
     review(&config.cwd)?;
     config.approval_mode = Some(mode(grant).into());
     Ok(())

@@ -4,8 +4,6 @@ import {promisify} from 'node:util';
 
 const git = promisify(execFile);
 
-// This is display metadata for the host-projected session directory, never a renderer-supplied path.
-// Coalesce rapid transcript reads and bound memory when switching between workspaces.
 let last: {cwd: string; until: number; branch: Promise<string | undefined>} | undefined;
 export function workspaceBranch(cwd: string): Promise<string | undefined> {
   if (!isAbsolute(cwd)) return Promise.resolve(undefined);

@@ -21,7 +21,6 @@ import './sessionActivity.css';
 const loadBtw = (id: string) => window.omgui.sessionBtw(id);
 
 function pollBtw(snapshot: BtwSnapshot | undefined): number | undefined {
-  // Side-question deltas and history are in-memory rather than journal changes.
   if (snapshot?.available && snapshot.bound) return isBtwBusy(snapshot) ? 350 : 1_800;
 }
 

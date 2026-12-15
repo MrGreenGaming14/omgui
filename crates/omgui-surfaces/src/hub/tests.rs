@@ -88,7 +88,6 @@ async fn byte_backed_documents_are_distinct_pathless_and_never_reloaded_from_dis
     assert_eq!(a.surface.document().await.unwrap().data.as_ref(), picture.as_slice());
     let info = hub.document(&a.info.uri).unwrap().data(crate::docs::DataQuery::Info).await.unwrap();
     assert!(info.get("path").is_none(), "{info}");
-    // A file with the same name in the working directory must not replace the bytes on reload.
     std::fs::write(dir.path().join("shot.png"), crate::pixels::RgbaImage::filled(9, 9, [0; 4]).to_png().unwrap()).unwrap();
     hub.reload(&a.info.uri).await.unwrap();
     assert_eq!(hub.opened(&a.info.uri).unwrap().surface.info().width, 3);

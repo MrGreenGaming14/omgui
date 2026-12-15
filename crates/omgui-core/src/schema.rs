@@ -169,8 +169,6 @@ schema! {
     Run = "run" under [Board] { req ID: Str, req NAME: Str, opt STATUS: Str, opt RECORD: Str, opt CREATED: Int, opt LAYOUT: Str }
 }
 
-/// Adapters can use the x-omgui-host- namespace for new private journal attributes.
-/// Keep existing wire names here so older journals receive the same protection.
 pub mod native_attr {
     macro_rules! existing {
         ($($id:ident = $key:literal),+ $(,)?) => {
@@ -207,12 +205,10 @@ pub fn is_host_only_attr(name: &str) -> bool {
         || native_attr::contains(name) || name.starts_with("x-omgui-host-")
 }
 
-/// Turn and message IDs identify native transcript checkpoints. Session IDs are public.
 pub fn is_host_only_field(kind: ElementKind, name: &str) -> bool {
     is_host_only_attr(name) || (name == attr::ID && matches!(kind, ElementKind::Turn | ElementKind::Message))
 }
 
-/// Fields a reader outside the owning session may see.
 pub fn is_shared_field(kind: ElementKind, name: &str, whole_session: bool) -> bool {
     match kind {
         ElementKind::Session => matches!(name, attr::ID | attr::SCHEMA | attr::HARNESS | attr::NODE | attr::CREATED)

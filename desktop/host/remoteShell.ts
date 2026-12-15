@@ -16,7 +16,6 @@ export const REMOTE_SHELL_NATIVE_EXPORTS = [
   'remoteShellState', 'remoteShellOpen', 'remoteShellRead', 'remoteShellWrite', 'remoteShellClose', 'remoteShellAnswerHostKey',
 ] as const satisfies readonly (keyof RemoteShellNative)[];
 
-/** Shells run on configured remote hosts only; the renderer names a host, never a command to run here. */
 export function registerRemoteShell(handle: DesktopHandle, native: RemoteShellNative, dataDir: string): void {
   handle(requests.remoteShellState, async () => parseRemoteShellOverview(await native.remoteShellState(dataDir)));
   handle(requests.remoteShellOpen, async (_window, host) => {
@@ -25,7 +24,6 @@ export function registerRemoteShell(handle: DesktopHandle, native: RemoteShellNa
     return id;
   });
   handle(requests.remoteShellRead, async (_window, id, cursor) => parseRemoteShellRead(await native.remoteShellRead(dataDir, id, cursor)));
-  // A command line ends with a carriage return, which is what Enter sends to a terminal.
   handle(requests.remoteShellSubmit, (_window, id, command) => native.remoteShellWrite(dataDir, id, `${command}\r`));
   handle(requests.remoteShellKey, (_window, id, key) => native.remoteShellWrite(dataDir, id, REMOTE_SHELL_KEYS[key]));
   handle(requests.remoteShellClose, (_window, id) => native.remoteShellClose(dataDir, id));

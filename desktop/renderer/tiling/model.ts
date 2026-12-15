@@ -16,8 +16,6 @@ export type LayoutAction =
 
 export type LayoutSnapshot = {layout: LayoutState; dirty: boolean};
 
-// Selection preserves the tab array. Skip unchanged subtrees when distinguishing
-// navigation from edits, even for actions (open, drop) that can do either.
 function sameStructure(a: Tree, b: Tree): boolean {
   if (a === b) return true;
   if (a.id !== b.id) return false;
@@ -118,7 +116,6 @@ function collectPaneRects(
   return result;
 }
 
-/** Finds the closest adjacent pane in `direction` using normalized split-tree geometry. */
 export function adjacentPaneInDirection(
   tree: Tree,
   paneId: string,
@@ -249,7 +246,6 @@ function moveTile(state: LayoutState, target: Pane, action: Extract<LayoutAction
     const from = source === target ? target.tabs.indexOf(tile) : -1;
     const marker = before === undefined ? -1 : target.tabs.indexOf(before);
     let index = marker < 0 ? target.tabs.length : marker;
-    // The marker measures the order before we remove the dragged tab.
     if (from >= 0 && from < index) index--;
     if (from === index) return selectTab(state, target, tile);
     const tabs = target.active === 'blank' && target.tabs.length === 1 ? [] : target.tabs.slice();
@@ -302,7 +298,6 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
       const hidden = state.hidden?.find(item => item.tabs.includes(action.tile));
       if (hidden) return restorePane(state, hidden, action.tile);
       if (!hasRoom(state)) return state;
-      // A blank layout has a real, persistable pane until the user picks its first tile.
       const tabs = pane.active === 'blank' && pane.tabs.length === 1 ? [action.tile] : [...pane.tabs, action.tile];
       const root = replaceNode(state.root, pane.id, {...pane, tabs, active: action.tile});
       return focusPane({...state, root}, pane.id);
@@ -331,7 +326,6 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
   return state;
 }
 
-/** Reveals `tile`, splitting right of `beside` when it is absent or tabbed with it so both stay visible; otherwise opens it. */
 export function revealTileAction(state: LayoutState, tile: Tile, beside: Tile): LayoutAction {
   if (state.locked) return {type: 'open', tile};
   const besidePane = findTile(state.root, beside);

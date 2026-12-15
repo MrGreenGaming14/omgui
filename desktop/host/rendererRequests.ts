@@ -20,8 +20,6 @@ export function allowRendererRequest({url, resourceType, webContentsId}: AssetRe
   if (resourceType === 'mainFrame') return url === expectedURL && (webContentsId === undefined || main);
   if (resourceType === 'subFrame') return false;
   if (!main && resourceType !== 'stylesheet' && resourceType !== 'font') {
-    // Chromium fetches dedicated workers without an owning WebContents.
-    // Allow only the bundled entry (or its two source modules in Vite).
     if (webContentsId !== undefined || (resourceType !== 'script' && resourceType !== 'other')) return false;
     return devHost
       ? url === `http://${devHost}/composerGlow.worker.ts` || url === `http://${devHost}/glowPainter.ts`

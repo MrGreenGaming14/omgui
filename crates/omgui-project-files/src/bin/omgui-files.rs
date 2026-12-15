@@ -1,5 +1,3 @@
-//! macOS helper that serves one project file request inside a Seatbelt sandbox.
-
 use std::process::ExitCode;
 
 #[cfg(target_os = "macos")]

@@ -12,16 +12,10 @@ import (
 	"sync"
 )
 
-// socketName is the file name of the Unix domain socket inside the private
-// directory created by Listen.
 const socketName = "ipc.sock"
 
-// seedPrefix is the required leading component of the private directory's
-// basename (e.g. "omgui-netd-<32 hex>").
 const seedPrefix = "omgui-netd-"
 
-// ValidateEndpointPath checks that p is a full Unix endpoint path of the
-// form <root>/omgui-netd-<32 hex>/ipc.sock.
 func ValidateEndpointPath(p string) error {
 	if filepath.Base(p) != socketName {
 		return fmt.Errorf("ipc: endpoint path must end in %q", socketName)
@@ -40,11 +34,6 @@ func ValidateEndpointPath(p string) error {
 	return nil
 }
 
-// Listen binds a Unix domain socket at path, creating its parent directory
-// fresh (0700) and setting the socket to 0600. The parent directory must not
-// already exist: Listen never unlinks, removes, or chmods any path it did
-// not create itself. Closing the returned listener removes the socket and
-// the parent directory.
 func Listen(path string) (net.Listener, error) {
 	if err := ValidateEndpointPath(path); err != nil {
 		return nil, err
@@ -73,8 +62,6 @@ func Listen(path string) (net.Listener, error) {
 	return &unixListener{Listener: ln, sock: path, dir: dir}, nil
 }
 
-// unixListener removes the socket and the private directory when the
-// listener is closed. Close is idempotent: later calls return the first result.
 type unixListener struct {
 	net.Listener
 	sock, dir string

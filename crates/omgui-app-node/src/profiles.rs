@@ -1,4 +1,3 @@
-//! Profile and custom button management backed by `omgui_settings::app`.
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -139,8 +138,6 @@ enum BarEditInput {
     Remove { id: String },
 }
 
-/// The host's complete view of one prepared run: the opaque plan id, the
-/// profile's origin, every action in order, and the shell working directory.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PreparedButton {
@@ -483,7 +480,6 @@ pub(crate) async fn profiles_delete(data_dir: String, slug: String) -> Result<St
     }).await
 }
 
-/// Replaces the active profile's layout with the Electron layout the renderer converted.
 #[napi]
 pub(crate) async fn profiles_save_layout(data_dir: String, layout: String) -> Result<String> {
     let layout = convert_layout(decode_json(&layout, "profile layout")?)?;
@@ -618,7 +614,6 @@ fn validate_button_input(dto: ButtonDto) -> Result<Button> {
     Ok(button)
 }
 
-/// Loads (or seeds) the active profile, applies `change` and saves it.
 fn edit_active(data_dir: &Path, what: &str, change: impl FnOnce(&mut Profile) -> Result<()>) -> Result<ProfilesSnapshot> {
     let config = load_config(data_dir)?;
     let store = ProfileStore::new(data_dir.join("profiles"));
@@ -628,8 +623,6 @@ fn edit_active(data_dir: &Path, what: &str, change: impl FnOnce(&mut Profile) ->
     snapshot_locked(data_dir)
 }
 
-/// Adds `button`, or replaces `previous`, and makes `bars` exactly the bars that hold it.
-/// A renamed button keeps its slots in every bar.
 fn apply_button(profile: &mut Profile, previous: Option<&str>, button: Button, bars: &[String]) -> Result<()> {
     let index = match previous {
         Some(prev) => profile.buttons.iter().position(|existing| existing.id == prev)
@@ -767,8 +760,6 @@ fn check_script_context(context: &ScriptContext) -> Result<()> {
     Ok(())
 }
 
-/// The only paths a shell may run in: an absolute, canonical, existing folder.
-/// `cmd` silently replaces a UNC working directory, so those stay unavailable.
 fn canonical_workspace(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() || is_unc(path) {
         return None;
@@ -800,7 +791,6 @@ fn is_unc(path: &Path) -> bool {
     }
 }
 
-/// Exact native path text for the host and script context.
 fn native_display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -817,8 +807,6 @@ struct TrustedContext {
     project: Option<String>,
 }
 
-/// The local node the journals of this workspace are stamped with. A history
-/// reader opens the library without an identity, so load the real one.
 fn local_node(app: &Application, data_dir: &Path) -> Option<String> {
     if !app.node().is_empty() {
         return Some(app.node().to_owned());
@@ -827,9 +815,6 @@ fn local_node(app: &Application, data_dir: &Path) -> Option<String> {
     Some(identity.public_key().to_string())
 }
 
-/// A locally created journal starts with this session inserted under the
-/// local node. An imported journal is re-homed afterwards, so its first patch
-/// carries another id; unreadable history stays untrusted.
 fn locally_created(app: &Application, session: &str, local_node: &str) -> bool {
     let journal = match app.library().live(session) {
         Some(live) => live.journal,
@@ -854,8 +839,6 @@ fn locally_created(app: &Application, session: &str, local_node: &str) -> bool {
     field(attr::ID) == Some(session) && field(attr::NODE) == Some(local_node)
 }
 
-/// A saved local session owns its cwd and project. Imported, delegated or
-/// remote sessions never authorize a local shell.
 fn session_workspace(data_dir: &Path, app: Option<&Application>, session: &str) -> Option<TrustedWorkspace> {
     let app = app?;
     let local_node = local_node(app, data_dir)?;
@@ -879,8 +862,6 @@ fn session_workspace(data_dir: &Path, app: Option<&Application>, session: &str) 
     Some(TrustedWorkspace { cwd, source: Workspace::Session { id: session.to_owned() }, project })
 }
 
-/// Resolves the shell folder and project from native metadata only. A supplied
-/// session id is never replaced by a renderer path or another project.
 fn trusted_context(
     data_dir: &Path,
     app: Option<&Application>,
@@ -909,7 +890,6 @@ fn trusted_context(
     Ok(TrustedContext { workspace, project: Some(project.to_owned()) })
 }
 
-/// Loads the active saved profile and the folder file scripts resolve from.
 fn profile_for_plan(data_dir: &Path, slug: &str) -> Result<(Profile, PathBuf)> {
     let config = load_config(data_dir)?;
     if config.profile != slug {
@@ -925,7 +905,6 @@ fn check_action_text(value: &str, max: usize, label: &str, allow_newlines: bool)
     Ok(value.len())
 }
 
-/// Preflights the collected actions, keeping only shell text for native execution.
 fn prepared_commands(actions: &[Action]) -> Result<Vec<Option<String>>> {
     let mut commands = vec![None; actions.len()];
     let mut total = 0usize;
@@ -979,7 +958,6 @@ fn prepare_button(
 ) -> Result<PreparedButton> {
     let (profile, dir) = profile_for_plan(data_dir, slug)?;
     let trusted = trusted_context(data_dir, app, context)?;
-    // Scripts see the native folder and profile, never a renderer path.
     let mut evaluation = context.clone();
     evaluation.profile = slug.to_owned();
     evaluation.cwd = trusted.workspace.as_ref()
@@ -1056,7 +1034,6 @@ fn validate_plan(data_dir: &Path, app: Option<&Application>, plan: &Plan) -> Res
     Ok(cwd)
 }
 
-/// Compiles a button and retains its exact shell actions for one approved run.
 #[napi]
 pub(crate) async fn profiles_prepare_button(
     data_dir: String,
@@ -1077,8 +1054,6 @@ pub(crate) async fn profiles_prepare_button(
     }).await
 }
 
-/// Runs one prepared shell action; the renderer supplies only the plan id and
-/// action index, never a command or working directory.
 #[napi]
 pub(crate) async fn profiles_run_button_shell(
     data_dir: String,
@@ -1122,7 +1097,6 @@ pub(crate) async fn profiles_run_button_shell(
     }
 }
 
-/// Frees a prepared run and stops any shell it still has in flight.
 #[napi]
 pub(crate) async fn profiles_finish_button(data_dir: String, plan_id: String) -> Result<()> {
     check_plan_id(&plan_id)?;
@@ -1191,8 +1165,6 @@ mod tests {
         let trusted = session_workspace(dir.path(), Some(&app), "local").expect("a local session is trusted");
         assert_eq!(trusted.cwd, canonical);
 
-        // An imported journal is re-homed onto the local node afterwards; the
-        // first patch still carries the native id and empty node.
         let writer = app.library().create("imported").unwrap().writer;
         writer
             .commit_if_revision(0, omgui_core::Draft::insert(

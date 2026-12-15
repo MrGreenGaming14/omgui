@@ -22,7 +22,6 @@ export function mentionCompletion(text: string, start: number, end: number) {
 }
 
 export function projectMention(path: string) {
-  // The harness grammar can quote space and @, but quotes cannot be escaped.
   if (path.includes('"')) return undefined;
   return /[\s@]/u.test(path) ? `@"${path}"` : `@${path}`;
 }

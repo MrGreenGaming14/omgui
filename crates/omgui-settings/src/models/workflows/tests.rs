@@ -121,7 +121,6 @@ async fn create_rename_delete_restores_both_files() {
 #[cfg(unix)]
 const REPLACEMENT: &str = "modelRoles:\n  default: vendor/default\n  DEEP: vendor/changed\n  OTHER: vendor/other\n";
 
-// Swap paths before EOF so each open sees one version, then restore the regular file.
 #[cfg(unix)]
 fn serve_config(files: &WorkflowFiles, reads: &'static [&str]) -> std::thread::JoinHandle<()> {
     use std::io::Write;
@@ -168,12 +167,9 @@ async fn delete_cannot_adopt_a_replacement_role_as_its_write_baseline() {
 
     let (_dir, files) = setup(DEEP, CONFIG);
     let (_, snapshot) = find(&files, "DEEP");
-    // The replacement appears during Delete, disappears through validation,
-    // then returns at the final checked write. Only CONFIG was confirmed.
     std::fs::write(&files.config, REPLACEMENT).unwrap();
     let writer = serve_config(&files, &[CONFIG, REPLACEMENT, CONFIG, CONFIG, CONFIG]);
     let result = files.delete("DEEP", &snapshot, &Omp(true)).await;
-    // An early conflict leaves some of the simulated reads unused.
     while files.config.metadata().unwrap().file_type().is_fifo() {
         read(&files.config);
     }

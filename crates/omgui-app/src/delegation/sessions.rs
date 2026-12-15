@@ -159,11 +159,8 @@ pub fn reserve_notice(app: &mut Runtime, id: &SessionId) -> Result<NoticeSender,
     }
 }
 
-/// Return custody only on a definite rejection; an uncertain send may already have landed.
 pub fn steer_notice(id: SessionId, prompt: Prompt, complete: impl FnOnce(&mut Runtime, &SessionId, bool) -> Effects + Send + 'static) -> Effects {
     Effects::job(move |app| async move {
-        // Urgent Jam notices use the admitted native path; ordinary desktop
-        // follow-ups must not get ahead of the turn that owns the notice.
         let rejected = match app.send_with_delivery(id.as_str(), prompt).await {
             Ok(()) => false,
             Err(error @ DeliveryError::Rejected(_)) => {
@@ -200,7 +197,6 @@ pub fn send_notice(app: &mut Runtime, id: SessionId, mut prompt: Prompt, sender:
 
 pub fn send(app: &mut Runtime, id: SessionId, prompt: Prompt, harness: Arc<dyn HarnessSession>) -> Effects {
     mark_sent(app, id.as_str());
-    // Claim the opening send at admission, before another send can take its ownership token.
     let delegated = super::begin_send(app, id.as_str());
     Effects::job(move |app| async move { dispatch(&app, id.to_string(), prompt, Dispatch::Bound(harness), delegated).await })
 }

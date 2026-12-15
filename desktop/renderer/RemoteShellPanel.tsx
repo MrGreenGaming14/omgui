@@ -12,7 +12,6 @@ import {TerminalOutput} from './TerminalPanel';
 import {remoteFeed} from './remoteFeed';
 import {errorMessage} from './sessionActivityModel';
 
-/** Older output is dropped locally too; the shell keeps its own bounded scrollback. */
 const SCROLLBACK = 256 * 1024;
 
 function append(previous: string, next: string): string {
@@ -20,7 +19,6 @@ function append(previous: string, next: string): string {
   return value.length > SCROLLBACK ? value.slice(value.length - SCROLLBACK) : value;
 }
 
-/** A remote shell is a login shell on a configured host; this tile never starts a local process. */
 export function RemoteShellPanel() {
   const [overview, setOverview] = useState<RemoteShellOverview>();
   const [shellId, setShellId] = useState<string>();
@@ -39,7 +37,6 @@ export function RemoteShellPanel() {
   useEffect(() => shells.subscribe(next => {
     setOverview(next);
     setHost(current => current || next.hosts[0] || '');
-    // Reattach to a shell that outlived a renderer reload or a detached tile.
     setShellId(current => next.shells.some(row => row.id === current) ? current
       : (next.shells.find(row => row.state === 'running') ?? next.shells[0])?.id);
   }, setOverviewError), [shells]);

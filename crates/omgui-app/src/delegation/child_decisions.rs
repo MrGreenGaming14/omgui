@@ -143,7 +143,6 @@ pub fn parent_may_answer(child: &Child, id: &str, dom: &Dom, access: AccessLevel
 }
 
 pub fn question(dom: &Dom, node: &Node) -> Option<Decision> {
-    // Approval and plan requests may authorize activity beyond the delegation's ceiling.
     (node.str_attr(attr::KIND) == Some(DecisionKind::Question.as_str())
         && !node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with("remote:")))
         .then(|| Decision::from_node(dom, node)).flatten()
@@ -195,8 +194,6 @@ pub(super) fn changed(app: &mut Runtime, id: &str) -> Effects {
         *previous = status;
         true
     });
-    // A live working child cannot satisfy session_wait. A turn can start waiting
-    // even when a root question already made the task status look unchanged.
     if waiting { app.state.interop.session_tools.wake(Some(id)); }
     release(app, &parent).unwrap_or_else(Effects::none)
 }

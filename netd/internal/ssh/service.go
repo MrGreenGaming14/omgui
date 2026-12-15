@@ -140,7 +140,7 @@ func (s *Service) connect(ctx context.Context, req request) (any, error) {
 		return nil, err
 	}
 	defer finish()
-	// Include the full chain and host trust configuration in the pool key.
+
 	raw, err := json.Marshal(struct {
 		Hops       []endpoint
 		KnownHosts []string
@@ -247,8 +247,7 @@ func (s *Service) disconnect(_ context.Context, r request) (any, error) {
 			session.close()
 		}
 	}
-	// Drop in-flight pool slots too, so a handshake cannot publish a new
-	// session for a host after it was disconnected.
+
 	for key := range s.slots {
 		if key.host == r.Host {
 			delete(s.slots, key)
@@ -343,7 +342,7 @@ func (s *Service) hop(ctx context.Context, r request, hop endpoint, via *ssh.Cli
 		case agentError != nil:
 			return nil, rpc("Auth", "ssh-agent at %s: %v", hop.Agent, agentError)
 		default:
-			// x/crypto reports client auth exhaustion as a text error.
+
 			if strings.Contains(err.Error(), "unable to authenticate") {
 				return nil, rpc("Auth", "authentication as %s@%s failed: %v", hop.User, addr, err)
 			}

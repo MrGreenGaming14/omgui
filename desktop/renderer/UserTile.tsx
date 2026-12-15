@@ -28,8 +28,6 @@ interface Runner {
 const refreshMs = 1_000;
 const maxQueuedEvents = 64;
 const ready = Promise.resolve(true);
-// A replacement mount waits for the previous request to settle before it can
-// send a different session or event to the same native instance.
 const inFlight = new Map<UserTileInstance, Promise<boolean>>();
 
 function startRunner(instance: UserTileInstance, session: string | null, revision: string, publish: (view: LiveView) => void,
@@ -41,7 +39,6 @@ function startRunner(instance: UserTileInstance, session: string | null, revisio
   let disposed = false;
 
   function run(event: TileEvent | null) {
-    // The queue contains exactly those accepted events newer than this request.
     const acknowledged = accepted - queue.length;
     window.clearTimeout(timer);
     busy = true;
@@ -130,8 +127,6 @@ function TileInput({id, props, interaction}: {id: string; props: Record<string, 
   const [rejectedDraft, setRejectedDraft] = useState<string>();
   const scriptValue = text(props.value);
   const emit = interaction?.emit;
-  // A stale reply cannot replace a newer keystroke. Once acknowledged, a
-  // scripted value wins; an input with no scripted value keeps its local text.
   const local = draft && interaction && (draft.sequence > interaction.acknowledged ||
     (scriptValue === undefined && !draft.wasControlled)) ? draft : undefined;
   if (draft && !local) setDraft(undefined);
@@ -293,8 +288,6 @@ export function UserTileBody({definition, instance, session, revision}: {
 }) {
   const selected = definition.granted && definition.sessionRead ? session : null;
   const refreshRevision = selected === null ? undefined : revision;
-  // Tag results with a render scope so an old view never renders during the
-  // commit that changes permission, script, or selected session.
   const scope = useMemo(() => ({instance, selected, revision: definition.revision}),
     [instance, selected, definition.revision, definition.granted, refreshRevision]);
   const runner = useRef<Runner | null>(null);
@@ -342,7 +335,6 @@ export function UserTilePreview({source, sessionRead}: {source: string; sessionR
     if (!available) return;
     let disposed = false;
     const timer = window.setTimeout(() => {
-      // Serialize preview jobs so rapid edits cannot pile up native compiles.
       inProgress.current = inProgress.current.then(async () => {
         if (disposed) return;
         let view: View;

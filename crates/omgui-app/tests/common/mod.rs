@@ -20,7 +20,6 @@ pub fn application(directory: &Path) -> Application {
     let store = Store::new(directory.join("sessions"), JournalOptions::default()).unwrap();
     let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly)));
     let app = Application::new(library, directory.to_owned(), "test-node".into());
-    // A scripted lead's advisor would still launch the real `omp` on PATH after each turn.
     app.config().edit(|config| {
         for harness in ["omp", "claude"] {
             config.set_session_hook(harness, SessionHook::Advisor, false);

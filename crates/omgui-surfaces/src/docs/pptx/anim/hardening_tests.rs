@@ -8,7 +8,6 @@ fn fixture() -> PptxDoc {
     PptxDoc::parse(&std::fs::read(path).unwrap()).unwrap()
 }
 
-/// Slide 1 of the fixture with `seqs` (whole `p:seq` elements) as the timing root's children.
 fn with_seqs(doc: &PptxDoc, seqs: &str) -> SlideModel {
     let src = format!(r#"<p:timing xmlns:p="p"><p:tnLst><p:par><p:cTn id="1" dur="indefinite" nodeType="tmRoot"><p:childTnLst>{seqs}</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#);
     let n = xml::parse(&src).unwrap();
@@ -39,7 +38,6 @@ fn interactive_seq(trigger: u32, spid: u32) -> String {
 #[test]
 fn with_previous_first_effect_makes_an_auto_step() {
     let doc = fixture();
-    // PowerPoint's form when the slide's first effect is With/After Previous.
     let par = format!(
         r#"<p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>{}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"#,
         appear(3)

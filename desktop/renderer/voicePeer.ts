@@ -10,7 +10,6 @@ export interface VoiceSignal {
 }
 const silence: Spectrum = {level: 0, low: 0, mid: 0, high: 0};
 
-/** The analyser taps the call track; no second capture or audio crosses IPC. */
 export function createSpectrum(context: AudioContext, stream: MediaStream): TrackSpectrum {
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
@@ -44,7 +43,6 @@ export function createSpectrum(context: AudioContext, stream: MediaStream): Trac
   }};
 }
 
-/** OMP handles authentication and signaling. The browser is the sole media peer. */
 export class VoicePeer implements VoiceSignal {
   private readonly peer = new RTCPeerConnection();
   private readonly transceiver = this.peer.addTransceiver('audio', {direction: 'sendrecv'});

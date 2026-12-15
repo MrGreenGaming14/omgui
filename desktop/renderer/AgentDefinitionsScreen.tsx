@@ -59,7 +59,6 @@ function Definitions({actions, session, projectToken}: {actions: PollTarget; ses
   const deferred = useRef<(() => void) | null>(null);
   const load = useCallback(() => {
     const listing = window.omgui.agentDefinitions({session, projectToken});
-    // The first visible listing wakes tool discovery for a target opened while hidden.
     deferred.current?.();
     deferred.current = null;
     return listing;

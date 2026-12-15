@@ -234,7 +234,6 @@ impl ParsedForm {
 fn push_opt(c: &mut Choice, value: String, label: String, checked: bool, disabled: bool) -> Option<usize> {
     let placeholder = c.select && !c.multi && c.required && c.total == 0 && value.is_empty();
     c.total += 1;
-    // A required dropdown's first empty option is the prompt, not an answer.
     if placeholder {
         c.has_placeholder = true;
         return None;

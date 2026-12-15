@@ -5,7 +5,6 @@ use omgui_contracts_base::surface::{Surface, SurfaceInfo};
 use omgui_util::error::Result;
 use std::sync::Arc;
 
-/// Backends whose surfaces can be discovered before they are opened.
 #[async_trait]
 pub(super) trait Catalog: Sync {
     fn list(&self, into: &mut Vec<Listed>);

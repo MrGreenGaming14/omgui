@@ -32,8 +32,6 @@ pub fn merge(usage: &mut Usage, mut accounts: Vec<SubscriptionAccount>) {
             }
             false
         });
-        // Never join a quota by display name. An exact, unique email can identify
-        // a second description of a sign-in when neither record reports usage.
         for i in 0..provider.accounts.len() {
             let row = &provider.accounts[i];
             let Some(email) = row.email.as_ref().filter(|_| row.source == AccountSource::UnlinkedSignIn && row.reset_target.is_none()).map(|email| email.0.as_str()) else { continue };

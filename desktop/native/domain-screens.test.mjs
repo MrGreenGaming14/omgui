@@ -464,13 +464,11 @@ test('draft lookup keeps listing problems separate from selected file errors', u
   await writeFile(user, Buffer.from([0xff]));
   await assert.rejects(read(), /Read agent definition:.*UTF-8/);
   if (process.getuid() === 0) return;
-  // A readable but unsearchable directory yields entries whose metadata fails.
   await chmod(agents, 0o400);
   try {
     await assert.rejects(read(), /Changed on disk/);
     await writeFile(user, 'broken');
     await assert.rejects(read(), /Changed on disk/);
-    // Even when no sibling could be listed, denied metadata still matters.
     await chmod(agents, 0o700);
     await rm(join(agents, 'broken.md'));
     await mkdir(join(agents, 'ignored.md'));
@@ -630,7 +628,6 @@ Original notes.
 `);
   const read = async revision => JSON.parse(await native.workflowDefinitions(data, revision));
   const before = await read(null);
-  // Replace each pipe before EOF so successive opens see A, B, then the original file A.
   const run = promisify(execFile);
   for (const revision of [null, before.revision]) {
     await rename(config, join(agentDir, 'original'));

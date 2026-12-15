@@ -19,7 +19,6 @@ pub enum BoardSnapshot {
     Changed { revision: u64, board: Arc<Board> },
 }
 
-// A journal has one exclusive writer; handles to the same directory share it.
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Inner>>>> = LazyLock::new(Mutex::default);
 
 struct Inner {
@@ -147,7 +146,6 @@ impl Boards {
         self.attach(root)?.snapshot(root).map(|(_, board)| board)
     }
 
-    /// Read current board state without acquiring an exclusive journal writer.
     pub fn snapshot(&self, root: &str) -> Result<Option<Arc<Board>>> {
         match self.snapshot_since(root, None)? {
             BoardSnapshot::Changed { board, .. } => Ok(Some(board)),
@@ -156,8 +154,6 @@ impl Boards {
         }
     }
 
-    /// Read a consistent projection and journal sequence without projecting a
-    /// board again if the reader already has that revision.
     pub fn snapshot_since(&self, root: &str, known: Option<u64>) -> Result<BoardSnapshot> {
         let live = self.0.live.locked().get(root).cloned();
         if let Some(live) = live {
@@ -477,7 +473,6 @@ impl Boards {
                 Ok((dom.seq(), prepare(dom, board_root(dom, root)?.id)?))
             })?;
             let Some((drafts, event)) = write else { return Ok(value) };
-            // Keep commits and broadcasts ordered even when several callers prepare at the same revision.
             let _order = live.order.locked();
             let result = match drafts {
                 Drafts::One(draft) => live.writer.commit_if_revision(seq, draft).map(drop),

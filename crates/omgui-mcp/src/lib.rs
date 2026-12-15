@@ -15,7 +15,6 @@ pub use spec::{ServerSpec, http, parse_command, parse_header, validate_name};
 
 pub use rmcp::model;
 
-/// Run the stdio bridge in its own process, without a desktop runtime.
 pub fn run_bridge_command(command: &str, args: impl Iterator<Item = String>) -> std::process::ExitCode {
     use std::process::ExitCode;
 

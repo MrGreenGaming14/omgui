@@ -180,7 +180,6 @@ impl Snapshot {
         let (task, index) = id.split_once('#')?;
         if !safe_id(task) || index.parse::<u64>().is_err() { return None }
         let status = node.str_attr(attr::STATUS).and_then(JobStatus::parse)?;
-        // The reattached ledger cancels jobs left running by the previous process.
         let status = if status == JobStatus::Running { JobStatus::Cancelled } else { status };
         let location = node.str_attr(RUN).zip(node.str_attr(AGENT))
             .filter(|(run, agent)| safe_id(run) && safe_id(agent)).map(|(run, agent)| (run.into(), agent.into()));

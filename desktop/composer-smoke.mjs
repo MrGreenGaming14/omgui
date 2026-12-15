@@ -18,7 +18,6 @@ const models = [
 ];
 const log = () => join(process.env.OMGUI_SMOKE_ROOT, 'composer-rpc.jsonl');
 
-// Substitute only the OMP executable; the app, IPC, native journals and Chromium input are all real.
 async function serve() {
   const args = process.argv.slice(2);
   if (args[0] === 'config' && args[1] === 'path') {
@@ -32,8 +31,6 @@ async function serve() {
   const argValue = name => args.find(arg => arg.startsWith(`${name}=`))?.slice(name.length + 1) ??
     (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
   const probe = args.includes('--no-session');
-  // Plain RPC also gets probed for omp2 availability. Only rpc-ui is the
-  // actual OMGUI OMP chat; do not infer that from cwd or selected model.
   const chat = argValue('--mode') === 'rpc-ui' && !probe;
   const sessionId = `composer-fixture-${process.pid}`;
   if (probe) assert.notEqual(process.cwd(), join(process.env.OMGUI_SMOKE_ROOT, 'orchard'),
@@ -85,7 +82,6 @@ async function serve() {
         emit({type: 'config_update', model, thinkingLevel: effort, configuredThinkingLevel: effort});
         emit({type: 'prompt_result', id, status: 'completed', agentInvoked: false});
       } else if (frame.message === '/rename') {
-        // OMP is asked to title the session after the first completed agent turn.
         answer({agentInvoked: false});
         emit({type: 'session_info_update', sessionId, title: 'Composer smoke chat'});
         emit({type: 'prompt_result', id, status: 'completed', agentInvoked: false});
@@ -114,7 +110,6 @@ export async function exerciseComposer(window, {chooseFromPicker, clickButton, e
     mouseClick(contents, await expectPage(contents, `the ${name} picker`, ({point, sessionPicker}, name) =>
       point(sessionPicker(name)), name));
     mouseClick(contents, await expectPage(contents, `the named ${value} option`, ({point, visible}, value) => {
-      // Astryx Item renders the option label first and its description as the next sibling.
       const labels = '.astryx-selector-option :is(span, a, button) > span:first-child';
       return point([...document.querySelectorAll('[role="option"]')].find(row =>
         visible(row) && [...row.querySelectorAll(labels)].some(label => label.textContent.trim() === value)));

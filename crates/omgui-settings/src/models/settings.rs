@@ -164,7 +164,6 @@ fn overrides(models: &ModelsYml) -> Vec<ModelOverride> {
 }
 
 fn custom_providers(models: &ModelsYml) -> Vec<CustomProvider> {
-    // Include credential-only entries so adding their endpoint is an edit, never a blind replacement.
     let custom = |e: &super::models_yml::ProviderEntry| e.base_url.is_some() || e.api.is_some() || e.discovery.is_some()
         || e.auth.is_some() || e.api_key.is_some() || !e.models.is_empty();
     let provider = |e: super::models_yml::ProviderEntry| CustomProvider {

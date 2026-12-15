@@ -1,5 +1,3 @@
-//! Reusable non-UI projection for the Session tree tile.
-
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -73,8 +71,6 @@ pub struct SessionTreeSnapshot {
     pub rows: Vec<SessionTreeRow>,
 }
 
-/// Walk up parent links from `current` (breaking cycles) to the root, then return
-/// the connected family IDs and the subset of IDs that have at least one child.
 pub fn collect_family_ids(
     links: &HashMap<&str, (Option<&str>, Option<u64>)>,
     current: &str,

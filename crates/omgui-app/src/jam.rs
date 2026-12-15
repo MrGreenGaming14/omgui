@@ -109,7 +109,7 @@ fn spec<A: DeserializeOwned + JsonSchema + Send + 'static>(send: &BoardCaller, n
                 BoardCaller::Native { app, member } => native_board::dispatch(app, &member, op),
             };
             Ok(match result {
-                Ok(result) => ToolOutput::text(result), // lint:allow agent tool output
+                Ok(result) => ToolOutput::text(result),
                 Err(error) => ToolOutput::error(error),
             })
         }
@@ -143,7 +143,6 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, op: Op) -> (Result<String,
     (result, task)
 }
 
-// Counts don't need a sorted digest or copies of the titles and author labels.
 fn unread_count(board: &Board, viewer: &str) -> usize {
     board.posts.iter().filter(|post| board.can_see(viewer, &post.channel)).map(|post| {
         usize::from(board.is_unread(viewer, &post.id, &post.author))
@@ -227,7 +226,6 @@ fn invocation(text: &str) -> Option<(String, BTreeMap<String, String>)> {
     omgui_jam::graph::parse_invocation(&format!("jammin{}", &text[prefix.len()..]))
 }
 
-/// Attach a jam board to the session's root, as `jammin` does; `(root, newly created)`.
 fn create(app: &mut Runtime, session: &str) -> Result<(String, bool), String> {
     let root = interop::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
     let config = app.services.config.load().unwrap_or_default();
@@ -236,7 +234,6 @@ fn create(app: &mut Runtime, session: &str) -> Result<(String, bool), String> {
     Ok((root, created))
 }
 
-/// Open a jam on the session from the Jam tile, without a prompt; returns its root.
 pub(crate) fn open(app: &mut Runtime, session: &str) -> Result<String, String> {
     let (root, _) = create(app, session)?;
     Ok(root)

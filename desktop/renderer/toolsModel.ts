@@ -7,10 +7,8 @@ import type {
 export type ToolsSection = 'builtin' | 'plugins' | 'servers' | 'hosts' | 'peers';
 export type Tone = 'ok' | 'muted' | 'warn' | 'danger';
 
-/** Tool lists longer than this collapse to their first PREVIEW rows until "Show all". */
 export const COLLAPSE_AT = 8;
 export const PREVIEW = 6;
-/** Rows one expanded plugin catalog shows before offering more. */
 export const CATALOG_PAGE = 50;
 export const OTHER_CATALOG = 'Other';
 export const NO_OMP_MARKETPLACES = 'No omp plugin marketplaces are configured.';
@@ -27,7 +25,6 @@ export function shownGroups(groups: ToolGroup[], query: string): ToolGroup[] {
     .filter(group => !filtering || group.tools.length > 0);
 }
 
-/** A server whose name matches shows every tool; otherwise only the tools that match. */
 export function shownServers(servers: ServerRow[], query: string): {server: ServerRow; tools: ToolRow[]}[] {
   return servers.flatMap(server => {
     const all = hit(query, server.name);
@@ -82,7 +79,6 @@ export function addAllowedPath(paths: readonly string[], input: string): {paths:
 
 export interface PeerMatrixRow {label: string; allowed: boolean[]}
 
-/** Rows of the tools each shown peer's grant allows; a picked peer hides tools it can't use. */
 export function peerMatrix(peers: PeerRow[], builtin: string[], servers: {server: ServerRow; tools: ToolRow[]}[], filter: string | null): {peers: PeerRow[]; rows: PeerMatrixRow[]} {
   const shown = peers.filter(peer => filter === null || peer.key === filter);
   const tools: [string, string][] = [
@@ -100,8 +96,6 @@ export function peerMatrix(peers: PeerRow[], builtin: string[], servers: {server
 export function utc(atMs: number): string {
   return `${new Date(atMs).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
 }
-
-// ---- Plugins ----
 
 export type StateFilter = 'any' | 'installed' | 'configured' | 'missing';
 export interface PluginFilters {harness: PluginHarness | null; state: StateFilter; catalog: string | null; component: string | null}
@@ -125,7 +119,6 @@ export function groupCatalogs(rows: PluginRow[]): CatalogGroup[] {
     .map(([name, rows]) => ({name, rows: rows.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))}));
 }
 
-/** Whether a row was inspected and its bundle lists a component of the kind; undefined when unknown. */
 export function hasComponent(details: PluginDetails | null | undefined, kind: string): boolean | undefined {
   return details?.components?.some(component => component.kind === kind);
 }
@@ -139,7 +132,6 @@ function pluginMatch(row: PluginRow, filters: PluginFilters, query: string, deta
   return filters.component === null || hasComponent(row.details ?? details, filters.component);
 }
 
-/** Only rows matching the rest of the search can be missing a component inspection. */
 export function shownPlugins(
   harness: PluginHarness, installed: PluginRow[], available: PluginRow[], filters: PluginFilters, query: string,
   details: Record<string, {value?: PluginDetails}>,
@@ -182,18 +174,15 @@ export function pluginFacts(row: PluginRow): string {
   return metadata.join(' · ');
 }
 
-/** Codex and Antigravity act user-wide; the others ask where an Install goes. */
 export function scoped(harness: PluginHarness): boolean {
   return harness !== 'codex' && harness !== 'antigravity';
 }
 
-/** The action a native capability plans; an Install on a scoped harness leaves its scope to the chooser. */
 export function actionFor(harness: PluginHarness, row: PluginRow, kind: PluginActionKind): PluginAction {
   const scope = !scoped(harness) ? 'user' : kind === 'install' ? null : row.scope;
   return {harness, kind, target: row.id, scope};
 }
 
-/** Whether a native capability opens the scope chooser rather than a preview. */
 export function choosesScope(capability: Capability, action: PluginAction): boolean {
   return capability.kind === 'install' && action.scope === null;
 }
@@ -201,8 +190,6 @@ export function choosesScope(capability: Capability, action: PluginAction): bool
 export function detailKey(harness: PluginHarness, row: Pick<PluginRow, 'id' | 'scope'>): string {
   return JSON.stringify([harness, row.id, row.scope]);
 }
-
-// ---- Sandbox ----
 
 export function sandboxEmptyText(statuses: ProviderStatus[] | null): string {
   if (!statuses) return 'Checking which sandboxes this machine can run…';
@@ -212,7 +199,6 @@ export function sandboxEmptyText(statuses: ProviderStatus[] | null): string {
     : "No sandbox provider can run on this machine, so sessions don't get sandbox_task. The settings say what each one needs.";
 }
 
-/** A run's state and size as its list row shows them. */
 export function sandboxRunSummary(run: SandboxRun): string {
   if (run.state === 'running') return 'Running…';
   if (run.state === 'failed') return run.error ? `Failed: ${run.error}` : 'Failed';

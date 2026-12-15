@@ -1,38 +1,26 @@
-//! A small owned XML tree for the presentation parts: master and layout trees are kept around for
-//! inheritance, so the parser works on owned nodes instead of streaming events.
-
 use crate::docs::ooxml::{XmlResult, xml_reader};
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
-/// Markup-compatibility prefixes whose `mc:Choice` branches this model understands.
 const SUPPORTED_CHOICES: &[&str] = &["p14", "p15", "p159", "p16", "a15", "a16", "asvg"];
 
-/// Name of the synthetic element left where an `mc:Choice` was skipped; `requires` holds its prefixes.
 pub(crate) const UNSUPPORTED: &str = "_unsupported";
 
-/// Deepest element nesting `parse` accepts. Real slide parts stay well under 100 levels; the cap keeps
-/// every recursive walk over a [`Node`] tree (including its default recursive drop) within a few hundred frames.
 pub(crate) const MAX_DEPTH: usize = 512;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Node {
-    /// Local name (`sp` for `p:sp`).
     pub name: String,
-    /// Attributes keyed by their qualified name as written (`r:id`, `type`).
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Node>,
-    /// Concatenated character data directly inside this element.
     pub text: String,
 }
 
 impl Node {
-    /// Unprefixed attribute `name`.
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 
-    /// Prefixed attribute with local name `local` (`r:id`, `r:embed`, whatever the prefix).
     pub fn rel_attr(&self, local: &str) -> Option<&str> {
         self.attrs
             .iter()
@@ -48,7 +36,6 @@ impl Node {
         self.attr(name)?.trim().parse().ok()
     }
 
-    /// Boolean attribute (`1`/`true`/`on`).
     pub fn flag(&self, name: &str) -> Option<bool> {
         self.attr(name).map(|v| matches!(v, "1" | "true" | "on"))
     }
@@ -61,12 +48,10 @@ impl Node {
         self.children.iter().filter(move |c| c.name == name)
     }
 
-    /// Follows a chain of child names.
     pub fn path(&self, names: &[&str]) -> Option<&Node> {
         names.iter().try_fold(self, |node, name| node.child(name))
     }
 
-    /// Depth-first search for the first descendant called `name`.
     pub fn find(&self, name: &str) -> Option<&Node> {
         self.children.iter().find_map(|c| if c.name == name { Some(c) } else { c.find(name) })
     }
@@ -128,14 +113,12 @@ fn adopt(parent: &mut Node, node: Node) {
     }
 }
 
-/// Parses `xml` into its root element, resolving `mc:AlternateContent` to the first understood branch.
 pub(crate) fn parse(xml: &str) -> XmlResult<Node> {
     let mut reader = xml_reader(xml);
     let mut stack = vec![Node::default()];
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
             Event::Start(e) => {
-                // `stack[0]` is the synthetic document node, so `stack.len()` is the new element's depth.
                 if stack.len() > MAX_DEPTH {
                     return Err(format!("XML nested deeper than {MAX_DEPTH} elements"));
                 }

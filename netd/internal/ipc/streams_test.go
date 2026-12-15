@@ -61,10 +61,8 @@ func TestTokenSingleUse(t *testing.T) {
 	c1 := rawDataConn(t, ts.addr, token)
 	defer c1.Close()
 
-	// A second connection with the same token must be rejected.
 	expectRejected(t, ts.addr, token, "reused token")
 
-	// Exactly one connection is delivered.
 	select {
 	case sc := <-ch:
 		sc.Close()
@@ -72,7 +70,6 @@ func TestTokenSingleUse(t *testing.T) {
 		t.Fatal("token connection was not delivered")
 	}
 
-	// No second delivery ever arrives.
 	select {
 	case sc := <-ch:
 		sc.Close()
@@ -90,7 +87,6 @@ func TestTokenExpiryDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The registration expires after the (short) TTL and closes the channel.
 	select {
 	case _, ok := <-ch:
 		if ok {
@@ -220,7 +216,6 @@ func TestStreamByteData(t *testing.T) {
 	}
 	defer serverConn.Close()
 
-	// Raw byte payloads in both directions, including zero and 0xFF runs.
 	payload := make([]byte, 256*1024)
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatal(err)

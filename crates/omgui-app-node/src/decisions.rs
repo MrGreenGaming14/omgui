@@ -26,8 +26,6 @@ impl<'a> Pending<'a> {
         Some(Self { node, decision: Decision::from_node(dom, node)? })
     }
 
-    /// A decision settled with a reason, shown disabled so its control doesn't outlive the harness
-    /// that could answer it. Without a reason it is history, not a notice.
     fn settled(dom: &Dom, node: &'a Node) -> Option<Self> {
         if node.kind != ElementKind::Decision
             || node.str_attr(attr::STATUS).and_then(DecisionStatus::parse) != Some(DecisionStatus::Cancelled)
@@ -39,7 +37,6 @@ impl<'a> Pending<'a> {
     }
 
     fn is_editor(&self) -> bool {
-        // OMP journals its free-text editor as a plan with an explicit empty option list.
         self.decision.kind == DecisionKind::Plan
             && self.decision.harness.as_deref() == Some("omp")
             && self.node.attr(attr::OPTIONS).is_some()
@@ -60,7 +57,6 @@ impl<'a> Pending<'a> {
             }
             d.options.iter().any(|option| {
                 option == value
-                    // OMP confirms use yes/no in the journal, but take a canonical approval reply.
                     || (d.kind == DecisionKind::Approval && d.harness.as_deref() == Some("omp")
                         && matches!((option.as_str(), value), ("yes", value::ALLOW_ONCE) | ("no", value::DENY)))
             })
@@ -152,8 +148,8 @@ impl<'a> Pending<'a> {
                 }
             }
             DecisionKind::Question => match values.as_slice() {
-                [] => (), // Explicit skip.
-                [v] if !v.trim().is_empty() || d.options.contains(v) => (), // Preset or free text.
+                [] => (),
+                [v] if !v.trim().is_empty() || d.options.contains(v) => (),
                 choices if d.multi && distinct(choices) && choices.iter().all(|v| d.options.contains(v)) => (),
                 _ => return Err(invalid("Enter a single answer or select available question options")),
             },
@@ -172,7 +168,6 @@ impl<'a> Pending<'a> {
             }
             DecisionKind::Form => match values.as_mut_slice() {
                 [] => {
-                    // Codex elicitation expects an explicit decline; OMP cancels on no value.
                     if d.harness.as_deref() == Some("codex") {
                         values.push(value::DENY.into());
                     }
@@ -181,16 +176,11 @@ impl<'a> Pending<'a> {
                 _ => return Err(invalid("Submit one JSON object for the form")),
             },
         }
-        // Application supplies the local identity; the caller cannot impersonate an answerer.
         Ok(Answer { values, reason, ..Answer::default() })
     }
 }
 
-/// Waiting cards, plus the latest turn's settled ones: a card cancelled for a reason (its harness
-/// stopped) stays visible but inactive, while older cancellations are history.
 pub(super) fn pending(dom: &Dom) -> Vec<Value> {
-    // A settled card only belongs to the turn that was open when its harness stopped; earlier
-    // cancellations are history.
     let latest_turn = dom.root().and_then(|root| dom.children_of_kind(root.id, ElementKind::Turn).last().map(|turn| turn.id));
     dom.iter().filter_map(|node| {
         let card = Pending::read(dom, node)
@@ -207,7 +197,6 @@ struct DecisionNotice {
     body: String,
 }
 
-/// Native host only: project waiting cards of local live bindings, never history.
 #[napi]
 pub(crate) async fn pending_decision_notices(data_dir: String, ids: Either<Vec<String>, Null>) -> Result<String> {
     crate::runtime::with_loaded_app(data_dir, move |app| {
@@ -223,7 +212,6 @@ pub(crate) async fn pending_decision_notices(data_dir: String, ids: Either<Vec<S
             let start = notices.len();
             writer.with_dom(|dom| project_notices(&id, dom, &mut notices));
             if notices.len() != start && !app.binding(&id).is_some_and(|current| Arc::ptr_eq(&current, &binding)) {
-                // A retiring or replaced binding no longer owns an answerable card.
                 notices.truncate(start);
             }
         }
@@ -316,7 +304,6 @@ fn validate_form(schema: Option<&str>, submission: &str) -> Result<String> {
     if known != object.len() {
         return Err(invalid("The form answer contains an undeclared field"));
     }
-    // Forward only the parsed object we validated, not a possibly ambiguous encoding of it.
     Ok(Value::Object(object).to_string())
 }
 
@@ -388,7 +375,6 @@ mod tests {
                 app.start("codex", config(id)).await.unwrap();
                 app.send(id, prompt(text)).await.unwrap();
             }
-            // An open journal (e.g. while preparing a launch) is not a live binding.
             let history = app.library().create("history").unwrap();
             let source = adapter.start(config("history"), history.writer).await.unwrap();
             source.send(prompt("An abandoned request")).await.unwrap();
@@ -420,8 +406,6 @@ mod tests {
             answer(&app, "first", &first_id, vec!["Blue".into()], String::new()).await.unwrap();
             assert_eq!(query(Either::B(Null)).await, json!([other]));
         }));
-        // Closing a binding aborts its observers. Join the runtime before deleting
-        // the directory so their fixture handles are gone on Windows too.
         drop(runtime);
         temp.close().unwrap();
     }

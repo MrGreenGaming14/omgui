@@ -3,15 +3,6 @@ import type {BuiltinTile} from '../../shared/layout';
 
 export type TileIcon = IconName | 'chat' | 'notes' | 'folder' | 'script';
 
-/**
- * What a built-in tile does while no pane or window shows it. The workbench is the only owner of this policy.
- * - `own`: always rendered with its `shown` flag; the tile stops its own work (Terminal unmounts to stop its shell,
- *   the session tree keeps its collapsed rows).
- * - `slots`: always rendered so Chat and the standalone controls hand back shared portal slots; effects pause.
- * - `retain`: keeps its last tree with effects running, so Notes never reloads over an unsaved note and the
- *   sidebar never takes focus again.
- * - `pause`: keeps its last tree with effects paused; they start again, and reload the tile, when it is shown.
- */
 export type TileLifecycle = 'own' | 'slots' | 'retain' | 'pause';
 
 export const TILE_CATALOG = {

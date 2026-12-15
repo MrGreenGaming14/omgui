@@ -18,8 +18,6 @@ export async function exerciseApprovalKeys(window, {
   const focusMessage = async () => mouseClick(contents, await expectPage(contents, 'the Message field',
     ({composer, point}) => point(composer)));
   async function focusMessageAtLatest() {
-    // Use the real transcript control if earlier actions left history scrolled up.
-    // The keyboard replay starts at the latest decisions, not at the jump button.
     await settle();
     const latest = await evaluate(contents, ({button, main, point}) =>
       point(button('New messages', main) ?? button('Scroll to bottom', main)));
@@ -87,8 +85,6 @@ export async function exerciseApprovalKeys(window, {
     }, async () => `Confirmation did not answer ${id}; observed protocol: ${JSON.stringify(await traffic())}`);
     assert.deepEqual(observed, expected, `Confirmation must answer only ${id} with the intended result`);
   }
-  // Observation only: a page-side WeakMap gives each focused node a stable
-  // identity across evaluations without touching the DOM or moving focus.
   const focusedStop = () => evaluate(contents, ({transcript}, key) => {
     const state = globalThis[Symbol.for(key)] ??= {ids: new WeakMap(), next: 0};
     const element = document.activeElement;
@@ -106,9 +102,6 @@ export async function exerciseApprovalKeys(window, {
     const card = transcript?.contains(element) ? labelledBy(element.closest('section[aria-labelledby]')) : null;
     return {id, lost: !document.hasFocus(), path: `${kind}${label ? ` ${JSON.stringify(label)}` : ''}${card ? ` in ${card}` : ''}`};
   }, 'omgui.smoke.approvalKeys.focusIdentity');
-  // Normal Tab/Shift+Tab traversal, bounded by the page's candidate tab stops.
-  // It fails on focus loss, on revisiting a node, or on exhausting the bound,
-  // and proves that merely moving focus answered nothing and sent nothing.
   async function tabTo({name, description, backward = false}, target, ...args) {
     await settle();
     const before = await composerDraft();
@@ -214,7 +207,6 @@ export async function exerciseApprovalKeys(window, {
   await expectPage(contents, 'Rules dismissed without answering the decision', ({button, ready, transcript}) =>
     ready(button('Deny', transcript)) && !document.querySelector('dialog[open][aria-label="Configs"]'));
 
-  // Edit both cards before either is answered. Neither text field is a shortcut scope.
   await focusMessageAtLatest();
   await tabTo({name: 'question-input', description: 'the written question answer', backward: true}, onTextArea, writtenLabel);
   typeDigit('2');
@@ -260,7 +252,6 @@ export async function exerciseApprovalKeys(window, {
   pressKey(contents, 'Backspace');
   await expectPage(contents, 'the draft restored in Message', ({composer}, value) => composer.value === value, draft);
 
-  // The same digit selects a form value here and an approval action at the cue.
   await focusMessageAtLatest();
   await tabTo({name: 'mixed-form', description: 'a choice on the pending form', backward: true}, onFormChoice);
   pressKey(contents, 'Enter');

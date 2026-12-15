@@ -194,8 +194,6 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(null);
   const rendererDir = join(__dirname, "renderer");
   const entryURL = pathToFileURL(join(rendererDir, "index.html"));
-  // Electron cannot load the .ico window icon on Linux, where the packaged
-  // binary's own resource is used instead.
   const windowIcon = process.platform === "win32" ? join(__dirname, "assets", "omp.ico") : undefined;
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
   const devEntry = join(__dirname, '..', 'dev.mjs');
@@ -218,8 +216,6 @@ async function start(): Promise<void> {
   }
 
   async function startRefresh() {
-    // Only a fixed, checkout-local entry point can start the watcher. Vite is
-    // isolated from the main process and released completely when switched off.
     const child = utilityProcess.fork(devEntry, [], {serviceName: 'Fast Refresh'});
     server = child;
     const stopped = new AbortController();
@@ -253,10 +249,8 @@ async function start(): Promise<void> {
   let saved = Promise.resolve();
   startupStage = 'native-bindings';
   const requireNative = createRequire(__filename);
-  // Local Electron builds keep the companion with the addon, not with the Electron runtime.
   const bridgePath = join(__dirname, '..', 'native', process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge');
   if (!process.env.OMGUI_LSP_BRIDGE && existsSync(bridgePath)) process.env.OMGUI_LSP_BRIDGE = bridgePath;
-  // macOS confines file browsing to a sandboxed helper process; see omgui-project-files.
   const filesHelperPath = join(__dirname, '..', 'native', 'omgui-files');
   if (process.platform === 'darwin' && !process.env.OMGUI_FILES_HELPER && existsSync(filesHelperPath)) {
     process.env.OMGUI_FILES_HELPER = filesHelperPath;
@@ -286,8 +280,6 @@ async function start(): Promise<void> {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
   await native.migrateLegacyData(dataDir);
-  // A shortcut may still point at the initial install. Electron's relaunch
-  // helper waits until this process exits and releases the instance lock.
   function relaunch(executable: string) {
     app.relaunch({execPath: executable, args: handoffArguments(process.argv.slice(1), launcher)});
     app.quit();
@@ -358,7 +350,6 @@ async function start(): Promise<void> {
       return response === 1 && !signal.aborted && window === mainWindow && quitState === 'running';
     },
   });
-  // Restoring the saved choice waits for Tailscale in the background, never for this window.
   const serving = new WebServing(web, dataDir, webChanged);
   let notificationFailed = false;
   function reportNotificationFailure(error: unknown) {
@@ -486,7 +477,6 @@ async function start(): Promise<void> {
     ipcMain.handle(request.channel, async (event, ...args: unknown[]) => {
       const window = requireMainWindow(event);
       const parsed = request.parse(args);
-      // Tailscale changes stop serving for their duration without changing the saved choice.
       if (resetsNetwork.has(request)) return serving.pauseFor(async () => execute(requireMainWindow(event), ...parsed));
       return execute(window, ...parsed);
     });
@@ -532,10 +522,8 @@ async function start(): Promise<void> {
   registerUpdates(handle, native, dataDir, {
     isPackaged: app.isPackaged,
     showMessageBox: (window, options) => dialog.showMessageBox(window, options),
-    // Ask about unsaved notes before the active version changes, so canceling leaves it as is.
     approveRestore: async window => {
       if (quitState !== "running" || restartExecutable) throw new Error("The desktop is already closing.");
-      // The desktop TypeScript lib targets ES2022, which has no Promise.withResolvers.
       return new Promise<boolean>((resolve, reject) => {
         if (notesClose.request('restore', id => sendNotesClose(window, id))) restoreApproval = resolve;
         else reject(new Error("Finish closing the desktop or wait for it to load, then try the restore again."));
@@ -543,9 +531,6 @@ async function start(): Promise<void> {
     },
     restart(executable) {
       restartExecutable = executable;
-      // A quit that began while the restore was verifying already relaunches restartExecutable.
-      // Otherwise quit through the notes check again: notes edited while the restore was
-      // verifying are saved or kept open, and the next launch still starts the restored build.
       if (quitState === "running") app.quit();
     },
   });
@@ -574,13 +559,9 @@ async function start(): Promise<void> {
     writeClipboard: text => clipboard.writeText(text),
   });
   registerRemoteShell(handle, native, dataDir);
-  // Start the peer node at launch so peers can reach
-  // what this node shares before anyone opens a Peers tile.
   void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
   serving.restore();
 
-  // The IPC parser already checked the destination in both preload and main.
-  // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
   handle(requests.probeSessionImage, async (_window, id, destination) =>
     native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed' as const));
   handle(requests.readSessionImage, async (_window, id, destination) =>
@@ -644,7 +625,6 @@ async function start(): Promise<void> {
     return {status: 'copied'} as const;
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
-  // Share only an in-flight probe; later calls must see settings and executable changes.
   const harnessProbes = new Map<'omp2' | undefined, Promise<HarnessChoice[]>>();
   handle(requests.harnesses, (_window, target = undefined) => {
     let probe = harnessProbes.get(target);
@@ -698,7 +678,6 @@ async function start(): Promise<void> {
     const delivery = deliveries.get(window)?.get(receipt);
     if (delivery?.session !== id) throw new Error('Queued message can no longer be withdrawn');
     await native.withdrawQueuedMessage(dataDir, id, delivery.rowId);
-    // The native receipt settles only after staged attachments have been cleaned up.
     await delivery.outcome;
   });
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
@@ -708,7 +687,6 @@ async function start(): Promise<void> {
     return background;
   });
   handle(requests.setBackgroundMode, (_window, enabled) => {
-    // Serialize the opt-in marker with layout saves so Quit waits for both.
     const write = saved.then(async () => {
       if (background === enabled) return;
       if (enabled) {
@@ -730,7 +708,7 @@ async function start(): Promise<void> {
   });
   handle(requests.saveLayout, (_window, layout) => {
     const write = saved.then(() => saveLayout(dataDir, layoutPath, layout));
-    saved = write.catch(() => {}); // A failed write must not stop later saves.
+    saved = write.catch(() => {});
     return write;
   });
 
@@ -772,7 +750,6 @@ async function start(): Promise<void> {
       });
       if (response !== 1 || quitState !== "running" || window.isDestroyed()) return;
       requireMainWindow({ sender: window.webContents, senderFrame: frame });
-      // Only the store can match the opaque review to the definition it grants.
       await native.grantUserTile(dataDir, id, true, reviewed);
     } finally {
       reviewingUserTile = false;
@@ -899,8 +876,6 @@ async function start(): Promise<void> {
     window.on("show", () => { dismissed = false; });
     window.on("close", event => {
       if (quitState === "stopped" || closingApproved) return;
-      // Detached tiles are portals: destroying their opener also destroys them.
-      // Hiding keeps the same renderer, drafts and pending decisions alive.
       if (quitState === "running" && (background || detached.size > 0)) {
         event.preventDefault();
         dismissed = true;
@@ -946,7 +921,6 @@ async function start(): Promise<void> {
         else resetNotesClose();
         registered = true;
       } catch {
-        // A readiness flag is only accepted from the authenticated main frame.
       }
       event.returnValue = registered;
     });
@@ -962,7 +936,6 @@ async function start(): Promise<void> {
         const [tile] = authorize.parse(args);
         if (!detached.has(tile)) frameName = popupPolicy.authorize(tile, randomUUID(), performance.now());
       } catch {
-        // Reject unauthenticated or malformed requests without issuing a name.
       }
       event.returnValue = frameName;
     });
@@ -974,7 +947,6 @@ async function start(): Promise<void> {
         const [action] = detachedGestureRequest.parse(args);
         granted = detachedGesture.authorize(action);
       } catch {
-        // Reject unauthenticated or malformed requests without lending a gesture.
       }
       event.returnValue = granted;
     });
@@ -994,8 +966,6 @@ async function start(): Promise<void> {
           webPreferences: rendererWebPreferences,
         },
         createWindow: (options) => {
-          // Electron has already created this about:blank WebContents in the
-          // opener's partition. Attach controls before returning it to Chromium.
           const child = new BrowserWindow(options);
           if (appDetails) child.setAppDetails(appDetails);
           bindWindowTheme(child, true);
@@ -1005,8 +975,6 @@ async function start(): Promise<void> {
           detached.add(tile);
           detachedGesture.attach(child, tile);
           const userTile = tile.startsWith("user:");
-          // Detached tile content is a portal owned by the workspace renderer.
-          // Keep live updates running when only a detached window is visible.
           if (userTile && ++detachedUserTiles === 1) contents.setBackgroundThrottling(false);
           child.on("closed", () => {
             detached.delete(tile);
@@ -1060,17 +1028,9 @@ async function start(): Promise<void> {
   await openWindow();
 }
 
-// Windows groups taskbar buttons and pins by AppUserModelID. A shortcut that
-// carries this ID joins the running window even when the updater hands off to
-// a different versioned executable path.
 applyAppIdentity(app, process.platform);
 
-// A pin records the command and icon of the window it was created from. Track
-// the installed launcher so a handed-off build pins that path, not its own
-// versioned folder, and forward it to later hand-offs.
 const launcher = stableLauncher(process.execPath, process.argv.slice(1));
-// An unpackaged run is Electron's own executable plus a script path; pinning
-// it would record a command that does not start OMGUI.
 const appDetails = app.isPackaged ? windowAppDetails(process.platform, process.execPath, launcher) : undefined;
 
 app.on("window-all-closed", () => {
