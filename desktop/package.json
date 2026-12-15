@@ -20,8 +20,10 @@
     "smoke": "node smoke/smoke.mjs",
     "theme:generate": "node ../crates/omgui-theme/tools/astryx-tokens.mjs",
     "theme:check": "node ../crates/omgui-theme/tools/astryx-tokens.mjs --check",
-    "lint:comments": "python3 ../lint/no_comments.py",
-    "lint:imports": "python3 ../lint/imports.py"
+    "test:lint": "tsc -p ../tooling && tsx --tsconfig ../tooling/tsconfig.json --test \"../tooling/*.test.ts\"",
+    "lint": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/index.ts",
+    "lint:comments": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/index.ts --comments",
+    "lint:imports": "tsx --tsconfig ../tooling/tsconfig.json ../tooling/index.ts --imports"
   },
   "dependencies": {
     "@astryxdesign/core": "0.7.19",
@@ -35,12 +37,14 @@
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.7.19",
+    "@lezer/python": "1.1.22",
     "@types/node": "22.15.30",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "5.2.0",
     "electron": "45.7.0",
     "esbuild": "0.28.2",
+    "htmlparser2": "10.1.0",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vite": "8.4.2"

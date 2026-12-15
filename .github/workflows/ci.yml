@@ -81,9 +81,10 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
-      - run: python3 -m unittest discover -s lint -p 'test_*.py'
-      - run: python3 lint/no_comments.py
-      - run: python3 lint/imports.py
+      - run: npm run test:lint
+        working-directory: desktop
+      - run: npm run lint
+        working-directory: desktop
 
   theme:
     needs: setup
