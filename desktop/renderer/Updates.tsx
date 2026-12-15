@@ -1,4 +1,4 @@
-import {useSyncExternalStore} from 'react';
+import {useEffect, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -97,6 +97,7 @@ function ProductCard({product, busy, previousAppVersion, restoredAppVersion}: {
 }
 
 export function UpdatesPanel() {
+  useEffect(() => { store.activate(); }, []);
   const {overview, pending, error} = useSyncExternalStore(store.subscribe, store.getSnapshot);
   return (
     <section className="updates-panel" aria-label="Software updates">

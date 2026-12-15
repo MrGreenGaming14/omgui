@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {setImmediate} from 'node:timers/promises';
 import type {UpdatesApi, UpdatesOverview} from '../shared/updates';
 import {createUpdatesStore} from './updatesState';
 
@@ -15,6 +16,12 @@ function overview(offered: string | null): UpdatesOverview {
 
 function unused(): never { throw new Error('Unexpected updater operation'); }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return {promise, resolve};
+}
+
 function apiFor(check: UpdatesApi['updatesCheck']): UpdatesApi {
   return {
     updatesOverview: async () => overview('1.1.0'),
@@ -25,6 +32,84 @@ function apiFor(check: UpdatesApi['updatesCheck']): UpdatesApi {
     updatesRestoreApp: unused,
   };
 }
+
+test('a dormant subscriber starts no overview read, check, or timer', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let calls = 0;
+  const store = createUpdatesStore(() => {
+    calls++;
+    return apiFor(async () => { calls++; return overview(null); });
+  });
+  const unsubscribe = store.subscribe(() => assert.fail('dormant store must not notify'));
+  t.mock.timers.tick(86_400_000);
+  await setImmediate();
+  assert.equal(calls, 0);
+  assert.equal(store.getSnapshot().overview, null);
+  unsubscribe();
+});
+
+test('first demand loads the overview once, then checks feeds while showing progress', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const overviewGate = deferred<UpdatesOverview>();
+  const checkGate = deferred<UpdatesOverview>();
+  let overviewReads = 0;
+  let checks = 0;
+  const store = createUpdatesStore(() => ({
+    ...apiFor(() => { checks++; return checkGate.promise; }),
+    updatesOverview: () => { overviewReads++; return overviewGate.promise; },
+  }));
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => { notifications++; });
+  store.activate();
+  store.activate();
+  assert.deepEqual([overviewReads, checks, store.getSnapshot().pending], [1, 0, 'Checking for updates…']);
+  assert.ok(notifications > 0);
+
+  overviewGate.resolve(overview('1.1.0'));
+  await setImmediate();
+  assert.deepEqual([overviewReads, checks, store.getSnapshot().overview?.products[0].offered, store.getSnapshot().pending],
+    [1, 1, '1.1.0', 'Checking for updates…']);
+
+  checkGate.resolve(overview(null));
+  await setImmediate();
+  assert.deepEqual([store.getSnapshot().pending, store.getSnapshot().overview?.products[0].offered, store.getSnapshot().error],
+    [null, null, null]);
+  unsubscribe();
+});
+
+test('the timer runs while subscribed and clears with the last subscriber without refetching', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let checks = 0;
+  const store = createUpdatesStore(() => apiFor(async () => { checks++; return overview('1.2.0'); }));
+  const first = store.subscribe(() => {});
+  assert.equal(checks, 0);
+  store.activate();
+  await setImmediate();
+  assert.equal(checks, 1);
+
+  const second = store.subscribe(() => {});
+  await setImmediate();
+  assert.equal(checks, 1);
+  assert.equal(store.getSnapshot().overview?.products[0].offered, '1.2.0');
+
+  t.mock.timers.tick(21_600_000);
+  await setImmediate();
+  assert.equal(checks, 2);
+
+  first();
+  second();
+  t.mock.timers.tick(21_600_000);
+  await setImmediate();
+  assert.equal(checks, 2);
+
+  const third = store.subscribe(() => {});
+  await setImmediate();
+  assert.equal(checks, 2);
+  t.mock.timers.tick(21_600_000);
+  await setImmediate();
+  assert.equal(checks, 3);
+  third();
+});
 
 test('a restore keeps the current overview when accepted and reports a rejected target', async () => {
   let rejected: string | null = null;
