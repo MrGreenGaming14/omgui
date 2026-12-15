@@ -155,8 +155,6 @@ def select(tests, metadata, paths, skipped=None):
             units.add('omgui-app-node')
         if path == 'crates/omgui-harness/fixtures/opencode/native.json':
             units.add('omgui-p2p')
-        if path.startswith('experiments/astryx-workspace/'):
-            changed['omgui-surfaces'] = 'omgui-surfaces'
         if not path.startswith('crates/'):
             continue
         directory = (root / path).parent

@@ -32,7 +32,7 @@ def classify(paths, tests):
             jobs.update(('go', 'rust'))
         if path.startswith('netd/') or path in {'go.work', 'go.work.sum'}:
             jobs.add('go')
-        if (path.startswith(('crates/', 'experiments/astryx-workspace/')) or global_input(path)
+        if (path.startswith('crates/') or global_input(path)
                 or any(integrations.readers(tests, path))):
             jobs.add('rust')
         if path in {'package.json', 'package-lock.json', 'scripts/astryx-tokens.mjs', 'crates/omgui-theme/src/astryx.rs'}:

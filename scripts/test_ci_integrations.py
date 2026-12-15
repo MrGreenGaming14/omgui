@@ -167,7 +167,6 @@ class IntegrationSelection(unittest.TestCase):
             ('crates/omgui-harness/fixtures/opencode/native.json', 'omgui-p2p'),
             ('crates/omgui-p2p/tests/support/peers.rs', 'omgui-p2p'),
             ('crates/omgui-trust/tests/fixtures/v1_reshared_token.bin', 'omgui-trust'),
-            ('experiments/astryx-workspace/exercise.rs', 'omgui-surfaces'),
         ]:
             with self.subTest(path=path):
                 self.assertIn(owner, self.build(path)[0])
