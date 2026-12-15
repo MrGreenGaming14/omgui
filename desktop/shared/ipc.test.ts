@@ -324,10 +324,28 @@ test('transcript files retain safe display metadata without exposing host paths 
 });
 
 test('preserves harness readiness and rejects malformed choices', () => {
-  const choices = [{id: 'omp', unavailableReason: null}, {id: 'codex', unavailableReason: '`codex` not found'}];
+  const choices = [
+    {id: 'omp', unavailableReason: null},
+    {id: 'codex', unavailableReason: '`codex` not found'},
+    {id: 'omp2', deferred: true, unavailableReason: null},
+  ];
   assert.deepEqual(parseHarnesses(JSON.stringify(choices)), choices);
-  for (const json of ['{}', '[null]', '["omp"]', '[{"id":"omp"}]', '[{"id":"/usr/bin/omp","unavailableReason":null}]']) {
+  for (const json of [
+    '{}', '[null]', '["omp"]', '[{"id":"omp"}]', '[{"id":"/usr/bin/omp","unavailableReason":null}]',
+    '[{"id":"omp","unavailableReason":null,"deferred":true}]',
+    '[{"id":"omp2","unavailableReason":null,"deferred":false}]',
+    '[{"id":"omp2","unavailableReason":null,"deferred":"true"}]',
+    '[{"id":"omp2","unavailableReason":"missing","deferred":true}]',
+  ]) {
     assert.throws(() => parseHarnesses(json), /Invalid harness list/);
+  }
+});
+
+test('harnesses accepts no arguments or only the literal omp2 target', () => {
+  assert.deepEqual(requests.harnesses.parse([]), []);
+  assert.deepEqual(requests.harnesses.parse(['omp2']), ['omp2']);
+  for (const args of [[undefined], ['omp'], ['OMP2'], [null], ['omp2', 'omp2'], ['omp2', undefined]]) {
+    assert.throws(() => requests.harnesses.parse(args), /arguments/);
   }
 });
 

@@ -14,6 +14,7 @@ import type {Tile} from './layout';
 export interface HarnessChoice {
   id: string;
   unavailableReason: string | null;
+  deferred?: true;
 }
 
 export type SessionStartResult =
@@ -223,7 +224,7 @@ export interface OmguiApi extends FeatureApi {
   renderMermaidPreview(source: string): Promise<MermaidPreview>;
   copyFullOutput(id: string, callId: string): Promise<{status: 'copied' | 'unavailable'}>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
-  harnesses(): Promise<HarnessChoice[]>;
+  harnesses(target?: 'omp2'): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<SessionStartResult>;
   reconnectSession(id: string): Promise<void>;
   send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode, files?: PromptFile[], turn?: string): Promise<SendOutcome>;
