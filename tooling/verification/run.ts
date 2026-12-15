@@ -183,11 +183,11 @@ export async function run(root: string, checks: Check[], options: Options = {}):
   }
   async function launch(index: number) {
     const batch = plan.batches[index].filter(check => {
+      if (!inputs.has(check.file)) inputs.set(check.file, fingerprint(join(root, check.file)));
       if (check.platforms && !check.platforms.includes(process.platform)) {
         record(check, {status: 'skipped', executed: false, durationMs: 0, message: `Not supported on ${process.platform}`});
         return false;
       }
-      if (!inputs.has(check.file)) inputs.set(check.file, fingerprint(join(root, check.file)));
       if (inputs.get(check.file) !== null) return true;
       record(check, {status: 'failed', executed: false, durationMs: 0, message: `Missing check file: ${check.file}`});
       return false;
