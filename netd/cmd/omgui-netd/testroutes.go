@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/signer"
@@ -67,6 +68,71 @@ func init() {
 				}
 			}()
 			return map[string]any{"stream_token": hex.EncodeToString(token[:])}, nil
+		})
+
+		var compatMu sync.Mutex
+		compatRevision, compatValue, compatNote := "rev2", "", ""
+		var compatSeq uint64
+		p.Handle("test.compat", func(_ context.Context, params json.RawMessage) (any, error) {
+			compatMu.Lock()
+			defer compatMu.Unlock()
+			type rev1Request struct {
+				Op       string `json:"op"`
+				Revision string `json:"revision"`
+				Value    string `json:"value"`
+			}
+			var req rev1Request
+			var note string
+			var err error
+			if compatRevision == "rev2" {
+				var extended struct {
+					rev1Request
+					Note string `json:"note"`
+				}
+				err = json.Unmarshal(params, &extended)
+				req, note = extended.rev1Request, extended.Note
+			} else {
+				err = json.Unmarshal(params, &req)
+			}
+			if err != nil {
+				return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: err.Error()}
+			}
+			switch req.Op {
+			case "set_revision":
+				if req.Revision != "rev1" && req.Revision != "rev2" {
+					return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "unknown revision"}
+				}
+				compatRevision = req.Revision
+			case "status":
+			case "record":
+				if req.Value == "" {
+					return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "value required"}
+				}
+				compatSeq++
+				compatValue = req.Value
+				if compatRevision == "rev2" {
+					compatNote = note
+				}
+			case "v2_only":
+				if compatRevision != "rev2" {
+					return nil, &ipc.RPCError{Code: "Unsupported", Msg: "v2_only requires rev2"}
+				}
+				compatSeq++
+				compatValue = "v2:" + req.Value
+			case "unsupported":
+				return nil, &ipc.RPCError{Code: "Unsupported", Msg: "unsupported operation"}
+			default:
+				return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "unknown op"}
+			}
+			resp := map[string]any{
+				"revision": compatRevision,
+				"seq":      compatSeq,
+				"value":    compatValue,
+			}
+			if compatRevision == "rev2" {
+				resp["note"] = compatNote
+			}
+			return resp, nil
 		})
 	})
 }
