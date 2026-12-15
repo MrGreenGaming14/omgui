@@ -139,10 +139,10 @@ func (s *Service) Close() {
 }
 
 type bindRequest struct {
-	BindAddr        string   `json:"bind_addr"`
-	PubkeyHex       string   `json:"pubkey_hex"`
-	CertDerB64      string   `json:"cert_der_b64"`
-	Alpns           []string `json:"alpns"`
+	BindAddr   string   `json:"bind_addr"`
+	PubkeyHex  string   `json:"pubkey_hex"`
+	CertDerB64 string   `json:"cert_der_b64"`
+	Alpns      []string `json:"alpns"`
 	Mdns       bool     `json:"mdns"`
 	Name       string   `json:"name"`
 }
