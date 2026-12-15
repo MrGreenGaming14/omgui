@@ -2,7 +2,7 @@ import type {BusySendMode} from '../../features/preferences/shared/preferences';
 import {workspaceBranch} from '../../features/projects/host/workspaceBranch';
 import {createDetachedGestureGate} from '../../features/tiling/host/detachedGesture';
 import {applyAppIdentity, handoffArguments, stableLauncher, windowAppDetails} from './appIdentity';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, session, shell, Tray, utilityProcess, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants, existsSync } from "node:fs";
@@ -53,6 +53,10 @@ import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from '../../featu
 import {webActions} from '../../features/web/host/webActions';
 import {WebServer, type WebNative} from '../../features/web/host/webServer';
 import {WebServing} from '../../features/web/host/webServing';
+import {
+  createWindowPlacement, DETACHED_WINDOW_MIN_SIZE, MAIN_WINDOW_MIN_SIZE, MAIN_WINDOW_TILE_KEY,
+  stableProfileSlug, tilePlacementKey, type WindowPlacementController,
+} from './window-placement';
 import {features} from '../shared/features';
 
 interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, SessionStartNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
@@ -302,6 +306,7 @@ async function start(): Promise<void> {
   let quitState: "running" | "stopping" | "stopped" = "running";
   let restartExecutable: string | undefined;
   let mainWindow: BrowserWindow | undefined;
+  let placement: WindowPlacementController | undefined;
   const notesClose = createNotesCloseGate();
   function sendNotesClose(window: BrowserWindow, id: number): void {
     window.webContents.send(NOTES_CLOSE_CHANNEL, id);
@@ -395,6 +400,7 @@ async function start(): Promise<void> {
 
   function beginQuit(): void {
     quitState = "stopping";
+    placement?.captureOpenWindows();
     tray?.destroy();
     stopRefresh();
     sessionChanges.stop();
@@ -402,6 +408,7 @@ async function start(): Promise<void> {
       try {
         await serving.shutdown().catch(error => console.warn('Unable to stop web access:', error));
         await saved;
+        await placement?.flush();
         await shutdown?.(dataDir);
       } catch (error) {
         console.error("Unable to shut down Oh My GUI Desktop:", error);
@@ -468,11 +475,27 @@ async function start(): Promise<void> {
   const handle: DesktopHandle = <Args extends unknown[]>(
     request: Request<Args>, run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
   ) => {
-    const execute = changesWorkspace.has(request) ? async (window: BrowserWindow, ...args: Args) => {
+    const workspaceRun = changesWorkspace.has(request) ? async (window: BrowserWindow, ...args: Args) => {
       const result = await run(window, ...args);
       web.workspaceChanged();
       return result;
     } : run;
+    const execute = request.channel === features.profilesSwitch.channel ? async (window: BrowserWindow, ...args: Args) => {
+      placement?.prepareProfileSwitch();
+      const result = await workspaceRun(window, ...args);
+      const active = (result as {activeSlug?: unknown} | null | undefined)?.activeSlug;
+      placement?.completeProfileSwitch(active, MAIN_WINDOW_MIN_SIZE);
+      return result;
+    } : request.channel === features.profilesSnapshot.channel ? async (window: BrowserWindow, ...args: Args) => {
+      const result = await workspaceRun(window, ...args);
+      const active = (result as {activeSlug?: unknown} | null | undefined)?.activeSlug;
+      placement?.syncProfileSlug(active, MAIN_WINDOW_MIN_SIZE);
+      return result;
+    } : request.channel === features.profilesDelete.channel ? async (window: BrowserWindow, ...args: Args) => {
+      const result = await workspaceRun(window, ...args);
+      placement?.deleteProfile(args[0]);
+      return result;
+    } : workspaceRun;
     actions.share(request, execute);
     ipcMain.handle(request.channel, async (event, ...args: unknown[]) => {
       const window = requireMainWindow(event);
@@ -544,7 +567,7 @@ async function start(): Promise<void> {
   }, () => quitState !== "running");
   registerProcessManager(handle, native, dataDir, dialog, () => quitState !== 'running');
   registerTools(handle, native, dataDir, url => shell.openExternal(url));
-  const bindWindowTheme = registerTheme(handle, native, dataDir);
+  const bindWindowTheme = registerTheme(handle, native, dataDir, screen);
   registerJam(handle, native, dataDir);
   registerSessions(handle, native, dataDir, () => quitState !== "running");
   registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
@@ -561,6 +584,19 @@ async function start(): Promise<void> {
   registerRemoteShell(handle, native, dataDir);
   void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
   serving.restore();
+  let initialProfileSlug = 'default';
+  try {
+    const initialProfiles = JSON.parse(await native.profilesSnapshot(dataDir)) as {activeSlug?: unknown};
+    initialProfileSlug = stableProfileSlug(initialProfiles?.activeSlug) ?? 'default';
+  } catch (error) {
+    console.warn("Unable to read the active profile for window placement:", error);
+  }
+  placement = createWindowPlacement({
+    dataDir,
+    screen,
+    initialProfileSlug,
+  });
+  await placement.load();
 
   handle(requests.probeSessionImage, async (_window, id, destination) =>
     native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed' as const));
@@ -854,11 +890,13 @@ async function start(): Promise<void> {
 
   async function openWindow(): Promise<void> {
     startupStage = 'window-create';
+    const restoredMain = placement?.getRestoredPlacement(MAIN_WINDOW_TILE_KEY, MAIN_WINDOW_MIN_SIZE) ?? null;
     const window = new BrowserWindow({
-      width: 1440,
-      height: 900,
-      minWidth: 360,
-      minHeight: 280,
+      width: restoredMain ? restoredMain.bounds.width : 1440,
+      height: restoredMain ? restoredMain.bounds.height : 900,
+      ...(restoredMain ? {x: restoredMain.bounds.x, y: restoredMain.bounds.y} : {}),
+      minWidth: restoredMain ? restoredMain.minWidth : MAIN_WINDOW_MIN_SIZE.minWidth,
+      minHeight: restoredMain ? restoredMain.minHeight : MAIN_WINDOW_MIN_SIZE.minHeight,
       icon: windowIcon,
       ...(process.platform === "linux" && {titleBarStyle: "hidden", titleBarOverlay: true}),
       webPreferences: {
@@ -869,8 +907,9 @@ async function start(): Promise<void> {
     });
     if (appDetails) window.setAppDetails(appDetails);
     mainWindow = window;
+    const mainPlacement = placement?.attachMainWindow(window, restoredMain);
     profiles.watchWindow(window);
-    bindWindowTheme(window, false);
+    bindWindowTheme(window, false, {hasSavedPlacement: () => mainPlacement?.hasSavedOrModified() ?? false});
     bindProjectTools(window);
     let dismissed = false;
     window.on("show", () => { dismissed = false; });
@@ -955,20 +994,29 @@ async function start(): Promise<void> {
       if (!tile || detached.has(tile) || quitState !== "running" || contents.mainFrame.url !== expectedURL) {
         return { action: "deny" };
       }
+      const tileKey = tilePlacementKey(tile);
+      const ownerProfileSlug = placement?.activeProfileSlug() ?? 'default';
+      const restoredTile = tileKey
+        ? (placement?.getRestoredPlacement(tileKey, DETACHED_WINDOW_MIN_SIZE, ownerProfileSlug) ?? null)
+        : null;
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
-          width: 620,
-          height: 600,
-          minWidth: 320,
-          minHeight: 240,
+          width: restoredTile ? restoredTile.bounds.width : 620,
+          height: restoredTile ? restoredTile.bounds.height : 600,
+          ...(restoredTile ? {x: restoredTile.bounds.x, y: restoredTile.bounds.y} : {}),
+          minWidth: restoredTile ? restoredTile.minWidth : DETACHED_WINDOW_MIN_SIZE.minWidth,
+          minHeight: restoredTile ? restoredTile.minHeight : DETACHED_WINDOW_MIN_SIZE.minHeight,
           icon: windowIcon,
           webPreferences: rendererWebPreferences,
         },
         createWindow: (options) => {
           const child = new BrowserWindow(options);
           if (appDetails) child.setAppDetails(appDetails);
-          bindWindowTheme(child, true);
+          const childPlacement = tileKey
+            ? placement?.attachTileWindow(child, tileKey, ownerProfileSlug, restoredTile)
+            : undefined;
+          bindWindowTheme(child, true, {hasSavedPlacement: () => childPlacement?.hasSavedOrModified() ?? false});
           const childContents = child.webContents;
           restrictNavigation(childContents);
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));

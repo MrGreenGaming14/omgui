@@ -1,4 +1,4 @@
-import {screen, type BrowserWindow} from 'electron';
+import type {BrowserWindow, Rectangle, Size} from 'electron';
 import {themeRequests, type ThemeSnapshot} from '../shared/theme';
 import type {DesktopHandle} from '../../../app/host/feature-host';
 import {windowTheme, type WindowTheme} from './themeChrome';
@@ -9,20 +9,41 @@ export interface ThemeNative {
   themeWindowCaption(handle: Buffer, bg: number | null, fg: number | null, border: number | null, dark: boolean): void;
 }
 
-export function registerTheme(handle: DesktopHandle, native: ThemeNative, dataDir: string) {
+export interface ThemeScreen {
+  getDisplayMatching(rect: Rectangle): {workAreaSize: Size};
+}
+
+export interface AttachThemeOptions {
+  hasSavedPlacement?: boolean | (() => boolean);
+}
+
+export function registerTheme(handle: DesktopHandle, native: ThemeNative, dataDir: string, themeScreen?: ThemeScreen) {
   let chrome: WindowTheme | undefined;
-  type WindowState = {detached: boolean; initialized: boolean; minWidth: number; minHeight: number};
+  type WindowState = {
+    detached: boolean;
+    initialized: boolean;
+    minWidth: number;
+    minHeight: number;
+    hasSavedPlacement?: boolean | (() => boolean);
+  };
   const windows = new Map<BrowserWindow, WindowState>();
   function paint(window: BrowserWindow, state: WindowState) {
     if (!chrome || window.isDestroyed()) return;
-    const work = screen.getDisplayMatching(window.getBounds()).workAreaSize;
-    window.setMinimumSize(Math.min(chrome.minWidth ?? state.minWidth, work.width), Math.min(chrome.minHeight ?? state.minHeight, work.height));
+    const work = themeScreen?.getDisplayMatching(window.getBounds()).workAreaSize;
+    if (work) {
+      window.setMinimumSize(Math.min(chrome.minWidth ?? state.minWidth, work.width), Math.min(chrome.minHeight ?? state.minHeight, work.height));
+    }
     if (!state.initialized) {
       state.initialized = true;
-      const width = state.detached ? chrome.detachWidth : chrome.mainWidth, height = state.detached ? chrome.detachHeight : chrome.mainHeight;
-      if (width || height) {
-        const [w, h] = window.getSize();
-        window.setSize(Math.min(width ?? w, work.width), Math.min(height ?? h, work.height));
+      const saved = typeof state.hasSavedPlacement === 'function' ? state.hasSavedPlacement() : Boolean(state.hasSavedPlacement);
+      if (!saved && !window.isMaximized()) {
+        const width = state.detached ? chrome.detachWidth : chrome.mainWidth, height = state.detached ? chrome.detachHeight : chrome.mainHeight;
+        if (width || height) {
+          const [w, h] = window.getSize();
+          const nextWidth = width ?? w;
+          const nextHeight = height ?? h;
+          window.setSize(work ? Math.min(nextWidth, work.width) : nextWidth, work ? Math.min(nextHeight, work.height) : nextHeight);
+        }
       }
     }
     if (chrome.background) window.setBackgroundColor(chrome.background);
@@ -32,9 +53,15 @@ export function registerTheme(handle: DesktopHandle, native: ThemeNative, dataDi
       native.themeWindowCaption(window.getNativeWindowHandle(), chrome.bg, chrome.fg, chrome.border, chrome.darkCaption);
     }
   }
-  function attach(window: BrowserWindow, detached: boolean) {
+  function attach(window: BrowserWindow, detached: boolean, options?: AttachThemeOptions) {
     const [minWidth, minHeight] = window.getMinimumSize();
-    const state = {detached, initialized: false, minWidth, minHeight};
+    const state: WindowState = {
+      detached,
+      initialized: false,
+      minWidth,
+      minHeight,
+      hasSavedPlacement: options?.hasSavedPlacement,
+    };
     windows.set(window, state);
     window.once('closed', () => windows.delete(window));
     paint(window, state);
