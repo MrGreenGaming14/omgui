@@ -23,6 +23,7 @@ import {
 import type {AsyncApi} from '../shared/ipc';
 import type {Request} from '../shared/request';
 import { resolveDataDir } from "./data-dir";
+import { buildStartupDiagnostic, writeStartupDiagnostic, type StartupBuild, type StartupStage } from './startup-diagnostic';
 import {registerAccounts, type AccountsNative} from '../../features/accounts/host/accounts';
 import {registerSessionControls, type SessionControlsNative} from '../../features/session-controls/host/sessionControls';
 import {registerSessionActivity, type SessionActivityNative} from '../../features/session-activity/host/sessionActivity';
@@ -146,9 +147,43 @@ async function saveLayout(dataDir: string, path: string, layout: LayoutState): P
   }
 }
 
-function failStartup(error: unknown): void {
-  console.error("Unable to start Oh My GUI Desktop:", error);
-  app.exit(1);
+const STARTUP_DIAGNOSTIC_TIMEOUT_MS = 1500;
+let startupStage: StartupStage = 'app-ready';
+let startupDataDir: string | undefined;
+let startupFailureHandled = false;
+
+function failStartup(): void {
+  if (startupFailureHandled) return;
+  startupFailureHandled = true;
+  let finished = false;
+  let timer: NodeJS.Timeout | undefined;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    app.exit(1);
+  };
+  timer = setTimeout(finish, STARTUP_DIAGNOSTIC_TIMEOUT_MS);
+  let version = 'unknown';
+  try { version = app.getVersion(); } catch {}
+  const build: StartupBuild = {version, packaged: app.isPackaged === true, platform: process.platform, arch: process.arch};
+  try {
+    const record = buildStartupDiagnostic(startupStage, build);
+    console.error(`Unable to start Oh My GUI Desktop: ${record.build.name} ${record.build.version} (${record.build.packaged ? 'packaged' : 'source'}, ${record.build.platform}/${record.build.arch}) failed at ${record.stage}`);
+  } catch {}
+  let dataDir = startupDataDir;
+  if (!dataDir) {
+    try { dataDir = resolveDataDir(); } catch {
+      try { dataDir = app.getPath('userData'); } catch {}
+    }
+  }
+  let write: Promise<void>;
+  try {
+    write = dataDir ? writeStartupDiagnostic(dataDir, startupStage, build) : Promise.resolve();
+  } catch {
+    write = Promise.resolve();
+  }
+  void write.then(finish, finish);
 }
 
 async function start(): Promise<void> {
@@ -203,13 +238,16 @@ async function start(): Promise<void> {
     }
     selectRenderer(port);
   }
+  startupStage = 'data-directory';
   const dataDir = resolveDataDir();
+  startupDataDir = dataDir;
   const layoutPath = join(dataDir, "electron-layout.json");
   const backgroundFlag = join(dataDir, "electron-keep-running");
   let background = existsSync(backgroundFlag);
   let tray: Tray | undefined;
   let trayHintShown = false;
   let saved = Promise.resolve();
+  startupStage = 'native-bindings';
   const requireNative = createRequire(__filename);
   const bridgePath = join(__dirname, '..', 'native', process.platform === 'win32' ? 'omgui-bridge.exe' : 'omgui-bridge');
   if (!process.env.OMGUI_LSP_BRIDGE && existsSync(bridgePath)) process.env.OMGUI_LSP_BRIDGE = bridgePath;
@@ -246,6 +284,7 @@ async function start(): Promise<void> {
     app.relaunch({execPath: executable, args: handoffArguments(process.argv.slice(1), launcher)});
     app.quit();
   }
+  startupStage = 'update-handoff';
   if (app.isPackaged) {
     const installed = await native.updatesAppHandoff(dataDir).catch(error => {
       console.error("Unable to start the installed desktop update; using this build:", error);
@@ -256,6 +295,7 @@ async function start(): Promise<void> {
       return;
     }
   }
+  startupStage = 'host-setup';
   const workloadWarning = native.initWorkload();
   if (workloadWarning) console.warn(workloadWarning);
 
@@ -813,6 +853,7 @@ async function start(): Promise<void> {
   };
 
   async function openWindow(): Promise<void> {
+    startupStage = 'window-create';
     const window = new BrowserWindow({
       width: 1440,
       height: 900,
@@ -944,6 +985,7 @@ async function start(): Promise<void> {
         },
       };
     });
+    startupStage = 'renderer-load';
     await window.loadURL(expectedURL);
   }
 
@@ -977,7 +1019,12 @@ async function start(): Promise<void> {
   app.on("second-instance", reopen);
   app.on("activate", reopen);
   updateTray();
-  if (source && process.argv.includes('--omgui-fast-refresh')) await startRefresh();
+  startupStage = 'window-create';
+  if (source && process.argv.includes('--omgui-fast-refresh')) {
+    startupStage = 'fast-refresh';
+    await startRefresh();
+    startupStage = 'window-create';
+  }
   await openWindow();
 }
 
