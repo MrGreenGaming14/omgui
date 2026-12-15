@@ -55,10 +55,14 @@ jobs:
         with:
           fetch-depth: 0
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
-          path: dist
+          path: artifacts
           pattern: omgui-release-*-${{ github.run_attempt }}
-          merge-multiple: true
+          merge-multiple: false
+      - name: Check the release attempt
+        shell: bash
+        run: bash scripts/check-release-attempt.sh artifacts dist
       - name: Checksums
         shell: bash
         working-directory: dist
@@ -72,7 +76,9 @@ jobs:
       - id: attest
         uses: actions/attest@v4
         with:
-          subject-path: dist/omgui-*.tar.gz
+          subject-path: |
+            dist/omgui-linux-x64.tar.gz
+            dist/omgui-windows-x64.tar.gz
       - name: Attach and verify attestations
         shell: bash
         working-directory: dist

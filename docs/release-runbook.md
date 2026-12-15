@@ -4,7 +4,7 @@
 
 ## Identify the candidate
 
-Record the candidate SHA, version, tag, channel, workflow run, attempt, and platforms. One candidate is one run **and attempt**: package artifacts are named `omgui-release-<platform>-<run attempt>`, and the publisher downloads only its own attempt's artifacts ([release.yml](../.github/workflows/release.yml), [nightly.yml](../.github/workflows/nightly.yml)). After a partial retry the other platform's earlier-attempt archive is not selected, so publication fails closed; re-run all jobs together rather than publishing a mixed pair. PR and branch CI do not build release archives. On `main`, the [release workflow](../.github/workflows/release.yml) runs CI for the pushed SHA. A merged PR also packages Linux and Windows x64 nightlies at `X.Y.(Z+1)-nightly.<run ID>`; a direct push does not release. After the checks and packaging pass, [`nightly.yml`](../.github/workflows/nightly.yml) attests and publishes those archives. Retention keeps the newest ten nightlies. If a candidate is pruned before QA completes, reselect another published build (see [Identify the candidate](#identify-the-candidate)) and start a new record: evidence from the pruned candidate does not carry over.
+Record the candidate SHA, version, tag, channel, workflow run, attempt, and platforms. One candidate is one run **and attempt**: package artifacts are named `omgui-release-<platform>-<run attempt>`, and the publisher downloads and checks only its own attempt's exact Linux x64 and Windows x64 archive and `.sha256` files before checksum, attestation or publication ([release.yml](../.github/workflows/release.yml), [nightly.yml](../.github/workflows/nightly.yml), [check-release-attempt.sh](../scripts/check-release-attempt.sh)). It never selects an earlier attempt's bytes. If a platform is missing, publication stops before attestation with a job summary naming the missing platform(s) and the recovery command; follow [Retrying a release run](#retrying-a-release-run). PR and branch CI do not build release archives. On `main`, the [release workflow](../.github/workflows/release.yml) runs CI for the pushed SHA. A merged PR also packages Linux and Windows x64 nightlies at `X.Y.(Z+1)-nightly.<run ID>`; a direct push does not release. After the checks and packaging pass, [`nightly.yml`](../.github/workflows/nightly.yml) attests and publishes those archives. Retention keeps the newest ten nightlies. If a candidate is pruned before QA completes, reselect another published build (see [Identify the candidate](#identify-the-candidate)) and start a new record: evidence from the pruned candidate does not carry over.
 
 For each candidate, record the active rustc and the Go version embedded in netd from both package jobs' staging logs, per platform and SHA/run/attempt. Check the embedded Go meets the `netd/go.mod` minimum and falls within the supported Go release window (https://go.dev/doc/devel/release#policy); the module minimum is not the installed compiler.
 
@@ -12,13 +12,26 @@ For each candidate, record the active rustc and the Go version embedded in netd 
 
 Require a green `release` run for the **same full SHA** and the run/attempt whose artifacts were published, including its [reusable CI checks](../.github/workflows/ci.yml) and both package jobs. A PR merge-ref run or a green neighbor commit does not substitute. `publish` runs only after that run's CI and packaging pass. Record the run that built the bytes. Treat publication as availability, not acceptance.
 
+### Retrying a release run
+
+A rerun starts a new **attempt** of the same run. Only package jobs that actually rerun upload artifacts for the new attempt, and the publisher accepts only `omgui-release-linux-x64-<attempt>` and `omgui-release-windows-x64-<attempt>` from that attempt.
+
+- **Unpublished candidate:** rerun **all jobs** for the run so both package jobs and the publisher run in the same new attempt:
+
+  ```bash
+  gh run rerun RUN_ID
+  ```
+
+  Do not rerun only failed jobs or a single package job (`--failed`, `--job`): a one-platform retry leaves the other platform's artifact in the earlier attempt, and a publisher-only retry has no package artifacts in the new attempt. In both cases the publisher detects the missing platform(s) before checksum, attestation or publication, names them in the job summary, and makes no release. Record the new attempt and require both package jobs and `publish` to pass in that attempt; the attestation still names `nightly.yml@refs/heads/main`.
+- **Already-published candidate:** never replace assets or relabel bytes under an existing version. The publisher's release check refuses an existing `v<version>`, and a full rerun must not be used to republish it. Withdraw a bad or incomplete release per [Withdraw a bad release](#withdraw-a-bad-release) and publish a corrected higher version.
+
 ## Know which bytes are being checked
 
 | Source | What it provides |
 | --- | --- |
 | [`bash scripts/stage-release.sh`](../scripts/stage-release.sh) | Run `npm ci --prefix desktop` with Node.js 24 first. Produces a local Electron archive and `.sha256` under `target/release/` by default. Packages production `omgui-netd`, not the CI test daemon. Logs the active rustc and the Go version embedded in the staged netd binary. No attestation or publication. |
 | CI `package` | Builds and validates the Electron payload on Linux and Windows x64 with the release profile. On the publishing path, uses the release version and uploads Actions artifact `omgui-release-<platform>-<run attempt>`, containing the archive and checksum. These are the bytes `publish` releases. |
-| CI `publish` ([`nightly.yml`](../.github/workflows/nightly.yml)) | GitHub release, a nightly prerelease or a stable release, with the six assets below; checks the package checksums, attests the archives and verifies the attestation before publishing. |
+| CI `publish` ([`nightly.yml`](../.github/workflows/nightly.yml)) | GitHub release, a nightly prerelease or a stable release, with the six assets below; checks the exact current-attempt package files, checks the package checksums, attests the archives and verifies the attestation before publishing. |
 
 | Platform | Archive | SHA-256 | Build attestation |
 | --- | --- | --- | --- |
