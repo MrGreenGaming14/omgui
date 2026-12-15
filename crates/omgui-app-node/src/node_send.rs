@@ -1,5 +1,3 @@
-//! JS-thread ownership and promise conversion for `send`. The Node host exercises
-//! this boundary in desktop/native/test.mjs; Rust callers enter at `send_prompt`.
 use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
@@ -77,7 +75,6 @@ fn prompt_images(images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
             if !bytes.starts_with(sent_images::PNG_SIGNATURE) {
                 return Err(Error::new(Status::InvalidArg, "Images must be PNG"));
             }
-            // Copy on the JS thread; a Buffer can be changed once its caller gets control back.
             owned.push(bytes.to_vec());
         }
     }

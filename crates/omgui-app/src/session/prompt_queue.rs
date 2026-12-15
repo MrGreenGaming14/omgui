@@ -9,7 +9,6 @@ use super::*;
 use crate::delegation::sessions::dom_busy;
 
 const MAX_QUEUED_PROMPTS: usize = 32;
-// A receipt can outlive its binding (and even the workspace runtime).
 static NEXT_PROMPT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 type Delivery = Result<QueuedDelivery, DeliveryError>;
 
@@ -22,8 +21,6 @@ pub enum PromptMode { Steer { turn: Option<NodeId> }, Queue }
 #[derive(Debug)]
 pub enum PromptDelivery {
     Sent,
-    /// Accepted into this binding's queue. The receiver reports dispatch, withdrawal,
-    /// or a definite rejection if the session closes before dispatch.
     Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
 }
 
@@ -70,12 +67,10 @@ fn wait_reason(running: &dyn HarnessSession, writer: &SessionWriter) -> Option<D
 }
 
 impl Application {
-    /// Pending prompts in delivery order. Never expose attachment bytes or paths.
     pub fn visit_queued_prompts(&self, id: &str, mut visit: impl FnMut(u64, &str, usize)) {
         self.visit_queued_prompts_summary(id, |sequence, text, images, _| visit(sequence, text, images));
     }
 
-    /// Visit pending prompts with their app context, which must not be exposed to the renderer.
     pub fn visit_queued_prompts_summary(&self, id: &str, mut visit: impl FnMut(u64, &str, usize, Option<&str>)) {
         let Some(slot) = self.existing_slot(id) else { return };
         let state = slot.state.locked();
@@ -86,7 +81,6 @@ impl Application {
         }
     }
 
-    /// Withdraw only if the exact submission is still pending dispatch.
     pub fn withdraw_queued_message(&self, id: &str, sequence: u64) -> bool {
         let Some(slot) = self.existing_slot(id) else { return false };
         let mut state = slot.state.locked();

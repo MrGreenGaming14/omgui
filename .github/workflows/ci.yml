@@ -59,7 +59,6 @@ jobs:
           base="$BEFORE"
           if [[ -n "$PR" ]]; then
             base="$PR_BASE"
-            # Reuse a passing result, never mask a failed or cancelled check with a later docs commit.
             if [[ -n "$BEFORE" ]] && git merge-base --is-ancestor "$PR_BASE" "$BEFORE" &&
               gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BEFORE&event=pull_request&status=success" \
                 --jq '.workflow_runs[].pull_requests[].number' | grep -Fx "$PR" >/dev/null; then
@@ -67,6 +66,23 @@ jobs:
             fi
           fi
           python3 scripts/ci-scope.py "$base" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+
+  no-comments:
+    needs: setup
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: desktop
+      - run: python3 -m unittest discover -s scripts -p test_no_comments.py
+      - run: python3 scripts/no_comments.py
 
   theme:
     needs: setup
@@ -105,7 +121,6 @@ jobs:
       NATIVE_TESTS: ${{ fromJSON(needs.setup.outputs.native)[matrix.platform] }}
       OMGUI_NO_SYSTEM_NOTIFICATIONS: '1'
       ADDON_PROFILE: ci
-      # Without backend CI, Linux still audits every target, even for a Windows-only selection.
       CHECK_ADDON: >-
         ${{ matrix.platform == 'linux' && needs.setup.outputs.rust != 'true' &&
             (fromJSON(needs.setup.outputs.native).linux != 'none' || fromJSON(needs.setup.outputs.native).windows != 'none') }}

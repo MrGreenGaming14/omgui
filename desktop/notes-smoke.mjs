@@ -88,16 +88,15 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
     assert.equal(await readFile(notePath, 'utf8'), saved);
     assert.equal(await isSharedOnDisk(), false);
     expectExit();
-    window.close(); // A clean window must finish without any confirmation.
+    window.close();
     return;
   }
 
   if (phase === 'discard') {
     await toggleSharing(contents, saved, true);
     window.close();
-    await expectPrompt(); // The sharing preference alone is a dirty draft.
+    await expectPrompt();
     assert.equal(await isSharedOnDisk(), false);
-    // The modal can appear before the close-request acknowledgement enables its actions.
     await expectPage(contents, 'the close prompt ready for Escape', ({notesCloseDialog, button, ready}) =>
       notesCloseDialog?.matches(':modal') && ready(button('Keep editing', notesCloseDialog)) &&
       document.hasFocus() && notesCloseDialog.contains(document.activeElement));
@@ -144,7 +143,6 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   await waitFor(async () => (await clipboard.readText()) === draft, () => 'Could not copy the stale draft');
   await screenshot(contents, 'notes-stale');
 
-  // Once the external edit is reverted, retry the retained draft without reloading.
   await writeFile(notePath, original);
   await clickButton(contents, 'Save', 'notes');
   await expectPage(contents, 'retry cleared the conflict', ({notes}) =>
@@ -185,7 +183,7 @@ export async function exerciseNotesClose(window, {app, BrowserWindow, clipboard,
   await edit(contents, saved, false);
   const backup = `${notePath}.held`;
   await rename(notePath, backup);
-  await mkdir(notePath); // Deterministic read error even if Electron runs as root.
+  await mkdir(notePath);
   window.close();
   await expectPrompt();
   await clickButton(contents, 'Save', 'notesCloseDialog');

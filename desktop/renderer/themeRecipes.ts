@@ -1,7 +1,5 @@
 import type {ThemeSnapshot} from '../shared/theme';
 
-// Map the Rust widget parts onto stable Astryx targets and the app's native DOM controls.
-// These selectors are app code, never data supplied by a theme.
 const select = ':is(:checked, [aria-selected="true"], [aria-pressed="true"], [data-checked="checked"], [data-selected="selected"])';
 const disable = ':is(:disabled, [aria-disabled="true"], [disabled], [data-disabled="disabled"], :has(> :is(input, textarea, button):disabled))';
 const button = ':focus-visible';
@@ -133,8 +131,6 @@ function face(style: Style, cuttable = false): Declarations {
 }
 const cuts = ['cut.top_left', 'cut.top_right', 'cut.bottom_right', 'cut.bottom_left'] as const;
 
-// Each enabled mask has an exact selector. Disabled masks deliberately don't
-// constrain hover, press or focus: native controls can retain all three.
 function cases(target: RecipeTarget, states: number[]) {
   const groups = new Map<number, string[]>();
   if (!target.focus || states.every(index => index === states[0])) {
@@ -158,7 +154,6 @@ function cases(target: RecipeTarget, states: number[]) {
   return groups;
 }
 
-// Keep elevated surfaces denser than chrome, especially over scrolling text.
 const glassTint: Record<string, number> = {
   'container.side': 44, 'container.activity': 44, 'container.card': 58,
   'container.raised': 62, 'container.composer': 64, 'container.well': 68,
@@ -202,7 +197,7 @@ export function paintRecipes(recipes: ThemeSnapshot['recipes'], scope: string, {
       }
       if (style.bg && (target.part.startsWith('button.') || target.part.startsWith('input.') ||
         target.part.startsWith('editor.') || target.part === 'tile.tab' || target.part === 'pick.field')) {
-        declarations['background-image'] = 'none'; // Astryx hover overlay must not double-tint a Rust recipe.
+        declarations['background-image'] = 'none';
       }
       add(selectors.size === 1 ? selector : `${selector}:where(${group.join(', ')})`, declarations);
     }

@@ -130,8 +130,6 @@ fn rasterize_icon(bytes: &[u8], stroke: Option<f32>) -> Result<Vec<u8>, String> 
     let svg = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let xml = roxmltree::Document::parse_with_options(svg, roxmltree::ParsingOptions { nodes_limit: 1024, ..Default::default() })
         .map_err(|e| e.to_string())?;
-    // Accept basic, single-colour SVG geometry. In particular no external images,
-    // embedded fonts, CSS, scripts, filters, or recursively referenced <use> nodes.
     if xml.root_element().tag_name().name() != "svg" || xml.descendants().filter(|n| n.is_element()).any(|n| {
         !matches!(n.tag_name().name(), "svg" | "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "title" | "desc")
             || n.ancestors().take(34).count() > 32
@@ -229,8 +227,6 @@ fn family(face: &Face<'_>, wanted: &HashSet<String>) -> Option<String> {
     first
 }
 
-// A TTC directory refers to tables using offsets into the collection. Write a standalone
-// sfnt per face so the browser's FontFace does not have to select an index inside a TTC.
 fn standalone_face(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
     let read = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize);
     let at = read(12 + index as usize * 4)?;

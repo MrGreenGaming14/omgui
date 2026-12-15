@@ -82,7 +82,6 @@ fn a_replayed_command_advertisement_survives_session_load_but_history_does_not()
 fn usage_recorder(temp: &std::path::Path) -> Recorder {
     let conversations = temp.join("conversations");
     std::fs::create_dir_all(&conversations).unwrap();
-    // One model call: field 9 holding input 7, output 3 and thinking 1.
     let connection = rusqlite::Connection::open(conversations.join("native-1.db")).unwrap();
     connection
         .execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB); INSERT INTO steps (idx, status, metadata) VALUES (0, 3, x'4a080805100718034801')")

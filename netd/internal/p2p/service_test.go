@@ -23,10 +23,6 @@ import (
 
 const authSignTlsVerify = "auth.sign_tls_verify"
 
-// tls13SignHandler is the fake Rust side of auth.sign_tls_verify: it strictly
-// validates the RFC 8446 CertificateVerify signed message (64 space bytes,
-// the domain-separation context string and a NUL byte, then the SHA-256
-// handshake transcript hash) and signs it with a Go ed25519 key.
 func tls13SignHandler(key ed25519.PrivateKey) ipc.HandlerFunc {
 	return func(_ context.Context, params json.RawMessage) (any, error) {
 		var req struct {
@@ -69,15 +65,12 @@ func validateTLS13Transcript(digest []byte) error {
 	default:
 		return errBadTranscript
 	}
-	if len(rest) != 32 { // TLS 1.3 default cipher suites hash with SHA-256
+	if len(rest) != 32 {
 		return errBadTranscript
 	}
 	return nil
 }
 
-// tapConn mirrors everything the control client reads into a frameBuf so the
-// test can observe daemon notifications. The first byte is the auth ack from
-// DialControl and is skipped by the frame walker.
 type tapConn struct {
 	net.Conn
 	fb *frameBuf
@@ -96,7 +89,6 @@ type wireEvent struct {
 	Data  json.RawMessage `json:"data"`
 }
 
-// frameBuf parses the length-prefixed JSON frames in the tapped byte stream.
 type frameBuf struct {
 	mu     sync.Mutex
 	buf    bytes.Buffer
@@ -118,7 +110,7 @@ func (f *frameBuf) parseLocked() {
 		if len(b) == 0 {
 			return
 		}
-		f.parsed = 1 // auth ack byte
+		f.parsed = 1
 		f.seen = true
 	}
 	for {
@@ -202,8 +194,6 @@ func eventStreamToken(t *testing.T, data json.RawMessage) string {
 	return v.StreamToken
 }
 
-// svcTestNode is one daemon node: an ipc.Serve control server on a loopback TCP
-// listener plus a fake Rust control client tapping the wire for events.
 type svcTestNode struct {
 	addr   string
 	secret [32]byte
@@ -364,7 +354,6 @@ func TestServiceBindAndDialErrors(t *testing.T) {
 	a := startNode(t)
 	b := startNode(t)
 
-	// Dial before binding -> Closed.
 	err := a.call(t, "p2p.dial", map[string]any{
 		"peer_hex": hex.EncodeToString(b.pub),
 		"hints":    []string{"127.0.0.1:1"},
@@ -374,7 +363,6 @@ func TestServiceBindAndDialErrors(t *testing.T) {
 		t.Fatalf("dial before bind err = %v, want Closed", err)
 	}
 
-	// A certificate that is not an Ed25519 X.509 cert for the key -> InvalidArgument.
 	err = a.call(t, "p2p.bind", map[string]any{
 		"bind_addr":    "127.0.0.1:0",
 		"pubkey_hex":   hex.EncodeToString(a.pub),
@@ -390,7 +378,6 @@ func TestServiceBindAndDialErrors(t *testing.T) {
 	a.bind(t, bindOptions{})
 	bb := b.bind(t, bindOptions{})
 
-	// Already bound -> Busy.
 	err = a.call(t, "p2p.bind", map[string]any{
 		"bind_addr":    "127.0.0.1:0",
 		"pubkey_hex":   hex.EncodeToString(a.pub),
@@ -403,7 +390,6 @@ func TestServiceBindAndDialErrors(t *testing.T) {
 		t.Fatalf("double bind err = %v, want Busy", err)
 	}
 
-	// Unserved ALPN -> Unsupported with 0x404 in the message.
 	err = a.call(t, "p2p.dial", map[string]any{
 		"peer_hex": hex.EncodeToString(b.pub),
 		"hints":    []string{bb.UDP[0], bb.TCP},
@@ -413,7 +399,6 @@ func TestServiceBindAndDialErrors(t *testing.T) {
 		t.Fatalf("bad ALPN dial err = %v, want Unsupported with 0x404", err)
 	}
 
-	// Wrong expected key -> Auth.
 	third, _, _ := testIdentity(t)
 	err = a.call(t, "p2p.dial", map[string]any{
 		"peer_hex": hex.EncodeToString(third),
@@ -460,9 +445,6 @@ func TestServiceStreamBridgeAndClose(t *testing.T) {
 
 	tokenA := a.openStream(t, dr.ConnID)
 
-	// QUIC streams are lazy: B only learns about the stream once A sends
-	// bytes on it, so attach A's data pipe right after open_stream and
-	// write before waiting for the inbound_stream event.
 	aPipe := dialDataPipe(t, a.addr, tokenA)
 	defer aPipe.Close()
 	if _, err := aPipe.Write([]byte("ping")); err != nil {
@@ -481,7 +463,6 @@ func TestServiceStreamBridgeAndClose(t *testing.T) {
 	bPipe := dialDataPipe(t, b.addr, tokenB)
 	defer bPipe.Close()
 
-	// A -> B with half-close: B must read the data then EOF.
 	got, err := io.ReadAll(bPipe)
 	if err != nil {
 		t.Fatalf("read from b: %v", err)
@@ -490,7 +471,6 @@ func TestServiceStreamBridgeAndClose(t *testing.T) {
 		t.Fatalf("b read %q, want %q", got, "ping")
 	}
 
-	// B -> A with half-close.
 	if _, err := bPipe.Write([]byte("pong")); err != nil {
 		t.Fatal(err)
 	}
@@ -505,8 +485,6 @@ func TestServiceStreamBridgeAndClose(t *testing.T) {
 		t.Fatalf("a read %q, want %q", got, "pong")
 	}
 
-	// close_conn on A emits conn_closed for the dialed conn on A and the
-	// accepted conn on B.
 	a.closeConn(t, dr.ConnID, 0, "bye")
 	waitEventWhere(t, a.fb, "p2p.conn_closed", func(d json.RawMessage) bool {
 		return eventConnID(t, d) == dr.ConnID
@@ -525,8 +503,6 @@ func TestServiceStopRebind(t *testing.T) {
 	dr1 := a.dial(t, hex.EncodeToString(b.pub), []string{bb.UDP[0], bb.TCP})
 	bConn1 := eventConnID(t, waitEventWhere(t, b.fb, "p2p.inbound_conn", func(json.RawMessage) bool { return true }))
 
-	// Stop A: conn_closed events for the old epoch must be sent before the
-	// stop reply returns.
 	if err := a.call(t, "p2p.stop", map[string]any{}, nil); err != nil {
 		t.Fatalf("p2p.stop: %v", err)
 	}
@@ -537,7 +513,6 @@ func TestServiceStopRebind(t *testing.T) {
 		return eventConnID(t, d) == bConn1
 	})
 
-	// Rebinding yields fresh conn ids; the old ones are gone.
 	a.bind(t, bindOptions{})
 	dr2 := a.dial(t, hex.EncodeToString(b.pub), []string{bb.UDP[0], bb.TCP})
 	if dr2.ConnID == dr1.ConnID {
@@ -576,7 +551,6 @@ func TestServiceDatagramBridge(t *testing.T) {
 	defer aUDP.Close()
 	defer bUDP.Close()
 
-	// A bad-token packet must be dropped: A forwards it, B never sees it.
 	if _, err := aUDP.Write(packet(t, "00000000000000000000000000000000", dr.ConnID, "bad")); err != nil {
 		t.Fatal(err)
 	}
@@ -585,10 +559,6 @@ func TestServiceDatagramBridge(t *testing.T) {
 		t.Fatal("datagram with a bad token was forwarded")
 	}
 
-	// Each bridge forwards Go -> Rust only to the most recent source of a
-	// valid token packet. Priming hellos may or may not be echoed back,
-	// depending on whether the destination recorded a source before the
-	// QUIC datagram arrived, so the reads below skip stray "hello" echoes.
 	if _, err := bUDP.Write(packet(t, br.DatagramToken, bConnID, "hello")); err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +566,6 @@ func TestServiceDatagramBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A -> B: B receives the priming hello, then vid.
 	got := readPacket(t, bUDP)
 	if got.connID != bConnID || got.payload != "hello" {
 		t.Fatalf("B got conn_id=%d payload=%q, want conn_id=%d payload=hello", got.connID, got.payload, bConnID)
@@ -606,7 +575,6 @@ func TestServiceDatagramBridge(t *testing.T) {
 	}
 	got = readExpectedPacket(t, bUDP, bConnID, "vid")
 
-	// B -> A: A receives conn_id(a) | payload.
 	if _, err := bUDP.Write(packet(t, br.DatagramToken, bConnID, "reply")); err != nil {
 		t.Fatal(err)
 	}
@@ -658,9 +626,6 @@ func readPacket(t *testing.T, c *net.UDPConn) udpPacket {
 	return udpPacket{connID: binary.BigEndian.Uint64(buf[:8]), payload: string(buf[8:n])}
 }
 
-// readExpectedPacket reads datagrams until it sees the expected payload,
-// skipping priming hellos ("hello" with the same conn id) that may or may not
-// be echoed back. Any other packet fails the test.
 func readExpectedPacket(t *testing.T, c *net.UDPConn, connID uint64, want string) udpPacket {
 	t.Helper()
 	for {

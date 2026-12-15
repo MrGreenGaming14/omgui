@@ -117,7 +117,6 @@ impl OmpConfig {
         self.put(&["modelRoles", role], None)
     }
 
-    /// Retry policy can outlive a primary assignment. Include broken rows for diagnostics.
     pub fn role_names(&self) -> impl Iterator<Item = &str> {
         [self.doc.get(&["modelRoles"]), self.doc.get(&["retry", "fallbackChains"])]
             .into_iter().flatten().filter_map(Yaml::as_hash).flat_map(|map| map.keys().filter_map(Yaml::as_str))
@@ -131,7 +130,6 @@ impl OmpConfig {
         }
     }
 
-    /// The catalog checks recognized selectors; a replacement must account for every item.
     pub fn editable_fallbacks(&self, role: &str) -> Result<Vec<Selector>> {
         let items = match self.doc.get(&["retry", "fallbackChains", role]) {
             None => return Ok(Vec::new()),

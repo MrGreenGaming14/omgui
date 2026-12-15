@@ -49,7 +49,6 @@ fn button_validate_rejects_nonportable_script_paths() {
     assert_eq!(button("f", &[], None, Some("deep/nested/x.rhai")).validate(), Ok(()));
     for file in [
         "", "/etc/evil.rhai", "x/../evil.rhai", "../evil.rhai", "./evil.rhai",
-        // Windows drive/UNC forms must be rejected on every OS.
         r"C:\evil.rhai", r"C:evil.rhai", r"\\server\share\evil.rhai",
     ] {
         let err = button("f", &[], None, Some(file)).validate().unwrap_err();
@@ -66,7 +65,7 @@ fn validate_controls_skips_bad_entries_with_reasons_and_keeps_the_rest() {
         button("dup", &["notify: y"], None, None),
         button("both", &["notify: x"], Some("x"), None),
         button("evil", &[], None, Some("../../evil.rhai")),
-        button("absent", &[], None, Some("absent.rhai")), // compile fails, still valid
+        button("absent", &[], None, Some("absent.rhai")),
         button("keep", &["notify: x"], None, None),
     ];
     profile.bars = vec![

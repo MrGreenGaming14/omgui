@@ -16,7 +16,6 @@ pub(super) struct Binding {
     attempt_id: String,
     owner_session: String,
     owner: Arc<dyn HarnessSession>,
-    // Dropping the binding revokes tools and wakes the observer to cancel the attempt.
     _lease: oneshot::Sender<()>,
 }
 
@@ -81,8 +80,6 @@ pub(super) fn launch(app: &mut Runtime, key: &Key, path: &str, args: Delegate, o
         let initial = match started {
             Ok(status) => Some(status),
             Err(error) => {
-                // The launch could already have reached OMP. Only query this attempt;
-                // never issue a new launch or fall back after a possibly accepted write.
                 tracing::warn!(%error, %attempt_id, "native Jam worker launch acknowledgement unavailable");
                 None
             }
@@ -114,7 +111,6 @@ pub(super) fn stop(app: &mut Runtime, key: &Key, owner_session: String, attempt_
         app.state.jam.runs.native.remove(&member);
         return Effects::none();
     }
-    // A saved run can be cancelled before an observer has been attached.
     let Some(owner) = app.sessions().get(&owner_session).and_then(|session| session.live_harness()) else { return Effects::none(); };
     Effects::job(move |_| async move { let _ = owner.cancel_native_worker(&attempt_id).await; })
 }
@@ -153,8 +149,6 @@ fn started(app: &mut Runtime, member: &str, attempt: &str, worker: &str, setting
     app.report("Can't save native jam worker identity", saved).is_some()
 }
 
-// One observer owns both reconciliation and cancellation. In particular a stop received
-// during start is sent to the runtime only after the start RPC has finished.
 async fn observe(
     app: Application, member: String, attempt: String, owner: Arc<dyn HarnessSession>,
     mut closed: oneshot::Receiver<()>, mut initial: Option<NativeWorkerStatus>,
@@ -188,8 +182,6 @@ async fn observe(
             }
             Err(error) => {
                 errors += 1;
-                // Give a timed-out opening RPC a chance to register its attempt before
-                // treating 'not found' as lost. Never replay the opening request.
                 if errors >= 3 {
                     tracing::warn!(%error, %attempt, "native Jam worker status unavailable");
                     let reason = if error.code == Errc::NotFound { "native_worker_attempt_lost" } else { "native_worker_status_unavailable" };

@@ -1,12 +1,9 @@
-//! The decision model read from a session's journal: what a waiting approval, question, plan or form asks, and its answer choices.
-
 pub mod form;
 
 use omgui_core::{DecisionKind as K, DecisionStatus, Dom, ElementKind, Node, NodeId, answer, attr};
 
 use form::Form;
 
-/// Who answered a decision nobody answered in time: its own default or the unattended policy.
 pub const TIMEOUT_BY: &str = "timeout";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,10 +11,7 @@ pub struct Decision {
     pub id: NodeId, pub kind: K, pub status: DecisionStatus, pub title: Option<String>, pub body: String, pub options: Vec<String>, pub multi: bool,
     pub answer: Vec<String>, pub by: Option<String>, pub reason: Option<String>, pub fields: Option<String>, pub default: Vec<String>,
     pub timeout_ms: Option<i64>, pub created: Option<i64>, pub tool: Option<String>, pub harness: Option<String>,
-    /// The file a file tool's approval is about, read from its linked call's arguments. A harness's
-    /// approval text may describe the grant's scope (such as the project folder) instead.
     pub target: Option<String>,
-    /// What a "for this session" grant would remember: `file`, `directory: <label>` or `tool`.
     pub session_scope: Option<String>,
 }
 
@@ -102,7 +96,6 @@ impl Decision {
     }
 }
 
-/// Tools whose `path` argument names the file the call reads, writes or opens.
 const FILE_TOOLS: [&str; 5] = ["read", "write", "edit", "ast_edit", "surface_open_file"];
 
 fn file_target(dom: &Dom, call: &Node, tool: &str) -> Option<String> {

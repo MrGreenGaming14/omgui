@@ -36,7 +36,6 @@ export async function stepChatTextSize(direction: 1 | -1): Promise<void> {
   requestedChatSize = next;
   if (saving) return;
   try {
-    // Coalesce repeated presses while the host is saving without losing their requested size.
     let size: number;
     do {
       size = requestedChatSize;
@@ -65,7 +64,6 @@ function applyPreferences(settings: PreferencesSettings) {
 
 export function useDesktopPreferences() {
   const [busyMessageMode, setBusyMessageMode] = useState<BusySendMode>('queue');
-  // A failed read leaves preferences unchanged. The Settings panel shows the error.
   useEffect(() => settingsFeed.subscribe(settings => {
     applyPreferences(settings);
     setBusyMessageMode(settings.busyMessageMode);
@@ -121,7 +119,6 @@ function RuleEditor({document, documentKey, path, project, onSaved, onBack}: {
   document: PreferencesDocument; documentKey: DocumentKey; path: string; project: string | null;
   onSaved: (document: PreferencesDocument) => void; onBack: () => void;
 }) {
-  // DOM textareas normalize newlines. Compare like with like; native preserves CRLF on disk.
   const original = document.text.replace(/\r\n?/g, '\n');
   const [draft, setDraft] = useState<PreferencesDocument>();
   const text = draft?.text ?? original;
@@ -217,7 +214,6 @@ function NewRule({project, onSelect, onBack}: {
 }
 
 function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRulesContext}) {
-  // A Configs folder chosen earlier may belong to a different chat.
   const [project, setProject] = useState(chatRules ? null : chosenProject);
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string>();
@@ -279,7 +275,6 @@ export function ModelRoles({settings}: {settings?: ModelSettings}) {
   const [value, setValue] = useState<RoleInventory | null>();
   const [error, setError] = useState<string>();
   useEffect(() => rolesFeed.subscribe(setValue, setError), []);
-  // A read shared on mount may predate a new settings snapshot, even at equal revisions.
   const lastSettings = useRef(settings);
   useEffect(() => {
     if (settings !== lastSettings.current) {
@@ -374,7 +369,6 @@ const settingsGroups = [
 ] as const;
 export type SettingsTab = typeof settingsGroups[number]['items'][number];
 
-/** Runs `proceed` at once when nothing is pending; otherwise asks first and runs it only after Apply or Discard. */
 export type SettingsLeaveGuard = (proceed: () => void) => void;
 
 type SaveOptions = {field?: string; saved?: string; onSaved?: () => void};
@@ -413,7 +407,6 @@ const reduceMotionNames = {system: 'Follow system', true: 'Always reduce', false
 const textSizes = Array.from({length: (CHAT_TEXT_SIZE_MAX - CHAT_TEXT_SIZE_MIN) / CHAT_TEXT_SIZE_STEP + 1},
   (_, index) => CHAT_TEXT_SIZE_MIN + index * CHAT_TEXT_SIZE_STEP);
 
-/** Saved or failed feedback for one field. The status region stays mounted so screen readers announce each save. */
 function FieldFeedback({statusId, errorId, label, show, notice, error}: {
   statusId: string; errorId: string; label: string; show: boolean; notice?: string; error?: string;
 }) {
@@ -470,7 +463,6 @@ function ComposerGlowControls({glow, busy, save, notice, error}: {
           <label key={index}>Color {index + 1}
             <input type="color" defaultValue={color} ref={input => {
               if (!input) return;
-              // React's onChange also fires during a drag. Save only the native picker commit.
               input.value = color;
               const commit = () => {
                 const colors: ComposerGlowSettings['colors'] = [...glow.colors];
@@ -488,7 +480,6 @@ function ComposerGlowControls({glow, busy, save, notice, error}: {
   </VStack>;
 }
 
-/** Appearance preferences and live theme controls for both Settings modal and standalone tile. */
 export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<SettingsLeaveGuard | null>} = {}) {
   const {value, error, reload, busy, notice, saveError, field, save} = useSettingsEditor();
   const [lengthDraft, setLengthDraft] = useState<string>();
@@ -511,7 +502,6 @@ export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<Setting
   const validLength = lengthValue === null || /^\d+$/.test(length) && lengthValue >= CHAT_LINE_LENGTH_MIN && lengthValue <= CHAT_LINE_LENGTH_MAX;
   const lengthPending = value !== undefined && lengthDraft !== undefined && (!validLength || lengthValue !== savedLength);
 
-  // Settings asks before Close, Escape, backdrop, a subpage switch or a workspace route drops an unapplied width.
   useLayoutEffect(() => {
     if (!leaveGuard) return;
     leaveGuard.current = proceed => {
@@ -522,7 +512,6 @@ export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<Setting
   }, [leaveGuard, lengthPending]);
 
   useEffect(() => {
-    // A direct Apply may already be in flight when the user asks to leave.
     if (leaving && !lengthPending) {
       setLeaving(null);
       leaving();
@@ -538,7 +527,6 @@ export function AppearanceSettings({leaveGuard}: {leaveGuard?: RefObject<Setting
     {field: 'chatLineLength', saved: lengthSaved, onSaved: () => { setLengthDraft(undefined); onSaved?.(); }});
   const continueEditing = () => {
     setLeaving(null);
-    // Let the nested dialog leave the top layer and restore its opener first.
     requestAnimationFrame(() => lengthRef.current?.focus());
   };
 
@@ -916,7 +904,6 @@ function NavGroup<T extends string>({label, items, active, onSelect}: {
 
 export function PreferencesPanel({page, initialConfig = 'Model roles', initialSettings = 'General', leaveRef, chatRules}: {
   page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab; initialSettings?: SettingsTab; chatRules?: ChatRulesContext;
-  /** Settings registers here so routes that replace it can ask before dropping unapplied input. */
   leaveRef?: RefObject<SettingsLeaveGuard | null>;
 }) {
   const [config, setConfig] = useState<ConfigsTab>(initialConfig);
@@ -936,8 +923,6 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
     return () => { leaveRef.current = null; };
   }, [leaveRef, leave, page]);
 
-  // Every tab shares this one scroller; start each tab at its top before the browser paints the
-  // new content at the previous tab's offset (tab changes can also commit after an async Apply).
   useLayoutEffect(() => {
     contentRef.current?.scrollTo({top: 0, left: 0, behavior: 'instant'});
   }, [page, activeTab]);

@@ -9,7 +9,6 @@ import type {ButtonAction, PreparedButton, ProfileButton, ProfileButtonContext} 
 import {analyzePreparedButton, executeMappedActions, type RendererActionHost} from './buttonActions';
 import {profileError} from './profilesStore';
 
-// Profile icon names (Lucide files) that have an Astryx glyph; other buttons show their label.
 const BUTTON_ICONS: Readonly<Record<string, IconName>> = {
   'arrow-up': 'arrowUp', check: 'check', 'chevron-down': 'chevronDown', 'chevron-left': 'chevronLeft',
   'chevron-right': 'chevronRight', 'circle-check': 'success', 'circle-x': 'error', clock: 'clock', timer: 'clock',
@@ -42,10 +41,6 @@ function describeAction(action: ButtonAction): string {
   }
 }
 
-/**
- * Runs profile buttons through the native compiler. Every plan is short-lived and belongs
- * to this window; shell commands and imported effects are confirmed before any run.
- */
 export function useButtonRunner(
   host: () => Omit<RendererActionHost, 'notify' | 'runShell'>,
   slug: string | null,
@@ -65,7 +60,6 @@ export function useButtonRunner(
       toast({body: 'No active profile to run this button from.', type: 'error'});
       return;
     }
-    // One run at a time: sequential navigation and prompts share one destination.
     if (running.current) {
       toast({body: running.current.id === button.id
         ? `Button “${button.label}” is already running.`
@@ -97,8 +91,6 @@ export function useButtonRunner(
       }
       let actions = analysis.actions;
       if (prepared.origin === 'imported') {
-        // The main process checks the plan's window, TTL, and imported command policy
-        // immediately before any imported effect runs.
         plan = await window.omgui.profilesConfirmButton(prepared.id);
         if (running.current !== runState) return;
         const confirmed = analyzePreparedButton(plan);
@@ -169,7 +161,6 @@ export function useButtonRunner(
   return {run, dialog};
 }
 
-/** One place's profile buttons. */
 export function ProfileButtonBar({buttons, label, run}: {buttons: readonly ProfileButton[]; label: string; run: (button: ProfileButton) => void}) {
   if (!buttons.length) return null;
   return (

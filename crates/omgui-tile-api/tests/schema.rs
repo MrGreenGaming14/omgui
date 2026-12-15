@@ -1,5 +1,3 @@
-//! A released API version must never change shape.
-
 #[test]
 fn released_schemas_match_snapshots() {
     for &api in omgui_tile_api::VERSIONS {

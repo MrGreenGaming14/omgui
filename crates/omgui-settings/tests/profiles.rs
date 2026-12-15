@@ -79,14 +79,12 @@ fn creating_profiles_round_trip_collide_and_reserve_command_slugs() {
         assert_eq!(store.create(name, &Profile::default()).unwrap(), slug);
     }
 
-    // a `new` profile created externally stays readable and is never clobbered
     fs::create_dir_all(store.dir("new")).unwrap();
     fs::write(store.path("new"), "version = 1\nname = \"External\"\n").unwrap();
     assert!(store.list().contains(&("new".to_owned(), "External".to_owned())));
     assert_eq!(store.load("new").unwrap().name.as_str(), "External");
     assert_eq!(store.create("New", &Profile::default()).unwrap(), "new-4");
 
-    // save keeps a load round trip intact
     let mut edited = expected;
     edited.buttons[0].label = "Reviewed".into();
     store.save(&slug, &edited).unwrap();
@@ -154,21 +152,18 @@ fn load_errors_validate_version_slug_and_disk() {
     let err = store.load("v2").unwrap_err();
     assert!(err.code == Errc::Unsupported && err.msg.contains("schema version 2") && err.msg.contains("update the app"), "{err:?}");
 
-    // missing version loads as 1; malformed TOML is a parse error; unknown profile
     fs::write(store.path("v2"), "name = \"NoVersion\"\n").unwrap();
     assert_eq!(store.load("v2").unwrap().version, 1);
     fs::write(store.path("v2"), "[broken\n").unwrap();
     assert_eq!(store.load("v2").unwrap_err().code, Errc::Parse);
     assert_eq!(store.load("nope").unwrap_err().code, Errc::NotFound);
 
-    // invalid slugs are rejected up front on every entry point
     assert!(store.load("../escape").unwrap_err().code == Errc::InvalidArgument);
     assert!(store.load("con").unwrap_err().code == Errc::InvalidArgument);
     assert!(store.save("a/b", &Profile::default()).unwrap_err().code == Errc::InvalidArgument);
     assert!(store.delete("..", "default").unwrap_err().code == Errc::InvalidArgument);
     assert!(store.create_from("x", &Profile::default(), "../nope").unwrap_err().code == Errc::InvalidArgument);
 
-    // a non-directory root fails cleanly with no stray staging dirs
     let dir = tempfile::tempdir().unwrap();
     let blocker = dir.path().join("blocker");
     fs::write(&blocker, "not a directory").unwrap();
@@ -196,19 +191,16 @@ fn stamps_track_files_assets_and_changes() {
     assert!(s.scripts.contains_key(Path::new("play.rhai")) && s.scripts.contains_key(Path::new("sub/helper.rhai")));
     assert_eq!(s.fonts.keys().cloned().collect::<Vec<_>>(), vec![PathBuf::from("sub/code.ttf")]);
 
-    // unchanged trees stamp identically; same-format same-size edits flip them
     assert_eq!(store.stamps(&slug).scripts, s.scripts);
     fs::write(scripts.join("play.rhai"), "print(22); // now longer").unwrap();
     let edited = store.stamps(&slug);
     assert_ne!(edited.scripts, s.scripts);
 
-    // additions and deletions flip the maps
     fs::write(scripts.join("extra.rhai"), "x").unwrap();
     assert_eq!(store.stamps(&slug).scripts.len(), 3);
     fs::remove_file(scripts.join("extra.rhai")).unwrap();
     assert_eq!(store.stamps(&slug).scripts, edited.scripts);
 
-    // a same-size script rewrite with its mtime restored still flips the stamp
     let bytes = fs::read(scripts.join("play.rhai")).unwrap();
     let old_modified = fs::metadata(scripts.join("play.rhai")).unwrap().modified().unwrap();
     let mut twin = bytes.clone();
@@ -218,11 +210,9 @@ fn stamps_track_files_assets_and_changes() {
     File::options().write(true).open(scripts.join("play.rhai")).unwrap().set_modified(old_modified).unwrap();
     assert_ne!(store.stamps(&slug).scripts, edited.scripts);
 
-    // the profile stamp reads bytes, so an external edit flips it
     fs::write(store.path(&slug), format!("version = 1\nname = \"assets\"\n# {}\n", "x".repeat(64))).unwrap();
     assert_ne!(store.stamps(&slug).profile, s.profile);
 
-    // the fingerprint catches same-size same-time rewrites
     assert_eq!(store.profile_stamp(&slug), store.stamps(&slug).profile);
     let before = store.profile_stamp(&slug).unwrap();
     let text = fs::read_to_string(store.path(&slug)).unwrap();
@@ -257,13 +247,10 @@ fn create_from_copies_assets_and_keeps_origin() {
     assert_eq!(fs::read_to_string(store.dir(&slug).join("scripts/sub/h.rhai")).unwrap(), "h");
     assert_eq!(fs::read(store.dir(&slug).join("fonts/code.otf")).unwrap(), b"font");
 
-    // assets are copies, not shared references; the source profile is untouched
     fs::write(scripts.join("play.rhai"), "print(99);").unwrap();
     assert_eq!(fs::read_to_string(store.dir(&slug).join("scripts/play.rhai")).unwrap(), "print(1);");
     assert_eq!(store.load(&source).unwrap().name.as_str(), "source");
 
-    // copying from a source with no assets works; an absent source falls back
-    // to a profile with no assets
     let plain = store.create_from("plain", &Profile::default(), &source).unwrap();
     assert!(store.dir(&plain).join("scripts").exists());
     let orphan = store.create_from("orphan", &Profile::default(), "gone").unwrap();
@@ -301,7 +288,6 @@ fn recover_never_touches_the_active_profile() {
     assert!(r1.exists() && r2.exists());
     assert_eq!(store.load(&slug).unwrap().name.as_str(), "keep");
 
-    // a `.recovery` regular file blocks recovery but leaves everything alone
     fs::remove_dir_all(dir.path().join("profiles/.recovery")).unwrap();
     fs::write(dir.path().join("profiles/.recovery"), "not a directory").unwrap();
     assert!(store.recover(&slug, &complex_profile()).is_err());
@@ -318,18 +304,14 @@ fn manage_profiles_rename_delete_and_broken() {
     let active = store.create("active", &Profile::default()).unwrap();
     store.create("other", &Profile::default()).unwrap();
 
-    // broken profiles still list with their slug as name and stay deletable
     assert!(store.list().contains(&("broken".to_string(), "broken".to_string())));
     assert_eq!(store.load("broken").unwrap_err().code, Errc::Parse);
 
-    // rename changes only the name, never the slug
     store.rename("good", "After").unwrap();
     assert!(store.list().contains(&("good".to_string(), "After".to_string())));
     assert!(store.rename("good", "   ").unwrap_err().code == Errc::InvalidArgument);
     assert_eq!(store.load("good").unwrap().name.as_str(), "After");
 
-    // deleting the active profile is refused as Busy; others delete down to the
-    // last profile, which is refused
     assert!(store.delete(&active, &active).unwrap_err().code == Errc::Busy);
     assert!(store.dir(&active).exists());
     store.delete("broken", &active).unwrap();

@@ -1,6 +1,3 @@
-//! OMP daemon v1 + LSP module v1 (coding-agent/src/{daemon,lsp/mux}/protocol.ts).
-//! A private daemon keeps its children in this broker's workload. Never upgrade,
-//! terminate or borrow credentials from the user's independent daemon.
 use super::{Launch, LspConnection, LspMuxStrategy, router::Router};
 use std::collections::BTreeMap;
 use tokio::sync::mpsc;
@@ -48,7 +45,6 @@ impl LspMuxStrategy for OmpLspMux {
 
 struct Connection {
     router: Router,
-    // The lease and any unfinished reservation are bound to the control connection.
     _daemon: Daemon,
 }
 
@@ -81,8 +77,6 @@ impl Drop for Worker {
 impl Drop for Daemon {
     fn drop(&mut self) {
         let (Some(mut control), Some(mut worker)) = (self.control.take(), self.process.take()) else { return; };
-        // Shutdown the private daemon rather than leaving a 5-minute warm server
-        // outside the pool's capacity. Worker still guards runtime teardown/timeouts.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = timeout(Duration::from_secs(5), async {
@@ -97,8 +91,6 @@ impl Drop for Daemon {
 impl OmpLspMux {
     pub fn new(omp: PathBuf, analyzer: PathBuf) -> Self { Self { omp, analyzer } }
 
-    /// Keep the verified file open across daemon startup. On Linux a rename of
-    /// the approved path cannot substitute another binary after the digest check.
     pub async fn acquire_verified(&self, launch: &Launch, file: std::fs::File) -> Result<Box<dyn LspConnection>> {
         self.connect(launch, Some(file)).await
     }

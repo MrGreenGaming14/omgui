@@ -3,7 +3,6 @@ use std::path::Path;
 
 use super::{Account, AccountSource, Limit, Usage, account_identity, decode, display_text, email_in, omp, provider_entry, valid_fraction};
 
-/// The launcher reads OMP's persisted history without probing provider endpoints.
 pub async fn fetch_history(program: &Path) -> Result<Usage, String> {
     let args = ["usage", "--history", "--days", "1", "--json"].map(str::to_owned);
     parse(&omp(program, &args, "Could not read recorded usage from omp.").await?)
@@ -15,7 +14,6 @@ fn window_id<'a>(window: &'a str, id: &str) -> &'a str {
     } else if ["7d", "7 day", "7 days"].iter().any(|label| window.eq_ignore_ascii_case(label)) {
         "7d"
     } else if window.is_empty() {
-        // Some entries only recorded the limit ID (not the window's display label).
         match id.rsplit(':').next() {
             Some("5h") => "5h",
             Some("7d") => "7d",

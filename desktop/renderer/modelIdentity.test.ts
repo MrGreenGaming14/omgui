@@ -154,7 +154,6 @@ test('buildModelControlPlan handles default, inherited, role, manual, uncatalogu
     {id: 'openai/o4-mini', name: 'o4-mini'},
   ];
 
-  // Inherited draft default preserves brand mark and clean label
   const inherited = buildModelControlPlan({
     state: {...baseState, model: 'anthropic/claude-sonnet-4-5', models: catalog},
     draft: undefined,
@@ -170,7 +169,6 @@ test('buildModelControlPlan handles default, inherited, role, manual, uncatalogu
   assert.equal(inherited.hasSearch, true);
   assert.equal(inherited.options[0].brand, 'anthropic');
 
-  // Search matches display name, raw ID, and humanized provider while visible displayLabel stays clean
   const openRouterGpt = inherited.options.find(opt => opt.value === 'openrouter/openai/gpt-4o')!;
   assert.equal(openRouterGpt.displayLabel, 'GPT-4o');
   assert.equal(openRouterGpt.description, 'OpenRouter');
@@ -183,7 +181,6 @@ test('buildModelControlPlan handles default, inherited, role, manual, uncatalogu
   assert.equal(rawProviderModel.description, 'my-gw');
   assert.equal(rawProviderModel.brand, null);
 
-  // A role may select a different model from the harness default.
   const roleDraft = buildModelControlPlan({
     state: {...baseState, model: 'anthropic/claude-sonnet-4-5', models: catalog,
       roleModels: {review: {model: 'openai/o3', effort: 'high'}}},
@@ -199,7 +196,6 @@ test('buildModelControlPlan handles default, inherited, role, manual, uncatalogu
   assert.equal(roleDraft.inheritedModel, undefined);
   assert.equal(roleDraft.modelDefault, 'From role review (o3)');
 
-  // Manual ModelEntry derives brand when known and preserves unknown fallback
   const manualBranded = buildModelControlPlan({
     state: {...baseState, model: 'openrouter/anthropic/claude-sonnet-4', modelUnavailable: 'No RPC'},
     draft: undefined,
@@ -224,7 +220,6 @@ test('buildModelControlPlan handles default, inherited, role, manual, uncatalogu
   assert.equal(manualSmoke.manualLabel, 'Offline Smoke');
   assert.equal(manualSmoke.activeBrand, null);
 
-  // Saved uncatalogued model + reset action
   const uncatalogued = buildModelControlPlan({
     state: {...baseState, model: 'openrouter/mistralai/mistral-large-latest', models: []},
     draft: undefined,

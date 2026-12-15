@@ -1,5 +1,3 @@
-// Package tailscale owns the opt-in embedded tailnet node. Constructing a
-// Manager has no side effects. Only an explicit Start creates the backend.
 package tailscale
 
 import (
@@ -64,7 +62,6 @@ type Backend interface {
 }
 
 type Manager struct {
-	// life serializes start/stop and keeps backend.Close from racing startup.
 	life       sync.Mutex
 	mu         sync.RWMutex
 	srv        Backend
@@ -176,8 +173,7 @@ func (m *Manager) Logout(ctx context.Context) error {
 	if m.srv == nil {
 		return nil
 	}
-	// The watch loop completes Start before touching the local API. Wait for
-	// that loop before issuing Logout, then release the embedded node.
+
 	m.cancel()
 	<-m.done
 	srv := m.srv
@@ -262,8 +258,6 @@ func (m *Manager) Web(port uint16) (*local.Client, net.Listener, error) {
 	return lc, ln, nil
 }
 
-// refreshPeers replaces the cached peers with a live snapshot so Kind sees paths
-// that turned direct after the last IPN bus event.
 func (m *Manager) refreshPeers() {
 	m.mu.RLock()
 	srv := m.srv

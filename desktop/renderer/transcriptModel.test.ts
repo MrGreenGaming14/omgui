@@ -158,7 +158,7 @@ test('output speed measures live text between deliveries, not history, prompt ti
   assert.equal(store.getOutputRate(), undefined);
   time += 300;
   push(store, {...append('one', 0, 'other session'), session: 'b'}, append('one', 2, '界'), append('one', 3, '!'));
-  assert.equal(store.getOutputRate(), 4); // 8 UTF-8 bytes over 500 ms
+  assert.equal(store.getOutputRate(), 4);
   time += 500;
   push(store, append('one', 4, 'abcdefghijklmnop'));
   assert.equal(store.getOutputRate(), 6);

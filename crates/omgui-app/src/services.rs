@@ -13,8 +13,6 @@ use omgui_util::LockExt;
 use crate::Application;
 
 impl Application {
-    /// Open a real data directory using the app's regular node identity, native
-    /// adapter registry, configured executables, and session journal store.
     pub fn load(data: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&data)?;
         let (identity, _) = omgui_trust::load_app_identity(&data)?;
@@ -24,12 +22,9 @@ impl Application {
         Ok(application)
     }
 
-    /// Reload executable overrides for local launches and detection without replacing live bindings.
-    /// Returns the saved default, which is independent of whether its executable is available.
     pub fn refresh_harnesses(&self) -> Result<String> {
         let mut registered = self.0.configured_executables.locked();
         let mut settings = self.config().load()?.harness;
-        // Unlike the single-program defaults, ACP chooses between two programs on PATH.
         let acp = omgui_harness::acp::HARNESS;
         if !settings.executables.contains_key(acp)
             && let Some(program) = omgui_harness::registry::detected_acp_executable()
@@ -53,7 +48,6 @@ impl Application {
         Ok(settings.default)
     }
 
-    /// Desktop clients may load node identity themselves to present recovery warnings.
     pub fn open_local(data: PathBuf, key: NodeKey, node: String) -> Result<Self> {
         let peer = omgui_p2p::NodeSlot::default();
         let store = Store::new(data.join("sessions"), JournalOptions::default())?;
@@ -69,8 +63,6 @@ impl Application {
     }
 }
 
-/// Background calls through a role alias request low thinking; a concrete
-/// model keeps the effort named in its selector.
 pub fn small_model_summarizers(oneshot: OneShot) -> Summarizers {
     Arc::new(move |model| {
         let model = oneshot.pick(model).to_owned();

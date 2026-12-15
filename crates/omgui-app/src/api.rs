@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::Application;
 
-/// Journal publications refer to a revision of the canonical local snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum AppEvent {
@@ -20,8 +19,6 @@ pub enum AppEvent {
     Problem { session: String, message: String },
 }
 
-/// Transportable commands use ordinary app defaults. Rust integrations needing
-/// model selectors, attachments or custom host tools can use the typed methods.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -65,7 +62,6 @@ impl Application {
     }
 }
 
-/// Empty abandoned launches aren't history; a recovery marker or lineage still is.
 pub fn keeps_history(dom: &Dom) -> bool {
     dom.root().is_some_and(|root| dom.children_of_kind(root.id, ElementKind::Turn).next().is_some() || root.attr(attr::PARENT_SESSION).is_some())
         || omgui_session::rewind::has_recovery_state(dom)
@@ -133,7 +129,6 @@ mod tests {
             Draft::set(root, attr::TITLE, "Renamed"),
             Draft::insert(root, ElementKind::Decision, [(attr::KIND, "approval"), (attr::STATUS, "waiting")], ""),
             Draft::set(job, attr::ENDED, 500_i64),
-            // A progress edit at the tail must not mask the earlier invalidation.
             Draft::set(job, attr::CONTEXT_TOKENS, 60_i64),
         ]).unwrap();
         let changed = app.list().unwrap().remove(0);

@@ -1,10 +1,7 @@
-//! Only the visible transcript needs a patch subscription. Never forward raw journal
-//! patches: tool inputs, decisions and private harness records need full projection.
 use omgui_bus::{Event, Policy, SessionWriter, Subscription};
 use omgui_core::{Attrs, Dom, ElementKind, MessageKind, MessageStatus, NodeId, Op, Role, attr};
 use serde::Serialize;
 
-// The change feed retains a bounded replay window. Oversized edits use a snapshot.
 const MAX_DELTA_BYTES: usize = 8192;
 
 #[derive(Serialize)]
@@ -31,8 +28,6 @@ pub(super) struct Stream {
 struct Message {
     node: NodeId,
     role: &'static str,
-    // project_message omits whitespace-only rows. Retain their prefix until the
-    // first visible character, but stream whitespace normally after that.
     prefix: Option<String>,
 }
 
@@ -54,8 +49,6 @@ impl Message {
 
 impl Stream {
     pub fn start(writer: &SessionWriter) -> (Dom, Self) {
-        // Snapshot and subscription share a single writer lock. No append can
-        // fall between the initial transcript and its first delta.
         let (dom, subscription) = writer.subscribe(Policy::every_patch(256));
         let root = dom.root();
         let turn = root.and_then(|root| dom.children_of_kind(root.id, ElementKind::Turn).last())
@@ -64,7 +57,6 @@ impl Stream {
         let message = turn.and_then(|turn| {
             let last = dom.children_of_kind(turn.id, ElementKind::Message).last()?;
             let message = Message::new(last.id, &last.attrs, &last.text)?;
-            // An unseen row may only be inserted at the end, never reordered.
             if message.prefix.is_some() && (tail_turn.is_none() || turn.children.last() != Some(&last.id)) { return None; }
             Some(message)
         });
@@ -77,11 +69,7 @@ impl Stream {
 
     pub fn token(&self) -> String { self.token.clone() }
 
-    // Consume exactly the patches covered by the app observer's journal event.
-    // A gap, correction, status or structural change invalidates the entire batch.
     pub fn advance(&mut self, after: Option<u64>, through: u64) -> Result<Option<Delta>, ()> {
-        // A Chat snapshot can overtake all or part of a journal batch. Even
-        // a text-only suffix can't prove what changed before that snapshot.
         if after != Some(self.seq) || through <= self.seq { return Err(()); }
         let mut text = String::new();
         while self.seq < through {

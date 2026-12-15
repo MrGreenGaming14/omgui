@@ -1,17 +1,10 @@
-/**
- * Plans for plugin actions the host has shown but not run yet. One window can hold several plans at
- * once (Configs and a docked Tools tile share a BrowserWindow), so every operation names the opaque
- * plan ID it applies to. Nothing here talks to Electron, a provider, or a harness.
- */
 export interface PendingPlan<T> {
   value: T;
   expiresAt: number;
 }
 
-/** Older pending plans are dropped before they can pile up; the TTL drops the rest. */
 export const PLANS_PER_WINDOW = 8;
 
-/** Drops every expired plan and returns their IDs. */
 export function prunePlans<T>(plans: Map<number, PendingPlan<T>>, now: number): number[] {
   const expired: number[] = [];
   for (const [id, plan] of plans) {
@@ -22,7 +15,6 @@ export function prunePlans<T>(plans: Map<number, PendingPlan<T>>, now: number): 
   return expired;
 }
 
-/** Stores a plan and returns the IDs evicted to stay within `cap` (oldest insertion first). */
 export function addPlan<T>(plans: Map<number, PendingPlan<T>>, id: number, value: T, now: number, ttl: number, cap = PLANS_PER_WINDOW): number[] {
   plans.set(id, {value, expiresAt: now + ttl});
   const evicted: number[] = [];
@@ -34,7 +26,6 @@ export function addPlan<T>(plans: Map<number, PendingPlan<T>>, id: number, value
   return evicted;
 }
 
-/** Removes exactly one plan; returns whether it was still unexpired. */
 export function cancelPlan<T>(plans: Map<number, PendingPlan<T>>, id: number, now: number): boolean {
   const plan = plans.get(id);
   if (!plan) return false;
@@ -44,10 +35,6 @@ export function cancelPlan<T>(plans: Map<number, PendingPlan<T>>, id: number, no
 
 export type Claim<T> = {status: 'ready'; value: T} | {status: 'declined'} | {status: 'stale'};
 
-/**
- * Asks the user to confirm one plan, then checks again that the plan is still the same unexpired
- * entry before consuming it. Declined and stale plans run nothing.
- */
 export async function claimPlan<T>(
   plans: Map<number, PendingPlan<T>>, id: number, now: number, ask: (value: T) => Promise<boolean>,
 ): Promise<Claim<T>> {

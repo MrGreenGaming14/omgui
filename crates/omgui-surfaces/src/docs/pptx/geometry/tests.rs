@@ -22,18 +22,14 @@ fn presets_fill_their_box_and_follow_adjust_values() {
         let (l, t, r, bt) = o.text;
         assert!(l >= -0.01 && t >= -0.01 && r <= 200.01 && bt <= 100.01 && l < r && t < bt, "{name} text {:?}", o.text);
     }
-    // Rounded corner radius follows `adj` (fraction of the short side): 0 → square corners.
     let square = preset("roundRect", &[("adj".into(), 0.0)], 100.0, 50.0);
     assert_eq!(square.text, (0.0, 0.0, 100.0, 50.0));
     let round = preset("roundRect", &[("adj".into(), 50000.0)], 100.0, 50.0);
     assert!((round.text.0 - 25.0 * 0.29289).abs() < 1e-3);
-    // Arrow head length is ss * adj2, shaft thickness h * adj1.
     let arrow = preset("rightArrow", &[("adj1".into(), 20000.0), ("adj2".into(), 100000.0)], 300.0, 100.0);
     assert!(arrow.paths[0].path.points().iter().any(|p| (p.x - 200.0).abs() < 1e-3 && (p.y - 40.0).abs() < 1e-3));
-    // Pie from 0° to 90° covers the bottom-right quadrant only.
     let pie = bounds(&preset("pie", &[("adj1".into(), 0.0), ("adj2".into(), 90.0 * 60000.0)], 100.0, 100.0));
     assert!(near(pie, (50.0, 50.0, 100.0, 100.0)), "{pie:?}");
-    // Connectors are stroke-only; unknown presets fall back to a rectangle.
     let bent = preset("bentConnector3", &[("adj1".into(), 25000.0)], 100.0, 40.0);
     assert!(!bent.paths[0].fill && bent.paths[0].path.points().iter().any(|p| p.x == 25.0));
     assert!(!preset("noSuchShape", &[], 10.0, 10.0).known && is_known("star8") && !is_known("ribbon2"));

@@ -12,7 +12,6 @@ function matches(query: string, ...text: string[]) {
 }
 
 test('case-insensitive literal matches retain UTF-16 offsets across inline parts', () => {
-  // Lowercasing the prefix would expand İ; the emoji occupies two UTF-16 units.
   assert.deepEqual(matches('[CAFÉ]', 'İ🙂 [ca', 'fé] CAFE\u0301 [CAFÉ]'), [
     [0, 4, 1, 3],
     [1, 10, 1, 16],

@@ -14,20 +14,11 @@ import (
 )
 
 const (
-	// maxProbeWorkers bounds how many peers are probed concurrently.
 	maxProbeWorkers = 16
-	// perPeerTimeout bounds DNS resolution plus all dial probes for one peer.
+
 	perPeerTimeout = 3 * time.Second
 )
 
-// ScanTailscale runs `tailscale status --json` and returns the peers that
-// answer probe. cliPath is the tailscale executable. port is the TCP port used
-// to reach peers. probe must honor the context deadline and returns the node
-// ID on success, or an empty string or non-nil error if there is no match.
-//
-// Parsing mirrors the legacy Rust implementation: only valid DNS names of
-// online peers are considered. Up to 16 peers are probed concurrently and each
-// peer gets at most 3 seconds total, including DNS resolution and dials.
 func ScanTailscale(ctx context.Context, cliPath string, port uint16, probe func(context.Context, string) (string, error)) ([]Peer, error) {
 	if probe == nil {
 		return nil, errors.New("tailscale: probe must not be nil")
@@ -47,7 +38,6 @@ func ScanTailscale(ctx context.Context, cliPath string, port uint16, probe func(
 	return peers, nil
 }
 
-// runStatusJSON executes `tailscale status --json` without a shell or window.
 func runStatusJSON(ctx context.Context, cliPath string) ([]byte, error) {
 	out, err := execNoWindow(ctx, cliPath, "status", "--json").Output()
 	if err != nil {
@@ -59,9 +49,6 @@ func runStatusJSON(ctx context.Context, cliPath string) ([]byte, error) {
 	return out, nil
 }
 
-// parseStatus extracts sorted, deduplicated, lowercased DNS names of online
-// peers from `tailscale status --json` output. It is deliberately defensive:
-// malformed peers are skipped, and structural errors are reported.
 func parseStatus(blob []byte) ([]string, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(blob, &root); err != nil {
@@ -98,10 +85,6 @@ func parseStatus(blob []byte) ([]string, error) {
 	return slices.Compact(names), nil
 }
 
-// dnsName validates a DNS name the way the legacy Rust implementation did:
-// at most 253 chars, at least one dot, every label 1-63 chars of ASCII
-// letters/digits/hyphens (never starting or ending with a hyphen). The result
-// is lowercased.
 func dnsName(raw string) (string, bool) {
 	name := strings.TrimSuffix(raw, ".")
 	if name == "" || len(name) > 253 || !strings.Contains(name, ".") {
@@ -122,9 +105,6 @@ func dnsName(raw string) (string, bool) {
 	return strings.ToLower(name), true
 }
 
-// scanTailscaleNames probes candidates concurrently with bounded workers and a
-// per-peer deadline covering DNS resolution and all dial attempts. Results are
-// returned in candidate order.
 func scanTailscaleNames(ctx context.Context, names []string, port uint16, probe func(context.Context, string) (string, error)) []Peer {
 	if len(names) == 0 {
 		return nil
@@ -145,8 +125,6 @@ func scanTailscaleNames(ctx context.Context, names []string, port uint16, probe 
 	return slices.DeleteFunc(out, func(peer Peer) bool { return peer.PeerHex == "" })
 }
 
-// probeCandidate resolves one candidate's addresses and probes each until one
-// answers, bounded by perPeerTimeout for the whole peer.
 func probeCandidate(ctx context.Context, name string, port uint16, probe func(context.Context, string) (string, error)) Peer {
 	perCtx, cancel := context.WithTimeout(ctx, perPeerTimeout)
 	defer cancel()
@@ -173,7 +151,6 @@ func probeCandidate(ctx context.Context, name string, port uint16, probe func(co
 	return Peer{}
 }
 
-// ScanTailnetIPs probes embedded-tailnet candidates without OS DNS or CLI.
 func ScanTailnetIPs(ctx context.Context, targets map[string]string, port uint16, probe func(context.Context, string) (string, error)) []Peer {
 	ips := make([]string, 0, len(targets))
 	for ip := range targets {

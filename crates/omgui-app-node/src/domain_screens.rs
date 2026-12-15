@@ -318,7 +318,6 @@ pub(crate) async fn agent_definition_draft(data_dir: String, project: Option<Str
             .map_err(|err| operation_error("Read agent definition", err))
             .and_then(|text| agents::parse(&text).map_err(|err| operation_error("Parse agent definition", err)))
             .map_err(|err| {
-                // In an incomplete listing an unreadable selection was absent, hence stale.
                 if complete() { err } else { stale() }
             })?;
         if agent_revision(&definition) != reference.revision { return Err(stale()); }
@@ -326,7 +325,6 @@ pub(crate) async fn agent_definition_draft(data_dir: String, project: Option<Str
     }).await
 }
 
-// A short-lived re-entry hint, never an edit revision.
 fn routing_stamp(discovery: &agents::Discovery) -> Option<String> {
     let mut hash = Sha256::new();
     for (path, meta) in discovery.metadata()? {
@@ -429,7 +427,6 @@ fn edit_agent(dir: &Path, project: Option<&Path>, change: AgentChange, tools: &[
             }
             let disabled = target.is_some_and(|target| !target.enabled);
             let path = if disabled && target.is_some_and(|target| target.path == disabled_path) {
-                // Updating a disabled file must not briefly enable it or overwrite an enabled twin.
                 omgui_util::fs::write_atomic(&disabled_path, def.to_text().as_bytes(), None).map_err(|err| operation_error("Write disabled agent", err))?;
                 disabled_path
             } else {
@@ -481,7 +478,6 @@ enum WorkflowChange { Save { previous_role: Option<String>, workflow: WorkflowIn
 
 pub(crate) fn file_revision<const N: usize>(files: [&omgui_util::fs::Snapshot; N]) -> String {
     let mut hash = Sha256::new();
-    // Switching omp can select byte-identical files while a confirmation is open.
     for file in files {
         let path = file.path().as_os_str().as_encoded_bytes();
         hash.update(path.len().to_le_bytes());
@@ -538,7 +534,6 @@ pub(crate) async fn workflow_definitions(data_dir: String, known: Option<String>
     let files = backend.files().await.map_err(|err| operation_error("Read workflows", err))?;
     let mut probed_revision = None;
     let listing = workflows::WorkflowFiles::new(&files).load_if(|snapshot| {
-        // A full read only needs a revision once the listing succeeds.
         if known.is_none() { return true; }
         probed_revision = Some(file_revision(snapshot.files()));
         probed_revision != known
@@ -678,7 +673,6 @@ mod tests {
             assert_ne!(edited, configured);
             assert_eq!(models_settings_stamp(dir.into(), None).await.unwrap(), global);
 
-            // Remapping the registered folder changes the stamp even with identical project config.
             fs::create_dir_all(moved.join(".omp")).unwrap();
             fs::write(moved.join(".omp/config.yml"), "modelRoles:\n  default: test/larger\n").unwrap();
             let moved = omgui_util::fs::canonicalize(&moved).unwrap();
@@ -694,12 +688,10 @@ mod tests {
             let unavailable = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
             assert_ne!(unavailable, without_config);
 
-            // Global settings edits also invalidate the combined project stamp.
             fs::write(root.join("config.yml"), "modelRoles:\n  default: test/other-model\n").unwrap();
             let global_edited = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
             assert_ne!(global_edited, unavailable);
 
-            // Only registered project names resolve; paths and empty names are refused.
             assert_eq!(models_settings_stamp(dir.into(), Some(String::new())).await.unwrap_err().reason, "Invalid project name");
             assert_eq!(models_settings_stamp(dir.into(), Some("../outside".into())).await.unwrap_err().reason, "Project not found");
             assert_eq!(models_settings_stamp(dir.into(), Some(checkout.to_string_lossy().into_owned())).await.unwrap_err().reason, "Project not found");

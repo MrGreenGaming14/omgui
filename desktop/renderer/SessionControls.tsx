@@ -237,8 +237,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         pending ||= catalog;
         return;
       }
-      // An edit during a selection must survive even a lightweight (effort
-      // or mode) refresh when the mutation finishes.
       catalog ||= pending || !lastRead.current;
       pending = undefined;
       active = true;
@@ -255,7 +253,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
             previous.effort === next.effort && previous.mode === next.mode && previous.planUnavailable === next.planUnavailable &&
             previous.permission === next.permission && previous.delegatedAccess === next.delegatedAccess &&
             previous.modelPending === next.modelPending && previous.permissionOnResume === next.permissionOnResume) return;
-        // These messages also reach the composer's slash-command suggestions.
         if (catalog && next.harness === 'omp' && (next.modelUnavailable || next.rolesUnavailable)) {
           next = {...next,
             modelUnavailable: next.modelUnavailable && modelErrorText(next.modelUnavailable),
@@ -383,8 +380,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       else if (value === emptyChoice) delete next[kind];
       else {
         next[kind] = value;
-        // An explicit effort belongs to this concrete model, not whatever a later
-        // folder's harness default happens to be.
         if (kind === 'effort' && !next.model && !next.role && effectiveModel) next.model = effectiveModel;
       }
       setDraftChoices(key, next);
@@ -475,7 +470,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       disabledMessage={planUnavailable ?? undefined}
       onChange={value => void change('mode', value)} />
   );
-  // A stopped session can still report its saved effort, but cannot change it until resume.
   const savedEffort = !isDraft && state?.effortSupported && !state.bound && state.effort !== 'off' ? state.effort : null;
   const effortOptions = (savedEffort ? [savedEffort] : efforts).map(value => ({value, label: effortLabel(value)}));
   if (efforts.length && !effort) effortOptions.unshift({value: emptyChoice, label: 'Default'});
@@ -514,7 +508,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
         renderOption={state.harness === 'omp' ? option => <SelectorOption label={option.label ?? option.value}
           description={option.description && <Text as="span" type="inherit" textWrap="wrap">{option.description}</Text>} /> : undefined}
         onKeyDownCapture={state.harness === 'omp' ? event => {
-          // Closed typeahead commits immediately, bypassing the scope disclosure.
           if (event.currentTarget.getAttribute('aria-expanded') === 'false' && event.key.length === 1 &&
               event.key !== ' ' && !event.altKey && !event.ctrlKey && !event.metaKey) {
             event.preventDefault();

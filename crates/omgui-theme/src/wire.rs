@@ -1,4 +1,3 @@
-//! Shared theme resolution serialized as inert literals for the Electron renderer.
 use std::collections::BTreeMap;
 
 mod recipes;

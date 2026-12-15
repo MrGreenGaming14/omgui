@@ -246,8 +246,6 @@ fn sign_tls13_verify_accepts_only_tls13_transcripts() {
     reject(&no_spaces);
 }
 
-// --- minimal DER walker + self-signed X.509 v3 certificate test ---
-
 fn next_tlv<'a>(bytes: &'a [u8], pos: &mut usize) -> (u8, &'a [u8], &'a [u8]) {
     let start = *pos;
     let tag = bytes[start];
@@ -265,7 +263,6 @@ fn next_tlv<'a>(bytes: &'a [u8], pos: &mut usize) -> (u8, &'a [u8], &'a [u8]) {
     out
 }
 
-/// Splits a DER TLV sequence into (tag, content) pairs.
 fn items(bytes: &[u8]) -> Vec<(u8, &[u8])> {
     let mut out = Vec::new();
     let mut pos = 0;

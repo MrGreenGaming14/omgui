@@ -68,7 +68,7 @@ func TestListenRefusesExistingDir(t *testing.T) {
 	if _, err := Listen(path); err == nil {
 		t.Fatal("Listen succeeded while private dir already existed")
 	}
-	// The preexisting directory must be untouched.
+
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		t.Fatalf("preexisting dir was modified: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestListenRefusesExistingSocket(t *testing.T) {
 	if _, err := Listen(path); err == nil {
 		t.Fatal("Listen succeeded while socket file already existed")
 	}
-	// The preexisting file must be untouched (not unlinked or replaced).
+
 	if fi, err := os.Stat(path); err != nil || fi.Size() != 0 {
 		t.Fatalf("preexisting socket file was modified: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestListenCloseCleansUp(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("private dir still exists after Close (%v)", err)
 	}
-	// Idempotent.
+
 	if err := ln.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}

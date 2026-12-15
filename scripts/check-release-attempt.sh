@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Check that this workflow attempt contains the exact Linux x64 and Windows x64
-# release package files before checksum, attestation and publication. Earlier
-# attempts are never selected.
-#
-# Usage: bash scripts/check-release-attempt.sh [ARTIFACTS_DIR] [DIST_DIR]
-# Environment:
-#   GITHUB_RUN_ATTEMPT  current workflow attempt (required)
-#   GITHUB_RUN_ID       current workflow run ID for the recovery command (required)
-#   GITHUB_STEP_SUMMARY optional job summary path
 set -euo pipefail
 
 artifacts="${1:-artifacts}"

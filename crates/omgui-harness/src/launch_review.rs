@@ -1,5 +1,3 @@
-//! Discover and display repository startup files before an independently launched child can run them.
-
 use std::{fs, io::{self, Read}, path::{Path, PathBuf}};
 
 use omgui_contracts_harness::LaunchReviewFile;
@@ -14,8 +12,6 @@ pub(crate) fn review(cwd: &Path, project_files: &[&str]) -> Result<Vec<LaunchRev
     Ok(files)
 }
 
-/// Paths are adapter-owned, with at most one containing directory. Check that directory
-/// as well as each file so review cannot traverse a linked settings folder.
 pub(crate) fn visit(cwd: &Path, project_files: &[&str], mut found: impl FnMut(usize, PathBuf, fs::Metadata) -> Result<()>) -> Result<()> {
     let cwd = omgui_util::fs::canonicalize(cwd)?;
     for (level, ancestor) in cwd.ancestors().enumerate() {

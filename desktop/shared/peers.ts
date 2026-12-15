@@ -4,9 +4,7 @@ import {requestsFor} from './request';
 import type {Transcript} from './api';
 import {flag, int, isInt, type Json, record, text} from './validation';
 
-/** How often a visible Peers tile refetches the node state. */
 export const PEERS_REFRESH_MS = 2_000;
-/** How often an open remote session refetches its replicated transcript. */
 export const REMOTE_SESSION_REFRESH_MS = 1_000;
 
 const MAX_TEXT = 4_096;
@@ -88,10 +86,8 @@ export interface PeersSnapshot {
   screen: PeersScreen;
 }
 
-/** The grant form's resource key for the folder chosen in the host's folder dialog. */
 export const CHOSEN_FOLDER = 'folder';
 
-/** An opaque, single-use picker result; the renderer never invents a folder path. */
 export interface PickedFolder {token: string; folder: string}
 
 export interface GrantRequest {
@@ -112,9 +108,7 @@ export interface PeersApi {
   peersAddNearby(key: string): Promise<PeersSnapshot>;
   peersRenamePeer(key: string, name: string): Promise<PeersSnapshot>;
   peersRemovePeer(key: string): Promise<PeersSnapshot>;
-  /** Copies a node key through the host's clipboard, which the renderer cannot reach. */
   peersCopyKey(key: string): Promise<void>;
-  /** Opens a host folder dialog; returns an opaque picker token for the grant, or null if cancelled. */
   peersChooseFolder(): Promise<PickedFolder | null>;
   peersIssueGrant(grant: GrantRequest): Promise<PeersSnapshot>;
   peersRenewGrant(id: string): Promise<PeersSnapshot>;
@@ -241,7 +235,6 @@ function parseScreen(value: unknown): PeersScreen {
   }
 }
 
-/** A native screen instance: positive decimal, bound to the screen that rendered a control. */
 function screenId(value: unknown, label = 'Peers screen'): string {
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,19}$/.test(value)) throw new TypeError(`Invalid ${label}`);
   return value;
@@ -316,8 +309,6 @@ export function parseFolderFileText(value: unknown): string | null {
 
 export {parseTranscript as parseRemoteTranscript};
 
-// ---- Argument parsers, shared by the preload bridge and the host. ----
-
 function arg(value: unknown, label: string, max: number, {empty = false, trim = false} = {}): string {
   if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value) ||
       (!empty && !(trim ? value.trim() : value))) {
@@ -326,7 +317,6 @@ function arg(value: unknown, label: string, max: number, {empty = false, trim = 
   return value;
 }
 
-/** Hex or base32 node keys, optionally prefixed `ed25519/`; the native layer checks the curve point. */
 export function isPeerKeyShape(key: string): boolean {
   return /^(ed25519\/)?([0-9a-fA-F]{64}|[A-Za-z2-7]{52})$/.test(key.trim());
 }
@@ -337,7 +327,6 @@ export function parsePeerKey(value: unknown): string {
   return key;
 }
 
-/** A `/`-separated path inside a shared folder, never absolute or climbing out. */
 export function parseFolderPath(value: unknown, {file = false} = {}): string {
   const path = arg(value, 'folder path', 1024, {empty: !file});
   if (path && (path.startsWith('/') || path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..'))) {

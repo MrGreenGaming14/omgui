@@ -10,7 +10,6 @@ export interface UsageLimit {
   fraction: number | null;
   resetsAt: number | null;
   reportedAt: number | null;
-  /** The most recent provider read failed; reportedAt still dates the last success. */
   stale?: true;
 }
 
@@ -20,9 +19,7 @@ export interface UsageAccount {
   limits: UsageLimit[];
   savedResets: number;
   usableResets: number;
-  /** Why a reported usable reset cannot currently be redeemed here. */
   resetUnavailable?: 'invalid-credential' | 'refresh-required';
-  /** Host-issued ticket deadline, never a credential identifier. */
   resetExpiresAt?: number;
   resetTarget: string | null;
 }
@@ -41,7 +38,6 @@ export interface UsageReport {
   reportError: string | null;
 }
 export interface SessionUsageMetric {
-  /** Null is unreported, distinct from a measured zero. */
   value: number | null;
   partial: boolean;
 }
@@ -64,7 +60,6 @@ export function parseSessionUsage(json: string): SessionUsage {
   };
   return {cost: metric('cost'), tokens: metric('tokens')};
 }
-
 
 export interface UsageApi {
   usageReport(mode: UsageMode, refresh: boolean): Promise<UsageReport>;

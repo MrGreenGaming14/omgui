@@ -79,8 +79,6 @@ export const approvalForm = {id: 'approval-form', title: 'Bed preference'};
 export const alternateModel = {model: 'offline-alternate', displayName: 'Alternate smoke model'};
 export const protocolLog = root => join(root, 'codex.jsonl');
 
-// Offline stand-in for the Codex app-server binary, not for its Rust adapter.
-// Unknown requests hard-fail and nothing in this process executes a command.
 async function serve() {
   if (process.argv.length === 3 && process.argv[2] === '--version') {
     console.log('codex-cli 0.170.0');
@@ -187,7 +185,6 @@ async function serve() {
         result(id, {turn: {id: active.id, status: 'inProgress'}});
         notify('turn/started', {turn: {id: active.id, status: 'inProgress'}});
         if (images.length) {
-          // Receipt is enough: do not emit any assistant content for attachment tests.
           finish('completed');
         } else if (text === localImageTurn.prompt) {
           finish('completed', localImageReply(process.cwd()));
@@ -251,8 +248,6 @@ async function serve() {
         } else if (keyboardApprovals.some(approval => approval.prompt === text)) {
           const approval = keyboardApprovals.find(entry => entry.prompt === text);
           const turnId = active.id;
-          // This fixture never executes the displayed commands. Wait for the
-          // replay to start composing before delivering each approval.
           void checkpoint(approval.id).then(() => {
             emit({id: approval.id, method: 'item/commandExecution/requestApproval', params: {
               threadId, turnId, itemId: approval.id, command: approval.command,
@@ -274,7 +269,6 @@ async function serve() {
             }
           });
         } else if (text === steeringTurn.prompt) {
-          // Stay on the RPC read loop so a steer can arrive during the tool.
           void inspectWateringPlan();
         } else if (text === backgroundTurn.prompt) {
           delta(backgroundTurn.reply);
@@ -284,7 +278,6 @@ async function serve() {
             questions: [{id: 'color', header: backgroundQuestion.title, question: backgroundQuestion.text, options: []}],
           }});
           await checkpoint(backgroundQuestion.releaseProgress);
-          // Add a new transcript item while the same question is pending.
           notify('item/completed', {turnId: active.id, item: {
             id: 'survey-progress', type: 'agentMessage', text: backgroundQuestion.progress,
           }});

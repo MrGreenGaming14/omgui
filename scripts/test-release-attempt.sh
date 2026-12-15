@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Offline fixture for scripts/check-release-attempt.sh. Uses disposable
-# directories and never contacts GitHub or publishes a release.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,8 +36,6 @@ assert_contains() {
 
 run_id=49065387588
 
-# One platform was rerun alone: attempt 2 has Linux, while Windows exists only
-# in attempt 1 and must not be selected.
 case_dir="$tmp/one-platform"
 make_artifact "$case_dir/artifacts" 1 windows-x64 earlier
 make_artifact "$case_dir/artifacts" 2 linux-x64 current
@@ -52,8 +48,6 @@ assert_contains "$case_dir/summary" "all jobs" "one-platform retry asks for all 
 [[ ! -e "$case_dir/dist" ]] || fail "one-platform retry must not stage any files"
 echo "ok - one-platform retry stops before attestation with recovery guidance"
 
-# Publisher-only retry: attempt 2 has no package artifacts at all; attempt 1's
-# complete pair is present but must be ignored.
 case_dir="$tmp/publisher-only"
 make_artifact "$case_dir/artifacts" 1 linux-x64 earlier
 make_artifact "$case_dir/artifacts" 1 windows-x64 earlier
@@ -65,8 +59,6 @@ assert_contains "$case_dir/summary" "all jobs" "publisher-only retry asks for al
 [[ ! -e "$case_dir/dist" ]] || fail "publisher-only retry must not stage any files"
 echo "ok - publisher-only retry stops before attestation with recovery guidance"
 
-# Complete same-attempt control: both attempt 2 platforms exist and are staged
-# even though an earlier complete pair is also present.
 case_dir="$tmp/complete"
 make_artifact "$case_dir/artifacts" 1 linux-x64 earlier
 make_artifact "$case_dir/artifacts" 1 windows-x64 earlier
@@ -84,8 +76,6 @@ for platform in linux-x64 windows-x64; do
 done
 echo "ok - complete same-attempt pair is staged for checksum and attestation"
 
-# Earlier attempt bytes, including flat files that look like current package
-# names, are ignored when the current attempt is incomplete.
 case_dir="$tmp/earlier-bytes"
 make_artifact "$case_dir/artifacts" 1 linux-x64 earlier
 make_artifact "$case_dir/artifacts" 1 windows-x64 earlier

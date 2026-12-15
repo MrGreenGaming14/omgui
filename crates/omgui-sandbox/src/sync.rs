@@ -22,7 +22,6 @@ const STAGING_PREFIX: &str = ".omgui-sandbox-out";
 struct Limits { files: usize, bytes: u64 }
 const LIMITS: Limits = Limits { files: MAX_FILES, bytes: MAX_BYTES };
 
-/// Host entries as they were when the workspace was copied into the sandbox; keys are '/'-joined relative paths.
 #[derive(Clone, Debug, Default)]
 pub struct Manifest { files: BTreeMap<String, Stamp>, dirs: BTreeSet<String> }
 
@@ -254,9 +253,6 @@ async fn unpack(workspace: &Path, archive: &[u8], base: &Manifest) -> Result<()>
     apply(workspace, staging.path(), base)
 }
 
-
-// The guest is not an authority over the host's directory layout. A host directory
-// can have been replaced during the run, even though the staged guest archive is valid.
 fn check_workspace_parents(root: &Path, relative: &str) -> std::io::Result<()> {
     let Some((parents, _)) = relative.rsplit_once('/') else { return Ok(()) };
     let mut dir = root.to_path_buf();

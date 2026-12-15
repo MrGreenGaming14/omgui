@@ -11,7 +11,6 @@ use super::HARNESS;
 const CAPABILITY_TIMEOUT: Duration = Duration::from_secs(2);
 const LIVE_TIMEOUT: Duration = Duration::from_secs(60);
 pub async fn probe(client: &RpcClient) -> bool {
-    // The ready handshake has no audio flags. Stop is idempotent on a fresh process.
     matches!(tokio::time::timeout(CAPABILITY_TIMEOUT, client.request::<Value>(Command::LiveStop)).await, Ok(Ok(_)))
 }
 

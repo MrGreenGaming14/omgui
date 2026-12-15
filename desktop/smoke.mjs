@@ -103,7 +103,6 @@ async function childRun(name, executable, args, env, timeout, {processGroup = fa
     assert.equal(code, 0, `${name} failed (${signal ?? `exit ${code}`})`);
   } finally {
     clearTimeout(timer);
-    // If startup or an assertion failed, don't leave Chromium helpers running.
     if (processGroup) stop();
   }
 }
@@ -113,14 +112,11 @@ const shellQuote = text => `'${text.replaceAll("'", "'\\''")}'`;
 async function launch() {
   const windows = process.platform === 'win32' && (processManagerOnly || sessionActivityOnly || projectWorkspaceOnly);
   if (!windows) assert.equal(process.platform, 'linux', 'This isolated desktop smoke uses Linux (run under Xvfb)');
-  // The installed distribution is a prerequisite; requiring Electron's npm
-  // entry instead could download it when the local binary is missing.
   const electronPackage = dirname(require.resolve('electron'));
   const executable = (await readFile(join(electronPackage, 'path.txt'), 'utf8')).trim();
   const temporary = await mkdtemp(join(tmpdir(), 'omgui-desktop-smoke-'));
   try {
     const root = await realpath(temporary);
-    // Do not inherit a user's credentials, harness overrides, PATH, or profile.
     const env = {
       OMGUI_SMOKE_ROOT: root,
       PATH: join(root, 'bin'),
@@ -133,11 +129,8 @@ async function launch() {
       ...(usageOnly ? {OMGUI_SMOKE_USAGE: '1'} : {}),
       ...(process.argv.includes('--themes-only') ? {OMGUI_SMOKE_THEMES: '1'} : {}),
       XDG_RUNTIME_DIR: join(root, 'runtime'),
-      // Exercise offline usage and update states without contacting release feeds.
       HTTPS_PROXY: 'http://127.0.0.1:1',
       HTTP_PROXY: 'http://127.0.0.1:1',
-      // Force the application's normal scratch-file identity fallback. An
-      // unset bus address can autolaunch against the display's user session.
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
       DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
     };
@@ -210,7 +203,6 @@ async function launch() {
     if (hostLimitsOnly) {
       await mkdir(appData(env));
       await writeFile(join(appData(env), 'config.toml'), 'version = 1\n[remote_hosts.build]\nhost = "build.invalid"\n');
-      // Only OpenSSH's offline configuration lookup is needed; no connection is made.
       await symlink('/usr/bin/ssh', join(env.PATH, 'ssh'));
       await childRun('Desktop remote host limits smoke', electron,
         ['--disable-background-networking', script, '--host-limits-only'], electronEnv, 20_000, {processGroup: true});
@@ -235,7 +227,6 @@ async function launch() {
         ['--disable-background-networking', script, '--profile-contrast-only'], electronEnv, 15_000);
     }
     if (settingsScrollOnly) {
-      // Native Peers opens its stores normally, but must not start a daemon in this UI-only run.
       await assert.rejects(access(join(dirname(await realpath(electron)), 'omgui-netd')), {code: 'ENOENT'},
         'Use the unbundled Electron distribution without a sibling omgui-netd');
       return await childRun('Desktop Settings scroll isolation', electron,
@@ -263,8 +254,6 @@ async function launch() {
       : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
     const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
-    // In the empty profile, reject the normal version probe and record any
-    // attempted session launch without running a harness.
     const harnessScript = paneSplitMenuOnly
       ? `#!/bin/sh\nif [ "$#" -ne 1 ] || [ "$1" != --version ]; then\n  printf '%s\\n' '{"event":"harness-launch"}' >> ${shellQuote(protocolLog(root))}\nfi\nexit 127\n`
       : realOmp
@@ -291,8 +280,6 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       await childRun('Native OMP journal seed', process.execPath, [script, '--seed', '--approval-scope-only'], electronEnv, 12_000);
       const args = ['--disable-background-networking', script, '--approval-scope-only'];
       await childRun('Desktop OMP approval scope', electron, args, electronEnv, 20_000, {processGroup: true});
-      // Change the actual persisted default with the app stopped. Unlike the
-      // composer choice, this changes inheriting chats without touching overrides.
       const saved = await readFile(config, 'utf8');
       const defaultMode = /(^\[harness\.approval_modes\.omp\]\r?\n(?:(?!\[)[^\n]*\n)*?mode\s*=\s*)"always-ask"/m;
       assert.match(saved, defaultMode, 'The composer must not change the saved OMP default');
@@ -459,7 +446,6 @@ printf '%s\\n' ${shellQuote(agy)}
       }));
       await native.shutdown(data);
     }
-    // Hosted Ubuntu cannot launch Chromium's sandbox from the npm Electron archive.
     const ciFlags = usageOnly && process.env.OMGUI_SMOKE_NO_SANDBOX === '1' ? ['--no-sandbox'] : [];
     const electronArgs = ['--disable-background-networking', ...ciFlags, script, ...process.argv.slice(2).filter(flag =>
       flag === '--ask-form-only' ||
@@ -556,7 +542,6 @@ printf '%s\\n' ${shellQuote(agy)}
 async function replayWorkbenchReset(electron, env) {
   const layout = join(env.XDG_DATA_HOME, 'omgui', 'electron-layout.json');
   const snapshot = async () => {
-    // Startup input focus can change independently of the saved arrangement.
     const {focus, ...arrangement} = JSON.parse(await readFile(layout, 'utf8'));
     return arrangement;
   };
@@ -629,7 +614,6 @@ async function seed() {
     const orchardId = await native.startSession(data, 'codex', join(root, 'orchard'));
     const stationId = await native.startSession(data, 'codex', join(root, 'station'));
     assert.ok(orchardId && stationId && orchardId !== stationId);
-    // The streaming smoke needs history above the viewport before sending.
     const turns = streamingOnly ? 7 : 1;
     for (let i = 0; i < turns; i++) {
       await native.send(data, orchardId, orchard.prompt);
@@ -664,8 +648,6 @@ async function seed() {
     'Native shutdown must close both harnesses');
 }
 
-// Page code only locates controls and observes state. Clicks and typing travel
-// through Chromium's input path, not through injected calls to window.omgui.
 function inPage(action, args) {
   const visible = element => element?.getClientRects().length > 0 &&
     getComputedStyle(element).visibility === 'visible' && !element.closest('[aria-hidden="true"], [inert]');
@@ -755,8 +737,6 @@ async function clickTab(contents, tile) {
 
 function pressKey(contents, keyCode, modifiers = []) {
   contents.sendInputEvent({type: 'keyDown', keyCode, modifiers});
-  // Electron sends keyDown as RawKeyDown; Blink's native button activation
-  // also needs the Enter character event. Its text must be CR, not "Enter".
   if (keyCode === 'Enter') contents.sendInputEvent({type: 'char', keyCode: '\r', modifiers});
   contents.sendInputEvent({type: 'keyUp', keyCode, modifiers});
 }
@@ -771,7 +751,6 @@ async function focusButtonByKeyboard(contents, title, scope) {
       document.activeElement === page.button(title, page[scope]), title, scope);
     if (focused) return;
     pressKey(contents, 'Tab');
-    // Native input is queued independently of the next renderer evaluation.
     await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   }
   assert.fail(`Could not reach ${title} with Tab`);
@@ -870,7 +849,6 @@ async function exerciseSidebar(window) {
   await waitFor(() => window.isFocused() && contents.isFocused(),
     () => 'The sidebar smoke window never received native input focus');
 
-  // Load completion precedes the workbench's initial session and focus commit.
   await expectPage(contents, 'the loaded desktop workspace with keyboard focus',
     ({composer, nav, ready, tabFor, visible}) => innerWidth === 1440 && innerHeight === 900 &&
       document.hasFocus() && ready(nav?.querySelector('input[aria-label="Search sessions"]')) &&
@@ -898,8 +876,6 @@ async function exerciseSidebar(window) {
     }, value, compact, selected);
   const openSearch = (value, compact = false) => {
     pressKey(contents, 'F', ['control', 'shift']);
-    // The shortcut focuses and selects on an animation frame. Focus alone
-    // can already be true when repeating it from an empty-result search.
     return searchFocused(value, compact, true);
   };
   const tooltipShown = (title, beforeSelection) => expectPage(contents, `the full ${title} in a visible tooltip`,
@@ -933,8 +909,6 @@ async function exerciseSidebar(window) {
         });
         const point = page.point(label);
         if (!point) return null;
-        // Hit-test the clipped text itself, after layout/ResizeObserver delivery
-        // and after any scrolling from bringing the label into view.
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         return label.clientWidth > 0 && label.scrollWidth > label.clientWidth &&
           label.contains(document.elementFromPoint(point.x, point.y)) && point;
@@ -958,8 +932,6 @@ async function exerciseSidebar(window) {
     await captureSidebar(`sidebar-${kind}-focus`);
   };
 
-  // Start with the project chat selected so the long Recent is not activated
-  // during the disclosure checks, regardless of the app's initial selection.
   await openSearch('');
   await contents.insertText('division');
   await searchFocused('division', false);
@@ -971,8 +943,6 @@ async function exerciseSidebar(window) {
   }, sidebarRecent);
   await checkDisclosure(sidebarRecent, 'nav', 'session');
 
-  // With the full-title tooltip open and a non-editable row focused, the
-  // existing search shortcut must still reach the workbench.
   await openSearch('division');
   pressKey(contents, 'Tab', ['control']);
   await activeSession(sidebarRecent, true);
@@ -1049,8 +1019,6 @@ async function exerciseSidebar(window) {
     return visible(preview) && preview.textContent === text;
   }, sidebarFileText);
 
-  // Independently cover the reported palette regression, without using the
-  // palette to set up or reach any of the sidebar/Files behaviors above.
   await clickTab(contents, 'files');
   await expectPage(contents, 'keyboard focus on the Files tab before opening the palette', ({tabFor}) =>
     document.activeElement === tabFor('files'));
@@ -1118,8 +1086,6 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
     visible(menu) && menu.closest('[data-pane]') === paneFor('chat') && menu.innerText.split('\n').map(line => line.trim()));
   const [right, down, catalog] = ['Split right', 'Split down', 'Add tile'].map(label => labels.indexOf(label));
   assert.ok(right >= 0 && right < down && down < catalog, `Expected Split right, Split down, then Add tile; got ${labels.join(', ')}`);
-  // OMGUI_SCREENSHOT=workbench.png writes workbench-pane-split-menu.png
-  // here and workbench-pane-split-layout.png after all three splits.
   await screenshot(contents, 'pane-split-menu');
   await clickButton(contents, 'Decisions', 'menu');
   await expectPage(contents, 'Decisions selected as a second Chat pane tab with no extra pane',
@@ -1149,8 +1115,6 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
   await expectChoice('composer', 'Decisions', 2);
   await clickButton(contents, 'Decisions', 'menu');
   await expectNeighbor('composer', composerPane, 'decisions', 'below', 3);
-  // Starting at the Chat tab (rather than its composer) makes this a
-  // shortcut invocation instead of an editor operation.
   await clickTab(contents, 'chat');
   pressKey(contents, 'K', ['control']);
   await expectPage(contents, 'the command palette in the main window', ({commandPalette}) =>
@@ -1187,8 +1151,6 @@ async function exercisePaneSplitMenu(window, BrowserWindow) {
   await expectPage(child, 'focus returned inside the detached window', ({button, tileCatalog}) =>
     !tileCatalog && document.activeElement === button('Return to workspace'));
 
-  // Move the main window's focus to a different pane before invoking the
-  // detached shortcut; it should still target the detached tile's own pane.
   window.focus();
   contents.focus();
   await clickTab(contents, 'chat');
@@ -1276,7 +1238,6 @@ async function readyWorkbench(window) {
   window.setContentSize(1280, 800);
   window.focus();
   contents.focus();
-  // Chromium can report the resized DOM before the native title bar's hit regions settle.
   await expectPage(contents, 'a focused workbench with the Chat toolbar inside the content area', ({visible, tabFor}) => {
     const tab = tabFor('chat');
     if (!document.hasFocus() || innerWidth !== 1280 || innerHeight !== 800 || !visible(tab)) return false;
@@ -1436,7 +1397,7 @@ async function exerciseWorkbenchReset(window, phase) {
     assert.deepEqual(await custom(), customized, 'Cancel must preserve the panes, tabs, selection and divider');
 
     await openReset();
-    pressKey(contents, 'B', ['control']); // Sidebar shortcut must not rearrange the background.
+    pressKey(contents, 'B', ['control']);
     await expectDialog();
     pressKey(contents, 'Escape');
     await expectDismissal();
@@ -1637,7 +1598,6 @@ async function exerciseTiling(window, BrowserWindow) {
 
   await clickTab(contents, 'decisions');
   await expectDecisions();
-  // Observe both writes so reload cannot race the final change in selection.
   await expectSavedTab('decisions');
   await clickTab(contents, 'chat');
   await expectWork();
@@ -1693,8 +1653,6 @@ async function exerciseWorkspaceFocus(window, checkpoint) {
     const before = JSON.parse(await readFile(checkpoint, 'utf8'));
     const geometry = await observeLayout();
     assert.deepEqual(geometry, before.geometry, 'Relaunch must restore the viewport, pane bounds, tab order and selection');
-    // Sample focus after the initial session has rendered and its scheduled
-    // focus work has run. Neither the window nor the renderer receives input.
     await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const focus = await evaluate(contents, decisionsKeyboardFocus);
     await screenshot(contents, 'workspace-focus-relaunch');
@@ -1712,7 +1670,6 @@ async function exerciseWorkspaceFocus(window, checkpoint) {
   await clickButton(contents, 'Arrange layout', {pane: 'chat'});
   await clickButton(contents, 'Split vertically', 'menu');
   await clickButton(contents, 'Decisions', 'menu');
-  // The inline Message editor is not a Composer tile until it is added.
   await clickButton(contents, 'Add tile', {pane: 'chat'});
   await clickButton(contents, 'Composer', 'menu');
   await clickButton(contents, 'Arrange layout', {pane: 'decisions'});
@@ -1738,8 +1695,6 @@ async function exerciseWorkspaceFocus(window, checkpoint) {
   const matchesPane = (pane, {id, tabs}) => pane?.id === id && pane.tabs?.length === tabs.length &&
     tabs.every(([tile, selected], index) => pane.tabs[index] === tile && (pane.active === tile) === (selected === 'true'));
 
-  // An earlier queued save can already have Decisions focused. Wait for the
-  // final tab move and divider resize too, allowing for CSS pixel rounding.
   let saved;
   const layout = await waitFor(async () => {
     const raw = await readFile(layoutPath, 'utf8').catch(error => {
@@ -1840,8 +1795,6 @@ async function traceScrollReversal(contents) {
     let reversal = 0;
     const sample = () => {
       const {scrollHeight, clientHeight, scrollTop} = chat;
-      // Resizing can clamp the old offset before the draft reflows. Track
-      // reversals within each viewport, not across different scroll ranges.
       if (clientHeight === previousHeight) {
         reversal = Math.max(reversal, Math.min(previous, scrollHeight - clientHeight) - scrollTop);
       }
@@ -2100,7 +2053,6 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   hide();
   const beforeQuestion = notices.length;
   assert.equal(beforeQuestion, 2, 'Only the first tray close and the approval should have notified so far');
-  // Timestamp the release and the actual main-process show() call on the same clock.
   const releasedAt = performance.now();
   await writeFile(join(root, backgroundQuestion.release), '');
   const question = await waitFor(() => notices[beforeQuestion],
@@ -2389,7 +2341,6 @@ async function exerciseHostLimits(window, dialog) {
     dialog.showMessageBox = original;
   }
 
-  // Removing access needs no confirmation. A failed lookup after saving is a warning, not a refusal.
   await rm(join(process.env.OMGUI_SMOKE_ROOT, 'bin', 'ssh'));
   await clickButton(contents, 'Limits');
   await clickButton(contents, 'Remove /srv/app');
@@ -2399,7 +2350,6 @@ async function exerciseHostLimits(window, dialog) {
     document.body.innerText.includes('asks first · no paths'));
   assert.doesNotMatch(await readFile(config, 'utf8'), /\/srv\/app/);
 
-  // An invalid external edit must leave both the file and the open draft intact.
   await clickButton(contents, 'Limits');
   const invalid = 'version = [';
   await writeFile(config, invalid);
@@ -2429,7 +2379,6 @@ async function exerciseSettingsScroll(window) {
     const bottomEdge = topEdge + region.clientHeight;
     let point;
     if (needWheelPoint) {
-      // Hit the scroller itself in its padding, not a nested field or an overlay.
       const x = Math.round(leftEdge + parseFloat(style.paddingLeft) / 2);
       const y = Math.round(topEdge + region.clientHeight / 2);
       if (document.elementFromPoint(x, y) !== region) return false;
@@ -2446,7 +2395,6 @@ async function exerciseSettingsScroll(window) {
           rect.top < topEdge - 1 || rect.bottom > bottomEdge + 1 ||
           !marker.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))) clipped.push(label);
     }
-    // Track DOM identity without changing the renderer's DOM or scroll state.
     const ids = globalThis.__omguiSmokeScrollerIds ??= {nodes: new WeakMap(), next: 1};
     if (!ids.nodes.has(region)) ids.nodes.set(region, ids.next++);
     return {
@@ -2472,7 +2420,6 @@ async function exerciseSettingsScroll(window) {
         return actual && actual.scroller === before.scroller && actual.top !== before.top && atEdge(actual, target) && actual;
       }, () => `Expected real wheel input on ${region[0]} to reach ${target}; before ${JSON.stringify(before)}, after ${JSON.stringify(actual)}`);
     };
-    // Move away from an existing edge so a no-op cannot count as successful scrolling.
     if (atEdge(before, edge)) {
       await wheel(edge === 'bottom' ? 'top' : 'bottom');
       before = await position(region, true);
@@ -2517,8 +2464,6 @@ async function exerciseSettingsScroll(window) {
   pressKey(contents, 'Escape');
   await expectPage(contents, 'closed Settings', ({settings}) => !settings);
 
-  // The legacy Settings sections now live as tiles. Add both to the same pane
-  // so only the selected tile—not the window or pane—changes between samples.
   const tileRegion = (tile, label, ...markers) =>
     [`[data-pane][data-active-tile="${tile}"] section[aria-label="${label}"]`, [label, ...markers]];
   const harnesses = tileRegion('harnesses', 'Harnesses');
@@ -2544,7 +2489,6 @@ async function exerciseSettingsScroll(window) {
   const nextPeers = await atTop(peers, 'peers-return-top');
   sameScroller(nextPeers, firstPeers, 'Peers re-entry');
 
-  // The status can be scrolled out of view, then revealed again with the wheel.
   await record('peers-user-bottom', await wheelToEdge(peers));
   const peersTop = await record('peers-user-top', await wheelToEdge(peers, 'top'));
   assert.deepEqual(peersTop.clipped, [], 'Peers identity clipped after scrolling up');
@@ -2580,7 +2524,6 @@ async function exerciseSandboxProviders(window, dialog) {
   await expectPage(contents, 'the typed QEMU disk path', (_, path) =>
     document.querySelector('[aria-label="Sandbox"] input[name="vmDisk"]')?.value === path, disk);
 
-  // Drive the real renderer and host IPC; only the OS modal response is supplied by the smoke.
   const reviews = [];
   let accept = false;
   const original = dialog.showMessageBox;
@@ -2616,7 +2559,6 @@ async function exerciseSandboxProviders(window, dialog) {
 
 function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
-  // A covered smoke window still needs visibility events and animation frames.
   if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
   let transcriptReads = 0;
   const activityTimelineReads = [];
@@ -2824,7 +2766,6 @@ function runInElectron() {
             (stale ? /last reported .+ ago/.test(row.innerText) : !row.innerText.includes('last reported'))));
         }, stale);
         await waitFor(() => quotaVisible(false), () => 'Expected both Antigravity quota windows after a 5.5s CLI read', 10_000);
-        // Wait out the native probe cache; the next CLI call fails.
         await delay(30_000);
         for (let refresh = 0; refresh < 2; refresh++) {
           await clickButton(contents, 'Refresh');
@@ -2894,7 +2835,6 @@ function runInElectron() {
           await clickButton(contents, 'Composer', 'menu');
           if (process.argv.includes('--themes-only')) {
             const draft = 'Keep this unsent draft while editing the theme';
-            // The original inline composer can still be visible while the split is mounting.
             const input = await expectPage(contents, 'Message in the split Composer pane',
               ({composer, paneFor, point}) => paneFor('composer')?.contains(composer) && point(composer));
             mouseClick(contents, input);
@@ -2921,7 +2861,6 @@ function runInElectron() {
     }
     const notices = [];
     if (backgroundOnly) {
-      // Replace the Electron boundary before loading main so it never probes support or sends a notification to the OS.
       const {Notification} = require('electron');
       assert.ok(Object.hasOwn(Notification.prototype, 'show'), 'Electron Notification.show must be patchable on its prototype');
       Notification.isSupported = () => true;
@@ -2929,7 +2868,6 @@ function runInElectron() {
         notices.push({title: this.title, body: this.body, at: performance.now()});
       };
     }
-    // Keep the real renderer request filter, and enforce offline Chromium too.
     app.on('session-created', session => session.enableNetworkEmulation({offline: true}));
     let completed = false;
     app.on(notesCloseOnly ? 'will-quit' : 'before-quit', () => {
@@ -2945,7 +2883,7 @@ function runInElectron() {
     });
     app.once('browser-window-created', (_event, window) => {
       void run(window).then(() => {
-        if (notesCloseOnly) return; // The tested close path itself must exit.
+        if (notesCloseOnly) return;
         completed = true;
         if (backgroundOnly) return;
         if (workspaceFocusOnly) window.close();

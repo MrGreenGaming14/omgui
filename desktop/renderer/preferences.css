@@ -317,7 +317,6 @@
   overflow-wrap: anywhere;
 }
 
-/* An empty field status leaves the grid so it adds no gap, yet stays mounted as a live region. */
 .preferences-panel .preferences-field-status:empty {
   position: absolute;
 }
@@ -441,7 +440,6 @@
   }
 }
 
-/* Shared appearance settings apply to the Electron workspace as well as this panel. */
 :root:not([data-theme]) {
   color-scheme: light dark;
 }

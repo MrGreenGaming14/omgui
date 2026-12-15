@@ -93,15 +93,12 @@ async fn delete_session(data_dir: String, id: String) -> Result<()> {
     validate_session_id(&id)?;
     let lease = Lease::acquire(data_dir.clone()).await?;
     let _projects = lease.lock_projects().await;
-    // Use the same coordinator for both stored and live sessions, including when a
-    // launch is initializing the workspace concurrently with this request.
     let app = lease.load().await?;
     let closing = blocking({
         let app = app.clone();
         let id = id.clone();
         move || app.request_close(&id).map_err(|error| operation_error("Close session", error))
     }).await?;
-    // The closing slot no longer admits tool calls. Retire its bearer before waiting for teardown.
     lease.tools().forget_session(&id);
     if let Err(error) = closing.finish(true, false).await {
         let app = app.clone();
@@ -112,10 +109,8 @@ async fn delete_session(data_dir: String, id: String) -> Result<()> {
         }
         eprintln!("Session was deleted but teardown reported: {error}");
     }
-    // A deleted session leaves nothing open: its browser tabs and desktops close with it.
     crate::surfaces::close_owned(lease.data_dir(), &id).await;
     drop(lease);
-    // Deletion is already committed; failure to clean up a stale preference cannot undo it.
     if let Err(error) = crate::preferences::set_session_pinned(data_dir, id, false).await {
         eprintln!("Could not remove deleted session from pins: {error}");
     }
@@ -268,13 +263,10 @@ mod tests {
 
             let root = app.snapshot("s").unwrap().root().unwrap().id;
             app.library().commit("s", Draft::set(root, attr::CWD, path.as_str())).unwrap();
-            // A matching cwd in history from another node is not local authorization.
             let access = || session_project_root(dir.into(), "s".into(), Some(true), None);
             assert!(access().await.unwrap_err().reason.contains("unavailable"));
             app.library().commit("s", Draft::set(root, attr::NODE, app.node())).unwrap();
             assert_eq!(access().await.unwrap(), path);
-            // A caller that presents this checkout is accepted; any other project is refused
-            // before the registry is consulted.
             assert_eq!(
                 session_project_root(dir.into(), "s".into(), None, Some(project.clone())).await.unwrap(),
                 path,
@@ -288,8 +280,6 @@ mod tests {
             let other = store.register_folder(nested.path(), &Default::default()).unwrap();
             move_session(dir.into(), "s".into(), Some(other.clone())).await.unwrap();
             assert!(access().await.unwrap_err().reason.contains("no longer matches"));
-            // The panel still showing the old checkout is refused, while a caller that
-            // names the new project reaches the cwd guard.
             assert_eq!(
                 session_project_root(dir.into(), "s".into(), None, Some(project.clone())).await.unwrap_err().reason,
                 "This chat no longer belongs to the selected project",
@@ -435,7 +425,6 @@ mod tests {
         assert!(parse_transfer_path("/tmp/ok\0.jsonl", "bad").is_err());
         let valid = if cfg!(windows) { r"C:\sessions\out.jsonl" } else { "/tmp/out.jsonl" };
         assert_eq!(parse_transfer_path(valid, "bad").unwrap(), Path::new(valid));
-        // A dialog path keeps trailing whitespace; trimming could pick a different file.
         let spaced = format!("{valid} ");
         assert_eq!(parse_transfer_path(&spaced, "bad").unwrap(), Path::new(&spaced));
     }

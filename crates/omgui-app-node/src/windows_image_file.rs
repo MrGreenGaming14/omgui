@@ -1,5 +1,3 @@
-//! Open an image on a local volume without resolving junctions or symlinks.
-//! `FILE_FLAG_OPEN_REPARSE_POINT` alone would only protect the final component.
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -20,7 +18,6 @@ pub(crate) fn open(root: &Path, relative: &Path) -> io::Result<File> {
     open_with_sharing(root, relative, FILE_SHARE_READ)
 }
 
-// OMP appends to the live journal and atomically replaces it on rewrite.
 pub(crate) fn open_for_history(root: &Path, relative: &Path) -> io::Result<File> {
     open_with_sharing(root, relative, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 }
@@ -33,7 +30,6 @@ fn open_with_sharing(root: &Path, relative: &Path, sharing: u32) -> io::Result<F
     if parts.next() != Some(Component::RootDir) || parts.clone().next().is_none() || relative.as_os_str().is_empty() {
         return Err(denied());
     }
-    // Build a relative NT name, not a Win32 device name, UNC target, or NTFS stream.
     let mut wide = Vec::new();
     for part in parts.chain(relative.components()) {
         if part == Component::CurDir { continue; }
@@ -46,7 +42,6 @@ fn open_with_sharing(root: &Path, relative: &Path, sharing: u32) -> io::Result<F
     }
     let length = u16::try_from(wide.len() * 2).map_err(|_| denied())?;
     let drive_name = [u16::from(drive), b':' as u16, b'\\' as u16, 0];
-    // SAFETY: drive_name is a NUL-terminated drive root, never user-controlled UNC syntax.
     if !matches!(unsafe { GetDriveTypeW(drive_name.as_ptr()) }, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK) {
         return Err(denied());
     }
@@ -57,14 +52,11 @@ fn open_with_sharing(root: &Path, relative: &Path, sharing: u32) -> io::Result<F
         RootDirectory: volume.as_raw_handle(), ObjectName: &name,
         Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, ..Default::default()};
     let mut handle = std::ptr::null_mut();
-    // SAFETY: volume, name and its backing buffer stay live through this synchronous open.
-    // OBJ_DONT_REPARSE applies to every component, including ancestors of the session root.
     let status = unsafe { NtOpenFile(&mut handle, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         &attributes, &mut IO_STATUS_BLOCK::default(), sharing, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT) };
     if status < 0 {
         return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32));
     }
-    // SAFETY: NtOpenFile transferred ownership; inspect only this handle, never reopen by name.
     let file = unsafe { File::from_raw_handle(handle) };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileType(handle) } != FILE_TYPE_DISK || unsafe { GetFileInformationByHandle(handle, &mut info) } == 0

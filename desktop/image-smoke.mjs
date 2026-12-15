@@ -3,7 +3,6 @@ import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
 export const localImageTurn = {prompt: 'Show the orchard diagrams', heading: 'Orchard diagrams'};
-// Tiny solid-color fixtures. JPEG is lossy; its replay allows rounding by a few channels.
 export const localImages = [
   {file: 'orbit.png', alt: 'Ringed planet', format: 'PNG', width: 1, height: 1, rgba: [255, 0, 0, 255],
     base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='},
@@ -13,10 +12,8 @@ export const localImages = [
     base64: 'UklGRh4AAABXRUJQVlA4TBEAAAAvAYAAAAdQqFIUvv+BiOh/AAA='},
 ];
 const missing = {file: 'moon.webp', alt: 'Missing moon diagram'};
-// A non-square landscape exercises letterboxing and makes inline captures readable.
 const landscape = 'iVBORw0KGgoAAAANSUhEUgAAAIAAAABQBAMAAAAjLmDXAAAAElBMVEX/////9a2Az+OVx2YrjnYqY4DsV1jWAAABo0lEQVR42u3UQW6DMBCF4SekHICegEbyCcwJIncfIeb+VynghGB7zIztBZuM1C4sz5efNA3ujYMv8AUuAfr+pwno+0hA+X4olAG/HuivA177x2fggaEVQHf6BMdnYIEBaAMAPkELLAF8ghZY99kEJbAF4Fb/V4CfamB4AV3tJxHIJ2gAH0BPPkHx37gs0/qzEFXfB8OySritv6mr+UbaNp8eoIrvROMBv09TOUDhFAMmAqZSgKg4AWcBmgScBhQCaYDiGXAawCSYPEDs3JNPWg4wPDCln7QMQKRIMMkRhIAoIUUhBQS3TXoGKSBIYFSIAYfL3CHEgE+C4U4hB+yvxrqQA96AYcvwkAP8TcOfw7mHFOATMvICOPdHcgL/Is5tgHNyAnc6ux2QiCmzfgDkiqQ+BoqIfScA5HczqGcAHTEfF2JAQYTXU0Ag4ssccELMTgdk/iAzczEHcAR7LQ/ExHoylgFHYqm364xlwPvdnP02RwiAJ2w0RYCz3KgBmx0NYM9HAKxixixgtTNygC0aNG3HgK0YNG1/AFs9aNpeAds41wP/x2IEImazlMsAAAAASUVORK5CYII=';
 const svg = {file: 'active.svg', alt: 'Unsupported vector'};
-// Separate single-preview paragraphs that still form one two-card gallery.
 const ridges = [{file: 'north-ridge.png', alt: 'North ridge chart'}, {file: 'south-ridge.png', alt: 'South ridge chart'}];
 const ridgeLabels = ridges.map(({file, alt}) => `Open ${file} — ${alt}`);
 
@@ -25,7 +22,6 @@ export function localImageReply(folder) {
     const destination = (absolute ? join(folder, file) : file).split('/').map(encodeURIComponent).join('/');
     return {image: `![${alt}](${destination})`, link: `[Inspect ${alt} via link](${destination})`};
   });
-  // Prose keeps each preview block its own gallery or single card.
   return [localImageTurn.heading, links.map(ref => ref.image).join('.\n'),
     'The same diagrams as links:', links.map(ref => ref.link).join('.\n'),
     'A diagram that is not on disk yet:', `![${missing.alt}](${missing.file})`,
@@ -43,7 +39,6 @@ export async function seedLocalImages(folder) {
   return [Buffer.from(localImages[0].base64, 'base64'), Buffer.from(landscape, 'base64')];
 }
 
-// Reads the ridge gallery once it matches `want`: an optional layout ('row' or 'stacked') and Chat zoom bounds.
 function ridgeGallery(contents, expectPage, want) {
   return expectPage(contents, `ridge previews ${JSON.stringify(want)}`, ({button, transcript, paneRect}, labels, want) => {
     const cards = labels.map(label => button(label, transcript));
@@ -86,12 +81,10 @@ function assertRidgeLayout(state) {
 }
 
 async function screenshotGallery(contents, screenshot, label) {
-  // capturePage can otherwise return the last frame before the zoom or scroll.
   await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await screenshot(contents, label);
 }
 
-// Adjacent previews sit side by side while two fit at the Chat zoom; zooming in at the same width stacks them.
 async function exerciseGalleryWrap(contents, {expectPage, mouseClick, pressKey, screenshot}) {
   const orchardItems = await expectPage(contents, 'an odd first gallery card keeps its column', ({transcript}) => {
     const items = [...(transcript?.querySelector('.surface-preview-gallery')?.children ?? [])].map(item => item.getBoundingClientRect());
@@ -281,7 +274,6 @@ export async function exerciseLocalImages(contents, folder, setTheme, ui) {
       return canvases.map(canvas => [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data]);
     });
     assert.deepEqual(pixels, [localImages[0].rgba, [128, 207, 227, 255]]);
-    // Canvas reads are synchronous, but capturePage samples the last composited frame.
     await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     await screenshot(contents, `sent-image-${theme}`);
     for (const {file, alt} of [missing, svg]) {
@@ -311,7 +303,6 @@ export async function exerciseLocalImages(contents, folder, setTheme, ui) {
   await expectPage(contents, 'Retry recovers the new local file and leaves focus on Open', ({button, transcript}, label) =>
     document.activeElement === button(label, transcript), recovered);
   await show({...webp, file: missing.file}, recovered, true);
-  // The recovered single card scales with Chat zoom; gallery cards may keep their column width.
   const chatGeometry = (before, direction) => expectPage(contents, 'chat and document zoom are independent', ({button, transcript, composer}, before, direction, label) => {
     const thumb = button(label, transcript)?.querySelector('.surface-preview-frame');
     const paragraph = transcript?.querySelector('p[data-transcript-message], [data-transcript-message] p, .astryx-markdown p');
@@ -379,7 +370,6 @@ export async function exerciseLocalImages(contents, folder, setTheme, ui) {
   await screenshot(contents, 'surface-phone-chat');
   await exerciseNarrowGallery(contents, expectPage, screenshot);
 
-  // A locked desktop layout also uses the fullscreen overlay when it has no Surfaces tile.
   resize(1280, 800);
   await clickButton(contents, 'Close Surfaces', {pane: 'surfaces'});
   await clickButton(contents, 'Arrange layout', {pane: 'chat'});

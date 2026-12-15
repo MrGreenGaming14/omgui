@@ -1,5 +1,3 @@
-//! Instance budget → workload → optional process-wrap lifetime job. Assignment happens
-//! before the first user instruction; the desktop never joins the budget itself.
 use super::{Control, Group, Limits, MemorySample, Owner, PressureSignals, PressureState, Protection, Snapshot, TaskBudget, Usage, pressure_status};
 use crate::LockExt;
 use std::{collections::BTreeMap, io, os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle}, sync::{Arc, Mutex, OnceLock}, time::Instant};
@@ -14,7 +12,6 @@ pub(super) const SUSPENDED: u32 = CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0;
 static MANAGER: OnceLock<Result<Manager, String>> = OnceLock::new();
 
 fn handle(h: &OwnedHandle) -> HANDLE { HANDLE(h.as_raw_handle()) }
-// Only pass fresh, successful handle-returning calls which transfer ownership.
 fn own(h: HANDLE) -> OwnedHandle { unsafe { OwnedHandle::from_raw_handle(h.0) } }
 
 #[derive(Debug)]
@@ -28,7 +25,6 @@ impl Job {
         limits.BasicLimitInformation.ActiveProcessLimit = tasks as u32;
         limits.JobMemoryLimit = memory as usize;
         job.set(JobObjectExtendedLimitInformation, &limits)?;
-        // Keys are never dereferenced or reused, even for late packets after exit.
         job.set(JobObjectAssociateCompletionPortInformation, &JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
             CompletionKey: id as usize as _, CompletionPort: port,
         })?;
@@ -54,7 +50,6 @@ impl Job {
     }
 
     fn memory(&self, usage: &mut Usage, now: u64) -> io::Result<MemorySample> {
-        // Two DWORDs followed by a variable-length array of pointer-sized process IDs.
         let header = 8 / size_of::<usize>();
         let mut ids = vec![0usize; header + usage.tasks as usize + 8];
         let count = loop {
@@ -68,7 +63,6 @@ impl Job {
         };
         let mut sample = MemorySample { sampled_at_unix_ms: now, ..Default::default() };
         for &pid in &ids[header..header + count] {
-            // Opening a PID can race exit/reuse. Check the pinned handle against this job.
             unsafe {
                 let Ok(raw) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) else { continue };
                 let process = own(raw);
@@ -120,7 +114,6 @@ impl Manager {
     fn new() -> io::Result<Self> {
         let total = memory_status()?.ullTotalPhys;
         let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as u64;
-        // The kernel stores JobMemoryLimit in whole pages.
         let mut info = SYSTEM_INFO::default();
         unsafe { GetSystemInfo(&mut info); }
         let page = u64::from(info.dwPageSize);
@@ -132,17 +125,13 @@ impl Manager {
         let port = own(unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1)? });
         let low = own(unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification)? });
         let root = Job::new(tasks, memory_max, handle(&port), 0)?;
-        // Windows rates are hundredths of machine capacity; the UI uses 100% per core.
         if let Err(error) = root.set(JobObjectCpuRateControlInformation, &JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
             ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
             Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: (cpu_percent * 100 / cores.max(1)).max(1) as u32 },
         }) {
-            // Remote Desktop's Dynamic Fair Share Scheduling can disable CPU rate control.
             if !matches!(error.raw_os_error(), Some(1 | 50)) { return Err(error); }
             limits.cpu_percent = 0;
         }
-        // An inherited job with UI restrictions may allow job creation but refuse nesting.
-        // Probe with a suspended system executable, never a PATH lookup or user command.
         use std::os::windows::{ffi::OsStringExt, process::CommandExt};
         let mut buf = [0u16; 32768];
         let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
@@ -176,8 +165,6 @@ impl Manager {
         let mut free = status.ullAvailPhys.saturating_sub(status.ullTotalPhys / 10).min(status.ullAvailPageFile);
         let mut remaining = self.limits.memory_max;
         for leaf in groups.rows.values() {
-            // The sampler measures private commit. Reserve unsampled growth under the
-            // same lock as enrollment, without opening every process on every launch.
             remaining = remaining.saturating_sub(leaf.charged);
             if leaf.analyzer || leaf.created.elapsed().as_secs() < 15 {
                 let pending = estimate(&leaf.owner, leaf.analyzer, status.ullTotalPhys).saturating_sub(leaf.charged);
@@ -199,7 +186,6 @@ impl Manager {
     }
 
     fn snapshot(&self, now: u64) -> io::Result<Snapshot> {
-        // Serialize samples, but never hold the launch/stop lock across a PID walk.
         let _sampling = self.sampling.locked();
         let (mut total, jobs) = {
             let mut state = self.groups.locked();
@@ -337,7 +323,6 @@ impl process_wrap::tokio::CommandWrapper for Enrollment {
 
     fn post_spawn(&mut self, _: &mut tokio::process::Command, child: &mut tokio::process::Child,
         core: &process_wrap::tokio::CommandWrap) -> io::Result<()> {
-        // JobObject creates suspended and resumes in wrap_child, after post_spawn.
         if let Err(e) = self.start(child, !core.has_wrap::<process_wrap::tokio::JobObject>()) {
             let _ = child.start_kill();
             return Err(e);
@@ -346,7 +331,6 @@ impl process_wrap::tokio::CommandWrapper for Enrollment {
     }
 }
 
-// std/Tokio close the primary thread handle. Only resume the suspended child's own thread.
 fn resume_primary(process: HANDLE) -> io::Result<()> {
     unsafe {
         let pid = GetProcessId(process);

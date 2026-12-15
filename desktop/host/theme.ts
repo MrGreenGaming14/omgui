@@ -10,7 +10,6 @@ export interface ThemeNative {
 }
 
 export function registerTheme(handle: DesktopHandle, native: ThemeNative, dataDir: string) {
-  // Don't retain a second potentially large copy of fonts and image data here.
   let chrome: WindowTheme | undefined;
   type WindowState = {detached: boolean; initialized: boolean; minWidth: number; minHeight: number};
   const windows = new Map<BrowserWindow, WindowState>();

@@ -9,7 +9,6 @@ export function isStale(limit: UsageLimit, now: number) {
     (limit.resetsAt !== null && limit.resetsAt <= now);
 }
 
-/** Independent quotas cannot be added; use the highest reported value for each window. */
 export function usagePeaks(accounts: Iterable<UsageAccount>, now: number) {
   const windows: UsagePeaks = {'5h': null, '7d': null};
   for (const account of accounts) for (const limit of account.limits) {
@@ -41,7 +40,6 @@ export interface UsageSelection {
   account: UsageAccount;
 }
 
-/** History and live reports may reorder rows. Never join masked duplicates by position. */
 export function selectedAccount(selection: UsageSelection, report?: UsageReport): UsageAccount | undefined {
   const provider = report?.providers.find(row => row.id === selection.provider.id);
   if (!provider) return;

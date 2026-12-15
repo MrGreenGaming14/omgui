@@ -1,5 +1,3 @@
-//! Pure compile/action-collection acceptance tests (#488).
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -133,13 +131,11 @@ notify("n"); copy("sel")"#,
         assert_eq!(run_script(src).as_slice(), *expected);
     }
 
-    // With a session, the `session.new` branch is skipped.
     let mut c = ctx();
     c.session = Some("s5".into());
     let actions = script_program(SESSION_SCRIPT).actions(c).expect("collects");
     assert_eq!(actions, [Prompt("hi".into())]);
 }
-
 
 #[test]
 fn script_runs_rejected() {
@@ -233,15 +229,14 @@ fn file_path_traversal_rejected() {
 
     let outside = tmp.path().join("evil.rhai");
     let cases: Vec<PathBuf> = vec![
-        // absolute path
         if cfg!(windows) { PathBuf::from(r"C:\evil.rhai") } else { PathBuf::from("/evil.rhai") },
         PathBuf::from("../evil.rhai"),
         PathBuf::from("sub/../../evil.rhai"),
         PathBuf::from("./ok.rhai"),
         PathBuf::from("sub/../ok.rhai"),
         PathBuf::from(""),
-        PathBuf::from("nope.rhai"), // missing file
-        outside.clone(),             // absolute, outside the profile
+        PathBuf::from("nope.rhai"),
+        outside.clone(),
     ];
     for file in cases {
         assert!(
@@ -291,14 +286,12 @@ fn compile_requires_exactly_one_source() {
     let profile = tmp.path().join("profile");
     write_script(&profile, "scripts/x.rhai", "prompt(\"hi\")");
 
-    // None set: empty/whitespace-only scripts count as absent.
     let err = compile(&button("t"), &profile).expect_err("no source must fail");
     assert!(err.contains("exactly one"), "unexpected error: {err}");
     for b in [script_button(""), script_button("   ")] {
         assert!(compile(&b, &profile).is_err());
     }
 
-    // Two sources set.
     let mut b = steps_button(&["x"]);
     b.script = Some(r#"prompt("hi")"#.into());
     let mut c = steps_button(&["x"]);
@@ -310,7 +303,6 @@ fn compile_requires_exactly_one_source() {
         assert!(err.contains("only one"), "unexpected error: {err}");
     }
 
-    // Each source alone compiles.
     assert!(compile(&steps_button(&["session.new"]), &profile).is_ok());
     assert!(compile(&script_button(r#"prompt("hi")"#), &profile).is_ok());
     assert!(compile(&file_button("x.rhai"), &profile).is_ok());

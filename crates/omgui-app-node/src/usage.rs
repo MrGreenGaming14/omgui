@@ -132,7 +132,6 @@ async fn write_usage_log(data_dir: &Path, line: &str) -> std::io::Result<()> {
     log.flush().await
 }
 
-/// The sidebar (history) and Details (live) share the probe and last successful reading.
 static AGY_QUOTA: LazyLock<tokio::sync::Mutex<AgyQuota>> = LazyLock::new(Default::default);
 const AGY_QUOTA_TTL: Duration = Duration::from_secs(30);
 
@@ -230,7 +229,6 @@ fn export(usage: quota::Usage, show_summary: bool) -> Result<String> {
                 },
                 saved_resets: account.resets.0,
                 usable_resets: account.resets.1,
-                // This target stays in the native-to-host call. The renderer gets a disposable ticket.
                 reset_target: target.filter(|_| available).map(|target| target.as_str().to_owned()),
                 reset_unavailable,
                 reset_expires_at: expires.filter(|_| available),
@@ -271,8 +269,6 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
     let read = |result: std::result::Result<quota::Usage, String>| result.unwrap_or_else(|error| quota::Usage {
         report_error: Some(error), ..quota::Usage::default()
     });
-    // agy keeps no usage history, so both modes read its current quota. The sidebar summary
-    // uses history mode and would otherwise never show Antigravity.
     let agy = antigravity_quota(lease.data_dir().to_owned(), antigravity_program(&config));
     let (mut usage, agy) = if live {
         let rpc = OmpService::new(OmpLaunch { executable: path.clone().into(), ..OmpLaunch::default() });

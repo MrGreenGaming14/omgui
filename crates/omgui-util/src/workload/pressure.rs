@@ -118,8 +118,6 @@ impl PressureStatus {
     }
 }
 
-/// Start the sampler on first use and return the latest pressure decision. In shadow
-/// mode the state is still evaluated, but callers must not use it to queue launches.
 pub fn pressure_status() -> PressureStatus {
     #[cfg(any(windows, target_os = "linux"))]
     {
@@ -155,7 +153,6 @@ pub(super) mod sampler {
         let start = Instant::now();
         #[cfg(target_os = "linux")]
         let current = current_cgroup();
-        // Shadow reports admission pressure but does not adapt kernel limits or block starts.
         let enforce = std::env::var_os("OMGUI_PRESSURE_MODE").is_none_or(|mode| mode != "shadow");
         let mut machine = Machine::new(enforce);
         let sample = move |machine: &mut Machine, elapsed| {
@@ -173,7 +170,6 @@ pub(super) mod sampler {
         };
         sample(&mut machine, Duration::ZERO);
         let initial = machine.status;
-        // A thread creation failure leaves admission permissive and marks the sampler unavailable.
         match thread::Builder::new().name("omgui-pressure".into()).spawn(move || {
             let mut last = start;
             loop {
@@ -331,8 +327,6 @@ pub(super) mod sampler {
             let full_stalls = values.memory_full_avg10_pct.is_some_and(|value| value >= t.hold_full_avg10_pct);
             let severe = self.severe.observe(now, full_stalls
                 && values.memory_headroom_pct.is_some_and(|value| value < t.hold_headroom_below_pct), t.entry_seconds);
-            // A managed subtree can spend seconds in direct reclaim near memory.high,
-            // and be selected by oomd, while memory.max still has plenty of headroom.
             let reclaim = self.reclaim.observe(now, managed && full_stalls
                 && values.memory_high_delta.is_some_and(|count| count > 0)
                 && (usage_at_least(values.memory_current_bytes, values.memory_high_bytes, t.hold_memory_high_used_pct)
@@ -613,7 +607,6 @@ pub(super) mod sampler {
                     host: readings(0.0, 0.0, 40.0),
                 };
                 for t in 0..=12 {
-                    // High use, historical reclaim and PSI are not evidence of ongoing direct reclaim.
                     assert_ne!(at(&mut machine, t, signals), Hold);
                 }
                 for t in 13..=23 {

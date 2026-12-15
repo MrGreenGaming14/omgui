@@ -150,9 +150,6 @@ async function snapshotFile(native: DiffProjectFs, fd: number, target: string, b
   }
 }
 
-// The private Git directory deliberately has no hooks, alternates, config includes,
-// worktree pointers, promisor remotes, commit replacements, or submodule metadata.
-// Immutable object files can be linked without copying the history of the repo.
 async function snapshotObjects(source: SourceTree, target: string, budget: SnapshotBudget) {
   await mkdir(target);
   if (!await source.directory('.git/objects')) throw new Error('Git object database is missing.');
@@ -205,8 +202,6 @@ async function localGit(scratch: string, root: string, worktree: string): Promis
   });
 }
 
-// Git only sees the snapshot, so it cannot probe an embedded project’s
-// gitfile or use project-controlled submodule metadata to find another repo.
 async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, budget: SnapshotBudget, ignoreCase: boolean) {
   const entries = await git(['ls-files', '--stage', '-z']);
   const key = (path: string) => ignoreCase ? path.toLowerCase() : path;
@@ -215,8 +210,6 @@ async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, 
   for (const entry of entries.split('\0')) {
     if (!entry) continue;
     const name = key(entry.slice(entry.indexOf('\t') + 1));
-    // The index is supplied by the checkout. Reject names that could resolve
-    // outside the private tree before asking Git to compare working files.
     if (name.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git' ||
       (process.platform === 'win32' && (/[\\:]|[. ]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))))) {
       throw new Error('Git returned an unsafe index path.');
@@ -237,7 +230,6 @@ async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, 
         const path = dir ? `${dir}/${item.name}` : item.name;
         const indexed = tracked.get(key(path));
         if (item.isDirectory()) {
-          // A directory replacing a regular file is still a deletion in Git.
           if (!indexed) candidates.push({path, directory: true});
         } else if (indexed !== undefined || item.name === '.gitattributes' || item.name === '.gitignore') {
           if (item.isFile()) await source.snapshot(path, join(worktree, path), budget);
@@ -249,7 +241,6 @@ async function snapshotWorktree(source: SourceTree, worktree: string, git: Git, 
       }
     }
     if (!candidates.length) break;
-    // Prefix filenames so a leading colon cannot introduce Git pathspec magic.
     const names = candidates.map(item => `./${item.path}${item.directory ? '/' : ''}`);
     const output = await git(['check-ignore', '--no-index', '-z', '--stdin'], Buffer.from(`${names.join('\0')}\0`), true);
     const ignored = new Set(output.split('\0'));
@@ -287,7 +278,7 @@ async function headCommit(source: SourceTree, head: string) {
     }
     const packed = await source.read('.git/packed-refs', 16 * 1024 * 1024);
     const match = packed?.toString().split('\n').find(line => line.slice(line.indexOf(' ') + 1) === ref);
-    if (!match) return undefined; // An unborn branch has no HEAD commit.
+    if (!match) return undefined;
     head = match.slice(0, match.indexOf(' '));
   }
   if (!objectId.test(head)) throw new Error('Git HEAD does not contain a valid object ID.');
@@ -307,7 +298,6 @@ function parsePatch(output: string) {
   while (offset < output.length && output[offset] !== '\0') {
     const row = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(field());
     if (!row) throw new Error('Git returned an invalid diff summary.');
-    // --numstat -z encodes a rename as an empty name followed by two raw paths.
     const paths = row[3] ? {path: row[3]} : {previousPath: field(), path: field()};
     files.push({...paths, added: row[1] === '-' ? null : Number(row[1]), removed: row[2] === '-' ? null : Number(row[2])});
   }
@@ -366,7 +356,6 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
       '',
     ].join('\n'));
     const commit = await headCommit(source, head.toString().trim());
-    // The snapshot never passes project-controlled refs or revisions as options.
     await writeFile(join(scratch, 'HEAD'), commit ? `${commit}\n` : 'ref: refs/heads/unborn\n');
     await mkdir(join(scratch, 'refs'));
     await snapshotObjects(source, join(scratch, 'objects'), budget);
@@ -391,8 +380,6 @@ async function readOpenedProjectDiff(root: string, source: SourceTree): Promise<
     const untracked = await snapshotWorktree(source, worktree, git, budget, ignoreCase);
     const diff = ['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--ita-invisible-in-index',
       '--no-color', '--numstat', '-z', '--patch'];
-    // Only omit the revision for an unborn branch. A missing commit must
-    // fail rather than making every indexed file look newly staged.
     const staged = parsePatch(await git([...diff, '--cached', ...(commit ? [commit] : []), '--']));
     const unstaged = parsePatch(await git([...diff, '--ignore-submodules=all', '--']));
     return staged.files.length || unstaged.files.length || untracked.length

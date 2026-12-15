@@ -11,13 +11,11 @@ pub const CURRENT_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 31415;
 pub const CHAT_LINE_LENGTH_MIN: u16 = 20;
 pub const CHAT_LINE_LENGTH_MAX: u16 = 480;
-/// Chat transcript text size, as a percentage of the theme's size.
 pub const CHAT_TEXT_SIZE_MIN: u16 = 80;
 pub const CHAT_TEXT_SIZE_MAX: u16 = 200;
 pub const CHAT_TEXT_SIZE_STEP: u16 = 10;
 pub const CHAT_TEXT_SIZE_DEFAULT: u16 = 100;
 
-/// Whether `size` is an allowed chat text size percentage.
 pub fn valid_chat_text_size(size: u16) -> bool {
     (CHAT_TEXT_SIZE_MIN..=CHAT_TEXT_SIZE_MAX).contains(&size) && size % CHAT_TEXT_SIZE_STEP == 0
 }
@@ -105,9 +103,6 @@ impl BusySendMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-// There is intentionally no `#[serde(default)]` on the struct: it would fill
-// missing fields from `Config::default()`, which deserializes an empty table
-// and would recurse forever. Every field carries its own default instead.
 pub struct Config {
     #[serde(default = "default_profile")]
     pub profile: String,
@@ -129,31 +124,23 @@ pub struct Config {
     pub close_to_tray: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tray_hint_seen: bool,
-    /// Electron workspace override. When absent, follow the system color scheme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_scheme: Option<ColorScheme>,
-    /// The **Reduce motion** setting: `None` follows the system, `Some(true)` always reduces, `Some(false)` never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reduce_motion: Option<bool>,
-    /// Maximum chat transcript line length in characters; `None` uses the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_line_length: Option<u16>,
-    /// Chat transcript text size as a percentage of the theme's size; the default is not saved.
     #[serde(default = "chat_text_size", skip_serializing_if = "is_default_chat_text_size")]
     pub chat_text_size: u16,
     #[serde(default, skip_serializing_if = "ComposerGlowSettings::is_default")]
     pub composer_glow: ComposerGlowSettings,
-    /// Electron's default when sending a message to a busy session.
     #[serde(default, skip_serializing_if = "BusySendMode::is_queue")]
     pub busy_message_mode: BusySendMode,
 
-    /// Expand activity groups and their nested thoughts/tool calls in the chat transcript by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expand_chat_activity: bool,
-    /// After a finished turn, a small model guesses the user's next prompt and the empty composer offers it.
     #[serde(default = "yes", skip_serializing_if = "yes_value")]
     pub prompt_predictions: bool,
-    /// Predictions offer up to four alternatives, most likely first, instead of one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prediction_alternatives: bool,
     #[serde(default)]
@@ -357,18 +344,15 @@ impl InteropSettings {
         if *policy == InteropHarness::default() { self.harness.remove(harness); }
     }
 
-    /// Command prefixes a delegated target may run without asking; `None` keeps the harness defaults.
     pub fn commands(&self, harness: &str) -> Option<Vec<String>> {
         self.harness.get(harness).and_then(|policy| policy.commands.clone())
     }
 
-    /// The per-harness setting for injection or targeting, ignoring the global switch.
     pub fn allows(&self, harness: &str, injection: bool) -> bool {
         let set = self.harness.get(harness).and_then(|policy| if injection { policy.inject } else { policy.target });
         set.unwrap_or_else(|| interop_enabled_by_default(harness, injection))
     }
 
-    /// Stores a per-harness choice, keeping only values that differ from the harness default.
     pub fn allow(&mut self, harness: &str, injection: bool, enabled: bool) {
         let policy = self.harness.entry(harness.to_owned()).or_default();
         let slot = if injection { &mut policy.inject } else { &mut policy.target };
@@ -384,7 +368,6 @@ pub enum CallerAccess { Mode }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionHook { Rules, Advisor }
 
-/// Per-harness overrides; an unset field uses the harness default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteropHarness {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -397,8 +380,6 @@ pub struct InteropHarness {
     pub app_rules: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisor: Option<bool>,
-    /// Command prefixes a delegated child may run without asking (for example `"npm run *"`).
-    /// `None` uses the harness defaults and an empty list allows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<Vec<String>>,
 }
@@ -496,7 +477,6 @@ pub enum BrowserCapture {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalPreference {
     pub mode: String,
-    /// Identifies an explicit picker change, including reselecting a mode after a native override.
     #[serde(default, skip_serializing_if = "String::is_empty")] pub selection: String,
 }
 
@@ -555,11 +535,8 @@ impl Default for TailscaleSettings {
 #[serde(rename_all = "lowercase")]
 pub enum Relay {
     #[default]
-    /// Uses direct connections. Set a relay URL to enable relaying.
     Default,
-    /// Explicitly disables relaying.
     Off,
-    /// URL of a self-hosted relay.
     #[serde(untagged)]
     Url(String),
 }
@@ -582,14 +559,11 @@ impl UpdaterSettings {
     pub fn check_interval(&self) -> Duration { Duration::from_secs(self.check_interval_secs) }
 }
 
-/// Which app builds the updater offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
-    /// Tagged releases.
     #[default]
     Stable,
-    /// The newest build of the main branch, published by CI on every merge.
     Nightly,
 }
 

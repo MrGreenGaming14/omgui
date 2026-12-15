@@ -1,7 +1,5 @@
-/** Windows taskbar identity shared by every channel, shortcut, and updated build. */
 export const APP_USER_MODEL_ID = 'MrGreenGaming14.OMGUI';
 
-/** User-visible application name. */
 export const APP_NAME = 'OMGUI';
 
 const LAUNCHER_ARGUMENT = '--omgui-launcher=';
@@ -11,7 +9,6 @@ export interface AppIdentityHost {
   setName(name: string): void;
 }
 
-/** The subset of Electron's `setAppDetails` options this module supplies. */
 export interface WindowAppDetails {
   appId: string;
   appIconPath: string;
@@ -19,15 +16,11 @@ export interface WindowAppDetails {
   relaunchDisplayName?: string;
 }
 
-// Set the identity at module load so it precedes the single-instance lock, the
-// updater hand-off relaunch, and any window. The relaunched build runs this
-// same entry point, so every versioned executable inherits the same ID.
 export function applyAppIdentity(host: AppIdentityHost, platform: NodeJS.Platform): void {
   host.setName(APP_NAME);
   if (platform === 'win32') host.setAppUserModelId(APP_USER_MODEL_ID);
 }
 
-// The updater runs each build from `electron-updates/versions/app/<version>/payload`.
 function isVersionedPayload(execPath: string): boolean {
   const segments = execPath.toLowerCase().split(/[\\/]+/);
   const updates = segments.indexOf('electron-updates');
@@ -37,10 +30,6 @@ function isVersionedPayload(execPath: string): boolean {
     && segments.indexOf('payload', updates + 3) >= 0;
 }
 
-// The launcher the user installed is the only executable whose path survives
-// an update. A handed-off build receives that path from the process that
-// relaunched it, so later hand-offs keep forwarding the original, never the
-// versioned path they are running from.
 export function stableLauncher(execPath: string, argv: readonly string[]): string | null {
   for (let index = argv.length - 1; index >= 0; index -= 1) {
     const argument = argv[index];
@@ -51,7 +40,6 @@ export function stableLauncher(execPath: string, argv: readonly string[]): strin
   return isVersionedPayload(execPath) ? null : execPath;
 }
 
-/** Arguments for the next hand-off, carrying the launcher path exactly once. */
 export function handoffArguments(argv: readonly string[], launcher: string | null): string[] {
   const args = argv.filter(argument => !argument.startsWith(LAUNCHER_ARGUMENT));
   if (launcher) args.push(`${LAUNCHER_ARGUMENT}${launcher}`);
@@ -64,10 +52,6 @@ function siblingIconPath(executable: string): string {
   return `${directory}\\resources\\app\\dist\\assets\\omp.ico`;
 }
 
-// Windows pins the command and icon recorded on the window, not the running
-// executable. A started build is the launcher itself; a handed-off build uses
-// the launcher it was told about; a versioned build started on its own has no
-// stable command, so it must not pin one.
 export function windowAppDetails(platform: NodeJS.Platform, execPath: string, launcher: string | null): WindowAppDetails | undefined {
   if (platform !== 'win32') return undefined;
   return {

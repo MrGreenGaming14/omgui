@@ -1,4 +1,3 @@
-//! Antigravity's local plugin manager. The web catalog is browsed outside OMGUI.
 use super::{Action, ActionKind, Capability, Installed, LIST_TIMEOUT, Outcome, Plugin, Preview, TIMEOUT, TRUSTED, execute_native, outcome_of};
 use crate::plugins::{Component, ComponentKind, Details, Listing, Source};
 use serde::Deserialize;

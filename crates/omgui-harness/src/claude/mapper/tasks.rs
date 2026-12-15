@@ -21,7 +21,6 @@ pub(super) fn root_todos(dom: &Dom, root: NodeId) -> impl Iterator<Item = NodeId
 }
 
 pub(in crate::claude) fn fork_todos(dom: &Dom, root: NodeId) -> impl Iterator<Item = Draft> + '_ {
-    // Root rows describe the source's present, not necessarily the copied checkpoint.
     let snapshot = dom.descendants(root).filter(|node| node.kind == E::Result && node.attr(TODO_SNAPSHOT).is_some())
         .max_by_key(|node| node.id).and_then(|node| node.attr(TODO_SNAPSHOT)?.as_list()).unwrap_or_default();
     root_todos(dom, root).map(Draft::remove).chain(snapshot.chunks_exact(2).filter_map(move |row| {
@@ -29,7 +28,6 @@ pub(in crate::claude) fn fork_todos(dom: &Dom, root: NodeId) -> impl Iterator<It
     }))
 }
 
-// Keep the visible row from each turn so a confirmed rewind can restore native task identity.
 #[derive(Clone)]
 pub(super) struct TaskRow {
     pub(super) turn: NodeId,
@@ -96,7 +94,6 @@ fn update_outcome(id: &str, input: &Value, structured: &Value, text: &str) -> Ta
             if rest == id { return TaskOutcome::Accepted; }
             let Some((task_id, fields)) = rest.split_once(' ') else { return TaskOutcome::Unrecognized };
             let fields = fields.split(", ");
-            // The legacy reply names the changed fields. Only project fields it confirms.
             if task_id == id && fields.clone().all(|field| field != "taskId" && input.get(field).is_some())
                 && ["status", "subject"].iter().all(|key| input.get(*key).is_none() || fields.clone().any(|f| f == *key)) {
                 TaskOutcome::Accepted
@@ -180,7 +177,6 @@ impl TaskLists {
                 previous => {
                     let series = uuid::Uuid::new_v4().to_string();
                     if let Some(row) = previous {
-                        // Rows from older journals acquire a series when first revised.
                         writer.set(row.node, attr::TODO_SERIES, series.as_str())?;
                         row.series = Some(series.clone());
                     }

@@ -1,7 +1,6 @@
 import {requestsFor} from './request';
 import {fitsUtf8, flag as bool, int, plainText, record} from './validation';
 
-/** How often the Tools and Sandbox tiles refetch while they are visible. */
 export const TOOLS_REFRESH_MS = 3_000;
 export const PLUGIN_HARNESSES = ['codex', 'claude', 'omp', 'antigravity', 'opencode'] as const;
 export type PluginHarness = (typeof PLUGIN_HARNESSES)[number];
@@ -15,7 +14,6 @@ export interface ToolRow {name: string; description: string; enabled: boolean; d
 export interface ToolGroup {key: 'harness' | 'app'; title: string; tools: ToolRow[]; note: string | null}
 export interface ServerRow {
   name: string;
-  /** The program name or URL only; arguments, environment, headers and query strings stay in the host. */
   transport: string;
   status: 'running' | 'starting' | 'stopped' | 'error';
   error: string | null;
@@ -36,7 +34,6 @@ export interface RemoteHostRow {
   autoApprove: boolean;
 }
 export interface PeerRow {key: string; name: string; builtin: boolean; tools: [string, string][]}
-/** An SSH host-key question waiting for the operator; approving a tool call never appears here. */
 export interface HostPrompt {id: number; title: string; body: string; options: string[]}
 export type HostPromptAnswer = 'Trust' | 'Reject';
 export interface ToolsSnapshot {
@@ -108,7 +105,6 @@ export interface SandboxSettings {
   sshHosts: string[];
 }
 export type SandboxRunState = 'running' | 'finished' | 'failed';
-/** One sandbox run as the tile lists it; the patch and transcript load on demand. */
 export interface SandboxRun {
   run: number;
   parent: string;
@@ -159,7 +155,6 @@ export interface ToolsApi {
   toolsSnapshot(project: string, harness: string | null): Promise<ToolsSnapshot>;
   toolsSetEnabled(project: string, tools: ToolId[], enabled: boolean): Promise<void>;
   toolsServerAction(name: string, action: ServerAction): Promise<void>;
-  /** Resolves to null when the user declines the confirmation the host shows for a stdio command. */
   toolsAddServer(form: ServerForm): Promise<FormResult | null>;
   toolsImportScan(project: string): Promise<ImportScan>;
   toolsImportSubmit(scan: number, indices: number[]): Promise<ImportResult[]>;
@@ -168,24 +163,17 @@ export interface ToolsApi {
   toolsRemoveHost(alias: string): Promise<void>;
   toolsSaveLimits(alias: string, limits: HostLimits): Promise<HostLimitsResult>;
   toolsAudit(alias: string): Promise<AuditRow[]>;
-  /** Live SSH host-key questions. Listing them never answers one. */
   toolsHostPrompts(): Promise<HostPrompt[]>;
-  /** Resolves only after the host confirms a trust change; a question that stopped waiting is refused. */
   toolsAnswerHostPrompt(id: number, value: HostPromptAnswer): Promise<void>;
   toolsPlugins(harness: PluginHarness, project: string, available: boolean): Promise<PluginListing>;
   toolsPluginDetails(harness: PluginHarness, project: string, plugin: string, scope: string | null): Promise<PluginDetails>;
   toolsPluginPreview(project: string, action: PluginAction): Promise<PluginPreview>;
-  /** Cancels the plan the page is showing; other pending plans in any window stay usable. */
   toolsPluginCancel(id: number): Promise<void>;
-  /** Resolves to null when the user declines the host's confirmation of the planned command. */
   toolsPluginRun(id: number): Promise<PluginOutcome | null>;
   toolsOpenAgyMarketplace(): Promise<void>;
   sandboxSnapshot(recheck: boolean): Promise<SandboxSnapshot>;
-  /** False means the user declined the host's review. A changed starting revision rejects the save. */
   sandboxSave(settings: SandboxSettings, revision: string): Promise<boolean>;
-  /** The selected run's final message, changed files and retained patch. */
   sandboxRunDetail(run: number): Promise<SandboxRunDetail>;
-  /** Resolves to null when the user declines the host's review of the retained patch. */
   sandboxRunApply(run: number): Promise<SandboxRunDetail | null>;
 }
 
@@ -206,7 +194,6 @@ function string(value: unknown, label: string, max: number, empty = false): stri
   return plainText(value, max, label);
 }
 
-/** A project name as the sidebar knows it, or `''` for settings that apply without a project. */
 export function parseToolsProject(value: unknown): string {
   if (typeof value !== 'string' || value.length > 1024 || value.includes('\0') || LONE_SURROGATE.test(value)) throw new TypeError('Invalid project');
   return value;
@@ -268,7 +255,6 @@ export function parseHostForm(value: unknown): HostForm {
 
 const MAX_HOST_PATHS = 64;
 
-/** Give the editor and the confirmation boundary the same feedback before a save. */
 export function hostPathError(paths: readonly string[], path: string): string | undefined {
   if (paths.length >= MAX_HOST_PATHS) return `At most ${MAX_HOST_PATHS} paths are allowed.`;
   if (!fitsUtf8(path, 1024)) return 'Allowed paths cannot exceed 1024 bytes.';
@@ -318,7 +304,6 @@ export function parseSandboxSettings(value: unknown): SandboxSettings {
   function guestPath(value: unknown, label: string): string {
     const path = string(value, label, 4096, true);
     if (/\p{Cf}/u.test(path)) throw new TypeError(`Invalid ${label}`);
-    // The native host checks absoluteness for its filesystem. Do not trim real path names.
     return path;
   }
   return {

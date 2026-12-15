@@ -49,7 +49,6 @@ impl Root {
                 ["TMPDIR", "TMP", "TEMP"].into_iter().filter_map(env).find(|value| !value.is_empty()).map(PathBuf::from)
             }).flatten()
         }).unwrap_or_else(|| PathBuf::from("/tmp")) };
-        // The CLI uses its real UID, independent of who owns the project directory.
         let uid = unsafe { libc::getuid() };
         let directory = config.cwd.join(base).join(format!("claude-{uid}"));
         let project = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
@@ -75,7 +74,6 @@ impl Root {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {},
             Err(error) => return Err(error),
         }
-        // Claude can choose a different project slug for canonical or long paths.
         let mut found = None;
         for project in std::fs::read_dir(&root)? {
             let project = project?;
@@ -124,7 +122,6 @@ fn read_contained(path: &Path, final_read: bool, previous: Option<&Cursor>) -> i
         && meta.len() >= prev.length && prev.offset >= start
         && (prev.length != meta.len() || prev.modified == modified)
     {
-        // Check the preceding bytes in case the producer truncated and regrew the file.
         file.seek(SeekFrom::Start(prev.offset - prev.anchor.len() as u64))?;
         anchor.resize(prev.anchor.len(), 0);
         file.read_exact(&mut anchor)?;

@@ -34,7 +34,6 @@ export interface UpdateProduct {
 export interface UpdatesOverview {
   products: UpdateProduct[];
   previousAppVersion: string | null;
-  /** A restore this displaced build selected; it takes effect at the next start. */
   restoredAppVersion: string | null;
   channel: UpdateChannel;
   checkIntervalSecs: number;

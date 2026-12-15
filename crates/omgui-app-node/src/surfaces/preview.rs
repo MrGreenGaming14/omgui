@@ -1,6 +1,3 @@
-//! Passive transcript previews. Never launch a browser, open an offered VM, start the
-//! hub or its MCP servers, attach the tile's streaming viewer or send input just because
-//! a message became visible.
 use super::*;
 use crate::local_image::{session_document, session_path};
 use omgui_surfaces::Origin;
@@ -9,10 +6,8 @@ use sha2::{Digest, Sha256};
 
 const EDGE: u32 = 640;
 static RENDERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-/// Session documents preview without the hub, so they bring their own fonts.
 static FONTS: LazyLock<Fonts> = LazyLock::new(Fonts::system);
 
-/// Held by the blocking render itself, so a slow render keeps its slot until it ends.
 async fn render_permit() -> tokio::sync::SemaphorePermit<'static> {
     RENDERS.acquire().await.expect("preview semaphore stays open")
 }
@@ -46,7 +41,6 @@ async fn snapshot_file(path: PathBuf, bytes: Vec<u8>) -> Result<(SnapshotFile, V
     blocking(move || Ok((SnapshotFile { path, digest: Sha256::digest(&bytes).into() }, bytes))).await
 }
 
-/// The workspace's hub if something already started it.
 async fn running(data_dir: String) -> Result<Option<Arc<Surfaces>>> {
     let lease = Lease::acquire(data_dir).await?;
     let cell = WORKSPACES.locked().get(lease.data_dir()).cloned();
@@ -86,9 +80,6 @@ impl Surfaces {
                 preview_page(paper.pages.as_ref(), &fonts, EDGE).map_err(surface_error("Preview the page"))
             }).await?
         } else {
-            // Prefer the picture the tile already shows. A third-party MCP surface without
-            // one gets no thumbnail: capturing it would call that server's tool just because
-            // a card scrolled into view.
             let viewer = self.viewers.locked().get(&opened.info.uri).cloned();
             let shown = match viewer {
                 Some(viewer) => blocking(move || viewer.encoded().map_err(surface_error("Read the picture"))).await?,
@@ -127,8 +118,6 @@ impl Surfaces {
 pub(crate) async fn surfaces_preview(data_dir: String, session: String, kind: String, value: String) -> Result<Option<SurfacePreview>> {
     validate_session_id(&session)?;
     let surfaces = running(data_dir.clone()).await?;
-    // A file this session already shows may live outside its folder (an agent opened
-    // it by absolute path). Matching the open surface reads no file.
     let shown = surfaces.as_ref().filter(|_| kind == "file" && Path::new(&value).is_absolute())
         .and_then(|surfaces| surfaces.visible_file(Path::new(&value), &session));
     let opened = match (kind.as_str(), &surfaces) {
@@ -163,14 +152,10 @@ pub(crate) async fn surfaces_preview(data_dir: String, session: String, kind: St
     Ok(surfaces.capture(&opened).await.ok())
 }
 
-/// A click rechecks ownership, path and contents. Never hand the dialog-only file
-/// opener a string from Markdown, or put a transcript path on the file watcher.
 #[napi]
 pub(crate) async fn surfaces_open_session_file(data_dir: String, session: String, target: String) -> Result<String> {
     let missing = || invalid("This file is unavailable in the session folder");
     let surfaces = surfaces(data_dir.clone()).await?;
-    // A file the agent opened by absolute path outside the session folder is already
-    // shown to this session; focusing it reads nothing.
     if Path::new(&target).is_absolute() && let Some(opened) = surfaces.visible_file(Path::new(&target), &session) {
         return surfaces.entry_json(&opened);
     }
@@ -180,8 +165,6 @@ pub(crate) async fn surfaces_open_session_file(data_dir: String, session: String
     if let Some(opened) = surfaces.visible_file(&path, &session) { return surfaces.entry_json(&opened); }
     let (file, bytes) = snapshot_file(path, bytes).await?;
     if let Some(opened) = surfaces.visible_snapshot(&file, &session) { return surfaces.entry_json(&opened); }
-    // The file changed since this session opened it: replace its older copies instead
-    // of collecting one tab per version.
     let stale: Vec<SurfaceUri> = surfaces.snapshots.locked().iter()
         .filter(|(uri, f)| f.path == file.path
             && surfaces.hub.opened(uri).is_some_and(|opened| opened.owner.as_deref() == Some(session.as_str())))
@@ -191,7 +174,6 @@ pub(crate) async fn surfaces_open_session_file(data_dir: String, session: String
     let opened = surfaces.hub.open_document_bytes(name, bytes, Some(session.clone())).await.map_err(surface_error("Open the document"))?;
     let entry = surfaces.opened_entry(opened.clone(), Some(&session))?;
     surfaces.snapshots.locked().insert(opened.info.uri, file);
-    // An older copy the user already closed needs no second close.
     for uri in stale {
         let _ = surfaces.hub.close(&uri).await;
     }

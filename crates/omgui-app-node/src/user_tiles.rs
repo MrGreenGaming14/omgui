@@ -53,8 +53,6 @@ pub(crate) async fn preview(source: String, session_read: bool) -> Result<String
     blocking(move || {
         let tile = compile(&source, session_read).map_err(|error| operation_error("Compile user tile preview", error))?;
         let initial = init(&tile, None)?;
-        // The draft may declare access, but preview has no workspace, grants,
-        // events, subscriptions or persistence.
         let node = tile.view(&initial, &Ctx::default()).map_err(|error| operation_error("Render user tile preview", error))?;
         serialize_view(&node)
     }).await
@@ -67,7 +65,6 @@ pub(crate) async fn run(data_dir: String, instance: String, session: Option<Stri
     }
     let event = event.as_deref().map(parse_event).transpose()?;
     let lease = Lease::acquire(data_dir).await?;
-    // A workspace transaction orders instance updates and keeps the grant/profile check current through rendering.
     lease.user_tiles(move |lease, _| run_locked(lease, &instance, session.as_deref(), event.as_ref(), expected.as_deref())).await
 }
 
@@ -102,7 +99,6 @@ fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Optio
     let def = &loaded.definition;
     let readable_session = session.filter(|_| def.session_read && def.granted);
     if event.is_some() && readable_session.is_some() {
-        // Scope-rendered controls could echo selected-session data back into the local branch.
         return Err(Error::new(Status::InvalidArg, "User tiles with an approved selected session are read-only"));
     }
     let tile = compile(&def.source, def.session_read).map_err(|error| operation_error("Compile user tile", error))?;
@@ -121,8 +117,6 @@ fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Optio
         }
         previous => {
             dirty = true;
-            // A new script receives only the instance's explicitly persisted
-            // local state through init, never the old transient view state.
             let mut resume = previous.and_then(|saved| saved.resume);
             let current = init(&tile, resume.as_ref().map(|resume| &resume.value))?;
             if let Some(resume) = &mut resume {
@@ -132,7 +126,6 @@ fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Optio
         }
     };
 
-    // Only the local branch can write state. It sees renderer-originated actions and no session context.
     let mut ctx = Ctx { instance: instance.to_owned(), ..Ctx::default() };
     if let Some(event) = event {
         let update = tile.update(&local.current, event, &ctx).map_err(|error| operation_error("Update user tile", error))?;
@@ -146,8 +139,6 @@ fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Optio
         dirty = true;
     }
 
-    // The subscribed branch is rebuilt from the selected session on each render. Its state and
-    // effects are never persisted or passed back into the local branch, even if the script attempts to save them.
     let scoped = if let Some(session) = readable_session {
         subscribed_state(lease, &tile, &local.current, session, &mut ctx)?
     } else {
@@ -167,8 +158,6 @@ fn init(tile: &Tile, saved: Option<&Value>) -> Result<Value> {
 }
 
 fn subscribed_state(lease: &Lease, tile: &Tile, local: &Value, session: &str, ctx: &mut Ctx) -> Result<Option<Value>> {
-    // The selected ID is usable for subscription selection only after approval. View context is
-    // populated below only for an actual subscription and a found session.
     let subscription_ctx = Ctx { session: Some(session.to_owned()), ..ctx.clone() };
     let subscriptions = tile.subscriptions(local, &subscription_ctx)
         .map_err(|error| operation_error("Subscribe user tile", error))?;
@@ -216,7 +205,6 @@ fn messages(dom: &Dom) -> Vec<Message<'_>> {
     let mut messages: Vec<_> = dom.root().into_iter().flat_map(|root| root.children.iter().rev())
         .filter_map(|id| dom.get(*id))
         .flat_map(|node| {
-            // Text messages are children of the session or its turns, not of tools or decisions.
             let children = if node.kind == ElementKind::Turn { node.children.as_slice() } else { &[] };
             std::iter::once(node).chain(children.iter().rev().filter_map(|id| dom.get(*id)))
         })

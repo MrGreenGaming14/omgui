@@ -1,8 +1,5 @@
 import type {SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
 
-// omp's RPC exits before returning structured model data in this case. Other
-// catalog failures (and other adapters' deferred catalogs) don't prove that a
-// launch will fail.
 export function missingOmpDefault(harness: string | null, catalogError?: string | null) {
   return harness === 'omp' && /\bno default model selected\b/i.test(catalogError ?? '');
 }
@@ -30,9 +27,6 @@ export interface OmpDraftReadiness {
   needsModel: boolean;
 }
 
-// A draft can start only after a successful full catalog read (models and
-// roles) and with an effective default, model or role available. Manual
-// choices never substitute for a rejected or unavailable catalog.
 export function ompDraftReadiness(harness: string | null, state: SessionControlState | undefined,
   choices: SessionLaunchChoices | undefined, loading: boolean, catalogFailed: boolean): OmpDraftReadiness {
   if (harness !== 'omp' || !state) return {ready: false, needsModel: false};

@@ -21,7 +21,6 @@ pub(super) struct TurnPolicy {
 }
 
 impl Application {
-    /// Override the home folder and one-shot client used by rules, the advisor and compaction.
     pub fn configure_session_services(&self, home: PathBuf, summarizers: Summarizers) {
         *self.0.session_services.locked() = Some((home, summarizers));
     }
@@ -130,13 +129,10 @@ impl Application {
     }
 }
 
-/// Whether the prompt is an exact slash command the live harness advertises; such a prompt must
-/// reach the harness verbatim instead of gaining a rules or advisor prefix.
 fn native_command(dom: &Dom, text: &str) -> bool {
     let Some(name) = text.trim_start().strip_prefix('/').and_then(|text| text.split_whitespace().next()) else { return false; };
     let Some(protocol) = dom.root().and_then(|root| root.str_attr(attr::HARNESS)) else { return false; };
     if protocol == omgui_harness::acp::HARNESS || protocol == omgui_harness::antigravity::HARNESS {
-        // ACP advertises exact command names, without aliases.
         return omgui_harness::acp::latest_commands(dom)
             .is_some_and(|list| list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)));
     }
@@ -206,8 +202,6 @@ mod tests {
                 assert!(!native(text), "{harness} {text}");
             }
 
-            // A pending rules update stays off an advertised native command but prefixes any other
-            // slash text, exactly as `before_turn` does for a live session.
             let mut hooks = TurnHooks::default();
             let mut send = |text: &str| {
                 let mut text = text.to_owned();

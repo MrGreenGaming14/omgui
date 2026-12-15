@@ -65,21 +65,12 @@ pub enum Probe {
     Handshake,
 }
 
-/// Per-launch safeguards for a harness that shares account state with other clients, such as Antigravity's
-/// `agy-run` wrapper. Only the adapter that is built with a guard consults it, so other harnesses are unaffected.
 #[async_trait]
 pub trait LaunchGuard: Send + Sync + 'static {
-    /// A guard for one child. The adapter keeps the prototype, so per-launch state (whether this child
-    /// reached setup, whether its startup failure was already handled) never leaks into the next launch.
     fn child(&self) -> Arc<dyn LaunchGuard>;
-    /// Refuse or delay this launch; called before the harness process is spawned.
     async fn before_launch(&self) -> Result<()>;
-    /// Setup finished. Later stderr belongs to the session and must not write account state.
     fn started(&self) {}
-    /// A JSON-RPC error response from the harness. This, not ordinary output, carries account and rate signals.
     fn rpc_error(&self, _error: &RpcError) {}
-    /// The process exited. Only a guard that never saw `started` may read `stderr` here; a session's
-    /// shutdown must not rescan old output.
     fn closed(&self, _status: Option<std::process::ExitStatus>, _stderr: &str) {}
 }
 
@@ -101,9 +92,7 @@ pub struct Dialect<M: 'static> {
     pub import: Option<fn(&Path, &dyn PatchSink) -> Result<()>>,
     pub export: Option<fn(&Dom, &Path) -> Result<()>>,
     pub probe: Probe,
-    /// Access ceilings the harness can enforce for a delegated child; empty means it can't be a delegation target.
     pub delegation_access: &'static [AccessLevel],
-    /// Files a delegated launch must show the user first; see `Adapter::launch_review`.
     pub launch_review: fn(&Path) -> Result<Vec<LaunchReviewFile>>,
 }
 
@@ -117,8 +106,6 @@ struct Shared<M: 'static> {
     guard: Option<Arc<dyn LaunchGuard>>,
 }
 
-// A late mapper update must not reopen a disconnected session. Only wake
-// idle/closed waiters on transitions, not on every streamed token.
 pub(crate) fn publish(state: &watch::Sender<SessionState>, next: SessionState) {
     state.send_if_modified(|current| {
         if *current == SessionState::Closed || *current == next { return false; }
@@ -304,7 +291,6 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
         let requested = selection.model.clone();
         let applied = self.run(Cmd::SetModel(selection)).await?;
-        // A dialect that resolves the request (a name to its id) answers with the value it applied.
         self.set_root(attr::MODEL, applied.as_str().map_or(requested, str::to_owned))
     }
 
@@ -380,7 +366,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
         Self { dialect, program: program.into(), args: Vec::new(), missing: None, learned: Mutex::default(), guard: None }
     }
 
-    /// Attach the safeguards consulted for every session launch (not for availability probes).
     pub fn with_guard(mut self, guard: Arc<dyn LaunchGuard>) -> Self {
         self.guard = Some(guard);
         self
@@ -393,8 +378,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
         }
         let mut cmd = super::proc::session_command(config, &self.program);
         cmd.args(&self.args);
-        // Availability and sign-in probes don't take a turn, so they skip admission and attach no guard at
-        // all: a probe must never read or write the shared STOP, cooldown or runs.log.
         let guard = match (&self.guard, start) {
             (Some(prototype), start) if !matches!(start, Start::Probe) => Some(prototype.child()),
             _ => None,
@@ -402,7 +385,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
         if let Some(guard) = &guard {
             guard.before_launch().await?;
         }
-        // Do not check startup files before an admission wait.
         (dialect.launch)(&mut cmd, config, start)?;
         let mut mapper = match start {
             Start::Resume(dom) | Start::Fork(dom) => (dialect.resume_mapper)(dom, config)?,
@@ -431,8 +413,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
 
     async fn session(&self, config: SessionConfig, start: Start<'_>, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let harness = self.dialect.harness;
-        // No engine dialect implements the sandbox-only launch that keeps a worker's harness
-        // away from host tools and settings.
         refuse_sandbox_launch(harness, &config)?;
         if matches!(start, Start::Resume(_) | Start::Fork(_)) && start.native().is_none() {
             return fail(Errc::Corrupt, format!("the {harness} session has no native session id"));

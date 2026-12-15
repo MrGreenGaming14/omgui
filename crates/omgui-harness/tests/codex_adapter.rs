@@ -243,7 +243,6 @@ async fn reopen_requires_fresh_confirmation_for_the_right_thread() {
     for (method, wrong_id) in [("thread/resume", "other"), ("thread/fork", "source")] {
         let mut report = full.clone();
         report["thread"] = json!({"id":wrong_id});
-        // A rejected open has no session handle to await before starting the next process.
         let bin = tempfile::tempdir().unwrap();
         let fake = FakeProcess::install(bin.path(), &scripted_open(method, report, "")).unwrap();
         let adapter = CodexAdapter::new("local").with_executable(fake.executable());
@@ -300,7 +299,6 @@ async fn codex_refuses_unqualified_delegated_launches_before_spawn() {
     }
 }
 
-// Use separate processes rather than changing HOME while other tests run.
 #[cfg(target_os = "linux")]
 fn isolated_codex_home(test: &str) -> Option<std::path::PathBuf> {
     const HOME: &str = "OMGUI_CODEX_ADAPTER_TEST_HOME";
@@ -479,7 +477,6 @@ async fn delegated_codex_read_only_refuses_escalated_commands() {
     session.shutdown().await.unwrap();
 }
 
-// Windows reads child pipes on blocking threads, which stop paused time from auto-advancing.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_silent_codex_times_out_during_startup() {

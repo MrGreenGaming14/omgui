@@ -18,7 +18,6 @@ pub struct RfbServer {
 }
 
 impl RfbServer {
-    /// The surface a VNC address would open, without changing its stored credentials.
     pub fn uri(&self, address: &str) -> Result<SurfaceUri> {
         let address = address.trim();
         let (host, port) = address.rsplit_once(':').unwrap_or_default();

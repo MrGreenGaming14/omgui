@@ -1,5 +1,3 @@
-//! The broker answers connection-scoped requests, including when no client is
-//! attached. Only command-owned applyEdit is relayed and awaits a peer reply.
 use std::collections::{BTreeMap, VecDeque};
 
 use omgui_util::error::{Errc, Result, fail};
@@ -21,8 +19,6 @@ impl Replay {
     }
 
     fn publish(&mut self, generation: Option<i64>, message: Value) {
-        // Leave space for the other replay frames in a new peer's 64-slot
-        // queue. Server-side diagnostic pulls remain available for every file.
         const RECENT: usize = 32;
         self.diagnostics.retain(|(_, old)| old["params"]["uri"] != message["params"]["uri"]);
         if self.diagnostics.len() == RECENT { self.diagnostics.pop_front(); }
@@ -47,8 +43,6 @@ impl Replay {
             },
             Some("end") => if let Some(index) = index {
                 let begin = self.active.swap_remove(index);
-                // Warm OMP clients use a real begin/end pair to arm their
-                // project-load quiet timer. Never invent a cold-start end.
                 if self.active.is_empty() { self.completed = Some((begin, message.clone())); }
             },
             _ => {}
@@ -169,8 +163,6 @@ impl State {
             | "workspace/codeAction/refresh" | "workspace/inlineValue/refresh" | "workspace/foldingRange/refresh"
             | "workspace/diagnostic/refresh" => {
                 if method.starts_with("client/") { self.replay.registration(method, params); }
-                // The daemon owns the actual file watcher. OMP still tracks
-                // dynamic providers. Acknowledge once, ignoring per-peer acks.
                 message["id"] = Value::from(self.id());
                 self.broadcast(&message);
                 Value::Null

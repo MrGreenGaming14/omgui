@@ -1,5 +1,3 @@
-//! Desktop-only file capabilities for the Git diff snapshot; never exposed over renderer IPC.
-
 use napi::{Error, Result};
 use napi_derive::napi;
 
@@ -68,8 +66,6 @@ pub struct DiffProjectEntry {
     pub link: bool,
 }
 
-// Windows handles have no /proc path. Open each source relative to the pinned root
-// and use that same read-only handle, including when copying to another volume.
 #[cfg(windows)]
 #[napi]
 impl DiffProjectRoot {
@@ -135,7 +131,6 @@ pub fn open_diff_project_root(root: String) -> Result<DiffProjectRoot> {
 pub fn link_diff_project_file(fd: i32, target: String) -> Result<bool> {
     #[cfg(target_os = "linux")]
     {
-        // Link the already-confined open inode, not its now-racy worktree name.
         match linkat(CWD, format!("/proc/self/fd/{fd}"), CWD, target, AtFlags::SYMLINK_FOLLOW) {
             Ok(()) => Ok(true),
             Err(rustix::io::Errno::XDEV | rustix::io::Errno::PERM | rustix::io::Errno::OPNOTSUPP) => Ok(false),

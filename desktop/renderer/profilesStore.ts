@@ -6,11 +6,8 @@ export type ProfilesState = {snapshot?: ProfilesSnapshot; error?: string; loadin
 export interface ProfilesStore {
   subscribe(listener: () => void): () => void;
   getState(): ProfilesState;
-  /** Rereads the active profile; a reply older than the latest write is dropped. */
   refresh(): Promise<void>;
-  /** Admit the whole operation, including any outgoing layout save, before its first IPC. */
   edit<T>(work: () => Promise<T>, expectedSlug?: string): Promise<T>;
-  /** Publishes the snapshot a profile edit returned. */
   set(snapshot: ProfilesSnapshot): void;
 }
 
@@ -65,7 +62,6 @@ export function createProfilesStore(read: () => Promise<ProfilesSnapshot>): Prof
 
 let shared: ProfilesStore | undefined;
 
-/** The renderer's one profile snapshot, shared by the Profiles and Buttons tiles and the button bars. */
 export function profilesStore(): ProfilesStore {
   return shared ??= createProfilesStore(() => window.omgui.profilesSnapshot());
 }
@@ -79,13 +75,11 @@ export function profileError(cause: unknown) {
   return cause instanceof Error && cause.message ? cause.message : String(cause);
 }
 
-/** Edits exclude each other across views, but feedback belongs to the initiating editor. */
 export function useProfileEditor() {
   const state = useProfiles();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
 
-  // The workbench restarts this effect each time it shows the tile.
   useEffect(() => {
     void profilesStore().refresh();
   }, []);

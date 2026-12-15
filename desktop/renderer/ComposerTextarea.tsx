@@ -64,7 +64,6 @@ function highlight(text: string) {
   }
   if (!parts) return null;
   parts.push(text.slice(plainStart));
-  // A textarea reserves a line for its caret after the last newline.
   if (text.endsWith('\n')) parts.push('\u200b');
   return parts;
 }
@@ -91,8 +90,6 @@ export function ComposerTextarea({ref, value, onScroll, onCompositionStart, onCo
     const mirror = mirrorRef.current;
     if (!input || !mirror) return;
     const parent = mirror.parentElement!;
-    // The content box also changes when a native scrollbar appears. Measure
-    // after layout, not after each edit to the text painted in the mirror.
     const resize = new ResizeObserver(() => {
       const top = input.offsetTop + input.clientTop;
       const left = input.offsetLeft + input.clientLeft;
@@ -110,7 +107,6 @@ export function ComposerTextarea({ref, value, onScroll, onCompositionStart, onCo
   return <VStack gap={0} className="composer-keyword-field" data-highlights={hasHighlights || undefined}>
     {parts && <Text as="p" type="inherit" display="block" ref={mirrorRef}
       className="composer-keyword-mirror" aria-hidden="true" inert>{parts}</Text>}
-    {/* Keep native selection, composition and image insertion/undo in one editor. */}
     <textarea {...props} ref={ref} value={value}
       onScroll={event => {
         syncScroll(event.currentTarget, mirrorRef.current);

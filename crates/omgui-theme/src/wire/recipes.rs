@@ -11,7 +11,6 @@ use crate::{Interaction, Paint, StyleKey, StyleSpec, StyleState, TokenSet, hex_s
 pub struct Recipes(BTreeMap<String, Recipe>);
 
 impl Recipes {
-    /// Look up a semantic part (e.g. `button.primary`) without serializing a snapshot.
     pub fn style(&self, part: &str, state: Interaction) -> Option<&BTreeMap<&'static str, String>> {
         let recipe = self.0.get(part)?;
         let mask = state.selected as usize | if state.disabled {
@@ -22,7 +21,6 @@ impl Recipes {
         Some(&recipe.faces[recipe.states[mask] as usize])
     }
 
-    /// Use when a host cannot paint the theme's background decoration.
     pub fn solid_background(&self) -> Option<&str> {
         self.0.get("container.ground")?.solid_bg.as_deref()
     }
@@ -33,12 +31,10 @@ impl Recipes {
 struct Recipe {
     states: [u8; 18],
     faces: Vec<BTreeMap<&'static str, String>>,
-    // The renderer may reject a ground asset. In that case keep the solid surface.
     #[serde(skip_serializing_if = "Option::is_none")]
     solid_bg: Option<String>,
 }
 
-// Wire v1: the four independent enabled flags, plus disabled with/without selection.
 fn interaction(mask: usize) -> Interaction {
     Interaction {
         selected: mask & 1 != 0,
@@ -49,8 +45,6 @@ fn interaction(mask: usize) -> Interaction {
     }
 }
 
-/// Stop at the winning field even if it was built in. A theme name is display
-/// text, never a reliable way to decide whether the theme authored a field.
 pub(super) fn origin<'a>(set: &TokenSet, declared: &'a Values, key: StyleKey, state: Interaction, field: &str) -> Option<&'a str> {
     if declared.is_empty() { return None; }
     let (slot, state) = set.interaction_slots(key, state).find(|&(slot, state)| {
@@ -78,7 +72,6 @@ pub(super) fn resolve(set: &TokenSet, declared: &Values) -> Recipes {
         let states = std::array::from_fn(|mask| {
             let state = interaction(mask);
             let mut spec = if mask == 0 { base } else { set.spec_with(key, state) };
-            // State changes must not reflow the control.
             spec.padding_x = base.padding_x;
             spec.padding_y = base.padding_y;
             if bare {

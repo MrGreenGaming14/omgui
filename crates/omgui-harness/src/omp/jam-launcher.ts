@@ -1,4 +1,3 @@
-// Loaded explicitly by OMGUI into the owning stock OMP RPC process.
 import { dlopen, ptr } from "bun:ffi";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
@@ -81,12 +80,10 @@ function openLane(fd: number): Lane {
 		fcntl: { args: ["i32", "i32", "i32"], returns: "i32" },
 		syscall: { args: ["i64", "i32", "ptr", "ptr", "u64"], returns: "i64" },
 	});
-	// Linux F_SETFD / FD_CLOEXEC: do not pass the side channel to any subprocess.
 	if (libc.symbols.fcntl(fd, 2, 1) !== 0) {
 		libc.close();
 		throw new Error("Could not set close-on-exec on the Jam launcher socket");
 	}
-	// Linux __NR_openat2 (x64 and arm64), O_PATH|O_CLOEXEC; NO_XDEV|NO_SYMLINKS|BENEATH.
 	const how = new BigUint64Array([0o12000000n, 0n, 0x0dn]);
 	const openAt = (directory: number, name: string) => Number(
 		libc.symbols.syscall(437, directory, ptr(Buffer.from(`${name}\0`)), ptr(how), how.byteLength),
@@ -119,8 +116,6 @@ function workspace(openAt: OpenAt, cwd: string) {
 				|| (isInside(privatePath) && (path === privatePath || path.startsWith(`${privatePath}/`)))) {
 				return text("Expected a relative workspace path outside hidden or credential storage.", true);
 			}
-			// Open without following links (including proc magic links or mounted paths). Inspect the
-			// pinned inode before opening it for I/O so devices and FIFOs are never activated.
 			const pinned = openAt(directory, path);
 			if (pinned < 0) return text("No accessible regular file at that workspace path.", true);
 			try {
@@ -246,8 +241,6 @@ async function serve(fd: number, root: ExtensionContext, pi: ExtensionAPI, lane:
 				task: prompt,
 				modelOverride: pattern,
 				callerSelectedModel: model !== undefined,
-				// The host-supplied selector (or current root model) is the sole route. Do not
-				// pass a parent-model fallback. Credentials stay inside OMP's model registry.
 				perCallModelGrants: { settings, agentName: "OMGUI Jam worker", parentModelPattern: pattern },
 				...thinking,
 				modelRegistry: root.modelRegistry,
@@ -367,8 +360,7 @@ export default function launcher(pi: ExtensionAPI) {
 		lane = openLane(fd);
 	} catch (error) {
 		pi.logger.warn("OMGUI Jam launcher unavailable", { error: String(error) });
-		// If fd 3 isn't our socket (e.g. a manually set marker), leave it alone.
-		try { if (fstatSync(fd).isSocket()) closeSync(fd); } catch { /* Already closed. */ }
+		try { if (fstatSync(fd).isSocket()) closeSync(fd); } catch {  }
 		return;
 	}
 	const transport = lane;

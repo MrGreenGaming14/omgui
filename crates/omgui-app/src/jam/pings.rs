@@ -79,7 +79,6 @@ pub(super) fn release(app: &mut Runtime, id: &SessionId) -> Effects {
         }
         let queue = &mut app.state.jam.pings;
         let pending = queue.pending.remove(member).expect("pending pings");
-        // Keep newer pings queued until we know whether this batch needs to go back in front.
         queue.steering.insert(id.clone());
         return sessions::steer_notice(id.clone(), pending.prompt(), move |app, id, rejected| {
             let queue = &mut app.state.jam.pings;

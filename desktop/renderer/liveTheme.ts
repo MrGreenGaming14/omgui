@@ -33,8 +33,6 @@ function onVisibilityChange() {
   if (!document.hidden) wake();
 }
 
-/** Detached tiles are React portals owned by this renderer; never grant their
- * about:blank documents a preload bridge. Paint them from the same snapshot. */
 export function attachTheme(root: HTMLElement) {
   roots.add(root);
   if (painted) applyTheme(painted, root);
@@ -63,12 +61,10 @@ export function attachTheme(root: HTMLElement) {
   };
 }
 
-/** Repaints after another view changed the active theme, e.g. a profile switch. */
 export function refreshTheme() {
   void store.refresh(true);
 }
 
-/** The active theme ID for button scripts, or an empty string before the first snapshot. */
 export function activeThemeId(): string {
   return store.getSnapshot().snapshot?.active ?? '';
 }

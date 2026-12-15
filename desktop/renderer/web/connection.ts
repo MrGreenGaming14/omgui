@@ -24,7 +24,6 @@ export function createStore<T>(value: T) {
   };
 }
 
-/** The subset of EventSource the connection uses. */
 export interface WebEvents {
   readonly readyState: number;
   addEventListener(type: string, listener: (event: MessageEvent<string>) => void): void;
@@ -34,24 +33,18 @@ export interface WebEvents {
 export interface WebEnv {
   fetch(url: string, init: RequestInit): Promise<Response>;
   events(url: string): WebEvents;
-  /** Wall-clock milliseconds; keeps advancing while a phone sleeps, unlike suspended timers. */
   now(): number;
-  /** Runs `run` after `ms`; returns a cancel function. */
   setTimer(run: () => void, ms: number): () => void;
   visible(): boolean;
   online(): boolean;
   workspaceChanged(): void;
 }
 
-// The host sends `heartbeat` on every /events stream every 10 seconds.
 export const HEARTBEAT_GRACE_MS = 30_000;
-/** After a wake or network change, a live stream must deliver an event within this window. */
 export const WAKE_PROBE_MS = 12_000;
 export const RETRY_BASE_MS = 1_000;
 export const RETRY_MAX_MS = 30_000;
-/** Failed status checks shown as checking/reconnecting before the page reports offline. */
 export const QUIET_FAILURES = 3;
-/** focus, pageshow and visibilitychange arrive together; one status check covers them. */
 export const WAKE_DEDUPE_MS = 1_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const RPC_TIMEOUT_MS = 60_000;
@@ -68,7 +61,6 @@ export function createWebConnection(env: WebEnv) {
   let source: WebEvents | undefined;
   let generation = 0;
   let checking: Promise<void> | undefined;
-  /** Whether the current stream has delivered an event. */
   let opened = false;
   let lastEvent = 0;
   let deadline = 0;
@@ -89,7 +81,6 @@ export function createWebConnection(env: WebEnv) {
     return {...message, revision};
   }
 
-  /** Drops the stream and every pending timer; returns the new generation. */
   function stop() {
     source?.close();
     source = undefined;
@@ -128,19 +119,13 @@ export function createWebConnection(env: WebEnv) {
     retryLater();
   }
 
-  /** The current stream died or went silent: replace it, keeping the mounted workspace. */
   function lost() {
     stop();
     if (connection.get().phase === 'connected') update({phase: 'reconnecting'});
-    // A replacement that never answered counts as a failed attempt, so it backs off.
     if (opened) void revalidate();
     else failedAttempt();
   }
 
-  /**
-   * Checks a stream that may have died while the page slept or the network changed.
-   * A healthy stream stays open; it only has to prove itself with its next heartbeat.
-   */
   function probe(now: number) {
     if (!source) return;
     if (source.readyState === CLOSED || now - lastEvent >= HEARTBEAT_GRACE_MS) lost();
@@ -162,7 +147,6 @@ export function createWebConnection(env: WebEnv) {
     try {
       response = await env.fetch('/rpc', {method: 'POST', headers: json, body: encodeWire([channel, args]), signal: AbortSignal.timeout(timeout)});
     } catch (error) {
-      // The request may have run on the host; never resend it. Only check the stream.
       probe(env.now());
       throw error;
     }
@@ -194,10 +178,8 @@ export function createWebConnection(env: WebEnv) {
       }
       checking = undefined;
       if (run !== generation) return;
-      // Failures reset only once the new stream answers, so a stream that keeps failing backs off.
       if (state === 'approved') listen();
       else if (state === 'pending') {
-        // Resume the request this browser already holds; only ask for its code when it is unknown.
         if (connection.get().code === undefined) void pair();
         else {
           update({phase: 'pending'});
@@ -271,7 +253,6 @@ export function createWebConnection(env: WebEnv) {
       const message = ordered(JSON.parse(event.data), offset);
       for (const listener of sessionChanges) listener(message);
     });
-    // EventSource would retry on its own without re-checking access; take over instead.
     events.addEventListener('error', () => {
       if (current()) lost();
     });
@@ -283,17 +264,14 @@ export function createWebConnection(env: WebEnv) {
     rpc,
     revalidate,
     pair,
-    /** Manual Try again: check now and restart the backoff. */
     retry() {
       failures = 0;
       return revalidate();
     },
-    /** The page became visible, was restored or focused. */
     wake() {
       const now = env.now();
       if (env.visible() && (source || now - lastAttempt >= WAKE_DEDUPE_MS)) recover(now);
     },
-    /** The device went online/offline or changed network. */
     network() {
       if (source || env.online()) recover(env.now());
     },
@@ -315,7 +293,6 @@ const web = createWebConnection({
 
 export const {connection, sessionChanges, rpc, revalidate, pair, retry} = web;
 
-/** Connects the web app and keeps it connected across sleep, wake and network changes. */
 export function startWebConnection(): () => void {
   const wake = () => web.wake();
   const network = () => web.network();

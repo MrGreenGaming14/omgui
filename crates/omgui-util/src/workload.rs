@@ -73,7 +73,6 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
-    /// Largest active memory charge (cgroup usage or Windows private commit).
     pub fn largest_workload(&self) -> Option<&Group> {
         self.groups.iter().filter(|group| group.usage.tasks > 0 && group.usage.memory > 0)
             .max_by_key(|group| (group.usage.memory, std::cmp::Reverse(group.id)))
@@ -95,20 +94,17 @@ pub fn snapshot() -> Snapshot { platform::snapshot() }
 
 pub fn task_budget() -> Option<TaskBudget> { platform::task_budget() }
 
-/// Linux OMP extensions can observe the same admission decision as the host.
 #[cfg(target_os = "linux")]
 pub fn launch_marker() -> Option<std::path::PathBuf> {
     platform::budget::marker()
 }
 
-/// Check without reserving so the pool can evict an idle server before retrying.
 pub fn analyzer_admission() -> io::Result<()> {
     #[cfg(any(windows, target_os = "linux"))]
     platform::analyzer_admission()?;
     Ok(())
 }
 
-/// Keep the startup allocation until the private daemon exits, including failed handshakes.
 pub struct AnalyzerReservation {
     #[cfg(target_os = "linux")]
     _reservation: platform::Reservation,
@@ -128,7 +124,6 @@ pub fn track_analyzer(mut command: tokio::process::Command) -> io::Result<(Track
     }
 }
 
-/// Highest observed simultaneous process RSS per workload; no commands, paths or PIDs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemorySample {

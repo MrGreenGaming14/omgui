@@ -25,8 +25,6 @@ export function ComposerGlow({state, voice}: Props) {
     const doc = canvas.ownerDocument;
     const win = doc.defaultView!;
     const motion = win.matchMedia('(prefers-reduced-motion: reduce)');
-    // Only voice needs a main-thread audio analyser. Text streaming must
-    // never be the clock for the working or waiting animation.
     const voicePaint = active === 'voice' ? painter(canvas, active, settings.glow, voice, win) : null;
     let visible = false;
     const refresh = () => {

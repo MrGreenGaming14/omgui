@@ -19,8 +19,6 @@ const standalone = matchMedia('(display-mode: standalone)');
 function MountedWorkspace() {
   const mobile = useMobileWeb();
   useLayoutEffect(() => {
-    // Safari keeps the layout viewport behind the keyboard. Follow only the
-    // unzoomed visual viewport; pinch zoom must still pan the full workspace.
     const view = window.visualViewport;
     if (!mobile || !view) return;
     const style = document.documentElement.style;

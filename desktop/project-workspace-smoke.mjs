@@ -103,7 +103,7 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
   const recordedStarts = async () => (await protocolFrames(root)).filter(frame => frame.method === 'thread/start').map(frame => frame.params.cwd);
 
   if (!restart) {
-    window.setContentSize(720, 800); // Projects must also be reachable in the compact workspace.
+    window.setContentSize(720, 800);
     await expectPage(contents, 'first-run working folder guidance', ({visible}) =>
       [...document.querySelectorAll('[aria-label="Session context"]')].some(context => visible(context) && /choose.*folder/i.test(context.innerText)));
     await focusButtonByKeyboard(contents, 'Projects');
@@ -117,8 +117,6 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
       nextFolder = {title: 'Choose a project folder', folder};
       await clickButton(contents, 'Choose…', 'projectDialog');
       await clickButton(contents, 'Create project', 'projectDialog');
-      // The detail header gains a folder row once its overview loads, moving
-      // New chat. Wait for the loaded view and activate the focused control.
       await expectPage(contents, `the loaded ${name} project overview`, ({projectDialog}, cwd) =>
         projectDialog?.querySelector('[aria-label^="Project "]')?.innerText.includes(cwd), folder);
       await focusButtonByKeyboard(contents, 'New chat', 'projectDialog');
@@ -172,7 +170,6 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     await expectPage(contents, 'no parent repository fallback', ({paneFor}) =>
       paneFor('diff')?.innerText.includes('not a Git repository'));
     await rename(saved, metadata);
-    // Commit fixture changes outside the app, then refresh the same open tile.
     const git = (...args) => execFileSync('git', args, {cwd: stationFolder,
       env: {...process.env, GIT_CONFIG_NOSYSTEM: '1'}});
     git('add', changed.station, 'loose file.txt');
@@ -217,8 +214,6 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     return;
   }
 
-  // Start from the other checkout after a real application restart, with the
-  // old project path absent and its registry still present.
   await selectChat(station, beta);
   await rowAction('Project', alpha, `New session in project: ${alpha}`);
   await expectContext(original);

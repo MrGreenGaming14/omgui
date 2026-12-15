@@ -1,7 +1,3 @@
-//! Browse, preview and search one project folder without leaving it: no links are followed, no
-//! other filesystem is entered and only regular files are opened. Results are the JSON the desktop
-//! renders. On macOS the work runs in the Seatbelt-confined `omgui-files` helper (see `helper`).
-
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::collections::{BinaryHeap, VecDeque};
 use std::fs::File;
@@ -20,8 +16,6 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
-// Linux's and Windows' Root also confine the Git diff snapshot in the addon. On macOS it stays
-// private: only the sandboxed helper reads through it.
 #[cfg(any(target_os = "linux", windows))]
 pub use platform::Root;
 #[cfg(target_os = "macos")]
@@ -34,7 +28,6 @@ pub mod sandbox;
 #[cfg(target_os = "macos")]
 pub use helper::{inspect, search};
 
-/// Larger files are reported as too large rather than previewed.
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 1024;
 const MAX_SCANNED: usize = 4096;
@@ -46,14 +39,11 @@ const MAX_SEARCH_SCANNED: usize = 8192;
 const MAX_SEARCH_DIRECTORIES: usize = 256;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const MAX_SEARCH_DEPTH: usize = 16;
-/// Searches return at most this many paths.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub const MAX_SEARCH_RESULTS: usize = 64;
 
-/// The response for a project folder that can't be opened, for both listings and searches.
 pub const UNAVAILABLE: &str = r#"{"status":"unavailable"}"#;
 
-// Deserialize lets the macOS client accept only a well-formed reply of the kind it asked for.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 enum ProjectFiles {
@@ -101,7 +91,6 @@ struct Listing {
 }
 
 impl Listing {
-    /// Return false when no further entries should be inspected.
     fn visit(&mut self, remaining: &mut usize) -> bool {
         if *remaining == 0 || self.scanned == MAX_SCANNED || self.entries.len() == MAX_ENTRIES {
             self.truncated = true;
@@ -133,14 +122,12 @@ fn valid_segment(name: &str) -> bool {
         && !name.chars().any(|ch| matches!(ch, '/' | '\\' | ':') || ch.is_control())
 }
 
-/// Whether `segments` name a project-relative folder, or a file when `read` is set.
 fn valid_path(segments: &[String], read: bool) -> bool {
     (!read || !segments.is_empty()) && segments.len() <= 64
         && segments.iter().all(|name| valid_segment(name))
         && segments.iter().map(|name| name.len() + 1).sum::<usize>() <= MAX_PATH_BYTES
 }
 
-/// Whether `query` is a search query rather than an absolute path, traversal or stream name.
 fn valid_search_query(query: &str) -> bool {
     query.len() <= MAX_SEARCH_QUERY_BYTES
         && !query.starts_with('/')
@@ -170,7 +157,6 @@ fn read_text(file: File) -> io::Result<ProjectFiles> {
     }
 }
 
-/// Lists a folder of the project (`read` unset) or previews one of its files, in this process.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn inspect_root(root: &Root, segments: &[String], read: bool) -> String {
     let result = if read {
@@ -186,8 +172,6 @@ pub(crate) fn inspect_root(root: &Root, segments: &[String], read: bool) -> Stri
     to_json(&result)
 }
 
-/// Lists a folder of the project at `root` (`read` unset) or previews one of its files.
-/// `None` if `segments` aren't a project-relative path.
 #[cfg(any(target_os = "linux", windows))]
 pub fn inspect(root: &Path, segments: &[String], read: bool) -> Option<String> {
     valid_path(segments, read).then(|| {
@@ -200,7 +184,6 @@ pub fn inspect(_: &Path, segments: &[String], read: bool) -> Option<String> {
     valid_path(segments, read).then(|| UNAVAILABLE.to_owned())
 }
 
-/// Ranks the project's files whose relative path matches `query`, in this process.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn search_root(root: &Root, query: &str) -> String {
     let query = query.to_lowercase();
@@ -307,8 +290,6 @@ pub(crate) fn search_root(root: &Root, query: &str) -> String {
     })
 }
 
-/// Ranks the files of the project at `root` whose relative path matches `query`.
-/// `None` if `query` isn't a search query.
 #[cfg(any(target_os = "linux", windows))]
 pub fn search(root: &Path, query: &str) -> Option<String> {
     valid_search_query(query).then(|| {

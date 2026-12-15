@@ -1,5 +1,3 @@
-//! Native plugin actions: what OMGUI can run, how it is planned, and how it is verified afterwards.
-
 use super::{Action, ActionKind, Capability, Installed, Outcome, Plugin, Preview};
 use std::path::{Component, Path};
 use std::time::Duration;
@@ -39,7 +37,6 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
     };
     #[cfg(feature = "acp")]
     if harness == agy::ID { return agy::capabilities(plugin) }
-    // Codex has no scopes, no update command and no way to turn a plugin on or off.
     if harness == "codex" {
         return codex_capabilities(plugin, installed, enabled);
     }
@@ -102,7 +99,6 @@ fn handoff(kind: ActionKind, command: String) -> Capability {
     Capability::Handoff(kind, format!("Run `{command}` in a terminal, then Refresh."))
 }
 
-/// Codex installs into `$CODEX_HOME` only, cannot update a plugin, and cannot turn one on or off.
 fn codex_capabilities(plugin: &Plugin, installed: bool, enabled: Option<bool>) -> Vec<Capability> {
     if installed {
         return vec![
@@ -120,12 +116,10 @@ fn codex_capabilities(plugin: &Plugin, installed: bool, enabled: Option<bool>) -
     vec![handoff(ActionKind::Install, format!("codex plugin add {}", plugin.id))]
 }
 
-/// The on/off action a user would reach for, so its refusal is the relevant one.
 fn codex_toggle(enabled: Option<bool>) -> ActionKind {
     if enabled == Some(false) { ActionKind::Enable } else { ActionKind::Disable }
 }
 
-/// `name@marketplace`, the id omp's plugin commands take.
 fn plugin_id(raw: &str) -> Result<String, String> {
     let valid = |part: &str| !part.is_empty() && !part.starts_with('-')
         && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
@@ -135,7 +129,6 @@ fn plugin_id(raw: &str) -> Result<String, String> {
     }
 }
 
-/// The omp command word for a lifecycle action.
 fn verb(kind: ActionKind) -> &'static str {
     match kind {
         ActionKind::Install => "install",
@@ -147,7 +140,6 @@ fn verb(kind: ActionKind) -> &'static str {
     }
 }
 
-/// How a plugin entry reads in omp's own list, for a failure summary.
 #[cfg(feature = "omp")]
 fn observed(entry: Option<&serde_json::Value>) -> &'static str {
     match entry {
@@ -157,7 +149,6 @@ fn observed(entry: Option<&serde_json::Value>) -> &'static str {
     }
 }
 
-/// The Claude Code command word for a lifecycle action.
 fn claude_verb(kind: ActionKind) -> &'static str {
     match kind {
         ActionKind::Install => "install",
@@ -169,7 +160,6 @@ fn claude_verb(kind: ActionKind) -> &'static str {
     }
 }
 
-/// The settings file Claude Code writes `enabledPlugins` into for a scope.
 fn claude_settings(scope: &str, cwd: &Path) -> String {
     match scope {
         "project" => format!(
@@ -328,7 +318,6 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                         format!("Adds `[plugins.\"{id}\"] enabled = true` to Codex's config.toml through the Codex CLI."),
                         "omp, Claude Code and other harnesses are not changed.".into(),
                     ],
-                    // The row's authPolicy is not part of an Action, so the sign-in hint stays a possibility.
                     vec![TRUSTED.into(), CODEX_SIGN_IN.into()],
                 ),
                 _ => ("remove", vec![format!("Uninstalls {id} from Codex and removes its local cache.")], Vec::new()),
@@ -353,7 +342,6 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
     }
 }
 
-/// Name-based native commands must still refer to the installation shown at preview.
 pub fn preview_with_row(action: Action, program: &Path, cwd: &Path, row: Option<Plugin>) -> Result<Preview, String> {
     #[cfg(feature = "opencode")]
     if action.harness == crate::opencode::HARNESS { return super::opencode::preview(action, program, cwd, row, TRUSTED) }
@@ -375,7 +363,6 @@ fn profile() -> String {
     if profile.is_empty() || profile == "default" { "default".into() } else { profile.into() }
 }
 
-/// The one argv word omp receives: owner/repo, an https or git URL, or a relative directory.
 fn marketplace_source(raw: &str, cwd: &Path) -> Result<String, String> {
     let source = raw.trim();
     if source.is_empty() {
@@ -387,7 +374,6 @@ fn marketplace_source(raw: &str, cwd: &Path) -> Result<String, String> {
     if source.starts_with('-') {
         return Err("A marketplace source cannot start with `-`.".into());
     }
-    // omp may be a `.cmd` shim, so the source passes through cmd.exe: refuse anything it would interpret.
     if let Some(bad) = source.chars().find(|character| matches!(character, '"' | '%' | '&' | '|' | '<' | '>' | '^' | '!')) {
         return Err(format!("The marketplace source contains `{bad}`, which a Windows command shell would interpret."));
     }
@@ -432,7 +418,6 @@ fn local_dir(path: &Path, shown: &str) -> Result<String, String> {
     super::proven_dir(path).map(|path| path.to_string_lossy().into_owned()).ok_or_else(|| format!("No directory at {shown}."))
 }
 
-/// `https://host[:port][/path]`: a plain hostname (letters, digits, dots, hyphens) and an optional real port.
 fn valid_url(rest: &str) -> bool {
     if rest.chars().any(char::is_whitespace) {
         return false;
@@ -539,8 +524,6 @@ impl Preview {
         }
     }
 
-    /// Run `plugin list --json` with the action's program, cwd and environment.
-    /// A partial list must never be interpreted as proof of absence.
     async fn list_output(&self) -> Result<String, String> {
         let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
         let executed = execute(self.program(), &args, self.cwd(), LIST_TIMEOUT).await;
@@ -577,8 +560,6 @@ impl Outcome {
         self
     }
 
-    /// Keep command evidence even on failure. A successful exit permits the
-    /// post-action check; only that check can report a verified change.
     async fn execute_action(&mut self, preview: &Preview) -> Result<(String, Option<serde_json::Value>), String> {
         let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
         let truncated = executed.truncated();
@@ -592,13 +573,11 @@ impl Outcome {
         if executed.timed_out {
             return Err(format!("{name} did not finish within 120 s; its process tree was stopped."));
         }
-        // omp verifies against its registry or list, not the command's stdout.
         if executed.stdout_truncated && self.action.harness != "omp" {
             return Err(format!("{name}'s output exceeded 1 MiB and was truncated; its result cannot be trusted."));
         }
         let id = &self.action.target;
         let kind = self.action.kind;
-        // Claude's structured refusal takes precedence over a nonzero exit.
         #[cfg(feature = "claude")]
         let result = if self.action.harness == "claude" {
             let result = last_result(&self.stdout)?;
@@ -628,8 +607,6 @@ impl Outcome {
     }
 }
 
-/// Scope and preconditions are manager-specific. Once checked, installation
-/// identity and the evidence for a version change have the same meaning.
 #[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
 fn verified(
     kind: ActionKind, before: Option<&serde_json::Value>, after: Option<&serde_json::Value>,
@@ -648,7 +625,6 @@ fn verified(
     }
 }
 
-/// Runs one Codex lifecycle command and accepts it only when `codex plugin list --json` shows the change.
 #[cfg(feature = "codex")]
 async fn run_codex(preview: Preview) -> Outcome {
     let mut outcome = outcome_of(&preview);
@@ -692,7 +668,6 @@ async fn verify_codex(preview: &Preview, outcome: &mut Outcome) -> Result<String
     })
 }
 
-/// Codex's plugin list run with the action's program, cwd and environment.
 #[cfg(feature = "codex")]
 async fn codex_list(preview: &Preview) -> Result<serde_json::Value, String> {
     let stdout = preview.list_output().await?;
@@ -703,7 +678,6 @@ async fn codex_list(preview: &Preview) -> Result<serde_json::Value, String> {
     }
 }
 
-/// The installed row for `id` in Codex's list; a row Codex reports as not installed is absent.
 #[cfg(feature = "codex")]
 fn codex_row<'a>(list: &'a serde_json::Value, id: &str) -> Result<Option<&'a serde_json::Value>, String> {
     let mut matches = super::codex_installed_rows(list)?.iter()
@@ -715,7 +689,6 @@ fn codex_row<'a>(list: &'a serde_json::Value, id: &str) -> Result<Option<&'a ser
     Ok(Some(first))
 }
 
-/// Only a row Codex marks `installed: true` counts as installed.
 #[cfg(feature = "codex")]
 fn codex_row_installed(row: &serde_json::Value) -> bool {
     row.get("installed").and_then(serde_json::Value::as_bool) == Some(true)
@@ -738,7 +711,6 @@ async fn verify_marketplace(
     }
 }
 
-/// Runs one lifecycle command and accepts it only when `omp plugin list --json` shows the change.
 #[cfg(feature = "omp")]
 async fn verify_scoped(preview: &Preview, outcome: &mut Outcome) -> Result<String, String> {
     let action = preview.action();
@@ -753,8 +725,6 @@ async fn verify_scoped(preview: &Preview, outcome: &mut Outcome) -> Result<Strin
     if other_scopes(&before, id, scope) != other_scopes(&after, id, scope) {
         return Err(format!("omp reported success but {id} at the other scope changed unexpectedly."));
     }
-    // A missing enabled flag means enabled in omp. An unchanged flag is
-    // not evidence that a requested toggle took effect.
     let toggle = match kind {
         ActionKind::Enable | ActionKind::Disable => before_target.zip(target).and_then(|(old, new)| {
             let was = enabled(old) != Some(false);
@@ -791,7 +761,6 @@ async fn verify_scoped(preview: &Preview, outcome: &mut Outcome) -> Result<Strin
     })
 }
 
-/// omp's own view of its plugins, run with the action's program, cwd and environment.
 #[cfg(feature = "omp")]
 async fn plugin_list(preview: &Preview) -> Result<serde_json::Value, String> {
     let stdout = preview.list_output().await?;
@@ -803,7 +772,6 @@ async fn plugin_list(preview: &Preview) -> Result<serde_json::Value, String> {
     Ok(list)
 }
 
-/// The shape omp prints: `{npm: [...], marketplace: [{id, scope, entries: [...]}]}`.
 #[cfg(feature = "omp")]
 fn recognized_list(list: &serde_json::Value) -> bool {
     list.get("marketplace").and_then(serde_json::Value::as_array).is_some_and(|items| {
@@ -831,7 +799,6 @@ fn entry_scope<'a>(item: &'a serde_json::Value, entry: &'a serde_json::Value) ->
     entry.get("scope").and_then(serde_json::Value::as_str).or_else(|| item_scope(item))
 }
 
-/// The installed entry for `id` at exactly `scope`; more than one is ambiguous, not a lookup.
 #[cfg(feature = "omp")]
 fn entry<'a>(list: &'a serde_json::Value, id: &str, scope: &str) -> Result<Option<&'a serde_json::Value>, String> {
     let mut matches = marketplace_items(list)
@@ -844,7 +811,6 @@ fn entry<'a>(list: &'a serde_json::Value, id: &str, scope: &str) -> Result<Optio
     Ok(Some(first))
 }
 
-/// Every entry for `id` at any other scope, compared before and after the action.
 #[cfg(feature = "omp")]
 fn other_scopes<'a>(list: &'a serde_json::Value, id: &str, scope: &str) -> Vec<&'a serde_json::Value> {
     let mut result = Vec::new();
@@ -859,7 +825,6 @@ fn enabled(entry: &serde_json::Value) -> Option<bool> {
     entry.get("enabled").and_then(serde_json::Value::as_bool)
 }
 
-/// Runs one Claude Code lifecycle command and accepts it only when the JSON result, settings and `claude plugin list --json` agree.
 #[cfg(feature = "claude")]
 async fn run_claude(preview: Preview, config: Option<&Path>) -> Outcome {
     let mut outcome = outcome_of(&preview);
@@ -944,7 +909,6 @@ async fn verify_claude(preview: &Preview, config: Option<&Path>, outcome: &mut O
     })
 }
 
-/// Claude Code's plugin list run with the action's program, cwd and environment.
 #[cfg(feature = "claude")]
 async fn claude_list(preview: &Preview) -> Result<serde_json::Value, String> {
     let stdout = preview.list_output().await?;
@@ -959,7 +923,6 @@ async fn claude_list(preview: &Preview) -> Result<serde_json::Value, String> {
     Ok(list)
 }
 
-/// A list row OMGUI can trust: builtins aside, a known scope, a boolean enabled flag and a project path where required.
 #[cfg(feature = "claude")]
 fn claude_list_row(entry: &serde_json::Value) -> bool {
     let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else { return false };
@@ -979,7 +942,6 @@ fn claude_list_row(entry: &serde_json::Value) -> bool {
     true
 }
 
-/// The last line Claude Code printed that starts a JSON result; a malformed one is a failure, not an absence.
 #[cfg(feature = "claude")]
 fn last_result(stdout: &str) -> Result<Option<serde_json::Value>, String> {
     let Some(line) = stdout.lines().rev().map(str::trim).find(|line| line.starts_with('{')) else {
@@ -988,7 +950,6 @@ fn last_result(stdout: &str) -> Result<Option<serde_json::Value>, String> {
     serde_json::from_str(line).map(Some).map_err(|err| format!("Claude Code's result line is unreadable JSON: {err}"))
 }
 
-/// Whether an entry is the `id` at `scope` for the (already canonical) workspace.
 #[cfg(feature = "claude")]
 fn claude_is_match(entry: &serde_json::Value, id: &str, scope: &str, cwd: &Path) -> bool {
     entry.get("id").and_then(serde_json::Value::as_str) == Some(id)
@@ -1003,7 +964,6 @@ fn claude_project(entry: &serde_json::Value, cwd: &Path) -> bool {
     omgui_util::fs::canonicalize(project).unwrap_or_else(|_| project.to_owned()) == cwd
 }
 
-/// The installed entry for `id` at exactly `scope`; more than one is ambiguous, not a lookup.
 #[cfg(feature = "claude")]
 fn claude_entry<'a>(list: &'a serde_json::Value, id: &str, scope: &str, cwd: &Path) -> Result<Option<&'a serde_json::Value>, String> {
     let cwd = omgui_util::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
@@ -1015,7 +975,6 @@ fn claude_entry<'a>(list: &'a serde_json::Value, id: &str, scope: &str, cwd: &Pa
     Ok(Some(first))
 }
 
-/// The install-owned fields of a list row; `enabled`/`projectEnabled` merge scopes and are not per-copy state.
 #[cfg(feature = "claude")]
 fn install_owned(entry: &serde_json::Value) -> String {
     const FIELDS: [&str; 7] = ["id", "scope", "version", "installPath", "installedAt", "lastUpdated", "projectPath"];
@@ -1027,7 +986,6 @@ fn install_owned(entry: &serde_json::Value) -> String {
     fields.join("\u{1f}")
 }
 
-/// Every entry for `id` outside the verified scope, compared before and after as an order-independent multiset.
 #[cfg(feature = "claude")]
 fn claude_other_scopes(list: &serde_json::Value, id: &str, scope: &str, cwd: &Path) -> Vec<String> {
     let cwd = omgui_util::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
@@ -1038,7 +996,6 @@ fn claude_other_scopes(list: &serde_json::Value, id: &str, scope: &str, cwd: &Pa
     rows
 }
 
-/// The other scopes' `enabledPlugins[id]` values, compared before and after the action.
 #[cfg(feature = "claude")]
 fn claude_other_settings(scope: &str, cwd: &Path, config: Option<&Path>, id: &str) -> Vec<(&'static str, Option<bool>)> {
     ["user", "project", "local"]
@@ -1052,7 +1009,6 @@ fn first_line(stderr: &str) -> String {
     stderr.lines().map(str::trim).find(|line| !line.is_empty()).map_or_else(String::new, |line| format!(" {line}"))
 }
 
-/// omp prints its refusals on stdout, so a failed verification quotes whichever stream spoke.
 #[cfg(feature = "omp")]
 fn first_output(stdout: &str, stderr: &str) -> String {
     let line = first_line(stdout);
@@ -1130,7 +1086,6 @@ async fn wait_child(child: &mut Child) -> std::io::Result<std::process::ExitStat
 async fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        // SAFETY: `spawn_child` made the child the leader of its own process group, so the group is ours to kill.
         unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL); }
     }
     let _ = child.start_kill();
@@ -1189,14 +1144,12 @@ async fn execute_native(program: &Path, args: &[String], cwd: &Path, timeout: Du
     }
 }
 
-/// The bytes one pipe produced, whether more followed, and any read failure.
 struct Captured {
     text: String,
     truncated: bool,
     error: Option<String>,
 }
 
-/// Keeps the first [`OUTPUT_LIMIT`] bytes but keeps reading, so the child never blocks on a full pipe.
 async fn drain(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Captured {
     use tokio::io::AsyncReadExt;
     let Some(mut pipe) = pipe else { return Captured { text: String::new(), truncated: false, error: None } };

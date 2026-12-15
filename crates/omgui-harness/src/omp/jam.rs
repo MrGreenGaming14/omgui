@@ -1,5 +1,3 @@
-//! The in-process launcher has its own inherited connection. Neither commands
-//! nor worker tool authority are routed through OMP's session RPC stream.
 use super::rpc::host_tool_result;
 use crate::kit::rpc;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
@@ -34,8 +32,6 @@ pub(super) fn inherit(command: &mut Command, extension: &Path) -> io::Result<Uni
     let (parent, child) = std::os::unix::net::UnixStream::pair()?;
     parent.set_nonblocking(true)?;
     let parent = UnixStream::from_std(parent)?;
-    // The pair starts close-on-exec. Only the OMP child gets its end (FD 3),
-    // and the command owns the original until spawn returns, including errors.
     unsafe {
         command.pre_exec(move || {
             let fd = child.as_raw_fd();
@@ -178,8 +174,6 @@ fn enqueue(id: &str, op: Operation, bindings: &mut Bindings) -> Result<(Frame, S
                     name: &tool.name, description: &tool.description, parameters: &tool.input_schema, load_mode: "essential",
                 }).collect(),
             })?;
-            // A worker can call a tool before acknowledging start. Install the
-            // immutable binding before making the request visible on the wire.
             let attempt_id = slot.key().clone();
             slot.insert(Some(tools));
             (frame, attempt_id, "start_jam_worker")
@@ -215,8 +209,6 @@ async fn serve(mut read: BufReader<OwnedReadHalf>, mut write: OwnedWriteHalf, mu
                         }
                         let result = rpc::v1_result(&frame).and_then(rpc::decode::<NativeWorkerStatus>);
                         let unknown = result.as_ref().err().is_some_and(|err| err.code() == Some(UNKNOWN_ATTEMPT));
-                        // Keep the attempt identifier reserved, but revoke tools as
-                        // soon as the terminal response arrives, before another call.
                         if (unknown || result.as_ref().is_ok_and(|status| status.state != NativeWorkerState::Running)
                             || request.command == "start_jam_worker" && matches!(result, Err(rpc::RpcError::Command { .. })))
                             && let Some(binding) = bindings.get_mut(&request.attempt_id)
@@ -292,7 +284,6 @@ fn tool_call(mut frame: Value, bindings: &Bindings) -> std::result::Result<impl 
     let ctx = CallCtx { session_id: attempt_id.into(), harness: Some(super::HARNESS.into()), ..Default::default() };
     let args = frame.as_object_mut().and_then(|frame| frame.remove("arguments")).filter(Value::is_object)
         .ok_or("missing jam worker tool arguments object")?;
-    // Do not start a callback until the caller has reserved an in-flight slot.
     let run = tool.run.clone();
     Ok(async move { run(ctx, args).await })
 }
@@ -326,7 +317,6 @@ impl io::Write for Frame {
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
-// Persist partial reads across select! branches, and never buffer more than MAX_FRAME.
 async fn read_frame(read: &mut BufReader<OwnedReadHalf>, line: &mut Vec<u8>) -> io::Result<Value> {
     loop {
         let available = read.fill_buf().await?;

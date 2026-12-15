@@ -1,5 +1,3 @@
-//! Saved agent graphs: the data model (fixed by the contract), TOML loading and load-time checks.
-
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_settings::app::{JAM_MAX_DEPTH, JamSettings};
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
@@ -16,26 +14,20 @@ pub enum ArgReq {
     Optional,
 }
 
-/// One graph file after parsing. Field names follow the TOML keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
     pub name: String,
     pub description: String,
-    /// Where it was loaded from; error messages and the run view show it.
     pub path: PathBuf,
-    /// Top-level `args`, or `[interface] args` when the graph has an interface.
     pub args: BTreeMap<String, ArgReq>,
-    /// Nodes running at the same time in this run (or instance). `None` = no own limit.
     pub concurrency: Option<u32>,
     pub interface: Option<Interface>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
 }
 
-/// File extension of a jam folder's graphs: `<name>/<name>.jam`, TOML inside.
 pub const JAM_EXT: &str = "jam";
 
-/// Where a saved graph keeps its node positions: `layout.json` in a jam folder, `<name>.layout.json` next to a `.toml`.
 pub fn layout_path(config: &Path) -> PathBuf {
     if config.extension().is_some_and(|ext| ext == JAM_EXT) {
         config.with_file_name("layout.json")
@@ -44,7 +36,6 @@ pub fn layout_path(config: &Path) -> PathBuf {
     }
 }
 
-/// Set (or, when blank, remove) a node's `description` in a saved graph, keeping the rest of the file as written.
 pub fn set_description(config: &Path, node: &str, text: &str) -> Result<(), String> {
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", config.display());
     let source = std::fs::read_to_string(config).map_err(|e| at(&e))?;
@@ -62,7 +53,6 @@ pub fn set_description(config: &Path, node: &str, text: &str) -> Result<(), Stri
 }
 
 impl Graph {
-    /// The jam folder this graph was loaded from, for its scripts, agents and sibling graphs.
     pub fn folder(&self) -> Option<&Path> {
         folder_at(&self.path)
     }
@@ -72,7 +62,6 @@ fn folder_at(path: &Path) -> Option<&Path> {
     path.parent().filter(|_| path.extension().is_some_and(|ext| ext == JAM_EXT))
 }
 
-/// A definition local to the owning graph's bundle, before project/user fallback.
 pub fn bundled_agent(folder: &Path, name: &str) -> Option<omgui_settings::models::agents::AgentDefinition> {
     if !valid_name(name) { return None; }
     let text = std::fs::read_to_string(folder.join("agents").join(format!("{name}.md"))).ok()?;
@@ -82,9 +71,7 @@ pub fn bundled_agent(folder: &Path, name: &str) -> Option<omgui_settings::models
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Interface {
     pub args: BTreeMap<String, ArgReq>,
-    /// Output ports: the outcomes a run of this graph can finish with.
     pub outcomes: Vec<String>,
-    /// Description of the optional output item list.
     pub items: Option<String>,
 }
 
@@ -92,15 +79,10 @@ pub struct Interface {
 pub struct Node {
     pub id: String,
     pub kind: NodeKind,
-    /// Outcomes this node may report through `jam_done` (agent) or finish with (graph instance).
     pub outcomes: Vec<String>,
-    /// `"<node>.items"`: start one worker (or instance) per item of that node's items.
     pub for_each: Option<String>,
-    /// Wait until every listed node has finished.
     pub after: Vec<String>,
-    /// Agent node: the private channel its workers share. Graph node: the channel the child's `#main` maps to.
     pub channel: Option<String>,
-    /// What the node is for, written by whoever designs the graph; shown when the node is selected.
     #[serde(default)]
     pub description: Option<String>,
 }
@@ -109,7 +91,6 @@ pub struct Node {
 pub enum NodeKind {
     Agent(AgentNode),
     Program(ProgramNode),
-    /// `graph = "name"`: an instance of another graph; `args` values are templates.
     Graph { graph: String, args: BTreeMap<String, String> },
 }
 
@@ -123,32 +104,23 @@ pub enum Execution {
 }
 
 impl Execution {
-    // The graph parser defaults new source to Auto. Serde reads the graph snapshot in a run record.
     pub(crate) fn legacy() -> Self { Self::Session }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentNode {
-    /// Agent definition name from `.omp/agents` (project) or the user agent dir. `None` = no definition.
     pub agent: Option<String>,
-    /// Prompt template: `{{args.x}}`, `{{item}}`, `{{<node>.summary}}`, `{{<node>.items}}`.
     pub prompt: String,
-    /// Only "omp" is accepted today (delegation targets); `None` = omp.
     pub harness: Option<String>,
-    /// Auto chooses native execution only when it can honor this node's requirements.
     #[serde(default = "Execution::legacy")]
     pub execution: Execution,
-    /// The worker must not depend on the lifetime of the lead's process.
     #[serde(default)]
     pub independent: bool,
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    /// "read-only" (default), "ask", "edits", or "full", capped at launch by the board and lead.
     pub access: Option<String>,
-    /// "shared" (default) or "worktree".
     pub isolation: Option<String>,
-    /// Existing checkout of the lead's repository to start in; a template, relative to the lead's directory.
     #[serde(default)]
     pub cwd: Option<String>,
 }
@@ -161,7 +133,6 @@ pub struct ProgramNode {
     pub timeout_ms: Option<u64>,
 }
 
-/// Literal commands newly added or changed in this graph, in declaration order.
 pub fn changed_literal_programs<'a>(old: Option<&'a Graph>, new: &'a Graph) -> impl Iterator<Item = &'a ProgramNode> {
     new.nodes.iter().filter_map(move |node| {
         let NodeKind::Program(program) = &node.kind else { return None };
@@ -181,19 +152,15 @@ pub struct Edge {
     pub from: String,
     pub on: String,
     pub to: String,
-    /// Required on an edge that closes a loop: the most times `to` may be entered through it.
     pub max_visits: Option<u32>,
 }
 
-/// A graph and every graph it instantiates, checked together. New loads use resolved file paths as keys.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Loaded {
     pub root: PathBuf,
     pub graphs: BTreeMap<PathBuf, Graph>,
-    /// Resolved targets by caller key and instance node id. Older records used declared names as keys.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) targets: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
-    /// Bound top-level args (required ones checked present).
     pub args: BTreeMap<String, String>,
 }
 
@@ -211,7 +178,6 @@ impl Loaded {
 
     pub(crate) fn retain_graph(&mut self, previous: &Self, key: &Path) {
         if self.graphs.contains_key(key) { return; }
-        // An older record may have dropped the definition of a closed scope during an edit.
         let Some(graph) = previous.graphs.get(key) else { return };
         for node in &graph.nodes {
             if let Some(target) = previous.instance_key(key, node) {
@@ -225,11 +191,9 @@ impl Loaded {
     }
 }
 
-/// A load or check failure, pointing at the file and line it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadError {
     pub file: PathBuf,
-    /// 1-based; 0 when the problem has no location (e.g. a missing file).
     pub line: usize,
     pub message: String,
     pub node: Option<String>,
@@ -257,20 +221,13 @@ impl std::fmt::Display for LoadError {
     }
 }
 
-/// Where graphs and agent definitions are looked up.
 #[derive(Clone, Debug)]
 pub struct Roots {
-    /// The project graph directory, searched first.
     pub project: Option<PathBuf>,
-    /// Additional graph directories, searched in order after the project.
     pub extra: Vec<PathBuf>,
-    /// `<data>/jams`, searched last.
     pub global: PathBuf,
-    /// Names of the agent definitions that exist (enabled `.md` files), for the unknown-agent check.
     pub agents: Vec<String>,
-    /// Known omp role names; `None` skips the unknown-role check.
     pub roles: Option<Vec<String>>,
-    /// Deepest permitted graph instance, with the top-level graph at depth 1.
     pub max_depth: usize,
 }
 
@@ -313,7 +270,6 @@ pub fn list_configs(roots: &Roots) -> Vec<ConfigInfo> {
             let file = if path.is_dir() { folder_file(dir, &name) } else { path };
             file.is_file().then_some((name, file))
         }).collect();
-        // A folder wins over a `.toml` of the same name, as in `find`.
         found.sort_by_key(|(name, file)| (name.clone(), file.extension().is_none_or(|ext| ext != JAM_EXT)));
         for (name, path) in found {
             configs.entry(name.clone()).or_insert_with(|| {
@@ -328,7 +284,6 @@ pub fn list_configs(roots: &Roots) -> Vec<ConfigInfo> {
     configs.into_values().collect()
 }
 
-/// Find a graph by name in search order: `<dir>/<name>/<name>.jam`, then `<dir>/<name>.toml`.
 pub fn find(name: &str, roots: &Roots) -> Option<PathBuf> {
     find_with_source(name, roots, None)
 }
@@ -345,14 +300,12 @@ pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', ':', '\0'])
 }
 
-/// Parse a graph and check references that can be resolved within this file.
 pub fn parse(path: &Path, text: &str) -> Result<Graph, Vec<LoadError>> {
     let mut errors = Vec::new();
     let parsed = parse_file(path, text, None, &mut errors).map_err(|error| vec![error])?;
     if errors.is_empty() { Ok(parsed.graph) } else { Err(errors) }
 }
 
-/// Load a graph and resolve its referenced graphs and agent names.
 pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
     let file = find(name, roots).ok_or_else(|| {
         let path = if valid_name(name) { roots.global.join(format!("{name}.toml")) } else { roots.global.clone() };
@@ -366,17 +319,14 @@ pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result
 
 const SESSION_GRAPH_PATH: &str = "session graph";
 
-/// Load a session's TOML source, resolving child graphs through the normal search path.
 pub fn load_source(text: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
     load_source_at(text, Path::new(SESSION_GRAPH_PATH), roots, args)
 }
 
-/// [`load_source`] for an edit of a graph loaded from `path`, so a jam folder keeps its scripts, agents and siblings.
 pub fn load_source_at(text: &str, path: &Path, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
     load_source_with(text, path, roots, Some(args))
 }
 
-/// Validate an editable graph at its intended location, without requiring runtime argument values.
 pub fn check_source_at(text: &str, path: &Path, roots: &Roots) -> Result<(), Vec<LoadError>> {
     load_source_with(text, path, roots, None).map(drop)
 }
@@ -384,7 +334,6 @@ pub fn check_source_at(text: &str, path: &Path, roots: &Roots) -> Result<(), Vec
 fn load_source_with(
     text: &str, path: &Path, roots: &Roots, args: Option<BTreeMap<String, String>>,
 ) -> Result<Loaded, Vec<LoadError>> {
-    // The saved source, not whatever now occupies its path, owns the graph.
     let key = path.parent().zip(path.file_name())
         .and_then(|(dir, name)| omgui_util::fs::canonicalize(dir).ok().map(|dir| dir.join(name)))
         .unwrap_or_else(|| path.to_owned());
@@ -393,7 +342,6 @@ fn load_source_with(
     loader.finish(key, root, args)
 }
 
-/// Serialize the file format, not the run-record representation of the model.
 pub fn to_toml(graph: &Graph) -> String {
     #[derive(Serialize)]
     struct File<'a> {
@@ -453,7 +401,6 @@ pub fn to_toml(graph: &Graph) -> String {
     }).expect("graph consists of TOML-serializable fields")
 }
 
-/// Place nodes by longest forward path, preserving declaration order within each layer.
 pub fn layout(graph: &Graph) -> BTreeMap<String, (f32, f32)> {
     let ids: HashMap<_, _> = graph.nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect();
     let mut links = vec![Vec::new(); graph.nodes.len()];
@@ -471,7 +418,6 @@ pub fn layout(graph: &Graph) -> BTreeMap<String, (f32, f32)> {
     for (from, to, _) in edges.clone().filter(|&(_, _, bounded)| !bounded) {
         add(&mut links, from, to);
     }
-    // Only bounded edges can close a cycle in a checked graph. Keep bounded forward edges.
     let mut seen = vec![false; links.len()];
     let mut stack = Vec::new();
     for (from, to, _) in edges.filter(|&(_, _, bounded)| bounded) {
@@ -502,7 +448,6 @@ pub fn layout(graph: &Graph) -> BTreeMap<String, (f32, f32)> {
     }).collect()
 }
 
-/// Parse a `jammin <graph> key=value…` command with single- or double-quoted words.
 pub fn parse_invocation(text: &str) -> Option<(String, BTreeMap<String, String>)> {
     let text = text.trim_start().strip_prefix("jammin")?;
     if !text.starts_with(char::is_whitespace) { return None; }
@@ -928,7 +873,6 @@ fn check_template(
 }
 
 fn check_cycles(graph: &Graph, links: &[Vec<Link>], source: &Source<'_>, errors: &mut Vec<LoadError>) {
-    // Removing bounded edges must leave a DAG, including implicit prerequisites.
     enum Mark { New, Visiting(usize), Done }
     let mut marks: Vec<_> = links.iter().map(|_| Mark::New).collect();
     let mut stack: Vec<(usize, usize, Option<Link>)> = Vec::new();
@@ -1024,7 +968,6 @@ impl Loader<'_> {
         let path = &file.graph.path;
         let folder = folder_at(path);
         let mut instance_edges = HashMap::<&str, Vec<(usize, &Edge)>>::new();
-        // First visits validate links; revisits only check longer inclusion paths.
         if first && file.graph.nodes.iter().any(|node| matches!(node.kind, NodeKind::Graph { .. })) {
             for (i, edge) in file.graph.edges.iter().enumerate() {
                 instance_edges.entry(&edge.from).or_default().push((file.edges[i], edge));

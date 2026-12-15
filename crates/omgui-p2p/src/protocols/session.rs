@@ -129,7 +129,6 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
             event = events.recv() => match event {
                 Some(Event::Patch(patch)) if !access.live_grants(&key, now_ms()).is_empty() => {
                     let mut visible = projection.accept(&patch, &allows)?;
-                    // Send one bounded frame per projected patch. Only the last one advances the peer's base sequence.
                     let last = visible.pop();
                     for projected in visible {
                         send(&mut tx, Body::Update(WireUpdate { source_seq: patch.seq, patch: Some((&projected).into()), more: true })).await?;
@@ -196,7 +195,6 @@ pub(crate) async fn list(node: &Node, peer: NodeId) -> Result<Vec<RemoteSession>
     }).collect())
 }
 
-// Live views keep only the replica. A fork journals its freshly authorized seed, never later updates.
 struct ReplicaLog(Option<Arc<Journal>>);
 
 impl Persist for ReplicaLog {

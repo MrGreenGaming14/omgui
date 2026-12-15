@@ -80,8 +80,6 @@ export function registerSessionActivity(
   handle(sessionActivityRequests.harnessesSetDefault, async (_window, id) =>
     parseHarnessesOverview(await native.harnessesSetDefault(dataDir, id)));
 
-  // The program runs as soon as it is saved (version probe), so only a file the user picked in a
-  // native dialog is accepted.
   handle(sessionActivityRequests.harnessesChooseExecutable, async (window, id) => {
     const executable = await chooseExecutable(window, id);
     if (executable === null) return parseHarnessesOverview(await native.harnessesOverview(dataDir));

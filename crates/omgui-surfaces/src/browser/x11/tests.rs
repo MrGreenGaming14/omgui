@@ -121,7 +121,6 @@ mod video {
         }).await.unwrap();
         publish(2, true);
         let mut returning = video.frames().unwrap();
-        // A VM can publish a dirty rectangle before the requested snapshot.
         publish(3, false);
         publish(4, true);
         let fresh = timeout(LIMIT, returning.recv()).await.unwrap().unwrap();

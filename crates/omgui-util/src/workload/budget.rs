@@ -1,4 +1,3 @@
-//! Charge growth against remaining RAM, not the RAM that was free when the desktop started.
 use super::{CGROUP, Groups, MANAGER, Manager, Owner, field, number};
 use crate::{LockExt, workload::{PressureState, PressureStatus, pressure_status}};
 use std::{fs, io, os::unix::{fs::FileExt, io::AsRawFd}, path::{Path, PathBuf}, process::Command, sync::{Arc, Mutex, LazyLock}, time::Duration};
@@ -25,7 +24,6 @@ impl Room {
     }
 
     fn new(total: u64, available: u64) -> Self {
-        // MemAvailable already includes reclaimable cache. Never add inactive_file a second time.
         Self { total, free: available.saturating_sub(total / 10) }
     }
 
@@ -63,16 +61,12 @@ impl Room {
     }
 }
 
-// Don't permanently hold launches just because a build left cold file cache
-// behind. This credit applies only to cgroup charge, never to MemAvailable.
 fn working_set(root: &Path, current: u64) -> u64 {
     let inactive = fs::read_to_string(root.join("memory.stat")).map_or(0, |stat| field(&stat, "inactive_file"));
     current.saturating_sub(inactive)
 }
 
 impl Manager {
-    // A tighter externally imposed limit must not be undone by the sampler. Do not
-    // lower memory.max on a populated group: the write itself can trigger an OOM.
     fn adapt(&self, groups: &mut Groups, room: &mut Room, current: u64, enforce: bool) -> io::Result<()> {
         let mut high = number(&self.root, "memory.high")?;
         let mut max = number(&self.root, "memory.max")?;
@@ -80,8 +74,6 @@ impl Manager {
         let previous = groups.applied.get_or_insert((high, max));
         if enforce && *previous == (high, max) {
             let idle = current < QUANTUM && groups.rows.is_empty();
-            // Round writes, not the admission decision. Keep a running workload out of
-            // synchronous reclaim when an unrelated app consumes the last free RAM.
             let desired_max = emergency.div_ceil(QUANTUM).saturating_mul(QUANTUM).min(self.limits.memory_max);
             if (desired_max > max || (idle && desired_max < max && desired_max > current + QUANTUM))
                 && fs::write(self.root.join("memory.max"), desired_max.to_string()).is_ok()
@@ -103,15 +95,11 @@ impl Manager {
 
     fn room(&self, groups: &mut Groups, enforce: bool) -> io::Result<Room> {
         let mut room = Room::host()?;
-        // The desktop itself may have been launched in a smaller user scope
-        // than the delegated sibling. Size cold indexes for the smaller budget.
         room.total = room.total.min(self.limits.memory_max / 7 * 8);
         if let Some(parent) = self.root.parent() { room.ancestors(parent); }
         let current = number(&self.root, "memory.current")?;
         self.adapt(groups, &mut room, current, enforce)?;
         for leaf in groups.rows.values() {
-            // Keep the index reservation while it is live, not just through initialize.
-            // Only charge growth not yet reflected in memory.current.
             if !leaf.analyzer && leaf.created.elapsed() > Duration::from_secs(15) { continue; }
             if Arc::strong_count(leaf) == 1 && number(&leaf.path, "pids.current").unwrap_or_default() == 0 { continue; }
             let reserved = if leaf.analyzer { room.analyzer() } else { estimate(&leaf.owner) };
@@ -141,8 +129,6 @@ fn estimate(owner: &Owner) -> u64 {
     }
 }
 
-// When delegation is unavailable there is no per-leaf accounting. Conservatively
-// keep the whole estimate until the daemon exits instead of racing the next start.
 static UNTRACKED: Mutex<u64> = Mutex::new(0);
 pub(crate) struct Reservation(u64);
 impl Drop for Reservation {
@@ -187,8 +173,6 @@ pub(crate) fn reserve_analyzer(command: &mut Command, owner: Owner) -> io::Resul
     }
 }
 
-// The anonymous file is removed automatically even on an unclean desktop exit.
-// No session identifiers, paths or process metadata cross this boundary.
 static MARKER: LazyLock<Option<fs::File>> = LazyLock::new(|| tempfile::tempfile().ok());
 
 pub(crate) fn marker() -> Option<PathBuf> {

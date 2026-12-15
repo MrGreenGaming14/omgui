@@ -9,7 +9,6 @@ function* visibleSessions({pinned, projects, recent}: SessionSections) {
   yield* recent;
 }
 
-/** Follow sidebar order without flattening the full history for every step. */
 export function sessionDestination(
   sections: SessionSections, selection: string | null, command: NavigationCommand, project?: string | null,
 ): string | null | undefined {
@@ -26,12 +25,10 @@ export function sessionDestination(
     if (command === 'session.previous' && id === selection && last !== undefined) return last;
     last = id;
   }
-  // Wrap from the first/last row or when the current session is hidden.
   const target = command === 'session.previous' ? last : first;
   return target !== selection ? target : undefined;
 }
 
-/** Returns the first session ID of the next or previous non-empty sidebar project group. */
 export function stepProjectSession(
   {projects}: SessionSections,
   selection: string | null,

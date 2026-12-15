@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Report sccache hit rates for this CI job (#657) in the job summary.
 set -euo pipefail
 
 {

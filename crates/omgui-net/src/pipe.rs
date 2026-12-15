@@ -1,5 +1,3 @@
-//! Platform local-transport plumbing for omgui-netd: endpoint paths,
-//! connect-with-retry, and half-close handling.
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -20,7 +18,6 @@ pub type Stream = UnixStream;
 #[cfg(windows)]
 pub type Stream = NamedPipeClient;
 
-/// Returns a fresh endpoint path: on Unix a private `<temp>/omgui-netd-<32 hex>/ipc.sock` path; on Windows a named pipe.
 pub fn new_endpoint() -> String {
     let suffix = omgui_util::text::random_hex(16);
     #[cfg(unix)]
@@ -29,7 +26,6 @@ pub fn new_endpoint() -> String {
     format!(r"\\.\pipe\omgui-netd-{suffix}")
 }
 
-/// Splits a connected stream into read/write halves; on Windows the writer's `shutdown` emits the zero-length half-close message.
 pub fn split_stream(stream: Stream) -> (BoxReader, BoxWriter) {
     #[cfg(unix)]
     { let (read, write) = stream.into_split(); return (Box::new(read), Box::new(write)); }
@@ -37,7 +33,6 @@ pub fn split_stream(stream: Stream) -> (BoxReader, BoxWriter) {
     { let (read, write) = tokio::io::split(stream); (Box::new(read), Box::new(HalfCloseWriter(write))) }
 }
 
-/// True when `e` means the endpoint is not ready yet: the path is missing (both platforms) or the Windows named pipe is still busy.
 pub fn is_transient(e: &std::io::Error) -> bool {
     #[cfg(windows)]
     if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32) {
@@ -70,7 +65,6 @@ pub async fn connect_retry(
     }
 }
 
-/// Writer wrapper whose `poll_shutdown` performs one zero-length write: the half-close (EOF) signal of the pipe in both directions.
 #[cfg(windows)]
 pub struct HalfCloseWriter<W>(W);
 

@@ -62,8 +62,6 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 fn bm25(ranked: &mut [(f64, Candidate)], query: &str) {
     const K1: f64 = 1.2;
     const B: f64 = 0.75;
-    // Keep only query terms, in deterministic score order. Each posting
-    // represents one matching document, so its list length is the frequency.
     let mut terms: BTreeMap<_, Vec<(usize, usize)>> = words(query).map(|word| (word, Vec::new())).collect();
     if terms.is_empty() || ranked.is_empty() { return; }
     let mut lengths = vec![0usize; ranked.len()];
@@ -112,15 +110,12 @@ pub(crate) fn rank_and_pack(candidates: Vec<Candidate>, query: &str, now: i64, b
     packed
 }
 
-/// Render persisted project instructions, shared notes, pins and recent digests without a rebuild worker.
 pub fn project_context(sessions: &LiveSessions, store: &FileSettingsStore, project: &str, session: Option<&str>, query: &str) -> Result<Option<String>> {
     let settings = store.load(project)?;
     let notes = settings.notes_in_context.then(|| store.load_notes(project)).and_then(|notes| {
         notes.inspect_err(|error| tracing::warn!(project, %error, "leaving unreadable notes out of the project context"))
             .ok().map(|notes| notes.text).filter(|text| !text.trim().is_empty())
     });
-    // A save can turn sharing off before replacing the file with private text.
-    // Do not combine an earlier opt-in with the contents of that later file.
     let notes = if notes.is_some() && !store.load(project)?.notes_in_context { None } else { notes };
     let mut candidates = Vec::new();
     sessions.library.visit_project(project, |info, dom| {

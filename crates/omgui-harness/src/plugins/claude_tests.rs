@@ -12,7 +12,6 @@ fn project_scopes_filter_to_the_workspace_and_keep_overlapping_scopes() {
     for dir in [&nested, &other, &project.join(".git"), &temp.path().join(".git")] {
         fs::create_dir_all(dir).unwrap();
     }
-    // `project` is a repository; the stray empty `.git` above both projects is not one, so `other` stays out of scope.
     fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
     assert_ne!(git_root(&other), Some(temp.path()));
     let plugins = config.join("plugins");

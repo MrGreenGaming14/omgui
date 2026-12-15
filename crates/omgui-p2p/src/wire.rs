@@ -165,8 +165,6 @@ impl Envelope for FolderReply {
     fn into_ack(self) -> Result<Self> { if self.error.is_empty() { Ok(self) } else { Err(refused(self.error)) } }
 }
 
-/// Filter older owners' frames before the replica or a staged fork sees them.
-/// Preserve their sequence numbers even when an update only clears private state.
 pub fn replica_patch(dom: &omgui_core::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core::Patch> {
     use omgui_contracts_base::session::{is_opencode_record, shared_text};
     use omgui_core::{Op, Patch, schema::{TEXT, is_host_only_field}};

@@ -45,7 +45,6 @@ impl Observer {
     }
 }
 
-// Called before a newly initialized live application is handed to launch callers.
 pub(crate) fn attach(dir: &Path, app: &Application) {
     if let Some(observer) = OBSERVERS.locked().get_mut(dir) {
         observer.attach(app);
@@ -59,8 +58,6 @@ pub(crate) fn stop(dir: &Path) {
     }
 }
 
-// A conversation and its selected delegated tab can both receive live updates.
-// Keep at most those two recent subscriptions, never the writers or application.
 pub(crate) fn snapshot(app: &Application, id: &str, bound: bool) -> Result<(Arc<Dom>, Option<String>)> {
     let feed = OBSERVERS.locked().get(app.data_dir()).map(|observer| Arc::clone(&observer.feed));
     if let Some(feed) = feed
@@ -78,11 +75,9 @@ async fn watch_session_changes(data_dir: String, cursor: Option<String>, wait_ms
         let mut observers = OBSERVERS.locked();
         let observer = observers.entry(lease.data_dir().to_path_buf())
             .or_insert_with(|| Observer::new(lease.data_dir()));
-        // If a live runtime already existed, subscribe before handing out a cursor.
-        // Otherwise the runtime attaches here when it initializes its Application.
         if let Some(app) = lease.app() { observer.attach(app); }
         Arc::clone(&observer.feed)
-    }; // Never hold a workspace lease while parked on the feed.
+    };
     feed.watch(cursor.as_deref(), Duration::from_millis(wait_ms.min(MAX_WAIT_MS).into())).await
 }
 
@@ -207,8 +202,6 @@ impl Feed {
             removed: Vec::new(),
         };
         if let Some(after) = after.filter(|&after| (oldest..=replay.seq).contains(&after)) {
-            // A structural invalidation supersedes every delta for that session
-            // in this reply. Removal wins even if the ID is subsequently reused.
             enum Update { Text, Refresh, Removed }
             let mut ids = BTreeMap::new();
             batch.resync = false;
@@ -242,8 +235,6 @@ impl Feed {
             if epoch != self.epoch { return None; }
             seq.parse().ok()
         });
-        // Subscribe before checking replay; a publication between the check and
-        // suspension advances the watch version even when no caller was waiting.
         let mut wake = self.wake.subscribe();
         let receive = async {
             loop {
@@ -284,7 +275,6 @@ async fn observe(root: PathBuf, feed: Arc<Feed>, mut attach: oneshot::Receiver<b
     let mut scanning = true;
     let mut fingerprints = None;
     let mut app = None;
-    // Observation cursors belong to the live bindings, not to Chat reads.
     let mut observed = HashMap::new();
     let mut attaching = true;
     loop {
@@ -310,8 +300,6 @@ async fn observe(root: PathBuf, feed: Arc<Feed>, mut attach: oneshot::Receiver<b
                     feed.publish([Change::Resync]);
                 }
             },
-            // History-only reads and other processes have no Application events.
-            // Reconcile metadata without replaying or opening journals for writing.
             _ = timer.tick(), if !scanning => {
                 scan_task = scan();
                 scanning = true;
@@ -321,15 +309,11 @@ async fn observe(root: PathBuf, feed: Arc<Feed>, mut attach: oneshot::Receiver<b
                 match result {
                     Ok(Ok(current)) => {
                         if let Some(before) = &fingerprints {
-                            // A bound writer already publishes every edit. Don't
-                            // turn its disk fingerprint into a full read each second.
                             let selected = feed.streams.locked();
                             feed.reconcile(diff(before, &current).filter(|change| {
                                 !matches!(change, Change::Touched(id) if selected.iter().any(|s| s.session == *id))
                             }));
                         } else {
-                            // The first call can precede the scan; close the setup gap
-                            // by invalidating any reads made before this baseline.
                             feed.reconcile([Change::Resync]);
                         }
                         fingerprints = Some(current);
@@ -424,8 +408,6 @@ mod tests {
         assert_eq!(lagged["changed"], json!(["s"]));
         assert!(lagged.get("deltas").is_none(), "never emit partial text from an overrun subscription");
 
-        // The observer batches a correction and a later append. Chat took
-        // its snapshot between them; the append alone would be misleading.
         let before = writer.seq();
         w.set_text(thought, "revised").unwrap();
         start();
@@ -435,8 +417,6 @@ mod tests {
         assert_eq!(revised["changed"], json!(["s"]));
         assert!(revised.get("deltas").is_none());
 
-        // Chat reads the finished turn before the application observer runs.
-        // The background session list must still learn about the completion.
         let before = writer.seq();
         w.set(turn, attr::STATUS, TurnStatus::Done).unwrap();
         start();

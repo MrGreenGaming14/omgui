@@ -1,4 +1,3 @@
-//! Native Process Manager operations. Only the desktop host picks and reviews paths.
 use crate::{operation_error, runtime::{Lease, blocking}};
 use napi::Result;
 use napi_derive::napi;

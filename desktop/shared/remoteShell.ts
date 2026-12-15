@@ -30,7 +30,6 @@ export interface RemoteShellRead {
   truncated: boolean;
 }
 
-/** Keys the line-based terminal sends outside a command line. */
 export type RemoteShellKey = 'interrupt' | 'eof';
 export const REMOTE_SHELL_KEYS: Record<RemoteShellKey, string> = {interrupt: '\x03', eof: '\x04'};
 
@@ -56,13 +55,11 @@ function shellStatus(row: Json): {state: RemoteShellState; message: string | nul
   return {state: row.state as RemoteShellState, message: row.message == null ? null : text(row.message, 'remote shell message')};
 }
 
-/** Native shell and prompt ids are positive decimal integers. */
 export function parseNativeId(value: unknown, label = 'remote shell id'): string {
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,19}$/.test(value)) throw new TypeError(`Invalid ${label}`);
   return value;
 }
 
-/** A configured host name, as listed by the host; never a path or a command. */
 export function parseHostName(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 255 || /[\s\u0000-\u001f\u007f/\\]/.test(value)) {
     throw new TypeError('Invalid remote host');

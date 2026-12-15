@@ -49,9 +49,6 @@ pub struct Capabilities {
     pub context_delivery: Vec<ContextDelivery>,
     pub host_tools: bool,
     pub mcp_servers: bool,
-    /// The adapter can launch a sandbox-only session: no native tools, extensions, MCP servers,
-    /// skills, rules or tool configuration, only the host tools the app registers explicitly.
-    /// False by default, because an adapter that doesn't enforce the policy must never run a worker.
     pub sandbox_only: bool,
     pub queue_mid_turn: bool,
     pub effort: bool,

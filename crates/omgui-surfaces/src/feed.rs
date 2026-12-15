@@ -43,7 +43,6 @@ impl FrameFeed {
         let _ = self.tx.send(frame);
     }
 
-    // Live captures request a fresh baseline instead of replaying a cached picture.
     pub(crate) fn publish_live(&self, frame: Frame) {
         let _ = self.tx.send(self.stamp(frame));
     }

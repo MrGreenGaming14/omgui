@@ -40,8 +40,6 @@ pub(crate) async fn session_controls(data_dir: String, session: Option<String>, 
     };
     let draft = session.is_none();
     let resolved_files = if catalog && harness.as_deref() == Some("omp") {
-        // An invalid file can make OMP return a partial list as a successful
-        // discovery. Reject the refresh instead, preserving the last picker.
         let backend = crate::accounts::models_backend(&lease).await?;
         if draft {
             let files = backend.files().await

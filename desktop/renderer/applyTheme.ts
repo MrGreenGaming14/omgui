@@ -28,7 +28,6 @@ const colorRoles = ['text.3', 'cursor.ring', 'mention', 'chip.1', 'chip.2', 'chi
 const resizeRoles = {
   pill: [], chip: ['inner'], row: ['element'], card: ['container'], dot: ['full'], composer: ['page', 'chat'],
 };
-// Named logical sizes projected onto the Astryx 4px spacing ladder.
 const spacingStops = [[0, ''], [1, 'xs'], [2, 's'], [3, 'm'], [4, 'l'], [6, 'xl']] as const;
 const spacingDefaults: Record<string, number> = {xs: 4, s: 8, m: 12, l: 16, xl: 24};
 const spacingSteps = [0.5, 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -65,8 +64,6 @@ const iconAssets: Record<IconName, string> = {
   stop: 'square', microphone: 'mic', drag: 'grip-vertical',
 };
 
-// Keep built-in glyphs as fallbacks. Mark them once, before the first mount
-// (including Astryx's internal glyphs); switching palettes needs no React render.
 const markedIcons = getIconRegistry();
 registerIcons(Object.fromEntries((Object.keys(iconAssets) as IconName[]).flatMap(name => {
   const icon = markedIcons[name];
@@ -107,7 +104,6 @@ function tokens(values: Values) {
     const paint = hex(values[`color.${role}`]);
     for (const name of names) put(`--color-${name}`, paint);
   }
-  // Invert the warning text and ground colors, but don't make the numeral translucent.
   put('--color-on-warning', hex(values['color.ground'])?.slice(0, 7));
   for (const role of colorRoles) put(`--omgui-color-${cssKey(role)}`, hex(values[`color.${role}`]));
   put('--focus-outline-color', hex(values['color.focus']));
@@ -168,9 +164,6 @@ function tokens(values: Values) {
   const frame = number(values['motion.frame'], 16, 500) ?? 16;
   const turns = number(values['motion.spinner.turns'], 0, 8) ?? 2;
   put('--omgui-motion-cycle', `${cycle}ms`);
-  // The default 16ms frame matches display refresh, so the shimmer sweeps
-  // continuously and CSS samples it per frame. Larger explicit frames are
-  // quantized into discrete steps for the shimmer only.
   put('--omgui-motion-shimmer-timing', frame === 16 ? 'linear' : `steps(${Math.max(1, Math.round(cycle / frame))})`);
   put('--omgui-motion-spin', `${turns}turn`);
   if (turns === 0) put('--omgui-motion-rotor', 'none');
@@ -198,7 +191,7 @@ function gradient(angle: string | undefined, json: string | undefined) {
       previous = stop[1];
     }
     return `linear-gradient(${number(angle, -360_000, 360_000) ?? 0}deg, ${paints.join(', ')})`;
-  } catch { /* Invalid serialized data does not reach the stylesheet. */ }
+  } catch {  }
 }
 
 const alignments: Record<string, string> = {center: 'center', top: 'top', bottom: 'bottom', left: 'left', right: 'right',
@@ -235,7 +228,6 @@ function ground(values: Values, assets: ThemeSnapshot['assets'], out: Declaratio
       out['--omgui-ground-pattern'] = `radial-gradient(circle, ${color} ${size}px, transparent ${size}px)`;
       out['--omgui-ground-pattern-size'] = `${spacing}px ${spacing}px`;
     } else {
-      // Repeat a deterministic field of points, not a theme-authored SVG or CSS string.
       const seed = values[key + 'pattern.seed'];
       let state = typeof seed === 'string' && /^\d{1,20}$/.test(seed) ? Number(BigInt(seed) & 0xffffffffn) : 0;
       const rand = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
@@ -273,13 +265,12 @@ function syncFonts(root: HTMLElement, state: Applied, assets: ThemeSnapshot['ass
         stretch: oneOf(asset.stretch, stretchNames)});
       doc.fonts.add(face);
       fonts.push({asset, face});
-    } catch { /* Invalid local font descriptors leave the normal font fallback in place. */ }
+    } catch {  }
   }
   for (const old of state.fonts) if (!fonts.includes(old)) doc.fonts.delete(old.face);
   state.fonts = fonts;
 }
 
-/** Paint a resolved native snapshot onto one window (and its Astryx portals). */
 export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
   const doc = root.ownerDocument;
   let state = applied.get(root);
@@ -305,8 +296,6 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
   }
   const sheet = new Sheet();
   const scope = `[data-omgui-theme="${state.id}"]`;
-  // CSP stays strict: CSS grammar and selectors are app-owned. A snapshot may
-  // supply validated, individually assigned property values, never CSS text.
   const add = (selector: string, paint: Declarations) => {
     const entries = Object.entries(paint);
     if (!entries.length) return;
@@ -316,8 +305,6 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
   };
   const {values, assets} = snapshot;
   const base = tokens(values);
-  // Restore the original palette and raw recipe slots when compositing is off.
-  // Each detached portal document tracks its own OS preference.
   const requested = values['window.glass'] === 'true' && values['window.plain'] !== 'true';
   const view = doc.defaultView;
   if (requested && view?.CSS.supports('backdrop-filter', 'blur(1em)')) {
@@ -348,8 +335,6 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
   }
   add(scope, base);
   paintRecipes(snapshot.recipes, scope, {hasGround: attach !== undefined, glass}, add);
-  // Keep Astryx's compact intrinsic popovers for the stock layout. An explicit
-  // different width can make the picker wider as well as narrow it.
   const popup = base['--omgui-layout-popup-width'];
   if (popup && popup !== '520px') {
     add(`${scope} :is(.tile-popover, .astryx-command-palette, .astryx-popover:has(.astryx-selector-option-row))`, {

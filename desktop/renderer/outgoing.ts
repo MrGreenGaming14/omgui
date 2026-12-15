@@ -10,8 +10,6 @@ export interface Outgoing {
   accepted?: boolean;
 }
 
-// The queue is a transient suffix, not journal history. Repeated prompts must
-// never match an earlier user row, even if it has exactly the same text.
 export function outgoingMessage(draft: Draft, messages?: Messages): Outgoing {
   let start = messages?.length ?? 0;
   if (messages) while (start && messages[start - 1].role === 'queued') start--;
@@ -22,9 +20,6 @@ export function outgoingMessage(draft: Draft, messages?: Messages): Outgoing {
   return {message, start};
 }
 
-// A journal update and its delivery receipt can arrive in either order.
-// Assign each echo once, in submission order. Keep the pending appearance
-// until acceptance, then bridge any remaining delay with a normal user row.
 export function reconcileOutgoing(messages: Messages, outgoing: Outgoing[]) {
   let result: Messages | undefined;
   let next = 0;
