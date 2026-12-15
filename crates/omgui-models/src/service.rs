@@ -387,10 +387,22 @@ impl Backend {
     /// OMP reads providers when its no-session RPC process starts. Do not retire
     /// a chat or disturb an in-flight login to refresh this separate client.
     pub async fn prepare_catalog(&self, force: bool) -> Result<()> {
+        self.validate_catalog(force, false).await
+    }
+
+    /// A draft read can be an explicit retry. Recheck a rejected document
+    /// without invalidating an unchanged, healthy registry on every focus.
+    pub async fn prepare_draft_catalog(&self) -> Result<()> {
+        self.validate_catalog(false, true).await
+    }
+
+    async fn validate_catalog(&self, force: bool, retry_rejected: bool) -> Result<()> {
         let files = self.files().await?;
         let mut current = self.0.catalog_stamp.lock().await;
         let stamp = SettingsStamp::of(&files);
-        if !force && let Some((previous, result)) = current.as_ref() && *previous == stamp {
+        if !force && let Some((previous, result)) = current.as_ref() && *previous == stamp
+            && (!retry_rejected || result.is_ok())
+        {
             return result.clone();
         }
         if stamp.models.is_some() && (force || current.as_ref().is_none_or(|(old, result)| result.is_err() || old.models != stamp.models)) {

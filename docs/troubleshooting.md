@@ -25,7 +25,7 @@
 
 ## Sign-in or model requests fail
 
-In Electron, finding the `omp` executable does not verify model setup. If **Start session** is disabled because there is no default model, select **Choose model** in the composer, enter a `provider/model` ID, and select **Set model**. Or configure a model in `omp` and select **Reload choices**. If the model is configured only in your project, choose **Use a project’s model settings…** and select that folder. Starting a session this way does not send a draft.
+In Electron, finding the `omp` executable does not verify model setup. For OMP, a new chat needs a successful model and role catalog for the selected project plus a model selection before **Start session**, **Send**, or Enter can launch it. While the catalog is loading or after a failure, the controls stay unavailable and your new draft remains in the composer. Fix the model or role setup in `omp`, including its default model, then select **Retry session controls**. If the model is configured only in a project, open that project through **Projects** or **New chat** and select its model there. There is no way to bypass an unavailable model or catalog.
 
 Open **Sign in…** from the command palette, check the selected provider and harness, and finish any browser sign-in with the intended account. With OMP, check whether the provider also works in OMP itself; if it fails there, fix that sign-in or provider setup first. If sign-out says you're still signed in through another source, check the named source locally before changing anything. Never paste a token, API key, callback URL, or one-time code into a report. See [First run](first-run.md) for initial setup.
 
@@ -51,7 +51,7 @@ If the endpoint reports a bind error, record the configured port and check wheth
 
 ## An update doesn't appear or fails
 
-Use **Check for updates** from the command palette. Check the channel (nightly builds are prereleases) and note whether the problem was checking, downloading, verification, or installing and restarting. If turns are active, let them finish or stop them normally before attempting the restart. If verification fails, stop: don't bypass it or replace just one executable. Keep the working install and see [Updates](updates.md) for verification, manual install, and recovery options.
+Open **Updates** to initiate a check. Check the channel (nightly builds are prereleases) and note whether the problem was checking, downloading, verification, or installing and restarting. If turns are active, let them finish or stop them normally before attempting the restart. If verification fails, stop: don't bypass it or replace just one executable. Keep the working install and see [Updates](updates.md) for verification, manual install, and recovery options.
 
 ## Collect logs and escalate safely
 

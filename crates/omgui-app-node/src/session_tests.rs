@@ -55,7 +55,7 @@ async fn selected_harness_and_model_survive_reopening_the_session() {
         let invalid = harnesses_set_executable(dir.into(), "codex".into(), Some(dir.into())).await.unwrap_err();
         assert_eq!(invalid.status, Status::InvalidArg);
         assert_eq!(response(harnesses_overview(dir.into()).await)["defaultId"], "codex");
-        assert_eq!(response(harnesses(dir.into()).await)[0]["id"], "codex");
+        assert_eq!(response(harnesses(dir.into(), None).await)[0]["id"], "codex");
 
         let id = launch(dir).await;
         app.close(&id, false).await.unwrap();

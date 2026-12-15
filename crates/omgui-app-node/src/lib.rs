@@ -283,31 +283,50 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
 }
 
 #[napi]
-async fn harnesses(data_dir: String) -> Result<String> {
+async fn harnesses(data_dir: String, target: Option<String>) -> Result<String> {
+    let target = target.as_deref();
+    if target.is_some_and(|target| target != "omp2") {
+        return Err(Error::new(Status::InvalidArg, "Unknown harness target"));
+    }
+    let only_omp2 = target == Some("omp2");
     let lease = Lease::acquire(data_dir).await?;
-    let adapters = blocking(move || {
+    let (default, adapters) = blocking(move || {
         let (default, mut adapters): (_, Vec<_>) = if let Some(app) = lease.app() {
             let default = app.refresh_harnesses().map_err(|error| operation_error("Load harness settings", error))?;
-            (default, HARNESSES.iter().filter_map(|entry| app.adapter(entry.id)).collect())
+            (default, HARNESSES.iter()
+                .filter(|entry| !only_omp2 || entry.id == "omp2")
+                .filter_map(|entry| app.adapter(entry.id))
+                .collect())
         } else {
             let settings = ConfigStore::in_dir(lease.data_dir()).load()
                 .map_err(|error| operation_error("Load harness settings", error))?.harness;
             let env = HarnessEnv::default();
-            (settings.default, HARNESSES.iter().map(|entry| {
-                (entry.build)(&env, settings.executables.get(entry.id).cloned())
-            }).collect())
+            (settings.default, HARNESSES.iter()
+                .filter(|entry| !only_omp2 || entry.id == "omp2")
+                .map(|entry| {
+                    (entry.build)(&env, settings.executables.get(entry.id).cloned())
+                }).collect())
         };
-        if let Some(index) = adapters.iter().position(|adapter| adapter.harness() == default) {
+        if !only_omp2
+            && let Some(index) = adapters.iter().position(|adapter| adapter.harness() == default)
+        {
             adapters[..=index].rotate_right(1);
         }
-        Ok(adapters)
+        Ok((default, adapters))
     }).await?;
-    let choices = futures::future::join_all(adapters.into_iter().map(|adapter| async move {
-        let availability = adapter.availability().await;
-        let reason = if availability.is_ready() { None } else {
-            Some(availability.detail.unwrap_or_else(|| "Unavailable".into()))
-        };
-        serde_json::json!({ "id": adapter.harness(), "unavailableReason": reason })
+    let defer_omp2 = target.is_none() && default != "omp2";
+    let choices = futures::future::join_all(adapters.into_iter().map(|adapter| {
+        let deferred = defer_omp2 && adapter.harness() == "omp2";
+        async move {
+            if deferred {
+                return serde_json::json!({ "id": "omp2", "deferred": true, "unavailableReason": null });
+            }
+            let availability = adapter.picker_availability().await;
+            let reason = if availability.is_ready() { None } else {
+                Some(availability.detail.unwrap_or_else(|| "Unavailable".into()))
+            };
+            serde_json::json!({ "id": adapter.harness(), "unavailableReason": reason })
+        }
     })).await;
     serde_json::to_string(&choices).map_err(|error| operation_error("Serialize harnesses", error))
 }

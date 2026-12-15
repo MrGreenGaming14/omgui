@@ -11,7 +11,7 @@ use crate::kit::insert_root;
 use async_trait::async_trait;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, ProbeFlights, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
@@ -27,7 +27,7 @@ use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
 
@@ -432,7 +432,7 @@ fn is_allow(value: &Json) -> bool {
     value.as_str().is_some_and(|value| value.trim().eq_ignore_ascii_case("allow"))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ProbeFailure {
     stage: &'static str,
     status: Option<i32>,
@@ -566,6 +566,24 @@ struct CapabilityProbe {
 const PROBE_READY: u8 = 1;
 const PROBE_FAILED: u8 = 2;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HelpFacts {
+    plugin_dirs: bool,
+    delegation: u8,
+}
+
+fn help_facts(help: &str) -> HelpFacts {
+    HelpFacts {
+        plugin_dirs: help.contains("--plugin-dir"),
+        delegation: delegation_support(help, no_tools_help(help).as_deref()),
+    }
+}
+
+/// OMP's availability help protocol is separate from launch and delegation capability probes.
+/// Concurrent probes share one process; completed or cancelled probes release the key so later
+/// probes refresh and failed probes retry.
+static OMP_HELP_PROBES: LazyLock<ProbeFlights<PathBuf, Result<HelpFacts, ProbeFailure>>> = LazyLock::new(ProbeFlights::default);
+
 #[derive(Clone, Debug)]
 pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
@@ -589,9 +607,16 @@ impl OmpAdapter {
     /// page. Explicit `availability()` and the lazy launch hook share this result.
     async fn detect(&self) -> Availability {
         let availability = Availability::probe(&self.config.executable, &["--version"]).await;
-        let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
-            let help = match access_probe(tokio::process::Command::new(executable), "--help", &[]).await {
-                Ok(help) => help,
+        if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
+            let facts = match OMP_HELP_PROBES.run(executable.to_owned(), async {
+                access_probe(tokio::process::Command::new(executable), "--help", &[])
+                    .await
+                    .map(|help| {
+                        let help = String::from_utf8_lossy(&help);
+                        help_facts(&help)
+                    })
+            }).await {
+                Ok(facts) => facts,
                 Err(failure) => {
                     // Preserve verified support; the next launch retries detection.
                     self.probe.state.store(PROBE_FAILED, Ordering::Release);
@@ -602,17 +627,13 @@ impl OmpAdapter {
                     };
                 }
             };
-            let help = String::from_utf8_lossy(&help);
-            self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
-            let supported = delegation_support(&help, no_tools_help(&help).as_deref());
-            self.delegation_support.store(supported, Ordering::Relaxed);
+            self.plugin_dirs.store(facts.plugin_dirs, Ordering::Relaxed);
+            self.delegation_support.store(facts.delegation, Ordering::Relaxed);
             self.probe.state.store(PROBE_READY, Ordering::Release);
-            supported
         } else {
+            self.delegation_support.store(0, Ordering::Relaxed);
             self.probe.state.store(PROBE_FAILED, Ordering::Release);
-            0
-        };
-        self.delegation_support.store(supported, Ordering::Relaxed);
+        }
         availability
     }
 
@@ -924,10 +945,14 @@ impl Adapter for OmpAdapter {
     }
 
     async fn availability(&self) -> Availability {
-        // An explicit probe always refreshes detection, but shares the single-flight lock so a
-        // concurrent launch waits for the same process pair instead of spawning its own.
-        let _guard = self.probe.lock.lock().await;
+        // An explicit probe always refreshes after completion; concurrent probes coalesce in the
+        // shared version and help single-flights instead of spawning duplicate processes.
         self.detect().await
+    }
+
+    async fn picker_availability(&self) -> Availability {
+        // The composer needs only whether OMP runs; plugin and delegation facts come from help on launch.
+        Availability::probe(&self.config.executable, &["--version"]).await
     }
 
     async fn ensure_capabilities(&self) {

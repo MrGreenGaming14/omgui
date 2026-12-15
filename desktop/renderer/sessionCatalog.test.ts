@@ -111,3 +111,113 @@ test('model validation errors retain field or YAML location, never the IPC wrapp
   assert.equal(modelErrorText(`Error: ${prefix}Choose a provider ID`), 'Choose a provider ID');
   assert.doesNotMatch(modelErrorText(`${prefix}models.yml: apiKey: sensitive`), /sensitive/);
 });
+
+test('a project watch ignores global saved revisions and keeps its own stamp baseline', async t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  const events = new EventTarget();
+  let globalStamp = 'g1';
+  let projectStamp = 'p1';
+  const globalWatch = createSessionCatalogWatch(events, async () => globalStamp);
+  const projectWatch = createSessionCatalogWatch(events, async () => projectStamp, {projectScoped: true});
+  const globalChanges: string[] = [];
+  const projectChanges: string[] = [];
+  const closeGlobal = globalWatch({hidden: false}, error => globalChanges.push(error));
+  const closeProject = projectWatch({hidden: false}, error => projectChanges.push(error));
+  await setImmediate();
+  assert.deepEqual(globalChanges.splice(0), ['']);
+  assert.deepEqual(projectChanges.splice(0), ['']);
+  globalStamp = 'g2';
+  events.dispatchEvent(new CustomEvent('omgui:modelsRefresh', {detail: 'g2'}));
+  await setImmediate();
+  assert.deepEqual(globalChanges.splice(0), ['']);
+  assert.deepEqual(projectChanges.splice(0), ['']);
+  t.mock.timers.tick(1_500);
+  await setImmediate();
+  assert.deepEqual(globalChanges, []);
+  assert.deepEqual(projectChanges, [], 'the project baseline keeps its own stamp, not the global save detail');
+  projectStamp = 'p2';
+  t.mock.timers.tick(1_500);
+  await setImmediate();
+  assert.deepEqual(projectChanges.splice(0), ['']);
+  projectStamp = 'p3';
+  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  await setImmediate();
+  assert.deepEqual(projectChanges.splice(0), ['']);
+  t.mock.timers.tick(1_500);
+  await setImmediate();
+  assert.deepEqual(projectChanges, [], 'explicit refresh updates the project baseline without a second reload');
+  closeProject();
+  closeGlobal();
+});
+
+test('a project refresh discards an earlier project stamp read', async t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  const events = new EventTarget();
+  let resolveStamp: (value: string) => void = () => {};
+  let pending = true;
+  const watch = createSessionCatalogWatch(events, () => {
+    if (pending) {
+      pending = false;
+      return new Promise<string>(resolve => { resolveStamp = resolve; });
+    }
+    return Promise.resolve('fresh');
+  }, {projectScoped: true});
+  const changes: string[] = [];
+  const close = watch({hidden: false}, error => changes.push(error));
+  await setImmediate();
+  assert.deepEqual(changes, [], 'initial stamp read is still pending');
+  events.dispatchEvent(new CustomEvent('omgui:modelsRefresh', {detail: 'global-save'}));
+  resolveStamp('stale');
+  await setImmediate();
+  assert.deepEqual(changes, [''], 'the refresh establishes the fresh baseline before reading the catalog');
+  t.mock.timers.tick(1_500);
+  await setImmediate();
+  assert.deepEqual(changes, [''], 'stale project stamp neither publishes nor replaces the baseline');
+  close();
+});
+
+test('a project watch clears an error and retries its stamp on explicit refresh', async t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  const events = new EventTarget();
+  let broken = true;
+  const watch = createSessionCatalogWatch(events, async () => {
+    if (broken) throw new Error('Cannot locate omp model settings');
+    return 'p1';
+  }, {projectScoped: true});
+  const updates: string[] = [];
+  const close = watch({hidden: false}, error => updates.push(error));
+  await setImmediate();
+  assert.deepEqual(updates, ['Cannot watch model settings. Cannot locate omp model settings']);
+  broken = false;
+  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  await setImmediate();
+  assert.deepEqual(updates, ['Cannot watch model settings. Cannot locate omp model settings', '']);
+  t.mock.timers.tick(1_500);
+  await setImmediate();
+  assert.deepEqual(updates, ['Cannot watch model settings. Cannot locate omp model settings', ''],
+    'successful refresh establishes the baseline without a second reload');
+  close();
+});
+
+test('a project refresh establishes its baseline before reading the catalog', async t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  const events = new EventTarget();
+  let projectStamp = 'p1';
+  const watch = createSessionCatalogWatch(events, async () => projectStamp, {projectScoped: true});
+  const changes: string[] = [];
+  let initial = true;
+  const close = watch({hidden: false}, error => {
+    changes.push(error);
+    if (!initial) projectStamp = 'p2';
+    initial = false;
+  });
+  await setImmediate();
+  assert.deepEqual(changes.splice(0), ['']);
+  events.dispatchEvent(new Event('omgui:modelsRefresh'));
+  await setImmediate();
+  assert.deepEqual(changes.splice(0), ['']);
+  t.mock.timers.tick(1_500);
+  await setImmediate();
+  assert.deepEqual(changes.splice(0), [''], 'an edit during the catalog read is observed by the next poll');
+  close();
+});

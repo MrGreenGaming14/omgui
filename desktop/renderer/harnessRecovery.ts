@@ -16,15 +16,15 @@ const cli: Record<string, {label: string; program: string}> = {
 
 export function harnessRecovery(choices: readonly HarnessChoice[]): Map<string, Recovery> {
   const rows = new Map<string, Recovery>();
-  for (const {id, unavailableReason: reason} of choices) {
-    if (reason === null) continue;
+  for (const {id, unavailableReason: reason, deferred} of choices) {
+    if (deferred === true || reason === null) continue;
     const tool = Object.hasOwn(cli, id) ? cli[id] : undefined;
     if (tool) {
       rows.set(id, {label: tool.label, reason, executableKey: id,
         action: `Install or update ${tool.label} and make sure ${tool.program} is on OMGUI’s PATH, or correct its executable override in config.toml.`});
     } else if (id === 'omp2') {
       const incompatible = reason.includes("doesn't stream omp2's DOM") || reason.includes('Unknown command: set_dom_subscription');
-      const useOmp = incompatible && choices.some(row => row.id === 'omp' && row.unavailableReason === null);
+      const useOmp = incompatible && choices.some(row => row.id === 'omp' && row.unavailableReason === null && row.deferred !== true);
       rows.set(id, {label: 'omp2', reason, executableKey: id,
         action: 'omp2 requires an omp build that supports DOM streaming. If you have a compatible build, put it on OMGUI’s PATH or set its executable override in config.toml.'
           + (useOmp ? ' Choose regular omp in the meantime.' : '')});

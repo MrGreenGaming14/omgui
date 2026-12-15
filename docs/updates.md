@@ -2,7 +2,7 @@
 
 [Documentation index](README.md) · [Install and verify a download](install.md)
 
-Open **Updates** and select **Check all** to refresh the feeds. Expand a row to see its versions, release notes, and any compatibility report.
+Open **Updates** to initiate a check of the app and harness feeds. Expand a row to see its versions, release notes, and any compatibility report. Select **Check all** to refresh the feeds again.
 
 ## Choose an app channel
 

@@ -10,10 +10,12 @@ import {promisify} from 'node:util';
 const native = createRequire(import.meta.url)('./omgui_app.node');
 const unsupported = {skip: process.platform === 'win32'};
 
-async function fixture(t, {failDiscovery = false} = {}) {
+async function fixture(t, {failDiscovery = false, emptyDiscovery = false} = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'omgui-domain-screens-')));
   const data = join(dir, 'data');
-  const omp = join(dir, 'omp');
+  const omp = join(dir, process.platform === 'win32' ? 'omp.cmd' : 'omp');
+  const script = process.platform === 'win32' ? join(dir, 'omp.cjs') : omp;
+  if (script !== omp) await writeFile(omp, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
   const agentDir = join(dir, 'agent');
   t.after(async () => {
     await native.shutdown(data);
@@ -23,20 +25,28 @@ async function fixture(t, {failDiscovery = false} = {}) {
   await mkdir(join(agentDir, 'agents'), {recursive: true});
   await writeFile(join(data, 'config.toml'), `version = 1\n[harness.executables]\nomp = ${JSON.stringify(omp)}\n`);
   await writeFile(join(agentDir, 'config.yml'), 'modelRoles:\n  default: test/small\n  RESEARCH: test/small\n');
-  await writeFile(omp, `#!${process.execPath}
+  await writeFile(script, `#!${process.execPath}
 const {createInterface} = require('node:readline');
+const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(join(dir, 'launches'))}, JSON.stringify({args: process.argv.slice(2), cwd: process.cwd()}) + '\\n');
 const [first, second] = process.argv.slice(2);
 if (first === 'config' && second === 'path') { console.log(${JSON.stringify(agentDir)}); process.exit(0); }
 if (first === 'config' && second === 'list') {
-  console.log(require('node:fs').readFileSync(${JSON.stringify(join(dir, 'accepted.json'))}, 'utf8'));
+  console.log(fs.readFileSync(${JSON.stringify(join(dir, 'accepted.json'))}, 'utf8'));
   process.exit(0);
 }
-if (first === 'models' && second === 'ls') { console.log('[]'); process.exit(0); }
+if (first === 'models' && second === 'ls') {
+  if (fs.existsSync(${JSON.stringify(join(dir, 'reject-models'))})) {
+    process.stderr.write('models.yml rejected\\n');
+    process.exit(1);
+  }
+  console.log('[]');
+  process.exit(0);
+}
 const emit = value => console.log(JSON.stringify(value));
 emit({type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1, 2], maxFrameBytes: 1048576});
 const model = {provider: 'test', id: 'small', name: 'Example small'};
 // Like OMP, this RPC process reads custom models only at startup.
-const fs = require('node:fs');
 const file = ${JSON.stringify(join(agentDir, 'models.yml'))};
 const rows = fs.existsSync(file) ? [...fs.readFileSync(file, 'utf8').matchAll(/- id: ([\\w/.-]+)/g)]
   .map(([, id]) => ({provider: 'local', id, name: id})) : [];
@@ -48,9 +58,13 @@ const answers = {
   get_state: {sessionId: 'fixture', sessionFile: '/tmp/fixture.jsonl', model, isStreaming: false, dumpTools: []},
 };
 if (${failDiscovery}) delete answers.get_available_models;
+if (${emptyDiscovery}) {
+  answers.get_available_models = {models: []};
+  answers.get_model_picker = {rows: []};
+}
 createInterface({input: process.stdin}).on('line', line => {
   const {id, type} = JSON.parse(line);
-  require('node:fs').appendFileSync(${JSON.stringify(join(dir, 'requests'))}, type + '\\n');
+  fs.appendFileSync(${JSON.stringify(join(dir, 'requests'))}, type + '\\n');
   emit({type: 'response', id, command: type, success: Object.hasOwn(answers, type), data: answers[type]});
 });
 `, {mode: 0o755});
@@ -670,4 +684,68 @@ test('saving managed workflow routing round-trips rules without overwriting unre
   const changed = await poll();
   assert.deepEqual(changed.workflows.find(row => row.role === 'default').models, ['test/large']);
   await assert.rejects(native.workflowEdit(data, after.revision, JSON.stringify(edit)), /Changed on disk/);
+});
+
+test('OMP draft reuses one config path and rereads each project without caching roles', async t => {
+  const {data, dir} = await fixture(t);
+  const launches = async () => (await readFile(join(dir, 'launches'), 'utf8'))
+    .trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const controls = project => native.sessionControls(data, null, 'omp', true, project).then(JSON.parse);
+  const projectA = join(dir, 'project-a');
+  const projectB = join(dir, 'project-b');
+  await mkdir(join(projectA, '.omp'), {recursive: true});
+  await mkdir(join(projectB, '.omp'), {recursive: true});
+  await writeFile(join(projectA, '.omp', 'config.yml'), 'modelRoles:\n  default: test/large\n  ONLY_A: test/large\n');
+  await writeFile(join(projectB, '.omp', 'config.yml'), 'modelRoles:\n  ONLY_B: test/large\n');
+  const nameA = await native.createProject(data, 'Project A', projectA, '');
+  const nameB = await native.createProject(data, 'Project B', projectB, '');
+  const a = await controls(nameA);
+  assert.deepEqual(a.roles, ['default', 'RESEARCH', 'ONLY_A']);
+  assert.equal(a.roleModels.default.model, 'test/large');
+  assert.equal(a.model, 'test/large');
+  const b = await controls(nameB);
+  assert.deepEqual(b.roles, ['default', 'RESEARCH', 'ONLY_B']);
+  assert.equal(b.model, 'test/small');
+  assert.ok(!b.roles.includes('ONLY_A'));
+  await writeFile(join(projectA, '.omp', 'config.yml'), 'modelRoles:\n  default: test/small\n  RENAMED: test/large\n');
+  const again = await controls(nameA);
+  assert.deepEqual(again.roles, ['default', 'RESEARCH', 'RENAMED']);
+  assert.equal(again.model, 'test/small');
+  const seen = await launches();
+  assert.equal(seen.filter(row => row.args[0] === 'config' && row.args[1] === 'path').length, 1, JSON.stringify(seen));
+  assert.equal(seen.filter(row => row.args.includes('--no-session')).length, 3, JSON.stringify(seen));
+  for (const row of seen) assert.ok(row.cwd !== projectA && row.cwd !== projectB, JSON.stringify(row));
+});
+
+test('draft catalog retries a cached rejection after validator recovery at the same stamp', async t => {
+  const {data, dir, agentDir} = await fixture(t);
+  const models = join(agentDir, 'models.yml');
+  const reject = join(dir, 'reject-models');
+  await writeFile(models, 'providers:\n  test:\n    baseUrl: https://example.org\n');
+  await utimes(models, 1700000000, 1700000000);
+  await writeFile(reject, '');
+  const stamp = await native.modelsSettingsStamp(data);
+  await assert.rejects(native.sessionControls(data, null, 'omp', true, null), /Refresh model choices:.*OMP rejected models\.yml/);
+  await rm(reject);
+  assert.equal(await native.modelsSettingsStamp(data), stamp);
+  const controls = JSON.parse(await native.sessionControls(data, null, 'omp', true, null));
+  assert.equal(controls.modelUnavailable, null);
+  assert.ok(controls.models.some(model => model.id === 'test/small'), JSON.stringify(controls));
+  const launches = (await readFile(join(dir, 'launches'), 'utf8')).trim().split('\n')
+    .filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(launches.filter(row => row.args[0] === 'models' && row.args[1] === 'ls').length, 2, JSON.stringify(launches));
+});
+
+test('draft catalog failures and genuinely empty catalogs are not hidden by role defaults', async t => {
+  const {data} = await fixture(t, {failDiscovery: true});
+  const failed = JSON.parse(await native.sessionControls(data, null, 'omp', true, null));
+  assert.ok(failed.modelUnavailable, JSON.stringify(failed));
+  assert.deepEqual(failed.roles, ['default', 'RESEARCH']);
+  assert.ok(failed.models.some(model => model.id === 'test/small'), JSON.stringify(failed));
+  const empty = await fixture(t, {emptyDiscovery: true});
+  const controls = JSON.parse(await native.sessionControls(empty.data, null, 'omp', true, null));
+  assert.equal(controls.modelUnavailable, null);
+  assert.deepEqual(controls.models, []);
+  assert.deepEqual(controls.roles, ['default', 'RESEARCH']);
+  assert.equal(controls.roleModels.default.model, 'test/small');
 });

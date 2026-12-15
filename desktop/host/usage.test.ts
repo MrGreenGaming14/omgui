@@ -45,6 +45,67 @@ test('history reads share a pending and cached result across windows without sta
   assert.equal(reads, 1);
 });
 
+test('a failed history refresh keeps cached providers stale and recovers on the next success', async () => {
+  const anthropic = {id: 'anthropic', name: 'Anthropic', capacity: null, accounts: []};
+  const antigravity = {id: 'antigravity', name: 'Antigravity', capacity: null, accounts: []};
+  let result: string | Error = JSON.stringify({...empty, generatedAt: 100, showSummary: false, providers: [anthropic]});
+  let reads = 0;
+  let now = 1_000_000;
+  const clock = Date.now;
+  Date.now = () => now;
+  try {
+    const invoke = setup({
+      usageReport: async (_dir, mode) => {
+        assert.equal(mode, 'history');
+        reads++;
+        if (result instanceof Error) throw result;
+        return result;
+      },
+      sessionUsage: async () => assert.fail('history read must not load a session'),
+      usageRedeemReset: async () => assert.fail('history refresh must not redeem'),
+    });
+    const channel = usageRequests.usageReport.channel;
+    const initial = await invoke(1, channel, 'history', false) as UsageReport;
+    assert.deepEqual(initial.providers, [anthropic]);
+    now += USAGE_REFRESH_MS - 1;
+    assert.deepEqual((await invoke(2, channel, 'history', false) as UsageReport).providers, [anthropic]);
+    assert.equal(reads, 1);
+
+    result = new Error('usage read failed');
+    now += 1;
+    const [failed, shared] = await Promise.all([
+      invoke(1, channel, 'history', false),
+      invoke(2, channel, 'history', false),
+    ]) as UsageReport[];
+    assert.equal(reads, 2);
+    for (const report of [failed, shared]) {
+      assert.equal(report.reportError, 'Could not read usage.');
+      assert.equal(report.showSummary, false);
+      assert.deepEqual(report.providers, [anthropic]);
+    }
+    assert.equal((await invoke(3, channel, 'history', false) as UsageReport).reportError, 'Could not read usage.');
+    assert.equal(reads, 2);
+
+    result = JSON.stringify({...empty, providers: [antigravity], reportError: 'Partial usage.'});
+    now += USAGE_REFRESH_MS;
+    const partial = await invoke(1, channel, 'history', false) as UsageReport;
+    assert.equal(partial.reportError, 'Partial usage.');
+    assert.deepEqual(partial.providers, [anthropic, antigravity]);
+
+    result = JSON.stringify({...empty, providers: [], reportError: null});
+    now += USAGE_REFRESH_MS;
+    const emptySuccess = await invoke(1, channel, 'history', false) as UsageReport;
+    assert.equal(emptySuccess.reportError, null);
+    assert.deepEqual(emptySuccess.providers, []);
+
+    result = new Error('usage read failed');
+    now += USAGE_REFRESH_MS;
+    assert.deepEqual((await invoke(1, channel, 'history', false) as UsageReport).providers, []);
+  } finally {
+    Date.now = clock;
+  }
+});
+
 test('a live report issues a one-use reset ticket instead of exposing a raw credential target', async () => {
   const spent: string[] = [];
   const invoke = setup({

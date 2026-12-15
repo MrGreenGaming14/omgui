@@ -38,13 +38,26 @@ pub(crate) async fn session_controls(data_dir: String, session: Option<String>, 
     } else {
         (lease, None)
     };
-    if catalog && harness.as_deref() == Some("omp") {
+    let draft = session.is_none();
+    let resolved_files = if catalog && harness.as_deref() == Some("omp") {
         // An invalid file can make OMP return a partial list as a successful
         // discovery. Reject the refresh instead, preserving the last picker.
-        crate::accounts::models_backend(&lease).await?.prepare_catalog(false).await
-            .map_err(|error| operation_error("Refresh model choices", error))?;
-    }
-    let state = lease.load().await?.session_controls(session.as_deref(), harness.as_deref(), catalog, cwd).await
+        let backend = crate::accounts::models_backend(&lease).await?;
+        if draft {
+            let files = backend.files().await
+                .map_err(|error| operation_error("Refresh model choices", error))?;
+            backend.prepare_draft_catalog().await
+                .map_err(|error| operation_error("Refresh model choices", error))?;
+            Some(files)
+        } else {
+            backend.prepare_catalog(false).await
+                .map_err(|error| operation_error("Refresh model choices", error))?;
+            None
+        }
+    } else {
+        None
+    };
+    let state = lease.load().await?.session_controls(session.as_deref(), harness.as_deref(), catalog, cwd, resolved_files).await
         .map_err(|error| operation_error("Read session controls", error))?;
     serde_json::to_string(&state).map_err(|error| operation_error("Serialize session controls", error))
 }

@@ -348,7 +348,11 @@ export const requests = {
     return [scope, callId];
   }),
   sentImage: request('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
-  harnesses: request('harnesses', 0, () => []),
+  harnesses: {channel: 'omgui:harnesses', parse(args: readonly unknown[]): [target?: 'omp2'] {
+    if (args.length === 0) return [];
+    if (args.length === 1 && args[0] === 'omp2') return ['omp2'];
+    throw new TypeError("harnesses expects no arguments or 'omp2'");
+  }},
   startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {
     if (args.length < 1 || args.length > 3) throw new TypeError('startSession expects a harness, optional launch choices and optional project');
     const harness = parseHarnessId(args[0]);
@@ -581,7 +585,9 @@ export function parseSessionRows(json: string): SessionRow[] {
 export function parseHarnesses(json: string): HarnessChoice[] {
   const choices: unknown = JSON.parse(json);
   if (!Array.isArray(choices) || !choices.every(row => row && isHarnessId(row.id)
-    && (row.unavailableReason === null || typeof row.unavailableReason === 'string'))) {
+    && (row.unavailableReason === null || typeof row.unavailableReason === 'string')
+    && (row.deferred === undefined
+      || (row.id === 'omp2' && row.deferred === true && row.unavailableReason === null)))) {
     throw new TypeError('Invalid harness list');
   }
   return choices;

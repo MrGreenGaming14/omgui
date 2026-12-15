@@ -69,7 +69,7 @@ interface NativeBinding extends WebNative, AccountsNative, DecisionNoticesNative
   renderMermaidPreview(source: string): Promise<MermaidPreview>;
   readFullOutput(dataDir: string, id: string, callId: string): Promise<string | null | undefined>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
-  harnesses(dataDir: string): Promise<string>;
+  harnesses(dataDir: string, target?: 'omp2'): Promise<string>;
   reconnectSession(dataDir: string, id: string): Promise<void>;
   listNoteProjects(dataDir: string): Promise<string>;
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
@@ -605,8 +605,18 @@ async function start(): Promise<void> {
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   // Share only an in-flight probe; later calls must see settings and executable changes.
-  let harnesses: Promise<HarnessChoice[]> | undefined;
-  handle(requests.harnesses, () => harnesses ??= native.harnesses(dataDir).then(parseHarnesses).finally(() => { harnesses = undefined; }));
+  const harnessProbes = new Map<'omp2' | undefined, Promise<HarnessChoice[]>>();
+  handle(requests.harnesses, (_window, target = undefined) => {
+    let probe = harnessProbes.get(target);
+    if (probe === undefined) {
+      const started = (target === undefined ? native.harnesses(dataDir) : native.harnesses(dataDir, target))
+        .then(parseHarnesses)
+        .finally(() => { if (harnessProbes.get(target) === started) harnessProbes.delete(target); });
+      harnessProbes.set(target, started);
+      probe = started;
+    }
+    return probe;
+  });
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
   function delivery<Name extends 'send' | 'awaitDelivery' | 'withdrawQueuedMessage', A extends unknown[]>(
     request: Request<A, Name>, run: (client: object, ...args: A) => ReturnType<AsyncApi[NoInfer<Name>]>,

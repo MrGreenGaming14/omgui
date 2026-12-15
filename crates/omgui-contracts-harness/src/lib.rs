@@ -4,7 +4,7 @@ mod capabilities;
 mod editor_files;
 
 pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
-pub use availability::{Availability, AvailabilityStatus};
+pub use availability::{Availability, AvailabilityStatus, ProbeFlights};
 pub use editor_files::DraftAttachments;
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
@@ -408,6 +408,12 @@ pub trait Adapter: Send + Sync {
 
     async fn availability(&self) -> Availability {
         Availability::unavailable(AvailabilityStatus::Unknown, format!("{} doesn't report availability", self.harness()))
+    }
+
+    /// Availability for the harness picker, which only needs to know whether the executable runs.
+    /// Adapters may skip launch-only capability probes here; full availability still performs them.
+    async fn picker_availability(&self) -> Availability {
+        self.availability().await
     }
 
     /// Detect capability facts that only a process probe can provide (for example whether the

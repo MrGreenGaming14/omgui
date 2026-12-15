@@ -32,6 +32,7 @@ import {ChatImage} from './ImageInspector';
 import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
+import {harnessIsReady, type DraftHarnessCheck, type DraftReadiness, type DraftScope} from './draftLaunch';
 import {ComposerTextarea} from './ComposerTextarea';
 import {commandSuggestions, completionInsertion, draftModelCommand, draftModelCommands, draftModelSelection,
   modelArgumentSuggestions, modelRoleCommand, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
@@ -281,8 +282,12 @@ function ActivityHistory({messages, start, end, label, sessionId, thoughtStream,
 interface NewSession {
   harnesses: HarnessChoice[] | null;
   harness: string;
+  harnessCheck?: DraftHarnessCheck;
   loadFailed: boolean;
   starting: boolean;
+  readiness: DraftReadiness;
+  scope: DraftScope;
+  reportReady: (scope: DraftScope, ready: boolean) => void;
   chooseHarness: (harness: string) => void;
   retryHarnesses: () => void;
   start: (sendDraft: boolean) => void;
@@ -295,29 +300,38 @@ const harnessNames: Record<string, string> = {
   'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', acp: 'ACP', antigravity: 'Antigravity',
 };
 
-function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness, retryHarnesses}: NewSession) {
+function HarnessPicker({harness, harnesses, harnessCheck, loadFailed, starting, chooseHarness, retryHarnesses}: NewSession) {
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const recovery = useMemo(() => harnesses && harnessRecovery(harnesses), [harnesses]);
-  const options = useMemo(() => harnesses?.map(({id, unavailableReason}) => ({
-    value: id,
-    label: harnessNames[id] ?? id,
-    disabled: unavailableReason !== null,
-    description: unavailableReason === null ? undefined : 'Unavailable',
-  })), [harnesses]);
+  const options = useMemo(() => harnesses?.map(({id, unavailableReason, deferred}) => {
+    const deferredRow = deferred === true;
+    const check = harnessCheck?.id === id ? harnessCheck : undefined;
+    return {
+      value: id,
+      label: harnessNames[id] ?? id,
+      disabled: !deferredRow && unavailableReason !== null,
+      description: deferredRow
+        ? check?.status === 'checking' ? 'Checking…' : check?.status === 'failed' ? 'Check failed — select to retry' : 'Check on selection'
+        : unavailableReason === null ? undefined : 'Unavailable',
+    };
+  }), [harnesses, harnessCheck]);
   const checking = harnesses === null && !loadFailed;
   const status = loadFailed ? 'Could not check harnesses.' : checking ? 'Checking harnesses…' : 'No harnesses available.';
   const recoveryRows = recoveryOpen && recovery?.size ? [...recovery] : null;
+  const probeFailure = harnessCheck?.status === 'failed' ? harnessCheck : undefined;
+  const probeLabel = probeFailure ? harnessNames[probeFailure.id] ?? probeFailure.id : '';
+  const hasChoices = Boolean(options?.some(option => !option.disabled));
 
   return (
     <>
       {options?.length ? (
         <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="below"
-          containerClassName="composer-harness" options={options} value={harness} isDisabled={starting || !harness}
+          containerClassName="composer-harness" options={options} value={harness} isDisabled={starting || !hasChoices}
           placeholder="No available harness" onChange={chooseHarness} />
       ) : (
         <Text role="status" type="supporting" color="secondary" className={loadFailed ? 'harness-warning' : undefined}>{status}</Text>
       )}
-      {(recovery?.size || recoveryOpen) ? (
+      {(recovery?.size || probeFailure || recoveryOpen) ? (
         <Button label="Harness recovery" tooltip="Harness recovery" variant="ghost" size="sm" isIconOnly={Boolean(harness)}
           aria-haspopup="dialog" icon={<Icon icon="warning" size="sm" />} onClick={() => setRecoveryOpen(true)} />
       ) : !options?.length && !checking && (
@@ -328,7 +342,7 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
           <DialogHeader title="Harness recovery" onOpenChange={setRecoveryOpen} />
           <VStack gap={3} paddingBlockStart={3} hAlign="start">
             <Button label="Retry harnesses" size="sm" isLoading={checking} isDisabled={starting} onClick={retryHarnesses} />
-            {recoveryRows ? (
+            {recoveryRows && (
               <>
                 <VStack as="ul" gap={2} className="harness-recovery-list">
                   {recoveryRows.map(([id, {label, reason, action, executableKey}]) => (
@@ -351,9 +365,31 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
                   Relaunch OMGUI if you changed PATH itself. Detection does not check model setup or provider sign-in.
                 </Text>
               </>
-            ) : (
+            )}
+            {probeFailure && (
+              <VStack as="ul" gap={2} className="harness-recovery-list">
+                <VStack as="li" gap={1}>
+                  <Text weight="semibold">{probeLabel}</Text>
+                  <Text as="p" type="supporting" wordBreak="break-word">
+                    Could not check {probeLabel} availability.{probeFailure.message ? ` ${probeFailure.message}` : ''}
+                  </Text>
+                  <Text as="p" type="supporting" color="secondary" wordBreak="break-word">
+                    Select {probeLabel} in the harness picker to try again, or use Retry harnesses.
+                  </Text>
+                  <HStack hAlign="start">
+                    <Button label={`Check ${probeLabel} again`} size="sm" variant="secondary" isDisabled={starting}
+                      onClick={() => { setRecoveryOpen(false); chooseHarness(probeFailure.id); }} />
+                  </HStack>
+                </VStack>
+              </VStack>
+            )}
+            {!recoveryRows && !probeFailure && (
               <Text role="status" type="supporting" color="secondary">
-                {options?.length ? 'All harnesses are available.' : status}
+                {options?.length
+                  ? harnesses?.some(row => row.deferred === true)
+                    ? 'Choose a deferred harness in the picker to check its availability.'
+                    : 'All harnesses are available.'
+                  : status}
               </Text>
             )}
           </VStack>
@@ -487,7 +523,6 @@ type ComposerProps = {
   workingIndicator: ReactNode;
   simpleWorking: boolean;
   glow: ReactNode;
-  cliReady: boolean;
   canStart: boolean;
   onModelReady: (ready: boolean) => void;
   sendBlock?: string;
@@ -502,7 +537,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceLabel, startedAt, workingIndicator, simpleWorking, glow, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceLabel, startedAt, workingIndicator, simpleWorking, glow, editor, working, activeTurn, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -518,7 +553,10 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
   const active = completion?.session === id && !isNonlocal ? completion.token : null;
   const effectiveHarness = id ? harness : newSession.harness;
   const ompSession = effectiveHarness === 'omp';
+  const draftHarnessReady = !id && Boolean(newSession.harnesses?.some(row => row.id === newSession.harness && harnessIsReady(row)));
   const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
+  const [draftBlock, setDraftBlock] = useState<{scope: DraftScope; message: string} | null>(null);
+  useEffect(() => { setDraftBlock(null); }, [canStart, newSession.scope]);
   const chatSettings = usePaneSlot();
   const {onControlAccess} = options;
   const publishControls = useCallback((access: ComposerControlAccess | undefined) => {
@@ -614,7 +652,11 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
-  const canSubmit = hasDraftContent(draft) && !sending && (id !== null || !newSession.starting);
+  const hasSubmittableDraft = hasDraftContent(draft) && !sending && (id !== null || !newSession.starting);
+  // Local slash model commands update the draft selection without launching.
+  const localModelCommand = effectiveHarness === 'omp' && !id && !isNonlocal && Boolean(applicableControls) &&
+    draftModelCommand(draft.text) !== undefined;
+  const canSubmit = hasSubmittableDraft && (id !== null || canStart || localModelCommand);
   const images = useMemo(() => activeImages(draft), [draft]);
   const attachedFiles = draft.files;
 
@@ -632,7 +674,7 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
       }} />
   );
   function sendDraft(override = false) {
-    if (!canSubmit) return;
+    if (!hasSubmittableDraft) return;
     editor.current?.focus({preventScroll: true});
     const command = harness === 'omp' && !isNonlocal && unavailableOmpSessionCommand(getSnapshot().draft.text);
     if (command) {
@@ -662,7 +704,8 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
     }
     const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
     if (blocked) {
-      options.sendBlocked(blocked);
+      if (!id) setDraftBlock({scope: newSession.scope, message: `Message not sent. ${blocked} Your draft is unchanged.`});
+      else options.sendBlocked(blocked);
       return;
     }
     if (!id) {
@@ -765,6 +808,8 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
       {recovery}
       {voice}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
+      {!sending && draftBlock?.scope === newSession.scope && draftBlock.message === `Message not sent. ${sendBlock} Your draft is unchanged.`
+        && <Text role="alert" type="supporting" className="action-error">{draftBlock.message}</Text>}
       <HStack gap={1} vAlign="center" wrap="wrap" role="group" aria-label="Chat controls" className="composer-toolbar">
         {startedAt !== undefined && workingIndicator}
         <HStack ref={chatSettings.attach} gap={0} className="session-settings-slot" />
@@ -856,11 +901,12 @@ function Composer({options, todos, branch, commands, voice, voiceTrigger, voiceL
         footerActions={(
           <>
             <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} mention={canMention ? startMention : undefined} />
-            <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
+            <SessionControls
+              session={id} harness={id ? harness ?? null : draftHarnessReady ? newSession.harness || null : null}
               project={project ?? null} onControlAccess={publishControls}
               workspaceRevision={id ? undefined : newSession.workspaceRevision}
               resume={id ? options.reconnect : undefined} resuming={options.reconnecting} sending={sending}
-              onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
+              onModelReady={onModelReady}
               settingsHost={chatSettings.host} />
             {options.composerControls}
             <VisuallyHidden id={shortcuts}>{touchEditor ? 'Enter' : 'Shift+Enter'} for a new line. While working, {busyHelp}</VisuallyHidden>
@@ -1620,13 +1666,15 @@ export function ConversationTilesProvider({options, children}: {options: Convers
     if (id && outgoing && projection?.complete) clearOutgoing(id, outgoing);
   }, [id, outgoing, projection, clearOutgoing]);
 
-  const [modelReady, setModelReady] = useState(false);
+  const {readiness, scope: readinessScope, reportReady} = newSession;
+  const reportModelReady = useCallback((ready: boolean) => {
+    reportReady(readinessScope, ready);
+  }, [readinessScope, reportReady]);
   const decisions = data?.decisions;
   const pending = decisions?.filter(decision => decision.status !== 'cancelled');
   const needsInput = Boolean(pending?.length || (working && data?.status === 'Waiting') || (!data && waiting));
   const starting = !id && newSession.starting;
-  const cliReady = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
-  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
+  const canStart = readiness.ready;
   const sendBlock = id
     ? options.reconnecting ? 'Wait for the session to reconnect before sending.'
       : data?.disconnect ? 'Reconnect this session before sending.'
@@ -1634,9 +1682,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
       : !data || revalidating || readRevision !== revision ? 'The conversation is still loading. Try again when it is ready.'
       : needsInput ? pending?.length ? 'Answer the pending decision before sending.' : 'The session is waiting for your input.'
       : options.interrupting ? 'The session is interrupting. Try again once it stops.' : undefined
-    : newSession.loadFailed ? 'Could not load harnesses. Retry loading them before sending.'
-      : !newSession.harness ? newSession.harnesses ? 'No harness is available to start a session.' : 'Harnesses are still loading. Try again when they are ready.'
-      : undefined;
+    : readiness.block;
   const canInterrupt = working && readRevision === revision && !revalidating && !readFailed && !options.interrupting;
   const canEscapeInterrupt = canInterrupt && !needsInput && !sending;
   const phase = options.interrupting ? 'interrupting' : starting ? 'starting'
@@ -1676,7 +1722,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
         voiceLabel={voiceLabel} simpleWorking={simpleWorking} startedAt={phase === 'working' ? startedAt : undefined}
         workingIndicator={<WorkingIndicator store={transcripts}
           stream={simpleWorking || data?.composerActivity?.kind === 'thinking' ? data?.stream : undefined} />}
-        working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
+        working={working} activeTurn={data?.activeTurn} canStart={canStart} onModelReady={reportModelReady}
         sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={simpleWorking

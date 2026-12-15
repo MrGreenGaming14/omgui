@@ -11,6 +11,7 @@ export function createUpdatesStore(getApi: () => UpdatesApi) {
   const listeners = new Set<() => void>();
   let timer: number | NodeJS.Timeout | undefined;
   let nextCheck = 0;
+  let activated = false;
 
   function publish(changes: Partial<State>) {
     state = {...state, ...changes};
@@ -19,13 +20,16 @@ export function createUpdatesStore(getApi: () => UpdatesApi) {
 
   function schedule() {
     clearTimeout(timer);
-    if (!state.overview || state.pending || listeners.size === 0) return;
-    timer = setTimeout(() => { void check(); }, Math.max(0, nextCheck - Date.now()));
+    timer = undefined;
+    if (!activated || !state.overview || state.pending || listeners.size === 0) return;
+    timer = setTimeout(() => { timer = undefined; void check(); }, Math.max(0, nextCheck - Date.now()));
   }
 
   async function run(label: string, operation: (api: UpdatesApi) => Promise<UpdatesOverview | null>) {
+    activated = true;
     if (state.pending) return;
     clearTimeout(timer);
+    timer = undefined;
     publish({pending: label, error: null});
     try {
       const overview = await operation(getApi());
@@ -57,19 +61,26 @@ export function createUpdatesStore(getApi: () => UpdatesApi) {
     });
   }
 
+  function activate() {
+    activated = true;
+    if (state.overview) schedule();
+    else if (!state.pending) void check();
+  }
+
   return {
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);
-      if (listeners.size === 1) {
-        if (!state.overview) void check();
-        else schedule();
-      }
+      if (activated && state.overview) schedule();
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) clearTimeout(timer);
+        if (listeners.size === 0) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
       };
     },
+    activate,
     check,
     run,
   };

@@ -88,6 +88,28 @@ test('harnesses reports why a configured executable is missing without dropping 
   assert.deepEqual(await readdir(dataDir), ['config.toml']);
 });
 
+test('harnesses defers omp2 by default and probes it only when explicitly requested', async t => {
+  const dataDir = await temporaryDataDir(t);
+  const {stdout} = await promisify(execFile)(process.execPath, ['-e', `
+    const native = require(process.argv[1]);
+    Promise.all([
+      native.harnesses(process.argv[2]),
+      native.harnesses(process.argv[2], 'omp2'),
+    ]).then(([all, selected]) => process.stdout.write(JSON.stringify({
+      all: JSON.parse(all), selected: JSON.parse(selected),
+    })));
+  `, fileURLToPath(addon), dataDir], {env: {...process.env, PATH: dataDir, HOME: dataDir, USERPROFILE: dataDir}});
+  const {all, selected} = JSON.parse(stdout);
+  const omp2 = all.find(row => row.id === 'omp2');
+  assert.ok(omp2, 'omp2 is registered in every build');
+  assert.deepEqual(omp2, {id: 'omp2', deferred: true, unavailableReason: null});
+  assert.equal(selected.length, 1);
+  assert.equal(selected[0].id, 'omp2');
+  assert.equal(selected[0].deferred, undefined);
+  assert.match(selected[0].unavailableReason, /not found/);
+  assert.deepEqual(await readdir(dataDir), []);
+});
+
 test('harness retry honors executable edits and resets after the runtime is loaded', {
   skip: process.platform === 'win32', // Uses the offline Codex shell shim.
 }, async t => {
