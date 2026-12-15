@@ -80,6 +80,7 @@ pub fn resolve(catalog: &ThemeCatalog, appearance: &Appearance, preferred: Varia
         add_value("window.backdrop", set.window.backdrop.as_str().to_owned());
         add_value("window.plain", set.window.plain.to_string());
         add_value("window.glass", set.window.glass.to_string());
+        add_value("chat.thought_stream", set.chat.thought_stream.as_str().to_owned());
         add_value("icon.set", if set.icon.dir.is_some() { "custom" } else { "lucide" }.to_owned());
         if let Some(stroke) = set.icon.stroke { add_value("icon.stroke", stroke.to_string()); }
         add_value("motion.shimmer.cycle", set.motion.shimmer_cycle_ms.to_string());

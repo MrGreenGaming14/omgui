@@ -1,6 +1,7 @@
 import {useSyncExternalStore} from 'react';
 import {applyTheme} from './applyTheme';
 import {createThemeStore} from './themeStore';
+import {thoughtStreamMode} from './thoughtStream';
 import type {ThemeSnapshot} from '../shared/theme';
 
 const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -73,6 +74,12 @@ export function activeThemeId(): string {
 }
 
 export const editTheme = store.edit;
+
+const readThoughtStream = () => thoughtStreamMode(store.getSnapshot().snapshot?.values);
+
+export function useThoughtStreamMode() {
+  return useSyncExternalStore(store.subscribe, readThoughtStream);
+}
 
 export function useLiveTheme() {
   return {...useSyncExternalStore(store.subscribe, store.getSnapshot), edit: store.edit};

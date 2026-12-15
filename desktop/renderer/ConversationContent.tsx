@@ -361,9 +361,11 @@ function previewEnd(text: string) {
   return last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
 }
 
-function Reasoning({text}: {text: string}) {
+function Reasoning({text, full}: {text: string; full: boolean}) {
   const id = useId();
-  const [expanded, setExpanded] = useState(false);
+  // Manual toggles outlive the mode default, like activity rows.
+  const [manual, setManual] = useState<boolean>();
+  const expanded = manual ?? full;
   const end = previewEnd(text);
   const hasMore = end < text.length;
   const cropped = hasMore && !expanded;
@@ -371,13 +373,13 @@ function Reasoning({text}: {text: string}) {
   return (
     <VStack gap={2} style={{minWidth: 0}}>
       <Text id={id} as="p" display="block" type="supporting" data-transcript-message=""
-        tabIndex={expanded && hasMore ? 0 : undefined} style={outputStyle}>
+        tabIndex={expanded && hasMore ? 0 : undefined} style={expanded && full ? plainStyle : outputStyle}>
         {cropped ? text.slice(0, end) : text}
         {cropped && '\n…'}
       </Text>
       {hasMore && (
         <Button size="sm" variant="ghost" label={`${expanded ? 'Show less' : 'Show full'} reasoning`}
-          aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(open => !open)} />
+          aria-expanded={expanded} aria-controls={id} onClick={() => setManual(!expanded)} />
       )}
     </VStack>
   );
@@ -438,8 +440,8 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
   return commandFooter && elapsed < 60_000 ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : formatDuration(elapsed);
 }
 
-function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
-  activity: TranscriptActivity; text: string; sessionId?: string; autoExpandPreview: boolean; working: boolean;
+function ActivityRow({activity, text, sessionId, autoExpandPreview, fullActivity, working}: {
+  activity: TranscriptActivity; text: string; sessionId?: string; autoExpandPreview: boolean; fullActivity: boolean; working: boolean;
 }) {
   const {kind, label, status, preview} = activity;
   const id = useId();
@@ -486,7 +488,7 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
           {counts.removed ? <span data-count="removed">-{counts.removed}</span> : null}
         </span> : null}
       </header>}
-      {expanded && (kind === 'thought' ? <Reasoning text={text} />
+      {expanded && (kind === 'thought' ? <Reasoning text={text} full={fullActivity} />
         : preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
         : <ToolPreview kind="text" output={text} live={live} animateInitially={false} />)}
       {expanded && activity.fullOutput && <FullOutputAction sessionId={sessionId} output={activity.fullOutput} />}
@@ -497,8 +499,8 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
   </VStack>;
 }
 
-export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false, streaming}: {
-  role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean; streaming?: boolean;
+export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, fullActivity = false, working = false, streaming}: {
+  role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; fullActivity?: boolean; working?: boolean; streaming?: boolean;
 }) {
   if (role === 'assistant') {
     // Footnotes and link definitions resolve references across the whole document.
@@ -518,6 +520,6 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
     );
   }
   if (activity) return <ActivityRow activity={activity} text={text} sessionId={sessionId}
-    autoExpandPreview={autoExpandPreview} working={working} />;
+    autoExpandPreview={autoExpandPreview} fullActivity={fullActivity} working={working} />;
   return <Text as="p" display="block" style={plainStyle} data-transcript-message="">{text}</Text>;
 });

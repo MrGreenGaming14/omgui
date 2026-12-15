@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use std::time::SystemTime;
 
 /// Override kinds `save_as_theme` always moves into the new theme.
-const LOOK_KINDS: &[&str] = &["color", "radius", "alpha", "style"];
+const LOOK_KINDS: &[&str] = &["color", "radius", "alpha", "style", "chat"];
 
 /// Override kinds `save_as_theme` moves only when asked to include fonts and sizing.
 pub const SIZING_KINDS: &[&str] = &["font", "text", "space", "scale", "layout", "line"];

@@ -12,11 +12,22 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {ThemeEdit, ThemeSnapshot} from '../shared/theme';
 import {useLiveTheme} from './liveTheme';
+import {thoughtStreamKey, thoughtStreamMode, type ThoughtStreamMode} from './thoughtStream';
 import {availableThemeId, contrastRatio, dependentThemes, isUserTheme, keyGroups, recipeKeys, recipeStates} from './themeAppearanceModel';
 
 type Apply = (edit: ThemeEdit, message?: string) => Promise<boolean>;
 type Choice = ThemeSnapshot['choices'][number];
 const options = (values: Iterable<string>) => Array.from(values, value => ({value, label: value}));
+const thoughtStreams: Record<ThoughtStreamMode, {label: string; description: string}> = {
+  omgui: {label: 'Native omgui', description: 'Group past activity and open the latest tool call.'},
+  omp: {label: 'Show everything', description: 'Expand every tool call and show full thoughts as they arrive.'},
+  codex: {label: 'Codex', description: 'Start all thoughts and tool calls collapsed.'},
+  claude: {label: 'Claude', description: 'Hide routine activity and rotate a working word while the session runs.'},
+};
+const thoughtStreamOptions = [
+  {value: 'theme', label: 'Follow theme'},
+  ...Object.entries(thoughtStreams).map(([value, {label}]) => ({value, label})),
+];
 
 function ValueEditor({snapshot, token, busy, apply}: {snapshot: ThemeSnapshot; token: string; busy: boolean; apply: Apply}) {
   const override = snapshot.overrides[token];
@@ -58,6 +69,21 @@ function ValueEditor({snapshot, token, busy, apply}: {snapshot: ThemeSnapshot; t
           })} />
       </HStack>
     </> : <Text type="supporting">Ground images must be installed in a theme folder.</Text>}
+  </VStack>;
+}
+
+function ThoughtStreamControl({snapshot, busy, apply}: {snapshot: ThemeSnapshot; busy: boolean; apply: Apply}) {
+  const selected = snapshot.overrides[thoughtStreamKey] ?? 'theme';
+  const {label, description} = thoughtStreams[thoughtStreamMode(snapshot.values)];
+  return <VStack gap={1}>
+    <Selector label="Thought stream" value={selected} options={thoughtStreamOptions} width="100%" size="sm"
+      isDisabled={busy} description={selected === 'theme' ? `${label}: ${description}` : description}
+      onChange={value => {
+        if (!value || value === selected) return;
+        void apply({kind: 'override', key: thoughtStreamKey, value: value === 'theme' ? null : value},
+          value === 'theme' ? 'Thought stream follows the theme again.' : 'Thought stream saved.');
+      }} />
+    <Text type="supporting" color="secondary">Works with any harness. Chat can only show the details it shares.</Text>
   </VStack>;
 }
 
@@ -282,6 +308,7 @@ export function ThemeAppearance() {
       <CheckboxInput label="Plain background" size="sm" value={snapshot.values['window.plain'] === 'true'} isDisabled={busy}
         description="Turn off decorative backgrounds and window transparency for this profile."
         onChange={value => void apply({kind: 'plain', value})} />
+      <ThoughtStreamControl snapshot={snapshot} busy={busy} apply={apply} />
       {snapshot.notices.length > 0 && <VStack gap={1} role="status">
         <Heading level={3}>Theme notices</Heading>
         {[...new Set(snapshot.notices)].map(notice => <Text key={notice} as="p" type="supporting">{notice}</Text>)}

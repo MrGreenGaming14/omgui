@@ -88,6 +88,57 @@ fn fonts_scales_and_line_height_apply() {
     assert_eq!((t.text_scale, t.line_height), (1.0, DEFAULT_LINE_HEIGHT));
 }
 
+#[test]
+fn chat_thought_stream_defaults_validates_and_inherits() {
+    let (t, errors) = ThemeCatalog::default().resolve(&appearance("dark", "chat.thought_stream = \"peek\""), Variant::Dark);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].to_string().contains("chat.thought_stream"), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Omgui, "invalid values leave the resolved token untouched");
+    let (_, errors) = ThemeCatalog::default().resolve(&appearance("dark", "chat.thought_stream = 3\nchat.nope = \"x\""), Variant::Dark);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    write_theme(dir.path(), "parent", "name = \"Parent\"\nbase = \"dark\"\nchat.thought_stream = \"omp\"\n");
+    write_theme(dir.path(), "child", "name = \"Child\"\nextends = \"parent\"\n");
+    write_theme(dir.path(), "codex", "name = \"Codex\"\nextends = \"parent\"\nchat.thought_stream = \"codex\"\n");
+    let catalog = scan(dir.path());
+    let (t, errors) = catalog.resolve(&appearance("child", ""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Omp, "children inherit the parent's thought-stream mode");
+    let (t, errors) = catalog.resolve(&appearance("codex", ""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Codex, "a child's own value beats its parent's");
+    let (t, errors) = catalog.resolve(&appearance("codex", "chat.thought_stream = \"claude\""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(t.chat.thought_stream, ThoughtStreamMode::Claude, "profile overrides beat every theme layer");
+}
+
+#[test]
+fn chat_thought_stream_persists_across_exports_and_saves() {
+    let before = appearance("dark", "chat.thought_stream = \"claude\"\ncolor.accent = \"#123456\"\n");
+    let catalog = ThemeCatalog::default();
+    let (set_before, errors) = catalog.resolve(&before, Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(set_before.chat.thought_stream, ThoughtStreamMode::Claude);
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = export_theme(dir.path(), "Thought", &set_before).unwrap();
+    let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{id}.toml"))).unwrap()).unwrap();
+    assert_eq!(override_value(&saved, "chat.thought_stream"), Some(&toml::Value::String("claude".into())));
+    let catalog = scan(dir.path());
+    let (again, errors) = catalog.resolve(&appearance(&id, ""), Variant::Light);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(again.chat.thought_stream, ThoughtStreamMode::Claude, "an exported theme reloads its thought-stream mode");
+    assert_eq!(again.export_table(), set_before.export_table());
+
+    let (_, after) = catalog.save_as_theme(dir.path(), "Thought Save", &before, Variant::Dark, false, false).unwrap();
+    assert!(override_value(&after.overrides, "chat.thought_stream").is_none());
+    let catalog = scan(dir.path());
+    let (kept, errors) = catalog.resolve(&after, Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(kept.chat.thought_stream, ThoughtStreamMode::Claude);
+}
+
 fn write_theme(dir: &Path, id: &str, body: &str) {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join(format!("{id}.toml")), body).unwrap();
