@@ -1,3 +1,4 @@
+import {parseNoteProject} from './notes';
 import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 
@@ -60,7 +61,7 @@ export interface DomainScreensApi {
   modelsCatalog(): Promise<ModelCatalog>;
   modelsRefresh(): Promise<void>;
   modelsSettings(): Promise<ModelSettings>;
-  modelsSettingsStamp(): Promise<string>;
+  modelsSettingsStamp(project?: string | null): Promise<string>;
   modelsEdit(revision: string, change: ModelSettingsChange): Promise<ModelSettings | null>;
   agentDefinitions(target: AgentTarget): Promise<AgentDefinitions>;
   agentDefinitionDraft(target: AgentTarget, agent: AgentRef): Promise<AgentDraft>;
@@ -183,7 +184,14 @@ export const domainScreensRequests = {
   modelsCatalog: request('modelsCatalog', 0, (): [] => []),
   modelsRefresh: request('modelsRefresh', 0, (): [] => []),
   modelsSettings: request('modelsSettings', 0, (): [] => []),
-  modelsSettingsStamp: request('modelsSettingsStamp', 0, (): [] => []),
+  modelsSettingsStamp: {
+    channel: 'omgui:modelsSettingsStamp' as const,
+    parse(args: readonly unknown[]): [string | null] {
+      if (args.length > 1) throw new TypeError('modelsSettingsStamp expects at most 1 argument');
+      const [project = null] = args;
+      return [project === null ? null : parseNoteProject(project)];
+    },
+  },
   modelsEdit: request('modelsEdit', 2, ([revision, change]): [string, ModelSettingsChange] => [digest(revision), modelChange(change)]),
   agentDefinitions: request('agentDefinitions', 1, ([value]): [AgentTarget] => [target(value)]),
   agentDefinitionDraft: request('agentDefinitionDraft', 2, ([value, agent]): [AgentTarget, AgentRef] => [target(value), ref(agent)]),

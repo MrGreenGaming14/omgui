@@ -7,7 +7,7 @@ export interface DomainScreensNative extends Pick<ProjectToolsNative, 'sessionPr
   modelsCatalog(dataDir: string): Promise<string>;
   modelsRefresh(dataDir: string): Promise<void>;
   modelsSettings(dataDir: string): Promise<string>;
-  modelsSettingsStamp(dataDir: string): Promise<string>;
+  modelsSettingsStamp(dataDir: string, project: string | null): Promise<string>;
   modelsEdit(dataDir: string, revision: string, change: string): Promise<string>;
   agentDefinitions(dataDir: string, project: string | null): Promise<string>;
   agentDefinitionDraft(dataDir: string, project: string | null, agent: string): Promise<string>;
@@ -44,7 +44,7 @@ export function registerDomainScreens(handle: DesktopHandle, native: DomainScree
   handle(requests.modelsCatalog, async () => JSON.parse(await native.modelsCatalog(dataDir)));
   handle(requests.modelsRefresh, () => native.modelsRefresh(dataDir));
   handle(requests.modelsSettings, async () => JSON.parse(await native.modelsSettings(dataDir)));
-  handle(requests.modelsSettingsStamp, () => native.modelsSettingsStamp(dataDir));
+  handle(requests.modelsSettingsStamp, (_, project) => native.modelsSettingsStamp(dataDir, project));
   handle(requests.modelsEdit, async (window, revision, change) => {
     if (change.kind === 'removeCustomProvider' && !await confirm(window, 'Remove this custom provider?',
       'This removes its configuration, including any credentials stored with that provider.', 'Remove provider')) return null;

@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::{fs, io};
 use std::path::Path;
 
-use napi::{Error, Result};
+use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_models::service::{Backend, SettingsDocuments, SettingsLoad};
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::sidebar_sessions::resolve_project_session_folder;
 use crate::{accounts::models_backend, operation_error, preferences::omp_launch, runtime::{Lease, blocking}};
 
 static SETTINGS_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -175,10 +176,27 @@ fn apply_model_change(settings: &mut ModelSettings, change: ModelChange) -> Resu
     Ok(())
 }
 
+fn project_stamp(project: &str, root: Option<&Path>) -> String {
+    let config = root.and_then(|root| fs::metadata(root.join(".omp").join("config.yml")).ok())
+        .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
+    format!("{project}\0{root:?}\0{config:?}")
+}
+
 #[napi]
-pub(crate) async fn models_settings_stamp(data_dir: String) -> Result<String> {
+pub(crate) async fn models_settings_stamp(data_dir: String, project: Option<String>) -> Result<String> {
+    if let Some(project) = &project
+        && !crate::notes::valid_project(project)
+    {
+        return Err(Error::new(Status::InvalidArg, "Invalid project name"));
+    }
     let lease = Lease::acquire(data_dir).await?;
-    settings_stamp(&models_backend(&lease).await?).await
+    let global = settings_stamp(&models_backend(&lease).await?).await?;
+    let Some(project) = project else { return Ok(global); };
+    lease.projects(move |lease| {
+        let root = resolve_project_session_folder(lease, &project)?;
+        let stamp = project_stamp(&project, root.as_deref());
+        Ok(digest(format!("{global}\0{stamp}")))
+    }).await
 }
 
 #[napi]
@@ -557,14 +575,16 @@ pub(crate) async fn workflow_edit(data_dir: String, revision: String, input: Str
 mod tests {
     use super::*;
     use crate::{accounts::with_model_files, runtime::test_host::response};
+    use omgui_projects::FileSettingsStore;
+    use omgui_projects::model::ProjectSettings;
 
     #[tokio::test]
     async fn model_settings_detect_external_changes_and_preserve_unreadable_files() {
         with_model_files(async |dir| {
-            let before = models_settings_stamp(dir.into()).await.unwrap();
+            let before = models_settings_stamp(dir.into(), None).await.unwrap();
             let config = Path::new(dir).join("config.yml");
             fs::write(&config, [0xff]).unwrap();
-            let revision = models_settings_stamp(dir.into()).await.unwrap();
+            let revision = models_settings_stamp(dir.into(), None).await.unwrap();
             assert_ne!(before, revision);
             assert!(models_catalog(dir.into()).await.unwrap_err().reason.starts_with("Read model catalog:"));
             assert!(models_settings(dir.into()).await.unwrap_err().reason.starts_with("Read model settings:"));
@@ -627,6 +647,62 @@ mod tests {
             assert!(error.reason.contains("Changed on disk"));
             assert_eq!(fs::read_to_string(config).unwrap(), contents);
             assert_eq!(fs::read_to_string(Path::new(dir).join("RULES.md")).unwrap(), text);
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn project_model_stamp_tracks_project_config_and_folder_remaps() {
+        with_model_files(async |dir| {
+            let root = Path::new(dir);
+            let checkout = root.join("checkout");
+            let moved = root.join("moved");
+            fs::create_dir(&checkout).unwrap();
+            fs::create_dir(&moved).unwrap();
+            let store = FileSettingsStore::in_data_dir(root);
+            let project = store.register_folder(&checkout, &Default::default()).unwrap();
+            assert_eq!(project, "checkout");
+            let global = models_settings_stamp(dir.into(), None).await.unwrap();
+            assert_eq!(global, response(models_settings(dir.into()).await)["stamp"].as_str().unwrap());
+            let initial = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
+            assert_ne!(initial, global);
+            assert_eq!(models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap(), initial);
+
+            let config = checkout.join(".omp/config.yml");
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            fs::write(&config, "modelRoles:\n  default: test/small\n").unwrap();
+            let configured = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
+            assert_ne!(configured, initial);
+
+            fs::write(&config, "modelRoles:\n  default: test/larger\n").unwrap();
+            let edited = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
+            assert_ne!(edited, configured);
+            assert_eq!(models_settings_stamp(dir.into(), None).await.unwrap(), global);
+
+            // Remapping the registered folder changes the stamp even with identical project config.
+            fs::create_dir_all(moved.join(".omp")).unwrap();
+            fs::write(moved.join(".omp/config.yml"), "modelRoles:\n  default: test/larger\n").unwrap();
+            let moved = omgui_util::fs::canonicalize(&moved).unwrap();
+            let settings = ProjectSettings { folder: Some(moved.clone()), ..ProjectSettings::default() };
+            fs::write(root.join("projects/checkout.json"), serde_json::to_vec(&settings).unwrap()).unwrap();
+            let remapped = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
+            assert_ne!(remapped, edited);
+
+            fs::remove_file(moved.join(".omp/config.yml")).unwrap();
+            let without_config = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
+            assert_ne!(without_config, remapped);
+            fs::remove_dir_all(&moved).unwrap();
+            let unavailable = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
+            assert_ne!(unavailable, without_config);
+
+            // Global settings edits also invalidate the combined project stamp.
+            fs::write(root.join("config.yml"), "modelRoles:\n  default: test/other-model\n").unwrap();
+            let global_edited = models_settings_stamp(dir.into(), Some(project.clone())).await.unwrap();
+            assert_ne!(global_edited, unavailable);
+
+            // Only registered project names resolve; paths and empty names are refused.
+            assert_eq!(models_settings_stamp(dir.into(), Some(String::new())).await.unwrap_err().reason, "Invalid project name");
+            assert_eq!(models_settings_stamp(dir.into(), Some("../outside".into())).await.unwrap_err().reason, "Project not found");
+            assert_eq!(models_settings_stamp(dir.into(), Some(checkout.to_string_lossy().into_owned())).await.unwrap_err().reason, "Project not found");
         }).await;
     }
 }
