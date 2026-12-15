@@ -3,16 +3,12 @@ pub mod docs;
 pub mod feed;
 mod hub;
 pub mod pixels;
-#[cfg(feature = "remote-video")]
-pub mod proto;
 pub mod vnc;
 
 pub use hub::{
     CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, Origin, SERVER_PREFIX, SurfaceHub, VirtualDisplaySetup,
     dom, normalize_url, visible_to,
 };
-#[cfg(feature = "remote-video")]
-pub use hub::{RemoteVideo, VideoConfig};
 
 use omgui_contracts_base::surface::{SurfaceMode, SurfaceUri};
 use omgui_util::error::{Errc, Error};

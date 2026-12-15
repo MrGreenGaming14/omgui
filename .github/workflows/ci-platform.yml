@@ -152,12 +152,6 @@ jobs:
       - name: Run backend doctests
         if: runner.os == 'Linux'
         run: python .github/ci/ci-rust.py doctests --skip-dependency-check
-      - name: Compile remote-video tests
-        if: runner.os == 'Linux' && steps.compile.outputs.remote_video == 'true'
-        run: python .github/ci/ci-rust.py remote-video --skip-dependency-check --compile-to "$RUNNER_TEMP/remote-video.json"
-      - name: Run remote-video tests
-        if: runner.os == 'Linux' && steps.compile.outputs.remote_video == 'true'
-        run: cargo nextest run --binaries-metadata "$RUNNER_TEMP/remote-video.json" --no-fail-fast
       - name: Report Rust compiler cache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'
         run: bash .github/ci/sccache-stats.sh
