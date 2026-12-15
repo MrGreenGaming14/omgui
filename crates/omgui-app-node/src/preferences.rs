@@ -1,4 +1,3 @@
-//! Preference views backed by the app config and omp's own files.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
@@ -24,7 +23,6 @@ use crate::{operation_error, runtime::{Lease, blocking}, validate_session_id};
 
 const MAX_DOCUMENT: usize = 256 * 1024;
 const MAX_DOCUMENTS: usize = 1024;
-// Serialize the read/compare/rename sequence between Electron requests.
 static EDITS: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
@@ -103,7 +101,6 @@ fn safe_name(name: &str) -> bool {
         || name.chars().any(|c| c.is_control() || "/\\:<>\"|?*".contains(c)) {
         return false;
     }
-    // Do not interpret a Windows device name as a regular file, even with an extension.
     let base = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         && !base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT"))
@@ -201,7 +198,6 @@ fn list_documents(roots: &Roots, kind: Kind) -> Io<Vec<DocRow>> {
             if let Some(base) = roots.base(Kind::Instructions, scope, false)? {
                 for name in names {
                     let path = base.join(name);
-                    // An unsafe entry is not a managed document; never read or replace it.
                     match entry(&path, false) {
                         Ok(meta) => add(&mut rows, Key { kind: Kind::Instructions, scope, name: (*name).into() }, path, meta.is_some())?,
                         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => (),
@@ -281,7 +277,6 @@ fn edit_rule(roots: &Roots, edit: RuleEdit) -> Io<Document> {
         sync_dir(path.parent().expect("rule has a parent"))?;
         return Ok(Document { text: String::new(), revision: None });
     };
-    // The browser textarea normalizes CRLF. Keep a CRLF document CRLF on save.
     let mut endings = current.text.match_indices('\n').peekable();
     if endings.peek().is_some() && endings.all(|(i, _)| i > 0 && current.text.as_bytes()[i - 1] == b'\r') && !text.contains('\r') {
         text = text.replace('\n', "\r\n");
@@ -420,7 +415,6 @@ pub(crate) async fn preferences_settings(data_dir: String) -> Result<String> {
     blocking(move || settings(&lease, &load(&store(lease.data_dir())?)?)).await
 }
 
-// Unlike hand-written TOML, a replacement from the renderer must be complete.
 #[derive(Deserialize)]
 #[serde(remote = "ComposerGlowSettings", deny_unknown_fields)]
 struct GlowEdit {
@@ -611,9 +605,6 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
     Ok(config)
 }
 
-// Preserve every untouched TOML key, including unknown keys under optional tables.
-// The typed store provides the current values and shared schema validation; only
-// the selected setting is patched in its current on-disk snapshot.
 fn write_setting(mut snapshot: Snapshot, keys: &[&str], item: Option<Item>) -> Result<()> {
     write_settings(&mut snapshot, [(keys, item)])
 }
@@ -624,8 +615,6 @@ pub(crate) fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIter
     if snapshot.contents().is_none() { doc["version"] = value(i64::from(CURRENT_VERSION)); }
     for (keys, item) in changes {
         if item.is_none() {
-            // toml_edit attaches preceding comments to the following key. Resetting
-            // a preference removes the key, not the user's standalone comments.
             let (leaf, path) = keys.split_last().expect("nonempty setting path");
             let table = path.iter().try_fold(doc.as_table() as &dyn TableLike,
                 |table, key| table.get(key)?.as_table_like());
@@ -640,7 +629,6 @@ pub(crate) fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIter
     snapshot.save_checked(doc.to_string().as_bytes()).map_err(|e| operation_error("Save app config", e))
 }
 
-/// Theme selection can also change the legacy app-wide color scheme.
 pub(crate) fn with_config_edit<T>(edit: impl FnOnce() -> Result<T>) -> Result<T> {
     let _edit = EDITS.lock().expect("preferences edit lock poisoned");
     edit()
@@ -652,7 +640,6 @@ pub(crate) fn set_harness_default(data_dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The Surfaces tile's browser capture setting in `[surfaces]`.
 pub(crate) fn browser_capture(data_dir: &Path) -> Result<BrowserCapture> {
     Ok(load(&store(data_dir)?)?.surfaces.browser_capture)
 }
@@ -785,7 +772,6 @@ pub(crate) async fn preferences_tools(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     blocking(move || {
         let config = load(&store(lease.data_dir())?)?;
-        // Do not send commands, environment variables, HTTP headers or credentials to the renderer.
         let servers: Vec<_> = config.mcp_servers.iter().map(|(name, server)| serde_json::json!({"name": name, "enabled": server.enabled})).collect();
         let remote_hosts: Vec<_> = config.remote_hosts.keys().collect();
         encode(serde_json::json!({"servers": servers, "remoteHosts": remote_hosts}))

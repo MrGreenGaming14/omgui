@@ -23,8 +23,6 @@ use std::time::Instant;
 use tokio::sync::{Semaphore, broadcast};
 use tokio::task::JoinHandle;
 
-// One wheel being handled plus one waiting. With deeper queues Chrome can merge
-// the waiting DOM wheel events, including deltas aimed at different coordinates.
 pub(super) const WHEEL_WINDOW: u32 = 2;
 
 pub(crate) enum Capture {
@@ -67,7 +65,6 @@ impl Tab {
         Ok(info)
     }
 
-    /// The current address, without renaming the tab the way `page_info` does.
     pub async fn current_url(&self) -> Result<String> {
         Ok(structured::page_info(&self.page).await?.url)
     }
@@ -76,7 +73,6 @@ impl Tab {
         structured::page_text(&self.page).await
     }
 
-    /// The HTML of the current page as the browser holds it now.
     pub async fn page_source(&self) -> Result<String> {
         structured::page_source(&self.page).await
     }
@@ -115,7 +111,6 @@ impl Tab {
     }
 
     async fn dispatch(&self, event: &InputEvent) -> Result<()> {
-        // A click, drag, key or resize takes the whole window, including across viewers.
         let slots = if matches!(event.input, Input::Scroll { .. }) { 1 } else { WHEEL_WINDOW };
         let _permit = self.input_slots.acquire_many(slots).await.expect("tab input semaphore is never closed");
         let Some(command) = self.mapper.locked().map(&event.input, Instant::now()) else { return Ok(()) };

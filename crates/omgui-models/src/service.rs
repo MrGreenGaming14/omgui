@@ -49,7 +49,6 @@ impl std::fmt::Debug for SubscriptionAccount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SubscriptionAccount(..)") }
 }
 
-/// Read signed-in subscriptions using the configured OMP RPC and native account mechanisms.
 pub async fn subscription_accounts(rpc: &dyn OmpRpc, harnesses: &[Arc<dyn HarnessAccount>]) -> Vec<SubscriptionAccount> {
     let native = join_all(harnesses.iter().map(|harness| async move {
         let Ok(SignInState::SignedIn { method: SignInMethod::Subscription, account }) =
@@ -74,7 +73,6 @@ async fn omp_subscription_accounts(rpc: &dyn OmpRpc) -> Vec<SubscriptionAccount>
         Some((provider, accounts))
     })).await;
     accounts.into_iter().flatten().flat_map(|(provider, accounts)| {
-        // The active flag marks the preferred credential, not the only usable one.
         accounts.into_iter().filter_map(move |account| {
             (account.provider == provider.id && account.kind == "oauth").then(|| SubscriptionAccount {
                 provider: account.provider,
@@ -86,7 +84,6 @@ async fn omp_subscription_accounts(rpc: &dyn OmpRpc) -> Vec<SubscriptionAccount>
     }).collect()
 }
 
-/// Discovery failure must not make the provider editor inaccessible.
 pub struct SettingsLoad {
     pub settings: ModelSettings,
     pub documents: SettingsDocuments,
@@ -105,7 +102,6 @@ impl SettingsDocuments {
         let stamp = SettingsStamp::of(files);
         let config = OmpConfig::load(&files.config()).map_err(|e| err("config.yml", e))?;
         let models = ModelsYml::load(&files.models()).map_err(|e| err("models.yml", e))?;
-        // Preserve selector diagnostics before checking the revision. Preferences owns edits to roles.
         let role_error = |e| err("Model settings", e);
         for assignment in config.model_roles().map_err(role_error)? {
             config.fallback_chain(&assignment.role).map_err(role_error)?;
@@ -118,7 +114,6 @@ impl SettingsDocuments {
     }
 }
 
-/// When omp's `config.yml` and `models.yml` last changed, as the editor tab watches its file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsStamp {
     pub config: Option<(SystemTime, u64)>,
@@ -384,14 +379,10 @@ impl Backend {
         }
     }
 
-    /// OMP reads providers when its no-session RPC process starts. Do not retire
-    /// a chat or disturb an in-flight login to refresh this separate client.
     pub async fn prepare_catalog(&self, force: bool) -> Result<()> {
         self.validate_catalog(force, false).await
     }
 
-    /// A draft read can be an explicit retry. Recheck a rejected document
-    /// without invalidating an unchanged, healthy registry on every focus.
     pub async fn prepare_draft_catalog(&self) -> Result<()> {
         self.validate_catalog(false, true).await
     }
@@ -408,7 +399,6 @@ impl Backend {
         if stamp.models.is_some() && (force || current.as_ref().is_none_or(|(old, result)| result.is_err() || old.models != stamp.models)) {
             let models = ModelsYml::load(&files.models())?;
             if let Err(error) = models.validate(self.validator()).await {
-                // Do not spawn another CLI on every poll of a rejected document.
                 if error.code == Errc::Rejected { *current = Some((stamp, Err(error.clone()))); }
                 return Err(error);
             }
@@ -426,8 +416,6 @@ impl Backend {
     }
 
     pub async fn load_settings(&self, documents: SettingsDocuments, section: Section) -> SettingsLoad {
-        // Provider and override edits need only the document. Discover once,
-        // after the write, so the receipt contains the new registry.
         let (available, catalog_error) = if matches!(section, Section::All | Section::Models | Section::Providers) {
             let result = match self.prepare_catalog(false).await {
                 Ok(()) => self.0.parts.rpc.get_available_models().await,
@@ -448,7 +436,6 @@ impl Backend {
         SettingsLoad { settings, documents, catalog_error }
     }
 
-    /// The current on-disk stamp, for detecting edits made outside the page.
     pub async fn settings_stamp(&self) -> Option<SettingsStamp> { self.files().await.ok().map(|files| SettingsStamp::of(&files)) }
 
     pub async fn save_settings(&self, loaded: SettingsLoad, settings: ModelSettings) -> Result<SettingsLoad, Vec<ValidationError>> {
@@ -484,11 +471,9 @@ impl Backend {
         for (harness, before, after) in harness_edits {
             write_harness_model(harness.as_ref(), before, after).map_err(|message| err(harness.name(), message))?;
         }
-        // Read back the files just written, so the page shows omp's canonical values, not our draft.
         let files = self.files().await.map_err(|e| err("Model settings", e.to_string()))?;
         let documents = SettingsDocuments::read(&files).map_err(|e| vec![e])?;
         if edited.models && documents.models.text() == models.text() {
-            // This exact document already passed OMP validation before the write.
             let mut current = self.0.catalog_stamp.lock().await;
             self.0.parts.rpc.invalidate_catalog().await;
             *current = Some((documents.stamp, Ok(())));

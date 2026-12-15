@@ -99,8 +99,6 @@ func (s *shellFrames) run(wire net.Conn, active *ssh.Session, stdin io.WriteClos
 	}
 	defer wire.Close()
 
-	// Read frames concurrently. Closing the pipe interrupts the reader, while
-	// closing the SSH channel interrupts command output.
 	go func() {
 		_ = readShellFrames(wire, active, stdin)
 		_ = stdin.Close()
@@ -119,7 +117,7 @@ func (s *shellFrames) run(wire net.Conn, active *ssh.Session, stdin io.WriteClos
 		reply[1] = 1
 		binary.BigEndian.PutUint32(reply[2:], uint32(exit.ExitStatus()))
 	}
-	// Wait joins both of the output copies, so exit follows all data frames.
+
 	_, _ = wire.Write(reply[:])
 }
 

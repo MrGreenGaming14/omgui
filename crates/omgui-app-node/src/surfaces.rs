@@ -1,10 +1,3 @@
-//! The Surfaces tile exposes browser pages, documents and VNC desktops
-//! hosted by `SurfaceHub` to Electron through narrow queries.
-//!
-//! One hub serves each desktop workspace and outlives renderer reloads and
-//! detached windows. Every query is scoped to the session the renderer shows:
-//! a surface owned by another session is neither listed nor reachable.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,9 +31,7 @@ use crate::{operation_error, validate_session_id};
 mod preview;
 
 const MAX_WAIT: Duration = Duration::from_secs(30);
-/// A picture nobody asked for in this long stops following its surface.
 const VIEWER_IDLE: Duration = Duration::from_secs(30);
-/// How often documents opened from a file are checked for changes on disk.
 const FILE_CHECK: Duration = Duration::from_secs(1);
 const MAX_URI: usize = 512;
 const MAX_URL: usize = 8_192;
@@ -48,13 +39,11 @@ const MAX_ADDRESS: usize = 255;
 const MAX_PASSWORD: usize = 1_024;
 const MAX_INPUT_JSON: usize = 16_384;
 const MAX_KEY: usize = 64;
-/// A tab label: page titles and file names arrive from the wide world, so keep them printable and short.
 const MAX_NAME: usize = 512;
 const MAX_TEXT: usize = 4_096;
 const MAX_SCROLL: f32 = 100_000.0;
 const MAX_PAGES: u32 = 100_000;
 const MAX_LINKS: usize = 512;
-/// The largest page picture rendered for the renderer, in pixels.
 const MAX_PAGE_PIXELS: f64 = 32.0 * 1024.0 * 1024.0;
 const SCALE_RANGE: (f64, f64) = (0.05, 8.0);
 
@@ -62,7 +51,6 @@ type Stamp = (SystemTime, u64);
 
 static WORKSPACES: LazyLock<Mutex<HashMap<PathBuf, Arc<OnceCell<Arc<Surfaces>>>>>> = LazyLock::new(Mutex::default);
 
-/// A document or HTML page opened from a local file, reloaded when the file changes.
 struct File {
     path: PathBuf,
     stamp: Option<Stamp>,
@@ -70,7 +58,6 @@ struct File {
     problem: Option<String>,
 }
 
-/// A document's pages, parsed once per version for rendering.
 struct Paper {
     version: u32,
     pages: Box<dyn Paged>,
@@ -79,9 +66,7 @@ struct Paper {
 struct Surfaces {
     hub: Arc<SurfaceHub>,
     data_dir: PathBuf,
-    /// The app's MCP client, so surfaces declared by configured servers are listed and reachable.
     manager: Option<Manager>,
-    /// The MCP servers that give harness sessions the hub's surface tools, started on first use.
     endpoint: OnceCell<Option<Arc<McpEndpoint>>>,
     revision: watch::Sender<u64>,
     viewers: Mutex<HashMap<SurfaceUri, Arc<Viewer>>>,
@@ -103,7 +88,6 @@ struct Entry {
     mode: &'static str,
     width: u32,
     height: u32,
-    /// Open to every session rather than owned by the one asking.
     shared: bool,
     version: u32,
     problem: Option<String>,
@@ -188,7 +172,6 @@ fn uri_arg(uri: &str) -> Result<SurfaceUri> {
     uri.parse().map_err(|_| invalid("Invalid surface"))
 }
 
-/// A page the renderer may open: the browser normalizes what was typed, and only web pages pass.
 fn web_url(url: &str) -> Result<String> {
     if url.len() > MAX_URL || !plain_text(url) {
         return Err(invalid("Invalid page address"));
@@ -197,7 +180,6 @@ fn web_url(url: &str) -> Result<String> {
     let scheme = url.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase());
     match scheme.as_deref() {
         Some(scheme @ ("http" | "https")) => {
-            // The scheme matched, so the prefix is ASCII and the rest is the host and path.
             if url[scheme.len() + 3..].trim().is_empty() {
                 return Err(invalid("Only http and https pages open in a browser surface"));
             }
@@ -215,7 +197,6 @@ fn is_html(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ["html", "htm", "xhtml"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
-/// `file://` URL for an absolute path, escaping what a URL would read as syntax.
 fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
     for byte in path.to_string_lossy().replace('\\', "/").bytes() {
@@ -253,10 +234,8 @@ fn surface_error(operation: &str) -> impl Fn(omgui_util::error::Error) -> Error 
 async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     let lease = Lease::acquire(data_dir).await?;
     let path = lease.data_dir().to_owned();
-    // The tile and every session launch share the workspace's one MCP manager.
     let manager = lease.tools().mcp_manager(&path).await.ok();
     let surfaces = workspace_with(&path, manager).await?;
-    // The hub outlives this call; holding the lease while waiting would stall workspace shutdown.
     drop(lease);
     if surfaces.closed.load(Ordering::Acquire) {
         return Err(Error::from_reason("The desktop workspace has shut down"));
@@ -264,20 +243,16 @@ async fn surfaces(data_dir: String) -> Result<Arc<Surfaces>> {
     Ok(surfaces)
 }
 
-/// The workspace's hub, started on first use. Runs under a caller's lease, never its own.
-/// Tests start it without a launch hook, so it gets no shared MCP manager.
 #[cfg(test)]
 async fn workspace(path: &Path) -> Result<Arc<Surfaces>> {
     workspace_with(path, None).await
 }
 
-/// Start the hub with the workspace's one MCP manager, so declared servers are not opened twice.
 async fn workspace_with(path: &Path, manager: Option<Manager>) -> Result<Arc<Surfaces>> {
     let cell = WORKSPACES.locked().entry(path.to_owned()).or_default().clone();
     Ok(cell.get_or_try_init(move || Surfaces::start(path.to_owned(), manager)).await?.clone())
 }
 
-/// The surface MCP servers for a session launch, once they are listening.
 pub(crate) async fn endpoint_specs(data_dir: &Path, session: &str, manager: Option<Manager>) -> Vec<McpServerSpec> {
     let Ok(surfaces) = workspace_with(data_dir, manager).await else { return Vec::new() };
     if surfaces.closed.load(Ordering::Acquire) {
@@ -289,8 +264,6 @@ pub(crate) async fn endpoint_specs(data_dir: &Path, session: &str, manager: Opti
     }
 }
 
-/// Gives a local harness session the same hub tools as the Rust workbench:
-/// in-process host tools when available, otherwise a session-scoped MCP endpoint.
 pub(crate) async fn contribute_config(
     app: &Application,
     data_dir: &Path,
@@ -309,29 +282,23 @@ pub(crate) async fn contribute_config(
             config.host_tools.extend(surfaces.hub.tools());
         }
     } else if capabilities.mcp_servers && harness != "opencode" {
-        // OpenCode shares MCP registrations by directory; it cannot isolate this bearer by session.
         config.mcp_servers.extend(endpoint_specs(data_dir, session, manager).await);
     }
 }
 
-/// Closes the surfaces a deleted session owned, so no browser or VNC desktop outlives it.
 pub(crate) async fn close_owned(data_dir: &Path, session: &str) {
     let Some(surfaces) = WORKSPACES.locked().get(data_dir).and_then(|cell| cell.get().cloned()) else { return };
-    // Fence admission first: a handshake that is still connecting settles before the sweep,
-    // and a late one is refused rather than resurrecting the deleted owner.
     surfaces.hub.retire_owner(session).await;
     let owned: Vec<_> = surfaces.hub.open_surfaces().into_iter()
         .filter(|opened| opened.owner.as_deref() == Some(session))
         .collect();
     for opened in owned {
-        // Deletion continues past a surface that fails to close.
         let _ = surfaces.hub.close(&opened.info.uri).await;
     }
     surfaces.prune();
     surfaces.bump();
 }
 
-/// Closes every surface of a workspace that is shutting down, so no browser outlives it.
 pub(crate) async fn shutdown(data_dir: &Path) {
     let cell = WORKSPACES.locked().remove(data_dir);
     let Some(surfaces) = cell.and_then(|cell| cell.get().cloned()) else { return };
@@ -339,14 +306,11 @@ pub(crate) async fn shutdown(data_dir: &Path) {
     for task in [surfaces.pump.get(), surfaces.mcp.get()].into_iter().flatten() {
         task.abort();
     }
-    // Waits for admitted opens and refuses later ones (tools included), so the sweep is final.
     surfaces.hub.close_admission().await;
     surfaces.viewers.locked().clear();
     for opened in surfaces.hub.open_surfaces() {
-        // Quitting continues past a surface that fails to close.
         let _ = surfaces.hub.close(&opened.info.uri).await;
     }
-    // The MCP manager belongs to the workspace, not this hub; the runtime shuts it down last.
 }
 
 impl Surfaces {
@@ -354,7 +318,6 @@ impl Surfaces {
         let dir = data_dir.clone();
         let config = blocking(move || {
             let mut config = HubConfig::discover(&dir.join("surfaces"));
-            // An unreadable config keeps the default capture.
             let stored = crate::preferences::browser_capture(&dir).ok();
             if stored == Some(BrowserCapture::VirtualDisplay) && config.virtual_display.is_ok() {
                 config.capture = CaptureMode::VirtualDisplay;
@@ -390,7 +353,6 @@ impl Surfaces {
         })
     }
 
-    /// The hub's MCP servers, so harness sessions can open and drive surfaces.
     async fn endpoint(&self) -> Option<Arc<McpEndpoint>> {
         let hub = Arc::clone(&self.hub);
         self.endpoint.get_or_init(|| async move {
@@ -404,14 +366,10 @@ impl Surfaces {
         }).await.clone()
     }
 
-    /// An agent of a desktop session asked to show a local file: open it as the tile's dialog
-    /// would. Only documents the tile can render become surfaces; the desktop has no editor
-    /// tab, so other formats are left for the caller's own preview.
     async fn show_agent_file(&self, path: PathBuf, owner: Option<String>) {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        // Sessions here are launched by this app, so their ids are the ones our endpoint minted.
         if owner.as_deref().is_some_and(|owner| validate_session_id(owner).is_err()) {
             return;
         }
@@ -431,7 +389,6 @@ impl Surfaces {
         Ok(())
     }
 
-    /// Drops what this bridge keeps for surfaces the hub no longer has open.
     fn prune(&self) {
         let open = self.hub.open_surfaces();
         let is_open = |uri: &SurfaceUri| open.iter().any(|opened| &opened.info.uri == uri);
@@ -441,7 +398,6 @@ impl Surfaces {
         self.snapshots.locked().retain(|uri, _| is_open(uri));
     }
 
-    /// The surface, if it is open and the session may see it.
     fn visible(&self, uri: &SurfaceUri, session: Option<&str>) -> Result<Opened> {
         self.hub.opened(uri)
             .filter(|opened| visible_to(opened.owner.as_deref(), session))
@@ -485,8 +441,6 @@ impl Surfaces {
         serde_json::to_string(&self.entry(opened)).map_err(|error| operation_error("Serialize surface", error))
     }
 
-    /// The entry for a surface a call just opened: a file or VNC desktop another session
-    /// already has open stays with that session instead of appearing in this one.
     fn opened_entry(&self, opened: Opened, session: Option<&str>) -> Result<String> {
         if !visible_to(opened.owner.as_deref(), session) {
             return Err(Error::from_reason("That surface is open for another session"));
@@ -524,7 +478,6 @@ impl Surfaces {
         }).map_err(|error| operation_error("Serialize surfaces", error))
     }
 
-    /// Reloads documents and pages whose file changed on disk.
     async fn check_files(&self) {
         let tracked: Vec<(SurfaceUri, PathBuf, Option<Stamp>)> = self.files.locked().iter()
             .map(|(uri, file)| (uri.clone(), file.path.clone(), file.stamp))
@@ -598,7 +551,6 @@ impl Surfaces {
     }
 }
 
-/// Refreshes the surfaces configured MCP servers declare, as their tools come and go.
 async fn mcp_refresh(surfaces: Weak<Surfaces>, manager: Manager) {
     let mut events = manager.events();
     loop {
@@ -621,7 +573,6 @@ async fn pump(surfaces: Weak<Surfaces>, mut events: broadcast::Receiver<HubEvent
                 let Some(surfaces) = surfaces.upgrade() else { return };
                 match event {
                     Ok(HubEvent::Closed { .. }) | Err(RecvError::Lagged(_)) => surfaces.prune(),
-                    // An agent asked to show the user a file: the same dispatch as the Open file action.
                     Ok(HubEvent::Show { path, owner }) => surfaces.show_agent_file(path, owner).await,
                     Ok(_) => {}
                     Err(RecvError::Closed) => return,
@@ -637,13 +588,11 @@ async fn pump(surfaces: Weak<Surfaces>, mut events: broadcast::Receiver<HubEvent
     }
 }
 
-/// The latest picture of a pixel surface, composed from its frames.
 #[derive(Default)]
 struct Picture {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
-    /// The newest frame when it was a whole JPEG: shown as sent, never decoded unless a region follows.
     jpeg: Option<Bytes>,
     seq: u64,
     encoded: Option<Encoded>,
@@ -694,20 +643,16 @@ impl Picture {
     }
 }
 
-/// Generation numbers come from one counter, so a viewer created after an expired one always
-/// offers a picture the renderer has not seen instead of waiting for a number that never comes.
 static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
 fn next_generation() -> u64 {
     GENERATIONS.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// Follows one pixel surface for the renderer: composes its frames and serializes its input.
 struct Viewer {
     started: Instant,
     picture: Mutex<Picture>,
     problem: Mutex<Option<String>>,
-    /// Bumped on every new picture or problem; renderers wait on it.
     generation: watch::Sender<u64>,
     polled: Mutex<Instant>,
     next_input: tokio::sync::Mutex<u64>,
@@ -754,7 +699,6 @@ impl Viewer {
         self.generation.send_replace(next_generation());
     }
 
-    /// The current picture, encoded once per frame for the renderer.
     fn encoded(&self) -> omgui_util::error::Result<Option<Encoded>> {
         let (seq, width, height, rgba) = {
             let picture = self.picture.locked();
@@ -779,7 +723,6 @@ impl Viewer {
     }
 }
 
-/// PNG tuned for live pictures: fast to write, still lossless for text on a desktop.
 fn png(width: u32, height: u32, rgba: &[u8]) -> omgui_util::error::Result<Vec<u8>> {
     use image::ImageEncoder;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -791,7 +734,6 @@ fn png(width: u32, height: u32, rgba: &[u8]) -> omgui_util::error::Result<Vec<u8
 }
 
 async fn follow(viewer: Weak<Viewer>, surface: Arc<dyn Surface>, mut frames: broadcast::Receiver<Arc<Frame>>) {
-    // The tile shows still pictures; a surface that can stream video keeps to stills here.
     let _ = surface.negotiate(&pixels::STILL_ENCODINGS).await;
     let _ = surface.request_keyframe().await;
     loop {
@@ -897,7 +839,6 @@ fn parse_input(json: &str) -> Result<Input> {
     Ok(input)
 }
 
-/// The scale for a page picture, kept inside the renderer's limits.
 fn page_scale(width: f32, height: f32, scale: f64) -> Result<f32> {
     if !scale.is_finite() || !(SCALE_RANGE.0..=SCALE_RANGE.1).contains(&scale) {
         return Err(invalid("Invalid page scale"));
@@ -939,7 +880,6 @@ pub(crate) async fn surfaces_open_url(data_dir: String, session: Option<String>,
     surfaces.opened_entry(opened, session.as_deref())
 }
 
-/// Native host only: `path` comes from the host's open dialog, never from the renderer.
 #[napi]
 pub(crate) async fn surfaces_open_file(data_dir: String, session: Option<String>, path: String) -> Result<String> {
     let session = session_arg(session)?;
@@ -952,7 +892,6 @@ pub(crate) async fn surfaces_open_file(data_dir: String, session: Option<String>
     open_file_surface(&surfaces, session.as_deref(), &path).await
 }
 
-/// Opens a file for a session exactly as the Open file action does; an agent's Show reuses it.
 async fn open_file_surface(surfaces: &Surfaces, session: Option<&str>, path: &Path) -> Result<String> {
     if !path.is_absolute() || !path.is_file() {
         return Err(invalid(format!("{} isn't an absolute path to a file", path.display())));
@@ -973,7 +912,6 @@ async fn open_file_surface(surfaces: &Surfaces, session: Option<&str>, path: &Pa
     } else {
         surfaces.hub.open_document(path, session.map(str::to_owned)).await
     }.map_err(surface_error("Open the file"))?;
-    // Refuse a file another session already has open before recording it as watched here.
     let entry = surfaces.opened_entry(opened.clone(), session)?;
     let watched = path.to_owned();
     let stamp = blocking(move || Ok(stamp(&watched))).await?;
@@ -1011,7 +949,6 @@ pub(crate) async fn surfaces_open_available(data_dir: String, session: Option<St
     let uri = uri_arg(&uri)?;
     let surfaces = surfaces(data_dir).await?;
     surfaces.ensure_running()?;
-    // An open surface is offered only to the sessions that may see it.
     if surfaces.hub.opened(&uri).is_some() {
         return surfaces.entry_json(&surfaces.visible(&uri, session.as_deref())?);
     }
@@ -1049,7 +986,6 @@ pub(crate) async fn surfaces_set_capture(data_dir: String, capture: String) -> R
 
 #[napi(object)]
 pub struct SurfaceFrame {
-    /// Changes whenever the picture or its problem does; pass it back to wait for the next.
     pub generation: i64,
     pub width: u32,
     pub height: u32,
@@ -1097,13 +1033,11 @@ pub(crate) async fn surfaces_frame(
     }))
 }
 
-/// The tile stopped showing the surface: stop composing its frames until asked again.
 #[napi]
 pub(crate) async fn surfaces_release(data_dir: String, session: Option<String>, uri: String) -> Result<()> {
     let session = session_arg(session)?;
     let uri = uri_arg(&uri)?;
     let surfaces = surfaces(data_dir).await?;
-    // Only a session that can see the surface stops its pictures for the tile.
     surfaces.visible(&uri, session.as_deref())?;
     surfaces.viewers.locked().remove(&uri);
     Ok(())
@@ -1115,13 +1049,9 @@ pub(crate) async fn surfaces_input(data_dir: String, session: Option<String>, ur
     let uri = uri_arg(&uri)?;
     let input = parse_input(&input)?;
     let surfaces = surfaces(data_dir).await?;
-    // Owner and visibility decide whose surface this is; the surface's own mode decides
-    // whether it takes input at all. A shared (unowned) view grants no control a view-only
-    // surface wouldn't accept: documents and other view-only surfaces refuse in `input`.
     let opened = surfaces.pixel(&uri, session.as_deref())?;
     let viewer = surfaces.viewer(&opened)?;
     drop(surfaces);
-    // Input reaches the surface in the order the renderer sent it.
     let mut next = viewer.next_input.lock().await;
     let sent_us = u64::try_from(viewer.started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let event = InputEvent { seq: *next, sent_us, input };
@@ -1143,7 +1073,6 @@ pub(crate) async fn surfaces_document(data_dir: String, session: Option<String>,
             let links = paper.pages.links(index).into_iter().take(MAX_LINKS).map(|link| {
                 let (page, url) = match link.target {
                     LinkTarget::Page(page) => (Some(page), None),
-                    // A document's link is as untrusted as its pages: the host re-reads it to open one.
                     LinkTarget::Url(url) if plain_text(&url) && url.len() <= MAX_URL => (None, Some(url)),
                     LinkTarget::Url(_) => (None, None),
                 };
@@ -1189,7 +1118,6 @@ pub(crate) async fn surfaces_page(
     Ok(png.into())
 }
 
-/// Native host only: the web address behind a document link, for the host to open in the user's browser.
 #[napi]
 pub(crate) async fn surfaces_link_url(
     data_dir: String,

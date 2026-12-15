@@ -231,13 +231,11 @@ impl Application {
         if let Err(error) = self.try_orchestration(run) { self.orchestration_notice(error); }
     }
 
-    /// Background launch state without opening or initializing orchestration storage.
     pub fn launch_admission_status(&self) -> admission::LaunchAdmissionStatus {
         let state = self.0.orchestration.state.locked();
         state.admission.status(state.admission.read())
     }
 
-    /// Publish desktop discovery for this exact registration. Headless registrations are probed on demand.
     pub fn set_delegation_target(&self, adapter: &Arc<dyn Adapter>, label: &str, available: bool, executable: Option<PathBuf>) {
         let id = adapter.harness();
         let mut state = self.0.orchestration.state.locked();
@@ -264,8 +262,6 @@ impl Application {
     pub(crate) fn orchestration_event(&self, event: OrchestrationEvent) { let _ = self.0.orchestration.events.send(event); }
     pub(crate) fn orchestration_notice(&self, message: impl Into<String>) { self.orchestration_event(OrchestrationEvent::Notice(message.into())); }
 
-    /// Start the board, journal and tool listeners on the current Tokio runtime.
-    /// Repeated calls share one listener; an Application dropped by its owner does not keep it alive.
     pub fn start_orchestration(&self) {
         if self.0.orchestration.executor.get().is_some() { return; }
         let Ok(executor) = Handle::try_current() else { return; };
@@ -275,7 +271,6 @@ impl Application {
         };
         let mut inbox_slot = self.0.orchestration.inbox.locked();
         let Some(mut inbox) = inbox_slot.take() else { return; };
-        // Start gathering history before the first non-interactive launch asks for admission.
         let _ = omgui_util::workload::pressure_status();
         let _ = self.0.orchestration.executor.set(executor.clone());
         let mut journals = self.subscribe();
@@ -363,8 +358,6 @@ impl Application {
         run(&mut self.0.orchestration.state.locked().interop.resources)
     }
 
-    /// Only an admitted launch may replace a route. A prepared config can be
-    /// discarded, rejected as a duplicate, or used for a native compaction.
     pub(crate) fn stage_lsp(&self, harness: &str, config: &mut SessionConfig) -> Option<Arc<super::Route>> {
         config.lsp_broker = None;
         if harness != omgui_harness::omp::HARNESS { return None; }
@@ -397,8 +390,6 @@ impl Application {
             if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
         }
         if let Some(access) = config.delegated_access {
-            // A restricted native child must not get a second execution path
-            // through app tools, even when injection is enabled for its roots.
             if matches!(harness, "claude-code" | "codex") && access != AccessLevel::Full {
                 self.forget_interop_caller(&config.session_id);
                 config.mcp_servers.clear();
@@ -445,8 +436,6 @@ impl Application {
                 current = root.str_attr(attr::PARENT_SESSION)?.to_owned();
             } else {
                 if root.attr(attr::PARENT_SESSION).is_some() && root.attr(attr::FORKED_AT).is_none() { return None; }
-                // A writable grant needs the original folder for OMP's policy comparison.
-                // Only an OMP lead can establish provenance for unprompted native reads.
                 match harness {
                     "omp" => {}
                     "antigravity" | "claude-code" | "codex" if access != AccessLevel::ReadOnly
@@ -477,7 +466,6 @@ impl Application {
         super::submit(send, session.into(), operation).await
     }
 
-    /// Starts a delegation for the matching running delegate call in the parent's journal.
     pub async fn delegate(&self, parent: &str, request: Delegate) -> Outcome {
         match self.interop(parent, Operation::Delegate(request)).await {
             Some(Reply::Delegate(result)) => result,
@@ -560,8 +548,6 @@ impl Application {
                 let previous_seq = cursor.seq.replace(dom.seq());
                 if same_binding && previous_seq == Some(dom.seq()) { return None; }
                 let mut changes = Vec::new();
-                // The event can lag the writer. Compare the committed non-append watermark
-                // under the same lock as the snapshot, not against the emitted sequence.
                 if same_binding && previous_seq.is_some_and(|seq| seq >= cursor.revision.load(Ordering::Relaxed)) {
                     return Some(changes);
                 }
@@ -598,8 +584,6 @@ impl Application {
             }
             let id = SessionId::from(session);
             for change in changes { changed(runtime, &id, change); }
-            // Text can change a child question. Keep journal effects and global retries
-            // even when the set of turns and waiting decisions was unchanged.
             if !first {
                 let decisions = child_decisions::changed(runtime, session);
                 runtime.launch(decisions);
@@ -623,7 +607,6 @@ impl Application {
 }
 
 fn changed(runtime: &mut Runtime<'_>, id: &SessionId, change: Change) {
-    // Loading refreshes questions before joining a board or finishing an existing turn.
     let decisions = if matches!(change, Change::Loaded) { child_decisions::changed(runtime, id.as_str()) } else { Effects::none() };
     runtime.state.interop.session_tools.notify();
     let effects = match change {
@@ -660,7 +643,6 @@ impl Application {
             runtime.state.admission.stopped = true;
             if let Some(resources) = &mut runtime.state.interop.resources { resources.shutdown(); }
             jam::shutdown(runtime);
-            // Parent closure settles delegated jobs and their waiters. Jam's saved runs resume next boot.
             runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));
         });
     }
@@ -673,7 +655,6 @@ impl Application {
 impl Application {
     pub(crate) fn forget_delegation_target(&self, id: &str) { self.0.orchestration.state.locked().targets.remove(id); }
 
-    /// Returns false if a current adapter's availability could not be determined.
     pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) -> bool {
         let _probe = self.0.orchestration.target_probe.lock().await;
         let Ok(config) = self.config().load() else { return false };
@@ -747,7 +728,6 @@ mod tests {
         assert_eq!(status()["status"], "working");
         assert!(!busy());
 
-        // A fresh append still reconciles a send made since the last snapshot.
         app.track_orchestration_send(id);
         assert!(busy());
         app.observe_revision(id, Some(append()));

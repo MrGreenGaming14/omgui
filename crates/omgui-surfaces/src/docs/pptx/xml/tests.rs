@@ -17,7 +17,6 @@ fn alternate_content_picks_understood_branches_and_marks_skipped_ones() {
 #[test]
 fn nesting_is_capped_at_max_depth() {
     let nested = |n: usize| format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
-    // At the cap the tree parses, walks and drops without overflowing the test thread's stack.
     let root = parse(&nested(MAX_DEPTH)).unwrap();
     let mut all = Vec::new();
     root.descendants("a", &mut all);

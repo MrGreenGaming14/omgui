@@ -22,7 +22,6 @@ function version(text: string): number[] | null {
   return match ? match.slice(1).map(Number) : null;
 }
 
-/** Highest version first; peers without a readable version last. */
 function compareVersions(a: string, b: string): number {
   const [left, right] = [version(a), version(b)];
   if (!left || !right) return left ? -1 : right ? 1 : 0;
@@ -30,7 +29,6 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** The native panel's filter and sort: name, key, or source match; ties break by name, then key. */
 export function arrangeContacts<T extends Contact>(rows: readonly T[], filter: string, sort: PeerSort): T[] {
   const term = filter.trim().toLowerCase();
   const kept = term ? rows.filter(row => [row.name, row.key, row.source].some(field => field.toLowerCase().includes(term))) : [...rows];
@@ -48,7 +46,6 @@ export function arrangeContacts<T extends Contact>(rows: readonly T[], filter: s
 export const INVALID_KEY = 'Invalid public key';
 export const OWN_KEY = "This is this node's own key";
 
-/** Shown under the add-peer field as the user types; the host checks the key again. */
 export function keyProblem(input: string, own: string | undefined): string | null {
   const key = input.trim();
   if (!key) return null;
@@ -74,12 +71,10 @@ export const emptyGrantForm: GrantForm = {
   resource: null, permission: 'fork', ttlHours: '24', reshare: false, futureSessions: false, sshConfirmed: false,
 };
 
-/** A folder chosen in the host dialog behaves like a folder resource. */
 export const chosenFolderResource = (token: string, folder: string): ResourceRow => ({
   key: token, label: `Folder ${folder}`, permissions: ['view', 'drive'], initial: 'view', prompt: false, ssh: false,
 });
 
-/** Choosing another resource resets the permission and confirmations, as in the native form. */
 export function selectResource(form: GrantForm, resource: ResourceRow): GrantForm {
   if (form.resource === resource.key) return form;
   return {...form, resource: resource.key, permission: resource.initial, futureSessions: false, sshConfirmed: false};
@@ -91,7 +86,6 @@ function ttlHours(text: string): number | null {
   return hours >= 1 && hours <= MAX_GRANT_HOURS ? hours : null;
 }
 
-/** The request for a ready form, or null while something is missing. */
 export function grantRequest(form: GrantForm, peer: string | null, resource: ResourceRow | undefined): GrantRequest | null {
   const hours = ttlHours(form.ttlHours);
   if (!peer || !resource || hours === null || !resource.permissions.includes(form.permission)) return null;
@@ -115,7 +109,6 @@ export function joinFolderPath(dir: string, name: string): string {
   return dir ? `${dir}/${name}` : name;
 }
 
-/** Breadcrumbs from the share root: `[label, path]` pairs. */
 export function folderCrumbs(folder: string, path: string): [string, string][] {
   const root = folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   const parts = path.split('/').filter(Boolean);

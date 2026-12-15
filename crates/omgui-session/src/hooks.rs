@@ -8,17 +8,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const ADVISOR: &str = "advisor";
-/// The model role for the app's own side calls: advisor notes, compaction, prompt predictions.
 pub const SMALL_MODEL: &str = "@smol";
-/// The reply the prediction prompt asks for when the model has no confident guess.
 const NO_PREDICTION: &str = "NO_PREDICTION";
-/// How much of the conversation's end, in bytes, a prediction sees; it stops at the turn that crosses it.
 const PREDICTION_CONTEXT: usize = 16_000;
-/// The end of each message a prediction keeps, in bytes: long replies end with what the user answers.
 const PREDICTION_MESSAGE: usize = 4_000;
-/// Longer replies ramble; they are not a message the user would type.
 const PREDICTION_MAX_CHARS: usize = 500;
-/// Most alternatives one request asks for and the composer offers, as in omp.
 const PREDICTION_CHOICES: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +91,6 @@ impl TurnHooks {
     pub fn clear_rules(&mut self) { self.rules = None; }
     pub fn clear_note(&mut self) { self.note = None; }
 
-    /// `None` skips rule injection; `Some(None)` means enabled but no rules were found.
     pub fn before_turn(&mut self, rules: Option<Option<String>>, advisor: bool, text: &mut String) {
         let mut prefix = String::new();
         match rules {
@@ -140,7 +133,6 @@ pub struct Advisor {
 }
 
 impl Advisor {
-    /// Capture just this turn while the writer can lend its DOM.
     pub fn prepare(dom: &Dom, turn: NodeId, rules: Option<&str>) -> Option<Self> {
         let turn = dom.get(turn)?;
         let mut prompt = String::from(
@@ -177,11 +169,6 @@ pub fn record_note(sink: &dyn PatchSink, turn: NodeId, note: &str) -> Result<Nod
     Ok(sink.commit(Draft::insert(turn, ElementKind::Message, attrs, note))?.node)
 }
 
-/// omp's composer prediction, for any harness: asks `model` for the message the user will most likely
-/// send next, or with `alternatives` up to [`PREDICTION_CHOICES`] distinct ones, most likely first. Reads
-/// the typed prompts and the final reply of the newest turns of `dom` now, so only that text moves into
-/// the future; `None` when there is nothing to go on. The future yields no choices when the model has no
-/// confident guess or fails, as a prediction is only ever a hint.
 pub fn predict_prompt(model: Summarize, dom: &Dom, alternatives: bool) -> Option<impl Future<Output = Vec<String>> + Send + 'static> {
     let root = dom.root()?;
     let turns: Vec<NodeId> = dom.children_of_kind(root.id, ElementKind::Turn).map(|turn| turn.id).collect();
@@ -191,7 +178,6 @@ pub fn predict_prompt(model: Summarize, dom: &Dom, alternatives: bool) -> Option
         let (mut chunk, mut reply) = (String::new(), None);
         for item in dom.children(turn).filter(|item| item.kind == ElementKind::Message && !item.is_thinking()) {
             match (item.str_attr(attr::ROLE), item.str_attr(attr::BY)) {
-                // Prompts another agent relayed are not the user's own words.
                 (Some("user"), by) if !by.is_some_and(|by| by.starts_with("delegate")) => chunk.push_str(&format!("user: {}\n", tail(&item.text))),
                 (Some("assistant"), _) => reply = Some(item.text.as_str()),
                 _ => {}
@@ -233,8 +219,6 @@ fn tail(text: &str) -> &str {
     &text[(cut..).find(|&at| text.is_char_boundary(at)).unwrap_or(text.len())..]
 }
 
-/// The reply as the one line the composer offers: whitespace collapsed, one pair of wrapping quotes
-/// dropped; `None` for a skip, an empty reply or rambling.
 fn parse_prediction(reply: &str) -> Option<String> {
     let text = reply.split_whitespace().collect::<Vec<_>>().join(" ");
     let unquoted = [('"', '"'), ('\u{201C}', '\u{201D}'), ('`', '`')].into_iter()
@@ -243,10 +227,6 @@ fn parse_prediction(reply: &str) -> Option<String> {
     (!unquoted.is_empty() && !unquoted.contains(NO_PREDICTION) && unquoted.chars().count() <= PREDICTION_MAX_CHARS).then(|| unquoted.to_owned())
 }
 
-/// An alternatives reply (one message per line, most likely first) as at most [`PREDICTION_CHOICES`]
-/// distinct choices, as omp parses it: list markers and wrapping quotes stripped, a leading preamble line
-/// ending in a colon, rambling lines and repeats up to case and punctuation dropped; a skip in place of the
-/// most likely message declines them all.
 fn parse_predictions(reply: &str) -> Vec<String> {
     let lines: Vec<&str> = reply.lines().map(strip_list_marker).filter(|line| !line.trim().is_empty()).collect();
     let (mut choices, mut seen) = (Vec::new(), std::collections::HashSet::new());
@@ -261,7 +241,6 @@ fn parse_predictions(reply: &str) -> Vec<String> {
     choices
 }
 
-/// `line` without a leading `-`, `*`, `•`, `1.` or `1)` marker that some models add despite the prompt.
 fn strip_list_marker(line: &str) -> &str {
     let trimmed = line.trim_start();
     let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();

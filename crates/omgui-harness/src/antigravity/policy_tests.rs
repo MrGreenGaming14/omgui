@@ -73,7 +73,6 @@ fn the_deepest_existing_ancestor_is_canonicalized() {
     let root = omgui_util::fs::canonicalize(dir.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let policy = pinned(AccessLevel::Edits, None);
-    // A mixed-separator path with a missing tail still resolves through the real `src` folder.
     let mixed = format!("{}/src\\missing\\new.txt", root.display());
     assert!(approved(&file(&policy, &root, "write_file", mixed)));
     let outside = tempfile::tempdir().unwrap();
@@ -87,7 +86,7 @@ fn a_symlink_out_of_the_workspace_asks() {
     let outside = tempfile::tempdir().unwrap();
     let link = root.join("link");
     if link_dir(outside.path(), &link).is_err() {
-        return; // a platform or account that can't create the link
+        return;
     }
     let policy = pinned(AccessLevel::Edits, None);
     assert!(!approved(&file(&policy, &root, "write_file", link.join("escape.txt"))));
@@ -102,12 +101,11 @@ fn a_hard_link_asks() {
     let original = root.join("original.txt");
     std::fs::write(&original, "kept").unwrap();
     if std::fs::hard_link(&original, root.join("link.txt")).is_err() {
-        return; // a filesystem without hard links
+        return;
     }
     let policy = pinned(AccessLevel::Edits, None);
     assert!(!approved(&file(&policy, &root, "write_file", original)));
     assert!(!approved(&file(&policy, &root, "write_file", root.join("link.txt"))));
-    // A file with a single link stays approved.
     assert!(approved(&file(&policy, &root, "write_file", root.join("fresh.txt"))));
 }
 
@@ -324,7 +322,6 @@ fn git_output_and_config_forms_ask() {
     ] {
         assert!(!approved(&command(&policy, line)), "{line}");
     }
-    // Short options that merely look like abbreviations stay allowed.
     assert!(approved(&command(&policy, "git log --oneline -n 5")));
 }
 
@@ -403,7 +400,6 @@ fn a_configured_list_replaces_the_defaults() {
     assert!(approved(&command(&policy, "echo hello --loud")));
     assert!(!approved(&command(&policy, "npm test")), "the defaults no longer apply");
     assert!(!approved(&command(&policy, "echo goodbye")), "a prefix matches token by token");
-    // Structured denials survive the configured list.
     assert!(!approved(&command(&policy, "cargo test --config x")));
     assert!(!approved(&command(&policy, "cargo test --target-dir x")));
     let star: Vec<String> = vec!["npm run *".into()];

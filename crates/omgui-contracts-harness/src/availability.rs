@@ -64,8 +64,6 @@ struct ProbeKey {
 
 static PROBES: LazyLock<ProbeFlights<ProbeKey, Availability>> = LazyLock::new(ProbeFlights::default);
 
-/// Coalesce concurrent work by key without caching completed results. The leader removes its key
-/// on completion or cancellation before its sender drops, so followers retry after cancellation.
 pub struct ProbeFlights<K, V> {
     entries: Mutex<HashMap<K, watch::Receiver<Option<V>>>>,
 }
@@ -105,8 +103,6 @@ impl<K: Clone + Eq + Hash, V: Clone + Send + Sync> ProbeFlights<K, V> {
                 guard.tx.send_replace(Some(value.clone()));
                 return value;
             }
-            // Only the leader publishes, exactly once. A closed channel without
-            // a value means it was cancelled; compete to take its place.
             if rx.changed().await.is_ok() && let Some(value) = rx.borrow().clone() {
                 return value;
             }

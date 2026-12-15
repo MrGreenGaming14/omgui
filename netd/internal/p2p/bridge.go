@@ -10,10 +10,6 @@ import (
 	"sync"
 )
 
-// bridge copies data between a P2P stream and a local data connection in both
-// directions. EOF on one side half-closes the other side via CloseWrite so
-// the peer observes a clean end-of-stream in that direction; the copy ends
-// when both directions finish, after which both endpoints are closed.
 func bridge(stream Stream, conn net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() {
@@ -34,12 +30,6 @@ func bridge(stream Stream, conn net.Conn) {
 	_ = stream.Close()
 }
 
-// datagramBridge relays authenticated datagrams between a loopback UDP socket
-// and QUIC connections. Rust->Go packets carry the bridge token (16 bytes),
-// the target connection id (8 bytes big-endian), and the payload; the source
-// address of the most recent valid packet becomes the destination for
-// datagrams received on QUIC connections. Packets without the right token are
-// dropped.
 type datagramBridge struct {
 	conn  *net.UDPConn
 	token [16]byte
@@ -82,7 +72,7 @@ func (b *datagramBridge) readLoop() {
 			return
 		}
 		if n < 24 || !bytes.Equal(buf[:16], b.token[:]) {
-			continue // missing header or bad token: drop
+			continue
 		}
 		connID := binary.BigEndian.Uint64(buf[16:24])
 		b.mu.Lock()
@@ -92,8 +82,6 @@ func (b *datagramBridge) readLoop() {
 	}
 }
 
-// forward sends a datagram received on a QUIC connection to the most recent
-// valid token source (Go -> Rust direction).
 func (b *datagramBridge) forward(sc *svcConn, dg []byte) {
 	b.mu.Lock()
 	src := b.src

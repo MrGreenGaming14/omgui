@@ -15,7 +15,6 @@ import {
 } from '../shared/profiles';
 import type {DesktopHandle} from './feature-host';
 
-/** The Electron file dialogs, injected so the host handlers can be tested without Electron. */
 export interface ProfileDialogs {
   showSaveDialog(window: BrowserWindow, options: SaveDialogOptions): Promise<SaveDialogReturnValue>;
   showOpenDialog(window: BrowserWindow, options: OpenDialogOptions): Promise<OpenDialogReturnValue>;
@@ -40,7 +39,6 @@ export interface ProfilesNative {
   profilesFinishButton(dataDir: string, planId: string): Promise<void>;
 }
 
-/** Options for the short-lived, per-window button run leases. */
 export interface ButtonPlanOptions {
   now?: () => number;
   ttlMs?: number;
@@ -48,15 +46,9 @@ export interface ButtonPlanOptions {
 }
 
 const PLAN_TTL_MS = 300_000;
-/** Longest shell step the confirmation can show whole; longer steps are refused, never truncated. */
 const MAX_SHOWN_COMMAND_CHARS = 2000;
 const MAX_SHOWN_COMMAND_LINES = 20;
 
-/**
- * The confirmation is the authority for a shell step, so it must show exactly what runs.
- * Control and invisible formatting characters (bidi overrides, zero-width spaces) are shown
- * as escapes; a step too long to show whole is refused.
- */
 export function shownShellCommand(command: string): string | null {
   if (command.length > MAX_SHOWN_COMMAND_CHARS || command.split('\n').length > MAX_SHOWN_COMMAND_LINES) return null;
   return command.replace(/[^\P{C}\n]|[\p{Zl}\p{Zp}]/gu,
@@ -67,19 +59,13 @@ const MAX_PLANS_PER_WINDOW = 8;
 
 interface ButtonPlan {
   windowId: number;
-  /** The exact main frame that prepared this plan. */
   frame: WebFrameMain;
-  /** The renderer URL at prepare time; a navigation invalidates the plan. */
   url: string;
   created: number;
-  /** Retain the compiler's exact plan. Shell indexes refer to this list, not a
-   * filtered or renderer-supplied list; the native side owns the working folder. */
   prepared: PreparedButton;
-  /** Shell action indexes already run or reserved for a point-of-use approval. */
   used: Set<number>;
 }
 
-/** A controller the host uses to attach real once-per-window cleanup hooks. */
 export interface ProfilesController {
   watchWindow(window: BrowserWindow): void;
 }
@@ -100,7 +86,6 @@ export function registerProfiles(
   const leases = new Map<string, ButtonPlan>();
   const watched = new WeakSet<BrowserWindow>();
 
-  /** Frees a plan locally and best-effort on the native side; the native TTL is a second fence. */
   function release(planId: string): void {
     leases.delete(planId);
     void native.profilesFinishButton(dataDir, planId).catch(() => {});
@@ -233,7 +218,6 @@ export function registerProfiles(
       release(planId);
       throw new Error('That shell step is too long to confirm. Shorten the command or move it into a script file.');
     }
-    // Reserve before awaiting the dialog so a concurrent call cannot approve the same command.
     lease.used.add(index);
 
     const options: MessageBoxOptions = {
@@ -253,7 +237,6 @@ export function registerProfiles(
       throw new Error(`The shell step was not approved: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    // The dialog may have outlived the renderer, navigation, the lease, or its TTL.
     if (leases.get(planId) !== lease) {
       throw new Error('The button run ended while its shell step waited for approval.');
     }
@@ -266,7 +249,6 @@ export function registerProfiles(
       throw new Error('The button run expired while its shell step waited for approval. Run the button again.');
     }
     if (response !== 0) {
-      // Declining frees the native plan, so later steps in this run cannot have effects.
       release(planId);
       throw new Error('The shell step was canceled.');
     }

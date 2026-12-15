@@ -14,7 +14,6 @@ pub(crate) fn project(dom: &Dom) -> Value {
     project_transcript(dom, false)
 }
 
-/// Compaction summaries are navigable in local Chat, not a new peer or preview surface.
 pub(crate) fn project_local_chat(dom: &Dom) -> Value {
     project_transcript(dom, true)
 }
@@ -92,8 +91,6 @@ fn project_transcript(dom: &Dom, include_compactions: bool) -> Value {
 
 const PREVIEW_LINES: usize = 5;
 
-/// The last [`PREVIEW_LINES`] lines of the conversation in reading order. A tool disclosure occupies
-/// one line and keeps its structured preview, not a second copy of the command or patch in its text.
 pub(crate) fn preview(dom: &Dom) -> Value {
     let approvals = collect_approvals(dom);
     tail_lines(project_rows(dom, &approvals, false), PREVIEW_LINES)
@@ -126,9 +123,6 @@ fn tail_lines(messages: Vec<Value>, mut remaining: usize) -> Value {
     Value::Array(rows)
 }
 
-/// The commands a live binding advertises. The session root records the adapter
-/// protocol (omp or ACP), so the inventory is read from the protocol that wrote
-/// it rather than from the binding id, which names the product.
 pub(crate) fn project_commands(dom: &Dom, binding_harness: Option<&str>) -> Option<Value> {
     let binding_harness = binding_harness?;
     let root = dom.root()?;
@@ -226,9 +220,6 @@ fn collect_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
     let mut record = |node: &'a Node| {
         if node.str_attr(attr::KIND) != Some(DecisionKind::Approval.as_str()) { return; }
         let Some(call) = linked_call(dom, node) else {
-            // OMP can omit a call ID when concurrent calls share a tool. A
-            // journaled permission choice makes their execution uncertain, but
-            // is not enough to assign a denial or name a denier for any of them.
             if root.str_attr(attr::HARNESS) == Some("omp")
                 && node.attr(attr::OPTIONS).and_then(|options| options.as_list()).is_some_and(|options| {
                     options.iter().any(|option| option.as_str() == Some(answer::DENY))
@@ -239,8 +230,6 @@ fn collect_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
             }
             return;
         };
-        // Use journal IDs, not tree order: a newer decision may be nested under the call.
-        // Keep resolved allows in the lookup too, so they supersede earlier denials.
         let entry = approvals.linked.entry(call.id).or_insert((node.id, None));
         if node.id < entry.0 { return; }
         let choice = node.attr(attr::ANSWER).and_then(|values| values.as_list())
@@ -259,8 +248,6 @@ fn collect_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
         };
         *entry = (node.id, block);
     };
-    // Decisions can sit under the session, a turn or a call. No traversal stack
-    // is needed, and the lookups allocate only when they find an approval.
     for node in dom.children(root.id) {
         match node.kind {
             ElementKind::Decision => record(node),
@@ -300,21 +287,15 @@ fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mu
             (1, "thinking", None),
         _ => return,
     };
-    // Retry supersedes overlapping tools, and a running tool is more informative than thought.
     if current.is_none_or(|(previous, id, _, _)| (priority, node.id) > (previous, id)) {
         *current = Some((priority, node.id, kind, detail));
     }
 }
 
-// A turn keeps its own order, but a job or notice the turn starts is a root
-// sibling appended after it. Merge those into the turn by start time: otherwise
-// every reply and steered prompt of a long turn, such as a Jam lead's, lands
-// above the jobs it started. Rows placed before a turn keep their place.
 fn project_rows(dom: &Dom, approvals: &ApprovalLookup<'_>, include_compactions: bool) -> Vec<Value> {
     let Some(root) = dom.root() else { return Vec::new() };
     let mut messages = Vec::new();
     let (mut turn, mut trailing) = (Vec::new(), Vec::new());
-    // Rows without a start time keep their place in journal order.
     let mut last = 0;
     for child in dom.children(root.id) {
         let is_turn = child.kind == ElementKind::Turn;
@@ -398,8 +379,6 @@ fn project_images(node: &Node) -> Vec<Value> {
             serde_json::json!({ "key": key, "label": format!("Image {}", index + 1) })
         }).collect();
     }
-    // Legacy journals can establish that an image was sent, but a raw editor
-    // path isn't authority to read a file for the renderer.
     if node.str_attr(attr::EDITOR_FILES).is_some()
         && let Ok(files) = DraftAttachments::from_message(node)
         && !files.images.is_empty()
@@ -414,8 +393,6 @@ fn unavailable_image(ordinal: u32) -> Value {
 }
 
 fn imported_omp_image_count(node: &Node) -> u32 {
-    // Some imported OMP journals retain a native user entry for round-trip
-    // export. Detect images from its types; never load or re-export their data here.
     #[derive(Deserialize)]
     struct Entry { message: Message }
     #[derive(Deserialize)]
@@ -425,7 +402,7 @@ fn imported_omp_image_count(node: &Node) -> u32 {
 
     let raw = node.str_attr(omgui_core::schema::native_attr::OMP_ENTRY).unwrap_or_default();
     if !raw.trim_start().starts_with('{') {
-        return 0; // On live journals this attribute may be just an entry ID.
+        return 0;
     }
     serde_json::from_str::<Entry>(raw).map_or(0, |entry| {
         entry.message.content.iter().filter(|part| part.kind == "image").count() as u32
@@ -466,8 +443,6 @@ fn call_operation(tool: &str) -> (&str, &str, &str) {
     }).unwrap_or(("tool", "", tool))
 }
 
-// OMP sends raw wire fragments in delta mode. Decode the currently available
-// argument, withholding an escape (or surrogate pair) until it is complete.
 fn json_string_prefix(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     if bytes.first() != Some(&b'"') { return None; }
@@ -632,8 +607,6 @@ fn project_call(dom: &Dom, approvals: &ApprovalLookup<'_>, call: &Node) -> Value
     let job_output = (approval.is_none() && kind == "command" && (overlaps_permission || recorded.is_none_or(str::is_empty)))
         .then(|| shell_output(dom, call)).flatten().filter(|output| !output.is_empty());
     let recorded_output = recorded.filter(|output| !output.is_empty()).or(job_output).unwrap_or_default();
-    // A failed terminal result is not proof of execution when permission
-    // could not be linked. A successful result or actual shell progress is.
     let uncertain = overlaps_permission && call_status != Some(CallStatus::Done)
         && job_output.is_none() && !(result.is_some() && !result_error);
     let before_execution = approval.is_some() || uncertain || kind == "command" && (
@@ -688,7 +661,6 @@ fn project_call(dom: &Dom, approvals: &ApprovalLookup<'_>, call: &Node) -> Value
     let mut projected = row(call, "tool", text);
     let duration_ms = if before_execution { None } else { duration(call, status) };
     let meta = activity(kind, &label, status, duration_ms);
-    // Render denial as detail text, not as the attempted tool's output.
     projected["activity"] = if let Some(preview_kind) = preview_kind.filter(|_| !denied) {
         let output = if before_execution { "" } else { recorded_output };
         let started_at = started_at.filter(|_| !before_execution && status != Some("pending"));
@@ -705,8 +677,6 @@ fn project_call(dom: &Dom, approvals: &ApprovalLookup<'_>, call: &Node) -> Value
 
 fn is_shell(node: &Node) -> bool { node.str_attr(attr::KIND).and_then(JobKind::parse) == Some(JobKind::Shell) }
 
-// OMP also journals shell progress as a job. Use the call as the transcript row
-// rather than showing the invocation twice; older journals only record the native ID.
 fn mirrors_shell_call(dom: &Dom, job: &Node) -> bool {
     if !is_shell(job) { return false }
     if let Some(call) = job.int_attr(attr::CALL) {
@@ -744,7 +714,6 @@ fn project_job(job: &Node) -> Value {
     projected
 }
 
-// Only project known user-facing records; other extensions can contain raw protocol data.
 fn project_notice(node: &Node) -> Option<Value> {
     if node.str_attr(attr::TYPE) == Some("error")
         && matches!(node.str_attr(attr::HARNESS), Some("codex" | "claude-code" | "acp" | "opencode" | "omp2"))
@@ -865,7 +834,6 @@ mod tests {
         w.insert(call, ElementKind::Result, [(attr::IS_ERROR, true)], "permission denied").unwrap();
         w.insert(turn, ElementKind::Job, [(attr::KIND, Attr::from("shell")), (attr::CALL, call.into())], "permission denied").unwrap();
         let assistant = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant"), (attr::STATUS, "streaming")], "").unwrap();
-        // A notice inserted at index zero must precede the conversation even with a later ID.
         let mut notice = Draft::insert(root, ElementKind::Message, [(attr::ROLE, Role::System)], "Restored session");
         if let Draft::Insert { index, .. } = &mut notice { *index = Some(0); }
         let notice = w.commit(notice).unwrap();
@@ -1031,7 +999,6 @@ mod tests {
 
     #[test]
     fn projects_commands_advertised_by_an_acp_session() {
-        // Antigravity roots keep their own HARNESS while the ACP mapper stamps the advertisements.
         for harness in ["acp", "antigravity"] {
             let (sink, root) = acp_commands_fixture(harness);
             let writer = DomWriter::new(&sink);
@@ -1444,7 +1411,6 @@ mod tests {
         assert_eq!(activity(), json!({"kind":"thinking"}));
 
         w.set(turn, attr::STATUS, TurnStatus::Cancelled).unwrap();
-        // An incomplete historical journal can leave a child's status open.
         w.append(thought, "Unfinished thought").unwrap();
         let next = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
         assert!(activity().is_null());

@@ -1,8 +1,6 @@
 .tile-workbench {
   --tile-divider: var(--spacing-1);
   --tile-pane-min: 50px;
-  /* Electron reports the usable rectangle between Linux's native buttons.
-     Only the outermost top panes inherit the corresponding insets. */
   --window-left: env(titlebar-area-x, 0rem);
   --window-right: max(0rem, 100vw - var(--window-left) - env(titlebar-area-width, 100vw));
   --window-height: env(titlebar-area-height, 0rem);
@@ -347,8 +345,6 @@
   display: none;
 }
 
-/* Give unused tab-strip space to the window, not the scrollable tab list.
-   Keep a grip even with overflowing tabs; never cover a tab or pane action. */
 @container tile-toolbar not style(--window-height: 0rem) {
   .tile-tabs { flex-grow: 0; }
   .tile-actions { order: 2; }

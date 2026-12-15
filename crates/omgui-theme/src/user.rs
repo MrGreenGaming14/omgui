@@ -9,13 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
-/// Override kinds `save_as_theme` always moves into the new theme.
 const LOOK_KINDS: &[&str] = &["color", "radius", "alpha", "style", "chat"];
 
-/// Override kinds `save_as_theme` moves only when asked to include fonts and sizing.
 pub const SIZING_KINDS: &[&str] = &["font", "text", "space", "scale", "layout", "line"];
 
-/// The file inside a theme folder (`<themes>/<id>/theme.toml`).
 const FOLDER_FILE: &str = "theme.toml";
 const FONT_EXTENSIONS: &[&str] = &["ttf", "otf", "ttc"];
 const MAX_THEME_BYTES: u64 = 256 * 1024;
@@ -29,15 +26,11 @@ pub struct UserTheme {
     pub name: String,
     pub base: Variant,
     pub table: toml::Table,
-    /// Font files shipped in a theme folder's `fonts/` (absolute, sorted); empty for single-file themes.
     pub fonts: Vec<PathBuf>,
-    /// Absolute theme folder (`<themes>/<id>`) for folder themes; None for single-file themes.
     pub folder: Option<PathBuf>,
-    /// The user theme this theme extends (`extends = "<id>"`), if any.
     pub extends: Option<String>,
 }
 
-/// A validated snapshot of one themes directory. Rescan after changing files.
 #[derive(Debug, Default)]
 pub struct ThemeCatalog {
     themes: Vec<UserTheme>,
@@ -62,7 +55,6 @@ impl ThemeCatalog {
         if id == ThemeRef::AURORA_GLASS { Some(&AURORA_GLASS) } else { self.user_theme(id) }
     }
 
-    /// The scan excludes cycles and missing parents. Return root first and active theme last.
     pub fn theme_chain(&self, id: &str) -> Vec<&UserTheme> {
         let mut chain = Vec::new();
         let mut current = self.theme_layer(id);
@@ -74,7 +66,6 @@ impl ThemeCatalog {
         chain
     }
 
-    /// Ids of user themes that extend `id` directly or transitively, sorted.
     pub fn theme_children(&self, id: &str) -> Vec<String> {
         let mut kids: HashMap<&str, Vec<&str>> = HashMap::new();
         for t in &self.themes {
@@ -99,19 +90,15 @@ impl ThemeCatalog {
         out
     }
 
-    /// Every font file the scanned user themes ship.
     pub fn theme_font_files(&self) -> Vec<PathBuf> {
         self.themes.iter().flat_map(|t| &t.fonts).cloned().collect()
     }
 
-    /// The value the theme layer declares for the dotted `key`, if any.
     pub fn theme_value(&self, id: &str, key: &str) -> Option<toml::Value> {
         override_value(&self.theme_layer(id)?.table, key).cloned()
     }
 }
 
-/// The newest modification time of the themes folder, its entries, and each theme folder's `theme.toml`,
-/// `fonts/`, `images/` and `icons/`.
 pub fn themes_stamp(dir: &Path) -> Option<SystemTime> {
     let meta = fs::metadata(dir).ok()?;
     let mut stamp = meta.modified().ok()?;
@@ -142,7 +129,6 @@ pub fn themes_stamp(dir: &Path) -> Option<SystemTime> {
 
 fn valid_id(id: &str) -> bool { id.len() <= 128 && omgui_settings::app::valid_slug(id) }
 
-/// Metadata without following symlinks or Windows reparse points.
 pub fn local_metadata(path: &Path) -> io::Result<fs::Metadata> {
     reject_links(fs::symlink_metadata(path)?)
 }
@@ -245,7 +231,6 @@ impl ThemeCatalog {
             }
             themes.sort_by(|a, b| a.id.cmp(&b.id));
         }
-        // Chain validation: cycles, missing parents, depth, then effective bases for extends themes.
         let ext_of: HashMap<&str, Option<&str>> = themes.iter().map(|t| (t.id.as_str(), t.extends.as_deref())).collect();
         let base_of: HashMap<&str, Variant> = themes.iter().map(|t| (t.id.as_str(), t.base)).collect();
         let mut skipped: HashSet<String> = HashSet::new();
@@ -309,7 +294,6 @@ impl ThemeCatalog {
     }
 }
 
-/// Loads one theme's TOML; `shown` names the file or folder in notices.
 fn load_theme(id: &str, path: &Path, shown: &str, folder: Option<PathBuf>, fonts: Vec<PathBuf>, notices: &mut Vec<String>) -> Option<UserTheme> {
     if !valid_id(id) {
         notices.push(format!("theme file `{shown}` skipped: id must be lowercase ASCII letters, digits or `-`"));
@@ -371,7 +355,6 @@ fn load_theme(id: &str, path: &Path, shown: &str, folder: Option<PathBuf>, fonts
     Some(UserTheme { id: id.to_owned(), name, base: base.unwrap_or(Variant::Dark), table, fonts, folder, extends })
 }
 
-/// The declared base variant at the head of `id`'s extends chain (Dark if none can be found).
 fn chain_base(id: &str, ext_of: &HashMap<&str, Option<&str>>, base_of: &HashMap<&str, Variant>) -> Variant {
     let mut seen = HashSet::new();
     let mut cur = id;
@@ -385,7 +368,6 @@ fn chain_base(id: &str, ext_of: &HashMap<&str, Option<&str>>, base_of: &HashMap<
     Variant::Dark
 }
 
-/// Sorted regular files with a supported extension, without following links.
 pub fn asset_paths(dir: &Path, extensions: &[&str]) -> io::Result<Vec<PathBuf>> {
     Ok(local_paths(dir, MAX_ASSETS)?.into_iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e))))
@@ -398,8 +380,6 @@ fn icon_files(dir: Option<&Path>) -> Result<Vec<PathBuf>> {
     Ok(dir.map(|dir| asset_paths(dir, &["svg"])).transpose()?.unwrap_or_default())
 }
 
-/// Writes `table` plus `name` and the base variant unless it extends another theme.
-/// With fonts, images or icons, writes the folder form `<id>/theme.toml` and copies them into `<id>/fonts|images|icons/`.
 fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: toml::Table, fonts: &[PathBuf], images: &[PathBuf], icons: &[PathBuf]) -> Result<()> {
     if !valid_id(id) || THEMES.iter().any(|(builtin, ..)| *builtin == id) {
         return Err(Error::new(Errc::InvalidArgument, format!("bad user theme id `{id}`")));
@@ -456,9 +436,6 @@ fn write_theme(dir: &Path, id: &str, name: &str, variant: Variant, mut table: to
 }
 
 impl ThemeCatalog {
-    /// Saves the current theme plus the look overrides (and, with `include_sizing`, the font and sizing overrides)
-    /// as a new user theme; returns its id and the appearance that selects it with the moved overrides removed.
-    /// A source theme folder's fonts travel with the save, so the new theme stands alone on a fresh install.
     pub fn save_as_theme(&self, dir: &Path, name: &str, current: &Appearance, variant: Variant, include_sizing: bool, extend: bool) -> Result<(String, Appearance)> {
         let id = slug_free(dir, slugify(name));
         self.save_as_theme_named(dir, &id, name, current, variant, include_sizing, extend).map(|appearance| (id, appearance))
@@ -471,7 +448,6 @@ impl ThemeCatalog {
         };
         let (final_set, _) = self.resolve(current, variant);
         let chain = self.theme_chain(current.theme.as_str());
-        // Built-in layers are copied into standalone themes, never recorded as parents.
         let extend = extend && self.user_theme(current.theme.as_str()).is_some();
         if extend && chain.len() >= 8 { return Err(Error::new(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
         let theme_only = (!chain.is_empty()).then(|| {
@@ -527,9 +503,6 @@ impl ThemeCatalog {
     }
 }
 
-/// Writes every resolved token of `set` as a new theme named `name` (based on `set.variant`); returns its id.
-/// `set.fonts` (a folder source theme's bundled fonts) are shipped with the new theme, along with its
-/// ground image and custom icon files.
 pub fn export_theme(dir: &Path, name: &str, set: &TokenSet) -> Result<String> {
     let id = slug_free(dir, slugify(name));
     export_theme_named(dir, &id, name, set).map(|()| id)
@@ -544,8 +517,6 @@ pub fn export_theme_named(dir: &Path, id: &str, name: &str, set: &TokenSet) -> R
     write_theme(dir, id, name, set.variant, set.export_table(), &set.fonts, &images, &icons)
 }
 
-/// Flatten colour references at their already-resolved values; moving them between layers must
-/// not re-evaluate them against a different palette. Recipes are written from their canonical keys.
 fn copy_key(table: &mut toml::Table, set: &TokenSet, key: String, value: &toml::Value) {
     if key.starts_with("style.") { return }
     let key = key.strip_prefix("line.height.").map(|role| format!("line.{role}")).unwrap_or(key);
@@ -554,7 +525,6 @@ fn copy_key(table: &mut toml::Table, set: &TokenSet, key: String, value: &toml::
     table.insert(key, value);
 }
 
-/// Removes user theme `id`: its `<id>.toml` file, or else its `<id>/` folder.
 pub fn delete_theme(dir: &Path, id: &str) -> Result<()> {
     if !valid_id(id) || THEMES.iter().any(|(builtin, ..)| *builtin == id) {
         return Err(Error::new(Errc::InvalidArgument, format!("bad theme id `{id}`")));

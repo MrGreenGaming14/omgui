@@ -41,7 +41,6 @@ export function isNotesCloseId(id: unknown): id is number {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 }
 
-/** Orders both pushes and initial snapshots, including unavailable states. */
 export interface SessionChangesMessage {
   revision: number;
   changes: SessionChanges | null;
@@ -307,7 +306,6 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
   return [parseSessionId(id), receipt];
 }
 
-// Sync calls and event handshakes are never exposed by the async method binder.
 type BridgeChannels = 'toggleFastRefresh' | 'sessionChangesSnapshot' | 'detachedGesture' | 'notesCloseReady' | 'authorizeTileWindow';
 export type AsyncApi = Omit<OmguiApi, 'webAccess' | 'fastRefresh' | 'watchSessionChanges' | 'onNotesCloseRequested' | 'authorizeTileWindow'>;
 type CoreApi = Omit<AsyncApi, keyof FeatureApi>;
@@ -430,8 +428,6 @@ interface TileWindowRequest {
   postBody?: unknown;
 }
 
-// Electron's public handler has neither the opener frame nor a gesture flag.
-// Require a short-lived, single-use name issued after authenticating both in IPC.
 export function tileWindowPolicy() {
   let grant: { tile: Tile; frameName: string; until: number } | undefined;
   return {
@@ -601,7 +597,6 @@ function parsePendingDecision(value: unknown, index: number): PendingDecision {
   if (!isNodeId(id) || typeof kind !== 'string' || typeof title !== 'string' ||
       typeof body !== 'string' || !Array.isArray(options) || typeof multi !== 'boolean' ||
       (fields !== null && typeof fields !== 'string') ||
-      // Older peers and other projections omit these; they only add detail to a waiting card.
       (target !== undefined && target !== null && typeof target !== 'string') ||
       (sessionScope !== undefined && sessionScope !== null && typeof sessionScope !== 'string') ||
       (status !== undefined && status !== 'waiting' && status !== 'cancelled') ||

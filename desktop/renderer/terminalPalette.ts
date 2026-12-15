@@ -20,7 +20,6 @@ function indexed(n: number) {
   return `rgb(${intensity(Math.floor(cube / 36))} ${intensity(Math.floor(cube / 6) % 6)} ${intensity(cube % 6)})`;
 }
 
-// Keep tabs and line feeds. CR, backspaces and cursor commands are not replayed.
 const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
 function stringEnd(text: string, start: number, osc: boolean) {
@@ -32,9 +31,7 @@ function stringEnd(text: string, start: number, osc: boolean) {
   return text.length;
 }
 
-/** Keep displayable text and SGR paint only, never replaying terminal controls. */
 export function parseTerminalOutput(text: string): TerminalOutput {
-  // Use indices in displayable text for both reveal animation and cropped output.
   let next = text.search(controls);
   if (next === -1) return {text};
   let fg: string | undefined;
@@ -88,13 +85,11 @@ export function parseTerminalOutput(text: string): TerminalOutput {
     }
   }
 
-  // Jump over visible text instead of inspecting it character by character.
   let start = 0;
   while (next !== -1) {
     append(start, next);
     let end = next + 1;
     const esc = text.charCodeAt(next) === 0x1b;
-    // ESC-prefixed controls and their single-byte C1 counterparts.
     const kind = esc ? text.charCodeAt(end) + 0x40 : text.charCodeAt(next);
     if (kind === 0x9b) {
       if (esc) end++;
@@ -125,7 +120,6 @@ export function parseTerminalOutput(text: string): TerminalOutput {
   return {text: plain, spans};
 }
 
-/** Legacy color runs for the terminal panels. */
 export function terminalRuns(value: string) {
   const {text, spans} = parseTerminalOutput(value);
   if (!spans) return text;

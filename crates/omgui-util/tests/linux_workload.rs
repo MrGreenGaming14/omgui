@@ -1,4 +1,3 @@
-//! Opt-in kernel checks. Run each test in a separate invocation on a Linux systemd user session.
 #![cfg(target_os = "linux")]
 use omgui_util::workload::{self, Owner, PressureState, Protection};
 use std::{
@@ -134,7 +133,6 @@ fn cap_private_scope() -> PathBuf {
     let leaf = PathBuf::from("/sys/fs/cgroup").join(line.strip_prefix("0::/").unwrap());
     let root = leaf.parent().unwrap();
     assert_eq!(root.file_name(), Some(Path::new("work").as_os_str()));
-    // Never change the host or caller's limits: only the fresh, private workload manager's cgroup.
     assert!(
         root.parent()
             .unwrap()
@@ -198,7 +196,6 @@ fn bounded_memory_contention_and_recovery() {
     assert!(!fill.wait().unwrap().success());
     assert!(workload::snapshot().total.oom_kills > 0);
     wait_for(PressureState::Hold, Duration::from_secs(6));
-    // Recovery requires room for a new session, not just an empty 128 MiB fixture.
     fs::write(root.join("memory.max"), limits.memory_max.to_string()).unwrap();
     wait_for(PressureState::Watch, Duration::from_secs(65));
     wait_for(PressureState::Normal, Duration::from_secs(45));
@@ -209,8 +206,6 @@ fn bounded_memory_contention_and_recovery() {
 fn full_stalls_and_low_headroom_hold_before_oom() {
     let _scope = Managed::start();
     let root = cap_private_scope();
-    // Pin just under the hard cap, then churn a small file-backed working set.
-    // Throttled faults create real reclaim stalls, not synthetic PSI input.
     fs::write(root.join("memory.high"), (120 * 1024 * 1024).to_string()).unwrap();
     let mut load = worker(r#"
 import mmap, os, tempfile

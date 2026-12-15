@@ -37,7 +37,6 @@ struct StopTicket {
     issued: Instant,
 }
 
-/// A force-stop confirmation is only good for the dialog that asked for it.
 const STOP_TICKET_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -563,8 +562,6 @@ pub(crate) async fn process_manager_interrupt(data_dir: String, group_id: String
         .app()
         .cloned()
         .ok_or_else(|| Error::from_reason("No active workspace sessions are running"))?;
-    // Read the binding together with the snapshot that validated the group; interrupt_bound
-    // then refuses if a reconnect replaced it, so the interrupt can't reach a newer process.
     let (session_id, binding) = blocking(move || {
         let snapshot = workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
@@ -882,7 +879,6 @@ mod tests {
                 assert!(error.reason.contains("group ID"));
             }
 
-            // A late poll must fail before starting host pressure sampling.
             crate::shutdown(dir.into()).await.unwrap();
             let error = process_manager_snapshot(dir.into()).await.unwrap_err();
             assert!(error.reason.contains("workspace has shut down"));

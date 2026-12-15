@@ -33,8 +33,6 @@ function lists<T>(length: number): T[][] {
   return Array.from({length}, (): T[] => []);
 }
 
-// Bounded transitions may close a loop; when they do, keep the
-// dependency arrow, but don't count it toward the forward layout's rank.
 function ranks(count: number, links: Link[], edges: readonly Edge[]) {
   const forward = lists<number>(count);
   const deferred: Link[] = [];
@@ -66,8 +64,6 @@ function ranks(count: number, links: Link[], edges: readonly Edge[]) {
     if (!loop) add(from, to);
   }
 
-  // A snapshot without visit limits can still contain a cycle. Break only
-  // DFS back edges for ranking; all original edges are routed below.
   const marks = new Uint8Array(count);
   const cursor = new Uint32Array(count);
   const visit = (start: number) => {
@@ -157,8 +153,6 @@ function graphWithRoutes(nodes: Point[], edges: Route[]): GraphLayout {
   return {nodes, edges, incoming, outgoing, bounds: {x: left, y: top, width: right - left, height: bottom - top}};
 }
 
-// Separate labels in a busy rank gap while moving them as little as possible
-// away from the midpoint of their endpoints (pool adjacent violators).
 function spaceLabels(links: Draft[]) {
   const midpoint = ({start, end}: Draft) => (start.y + end.y) / 2;
   links.sort((a, b) => midpoint(a) - midpoint(b) || a.index - b.index);
@@ -180,8 +174,6 @@ function spaceLabels(links: Draft[]) {
   }
 }
 
-// Longer and returning links use separate outside tracks. Reuse a track
-// once its previous link (including the caption) is out of the way.
 function routeOutside(links: Draft[], baseline: number, direction: number) {
   links.sort((a, b) => Math.min(a.railStart, a.railEnd) - Math.min(b.railStart, b.railEnd));
   const rightEnds: number[] = [];
@@ -226,8 +218,6 @@ export function layoutJamGraph(nodes: readonly Pick<JamNode, 'id'>[], edges: rea
     const labelWidth = label ? Math.ceil(label.length * 7.25) + 12 : 0;
     const item: Draft = {...link, back: distance <= 0, text, label, labelWidth,
       start: {x: 0, y: 0}, end: {x: 0, y: 0}, railStart: 0, railEnd: 0, laneY: 0};
-    // Cycle returns facing left enter the next card from the right. A loop
-    // within a column wraps from the right side around to the left.
     if (distance < 0) {
       leftPorts[link.from].push(item);
       rightPorts[link.to].push(item);
@@ -299,8 +289,6 @@ export function layoutJamGraph(nodes: readonly Pick<JamNode, 'id'>[], edges: rea
   return graphWithRoutes(placed, drafts.map(draft => drawRoute(draft, rank[draft.to] - rank[draft.from] === 1)));
 }
 
-// Move only incident routes. Reuse their port and label spacing from the
-// automatic layout, but turn the ports around if the cards pass each other.
 export function positionJamGraph(layout: GraphLayout, positionAt: (index: number) => Point | undefined): GraphLayout {
   const moved = layout.nodes.map((node, i) => {
     const position = positionAt(i);
@@ -323,8 +311,6 @@ export function positionJamGraph(layout: GraphLayout, positionAt: (index: number
     let laneY = route.labelY + (dyA + dyB) / 2;
     if (!direct) {
       if (route.direct) {
-        // A narrow horizontal gap cannot hold a label. Wrap above or below
-        // the cards, retaining separation between parallel outcomes.
         const offset = route.labelY - (route.start.y + route.end.y) / 2;
         laneY = (offset < 0 ? Math.min(from.y, to.y) - 26 : Math.max(from.y, to.y) + NODE_HEIGHT + 26) + offset;
       } else if (route.back) {

@@ -115,7 +115,6 @@ impl RpcChild {
                 && let Some(workload) = &mut self.workload {
                 workload.killed();
             }
-            // wait closes guardian stdin, terminating descendants even if they hold stdout.
             let _ = guardian.wait().await;
             return Ok(status);
         }
@@ -134,8 +133,6 @@ impl RpcChild {
     }
 
     pub(super) fn stop_for(&mut self, cause: ExitCause) {
-        // A shutdown can race an already dead child or the final frame drain.
-        // Reaping a completed exit must not turn it into an app-requested kill.
         #[cfg(windows)]
         let status = self.inner.inner_mut().try_wait();
         #[cfg(not(windows))]
@@ -161,9 +158,6 @@ impl RpcChild {
     }
 }
 
-// The guardian is the process group leader. The desktop owns the only writable end
-// of its stdin pipe (close-on-exec). Even SIGKILL of the desktop delivers EOF.
-// Signalling group 0 from inside it avoids storing or trusting a reusable PID.
 #[cfg(unix)]
 fn group_guardian() -> io::Result<(Child, i32)> {
     let mut command = Command::new("/bin/sh");

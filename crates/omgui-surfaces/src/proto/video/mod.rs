@@ -104,8 +104,6 @@ struct Session {
 
 impl VideoSurface {
     pub fn new(inner: Arc<dyn Surface>, live: Arc<LiveVideo>, enabled: bool) -> Result<Arc<Self>> {
-        // Preserve early rejection of surfaces that cannot stream, without keeping
-        // a source subscription alive for the lifetime of the hub's cache.
         drop(inner.frames()?);
         let shared = Arc::new(Shared {
             live,
@@ -122,7 +120,6 @@ impl VideoSurface {
         std::thread::Builder::new().name("surface-video".into()).spawn(move || {
             state.runtime.block_on(async {
                 loop {
-                    // Only the latest session matters if viewers churn during an encode.
                     let next = incoming.borrow_and_update().locked().take();
                     let Some(Session { feed, source }) = next else {
                         if incoming.changed().await.is_err() {
@@ -168,9 +165,6 @@ impl Surface for VideoSurface {
 
     fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
         let mut current = self.feed.locked();
-        // Subscribe before counting: the last other viewer can leave concurrently.
-        // A new viewing session gets a separate feed so an old encode cannot
-        // deliver stale pixels to the returning viewer.
         let frames = if let Some(receiver) = current.upgrade().and_then(|feed| {
             let receiver = feed.subscribe();
             (feed.viewers() > 1).then_some(receiver)
@@ -250,7 +244,6 @@ impl Worker<'_> {
                 }
                 Err(RecvError::Closed) => return,
             }
-            // Flush at one output backlog even if the source never goes idle.
             if batch.len() == 8 || source.is_empty() {
                 self.handle(&batch);
                 batch.clear();
@@ -272,8 +265,6 @@ impl Worker<'_> {
         }
         let even = last.width.is_multiple_of(2) && last.height.is_multiple_of(2) && last.width > 0;
         let wanted = if even { self.shared.wanted.locked().clone() } else { None };
-        // A VM may send dirty rectangles before the requested snapshot. Neither
-        // a new viewer nor a newly enabled encoder has a canvas to patch yet.
         let batch = if !self.synced || self.encoder.is_some() != wanted.is_some() {
             let Some(start) = batch.iter().position(|frame| frame.keyframe) else { return };
             self.synced = true;

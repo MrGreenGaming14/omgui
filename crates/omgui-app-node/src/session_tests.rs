@@ -8,8 +8,6 @@ use omgui_harness::testing::ScriptedAdapter;
 use serde_json::json;
 use std::sync::Arc;
 
-// Prime the registry's executable cache before replacing the adapters. A settings
-// refresh then keeps our scripted providers, including for availability probes.
 async fn desktop(dir: &str) -> Application {
     let app = install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
     app.config().edit(|config| {
@@ -237,8 +235,6 @@ async fn jam_snapshot_changes_after_a_post_but_not_a_library_read() {
 
 #[test]
 fn desktop_startup_without_a_workload_manager() {
-    // Manager initialization and shutdown are process-wide. Keep the failed
-    // lookup out of other tests and never start the machine's systemd-run.
     const CHILD: &str = "OMGUI_TEST_NO_MANAGER";
     if cfg!(any(windows, target_os = "linux")) && std::env::var_os(CHILD).is_none() {
         let empty = tempfile::tempdir().unwrap();

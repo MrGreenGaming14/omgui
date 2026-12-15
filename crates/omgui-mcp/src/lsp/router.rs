@@ -1,5 +1,3 @@
-//! One owner of the daemon tunnel. Only this task assigns wire IDs or changes
-//! document versions. A peer owns neither the upstream initialize nor its lifetime.
 use std::collections::{HashMap, VecDeque};
 use std::future::poll_fn;
 use std::path::PathBuf;
@@ -89,8 +87,6 @@ impl Router {
         let (done, wait) = oneshot::channel();
         let sender = outgoing.clone();
         self.join.send(Join { init_id, incoming, outgoing, done }).await.map_err(|_| closed())?;
-        // Dropping this future also drops `wait`, waking poll_closed even when
-        // the peer isn't producing more input and every data queue is full.
         tokio::select! {
             result = wait => result.map_err(|_| closed())?,
             _ = sender.closed() => Ok(()),
@@ -158,8 +154,6 @@ impl State {
                 let Some(capabilities) = frame.get_mut("result").and_then(|v| v.get_mut("capabilities")).filter(|v| v.is_object()) else {
                     return fail(Errc::Protocol, "missing LSP capabilities");
                 };
-                // OMP sends full snapshots. RA accepts range-less changes even
-                // when it advertises incremental sync. Never accept deltas here.
                 if capabilities["textDocumentSync"].is_object() {
                     capabilities["textDocumentSync"]["change"] = json!(1);
                 } else {
@@ -171,7 +165,6 @@ impl State {
                 self.initialized = frame;
                 return write_frame(writer, &notification("initialized", json!({}))).await;
             }
-            // Some servers block initialization on configuration requests.
             self.server(frame).await?;
             self.flush(writer).await?;
         }
@@ -191,7 +184,6 @@ impl State {
         mut joins: mpsc::Receiver<Join>,
     ) -> Result<()> {
         loop {
-            // Keep even a partially consumed frame alive across client events.
             let mut frame = std::pin::pin!(read_frame(&mut reader));
             loop {
                 let deadline = self.executing.as_ref().map(|command| command.deadline);
@@ -213,7 +205,6 @@ impl State {
                         false
                     }
                     _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                        // A later command must never inherit a wedged one's applyEdit.
                         return Err(timed_out());
                     }
                 };
@@ -236,7 +227,6 @@ impl State {
     }
 
     fn poll_peer(&mut self, cx: &mut Context<'_>) -> Poll<(Id, Option<Value>)> {
-        // Round-robin without a task or an unbounded control queue per peer.
         for _ in 0..self.peers.len() {
             let peer = self.peers.front_mut().unwrap();
             let id = peer.id;

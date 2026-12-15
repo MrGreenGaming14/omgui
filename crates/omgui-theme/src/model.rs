@@ -1,6 +1,3 @@
-//! Renderer-independent values used by theme tokens and resolved recipes.
-
-/// Straight-alpha sRGB. Channels stay in 0..=1, without quantizing intermediate paints.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Color {
     pub r: f32,
@@ -33,7 +30,6 @@ impl Color {
 pub mod font {
     use std::borrow::Cow;
 
-    /// Built-in names are static; names loaded from theme files belong to the token set.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Family {
         Name(Cow<'static, str>),
@@ -78,7 +74,6 @@ impl Font {
     }
 }
 
-/// A face's uniform outline and corner radius, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Border {
     pub color: Color,
@@ -86,7 +81,6 @@ pub struct Border {
     pub radius: f32,
 }
 
-/// Offset from the face and blur radius, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Shadow {
     pub color: Color,

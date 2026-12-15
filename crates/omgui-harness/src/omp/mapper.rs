@@ -19,21 +19,16 @@ pub(super) const X_API: &str = "x-omgui-host-omp-api";
 pub(super) const X_NARRATION: &str = "x-omgui-host-omp-narration";
 pub(super) const X_THINKING_SIGNATURE: &str = "x-omgui-host-omp-thinking-signature";
 const COMMAND_OUTPUT: &str = "command_output";
-/// The native task tool whose structured feed carries run results; other tools'
-/// outputs are never parsed as run envelopes.
 const TASK_TOOL: &str = "task";
 pub const RENAME: &str = "/rename";
 const RENAMED: &str = "Session renamed to ";
 const OTHER: &str = "Other (type your own)";
-/// Why an approval still waiting when omp stops is settled, so its card explains the exit.
 const STOPPED: &str = "omp stopped before this was answered";
 
 fn commands_key(raw: &Json) -> &'static str {
     if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
 }
 
-/// Read only the newest advertisement. An empty, malformed or foreign update
-/// invalidates older capabilities rather than falling back to them.
 pub fn latest_commands(dom: &Dom, since: NodeId) -> Option<Vec<Json>> {
     let listed = dom.iter().filter(|node| node.id >= since && node.kind == K::Ext
         && node.str_attr(attr::TYPE) == Some(COMMANDS)).max_by_key(|node| node.id)?;
@@ -68,8 +63,6 @@ struct TextBlock {
     node: NodeId,
 }
 
-// OMP identifies user-facing narration only after the provider signs the block.
-// Change the existing row for display, retaining its native form for replay.
 fn present_narration(w: &DomWriter, node: NodeId, block: &Json) -> Result<()> {
     if block["type"] != "thinking" || block["narration"] != true { return Ok(()) }
     if let Some(signature) = block["thinkingSignature"].as_str() {
@@ -85,17 +78,13 @@ struct Open {
     children: u32,
     echo: bool,
     calls: HashMap<String, NodeId>,
-    /// Keep the call identity after completion for late task results and subagent links.
     tools: BTreeMap<NodeId, ToolCall>,
     tool_blocks: HashMap<u32, NodeId>,
-    /// Usage belongs to the last inserted block even after its stream has ended.
     last_block: HashMap<Arc<str>, NodeId>,
     last_anonymous: Option<NodeId>,
     decisions: HashMap<String, NodeId>,
     requests: HashMap<NodeId, UiRequest>,
     blocks: Vec<TextBlock>,
-    /// A message_end can precede the final delta or corrected text_end. These
-    /// blocks still accept content but no longer participate in settlement.
     late_blocks: Vec<TextBlock>,
     typed: Option<String>,
 }
@@ -109,13 +98,10 @@ impl Open {
     fn text_block(&mut self, w: &DomWriter, message: Option<&str>, current: Option<&str>, index: u32) -> Result<Option<(&mut Vec<TextBlock>, usize)>> {
         let find = |blocks: &[TextBlock]| {
             let exact = message.or(current).and_then(|id| blocks.iter().rposition(|b| b.index == index && b.message.as_deref() == Some(id)));
-            // An untagged continuation can follow a user echo that changed current_message.
             exact.or_else(|| if message.is_none() { blocks.iter().rposition(|b| b.index == index) } else { None })
         };
         if let Some(i) = find(&self.blocks) { return Ok(Some((&mut self.blocks, i))); }
         if let Some(i) = find(&self.late_blocks) { return Ok(Some((&mut self.late_blocks, i))); }
-        // The first ID may arrive on a delta or end. Prefer an exact match above,
-        // even a late one, before assigning the anonymous slot at this index.
         let Some(id) = message else { return Ok(None) };
         let Some((blocks, i)) = [&mut self.blocks, &mut self.late_blocks].into_iter().find_map(|blocks| {
             let i = blocks.iter().position(|b| b.index == index && b.message.is_none())?;
@@ -183,14 +169,10 @@ impl ToolCall {
 #[derive(Debug)]
 struct ToolInput {
     node: NodeId,
-    // Absent while the model is still emitting wire fragments. Execution and
-    // toolcall_end provide complete snapshots, not fragments to append.
     snapshot: Option<String>,
     raw: bool,
 }
 
-/// Lifecycle closes require an unambiguous run consistent with supplied evidence. Progress and task
-/// results may enrich settled runs; only live reports can break ties by recency.
 #[derive(Clone, Copy)]
 enum RunReport {
     Lifecycle,
@@ -202,19 +184,12 @@ enum RunReport {
 struct SubagentJob {
     node: NodeId,
     status: JobStatus,
-    /// Stable owner: the parent tool-call id when the run has one, else the subagent id.
     owner: String,
-    /// Generation: the turn this run was spawned in, so restarted ids stay distinct.
     turn: Option<NodeId>,
-    /// Resolved DOM call node when the parent tool call is linkable (never the opaque owner id).
     call: Option<NodeId>,
-    /// Host-only transcript path when learned (never serialized into the snapshot).
     session: Option<String>,
     details: RunDetails,
-    /// Last encoded RUN_DETAILS written, so identical ticks journal nothing.
     last_encoded: String,
-    /// Last progress values written to the job attrs, so ticks only patch changes;
-    /// `None` marks a cleared attribute (no sentinel values).
     shown: Vec<(&'static str, Option<Value>)>,
     usage: Option<NodeId>,
     usage_shown: Vec<(&'static str, Value)>,
@@ -233,7 +208,6 @@ impl PendingPrompt {
     fn observe_primary(&mut self, target: PromptTarget) {
         match self.first_target {
             None => self.first_target = Some(target),
-            // An observed steer stays with its original turn.
             Some(PromptTarget::Steer { .. }) => {}
             Some(_) => self.later_targets.push_back(target),
         }
@@ -259,12 +233,9 @@ impl PendingPrompt {
 struct QueuedPrompt {
     id: String,
     prompt: Prompt,
-    // An ACK without agentInvoked confirms delivery, not whether this output
-    // was the whole result. Only this request's named terminal can claim it.
     local_output: Option<NodeId>,
 }
 
-/// A wire event can suggest a turn but cannot confirm the prompt's delivery.
 #[derive(Clone, Copy, Debug)]
 enum PromptTarget {
     Start { turn: NodeId, echoed: bool },
@@ -311,7 +282,6 @@ pub struct Mapper {
     subagents: HashMap<String, Vec<SubagentJob>>,
     queued: VecDeque<QueuedPrompt>,
     pending: Option<PendingPrompt>,
-    // Journaled requests outside the live primary slot: steers and already closed primaries.
     delivered: HashMap<String, DeliveredPrompt>,
     turns: Vec<NodeId>,
     pub(super) todos: CurrentTodos,
@@ -369,8 +339,6 @@ impl Mapper {
     pub(super) fn settle(&mut self, w: &DomWriter) -> Result<()> {
         self.pending = None;
         self.queued.clear();
-        // The turn end below cancels these without a reason; a card must still say why it can no
-        // longer be answered. Answered and interrupted requests are no longer open here.
         for &decision in self.open.requests.keys() {
             w.set(decision, attr::REASON, STOPPED)?;
         }
@@ -414,7 +382,6 @@ impl Mapper {
         if let Some(PromptTarget::LocalOutput(turn)) = self.take_pending(id).and_then(|mut pending| pending.latest_target_mut().copied())
             && self.turn() == Some(turn)
         {
-            // Keep real command output, but don't leave its synthetic turn running.
             self.finish(w, TurnStatus::Done)?;
         }
         Ok(())
@@ -488,11 +455,7 @@ impl Mapper {
             self.rename = Rename::Done;
             return Ok(());
         }
-        // Tool end/update operate on a call/job that already owns its turn; only start
-        // (and ordinary message events) may need to open one. Late structured results
-        // must never synthesize a blank turn.
         let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. });
-        // Unidentified command output must not consume a previously queued steer.
         if needs_turn {
             self.ensure_turn(w)?;
         } else if command_output && self.turn().is_none() && self.expects_command_output() {
@@ -503,8 +466,6 @@ impl Mapper {
             Event::AgentStart | Event::TurnStart => self.ensure_turn(w).map(drop),
             Event::SessionSettled => {
                 tracing::info!("omp session settled");
-                // Settling the transcript is not a request terminal; the primary's ID
-                // and any unconfirmed prompt target remain available for later frames.
                 self.finish(w, TurnStatus::Done)
             }
             Event::PromptResult { id, agent_invoked, status, error } => {
@@ -518,7 +479,6 @@ impl Mapper {
             Event::ToolExecutionUpdate { tool_call_id, args, partial_result } => self.tool_update(w, tool_call_id, args.as_ref(), partial_result.as_ref()),
             Event::ToolStreamUpdate { tool_call_id, update } => self.tool_stream_update(w, tool_call_id, update.as_ref()),
             Event::ToolExecutionEnd { tool_call_id, result, is_error } => self.tool_end(w, tool_call_id, result.as_ref(), *is_error),
-            // Reminders contain only incomplete tasks; auto-clear is HUD visibility.
             Event::TodoReminder | Event::TodoAutoClear => Ok(()),
             Event::SubagentLifecycle(l) => self.subagent(w, l),
             Event::SubagentProgress(progress) => self.subagent_progress(w, progress),
@@ -573,8 +533,6 @@ impl Mapper {
             }
             Event::AdvisorCostChanged => w.set(session, "x-advisor-cost", w.now()),
             Event::GoalUpdated { goal } => {
-                // omp clears its goal state after `drop` without emitting a second update, so the
-                // terminal event still carries the dropped goal; it must not leave a live chip.
                 let goal = goal.as_ref().filter(|goal| goal.status != "dropped");
                 let (obj, status, tokens, budget) = goal.map_or(("", "dropped", 0, 0), |g| {
                     (g.objective.as_str(), g.status.as_str(), g.tokens_used as i64, g.token_budget.unwrap_or(0) as i64)
@@ -669,9 +627,6 @@ impl Mapper {
         } else {
             self.insert_call(w, turn, id, tool, intent, Some(started))?
         };
-        // A run may first be seen via lifecycle/progress before its parent call starts;
-        // bind it to the resolved call node now, unless its generation contradicts the
-        // call's turn (a rerun of an older id must keep its own link).
         for jobs in self.subagents.values_mut() {
             for job in jobs.iter_mut().filter(|job| job.owner == id && job.call.is_none() && job.turn.is_none_or(|t| t == turn)) {
                 job.call = Some(call);
@@ -748,7 +703,6 @@ impl Mapper {
             }
             tool.status = if is_error { CallStatus::Error } else { CallStatus::Done };
             w.set(call, attr::STATUS, tool.status)?;
-            // Release completed arguments; a fragment-only stream can still receive late deltas.
             tool.input.take_if(|input| input.snapshot.is_some());
             if let Some(job) = tool.job {
                 w.set(job, attr::STATUS, if is_error { JobStatus::Error } else { JobStatus::Done })?;
@@ -800,7 +754,6 @@ impl Mapper {
                 let Some(tool) = event["toolName"].as_str().filter(|name| name.starts_with("mcp__")
                     && omgui_contracts_base::tools::interop_tool(name) == Some("delegate")) else { return Ok(()) };
                 let (Some(turn), Some(args)) = (job.turn.or_else(|| self.turns.last().copied()), event.get("args")) else { return Ok(()) };
-                // Project the real worker call; the spawning task or eval may have already ended.
                 let call = self.open.insert(w, active, Draft::insert(turn, K::Call, [(attr::TOOL, Value::from(tool)), (attr::CALL_ID, call_id.into()),
                     (attr::STATUS, CallStatus::Running.into()), (native_attr::OMP_WORKER, job.node.into()), (attr::STARTED, w.now().into())], ""))?;
                 w.insert(call, K::Input, [(attr::FORMAT, "json")], json_text(args))?;
@@ -822,7 +775,6 @@ impl Mapper {
                 if self.open.blocks.iter().any(|b| b.index == *content_index && b.message.as_deref() == id) {
                     return Ok(());
                 }
-                // A restart supersedes the previous generation, including its pending correction.
                 self.open.late_blocks.retain(|b| b.index != *content_index || b.message.as_deref() != id);
                 let id = id.map(Arc::<str>::from);
                 let kind = if matches!(event, AssistantEvent::ThinkingStart { .. }) { MessageKind::Thinking } else { MessageKind::Text };
@@ -857,7 +809,6 @@ impl Mapper {
                 if !(shell_tool(tool) || file_preview_tool(tool)) || self.open.calls.contains_key(id) { return Ok(()) }
                 let turn = self.ensure_turn(w)?;
                 let call = self.insert_call(w, turn, id, tool, block["intent"].as_str(), None)?;
-                // The wire delta is literal for custom-format tools, JSON text otherwise.
                 let raw = block["customWireName"].is_string();
                 let node = w.insert(call, K::Input, [(attr::FORMAT, if raw { "text" } else { "json" })], "")?;
                 self.open.tools.get_mut(&call).unwrap().input = Some(ToolInput { node, snapshot: None, raw });
@@ -897,12 +848,10 @@ impl Mapper {
         let call_id = l.parent_tool_call_id.as_deref();
         let session = l.session_file.as_deref();
         if status == JobStatus::Running {
-            // A start after settlement opens a new card; a live duplicate does not.
             let owner = call_id.unwrap_or(&l.id);
             if self.subagents.get(&l.id).is_some_and(|jobs| jobs.iter().any(|job| job.status == JobStatus::Running && job.owner == owner)) {
                 return Ok(());
             }
-            // A start can be the first frame of a turn on older omp versions.
             self.ensure_turn(w)?;
         } else if self.subagents.contains_key(&l.id) {
             if let Some(job) = self.select_job(w, &l.id, call_id, l.index, session, RunReport::Lifecycle)? {
@@ -918,8 +867,6 @@ impl Mapper {
         let call_id = progress.parent_tool_call_id.as_deref();
         let session = progress.session_file.as_deref();
         if !self.subagents.contains_key(id) {
-            // Workpool can first appear in progress. Keep the initial journal snapshot
-            // separate from its pending/usage patch, without parsing or matching it twice.
             let Some(agent) = progress.agent.as_deref() else { return Ok(()) };
             let mut update = progress.snapshot();
             let status = update.status.unwrap_or(JobStatus::Running);
@@ -936,7 +883,6 @@ impl Mapper {
     }
 
     fn task_results(&mut self, w: &DomWriter, call_id: &str, result: &Json, partial: bool) -> Result<()> {
-        // Leave live progress alone until a partial result has outcome evidence.
         for (id, update) in task_run_results(result) {
             let live = update.status.is_none_or(|s| s == JobStatus::Running);
             if partial && live && update.details.result.is_none() { continue; }
@@ -948,8 +894,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Create the DOM card for a run. The job sits in the open turn when there is one, else
-    /// directly under the session, so late events never synthesize an unrelated empty turn.
     fn create_subagent_job(&mut self, w: &DomWriter, id: &str, agent: &str, status: JobStatus, call_id: Option<&str>, session_file: Option<&str>, details: RunDetails) -> Result<&mut SubagentJob> {
         let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, id.into()), (attr::AGENT, agent.into()), (attr::STARTED, w.now().into())];
         attrs.extend((status != JobStatus::Running).then(|| (attr::ENDED, w.now().into())));
@@ -969,8 +913,6 @@ impl Mapper {
         Ok(jobs.last_mut().expect("just inserted"))
     }
 
-    /// Resolve identity before learning any new links. A foreign parent call, tied
-    /// best rank or contradictory batch position must not redirect an update.
     fn select_job(&mut self, w: &DomWriter, id: &str, call_id: Option<&str>, index: Option<i64>,
         session_file: Option<&str>, report: RunReport) -> Result<Option<&mut SubagentJob>> {
         let turn = self.turn();
@@ -998,8 +940,6 @@ impl Mapper {
             session_seen |= same_session;
             let score = 2 * (u8::from(same_call) + u8::from(same_owner)) + u8::from(same_session) + u8::from(same_index);
             if closing && evidence && score == 0 { continue; }
-            // Owner evidence outranks liveness, then the current turn, then activity.
-            // Neither turn nor recency can break a tie for an explicit lifecycle close.
             let current = !closing && running && turn.is_some() && job.turn == turn;
             let recent = if live && evidence && running { job.details.last_update_ms.unwrap_or(0) } else { 0 };
             let rank = Some((score, running, current, recent));
@@ -1012,8 +952,6 @@ impl Mapper {
                 std::cmp::Ordering::Less => {}
             }
         }
-        // A terminal lifecycle cannot teach us a transcript or call. Both must
-        // already be accounted for among the running candidates when supplied.
         if closing { return Ok(selected.filter(|_| call_seen && session_seen)); }
         let Some(job) = selected else { return Ok(None) };
         if index.zip(job.details.index).is_some_and(|(reported, stored)| reported != stored) {
@@ -1108,8 +1046,6 @@ impl Mapper {
             }
             _ => return Ok(()),
         };
-        // RPC omits the call id from its approval Select. Only the generated header and a
-        // unique, still-running call in this turn can identify the tool.
         let call = if kind == DecisionKind::Approval && matches!(request, UiRequest::Select { .. }) {
             self.approval_call(&title)
         } else { None };
@@ -1235,8 +1171,6 @@ impl Mapper {
         if let Some(turn) = self.turn() {
             return self.open.primary.take().map(|_| turn);
         }
-        // A legacy anonymous terminal can identify a closed primary only when
-        // it is the sole unresolved primary and belongs to the last turn.
         if self.pending.is_some() || !self.queued.is_empty() {
             return None;
         }
@@ -1267,8 +1201,6 @@ impl Mapper {
         if !agent_invoked {
             return None;
         }
-        // Disprove only the oldest candidate, even if settlement already closed
-        // it. A steer shares its turn with the primary and survives its result.
         if let Some(turn) = self.pending.as_mut().and_then(PendingPrompt::disprove_primary) {
             return Some(turn);
         }
@@ -1315,7 +1247,6 @@ impl Mapper {
             if self.turn() == Some(turn) {
                 self.finish(w, status)?;
             } else {
-                // The anonymous settlement already stamped ENDED.
                 w.set(turn, attr::STATUS, status)?;
             }
             if agent_invoked && status == TurnStatus::Done && self.rename == Rename::Idle {
@@ -1332,7 +1263,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// The open turn and the newest send, so a cancel can tell whether anything started since.
     pub(super) fn mark(&self) -> (Option<NodeId>, Option<String>) {
         let id = self.pending.as_ref().map(|pending| &pending.id).or_else(|| self.queued.back().map(|queued| &queued.id));
         (self.turn(), id.cloned())
@@ -1452,13 +1382,10 @@ fn set_job_attr(w: &DomWriter, job: &mut SubagentJob, name: &'static str, value:
     Ok(())
 }
 
-/// Sync the job's CURRENT_TOOL attribute with its typed current tool, clearing it when
-/// details settled or a terminal transition removed the live field.
 fn sync_current_tool(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
     set_job_attr(w, job, attr::CURRENT_TOOL, job.details.current_tool.as_ref().map(|t| t.name.clone().into()))
 }
 
-/// Persist a single encoded snapshot when the effective details changed.
 fn persist_details(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
     if job.status != JobStatus::Running {
         for (_, call) in job.delegates.drain() { w.close(call, CallStatus::Cancelled)?; }
@@ -1472,8 +1399,6 @@ fn persist_details(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
     Ok(())
 }
 
-/// Write fresh usage attrs. Returns whether material (non-duration) usage was published;
-/// noninitial duration-only ticks are ignored so heartbeats journal nothing.
 fn patch_usage(w: &DomWriter, job: &mut SubagentJob, mut usage: Vec<(&'static str, Value)>, force: bool) -> Result<bool> {
     usage.retain(|entry| !job.usage_shown.contains(entry));
     if usage.is_empty() || (!force && usage.iter().all(|(n, _)| *n == attr::DURATION_MS)) { return Ok(false); }
@@ -1498,13 +1423,11 @@ impl SubagentJob {
                 w.close(self.node, status)?;
             }
         } else if matches!(report, RunReport::Progress { .. }) && update.status != Some(self.status) {
-            // Final totals can arrive late, but progress cannot revive a settled card.
             return Ok(());
         }
         let settled = self.status != JobStatus::Running;
         let task = matches!(report, RunReport::Task { .. });
         let before = (!matches!(report, RunReport::Lifecycle)).then(|| self.details.clone());
-        // Metadata-only task results leave the running tool and retry state intact.
         if settled || !task {
             self.details.activity = None;
             self.details.current_tool = None;
@@ -1522,7 +1445,6 @@ impl SubagentJob {
         }
     }
 
-    /// Publish after merging usage so one report advances the snapshot at most once.
     fn publish(&mut self, w: &DomWriter, mut update: AgentRunUpdate, changed: bool, force_usage: bool) -> Result<()> {
         for (name, value) in [
             (attr::MODEL, update.model.map(Value::from)),
@@ -1613,8 +1535,6 @@ struct Approval<'a> {
     options: &'a [String],
 }
 
-/// What omp's cached-mode session grant covers: the file, the exact target, its folder, or the
-/// tool itself.
 enum SessionScope<'a> {
     File,
     Target,
@@ -1641,14 +1561,8 @@ impl<'a> Approval<'a> {
         }
         let approve_once = rest.iter().find(|o| *o == "Approve Once");
         let bare = rest.iter().find(|o| *o == "Approve");
-        // omp uses `Approve Once` for the one-shot answer whenever it offers any grant. Then a bare
-        // `Approve` is the session-scoped target grant (targets that aren't all plain files), never
-        // the one-shot; with no `Approve Once`, the bare label is the one-shot answer itself.
         let once = approve_once.or(bare)?;
         let target = if approve_once.is_some() { bare } else { None };
-        // Only the labels omp actually offers are mapped, narrowest first: a file, its exact target
-        // set, a folder, then the session-wide `Approve … for this session`. `Always …` covers every
-        // session, so it is never answered as "for this session"; unknown variants stay unmapped.
         let file = rest.iter().find(|o| o.as_str() == "Approve File");
         let directory = rest.iter().find_map(|o| o.as_str().strip_prefix("Approve Directory: ").map(|label| (o, label)));
         let tool = rest.iter().find(|o| o.starts_with("Approve ") && o.ends_with(" for this session"));

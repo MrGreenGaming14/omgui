@@ -1,4 +1,3 @@
-//! Read model usage from the saved journal, without starting or resuming an adapter.
 use napi::{Error, Result};
 use napi_derive::napi;
 use omgui_core::{Dom, ElementKind as Kind, Node, attr};
@@ -38,8 +37,6 @@ fn tokens(node: &Node, harness: &str) -> Option<f64> {
     if let Some(total) = direct { return Some(total as f64); }
     let input = node.int_attr(attr::INPUT_TOKENS).filter(|&n| n >= 0);
     let output = node.int_attr(attr::OUTPUT_TOKENS).filter(|&n| n >= 0);
-    // Codex includes cached input in inputTokens; Claude and OMP expose separate
-    // cache categories. Do not count context/cache counters a second time.
     let extra = if harness == "omp" || harness == "claude-code" {
         [attr::CACHE_READ_TOKENS, attr::CACHE_WRITE_TOKENS].into_iter()
             .filter_map(|key| node.int_attr(key).filter(|&n| n >= 0)).map(|n| n as f64).sum::<f64>()
@@ -48,9 +45,6 @@ fn tokens(node: &Node, harness: &str) -> Option<f64> {
 }
 
 fn add_metric(dom: &Dom, turn: &Node, metric: &mut Metric, harness: &str, read: impl Fn(&Node) -> Option<f64>) {
-    // A turn-level summary and its message-level details describe the same work.
-    // Prefer the summary for this metric; only otherwise sum model-message readings.
-    // Tool/job usages describe separate accounting domains and are not included.
     let summary = dom.children_of_kind(turn.id, Kind::Usage).last();
     if let Some(value) = summary.and_then(&read) {
         metric.add(Some(value));
@@ -69,8 +63,6 @@ fn add_metric(dom: &Dom, turn: &Node, metric: &mut Metric, harness: &str, read: 
                         dom.children_of_kind(block.id, Kind::Usage).last().and_then(&read).is_some()
                 })
             {
-                // OMP splits one model reply into text/thinking blocks, attaching its
-                // usage only to the final block of that message ID.
                 continue;
             }
             metric.add(reading);

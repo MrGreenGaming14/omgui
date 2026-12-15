@@ -12,7 +12,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       with:
         version: v0.21.0
         disable_annotations: "true"
@@ -28,7 +28,6 @@ runs:
           echo "RUSTC_WRAPPER=sccache"
           echo "SCCACHE_GHA_ENABLED=on"
           echo "SCCACHE_GHA_RW_MODE=$mode"
-          # Bump to purge every entry.
           echo "SCCACHE_GHA_VERSION=1"
         } >> "$GITHUB_ENV"
         SCCACHE_GHA_ENABLED=on SCCACHE_GHA_RW_MODE=$mode SCCACHE_GHA_VERSION=1 sccache --start-server

@@ -45,13 +45,11 @@ export const PEERS_NATIVE_EXPORTS = [
 ] as const satisfies readonly (keyof PeersNative)[];
 
 export interface PeersHostDeps {
-  /** A native folder dialog; resolves to an absolute folder or null when cancelled. */
   chooseFolder(window: BrowserWindow): Promise<string | null>;
   openExternal(url: string): Promise<void>;
   writeClipboard(text: string): void;
 }
 
-/** Only an https login link from the node is opened or copied, never one from the renderer. */
 export function tailscaleLoginUrl(url: string | null | undefined): string {
   if (!url) throw new Error('Tailscale has no sign-in link right now. Refresh and try again.');
   let parsed: URL;
@@ -62,7 +60,6 @@ export function tailscaleLoginUrl(url: string | null | undefined): string {
 }
 
 const PICKER_TTL_MS = 10 * 60_000;
-/** A picker token names one folder result, once, for the window that opened the dialog. */
 type PickerResult = {window: BrowserWindow; path: string; expires: number};
 
 export function registerPeers(handle: DesktopHandle, native: PeersNative, dataDir: string, deps: PeersHostDeps): void {
@@ -81,7 +78,6 @@ export function registerPeers(handle: DesktopHandle, native: PeersNative, dataDi
     const folder = await deps.chooseFolder(window);
     if (!folder) return null;
     const now = Date.now();
-    // One live result per window; never let an older picker result linger.
     for (const [token, pick] of pickers) if (pick.window === window || pick.expires <= now) pickers.delete(token);
     const token = `pick-${randomUUID()}`;
     pickers.set(token, {window, path: folder, expires: now + PICKER_TTL_MS});
@@ -93,7 +89,6 @@ export function registerPeers(handle: DesktopHandle, native: PeersNative, dataDi
       if (grant.resource === CHOSEN_FOLDER || grant.resource.startsWith('pick-')) throw new Error('Choose a folder to share first.');
       return snapshot(native.peersIssueGrant(dataDir, JSON.stringify(grant), null));
     }
-    // Consume the token even when it is stale, so it can never be replayed.
     pickers.delete(grant.resource);
     if (picked.window !== window || picked.expires <= Date.now()) throw new Error('Choose a folder to share first.');
     const input = {...grant, resource: CHOSEN_FOLDER};

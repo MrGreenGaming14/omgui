@@ -6,7 +6,6 @@ import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 
 export interface ProjectToolsApi {
-  /** `project` is the checkout the caller is presenting; the host refuses a chat that moved away from it. */
   listProjectFiles(session: string, segments: string[], project: string): Promise<ProjectDirectoryResult>;
   readProjectFile(session: string, segments: string[], project: string | undefined): Promise<ProjectFileResult>;
   searchProjectFiles(session: string, query: string): Promise<ProjectFileSearchResult>;
@@ -38,7 +37,6 @@ export const projectToolsRequests = {
   readProjectFile: request('readProjectFile', 3, ([session, segments, project]) => {
     const path = filePath(segments);
     if (!path.length) throw new TypeError('Choose a project file');
-    // Transcript links can preview a file without an open Files tile.
     return [parseSessionId(session), path, project === undefined ? undefined : parseNoteProject(project)];
   }),
   searchProjectFiles: request('searchProjectFiles', 2, ([session, query]) => {

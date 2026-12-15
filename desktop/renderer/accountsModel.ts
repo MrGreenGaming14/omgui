@@ -102,8 +102,6 @@ export function groupProviders(entries: readonly AccountProviderEntry[]): Accoun
   return groups;
 }
 
-/** Settings and detached Models use the same native login and single-use tickets.
- * A reply belongs only to the exact flow that requested it, even after cancel and retry. */
 export class AccountsStore {
   private state: AccountsState = {providers: [], flows: {}, loading: 'initial'};
   private listeners = new Set<() => void>();
@@ -129,7 +127,6 @@ export class AccountsStore {
       this.listeners.delete(notify);
       if (this.listeners.size) return;
       this.request++;
-      // Pending native operations outlive their views. Unconfirmed tickets do not.
       const flows = Object.fromEntries(Object.entries(this.state.flows).filter(([, flow]) =>
         flow?.phase === 'opening' || flow?.phase === 'starting' || flow?.phase === 'browser' || flow?.phase === 'removing'));
       this.state = {providers: [], flows, loading: 'initial'};
@@ -186,8 +183,6 @@ export class AccountsStore {
         this.acceptLogin(id, login);
         if (login.phase === 'starting' || login.phase === 'browser') void this.watch(id, login);
       } else {
-        // A native read revokes earlier tickets when it finishes. Don't let a
-        // cancelled review finish after the replacement and revoke its choices.
         const previous = this.credentialReads.get(id);
         if (previous) {
           await previous.catch(() => {});

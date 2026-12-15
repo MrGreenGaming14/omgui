@@ -12,7 +12,6 @@ export interface KeymapEntry<Id extends string = string, Scope extends ShortcutS
   readonly label: string;
   readonly keys: KeyChord;
   readonly scope: Scope;
-  /** True when the shortcut should still fire while an editable input or terminal is focused. */
   readonly global: boolean;
 }
 
@@ -53,7 +52,6 @@ export const KEYMAP = [
   shortcut('workspace', 'sidebar.search', 'Search sessions', 'f', ['primary', 'shift']),
   shortcut('workspace', 'keymap.show', 'Keyboard shortcuts', '/', ['primary']),
   shortcut('workspace', 'composer.focus', 'Focus the composer', 'l', ['primary']),
-  // TileWorkbench dispatches layout commands in both main and detached windows.
   shortcut('layout', 'palette.toggle', 'Command palette', 'k', ['primary'], false),
   shortcut('layout', 'panel.catalog', 'Open tile catalog', 'p', ['primary', 'shift'], false),
   shortcut('layout', 'panel.agents', 'Open Live Agents', 'a', ['alt']),
@@ -67,8 +65,6 @@ export function isPaneShortcut(id: string): id is (typeof paneShortcuts)[number]
   return paneShortcuts.some(entry => entry.id === id);
 }
 
-// Note: Tab / Shift+Tab focus traversal (focus.next / focus.previous) is handled natively by the browser.
-
 export type ShortcutEntry = (typeof KEYMAP)[number];
 export type ShortcutId = ShortcutEntry['id'];
 export type WorkspaceShortcutId = Extract<ShortcutEntry, {scope: 'workspace'}>['id'];
@@ -80,7 +76,6 @@ export interface ShortcutDialog {
   readonly parentElement?: ShortcutTarget | null;
 }
 
-/** The parts of a DOM document the dialog guard reads; tests supply plain objects. */
 export interface ShortcutDocument {
   querySelector?(selector: string): unknown;
   querySelectorAll?(selector: string): ArrayLike<ShortcutDialog>;
@@ -113,7 +108,6 @@ export interface MatchShortcutOptions {
   readonly dialogOpen?: boolean;
   readonly workspacePage?: ShortcutDialog | null;
   readonly commandPalette?: ShortcutDialog | null;
-  /** The compact Sessions picker; only `session.first` passes it, from inside it. */
   readonly sessionsPicker?: ShortcutDialog | null;
 }
 
@@ -147,7 +141,6 @@ function chordModifiers(chord: KeyChord, mac: boolean): number {
   return mask;
 }
 
-/** Formats a shortcut chord for display in the current platform's notation. */
 export function formatShortcut(keys: KeyChord, platform = ''): string {
   const mac = isMacPlatform(platform);
   const modifiers = chordModifiers(keys, mac);
@@ -163,10 +156,6 @@ export function formatShortcut(keys: KeyChord, platform = ''): string {
   return out + (keys.key.length === 1 ? keys.key.toUpperCase() : keys.key);
 }
 
-// An open popover blocks shortcuts only when it is a modal or picker layer: a native light-dismiss
-// popover, or a manual one that is a dialog, menu, listbox, Astryx popover or trigger menu. Open
-// popovers that take no input stay out: Astryx's ToastViewport keeps its unlabelled `popover="manual"`
-// shell shown for as long as it is mounted, tooltips, and exit copies left `inert` or `aria-hidden`.
 const pickerRoles = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 const openPopoverSelector =
   `[popover]:popover-open:is([popover="auto"], [popover=""], ${pickerRoles}, :has(${pickerRoles}), ` +
@@ -174,8 +163,6 @@ const openPopoverSelector =
   ':not([role="tooltip"], .astryx-tooltip, [inert], [aria-hidden="true"])';
 const targetOverlaySelector =
   `${openPopoverSelector}, dialog, [role="dialog"], [role="alertdialog"], .astryx-dialog, .astryx-popover:not(.astryx-tooltip)`;
-// Astryx keeps closed popups (e.g. the composer's model and role pickers) in the DOM without any
-// attribute marking them closed, so a document match only counts when the element is rendered.
 const documentDialogSelector =
   'dialog[open], [role="dialog"]:not([popover]):not([hidden]):not([aria-hidden="true"]), ' +
   '[role="alertdialog"]:not([hidden]):not([aria-hidden="true"]), ' +
@@ -189,10 +176,6 @@ function asShortcutTarget(target: ShortcutEvent['target']): ShortcutTarget | nul
 }
 
 function openDialogIn(doc: ShortcutDocument, ignoredDialog: ShortcutDialog | null | undefined): boolean {
-  // Astryx keeps an empty zero-sized layer-root popover open for the whole session, and it may hold
-  // closed pickers, so an open popover only counts when it is rendered. A candidate without layout
-  // information (a test double) still counts as open. A document that lists no match can still
-  // answer a single query.
   const popovers = doc.querySelectorAll?.(openPopoverSelector);
   if (popovers?.length) {
     for (let i = 0; i < popovers.length; i++) {
@@ -201,7 +184,6 @@ function openDialogIn(doc: ShortcutDocument, ignoredDialog: ShortcutDialog | nul
   } else if (doc.querySelector?.(openPopoverSelector)) {
     return true;
   }
-  // A candidate without layout information (a test double) counts as open.
   const dialogs = doc.querySelectorAll?.(documentDialogSelector);
   if (!dialogs) return false;
   for (let i = 0; i < dialogs.length; i++) {
@@ -220,7 +202,6 @@ function isDialogOrPickerOpen(
   const closestOverlay = element.closest?.(targetOverlaySelector);
   if (closestOverlay) {
     if (closestOverlay !== ignoredDialog) return true;
-    // Skipping one dialog must not skip an open popover or another overlay above it.
     if (ignoredDialog?.matches?.(openPopoverSelector) || ignoredDialog?.parentElement?.closest?.(targetOverlaySelector)) {
       return true;
     }
@@ -229,7 +210,6 @@ function isDialogOrPickerOpen(
   return doc ? openDialogIn(doc, ignoredDialog) : false;
 }
 
-/** Local zoom owns only the Ctrl chord; leave browser and live-surface input alone elsewhere. */
 export function zoomDirection(
   event: ShortcutEvent & {getModifierState?(key: string): boolean},
   dialog?: ShortcutDialog | null,
@@ -263,7 +243,6 @@ function matchesChord(event: ShortcutEvent, modifiers: number, chord: KeyChord, 
   return event.key === chord.key;
 }
 
-/** Matches a keyboard event against the unified keymap, enforcing composition, dialog, and input/terminal guards. */
 export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOptions = {}): ShortcutEntry | null {
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) {
     return null;
@@ -273,14 +252,11 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
   let restrictedTarget: boolean | undefined;
   for (const entry of KEYMAP) {
     if (!matchesChord(event, modifiers, entry.keys, mac)) continue;
-    // The palette chord can close its own dialog, and the first-session chord works in the compact
-    // Sessions picker, each only from a target whose nearest overlay is exactly that dialog.
     const exception = entry.id === 'palette.toggle' ? options.commandPalette
       : entry.id === 'session.first' ? options.sessionsPicker : undefined;
     const exceptionDialog = exception && asShortcutTarget(event.target)?.closest?.(targetOverlaySelector) === exception
       ? exception : undefined;
     if (options.dialogOpen && !(entry.id === 'session.first' && exceptionDialog)) return null;
-    // macOS Option transforms letter keys into text, e.g. Option+A types å.
     const optionText = mac && event.altKey && !event.ctrlKey && !event.metaKey &&
       entry.keys.key.length === 1 && event.key.toLowerCase() !== entry.keys.key;
     if (!exceptionDialog && (!entry.global || optionText) &&
@@ -302,7 +278,6 @@ const modifierNames: Readonly<Record<string, KeyModifier>> = {
   ctrl: 'ctrl', shift: 'shift', alt: 'alt', cmd: 'meta', super: 'meta', logo: 'meta', primary: 'primary',
 };
 
-/** Parses a profile button shortcut such as `ctrl+shift+r`. */
 export function parseShortcut(text: string): KeyChord | null {
   const parts = text.split('+').map(part => part.trim());
   const last = parts.pop();
@@ -321,22 +296,16 @@ export function parseShortcut(text: string): KeyChord | null {
   return code ? {key, code, modifiers} : {key, modifiers};
 }
 
-/** Whether two chords press the same keys on this platform. */
 export function sameShortcut(a: KeyChord, b: KeyChord, platform = ''): boolean {
   const mac = isMacPlatform(platform);
   return chordModifiers(a, mac) === chordModifiers(b, mac) &&
     (a.code && b.code ? a.code === b.code : a.key.toLowerCase() === b.key.toLowerCase());
 }
 
-/** The built-in shortcut that already uses `chord`, if any; built-ins win over profile buttons. */
 export function builtinShortcutFor(chord: KeyChord, platform = ''): ShortcutEntry | undefined {
   return KEYMAP.find(entry => sameShortcut(entry.keys, chord, platform));
 }
 
-/**
- * Matches profile button shortcuts with the same guards as `matchShortcut`. A chord with
- * Ctrl, Alt or the platform key also fires in text inputs; a bare or Shift chord does not.
- */
 export function matchCustomShortcut<T>(
   event: ShortcutEvent,
   bindings: readonly {readonly keys: KeyChord; readonly value: T}[],

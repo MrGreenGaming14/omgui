@@ -28,8 +28,6 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
   };
   if (!proofRun) await Promise.all(sources.map(source => writeFile(source, 'export default async () => ({});\n')));
   const config = paths.map(path => join(path, 'opencode.jsonc'));
-  // OpenCode itself adds this schema on first launch. Seed it so that the
-  // native proof cannot be mistaken for a config write by the gallery.
   const original = '{\n  "$schema": "https://opencode.ai/config.json",\n  // Keep this unrelated option and comment.\n  "autoupdate": false,\n}\n';
   await Promise.all(config.map(file => writeFile(file, original, {flag: 'wx'})));
   await Promise.all(paths.map((path, index) => native.createProject(data, projectNames[index], path, '')));
@@ -49,7 +47,6 @@ export async function exercisePlugins(window, dialog, native, data, ui) {
       input.focus();
       return index === 0 ? 'Home' : index === input.options.length - 1 ? 'End' : input.options[index].text[0].toLowerCase();
     }, label, value);
-    // Choose in a single native keystroke: changing Project remounts this select.
     if (key.length === 1) contents.sendInputEvent({type: 'char', keyCode: key});
     else pressKey(contents, key);
     await expectPage(contents, `${label} set to ${value}`, (_, label, value) => [...document.querySelectorAll('.tools-panel select')]

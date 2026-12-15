@@ -19,7 +19,6 @@ pub struct Seen {
     pub promoted: Vec<String>,
     pub removed: Vec<(QueueKind, String)>,
     pub steers: Vec<String>,
-    /// Model and effort switches in the order the session received them.
     pub calls: Vec<String>,
 }
 
@@ -33,7 +32,6 @@ pub struct ScriptedAdapter {
     launch_review: Vec<LaunchReviewFile>,
     question: bool,
     prediction: Option<String>,
-    /// Keep a sent turn running instead of completing it, so steering can be exercised.
     hold: bool,
     probed: Arc<AtomicBool>,
     after_probe: Option<Capabilities>,
@@ -49,12 +47,10 @@ impl ScriptedAdapter {
         }
     }
 
-    /// Report `capabilities` only once [`Adapter::ensure_capabilities`] has run.
     pub fn capabilities_after_probe(self, capabilities: Capabilities) -> Self {
         Self { after_probe: Some(capabilities), ..self }
     }
 
-    /// A sent turn stays running so the session can be steered.
     pub fn holding(self) -> Self { Self { hold: true, ..self } }
 
     pub fn with_question(self) -> Self { Self { question: true, ..self } }
@@ -75,14 +71,12 @@ impl ScriptedAdapter {
 
     pub fn with_delegation_access(self, delegation_access: &'static [AccessLevel]) -> Self { Self { delegation_access, ..self } }
 
-    /// Reports these files from `launch_review`, whatever the cwd.
     pub fn with_launch_review(self, launch_review: Vec<LaunchReviewFile>) -> Self { Self { launch_review, ..self } }
 
     pub fn effort(self) -> Self {
         Self { effort: true, ..self }
     }
 
-    /// Answers `predict_word` with this suffix.
     pub fn predict(self, suffix: &str) -> Self {
         Self { prediction: Some(suffix.to_owned()), ..self }
     }

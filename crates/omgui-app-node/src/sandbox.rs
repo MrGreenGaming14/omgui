@@ -1,11 +1,3 @@
-//! The Sandbox tile: which sandbox providers this machine can run, their settings, the runs this
-//! workspace started, and applying a run's patch to the workspace that produced it.
-//!
-//! Desktop sessions reach the sandbox only through [`contribute`], which attaches a native
-//! `sandbox_task` tool to an OMP launch the user's own Full access already covers; no other
-//! harness implements the sandbox-only worker launch. The renderer configures provider inputs
-//! but cannot start a worker. It reads runs by opaque id and asks the host to apply a retained
-//! patch after a native confirmation.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -29,15 +21,11 @@ use crate::runtime::{Lease, blocking};
 use crate::tools::{ProviderRow, provider_row};
 
 const MAX_SSH_HOSTS: usize = 64;
-/// Runs the tile keeps in process; the tile is a view of this workspace's recent sandbox work,
-/// not durable history. A running run is never pruned.
 const MAX_RUNS: usize = 64;
 const MAX_FILES: usize = 256;
 const MAX_MESSAGE: usize = 32 * 1024;
 const MAX_PATCH: usize = 1024 * 1024;
 
-/// The providers a desktop session may use. SSH and peer runs need audited host access and a
-/// peer grant this app doesn't mediate.
 const DESKTOP_KINDS: [SandboxKind; 4] = [SandboxKind::Local, SandboxKind::Docker, SandboxKind::Firecracker, SandboxKind::Vm];
 
 #[derive(Serialize)]
@@ -103,7 +91,6 @@ fn apply(edit: Edit) -> std::result::Result<SandboxSettings, &'static str> {
 }
 
 async fn probe(config: SandboxSettings) -> Vec<omgui_sandbox::ProviderStatus> {
-    // Probing needs no session journal; only a run creates one.
     let journal: OpenJournal = Arc::new(|_: &str| Err(AppError::new(Errc::Unsupported, "sandbox runs aren't available here")));
     SandboxService::new(config, journal).probe().await
 }
@@ -112,10 +99,6 @@ fn load(lease: &Lease) -> Result<SandboxSettings> {
     ConfigStore::in_dir(lease.data_dir()).load().map(|config| config.sandbox).map_err(|e| operation_error("Read sandbox settings", e))
 }
 
-// ---- Providers ----
-
-/// Report the providers this app cannot enforce as unavailable, with the reason, rather than
-/// letting the tile advertise a run the desktop would refuse to start.
 fn desktop_status(mut status: ProviderStatus) -> ProviderStatus {
     let reason = match status.kind {
         SandboxKind::Local | SandboxKind::Docker | SandboxKind::Firecracker | SandboxKind::Vm => None,
@@ -131,19 +114,12 @@ fn desktop_status(mut status: ProviderStatus) -> ProviderStatus {
 
 fn visible(statuses: Vec<ProviderStatus>) -> Vec<ProviderStatus> { statuses.into_iter().map(desktop_status).collect() }
 
-// ---- Run board ----
-
-/// Runs started by this workspace's sessions. Provider events are recorded here in process so a
-/// result is retained even when no tile is open, and every retained journal is released when its
-/// run ends.
 #[derive(Default)]
 struct Board {
     runs: Mutex<RunLog>,
     writers: Mutex<HashMap<String, Arc<SessionWriter>>>,
     applying: Mutex<Option<u64>>,
-    /// Wakes a close hook that is waiting for this session's runs to finish.
     settled: tokio::sync::Notify,
-    /// Kept here, not with the tool spec, so the hook outlives a harness that discards its copy.
     closers: Mutex<HashMap<String, CloseRegistration>>,
 }
 
@@ -163,10 +139,6 @@ impl Board {
         self.settled.notify_waiters();
     }
 
-    /// Cancel the session's runs and wait until each has stopped its worker and provider.
-    ///
-    /// The close hook runs before the session's binding is shut down, so a harness that
-    /// dispatched `sandbox_task` in a detached task is still alive to notice the cancellation.
     fn follow(self: &Arc<Self>, app: &Application, session: &str, cancel: CancelTrigger) {
         let board = Arc::downgrade(self);
         let parent = session.to_owned();
@@ -183,10 +155,8 @@ impl Board {
         self.closers.locked().insert(key, app.on_close(session, hook));
     }
 
-    /// Wait until no run recorded for this parent is still running.
     async fn idle(&self, parent: &str) {
         loop {
-            // Register before reading, so a run that ends in between still wakes this loop.
             let settled = self.settled.notified();
             let running = self.runs.locked().entries().iter()
                 .any(|entry| entry.run.parent == parent && entry.state == RunState::Running);
@@ -205,7 +175,6 @@ impl Board {
         Ok(RunDetail::of(entry))
     }
 
-    /// Claim the one apply in flight; a second apply is refused rather than raced.
     fn claim(&self, run: u64) -> AppResult<Applying<'_>> {
         let mut applying = self.applying.locked();
         if applying.is_some() { return fail(Errc::Busy, "another sandbox patch is being applied") }
@@ -253,7 +222,6 @@ fn state_id(state: &RunState) -> &'static str {
     }
 }
 
-/// Keep a display value inside its budget without splitting a character.
 fn clip(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max { return (text.to_owned(), false) }
     let mut end = max;
@@ -355,9 +323,6 @@ impl RunDetail {
     }
 }
 
-// ---- Admission ----
-
-/// A native sink and a real workspace journal for the sandbox service.
 fn service(app: &Application, board: Arc<Board>, settings: SandboxSettings) -> SandboxService {
     let library = Arc::clone(app.library());
     let journal: OpenJournal = {
@@ -378,7 +343,6 @@ fn service(app: &Application, board: Arc<Board>, settings: SandboxSettings) -> S
             board.record(event);
             let Some(worker) = terminal.and_then(|run| board.runs.locked().get(run).map(|entry| entry.run.worker.clone())) else { return };
             let writer = board.writers.locked().remove(&worker);
-            // Only close the journal this run created, and only while it is still that writer.
             if let Some(writer) = writer && library.live(&worker).is_some_and(|live| Arc::ptr_eq(&live.writer, &writer)) {
                 let _ = library.close(&worker);
             }
@@ -387,16 +351,10 @@ fn service(app: &Application, board: Arc<Board>, settings: SandboxSettings) -> S
     SandboxService::new(settings, journal).with_observer(observer)
 }
 
-/// Modes in which the harness runs a worker's host tools without asking. The desktop cannot host
-/// a worker's own approval cards, so any other mode would leave its approvals unhonored; harnesses
-/// that cannot carry host tools never reach this check. Only OMP implements the sandbox-only launch
-/// that keeps a worker's outer harness away from host tools, extensions, MCP and tool settings.
 fn full_access(harness: &str, mode: Option<&str>) -> bool {
     matches!((harness, mode), ("omp", Some("yolo")))
 }
 
-/// Whether a journal root belongs to something the user runs directly: not a delegation, not a
-/// child, and not Plan mode.
 fn blocked_root(root: &Node) -> bool {
     root.attr(attr::DELEGATED_ACCESS).is_some()
         || root.attr(attr::PARENT_CALL).is_some()
@@ -406,7 +364,6 @@ fn blocked_root(root: &Node) -> bool {
 
 fn deny<T>(message: impl Into<String>) -> AppResult<T> { Err(AppError::new(Errc::PermissionDenied, message)) }
 
-/// Rechecks, on every tool call, that the caller is still the live local session that was admitted.
 struct Guard {
     app: Application,
     board: Arc<Board>,
@@ -415,7 +372,6 @@ struct Guard {
     cwd: PathBuf,
     project: Option<String>,
     settings: SandboxSettings,
-    /// The binding this admission belongs to; a rebind invalidates it.
     binding: Mutex<Option<Arc<dyn HarnessSession>>>,
     cancel: CancelTrigger,
     registered: Mutex<bool>,
@@ -455,8 +411,6 @@ impl Guard {
         if omgui_util::fs::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
             return deny("the session's workspace changed, so the sandbox admission is stale");
         }
-        // Compare both ways: gaining or losing a project invalidates the admission, not only a
-        // change between two named projects.
         if root.str_attr(attr::PROJECT) != self.project.as_deref() {
             return deny("the session's project changed, so the sandbox admission is stale");
         }
@@ -478,10 +432,6 @@ impl Guard {
         Ok(())
     }
 
-    /// Install the close hook that cancels this binding's runs, once.
-    ///
-    /// The hook must be registered before the final binding check, because a close that has
-    /// already begun leaves no live binding for the check to accept.
     fn follow(&self, running: &Arc<dyn HarnessSession>) -> AppResult<()> {
         let mut registered = self.registered.locked();
         if !*registered {
@@ -496,16 +446,6 @@ impl Guard {
     }
 }
 
-/// Attach `sandbox_task` to a desktop launch that may carry it.
-///
-/// Integration point: inside `updates::launch`'s `run` closure, after the managed executable has
-/// been resolved into `config.executable` and immediately before `Application::start(harness,
-/// config)` or `Application::resume(id, config)`. Pass `None` for a start and `Some(id)` for a
-/// resume, because the reconnect path builds an empty config and only knows the id.
-///
-/// It is a no-op unless the launch is a local, top-level session whose effective approval mode
-/// already runs tools without asking. It never widens that policy: the worker's own approvals are
-/// refused rather than answered, and a run's options are ignored in favour of the saved settings.
 pub(crate) async fn contribute(app: &Application, harness: &str, session: Option<&str>, config: &mut SessionConfig) {
     config.host_tools.retain(|tool| tool.name != TOOL);
     if config.disabled_tools.iter().any(|name| name == TOOL) { return }
@@ -514,8 +454,6 @@ pub(crate) async fn contribute(app: &Application, harness: &str, session: Option
     config.session_id.clone_from(&session_id);
     if config.delegated_access.is_some() { return }
     let Some(adapter) = app.adapter(harness) else { return };
-    // Only a harness whose worker launch is sandbox-only may carry this tool; anything else
-    // would run the worker's outer harness with the parent's full access.
     let capabilities = adapter.capabilities();
     if !capabilities.host_tools || !capabilities.sandbox_only { return }
     let dom = app.snapshot(&session_id).ok();
@@ -523,19 +461,14 @@ pub(crate) async fn contribute(app: &Application, harness: &str, session: Option
     let resolved = app.session_config(harness, config.clone(), dom.as_deref());
     if resolved.delegated_access.is_some() || resolved.mode == Some(SessionMode::Plan) { return }
     if !full_access(harness, resolved.approval_mode.as_deref()) { return }
-    // A role the parent resolves at launch can't be resolved for the worker, which starts directly
-    // on the adapter; refuse rather than launch a worker without a model.
     if resolved.model.is_none() && resolved.model_role.is_some() { return }
     let Ok(cwd) = omgui_util::fs::canonicalize(&resolved.cwd) else { return };
     if !cwd.is_dir() { return }
-    // The run records this canonical workspace, so an apply can prove it is still the same folder.
     let mut resolved = resolved;
     resolved.cwd = cwd.clone();
     let Ok(saved) = app.config().load() else { return };
     let board = board(app.data_dir());
     let service = service(app, Arc::clone(&board), saved.sandbox.clone());
-    // This is the same set of prerequisite checks used by the tile. Do not use its cache:
-    // showing a provider in a tool's schema must not depend on someone having opened the tile.
     let ready: Vec<_> = service.probe().await.into_iter()
         .filter(|status| DESKTOP_KINDS.contains(&status.kind) && status.availability == Availability::Ready)
         .map(|status| status.kind)
@@ -559,10 +492,6 @@ pub(crate) async fn contribute(app: &Application, harness: &str, session: Option
     }
 }
 
-// ---- Apply ----
-
-/// Apply a retained patch to the workspace that produced it. The run's recorded, canonical
-/// workspace is the authority; the renderer only supplies an id.
 fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()> {
     let _claim = board.claim(run)?;
     let (patch, workspace, identity) = {
@@ -579,16 +508,12 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
     if parent_cwd.is_some_and(|cwd| omgui_util::fs::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
         return deny("the session that produced this patch now uses another workspace");
     }
-    // The path alone can't tell the recorded checkout from a different one that replaced it, so
-    // the run keeps the original Git root and filesystem identity and the apply rechecks both.
     let identity = identity.ok_or_else(|| AppError::new(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
     apply_patch_verified(&identity, patch.as_bytes())?;
     board.runs.locked().mark_applied(run);
     Ok(())
 }
 
-// The reviewed unit is the entire combination of guest files, image and permissions.
-// Provider availability, run history and unrelated config edits don't invalidate it.
 fn revision(settings: &SandboxSettings) -> Result<String> {
     let json = serde_json::to_string(settings).map_err(|e| operation_error("Serialize sandbox settings", e))?;
     Ok(preferences::digest(&json))
@@ -614,8 +539,6 @@ fn snapshot(settings: &SandboxSettings, statuses: &[ProviderStatus], runs: &[Run
     serde_json::to_string(&view).map_err(|e| operation_error("Serialize sandbox", e))
 }
 
-/// The saved settings, provider availability and recent runs; providers are rechecked when
-/// `recheck` is set or never checked.
 #[napi]
 pub(crate) async fn sandbox_snapshot(data_dir: String, recheck: bool) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -669,7 +592,6 @@ pub(crate) async fn sandbox_save(data_dir: String, edit: String, expected: Strin
     })).await
 }
 
-/// The result of one run, read on demand so a snapshot never carries patches or transcripts.
 #[napi]
 pub(crate) async fn sandbox_run_detail(data_dir: String, run: u32) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -679,7 +601,6 @@ pub(crate) async fn sandbox_run_detail(data_dir: String, run: u32) -> Result<Str
     serde_json::to_string(&detail).map_err(|e| operation_error("Serialize sandbox run", e))
 }
 
-/// Apply a run's retained patch after the host has shown the user the reviewed change.
 #[napi]
 pub(crate) async fn sandbox_run_apply(data_dir: String, run: u32) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
@@ -804,7 +725,6 @@ mod tests {
         with_workspace(async |dir| {
             install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
             let lease = Lease::acquire(dir.into()).await.unwrap();
-            // Reuse a completed availability check instead of probing the machine.
             lease.tools().set_sandbox_statuses(load(&lease).unwrap(), Vec::new());
             let runs = board(lease.data_dir());
             runs.record(started(7, lease.data_dir().join("removed-checkout")));
@@ -939,7 +859,6 @@ mod tests {
         }
     }
 
-    /// An application with a live, full-access `parent` binding and its journal root.
     fn bound(dir: &Path, cwd: &Path, project: Option<&str>) -> (Application, Arc<AtomicUsize>) {
         let store = Store::new(dir.join("sessions"), JournalOptions::default()).unwrap();
         let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(AllowAll)));
@@ -992,7 +911,6 @@ mod tests {
     #[tokio::test]
     async fn gaining_or_losing_a_project_invalidates_the_admission() {
         let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
-        // Admitted without a project, then the session gains one.
         let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (app, _) = bound(dir.path(), cwd.path(), None);
         let guard = guard_for(&app, cwd.path(), None);
@@ -1001,7 +919,6 @@ mod tests {
         let error = guard.check(&ctx).unwrap_err();
         assert!(error.msg.contains("project changed"), "{}", error.msg);
 
-        // Admitted with a project, then the session loses it.
         let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (app, _) = bound(dir.path(), cwd.path(), Some("alpha"));
         let guard = guard_for(&app, cwd.path(), Some("alpha"));
@@ -1028,10 +945,6 @@ mod tests {
         assert!(error.msg.contains("reconnect"), "{error}");
     }
 
-    /// A run that only ends after its cancellation signal, and only when the test lets it.
-    ///
-    /// It reports that it saw the cancellation, then keeps the run alive for a moment so a
-    /// close that returns early is visible instead of racing the teardown.
     struct SettlingRun {
         cancelled: tokio::sync::oneshot::Receiver<()>,
         worker: tokio::task::JoinHandle<()>,
@@ -1133,7 +1046,6 @@ mod tests {
         let board = Board::default();
         board.record(started_at(11, repo.clone(), Some(identity)));
         board.record(finished(11, Some(PATCH)));
-        // A different checkout now occupies the recorded path; the original still exists beside it.
         std::fs::rename(&repo, outer.path().join("original")).unwrap();
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);

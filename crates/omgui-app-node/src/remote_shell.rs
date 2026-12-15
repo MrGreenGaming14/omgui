@@ -1,8 +1,3 @@
-//! Remote shells over the `omgui-remote` SSH transport. Shells live in the
-//! workspace, not in a window, so a reloaded or detached tile reattaches to them.
-//! Nothing here starts a local process: every shell is a login shell on a
-//! configured remote host.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +15,6 @@ use tokio::task::JoinHandle;
 use crate::operation_error;
 use crate::runtime::{Lease, blocking};
 
-/// Scrollback kept per shell; older output is dropped and reported as truncated.
 const SCROLLBACK: usize = 64 * 1024;
 const MAX_SHELLS: usize = 8;
 const MAX_INPUT: usize = 16 * 1024;
@@ -30,7 +24,6 @@ const DEFAULT_ROWS: u16 = 32;
 #[derive(Default)]
 pub(crate) struct Slot {
     shells: Mutex<Shells>,
-    /// Configured entries, configured names and load problems, so status polling never re-runs `ssh -G`.
     hosts: Mutex<Option<(BTreeMap<String, RemoteHost>, Vec<String>, Vec<String>)>>,
 }
 
@@ -55,13 +48,10 @@ enum State {
     Failed(String),
 }
 
-/// A bounded scrollback addressed by absolute byte offsets, so several viewers
-/// can follow one shell and a reattached viewer learns what it missed.
 #[derive(Debug)]
 struct Output {
     state: State,
     bytes: VecDeque<u8>,
-    /// Absolute offset of `bytes[0]`.
     base: u64,
 }
 
@@ -78,7 +68,6 @@ impl Output {
         self.bytes.extend(data);
     }
 
-    /// Text after `cursor`, stopping before an incomplete UTF-8 sequence at the end.
     fn read(&self, cursor: u64) -> (String, u64, bool) {
         let truncated = cursor < self.base;
         let start = cursor.clamp(self.base, self.end());
@@ -91,7 +80,6 @@ impl Output {
         } else {
             tail.extend_from_slice(&back[skip - front.len()..]);
         }
-        // A dropped prefix can start inside a character; skip its continuation bytes.
         let lead = if truncated { tail.iter().take(3).take_while(|byte| *byte & 0xC0 == 0x80).count() } else { 0 };
         let end = complete_prefix(&tail);
         let text = String::from_utf8_lossy(&tail[lead.min(end)..end]).into_owned();
@@ -99,7 +87,6 @@ impl Output {
     }
 }
 
-/// Length of `bytes` without a trailing, still incomplete UTF-8 sequence.
 fn complete_prefix(bytes: &[u8]) -> usize {
     for back in 1..=bytes.len().min(3) {
         let byte = bytes[bytes.len() - back];
@@ -143,7 +130,6 @@ fn parse_id(id: &str) -> Result<u64> {
     id.parse().ok().filter(|id| *id > 0).ok_or_else(|| invalid("Invalid remote shell id"))
 }
 
-/// The one audited SSH service the workspace's Tools tile also uses.
 async fn service(lease: &Lease, app: &Application) -> Result<Arc<RemoteService>> {
     let runtime = lease.tools();
     let netd = lease.netd().clone();
@@ -152,7 +138,6 @@ async fn service(lease: &Lease, app: &Application) -> Result<Arc<RemoteService>>
     blocking(move || runtime.remote_service(&data, &netd, &app).map_err(Error::from_reason)).await
 }
 
-/// The configured entries and their names; reading the config runs no SSH helpers.
 async fn configured_hosts(lease: &Lease) -> Result<(BTreeMap<String, RemoteHost>, Vec<String>)> {
     let data = lease.data_dir().to_path_buf();
     blocking(move || {
@@ -162,7 +147,6 @@ async fn configured_hosts(lease: &Lease) -> Result<(BTreeMap<String, RemoteHost>
     }).await
 }
 
-/// Resolve hosts for a connection, reusing the cache unless the config changed or `force` is set.
 async fn hosts(lease: &Lease, force: bool) -> Result<(Vec<String>, Vec<String>)> {
     let (configured, _) = configured_hosts(lease).await?;
     let cached = lease.remote_shells().hosts.locked().clone();
@@ -177,8 +161,6 @@ async fn hosts(lease: &Lease, force: bool) -> Result<(Vec<String>, Vec<String>)>
     Ok(loaded)
 }
 
-/// Reload the configured hosts through the workspace runtime, so an edit and an open share one
-/// publication lock and no earlier resolution can overwrite a later one.
 async fn reload_hosts(lease: &Lease) -> Result<(Vec<String>, Vec<String>)> {
     let data = lease.data_dir().to_path_buf();
     let runtime = lease.tools();
@@ -220,12 +202,10 @@ fn to_json(value: &Value) -> Result<String> {
     serde_json::to_string(value).map_err(|error| operation_error("Serialize remote shells", error))
 }
 
-/// Configured hosts, open shells, and host keys waiting for the user's decision.
 #[napi]
 async fn remote_shell_state(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?.clone();
-    // Status is read-only: list configured names without resolving hosts through SSH helpers.
     let (configured, hosts) = configured_hosts(&lease).await?;
     let problems = lease.remote_shells().hosts.locked().clone()
         .filter(|(cached, _, _)| cached == &configured)
@@ -239,8 +219,6 @@ async fn remote_shell_state(data_dir: String) -> Result<String> {
     to_json(&json!({ "hosts": hosts, "problems": problems, "shells": shells, "hostKeys": host_prompts(&app) }))
 }
 
-/// Start a login shell on a configured host. Connecting continues in the
-/// background so a host key prompt can be answered while it waits.
 #[napi]
 async fn remote_shell_open(data_dir: String, host: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -284,7 +262,6 @@ async fn remote_shell_open(data_dir: String, host: String) -> Result<String> {
     Ok(id.to_string())
 }
 
-/// Output after `cursor`, the next cursor, and whether older output was dropped.
 #[napi]
 async fn remote_shell_read(data_dir: String, id: String, cursor: i64) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -298,7 +275,6 @@ async fn remote_shell_read(data_dir: String, id: String, cursor: i64) -> Result<
     to_json(&row)
 }
 
-/// Send keyboard input. A line of text ends with a carriage return, like Enter.
 #[napi]
 async fn remote_shell_write(data_dir: String, id: String, input: String) -> Result<()> {
     if input.is_empty() || input.len() > MAX_INPUT {
@@ -320,7 +296,6 @@ async fn remote_shell_close(data_dir: String, id: String) -> Result<()> {
     Ok(())
 }
 
-/// Trust or reject a remote host key. Only host key prompts are answered here.
 #[napi]
 async fn remote_shell_answer_host_key(data_dir: String, prompt: String, trust: bool) -> Result<()> {
     let prompt: u64 = prompt.parse().map_err(|_| invalid("Invalid host key prompt"))?;
@@ -343,7 +318,6 @@ mod tests {
     async fn a_reattached_tile_can_finish_reading_and_dismiss_an_exited_shell() {
         with_workspace(async |dir| {
             install_local(dir, &omgui_trust::NodeIdentity::generate().unwrap()).await;
-            // Retained output needs no live SSH transport. IDs must survive a JS round trip.
             let id = (1_u64 << 53) + 1;
             let mut output = Output::new();
             output.push("first\nlast é\n".as_bytes());
@@ -379,7 +353,6 @@ mod tests {
             let error = remote_shell_answer_host_key(dir.into(), "1".into(), true).await.unwrap_err();
             assert!(error.reason.contains("no longer waiting"));
 
-            // A late reconnect must not initialize the SSH service after teardown.
             crate::shutdown(dir.into()).await.unwrap();
             let error = remote_shell_open(dir.into(), "build".into()).await.unwrap_err();
             assert!(error.reason.contains("shut down"));
@@ -394,11 +367,9 @@ mod tests {
         assert_eq!((text.as_str(), cursor, truncated), ("hello ", 6, false));
         output.push(&vec![b'x'; SCROLLBACK]);
         assert_eq!(output.bytes.len(), SCROLLBACK);
-        // A reader that already consumed the dropped bytes has missed nothing.
         let (text, _, truncated) = output.read(6);
         assert!(!truncated);
         assert_eq!(text.len(), SCROLLBACK);
-        // A reader still behind the dropped prefix is told so.
         let (text, cursor, truncated) = output.read(0);
         assert!(truncated);
         assert_eq!(text.len(), SCROLLBACK);

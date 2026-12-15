@@ -69,7 +69,6 @@ export function useComposerSuggestions({rows, popup, status, accept, dismiss}: {
   const optionRef = useRef<HTMLLIElement>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const selected = rows[suggestionIndex(rows, popup, selection)];
-  // Do not resurrect an old highlight when a filter or popup later comes back.
   if (selection && (selection.popup !== popup || selection.key !== selected?.key)) setSelection(null);
   const hasList = selected !== undefined;
   const statusMessage = popup ? status : undefined;
@@ -91,7 +90,6 @@ export function useComposerSuggestions({rows, popup, status, accept, dismiss}: {
       for (const element of clippingAncestors) {
         top = Math.max(top, element.getBoundingClientRect().top + element.clientTop);
       }
-      // The popup's bottom is anchored in CSS, independent of its current height.
       const height = Math.max(0, Math.floor(overlay.getBoundingClientRect().bottom - top));
       overlay.style.setProperty('--composer-suggestions-available-height', `${height}px`);
       if (listRef.current && optionRef.current) revealOption(listRef.current, optionRef.current);
@@ -130,7 +128,6 @@ export function useComposerSuggestions({rows, popup, status, accept, dismiss}: {
       } else if (event.key === 'Tab') {
         return false;
       }
-      // Keep Enter from sending while the visible list has an offscreen selection.
     }
     event.preventDefault();
     event.stopPropagation();

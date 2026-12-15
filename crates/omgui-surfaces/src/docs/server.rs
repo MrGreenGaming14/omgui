@@ -33,7 +33,6 @@ pub enum DataQuery {
     },
     Outline,
     Slides,
-    /// The file's source: with neither field, the list of parts; else one part's text, by name or by page.
     Source {
         #[serde(default)]
         part: Option<String>,
@@ -56,7 +55,6 @@ struct DocInfo<'a> {
 struct Inner {
     uri: SurfaceUri,
     name: String,
-    /// The file behind a path-opened document; `None` for one opened from bytes, which has nothing to reload.
     path: Option<PathBuf>,
     fonts: Fonts,
     loaded: Mutex<Arc<Loaded>>,
@@ -88,8 +86,6 @@ impl DocSurface {
         tokio::task::spawn_blocking(move || this.answer(query)).await?
     }
 
-    /// Re-reads the file after it changed; a file that fails to parse leaves the last version up.
-    /// A document opened from bytes never changes, so there is nothing to re-read.
     pub async fn reload(&self) -> Result<()> {
         let Some(path) = self.0.path.clone() else { return Ok(()) };
         let loaded = tokio::task::spawn_blocking(move || load(&path)).await??;
@@ -213,8 +209,6 @@ impl DocsServer {
         self.register(name, Some(path), loaded)
     }
 
-    /// Opens a document from bytes the caller already read safely. `name` is only a display name
-    /// and format hint (its last component is used); the surface has no path, so it can't be reloaded from disk.
     pub async fn open_bytes(&self, name: &str, bytes: Vec<u8>) -> Result<DocSurface> {
         let name = Path::new(name).file_name().ok_or_else(|| request(format!("`{name}` has no file name")))?;
         let name = name.to_string_lossy().into_owned();

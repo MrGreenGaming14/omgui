@@ -276,7 +276,6 @@ export function ThemeAppearance() {
   const {snapshot, error, edit} = useLiveTheme();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{message: string; error: boolean; activeTheme?: string}>();
-  // A save confirmation belongs to the active theme. Clear it on fallback so repair cannot revive it.
   if (feedback?.activeTheme !== undefined && feedback.activeTheme !== snapshot?.active) {
     setFeedback(undefined);
   }

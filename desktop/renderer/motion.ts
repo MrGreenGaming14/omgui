@@ -1,7 +1,5 @@
 import {useSyncExternalStore} from 'react';
 
-// System-level media query plus the app's explicit override attribute. Every
-// consumer shares one observer so no extra DOM listeners spin up per hook use.
 const systemMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const motionPreference = 'data-omgui-reduce-motion';
 const motionListeners = new Set<() => void>();

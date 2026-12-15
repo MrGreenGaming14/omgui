@@ -30,8 +30,6 @@ function DecisionError({children}: {children: string}) {
 
 const declineValues = ['deny', 'no', 'reject'];
 
-// The harness says what "Allow for this session" would remember; the card must not guess or imply
-// a wider grant than the label it would send.
 function rememberNote(scope: string | null): string | undefined {
   if (!scope) return undefined;
   if (scope === 'file') return 'Allow for this session remembers this file.';
@@ -96,7 +94,6 @@ function QuestionControls({decision, disabled, submit}: ControlsProps) {
   const [selected, setSelected] = useState<string[]>([]);
   const [written, setWritten] = useState('');
   const hasOptions = decision.options.length > 0;
-  // Use local keys for selection so an offered empty string remains a valid answer.
   const options = decision.options.map((option, index) => ({label: option.label, value: String(index)}));
   return (
     <VStack gap={3}>
@@ -139,7 +136,6 @@ function focusNumberedChoice(event: KeyboardEvent<HTMLElement>, scope: ParentNod
     `[data-approval-choices] button[aria-keyshortcuts="${event.key}"]:enabled`);
   if (!button) return;
   event.preventDefault();
-  // Moving focus is reversible. Only the button's normal activation answers.
   button.focus();
 }
 
@@ -413,7 +409,6 @@ export function DecisionCards({decisions, onAnswer}: {
       {decisions.map(decision => <DecisionRequest key={decision.id} decision={decision}
         onAnswer={(values, reason) => onAnswer(decision.id, values, reason)} />)}
       {approvals > 0 && (
-        // Keep one neutral backward Tab stop after all cards, not before another card's Skip.
         <Text as="p" type="supporting" color="secondary" tabIndex={0} className="approval-shortcut-hint"
           onKeyDown={unambiguous ? event => focusNumberedChoice(event, event.currentTarget.parentElement) : undefined}>
           {unambiguous

@@ -1,12 +1,8 @@
-//! `a:tbl`: grid, merges, cell fills/borders/margins and table styles (`tableStyles.xml` or the
-//! built-in Medium Style 2 and Medium Style 3 families).
-
 use super::model::*;
 use super::parse::{Loader, Scope, emu_attr, pt};
 use super::text::TextLayer;
 use super::xml::{self, Node};
 
-/// Built-in "Medium Style 2" ids and the scheme colour each is drawn in.
 const MEDIUM_STYLE_2: [(&str, &str); 7] = [
     ("{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}", "dk1"),
     ("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}", "accent1"),
@@ -17,7 +13,6 @@ const MEDIUM_STYLE_2: [(&str, &str); 7] = [
     ("{93296810-A885-4BE3-A3E7-6D5BEEA58F35}", "accent6"),
 ];
 
-/// Office's Medium Style 2 definition with `ACC` for the style's colour.
 fn medium_style_2(accent: &str) -> Node {
     let ln = |w: u32| format!(r#"<a:ln w="{w}" cmpd="sng"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:ln>"#);
     let fill = |tint: &str| format!(r#"<a:fill><a:solidFill><a:schemeClr val="ACC">{tint}</a:schemeClr></a:solidFill></a:fill>"#);
@@ -48,7 +43,6 @@ fn medium_style_2(accent: &str) -> Node {
     xml::parse(&xml).expect("the built-in table style is well-formed")
 }
 
-/// Built-in "Medium Style 3" ids and the scheme colour each is drawn in.
 const MEDIUM_STYLE_3: [(&str, &str); 7] = [
     ("{8EC20E35-A176-4012-BC5E-935CFFF8708E}", "dk1"),
     ("{6E25E649-3F16-4E02-A733-19D2CDBF48F0}", "accent1"),
@@ -59,8 +53,6 @@ const MEDIUM_STYLE_3: [(&str, &str); 7] = [
     ("{2A488322-F2BA-4B5B-9748-0D474271808F}", "accent6"),
 ];
 
-/// Office's Medium Style 3 definition: white body with dk1 table rules, grey bands, `ACC` header
-/// and first/last columns.
 fn medium_style_3(accent: &str) -> Node {
     let ln = |w: u32| format!(r#"<a:ln w="{w}" cmpd="sng"><a:solidFill><a:schemeClr val="dk1"/></a:solidFill></a:ln>"#);
     let fill = |color: &str| format!(r#"<a:fill><a:solidFill>{color}</a:solidFill></a:fill>"#);
@@ -250,7 +242,6 @@ impl Loader<'_> {
         }
     }
 
-    /// A `tcBdr` side: `a:ln` or a theme `lnRef`.
     fn border(&self, s: &Scope<'_>, side: &Node) -> Option<Line> {
         if let Some(ln) = side.child("ln") {
             return self.line(s, None, &[&wrap_ln(ln)]);
@@ -260,7 +251,6 @@ impl Loader<'_> {
     }
 }
 
-/// `Loader::line` reads `a:ln` children of property nodes; wrap a bare line in one.
 fn wrap_ln(ln: &Node) -> Node {
     Node { name: "spPr".into(), children: vec![Node { name: "ln".into(), ..ln.clone() }], ..Node::default() }
 }

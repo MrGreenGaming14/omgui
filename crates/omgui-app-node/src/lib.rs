@@ -1,4 +1,3 @@
-// BrowserWindow handles and borrowed JS buffers require a real Node host.
 #[cfg(all(windows, not(test)))]
 mod chrome;
 #[cfg(not(test))]
@@ -68,7 +67,6 @@ pub(crate) fn operation_error(operation: &str, error: impl Display) -> Error {
 }
 
 fn validate_session_id(id: &str) -> Result<()> {
-    // Match the journal's id alphabet; never pass a path from the renderer.
     if (1..=128).contains(&id.len())
         && !id.starts_with('.')
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
@@ -133,8 +131,6 @@ async fn jam_snapshot(
         snapshot.map(|snapshot| serde_json::to_string(&snapshot)
             .map_err(|error| operation_error("Serialize Jam", error))).transpose()
     };
-    // The first history read consumes the lease. Only the receivers and request
-    // arguments survive into the wait, so workspace shutdown cannot be blocked.
     let (snapshot, read) = lease.history(move |app| Ok((read(app)?, read))).await?;
     if let Some(snapshot) = snapshot {
         return Ok(snapshot);
@@ -180,11 +176,6 @@ async fn jam_action(data_dir: String, session_id: String, action: String) -> Res
     }).await
 }
 
-/// Only the registered local folder can grant access. The recorded cwd must
-/// agree with it, but neither a journal path nor renderer input grants access.
-/// A caller that is presenting a checkout may name the project it selected;
-/// a chat that has since moved to another project is then refused instead of
-/// silently reading the newly registered folder.
 #[napi]
 async fn session_project_root(
     data_dir: String,
@@ -217,8 +208,6 @@ async fn session_project_root(
             return Err(Error::from_reason("This chat's working folder no longer matches its registered project folder"));
         }
         if protect_data == Some(true) {
-            // A user can register a broad root like their home folder. Do not let a
-            // recursive search enumerate the application's own workspace data.
             let data = omgui_util::fs::canonicalize(lease.data_dir()).map_err(|_| unavailable())?;
             if data.starts_with(&folder) || folder.starts_with(&data) {
                 return Err(unavailable());
@@ -250,8 +239,6 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
             projected["activeTurn"] = Value::String(turn.id.0.to_string());
         }
         if binding.is_none() {
-            // Abandoned or externally owned turns are history, not controls for this runtime. A
-            // settled card still explains why its harness stopped; a waiting one must not look answerable.
             projected["working"] = Value::Bool(false);
             if let Some(decisions) = projected["decisions"].as_array_mut() {
                 decisions.retain(|card| card["status"] == "cancelled");
@@ -378,8 +365,6 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
             if !cwd.is_dir() {
                 return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
             }
-            // Broken project metadata does not authorize project context, but
-            // it does not prevent a chat in the folder the user chose.
             let project = infer_workspace_project(&projects, &cwd).unwrap_or_else(|error| {
                 eprintln!("Starting without project context: {error}");
                 None
@@ -462,8 +447,6 @@ async fn withdraw_queued_message(data_dir: String, id: String, row_id: String) -
     }
 }
 
-/// The app's own mode commands for a local omp session. The renderer and slash list need no
-/// extra binding: an exact command changes the enforced mode before anything is forwarded.
 fn mode_command(text: &str) -> Option<(SessionMode, Option<&str>)> {
     let text = text.trim();
     if text == "/plan" { return Some((SessionMode::Plan, None)); }
@@ -571,14 +554,10 @@ async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec
         });
         Some(batch)
     };
-    // A regular composer Send must still respect a busy turn or existing queue
-    // if the live session has changed since the renderer chose its mode.
     let delivery = match app.send_with_mode(&id, prompt, mode.or(Some(PromptMode::Queue))).await {
         Ok(PromptDelivery::Queued { sequence, receipt }) => {
             let staged = staged.map(|staged| (staged, app.clone()));
             let staged_files = staged_files.map(|batch| (batch, app.clone()));
-            // Settle the attachments even if the JS caller disappears. Losing the
-            // sender after dispatch starts is not proof of a rejection.
             let task = tokio::spawn(async move {
                 let delivery = match receipt.await {
                     Ok(Ok(QueuedDelivery::Withdrawn)) => {
@@ -618,7 +597,6 @@ async fn send_prompt(data_dir: String, id: String, mut text: String, images: Vec
 }
 
 async fn finish_sent_images(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) {
-    // Keep originals if a send may have queued them or a journal already owns them.
     if rejected {
         blocking(move || {
             if sent_images::recorded(&app, &id, &sent_images::first_key(&staged)) == Some(false) {
@@ -704,7 +682,6 @@ async fn render_mermaid_preview(source: String) -> mermaid::MermaidPreview {
     mermaid::preview(source).await
 }
 
-// Native host only: bind the confirmation dialog to the exact reviewed profile and source.
 #[napi]
 async fn review_user_tile(data_dir: String, id: String) -> Result<String> {
     user_tiles::review(data_dir, id).await
@@ -729,7 +706,6 @@ async fn migrate_legacy_data(data_dir: String) -> Result<()> {
             .ok_or_else(|| Error::new(Status::InvalidArg, "Expected the Oh My GUI data directory"))?;
         match omgui_util::fs::migrate_data_dir(base, "loa", "omgui") {
             Ok(_) => Ok(()),
-            // Another launcher may have completed the move already.
             Err(_) if data.is_dir() => Ok(()),
             Err(error) => Err(operation_error("Move the legacy loa data directory to omgui", error)),
         }
@@ -749,7 +725,6 @@ fn shutdown_workload() {
     omgui_util::workload::shutdown();
 }
 
-// Native host only: quitting must release live harnesses and journal writers.
 #[napi]
 async fn shutdown(data_dir: String) -> Result<()> {
     runtime::shutdown(data_dir).await

@@ -39,7 +39,6 @@ export function MermaidPreview({source}: {source: string}) {
     try {
       const result = await window.omgui.renderMermaidPreview(source);
       if (attempt !== revision.current) return;
-      // Keep the SVG in an image context, never in the document as markup.
       setPreview(result.status === 'ready'
         ? {status: 'ready', src: `data:image/svg+xml,${encodeURIComponent(result.svg)}`}
         : result);

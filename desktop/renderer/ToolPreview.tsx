@@ -10,8 +10,6 @@ import {paintTerminalRange} from './terminalOutputText';
 import {parseTerminalOutput, type TerminalOutput} from './terminalPalette';
 import {type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
 
-// One lexical unit per tick in an ordinary batch. Large batches catch up in
-// at most eight ticks, before the next normal transcript poll.
 const revealIntervalMs = 42;
 
 function usePreviewText(text: string, animate: boolean, animateInitially: boolean) {
@@ -27,8 +25,6 @@ function usePreviewText(text: string, animate: boolean, animateInitially: boolea
       playback.current = null;
       return;
     }
-    // Activity disconnects the timer while hidden. Resume on the same clock
-    // instead of replaying chunks the user has already read.
     const running = playback.current?.steps === steps ? playback.current : {steps, started: performance.now()};
     playback.current = running;
     const {started} = running;
@@ -188,7 +184,6 @@ const PreviewLine = memo(function PreviewLine({row, length, terminal, past}: {
   return <code className={lineClass} data-diff={tone}>{parts}</code>;
 });
 
-// A trailing newline or indentation for the next line isn't new output yet.
 function latestLineStart(text: string, end: number) {
   while (end && /\s/.test(text[end - 1])) end--;
   return end ? text.lastIndexOf('\n', end - 1) + 1 : -1;
@@ -204,7 +199,6 @@ const PreviewText = memo(function PreviewText({text, end, label, part, mode, lan
     const lines = [];
     for (const row of rows) {
       if (row.start > lastBreak) break;
-      // Keep the actual separator in the DOM for copying; the code blocks break visually.
       lines.push(<Fragment key={row.start}><PreviewLine row={row} length={row.line.length}
         terminal={terminal} past={row.start < latest} />{'\n'}</Fragment>);
     }
@@ -244,7 +238,6 @@ function StructuredPreview({kind, input, output, path, live, animateInitially, l
   </>;
 }
 
-// Keep wrapped output in two runs, not one React element per line of a large read.
 const PlainOutput = memo(function PlainOutput({output}: {output: string}) {
   const terminal = parseTerminalOutput(output);
   const latest = Math.max(0, latestLineStart(terminal.text, terminal.text.length));
@@ -254,8 +247,6 @@ const PlainOutput = memo(function PlainOutput({output}: {output: string}) {
   </pre>;
 });
 
-// Native scrolling holds the reader's position. Only the follow strategy writes
-// to the viewport, after layout rather than for every incoming token.
 function followTail(element: HTMLElement) {
   element.scrollTop = Number.MAX_SAFE_INTEGER;
 }

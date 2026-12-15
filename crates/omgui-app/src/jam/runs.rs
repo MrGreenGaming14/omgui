@@ -13,7 +13,6 @@ pub(super) fn migrate(app: &Runtime, root: &str) {
 fn migrate_run(app: &Runtime, root: &str, id: &str, record: &str, layout: Option<&str>) -> Result<()> {
     let store = &app.services.run_store;
     let status = if store.exists(root, id) {
-        // The separate store may already have a newer state than the board record.
         store.load(root, id)?.status
     } else {
         let run = match Run::from_legacy_record(record) {

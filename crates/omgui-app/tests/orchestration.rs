@@ -60,7 +60,6 @@ fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json:
     call
 }
 
-
 #[tokio::test]
 async fn native_callers_require_opt_in_and_cannot_grant_more_than_their_mode() {
     use AccessLevel::*;
@@ -1040,7 +1039,6 @@ outcomes = ['ok']
     let post = board.posts.iter().find(|post| post.title == "Before cancelling").unwrap();
     assert_ne!(post.author, root);
     assert!(!board.posts.iter().any(|post| post.title == "After cancelling"));
-    // An RPC process can exit without an Application::close request.
     let mut events = app.subscribe();
     std::fs::write(d.join("exit-owner"), b"").unwrap();
     tokio::time::timeout(Duration::from_secs(4), async {

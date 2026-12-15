@@ -7,8 +7,6 @@ use omgui_util::error::Result;
 
 pub const ACCESS_DEFAULT: &str = "always-ask";
 
-/// Calculate effective approval policy from the live process, saved native selection,
-/// configured preference, and finally the harness default, in that order.
 pub fn effective_access(adapter: &dyn Adapter, modes: &[&str], live: Option<&dyn HarnessSession>, dom: Option<&Dom>, preference: Option<&ApprovalPreference>) -> String {
     project_access(adapter, modes, live.and_then(HarnessSession::effective_approval_mode), live.is_some(), dom, preference)
 }
@@ -29,7 +27,6 @@ pub fn plan_access_block(native: bool, modes: &[&str], effective: &str) -> Optio
     (effective != ACCESS_DEFAULT).then_some("Choose Ask first access to use Plan mode")
 }
 
-/// Keep the install lease alive throughout adapter launch, not just executable lookup.
 pub async fn launch_session<T, F: Future<Output = Result<T>>>(installation: Option<(omgui_updater::Updater, String)>, mut config: SessionConfig, start: impl FnOnce(SessionConfig) -> F) -> Result<T> {
     let Some((updater, product)) = installation else { return start(config).await };
     let lease = updater.launch(&product).await?;

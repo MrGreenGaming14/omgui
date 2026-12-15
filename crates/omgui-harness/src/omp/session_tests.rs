@@ -74,7 +74,6 @@ esac
         adapter.start(config.clone(), Arc::new(MemorySink::new())).await.err().unwrap().msg
     };
 
-    // First the checkout probe fails, then the lead's probe fails.
     assert_eq!(launch_error().await, "probe_failed: config exit 1");
     std::fs::write(checkout.join("policy.json"), "{}").unwrap();
     assert_eq!(launch_error().await, "probe_failed: config exit 1");
@@ -173,7 +172,6 @@ fn sandbox_only_launch_keeps_the_workers_harness_off_host_tools() {
     }
     assert!(!opts.args.iter().any(|arg| arg.to_string_lossy().starts_with("--tools=")), "a worker gets no built-in tools: {:?}", opts.args);
     assert!(opts.args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "the caller's yolo must not carry over: {:?}", opts.args);
-    // A delegated level can never widen a worker's launch.
     let delegated = SessionConfig { delegated_access: Some(AccessLevel::Full), ..session };
     let opts = config.spawn_options(&delegated, None).unwrap();
     assert!(opts.args.iter().any(|arg| arg == "--no-tools"));
@@ -738,14 +736,12 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
         approval_mode: Some("always-ask".into()), ..Default::default()
     };
 
-    // Without verified --no-tools isolation a read-only launch can't be proven.
     let dir = tempfile::tempdir().unwrap();
     let (adapter, _) = launch(dir.path(), "  --no-tools    Run the named tools.", r#"{"sessionId":"native-1","isStreaming":false}"#);
     let error = adapter.start(plan(dir.path()), Arc::new(MemorySink::new())).await.err().unwrap();
     assert_eq!(error.code, Errc::Unsupported);
     assert!(error.msg.contains("verified read-only plan session"), "{}", error.msg);
 
-    // A missing or wider startup roster fails closed before any prompt is sent.
     for (state, code, needle) in [
         (r#"{"sessionId":"native-1","isStreaming":false}"#, Errc::Unsupported, "read-only roster"),
         (r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"bash"}]}"#, Errc::PermissionDenied, "bash"),
@@ -758,7 +754,6 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
         assert!(!fake.args().is_empty(), "the roster is checked on the running process");
     }
 
-    // A malformed entry is an unverifiable roster, not a passing one.
     let dir = tempfile::tempdir().unwrap();
     let state = r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"description":"missing name"}]}"#;
     let (adapter, _) = launch(dir.path(), HELP, state);
@@ -766,7 +761,6 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
     assert_eq!(error.code, Errc::PermissionDenied, "{}", error.msg);
     assert!(error.msg.contains("unnamed tool"), "{}", error.msg);
 
-    // Only the verified read built-ins survive, and approvals always ask.
     let dir = tempfile::tempdir().unwrap();
     let state = json!({"sessionId":"native-1","isStreaming":false,"dumpTools":[{"name":"read"},{"name":"glob"}]}).to_string();
     let (adapter, fake) = launch(dir.path(), HELP, &state);
@@ -780,7 +774,6 @@ async fn app_plan_rejects_unsafe_or_unverified_roster() {
     assert!(!args.iter().any(|arg| arg == "--plugin-dir"), "a plan launch never loads MCP plugins: {args:?}");
     session.shutdown().await.unwrap();
 
-    // Without exact built-in selection the verified fallback is zero native tools.
     let dir = tempfile::tempdir().unwrap();
     let zero_help = HELP.replace("Allow only the built-in tools named in --tools; load no MCP,", "load no MCP,");
     let (adapter, fake) = launch(dir.path(), &zero_help, r#"{"sessionId":"native-1","isStreaming":false,"dumpTools":[]}"#);

@@ -15,8 +15,6 @@ const tau = Math.PI * 2;
 const spriteSize = 32;
 const paletteSize = 128;
 
-// Bake the radial falloff and smooth color transitions into one small atlas.
-// A frame only needs textured quads, never a blur pass or a pixel readback.
 function palette(settings: ComposerGlowSettings) {
   const colors = settings.palette === 'custom' ? settings.colors.map(hex => {
     const value = parseInt(hex.slice(1), 16);
@@ -68,10 +66,8 @@ export class GlowCadence {
     const interval = now - this.previous;
     if (interval <= 0) return false;
     this.previous = now;
-    // Pick the nearest display frame, allowing for rounded rAF timestamps.
     const halfFrame = Math.min(interval, this.period) / 2;
     if (now + halfFrame + 0.1 < this.next) return false;
-    // Keep fractional deadlines across refreshes, but never replay missed draws.
     this.next = (now - this.next >= this.period / 2 ? now : this.next) + this.period;
     return true;
   }
@@ -110,8 +106,6 @@ export function painter(canvas: HTMLCanvasElement | OffscreenCanvas, state: Glow
     ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
     edge = new Path2D();
     edge.roundRect(inset, inset, w, h, r);
-    // Walk one half of the rounded rectangle and mirror the other.
-    // The worker has no SVG DOM, and only corners need trigonometry.
     const horizontal = w - 2 * r, vertical = h - 2 * r, arc = Math.PI * r / 2;
     const half = horizontal + vertical + 2 * arc;
     const length = 2 * half;
@@ -151,7 +145,6 @@ export function painter(canvas: HTMLCanvasElement | OffscreenCanvas, state: Glow
     const travel = (time / (state === 'waiting' ? 28 : 7)) % 1;
     const rotation = tau * travel;
     if (sound) {
-      // Stagger the response by up to 7 frames (~115 ms), not a simulated beat.
       envelope.copyWithin(1, 0);
       const target = sound.level;
       envelope[0] += (target - envelope[0]) * (1 - Math.exp(-elapsed / (target > envelope[0] ? 0.03 : 0.1)));
@@ -190,7 +183,6 @@ export function painter(canvas: HTMLCanvasElement | OffscreenCanvas, state: Glow
       const lobe = 0.52 + 0.25 * Math.sin(5*a - 3*rotation) + 0.16 * Math.cos(9*a + 4*rotation);
       const crest = 0.5 + 0.5 * Math.cos(34*a + 2.7 * Math.sin(7*a + 3*rotation) + 5*rotation);
       const detail = 0.5 + 0.5 * Math.cos(69*a + 3.1 * Math.sin(11*a - 3*rotation) - 7*rotation);
-      // Bass expands the underlying cloud; mids and highs lift narrower tips.
       const swell = energy * (0.35 + lobe * sound.low);
       const reach = energy * (5 + lobe * (17 * sound.mid * crest ** 2 + 13 * sound.high * detail ** 2));
       const center = y + direction * (3 * swell + reach * 0.45);

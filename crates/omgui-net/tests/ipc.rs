@@ -1,6 +1,3 @@
-//! End-to-end tests against a real `omgui-netd` daemon built with the
-//! `omgui_netd_test` tag (test routes in netd/cmd/omgui-netd/testroutes.go).
-
 use data_encoding::{BASE64, HEXLOWER};
 use omgui_net::{NetdClient, TlsVerifySigner, pipe};
 use omgui_trust::NodeIdentity;
@@ -12,8 +9,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const EXE_NAME: &str = if cfg!(windows) { "omgui-netd.exe" } else { "omgui-netd" };
 
-/// `OMGUI_NETD` (a daemon built with `-tags omgui_netd_test`), else builds one once per
-/// test-binary process; panics with go's stderr on failure.
 fn build_daemon() -> &'static Path {
     static EXE: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
         if let Some(exe) = std::env::var_os("OMGUI_NETD") { return PathBuf::from(exe); }
@@ -68,7 +63,6 @@ fn wait_dir_gone(dir: &Path, timeout: Duration) {
     wait_until(|| !dir.exists(), &format!("endpoint directory still present: {}", dir.display()), timeout);
 }
 
-/// Connects and presents a bad auth frame (`tag` 1=control/2=data, `key` secret/token).
 async fn expect_bad_auth(endpoint: &str, tag: u8, key: &[u8]) {
     let mut conn = pipe::connect_retry(endpoint, Duration::from_secs(5), || None).await.expect("connect");
     let mut auth = Vec::with_capacity(1 + key.len());
@@ -79,18 +73,15 @@ async fn expect_bad_auth(endpoint: &str, tag: u8, key: &[u8]) {
     match conn.read(&mut byte).await {
         Ok(0) => {}
         Ok(n) => panic!("expected rejection (no ack), got {n} bytes"),
-        Err(_) => {} // closed without an ack is also a rejection
+        Err(_) => {}
     }
 }
 
-/// Asks the daemon for an echo-stream token and decodes it.
 async fn echo_token(client: &NetdClient) -> [u8; 16] {
     let resp: serde_json::Value = client.call("test.echo_stream", &serde_json::json!({})).await.expect("test.echo_stream");
     HEXLOWER.decode(resp["stream_token"].as_str().expect("stream_token string").as_bytes()).expect("decodable token").try_into().expect("16-byte token")
 }
 
-/// #503 protocol acceptance on one daemon: sign-valid + grant-proof rejection, wrong/unknown/expired
-/// credential rejections, then 2 MiB bidirectional echo (last: the echo route exits the daemon on EOF).
 #[tokio::test]
 async fn protocol_acceptance() {
     let signer = test_signer();
@@ -151,8 +142,6 @@ async fn drop_client_exits_daemon() {
     wait_dir_gone(Path::new(&endpoint).parent().expect("endpoint parent dir"), Duration::from_secs(1));
 }
 
-/// Separate process spawned by `killing_parent_kills_daemon`: killing it must take the
-/// daemon down with it. No-op when run by the normal test suite.
 #[test]
 fn helper_parent() {
     let Ok(exe) = std::env::var("OMGUI_NETD_HELPER_EXE") else { return };
@@ -178,7 +167,6 @@ fn killing_parent_kills_daemon() {
     {
         use std::io::BufRead;
         let mut reader = std::io::BufReader::new(stdout);
-        // Skip the harness's "running N tests" lines until the "NETD_HELPER" line.
         loop {
             line.clear();
             if reader.read_line(&mut line).expect("read helper line") == 0 { break; }

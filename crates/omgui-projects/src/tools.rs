@@ -100,8 +100,6 @@ fn search(sessions: &LiveSessions, caller: &str, args: SearchArgs) -> Result<Too
     members.retain(|info| wanted(&info.id));
     members.sort_unstable_by(|a, b| b.created.cmp(&a.created).then_with(|| a.id.cmp(&b.id)));
     for info in members {
-        // Search outside the writer lock, holding just the current history.
-        // Recheck identity and scope since the catalog read preceded this load.
         let Ok(Some(dom)) = sessions.load(&info.id).inspect_err(|error| {
             tracing::warn!(session = %info.id, %error, "skipping an unreadable session journal");
         }) else { continue };
@@ -165,8 +163,6 @@ fn matches(args: &SearchArgs, kind: Option<ElementKind>, needles: &[String], dom
     None
 }
 
-// Only a displayed match needs source offsets. Case folding can expand a
-// character, so a byte offset inside the expansion maps to its start.
 fn original_offset(text: &str, mut offset: usize) -> usize {
     for (at, ch) in text.char_indices() {
         let width: usize = ch.to_lowercase().map(char::len_utf8).sum();

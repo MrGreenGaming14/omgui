@@ -33,8 +33,6 @@ const unavailable = {
   disallowed: 'Only safe images in this local session folder can be opened.',
 };
 
-// A standalone image and a same-file link often mount together. Share only
-// outstanding metadata probes, never cached verdicts or image bytes.
 const pendingProbes = new Map<string, Promise<LocalImageStatus>>();
 function probeImage(session: string, target: string, path: string): Promise<LocalImageStatus> {
   const key = `${session}\0${path}`;
@@ -127,7 +125,6 @@ function TranscriptMath({value, display}: {value: string; display: 'inline' | 'b
           maxSize: [20, 200],
         });
         const math = node.firstElementChild;
-        // Equation references can produce links even without trust.
         rendered = math?.namespaceURI === 'http://www.w3.org/1998/Math/MathML'
           && math.localName === 'math' && !math.querySelector('a');
       } catch (error) {
@@ -147,11 +144,9 @@ function TranscriptMath({value, display}: {value: string; display: 'inline' | 'b
     }
   }, [display, value]);
 
-  // Temml owns the wrapper's contents, so React leaves it empty.
   return <Text as="span" type="inherit" color="inherit" display={display} ref={ref}>{null}</Text>;
 }
 
-// Raw HTML stays text, and these overrides never emit URLs or navigation targets.
 const markdownComponents: MarkdownComponents = {
   math: TranscriptMath,
   link: function Link({href, children}) {
@@ -169,7 +164,6 @@ const markdownComponents: MarkdownComponents = {
     }
     if (session) {
       const path = parseTranscriptFileLink(href);
-      // An image child can render its own button; don't nest it in another one.
       if (path && !containsImage(children)) {
         return <ProjectFileLink key={`${session}\0${href}`} session={session} path={path}>{children}</ProjectFileLink>;
       }
@@ -191,9 +185,6 @@ const markdownComponents: MarkdownComponents = {
 
 type Gallery = MarkdownExtensionNode<'surfaces', 'gallery', PreviewItem[], 'block'>;
 
-// Collect runs of adjacent blocks made entirely of previews and separators,
-// whether one paragraph or several. Prose, headings, lists, nested links,
-// code, footnotes and ordinary or remote links retain Astryx's rendering.
 const galleries = [createMarkdownPlugin<'surfaces', Gallery>({
   name: 'surfaces', apiVersion: 1,
   transform(document) {
@@ -225,8 +216,6 @@ const mermaidFenceTransform = createMarkdownFenceTransform<readonly ['mermaid'],
 const mermaidPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
   name: 'mermaid',
   apiVersion: 1,
-  // Astryx's transform fast path looks for a language immediately after the
-  // fence marker. The Markdown parser also accepts whitespace before it.
   transform: (document, context) => mermaidFenceTransform(document, context),
   renderers: {
     diagram: {
@@ -248,8 +237,6 @@ function useFootnoteTargetId(number: number) {
 
 function FootnoteReference({number}: {number: number}) {
   const id = useFootnoteTargetId(number);
-  // Without an href, Link is a native button: it supports Enter and Space
-  // without exposing a navigation target.
   return <Link label={`Footnote ${number}`} aria-controls={id} type="inherit" size="xsm" hasUnderline
     style={footnoteReferenceStyle} onClick={event => {
       const note = event.currentTarget.ownerDocument.getElementById(id);
@@ -288,7 +275,6 @@ const galleryNotes = [...galleries, ...footnotePlugins];
 const galleryBoth = [...galleries, ...footnoteAndMermaidPlugins];
 function messagePlugins(text: string, session: boolean, notes = false) {
   const mermaid = mermaidFence.test(text);
-  // Without a session nothing previews, so text-only rendering stays ungrouped.
   if (session && mayGroupPreviews(text)) {
     return notes ? (mermaid ? galleryBoth : galleryNotes) : (mermaid ? galleryMermaid : galleries);
   }
@@ -301,9 +287,6 @@ const MarkdownSection = memo(function MarkdownSection({text}: {text: string}) {
     plugins={messagePlugins(text, session)}>{text}</Markdown>;
 });
 
-// The Markdown component's animated reveal starts at character zero, even
-// when resuming a long response. Use its incremental parser for boundaries
-// instead, keeping settled sections mounted and rendering the tail at once.
 function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
   const [parser] = useState(() => createIncrementalState<true>());
   const completeLines = text.slice(0, text.lastIndexOf('\n') + 1);
@@ -313,11 +296,9 @@ function StreamingMarkdown({text, sessionId}: {text: string; sessionId?: string}
     const windows = navigator.platform.startsWith('Win');
     const parts: ReactNode[] = [];
     let start = 0;
-    // Leave the last block with the tail: consecutive list items may merge.
     for (let i = 1; i < settled.length; i++) {
       const end = settled[i].range?.start;
       if (end === undefined || end - start < 1024) continue;
-      // Adjacent previews share one gallery, so keep them in one section.
       if (isSettledPreview(settled[i - 1], windows) && isSettledPreview(settled[i], windows)) continue;
       parts.push(<MarkdownSection key={start} text={completeLines.slice(start, end)} />);
       start = end;
@@ -350,7 +331,6 @@ const maxPreviewLength = 1_200;
 const maxPreviewLines = 12;
 
 function previewEnd(text: string) {
-  // Scan only the prefix, even for a very long line with no newline.
   const limit = Math.min(text.length, maxPreviewLength);
   let lines = 1;
   for (let i = 0; i < limit; i++) {
@@ -363,7 +343,6 @@ function previewEnd(text: string) {
 
 function Reasoning({text, full}: {text: string; full: boolean}) {
   const id = useId();
-  // Manual toggles outlive the mode default, like activity rows.
   const [manual, setManual] = useState<boolean>();
   const expanded = manual ?? full;
   const end = previewEnd(text);
@@ -503,7 +482,6 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; fullActivity?: boolean; working?: boolean; streaming?: boolean;
 }) {
   if (role === 'assistant') {
-    // Footnotes and link definitions resolve references across the whole document.
     return streaming && !text.includes('[^') && !text.includes(']:')
       ? <StreamingMarkdown text={text} sessionId={sessionId} />
       : <AssistantMarkdown text={text} sessionId={sessionId} />;

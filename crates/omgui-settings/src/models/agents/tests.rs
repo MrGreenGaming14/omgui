@@ -111,7 +111,6 @@ fn draft_selection_only_matches_regular_files() {
     let draft = local.join("scout.md.disabled");
     std::fs::write(&draft, SCOUT).unwrap();
 
-    // Select the first candidate, not the first Markdown-shaped entry.
     let (selected, complete) = find_path(tmp.path(), Some(&project), |_| true).unwrap();
     assert_eq!(selected, draft);
     std::fs::remove_dir(ignored).unwrap();

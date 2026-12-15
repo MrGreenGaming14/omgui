@@ -8,8 +8,6 @@ type Feed<T> = {
   jamAction: JamApi['jamAction'];
 };
 
-// Board and Graph may be visible together or in detached panes. Share one read
-// per session and stop polling as soon as its last pane leaves the screen.
 const sessions = new Map<string, JamSession<JamSnapshot>>();
 const reviews = new Map<string, JamSession<JamReviews>>();
 export class JamSession<T extends {revision: string} = JamSnapshot> {
@@ -31,7 +29,6 @@ export class JamSession<T extends {revision: string} = JamSnapshot> {
   };
   private async poll() {
     while (this.listeners.size) {
-      // Start the next poll from the accepted immediate read, not its old cursor.
       if (this.immediate) {
         await this.immediate;
       } else if (await this.load(this.revision, 25_000, this.generation)) {

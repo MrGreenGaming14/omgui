@@ -37,8 +37,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// Whether the orchestration layer raised this card and answers it itself, independent of the
-/// session's harness binding. A closing binding must leave such a decision alone.
 pub(crate) fn owns_decision(node: &Node) -> bool {
     node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|request| {
         matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST)
@@ -64,12 +62,7 @@ pub struct Delegate {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub role: Option<String>,
-    /// Access to grant the child: `read-only`, `ask` (every action asks), `edits` (file reads and writes
-    /// inside the child's workspace are pre-approved; anything else asks) or `full` (edits plus the
-    /// configured build/test commands, which run the repository's own code with your OS privileges; an
-    /// allow-listed npx runner may download its package from npm when it isn't installed locally).
     pub access: Option<String>,
-    /// Absolute working folder in the caller's Git checkout or a registered worktree. Shared isolation only.
     pub cwd: Option<String>,
     #[serde(default)]
     pub isolation: Isolation,
@@ -90,9 +83,7 @@ pub struct Subagent {
     model: Option<String>,
     effort: Option<String>,
     role: Option<String>,
-    /// Maximum child access: `read-only`, `ask`, `edits`, or `full`, limited by the caller and adapter.
     access: Option<String>,
-    /// Absolute working folder in the caller's Git checkout or a registered worktree. Shared isolation only.
     cwd: Option<String>,
     #[serde(default)]
     isolation: Isolation,
@@ -122,12 +113,10 @@ pub enum Operation { Info, Capabilities, Workload, Delegate(Delegate), Subagent(
 
 pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
-/// A delegated child's status updates and result delivery, for a tool that waits on it outside the app loop.
 pub type Observation = (watch::Receiver<Json>, Arc<Mutex<Delivery>>);
 
 #[derive(Clone, Debug)]
 pub enum Reply { Info(Result<Json, &'static str>), Capabilities(Json), Workload(Result<Json, &'static str>), Delegate(Outcome), Status(Result<Json, &'static str>), Observe(Result<Observation, &'static str>), Acknowledged(Json), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
-
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -193,12 +182,10 @@ impl Interop {
     }
 
     fn owns_opening(&self, parent: &str, id: &str, delivery: &Arc<Mutex<Delivery>>) -> bool {
-        // Follow-ups replace Child.delivery but never own a second opening notice.
         self.child(id).is_none_or(|child| child.parent == parent && (child.follow_up || Arc::ptr_eq(&child.delivery, delivery)))
     }
 
     fn with_job<T>(&self, writer: &SessionWriter, parent: &str, id: &str, read: impl FnOnce(&Dom, &Node) -> Option<T>) -> Option<T> {
-        // Node IDs are local to one journal. Reopened sessions may only have the durable record.
         let child = self.child(id).filter(|child| child.parent == parent
             && matches!(&child.writer, ParentJournal::Open(open) if std::ptr::eq(open.as_ref(), writer)));
         writer.with_dom(|dom| {
@@ -211,7 +198,6 @@ impl Interop {
 
     fn acknowledge_pending(&mut self, parent: &str, id: &str) {
         let Some(pending) = self.pending.get_mut(parent) else { return };
-        // Only the opening completion or the timeout handoff can enqueue, never both.
         if let Some(index) = pending.iter().position(|result| result.id == id)
             && let Some(result) = pending.remove(index)
         {
@@ -221,7 +207,7 @@ impl Interop {
     }
 }
 
-pub fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) } // lint:allow MCP tool response payload
+pub fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) }
 pub fn problem(code: &str) -> ToolOutput {
     let detail = match code {
         "too_many_children" => Some("An app delegation limit is full. Wait for a delegated task to finish, stop one of your children, or review the limits in Settings → Interop. These limits do not count native omp task workers."),
@@ -296,22 +282,17 @@ pub async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: St
         *delivery.locked() = Delivery::Acknowledged;
         return result;
     }
-    // The app serializes the timeout handoff with finish. Flipping the bit
-    // here instead would let both paths enqueue the same opening result.
     let request = Request { session: parent, operation: Operation::Wake(id.clone(), delivery), reply: Default::default(), retries: 0 };
-    // Hand off even if the ordinary tool queue is full, without extending the caller's wait.
     if let Err(mpsc::error::TrySendError::Full(request)) = send.try_send(request) {
         tokio::spawn(async move { let _ = send.send(request).await; });
     }
     result
 }
 
-/// How long [`task_wait`] waits when the call supplies no timeout: ten minutes, never more than 25.
 pub fn wait_timeout(timeout_ms: Option<u64>) -> Duration {
     Duration::from_millis(timeout_ms.unwrap_or(600_000).min(1_500_000))
 }
 
-/// Waits outside the app loop for a delegated child to finish or need input, then acknowledges its result.
 #[doc(hidden)]
 pub async fn task_wait(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, timeout: Duration) -> Result<Json, &'static str> {
     let settled = |value: &Json| terminal(value) || value["status"] == "waiting_for_input";
@@ -324,9 +305,6 @@ pub async fn task_wait(send: mpsc::Sender<Request>, parent: String, id: String, 
         let Some(result) = result else { return Ok(unsettled(&id, &status.borrow())) };
         result
     };
-    // A wait that did not finish leaves an owed Wake owed, and its notice arrives once the parent is idle.
-    // A terminal result is acknowledged only when the app handles the acknowledgement while this call still
-    // listens, and only if the child's status has not moved since it was observed; otherwise the notice stays owed.
     if !terminal(&result) { return Ok(result); }
     match submit(send, parent, Operation::Acknowledge { id, snapshot: result.clone(), status, delivery }).await {
         Some(Reply::Acknowledged(value)) => Ok(value),
@@ -345,7 +323,6 @@ async fn launch_tool(send: mpsc::Sender<Request>, ctx: CallCtx, operation: Opera
     }
 }
 
-/// Binds the interop tools to the request queue that will enforce caller policy.
 pub fn tool_specs(requests: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
         let send = requests.clone();
         let info = ToolSpec::typed("session_info", "Read the calling session's identity, harness, approval mode, effective caller access and parent.", move |ctx, _: NoArgs| {
@@ -446,8 +423,6 @@ impl Interop {
 
     fn register(&mut self, config: &mut SessionConfig, harness: &str, capabilities: &omgui_contracts_harness::Capabilities, parent: Option<String>) {
         let approval_mode = config.delegated_access.map(|access| access.as_str().to_owned()).or_else(|| config.approval_mode.clone());
-        // omp's root RPC session keeps `set_host_tools` tools to itself, so a main omp session reaches interop
-        // through the `loa` MCP server instead; delegated omp children keep the host tools they already had.
         let mcp = capabilities.mcp_servers
             || harness == "omp" && config.delegated_access.is_none() && capabilities.has(Feature::McpPluginDirs);
         let ctx = CallCtx {
@@ -497,8 +472,6 @@ pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLeve
         { return ReadOnly; }
         return root.str_attr(attr::DELEGATED_ACCESS).and_then(|access| AccessLevel::parse(access).ok()).unwrap_or(ReadOnly);
     }
-    // A fork has a parent session but is not a delegation. Incomplete delegation
-    // lineage, on the other hand, must not fall back to the user's broader mode.
     if root.attr(attr::PARENT_CALL).is_some() || (root.attr(attr::PARENT_SESSION).is_some() && root.attr(attr::FORKED_AT).is_none()) { return ReadOnly; }
     mode_access(harness, mode)
 }
@@ -559,7 +532,6 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
         return Effects::none();
     }
     if let Operation::Acknowledge { id, snapshot, status, delivery } = &request.operation {
-        // A waiter dropped before this point never receives the result, so its notice must stay owed.
         if request.has_listener() {
             let value = acknowledge_result(app, &request.session, id, snapshot, status, delivery);
             request.reply(Reply::Acknowledged(value));
@@ -579,7 +551,6 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
         }
         return Effects::job(move |_| async move {
             let snapshot = tokio::task::spawn_blocking(omgui_util::workload::snapshot).await;
-            // No session titles, commands or paths from other groups are disclosed here.
             status["largest_workload"] = snapshot.ok().and_then(|snapshot| {
                 let group = snapshot.largest_workload()?;
                 Some(json!({
@@ -602,7 +573,6 @@ pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -
     if let Some(target) = probe && caller_access(app, &request.session, config.as_ref()).is_ok() {
         return Effects::job(move |app| async move {
             app.probe_delegation_targets(target.as_deref()).await;
-            // This request already probed. Unknown targets remain uncached for the next request.
             app.with_orchestration(|runtime| {
                 let effects = handle(runtime, request, false);
                 runtime.launch(effects);
@@ -775,12 +745,9 @@ fn run_native_mode(app: &Runtime, parent: &str, policy: &InteropSettings) -> Opt
 
 fn run_source_access(app: &Runtime, id: &str, dom: &Dom, root: &Node, native_mode: Option<&str>) -> AccessLevel {
     let harness = root.str_attr(attr::HARNESS).unwrap_or_default();
-    // Non-omp authority comes only from an active, opted-in adapter, never from a saved projection.
     if harness != "omp" { return source_access(native_mode, harness, dom); }
     let configured = app.configured_access(harness);
     let configured = source_access(configured.as_deref(), harness, dom);
-    // Disk-only leads use the current explicit app preference and their saved session restrictions.
-    // A live lead must also have launched with that much authority; a pending upgrade isn't enough.
     let Some(live) = app.sessions().get(id).and_then(|session| session.live_harness()) else {
         return configured;
     };
@@ -799,7 +766,6 @@ pub(super) fn append_jam_prompt(prompt: &mut String, board: Option<String>) {
     }
 }
 
-// Graphs can run before their root is opened. Leave normal session recovery to the lifecycle.
 enum ParentJournal {
     Open(Arc<SessionWriter>),
     Stored(Arc<omgui_session::library::Library>, String),
@@ -853,7 +819,6 @@ fn start_job(
     } else {
         requested
     };
-    // Read the adapter before locking the journal; ACP dispatch takes those locks in this order.
     let native_mode = graph.then(|| run_native_mode(app, parent_id, policy)).flatten();
     let (access, call, container, cwd, project, usage_parent) = writer.read(|dom| -> Result<_, &'static str> {
         let root = dom.root().ok_or("parent_not_active")?;
@@ -903,7 +868,6 @@ fn start_job(
     }
     let checkout = args.cwd.as_deref().map(|dir| {
         if dir.trim().is_empty() || (!graph && !Path::new(dir).is_absolute()) { return Err("invalid_cwd"); }
-        // Jam accepts a lead-relative checkout root. The delegate tool also accepts subfolders.
         Checkout::resolve(&cwd, &cwd.join(dir), graph)
     }).transpose()?;
     let mut config = SessionConfig {
@@ -914,8 +878,6 @@ fn start_job(
         delegated_commands: policy.commands(&args.harness), usage_parent,
         ..Default::default()
     };
-    // Each standalone OMP allocates both a Tokio pool and an equally sized filesystem
-    // pool. Keep graph fan-out from multiplying two host-sized pools per worker.
     if graph && args.harness == "omp" && std::env::var_os("TOKIO_WORKER_THREADS").is_none()
         && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 4)
     {
@@ -1026,9 +988,7 @@ pub(crate) fn running_counts(app: &Runtime, parent_id: &str, id: &str) -> (usize
         total += 1;
         if child.parent == parent_id && !runner_child_live(child) { siblings += 1; }
     }
-    // A reminder uses the node's existing slot; new turns may not take it while queued.
     let count_queued = !jam::runner::has_queued_ask(app, id);
-    // Reopened and user-detached sessions can run without an owner in this process.
     for (session_id, session) in app.sessions().open() {
         if session_id.as_str() == id || live.contains_key(session_id.as_str()) { continue; }
         if count_queued && jam::runner::has_queued_ask(app, session_id.as_str()) {
@@ -1060,8 +1020,6 @@ fn check_capacity(app: &Runtime, parent_id: &str, id: &str, policy: &omgui_setti
         })
 }
 
-// The app update loop serializes the capacity check and the move into the running set.
-// The opening delegation owns its result and wake. Explicit later sends own separate turns.
 #[doc(hidden)]
 pub(crate) fn reserve_turn(app: &mut Runtime, id: &str) -> Result<(), &'static str> {
     let Some(session) = app.sessions().get(id) else { return Ok(()) };
@@ -1071,7 +1029,6 @@ pub(crate) fn reserve_turn(app: &mut Runtime, id: &str) -> Result<(), &'static s
     if !app.state.interop.idle.contains_key(id) && (session.sent || session.with_journal(sessions::dom_busy)) { return Ok(()) }
     let config = app.services.config.load().map_err(|_| "interop_disabled")?;
     let Some(child) = app.state.interop.idle.get(id) else {
-        // A reopened child still belongs to the parent recorded in its journal, unless detached.
         let parent = session.with_journal(|dom| dom.root()?.str_attr(attr::PARENT_SESSION).map(str::to_owned));
         if let Some(parent) = parent.filter(|parent| is_active_child(app, parent, id)) {
             return check_capacity(app, &parent, id, &config.interop, runner_child(app, &parent, id));
@@ -1091,13 +1048,11 @@ pub(crate) fn reserve_turn(app: &mut Runtime, id: &str) -> Result<(), &'static s
     Ok(())
 }
 
-/// The send to a live delegated child `id`, holding the delivery of the turn it opens: [`DelegatedSend::begin`].
 pub(crate) fn begin_send(app: &mut Runtime, id: &str) -> Option<DelegatedSend> {
     let child = app.state.interop.live.get_mut(id)?;
     Some(DelegatedSend(std::mem::take(&mut child.opening_send).then(|| child.delivery.clone())))
 }
 
-/// Whether `send` opened the child's current turn: [`DelegatedSend::opens_current_turn`].
 pub(crate) fn opens_current_turn(send: &DelegatedSend, app: &Runtime, id: &str) -> bool {
     app.state.interop.live.get(id).is_some_and(|child|
         send.0.as_ref().is_some_and(|delivery| Arc::ptr_eq(delivery, &child.delivery)))
@@ -1138,7 +1093,6 @@ fn call_node(dom: &Dom, args: &Delegate, tool: &str) -> Option<NodeId> {
                 actual.and_then(|actual| serde_json::to_value(actual).ok()).as_ref() == Some(&expected)
             })
     }).map(|node| node.id);
-    // Equivalent retries share a child. Anchor it to the oldest matching call.
     if args.request_id.is_some() { return calls.min(); }
     let call = calls.next()?;
     calls.next().is_none().then_some(call)
@@ -1167,7 +1121,6 @@ pub fn task_job<'a>(dom: &'a Dom, id: &str) -> Option<&'a Node> {
 pub fn stored_result(id: &str, job: &Node) -> Json {
     if job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) { return json!({"id":id, "status":"detached"}); }
     let status = job.str_attr(attr::STATUS).and_then(JobStatus::parse).unwrap_or(JobStatus::Cancelled);
-    // A running record without a live entry belongs to a previous app run.
     let status = if status == JobStatus::Running { JobStatus::Cancelled } else { status };
     result(id, status, &job.text, job.bool_attr(attr::TRUNCATED).unwrap_or_default())
 }
@@ -1208,7 +1161,6 @@ fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Pat
     adapter.launch_review(cwd).map_err(|_| "launch_review_failed")
 }
 
-// Immediate and reviewed launches consume the same checkout and startup-file snapshot.
 struct Spawn {
     parent: String,
     harness: String,
@@ -1236,12 +1188,9 @@ async fn start_child(handle: &crate::Application, spawn: Spawn) -> Result<Arc<dy
         }
         None
     };
-    // Review the actual checkout again: a worktree or late edit can change startup files.
     let access = config.delegated_access.ok_or("target_access_unsupported")?;
     let found = child_launch_review(adapter.as_ref(), &config.cwd, access)?;
     if !same_launch_review(&found, &files) { return Err("launch_review_changed".into()); }
-    // Adapters can write an untitled root long before their handshake finishes.
-    // Keep it out of live and on-disk history until the child has its lineage.
     let library = handle.library();
     let creation = library.stage(&config.session_id).map_err(|error| error.to_string())?;
     handle.stage_turn_hooks(adapter.harness(), &mut config);
@@ -1272,7 +1221,6 @@ fn git_command(cwd: &Path, args: &[&str], path: Option<&Path>) -> std::process::
     use omgui_util::exec::NoWindow;
     let mut command = std::process::Command::new("git");
     command.no_window().current_dir(cwd).args(args).args(path);
-    // Resolve Git from the supplied working directory, not from the app's launch environment.
     for key in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX",
         "GIT_CEILING_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
         "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE"] {
@@ -1301,7 +1249,6 @@ impl Worktree {
         let root = parent.join(path.file_name().ok_or("worktree_unavailable")?);
         let disabled_hooks = tempfile::tempdir_in(&parent).map_err(|error| error.to_string())?;
         let no_hooks = format!("core.hooksPath={}", disabled_hooks.path().display());
-        // With a single positional path, a detached worktree uses HEAD.
         git(&source, &["-c", &no_hooks, "worktree", "add", "--detach", "--"], Some(&root))?;
         let worktree = Self { source, cwd: root.join(relative), root, keep: false };
         let resolved = worktree.cwd.canonicalize().map_err(|error| error.to_string())?;
@@ -1354,8 +1301,6 @@ fn wake_result(app: &mut Runtime, parent: &str, id: &str, delivery: &Arc<Mutex<D
         if *state != Delivery::Waiting { return Effects::none(); }
         *state = Delivery::Wake;
     }
-    // A still-running child will enqueue on finish. If finish won the race,
-    // it observed Waiting and left this handoff responsible for the notice.
     queue_result(app, parent, id, delivery).map_or_else(Effects::none, |parent| release_results(app, &parent))
 }
 
@@ -1383,8 +1328,6 @@ pub(crate) fn release_results(app: &mut Runtime, parent: &SessionId) -> Effects 
     if session.live_harness().is_none() || session.busy() || session.with_journal(sessions::dom_busy) { return Effects::none(); }
     let writer = session.writer;
     let mut effects = Effects::none();
-    // Leave the parent indexed while reserving a turn. Rotate blocked workers
-    // only once; a failed reservation keeps the ready result at the front.
     let mut pending = std::mem::take(app.state.interop.pending.get_mut(key).unwrap());
     for _ in 0..pending.len() {
         let Some(result) = pending.pop_front() else { break };
@@ -1430,8 +1373,6 @@ pub(crate) fn release_results(app: &mut Runtime, parent: &SessionId) -> Effects 
 }
 
 pub(crate) fn release_ready(app: &mut Runtime) -> Effects {
-    // Only these parents can have a result or a question. Unrelated journal
-    // events still retry all eligible parents, in a stable order.
     let interop = &app.state.interop;
     let parents: std::collections::BTreeSet<_> = interop.pending.keys()
         .chain(interop.live.values().filter(|child| child.answer_by == child_decisions::AnswerBy::Parent)
@@ -1455,8 +1396,6 @@ pub(crate) fn task_status(app: &mut Runtime, parent: &str, id: &str, access: Acc
     Ok(app.state.interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent).map_or(status, |child| child.status.borrow().clone()))
 }
 
-/// The child's status updates and delivery, for [`Operation::Observe`], with the same scoping as [`task_status`].
-/// Read-only: a finished result stays unacknowledged until [`Operation::Acknowledge`] arrives.
 pub(crate) fn observe(app: &mut Runtime, parent: &str, id: &str) -> Result<Observation, &'static str> {
     let writer = app.sessions().writer(parent).ok_or("parent_not_active")?;
     let interop = &app.state.interop;
@@ -1474,17 +1413,12 @@ pub(crate) fn observe(app: &mut Runtime, parent: &str, id: &str) -> Result<Obser
     Ok((watch::channel(status).1, delivery))
 }
 
-/// Acknowledges one observed terminal snapshot. The child must still be at it: its status channel unchanged
-/// since the observation and no follow-up turn started, so a newer turn keeps its own notice.
 pub(crate) fn acknowledge_result(app: &mut Runtime, parent: &str, id: &str, snapshot: &Json, status: &watch::Receiver<Json>, delivery: &Arc<Mutex<Delivery>>) -> Json {
     if status.has_changed().unwrap_or(false) { return snapshot.clone(); }
     let Some(writer) = app.sessions().writer(parent) else { return snapshot.clone() };
     let interop = &app.state.interop;
     let child = interop.child(id);
-    // A follow-up turn gives the child a new delivery, even when its text is unchanged.
     if child.is_some_and(|child| child.parent != parent || !Arc::ptr_eq(&child.delivery, delivery)) { return snapshot.clone(); }
-    // A durable-only observation has no live token. A timeout can enqueue
-    // its first Wake after that read; validate the durable result below.
     if child.is_none() && *delivery.locked() != Delivery::Waiting
         && interop.pending.get(parent).and_then(|pending| pending.iter().find(|result| result.id == id))
             .is_some_and(|result| !Arc::ptr_eq(&result.delivery, delivery)) { return snapshot.clone(); }
@@ -1628,7 +1562,6 @@ fn active_children_in(app: &Runtime, parent: &str, writer: &SessionWriter) -> Ve
     let mut ids = writer.with_dom(|dom| delegations(dom)
         .filter(|job| !runner_job(dom, job) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true))
         .filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
-    // The parent journal was checked above; read child journals only after releasing it.
     ids.retain(|id| active_lineage(app, parent, id));
     ids
 }

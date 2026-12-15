@@ -15,7 +15,6 @@ const optionalForm = `<form><h2>Optional color</h2>
   <label><input type="radio" name="color" value="Red"/>Red</label>
   <label><input type="radio" name="color" value="Blue"/>Blue</label></form>`;
 
-// At the OMP process boundary only: native mapping, journal, IPC and renderer are real.
 async function serve() {
   if (!process.argv.includes('rpc-ui')) { console.log('omp 19.0.0'); return; }
   const emit = frame => console.log(JSON.stringify(frame));
@@ -110,13 +109,11 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
     visible(resetDialog) && document.activeElement === button('Cancel', resetDialog));
   pressKey(contents, '2');
   pressKey(contents, 'Enter');
-  // Cancel restores focus on the next animation frame, after the dialog disappears.
   await expectPage(contents, 'the unrelated dialog closed, restored Arrange focus, and left colors unselected',
     ({button, main, menu, paneFor, resetDialog, visible}) => !visible(resetDialog) && !menu &&
       document.activeElement === button('Arrange layout', paneFor('chat')) && !main.querySelector('input[type="radio"]:checked'));
   await expectNoReply();
 
-  // From the Notes field, Shift+Tab reaches the native single-choice group.
   mouseClick(contents, notes);
   pressKey(contents, 'Tab', ['shift']);
   await expectPage(contents, 'the required radio group reached by keyboard', ({main}) => {

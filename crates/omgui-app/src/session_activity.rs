@@ -1,5 +1,3 @@
-//! Headless projections and actions for Live Agents, Background Jobs, Session tree, and Side questions.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -184,7 +182,6 @@ impl Application {
                 self.library().live(child_id).is_some() && self.is_active_child(id, child_id);
             let child_state = match self.binding(child_id) {
                 Some(h) if h.state() != SessionState::Closed => {
-                    // The parent is an owned snapshot. Never hold its writer while reading a child.
                     let busy = h.has_pending_input() || match self.library().live_for_read(child_id) {
                         Some(live) => live.writer.with_dom(crate::delegation::sessions::dom_busy),
                         None => self.snapshot(child_id).is_ok_and(|dom| crate::delegation::sessions::dom_busy(&dom)),
@@ -300,8 +297,6 @@ impl Application {
         }
         drop(catalog);
 
-        // A valid fork header doesn't prove its body is readable. Don't keep
-        // members that were only connected through an unreadable journal.
         if infos.len() != family.len() {
             let links = infos.iter().map(|info| (info.id.as_str(), (info.parent.as_deref(), info.forked_at))).collect();
             let (connected, _) = collect_family_ids(&links, id);

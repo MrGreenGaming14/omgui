@@ -24,7 +24,7 @@ async fn explicit_reads_leave_only_unclaimed_results_for_automatic_delivery() {
         };
         let first = launch("first");
         let middle = launch("middle");
-        let last = launch("last"); // No open child: only the durable job and pending delivery remain.
+        let last = launch("last");
         let _ = wake_result(runtime, "parent", "first", &first);
         let wrong = runtime.state.interop.idle["first"].job;
         runtime.state.interop.idle.get_mut("middle").unwrap().job = wrong;

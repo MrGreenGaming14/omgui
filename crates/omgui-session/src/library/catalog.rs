@@ -12,7 +12,6 @@ use std::sync::{Arc, MutexGuard, Weak};
 pub struct ProjectMember {
     pub id: String,
     pub root: NodeId,
-    // Preserve the stored spelling for rename rollback.
     pub project: String,
     pub cwd: Option<String>,
     pub created: i64,
@@ -43,7 +42,6 @@ impl Metadata {
     }
 
     fn of(id: &str, dom: &Dom) -> Self {
-        // A copied journal under a different directory is not another session.
         let Some(root) = dom.root().filter(|root| root.str_attr(attr::ID) == Some(id)) else {
             return Self { member: None, native: None };
         };
@@ -74,7 +72,6 @@ pub struct SessionRow {
 #[derive(Default)]
 pub struct CatalogEntry {
     pub lineage: Option<SessionLineage>,
-    // Outer None means only lineage is known; inner None means no session root.
     pub row: Option<Option<SessionRow>>,
     pub turns: Option<Vec<TreeTurn>>,
     title: TitleSource,
@@ -98,8 +95,6 @@ impl CatalogEntry {
         }));
     }
 
-    // Reconstruct cold histories once for both consumers. Recheck membership
-    // on a selected snapshot miss: replacement can race enumeration.
     fn load(&mut self, library: &Library, id: &str, at: JournalFingerprint, project: Option<&str>) -> Result<Option<Arc<Dom>>> {
         if let Some(meta) = &self.metadata {
             if !meta.selected(project) { return Ok(None); }
@@ -132,16 +127,12 @@ impl Catalog {
     pub fn entry(&mut self, id: &str) -> &mut CatalogEntry {
         if let Some((_, _, value)) = self.live.get_mut(id) { return value; }
         let i = self.saved.binary_search_by(|(key, ..)| key.as_str().cmp(id)).unwrap_or_else(|i| {
-            // A requested session can appear between enumeration and direct
-            // load. Its unstamped projection cannot survive the next refresh.
             self.saved.insert(i, (id.to_owned(), None, CatalogEntry::default()));
             i
         });
         &mut self.saved[i].2
     }
 
-    /// Present live writers first (including closing ones), then saved
-    /// journals in ID order. Live callbacks run under the writer lock.
     fn refresh(&mut self, library: &Library, mut visit: impl FnMut(&str, &mut CatalogEntry, CatalogSource<'_>) -> Result<()>) -> Result<()> {
         let mut refresh = |id: &str, entry: &mut CatalogEntry, source: CatalogSource<'_>| {
             if let Err(error) = visit(id, entry, source) {
@@ -165,7 +156,6 @@ impl Catalog {
                 refresh(id, &mut entry.2, CatalogSource::Live(dom, &journal));
             });
         }
-        // Keep saved IDs in order across scans; only additions require sorting.
         let saved = &mut self.saved;
         saved.retain_mut(|(id, at, value)| {
             let Some(current) = disk.remove(id) else { return false };
@@ -235,8 +225,6 @@ impl Library {
         Ok(members)
     }
 
-    /// Extract small projections from the same revision as membership. For
-    /// live sessions the writer is locked: don't block or reenter the library.
     pub fn visit_project(&self, project: &str, mut visit: impl FnMut(&Arc<ProjectMember>, &Dom)) -> Result<()> {
         self.visit_catalog(Some(project), |_, meta, dom| {
             if let (Some(member), Some(dom)) = (&meta.member, dom) { visit(member, dom); }

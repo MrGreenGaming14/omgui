@@ -36,7 +36,6 @@ export interface SessionRow {
   updated: number;
 }
 
-/** A contiguous range of visible appends relative to one live snapshot. */
 export interface TranscriptDelta {
   session: string;
   stream: string;
@@ -56,8 +55,6 @@ export interface SessionChanges {
 }
 
 const noStateChanges: readonly string[] = [];
-// Native replay suppresses every delta for a session if the batch also
-// contains a structural edit. Only those proven text-only IDs can be skipped.
 export function sessionStateIds({changed, deltas}: Pick<SessionChanges, 'changed' | 'deltas'>) {
   if (!deltas?.length) return changed;
   if (changed.length === 1) return noStateChanges;
@@ -73,11 +70,8 @@ export interface PendingDecision {
   options: { value: string; label: string }[];
   multi: boolean;
   fields: string | null;
-  /** The exact file a file-tool approval names, when its call is uniquely linked. */
   target: string | null;
-  /** What "Allow for this session" would remember: `file`, `target`, `directory: <label>` or `tool`. */
   sessionScope: string | null;
-  /** `cancelled` cards are shown settled and reason-only; they cannot be answered. */
   status: 'waiting' | 'cancelled';
   reason: string | null;
 }
@@ -204,12 +198,9 @@ export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {stat
 export type {WebAccessApi, WebState} from './webAccess';
 
 export interface OmguiApi extends FeatureApi {
-  /** Only exposed by the desktop app. */
   readonly webAccess?: WebAccessApi;
-  /** Only exposed when running from a source checkout. */
   readonly fastRefresh?: {enabled: boolean; toggle(): Promise<void>};
   listSessions(): Promise<SessionRow[]>;
-  /** A null update means the feed is temporarily unavailable. */
   watchSessionChanges(listener: (changes: SessionChanges | null) => void): () => void;
   listSessionPins(): Promise<string[]>;
   setSessionPinned(id: string, pinned: boolean): Promise<void>;

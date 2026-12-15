@@ -1,4 +1,3 @@
-//! Electron transport for the shared theme service.
 use napi::{Error, Result};
 use napi_derive::napi;
 use omgui_theme::api::{ThemeCommand, ThemeService};
@@ -22,7 +21,6 @@ pub(crate) async fn theme_edit(data_dir: String, json: String) -> Result<()> {
     if json.len() > EDIT_BYTES { return Err(Error::from_reason("Theme edit request is too large")); }
     let command: ThemeCommand = serde_json::from_str(&json).map_err(|e| operation_error("Read theme edit", e))?;
     let lease = Lease::acquire(data_dir).await?;
-    // Share the profile transaction with user-tile writes and the config lock with preferences.
     lease.user_tiles(move |lease, _| preferences::with_config_edit(|| {
         ThemeService::new(lease.data_dir()).edit(lease.theme_system_dark(), command)
             .map_err(|e| Error::from_reason(e.to_string()))

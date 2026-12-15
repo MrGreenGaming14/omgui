@@ -1,5 +1,3 @@
-// Package sshtest provides a loopback SSH and agent fixture for integration tests.
-// It is linked only into test-tagged daemon builds.
 package sshtest
 
 import (
@@ -46,10 +44,9 @@ func Run(root, public string, inPlace bool) error {
 	return err
 }
 
-// Fixture is a running loopback SSH and agent fixture.
 type Fixture struct {
-	Addr  *net.TCPAddr // TCP address of the SSH server.
-	Agent string       // Platform-specific ssh-agent socket name.
+	Addr  *net.TCPAddr
+	Agent string
 
 	ln      net.Listener
 	agent   net.Listener
@@ -57,8 +54,6 @@ type Fixture struct {
 	hostPub ssh.PublicKey
 }
 
-// Close stops the fixture, closing its listeners. Closing a unix listener
-// unlinks its socket file.
 func (fx *Fixture) Close() {
 	_ = fx.ln.Close()
 	if fx.agent != nil {
@@ -66,11 +61,6 @@ func (fx *Fixture) Close() {
 	}
 }
 
-// Start runs a loopback SSH, SFTP, and agent server rooted at root. If public
-// is empty, a fresh client key is minted and exposed on a platform agent
-// socket; otherwise public is an ssh authorized_keys line accepted for login.
-// hostSigner provides the host key, or nil to mint a fresh one. Close the
-// returned fixture when done.
 func Start(root, public string, inPlace bool, hostSigner ssh.Signer) (*Fixture, error) {
 	if hostSigner == nil {
 		_, hostKey, err := ed25519.GenerateKey(rand.Reader)

@@ -17,7 +17,6 @@ use tokio::sync::Mutex;
 use crate::operation_error;
 use crate::runtime::{Lease, blocking, exclusive};
 
-// Keep authenticated desktop updates separate from older launchers' pending swaps and staged payloads.
 const STORE: &str = "electron-updates";
 const BUILD: &str = env!("CARGO_PKG_VERSION");
 
@@ -220,7 +219,6 @@ async fn snapshot(updater: Updater, channel: UpdateChannel, interval: u64, warni
 }
 
 async fn discover(updater: &Updater) {
-    // Checking feeds and probing installed versions must never stage or apply an update.
     updater.detect().await;
     updater.check_all().await;
 }
@@ -237,7 +235,6 @@ pub(crate) async fn updates_check(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let slot = lease.updates();
     let data = lease.data_dir().to_owned();
-    // Do not make normal app shutdown wait for external feeds to respond.
     drop(lease);
     let _operation = slot.operation.lock().await;
     let (updater, channel, interval, warnings) = slot.updater(&data).await?;
@@ -309,8 +306,6 @@ pub(crate) async fn updates_restore_app(data_dir: String, expected: String) -> R
         return Err(Error::from_reason("Desktop restore is available only on Windows and Linux x64."));
     }
     let expected = expected_version(&expected)?;
-    // Exclude new starts and resumes throughout verification and activation, not just
-    // while taking the initial snapshot. An idle binding can still accept a turn.
     exclusive(data_dir, move |data, app, slot| async move {
         if app.as_ref().is_some_and(|app| !app.bindings().is_empty()) {
             return Err(Error::from_reason("Close active sessions or restart the desktop before restoring a previous version."));
@@ -340,7 +335,6 @@ pub(crate) async fn updates_app_handoff(data_dir: String) -> Result<Option<Strin
 }
 
 fn executable_path(exe: PathBuf) -> Result<String> {
-    // On Windows canonicalize returns a verbatim path, which Electron can launch.
     exe.into_os_string().into_string().map_err(|_| Error::from_reason("The update executable path is not valid Unicode."))
 }
 
@@ -350,8 +344,6 @@ pub(crate) async fn updates_install(data_dir: String, id: String, expected: Stri
         return Err(Error::new(Status::InvalidArg, "Desktop updates require the desktop restart flow."));
     }
     exclusive(data_dir, move |data, app, slot| async move {
-        // An existing binding may still need its executable or launch delegated work. The
-        // workspace write lease also excludes concurrent foreground starts and resumes.
         if app.as_ref().is_some_and(|app| !app.bindings().is_empty()) {
             return Err(Error::from_reason("Close active sessions or restart the desktop before installing a harness update."));
         }
@@ -395,8 +387,6 @@ async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
 ) -> omgui_util::error::Result<T> {
     let require_managed = managed.is_some();
     if require_managed {
-        // No fallback to either a caller override or the system program once an
-        // active managed installation was identified for this launch.
         config.executable = None;
     }
     launch_session(managed, config, |config| async move {
@@ -413,7 +403,6 @@ async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
 
 async fn contribute_tools(lease: &Lease, app: &Application, harness: &str, config: &mut SessionConfig) -> Option<crate::tools::SessionToolsLaunch> {
     if config.delegated_access.is_some() || app.binding(&config.session_id).is_some() { return None; }
-    // Surfaces contribute first so the project filter covers their host tools too.
     let session = config.session_id.clone();
     let manager = lease.tools().mcp_manager(lease.data_dir()).await.ok();
     crate::surfaces::contribute_config(app, lease.data_dir(), harness, &session, config, manager).await;
@@ -448,7 +437,6 @@ pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Re
     }).await?;
     let managed = match target.as_ref() {
         Some((harness, _, _)) => installation(lease, harness).await?,
-        // Resume reports the actual missing/invalid journal error.
         None => None,
     };
     launch(managed, config, |mut config| async move {

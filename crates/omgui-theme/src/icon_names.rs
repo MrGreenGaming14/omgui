@@ -1,4 +1,3 @@
-/// Defines the icon names common to both renderers and their optional asset aliases.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! theme_icons {

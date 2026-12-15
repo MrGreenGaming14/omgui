@@ -5,24 +5,18 @@ from pathlib import Path
 
 from ci_integrations import build_dependencies
 
-
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'desktop/native'
 ADDON = 'crates/omgui-app-node/src/'
 FILES = 'crates/omgui-project-files/src/'
-# No Electron runner compiles the macOS file backend or its helper yet (#630).
 MACOS_ONLY = {FILES + 'macos.rs', FILES + 'helper.rs', FILES + 'sandbox.rs', FILES + 'bin/omgui-files.rs'}
 JOURNALS = 'crates/omgui-bus/tests/fixtures/journal/'
 CODEX = ('desktop/smoke-codex.mjs', 'desktop/image-smoke.mjs', 'desktop/chat-smoke-fixture.mjs')
 
-# Whole files with no normally enabled Windows cases. The second usage test
-# requires OMGUI_TEST_OMP, which neither Electron runner sets.
 LINUX_ONLY = {'domain-screens.test.mjs', 'local-image.test.mjs',
               'project-root.test.mjs', 'usage.test.mjs', 'voice.test.mjs'}
 PLATFORMS = ('linux', 'windows')
 
-# Only narrow reviewed leaf bindings and runtime inputs. Shared code (notably
-# lib.rs, runtime, preferences and session handling) falls through to full.
 INPUTS = {
     'test.mjs': (*CODEX, JOURNALS, ADDON + 'chrome.rs', ADDON + 'chrome/'),
     'domain-screens.test.mjs': (ADDON + 'domain_screens.rs',),
@@ -49,7 +43,6 @@ INPUTS = {
     'voice.test.mjs': (ADDON + 'voice.rs',),
 }
 
-
 def registration_error():
     actual = {file.name for file in NATIVE.glob('*.test.mjs')}
     if (NATIVE / 'test.mjs').is_file():
@@ -66,13 +59,11 @@ def registration_error():
                     or not (source.is_dir() if path.endswith('/') else source.is_file())):
                 return f'{name}: invalid native input {path!r}'
 
-
 def readers(path):
     for name, inputs in INPUTS.items():
         if path == 'desktop/native/' + name or any(
                 path == p or (p.endswith('/') and path.startswith(p)) for p in inputs):
             yield name
-
 
 def required(path):
     return (path.startswith(('desktop/', 'crates/omgui-app-node/', 'crates/omgui-theme/', JOURNALS,
@@ -82,7 +73,6 @@ def required(path):
                         'scripts/ci_integrations.py', 'scripts/ci-scope.py', '.gitattributes',
                         'scripts/test_ci_integrations.py', '.github/workflows/release.yml', '.github/workflows/ci.yml'}
             or any(readers(path)))
-
 
 def dependency_reason(paths, metadata):
     """Follow normal and build dependencies, including optional and non-host targets."""
@@ -102,7 +92,6 @@ def dependency_reason(paths, metadata):
             return f'Unowned Cargo input: {path}'
         if owner in chains and source.relative_to(owner).parts[0] not in ('tests', 'fixtures'):
             return f'{path}: {chains[owner]}'
-
 
 @dataclass
 class NativePlan:
@@ -124,7 +113,6 @@ class NativePlan:
         if any(name in tests for tests in self.selected.values()):
             return 'Skip', 'Changed binding is for the other platform'
         return 'Skip', 'No changed dependency or input'
-
 
 def select(paths, metadata, event, ref, mode):
     """A missing plan means no Electron job; an empty plan means UI checks only."""
@@ -164,7 +152,6 @@ def select(paths, metadata, event, ref, mode):
         elif required(path):
             return NativePlan(f'Shared or unclassified input: {path}')
     return plan
-
 
 if __name__ == '__main__':
     if error := registration_error():

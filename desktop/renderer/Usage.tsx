@@ -54,8 +54,6 @@ function refresh(mode: UsageMode, force = false) {
       result = {generatedAt: null, providers: [], showSummary: snapshot[mode].current?.showSummary ?? true, reportError: 'Could not read usage.'};
     }
     const previous = snapshot[mode];
-    // A failed omp report can still carry providers read independently (Antigravity): keep the
-    // last good report and refresh just those providers in it.
     const fresh = result.reportError ? result.providers : [];
     const lastGood = !result.reportError ? result : fresh.length === 0 ? previous.lastGood : {
       ...(previous.lastGood ?? result), reportError: null,
@@ -293,16 +291,11 @@ export function UsagePanel({selection, session = null, revision = 0}: {selection
   const updated = !failed && report?.generatedAt != null ? `Updated ${updatedTime.format(report.generatedAt)}` : '';
   const source = fallback ?? report;
   const selected = selection && selectedAccount(selection, source);
-  // A historical row need not be identifiable in live inventory. Preserve the
-  // clicked reading as recorded rather than treating a different row as current.
   const unmatched = selection && !selected;
   const selectionView = unmatched ? 'snapshot' : fallback ? 'recorded' : 'current';
   useEffect(() => {
     if (!selection) return;
-    // Wait for the containing Astryx dialog to finish opening before focusing.
     const frame = requestAnimationFrame(() => {
-      // Switching to fresh readings can replace a focused heading. Restore it
-      // only if focus was lost, not after the user moved on to another control.
       if (didFocus.current && document.activeElement !== document.body) return;
       const heading = panel.current?.querySelector<HTMLElement>('.usage-account[aria-current] h3');
       heading?.focus({preventScroll: true});

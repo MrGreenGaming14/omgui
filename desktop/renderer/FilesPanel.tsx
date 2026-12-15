@@ -10,7 +10,6 @@ const listStyle: CSSProperties = {margin: 0, listStyle: 'none'};
 const nestedListStyle: CSSProperties = {
   ...listStyle, marginInlineStart: 'var(--spacing-2)', borderInlineStart: 'thin solid var(--color-border)',
 };
-// Each wrapper may shrink below its longest name, so a row ends in an ellipsis instead of widening the panel.
 const fillStyle: CSSProperties = {minInlineSize: 0};
 const nameButtonStyle: CSSProperties = {maxInlineSize: '100%'};
 const previewStyle: CSSProperties = {

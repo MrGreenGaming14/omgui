@@ -3,14 +3,12 @@ import {parseSessionId} from './sessionId';
 import {requestsFor} from './request';
 import {int, isPlainRecord, plainText} from './validation';
 
-/** How long the tile waits on the host for a change before asking again. */
 export const SURFACES_WAIT_MS = 25_000;
 export const SURFACE_FRAME_WAIT_MS = 10_000;
 export const MAX_SURFACES_WAIT_MS = 30_000;
 const MAX_URI = 512;
 const MAX_URL = 8_192;
 const MAX_PATH = 4_096;
-/** The host scales previews to this edge; the PNG header is checked against it. */
 export const SURFACE_PREVIEW_MAX_EDGE = 640;
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
 const MAX_ADDRESS = 255;
@@ -27,7 +25,6 @@ const MAX_REVISION = 32;
 const MIN_PAGE_SCALE = 0.05;
 const MAX_PAGE_SCALE = 8;
 
-/** Files the Open file dialog offers: the document formats the hub renders, and HTML for the browser. */
 export const SURFACE_DOCUMENT_EXTENSIONS = ['pdf', 'xlsx', 'xlsm', 'docx', 'pptx', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] as const;
 export const SURFACE_HTML_EXTENSIONS = ['html', 'htm', 'xhtml'] as const;
 
@@ -41,9 +38,7 @@ export interface SurfaceEntry {
   mode: SurfaceMode;
   width: number;
   height: number;
-  /** Open to every session rather than owned by the one shown. */
   shared: boolean;
-  /** Bumps when the file behind a document or page changed and was reloaded. */
   version: number;
   problem: string | null;
 }
@@ -97,17 +92,14 @@ export interface SurfaceDocument {
   pages: SurfacePage[];
 }
 
-/** A small picture of a file or surface: `width` and `height` are the original size, `pages` is 0 for pixels. */
 export interface SurfacePreview {
   data: Uint8Array;
   width: number;
   height: number;
   pages: number;
-  /** Set only when the target is an already open surface. */
   uri: string | null;
 }
 
-/** A file value is a path already decoded once: relative to the session or absolute. */
 export type SurfacePreviewTarget = {kind: 'file' | 'surface' | 'url'; value: string};
 
 export interface SurfaceModifiers {
@@ -130,11 +122,8 @@ export type SurfaceInput =
 export interface SurfacesApi {
   surfacesSnapshot(sessionId: string | null, revision: string | null, waitMs: number): Promise<SurfacesSnapshot | null>;
   surfacesOpenUrl(sessionId: string | null, url: string): Promise<SurfaceEntry>;
-  /** Asks for a file in the host's open dialog; null when the user cancels. */
   surfacesOpenFile(sessionId: string | null): Promise<SurfaceEntry | null>;
-  /** Reads only: a thumbnail of a session file or an open surface, or null when there is none. */
   surfacesPreview(sessionId: string, target: SurfacePreviewTarget): Promise<SurfacePreview | null>;
-  /** Opens a file the session produced; the host checks ownership of the path. */
   surfacesOpenSessionFile(sessionId: string, path: string): Promise<SurfaceEntry>;
   surfacesConnect(sessionId: string | null, address: string, password: string): Promise<SurfaceEntry>;
   surfacesOpenAvailable(sessionId: string | null, uri: string): Promise<SurfaceEntry>;
@@ -145,7 +134,6 @@ export interface SurfacesApi {
   surfacesInput(sessionId: string | null, uri: string, input: SurfaceInput): Promise<void>;
   surfacesDocument(sessionId: string | null, uri: string): Promise<SurfaceDocument>;
   surfacesPage(sessionId: string | null, uri: string, version: number, page: number, scale: number): Promise<Uint8Array>;
-  /** Opens a document's web link in the user's browser; the host looks the address up itself. */
   surfacesOpenLink(sessionId: string | null, uri: string, version: number, page: number, link: number): Promise<void>;
 }
 
@@ -170,7 +158,6 @@ export function parseSurfaceUri(value: unknown): string {
   return uri;
 }
 
-/** What the user typed for a page: the native host normalizes it, and only web pages pass there. */
 export function parseSurfaceUrl(value: unknown): string {
   const url = plainText(value, MAX_URL, 'page address').trim();
   if (!url) throw new TypeError('Enter a page address');
@@ -181,7 +168,6 @@ export function parseSurfaceUrl(value: unknown): string {
   return url;
 }
 
-/** A session-relative or absolute path as the transcript shows it. The host decides which paths the session owns. */
 export function parseSurfaceSessionPath(value: unknown): string {
   const path = plainText(value, MAX_PATH, 'file path');
   if (!path || path.trim() !== path) throw new TypeError('Invalid file path');
@@ -298,7 +284,6 @@ export function parseSurfaceInput(value: unknown): SurfaceInput {
   }
 }
 
-/** A PNG's IHDR chunk is the first one; its size fields sit at bytes 16 to 23. */
 function pngEdges(data: Uint8Array): [number, number] | null {
   if (data.length < 24 || data[12] !== 0x49 || data[13] !== 0x48 || data[14] !== 0x44 || data[15] !== 0x52) return null;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -392,7 +377,6 @@ export function parseSurfaceEntry(json: string): SurfaceEntry {
   return parseEntryValue(JSON.parse(json));
 }
 
-/** The host's answer to a snapshot request: null when nothing changed while it waited. */
 export function parseSurfacesSnapshot(json: string | null | undefined): SurfacesSnapshot | null {
   if (json === null || json === undefined) return null;
   const value: unknown = JSON.parse(json);

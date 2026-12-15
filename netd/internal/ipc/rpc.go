@@ -1,30 +1,3 @@
-// Package ipc implements the authenticated local-transport layer between the
-// omgui UI and the omgui-netd companion daemon (implementation plan Phase 1).
-//
-// It provides two channel kinds over a single listener:
-//
-//   - a control channel: one authenticated connection carrying bidirectional,
-//     length-prefixed JSON RPC frames (requests, responses, notifications);
-//   - data sockets: raw byte streams authenticated with single-use, short-lived
-//     tokens issued by the Tokens registry.
-//
-// # Wire protocol
-//
-// Every accepted connection starts with a one-byte mode: 1 selects control and
-// must be followed by the 32-byte launch secret; 2 selects data and must be
-// followed by a 16-byte token. The server replies with exactly one byte 0x01
-// on success, after which plain traffic flows; any other outcome closes the
-// connection without a 0x01.
-//
-// Control frames are JSON, prefixed by a 4-byte big-endian length. Frame
-// payloads are capped at MaxFrameSize (16 MiB). Requests carry an id and a
-// method; responses carry the same id plus either result or error; one-way
-// notifications carry an event name. Each side numbers its own outgoing
-// requests with an independent uint64 sequence.
-//
-// Peer is symmetric: both ends can install handlers, make calls, and send
-// notifications. Writes are serialized through a single lock so frames leave
-// the process in submission order and never interleave.
 package ipc
 
 import (
@@ -40,24 +13,16 @@ import (
 	"time"
 )
 
-// MaxFrameSize is the maximum size, in bytes, of a single control frame
-// payload (the JSON body, excluding the 4-byte length prefix).
-const MaxFrameSize = 16 << 20 // 16 MiB
+const MaxFrameSize = 16 << 20
 
-// authDeadline bounds the handshake on each side so a stalled or hostile peer
-// cannot pin a connection open forever.
 const authDeadline = 5 * time.Second
 
-// Wire modes and the success acknowledgement byte.
 const (
 	authControl byte = 1
 	authData    byte = 2
 	ackByte     byte = 0x01
 )
 
-// RPCError is the wire representation of a failed RPC invocation. Code uses
-// PascalCase Errc strings (see the Errc* constants); anything else is mapped
-// to ErrcInternal.
 type RPCError struct {
 	Code string `json:"code"`
 	Msg  string `json:"msg"`
@@ -67,7 +32,6 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("rpc error: code=%s msg=%q", e.Code, e.Msg)
 }
 
-// Standard RPC error codes.
 const (
 	ErrcInternal         = "Internal"
 	ErrcPermissionDenied = "PermissionDenied"
@@ -75,7 +39,6 @@ const (
 	ErrcInvalidParams    = "InvalidParams"
 )
 
-// rpcError converts err into a *RPCError, mapping generic errors to ErrcInternal.
 func rpcError(err error) *RPCError {
 	if err == nil {
 		return nil
@@ -86,7 +49,6 @@ func rpcError(err error) *RPCError {
 	return &RPCError{Code: ErrcInternal, Msg: err.Error()}
 }
 
-// frame is a single wire message.
 type frame struct {
 	ID     uint64          `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
@@ -116,7 +78,6 @@ func (f *frame) kind() frameKind {
 	}
 }
 
-// writeFrame encodes v as a length-prefixed JSON frame.
 func writeFrame(w io.Writer, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -134,7 +95,6 @@ func writeFrame(w io.Writer, v any) error {
 	return err
 }
 
-// readFrame reads one length-prefixed JSON frame.
 func readFrame(r io.Reader) (frame, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -155,24 +115,15 @@ func readFrame(r io.Reader) (frame, error) {
 	return f, nil
 }
 
-// HandlerFunc handles one RPC request. A returned *RPCError is delivered as
-// is; any other error is reported with code ErrcInternal.
 type HandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
 
-// Peer is one end of a control channel. It is used both by the server (after
-// successful authentication) and by clients (via DialControl / NewPeer).
-//
-// RPC traffic only flows while its Run method is executing; handlers installed
-// through Handle are dispatched by the Run reader loop.
 type Peer struct {
 	conn net.Conn
 
-	// wmu serializes frames onto the wire, preserving submission order (FIFO)
-	// and preventing frame interleaving between concurrent writers.
 	wmu sync.Mutex
 
 	seqMu sync.Mutex
-	seq   uint64 // outgoing request id; independent per direction
+	seq   uint64
 
 	pmu     sync.Mutex
 	pending map[uint64]chan frame
@@ -189,8 +140,6 @@ type Peer struct {
 	runOnce   sync.Once
 }
 
-// NewPeer wraps conn in a Peer. The caller must run Run to process RPC
-// traffic. This is the constructor used for testing and client connections.
 func NewPeer(conn net.Conn) *Peer {
 	base, cancel := context.WithCancel(context.Background())
 	return &Peer{
@@ -203,19 +152,12 @@ func NewPeer(conn net.Conn) *Peer {
 	}
 }
 
-// Handle registers a handler for method. A later Handle for the same method
-// replaces the earlier one. Handlers run concurrently, each in its own
-// goroutine; they may call Call and Notify on the same peer.
 func (p *Peer) Handle(method string, h HandlerFunc) {
 	p.hmu.Lock()
 	defer p.hmu.Unlock()
 	p.handlers[method] = h
 }
 
-// Call invokes method with params and blocks until the response arrives, ctx
-// is canceled, or the peer closes. On an RPC error, it returns a *RPCError.
-// If result is non-nil and the response carries a body, it is decoded into
-// result (which must be a pointer).
 func (p *Peer) Call(ctx context.Context, method string, params any, result any) error {
 	b, err := json.Marshal(params)
 	if err != nil {
@@ -267,8 +209,6 @@ func (p *Peer) Call(ctx context.Context, method string, params any, result any) 
 	}
 }
 
-// Notify sends a one-way notification to the peer. It never blocks on the
-// peer's response to anything.
 func (p *Peer) Notify(event string, data any) error {
 	b, err := json.Marshal(data)
 	if err != nil {
@@ -280,22 +220,15 @@ func (p *Peer) Notify(event string, data any) error {
 	return p.write(&frame{Event: event, Data: b})
 }
 
-// Done is closed when the peer has shut down, for any reason.
 func (p *Peer) Done() <-chan struct{} {
 	return p.doneCh
 }
 
-// Close shuts the peer down, closing the connection and waking all pending
-// calls. It is safe to call multiple times and from any goroutine.
 func (p *Peer) Close() error {
 	p.terminate(nil)
 	return nil
 }
 
-// Run starts processing RPC traffic on the peer and blocks until the peer
-// shuts down (Close, a read/write failure, or ctx cancellation). It returns
-// the error that ended the session: nil for a clean shutdown, otherwise the
-// underlying transport/reason error.
 func (p *Peer) Run(ctx context.Context) error {
 	p.runOnce.Do(func() {
 		go p.readLoop()
@@ -305,8 +238,6 @@ func (p *Peer) Run(ctx context.Context) error {
 	return p.readErr
 }
 
-// write serializes a frame onto the wire. The lock makes concurrent writes
-// atomic and preserves FIFO order.
 func (p *Peer) write(f *frame) error {
 	p.wmu.Lock()
 	defer p.wmu.Unlock()
@@ -343,10 +274,9 @@ func (p *Peer) readLoop() {
 				case <-p.doneCh:
 				}
 			}
-			// Responses for unknown ids are dropped.
+
 		case frameNotify:
-			// No consumer hooks exist in this layer; notifications are
-			// acknowledged implicitly by being well-formed.
+
 		}
 	}
 }
@@ -382,8 +312,6 @@ func (p *Peer) watchContext(ctx context.Context) {
 	}
 }
 
-// terminate is the single shutdown path: it fires exactly once, records the
-// ending error, and wakes every waiter.
 func (p *Peer) terminate(err error) {
 	p.closeOnce.Do(func() {
 		if err == nil {
@@ -396,15 +324,6 @@ func (p *Peer) terminate(err error) {
 	})
 }
 
-// Serve accepts connections on ln until the single control session ends or ctx
-// is canceled. Each accepted connection is authenticated before any traffic
-// flows (see the package docs). Exactly one control session may be active at a
-// time; further control connections are closed even with a correct secret.
-//
-// onControl is called synchronously with the authenticated control Peer before
-// the peer begins processing, so handlers installed there are guaranteed to be
-// in place for every request. Serve stays alive only for that control session:
-// when it ends (or ctx is canceled) Serve returns and closes ln.
 func Serve(ctx context.Context, ln net.Listener, secret [32]byte, onControl func(*Peer), tokens *Tokens) error {
 	if onControl == nil {
 		onControl = func(*Peer) {}
@@ -435,9 +354,7 @@ type server struct {
 }
 
 func (s *server) run() error {
-	// Shutdown must interrupt an idle Accept even before any control auth:
-	// closing the listener is the only way to wake a blocked Accept, so watch
-	// the terminal conditions here.
+
 	go func() {
 		select {
 		case <-s.ctx.Done():
@@ -503,8 +420,7 @@ func (s *server) serveConn(conn net.Conn) {
 		s.releaseCtrl()
 		s.ctrlOnce.Do(func() {
 			close(s.ctrlDone)
-			// Unblock the accept loop: Serve's life is tied to the control
-			// session, and closing the listener is how it notices the end.
+
 			s.ln.Close()
 		})
 	case authData:
@@ -524,9 +440,6 @@ func (s *server) releaseCtrl() {
 	s.ctrlMu.Unlock()
 }
 
-// readAuthHeader reads the mode byte followed by exactly the 32-byte secret or
-// 16-byte token, never more, so the following data is not swallowed. The read
-// is bounded by authDeadline.
 func readAuthHeader(conn net.Conn) ([]byte, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(authDeadline)); err != nil {
 		return nil, err
@@ -555,7 +468,6 @@ func readAuthHeader(conn net.Conn) ([]byte, error) {
 	return head, nil
 }
 
-// ack writes the single success byte, bounded by authDeadline.
 func ack(conn net.Conn) error {
 	if err := conn.SetWriteDeadline(time.Now().Add(authDeadline)); err != nil {
 		return err
@@ -565,8 +477,6 @@ func ack(conn net.Conn) error {
 	return err
 }
 
-// DialControl authenticates conn as the control channel using secret and
-// returns a Peer ready for Run. Any failure closes conn.
 func DialControl(conn net.Conn, secret [32]byte) (*Peer, error) {
 	p, err := dialAuth(conn, authControl, secret[:])
 	if err != nil {
@@ -575,8 +485,6 @@ func DialControl(conn net.Conn, secret [32]byte) (*Peer, error) {
 	return p, nil
 }
 
-// DialData authenticates conn as a data stream identified by token. Any
-// failure closes conn.
 func DialData(conn net.Conn, token [16]byte) error {
 	_, err := dialAuth(conn, authData, token[:])
 	return err

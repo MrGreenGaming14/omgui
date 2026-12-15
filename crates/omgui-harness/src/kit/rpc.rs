@@ -16,7 +16,6 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
-/// How long a harness gets to finish its startup sequence.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, thiserror::Error)]
@@ -97,7 +96,6 @@ fn exit_reason(status: Option<&ExitStatus>, stream_failure: Option<&str>, cause:
     text
 }
 
-/// A startup failure names the stage and keeps codes, statuses and versions, never the child's output.
 pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
     let detail = match &error {
         RpcError::NotFound(_) => "the executable was not found".to_owned(),
@@ -157,7 +155,6 @@ impl Framing for &'static dyn Framing {
 
 #[async_trait]
 pub trait Inbound: Send + Sync + 'static {
-    /// Reject a request at receipt rather than letting its task run after admission changes.
     fn reject_request(&self, _method: &str) -> Option<RpcError> { None }
 
     async fn on_request(&self, method: &str, _params: Json) -> Result<Json> {
@@ -233,7 +230,6 @@ impl ExitState {
 #[derive(Default)]
 struct State {
     pending: HashMap<String, Option<oneshot::Sender<Result<Json>>>>,
-    // Unlike response correlation, inbound ownership must distinguish wire ID types.
     tasks: HashMap<Json, AbortHandle>,
     exit: ExitState,
 }
@@ -265,7 +261,6 @@ impl<F: Framing> Core<F> {
     }
 
     fn enqueue(&self, line: Vec<u8>, on_closed: impl FnOnce() -> Result<()>) -> Result<()> {
-        // Resolving a failed send can lock state. Drop the output guard first.
         let sent = self.out.locked().as_ref().is_some_and(|out| out.send(line).is_ok());
         if sent { Ok(()) } else { on_closed() }
     }
@@ -290,8 +285,6 @@ impl<F: Framing> Core<F> {
         if send {
             let line = self.encode(&self.framing.request(&id, method, params), true)?;
             self.enqueue(line, || match &self.state.locked().exit {
-                // Status can resolve between registration and enqueue. Keep the
-                // waiter so exit publication supplies the completed diagnostic.
                 ExitState::Draining => Ok(()),
                 exit => Err(exit.error()),
             })?;
@@ -352,7 +345,6 @@ impl<F: Framing> Core<F> {
 
         let mut state = self.state.locked();
         let Entry::Vacant(slot) = state.tasks.entry(id.clone()) else {
-            // Both results would have the same ID. Only the original may answer.
             tracing::warn!(method, "ignoring a duplicate in-flight harness request");
             return;
         };
@@ -366,8 +358,6 @@ impl<F: Framing> Core<F> {
             let result = inbound.on_request(&method, params).await;
             let line = core.encode(&core.framing.response(id.clone(), &method, result), true);
             let sent = {
-                // Cancel may have let this ID be reused during reply construction.
-                // Commit the reply while the slot still belongs to this task.
                 let mut state = core.state.locked();
                 let Entry::Occupied(slot) = state.tasks.entry(id) else { return };
                 if slot.get().id() != tokio::task::id() {
@@ -393,13 +383,10 @@ impl<F: Framing> Core<F> {
             }
             state.tasks.drain().for_each(|(_, task)| task.abort());
         }
-        // Publish the exit before disconnecting the sender so failed writes can report it.
         self.out.locked().take();
     }
 }
 
-// A pending request owns its slot until the waiter returns or is dropped. A response
-// takes only the sender so a completed waiter cannot remove a newly registered slot.
 struct PendingRequest<F: Framing> {
     core: std::sync::Weak<Core<F>>,
     key: String,
@@ -416,7 +403,6 @@ impl<F: Framing> Drop for PendingRequest<F> {
 pub struct StdioRpc<F: Framing> {
     core: Arc<Core<F>>,
     next: AtomicU64,
-    // The only receiver belongs to the transport until it publishes the exit.
     kill: watch::Sender<()>,
 }
 
@@ -437,8 +423,6 @@ async fn finish_transport<F: Framing, C: Future<Output = ExitCause>>(
 ) -> Arc<Exit> {
     let (status, stream_failure, cause) = wait_with_writer(writer, async {
         let outcome = status.await;
-        // Mark the drain before dropping the writer's receiver. New requests
-        // can wait for diagnostics without queuing bytes that will never be sent.
         core.state.locked().exit = ExitState::Draining;
         outcome
     }).await;
@@ -453,8 +437,6 @@ const STREAM_EXIT_GRACE: Duration = Duration::from_millis(150);
 async fn reap_broken_stream(
     child: &mut proc::RpcChild, kill: &mut watch::Receiver<()>, failure: &mut Option<String>,
 ) -> (std::io::Result<ExitStatus>, bool) {
-    // EOF can precede the wait status even on a normal exit. Keep an explicit
-    // shutdown selectable during that grace period, before escalating cleanup.
     let cause = tokio::select! {
         biased;
         _ = kill.changed() => ExitCause::AppShutdown,
@@ -473,7 +455,6 @@ impl<F: Framing> StdioRpc<F> {
         Self::spawn_with_classifier(cmd, framing, inbound, |framing, msg, _| framing.classify(msg), |_| true)
     }
 
-    /// Bind the reply path before the first incoming frame can be dispatched.
     pub(crate) fn spawn_bound<I: Inbound>(cmd: impl Into<omgui_util::workload::Tracked>, framing: F, bind: impl FnOnce(Writer<F>) -> Arc<I>) -> Result<(Self, Arc<I>)> {
         Self::start(cmd, framing, |rpc| {
             let inbound = bind(rpc.writer());
@@ -500,8 +481,6 @@ impl<F: Framing> StdioRpc<F> {
         let writer = async move {
             while let Some(line) = lines.recv().await {
                 if let Err(error) = async { stdin.write_all(&line).await?; stdin.flush().await }.await {
-                    // The receiver is about to disappear. Requests must wait
-                    // for the completed exit diagnostic rather than get Closed.
                     writer_core.state.locked().exit = ExitState::Draining;
                     let _ = stdin_failed.send(format!("writing to the harness input failed ({:?})", error.kind()));
                     return;
@@ -517,7 +496,6 @@ impl<F: Framing> StdioRpc<F> {
                 let stdin_failure = async {
                     match stdin_failure.await {
                         Ok(failure) => failure,
-                        // Dropping the sender after an orderly stdin close isn't a failure.
                         Err(_) => std::future::pending().await,
                     }
                 };
@@ -551,8 +529,6 @@ impl<F: Framing> StdioRpc<F> {
                         (reap_broken_stream(&mut child, &mut kill_rx, &mut failure).await.0, false)
                     }
                 };
-                // Observe the real process exit even if event delivery is
-                // blocked. Give trailing responses a bounded chance to arrive.
                 if drain {
                     tokio::select! {
                         biased;

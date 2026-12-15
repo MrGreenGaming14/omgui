@@ -1,7 +1,3 @@
-//! The Peers tiles: this node's P2P endpoint, discovery, grants, Tailscale, and
-//! the folder or remote session a user opened from another node. The node and
-//! the open screen live in the workspace, so they survive a renderer reload.
-
 use std::path::{Component, Path};
 use std::sync::Arc;
 
@@ -32,7 +28,6 @@ const MAX_NAME: usize = 128;
 const INVALID_KEY: &str = "Invalid public key";
 const OWN_KEY: &str = "This is this node's own key";
 const RELAY_NOTICE: &str = "Self-hosted relays are no longer used; peers connect directly (QUIC, TCP fallback)";
-/// The grant form's resource key for the folder the user picked in a host dialog.
 const CHOSEN_FOLDER: &str = "folder";
 
 #[derive(Default)]
@@ -99,7 +94,6 @@ impl Inner {
         self.next_screen.to_string()
     }
 
-    /// Leave the folder or remote session screen, closing the remote binding.
     fn close_screen(&mut self) {
         if let Screen::Remote(remote) = std::mem::take(&mut self.screen)
             && let Some(app) = &self.application
@@ -130,8 +124,6 @@ impl Inner {
     }
 }
 
-/// A screen operation must name the screen it was rendered from, not whichever
-/// screen the workspace shows now.
 fn require_screen(inner: &Inner, screen: &str) -> Result<()> {
     if screen.is_empty() || screen.len() > 20 || screen.bytes().any(|byte| !byte.is_ascii_digit()) {
         return Err(invalid("Invalid Peers screen"));
@@ -152,8 +144,6 @@ impl Slot {
         inner.started = false;
     }
 
-    /// Start the node once at boot. A failed start is
-    /// reported in the snapshot; Restart tries again.
     async fn ensure_node(&self, lease: &Lease, app: &Application) -> Result<()> {
         let mut inner = self.inner.lock().await;
         if inner.started {
@@ -245,7 +235,6 @@ impl Permission {
         })
     }
 
-    /// The permission the native form selects first for a resource.
     fn initial(resource: &Resource) -> Self {
         match resource {
             Resource::Folder { .. } | Resource::Ssh { .. } | Resource::Surface { .. } => Self::View,
@@ -327,7 +316,6 @@ fn parse_session(session: &str) -> Result<&str> {
     Ok(session)
 }
 
-/// A path inside a shared folder, in the protocol's `/`-separated form.
 fn relative_path(raw: &str) -> Result<String> {
     if raw.is_empty() {
         return Ok(String::new());
@@ -461,12 +449,10 @@ fn summarize_grant(grant: &GrantInfo, resources: &[(Resource, String)], remote: 
     format!("{name}, {permission} · {end}")
 }
 
-/// The opaque key the renderer uses to choose a resource for a grant.
 fn resource_key(resource: &Resource) -> String {
     serde_json::to_string(resource).unwrap_or_default()
 }
 
-/// Grantable resources: the node's own plus configured SSH hosts, like the native panel.
 fn resources(node: &Node, config: &omgui_settings::app::Config) -> Vec<(Resource, String)> {
     let mut out = node.resources();
     for host in config.remote_hosts.keys() {
@@ -662,7 +648,6 @@ async fn reply(lease: &Lease, app: &Application, slot: &Slot) -> Result<String> 
     to_string(&snapshot(lease, app, slot).await?)
 }
 
-/// Load the application and start its peer node if it hasn't started yet.
 async fn loaded(lease: &Lease) -> Result<(Application, Arc<Slot>)> {
     let app = lease.load().await?.clone();
     let slot = Arc::clone(lease.peers());
@@ -680,7 +665,6 @@ fn failed(operation: &'static str) -> impl FnOnce(UtilError) -> Error {
     move |error| operation_error(operation, error)
 }
 
-/// Starts the node on first use, then reports its state.
 #[napi]
 async fn peers_snapshot(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -696,7 +680,6 @@ async fn peers_check_presence(data_dir: String) -> Result<String> {
     reply(&lease, &app, &slot).await
 }
 
-/// Restart the endpoint with the saved network settings.
 #[napi]
 async fn peers_restart_node(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -757,8 +740,6 @@ async fn peers_remove_peer(data_dir: String, key: String) -> Result<String> {
     reply(&lease, &app, &slot).await
 }
 
-/// Issue a grant to a saved peer. The resource must be one this node offers, or
-/// the folder the host's folder dialog returned (`chosen_folder`).
 #[napi]
 async fn peers_issue_grant(data_dir: String, input: String, chosen_folder: Option<String>) -> Result<String> {
     if input.len() > 16 * 1024 {
@@ -812,7 +793,6 @@ async fn peers_revoke_grant(data_dir: String, grant: String) -> Result<String> {
     reply(&lease, &app, &slot).await
 }
 
-/// Returns `{found, snapshot}`.
 #[napi]
 async fn peers_scan_tailnet(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -821,7 +801,6 @@ async fn peers_scan_tailnet(data_dir: String) -> Result<String> {
     to_string(&json!({ "found": found, "snapshot": snapshot(&lease, &app, &slot).await? }))
 }
 
-/// Save a Tailscale change and apply it to the running node, as the native panel does.
 async fn apply_tailscale(lease: &Lease, change: impl FnOnce(&mut TailscaleSettings) + Send + 'static, auth_key: Option<String>, logout: bool) -> Result<String> {
     let (app, slot, node) = with_node(lease).await?;
     let settings = {
@@ -912,7 +891,6 @@ async fn peers_tailscale_logout(data_dir: String) -> Result<String> {
     apply_tailscale(&lease, |_| {}, None, true).await
 }
 
-/// The built-in Tailscale login URL, for the host to open or copy. Never sent to the renderer.
 #[napi]
 async fn peers_tailscale_auth_url(data_dir: String) -> Result<Option<String>> {
     let lease = Lease::acquire(data_dir).await?;
@@ -968,7 +946,6 @@ async fn peers_open_folder(data_dir: String, peer: String, folder: String) -> Re
     reply(&lease, &app, &slot).await
 }
 
-/// The open folder's identity, peer and share, to call the peer without holding the lock.
 async fn open_folder(slot: &Slot, screen: &str) -> Result<(String, String, String, String, bool)> {
     let inner = slot.inner.lock().await;
     require_screen(&inner, screen)?;
@@ -1013,7 +990,6 @@ async fn peers_open_folder_file(data_dir: String, screen: String, path: String) 
     reply(&lease, &app, &slot).await
 }
 
-/// The open file's text, kept out of the polled snapshot.
 #[napi]
 async fn peers_folder_file_text(data_dir: String, screen: String, path: String) -> Result<Option<String>> {
     let lease = Lease::acquire(data_dir).await?;
@@ -1070,7 +1046,6 @@ async fn peers_close_folder_file(data_dir: String, screen: String) -> Result<Str
     reply(&lease, &app, &slot).await
 }
 
-/// Return the Peers screen to the management panel.
 #[napi]
 async fn peers_close_screen(data_dir: String, screen: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -1108,7 +1083,6 @@ async fn remote_binding(lease: &Lease, screen: &str) -> Result<RemoteBinding> {
     Ok(inner.remote()?.binding.clone())
 }
 
-/// The open remote session's replicated transcript, in the local transcript shape.
 #[napi]
 async fn peers_remote_transcript(data_dir: String, screen: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -1147,7 +1121,6 @@ async fn peers_answer_remote_decision(data_dir: String, screen: String, decision
     binding.answer(id, Answer { by: String::new(), ..reply }).await.map_err(failed("Answer the remote session"))
 }
 
-/// Fork a shared session into this node's library. Returns `{sessionId, snapshot}`.
 #[napi]
 async fn peers_fork_remote_session(data_dir: String, peer: String, session: String) -> Result<String> {
     let peer = parse_peer(&peer)?;
@@ -1163,7 +1136,6 @@ mod tests {
     use super::*;
     use crate::runtime::test_host::{install_local, response, with_workspace};
 
-    // Open the actual directory and grant store, but never start netd, discovery or a listener.
     async fn offline_node(dir: &str) {
         let identity = NodeIdentity::generate().unwrap();
         let app = install_local(dir, &identity).await;

@@ -9,7 +9,6 @@ async fn real_omp_rpc_smoke() {
     config.program = std::env::var_os("OMGUI_TEST_OMP").expect("set OMGUI_TEST_OMP").into();
     config.tools = vec!["read".into()];
 
-    // The offline bridge negotiates v2 during startup and gets the roster without a prompt.
     let executor = tokio::time::timeout(Duration::from_secs(90), OmpExecutor::start(&config))
         .await.expect("timed out starting OMP or fetching its tools").unwrap();
     let session = executor.session.lock().await;

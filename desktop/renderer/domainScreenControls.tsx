@@ -11,7 +11,6 @@ export const POLL_MS = 1_500;
 export type PollTarget = RefObject<HTMLElement | null>;
 type DomainLoader<T> = (isCurrent: () => boolean, revision: string | null) => Promise<T | null> | undefined;
 
-/** Read in the background without replacing the focused form or its draft. A hidden workbench tile pauses the poll. */
 export function useDomainResource<T>(load: DomainLoader<T> | null,
   poll?: PollTarget, policy?: RefObject<(() => void) | null> | (() => Promise<string>)) {
   const stamp = typeof policy === 'function' ? policy : undefined;
@@ -22,7 +21,6 @@ export function useDomainResource<T>(load: DomainLoader<T> | null,
   const revision = useRef<string | null>(null);
   const setValue = useCallback((next: T) => {
     generation.current++;
-    // Metadata can skip a poll, but only the captured file revision can authorize an edit.
     if (stamp) {
       revision.current = next && typeof next === 'object' && 'stamp' in next && typeof next.stamp === 'string' ? next.stamp : null;
     } else {
@@ -34,28 +32,23 @@ export function useDomainResource<T>(load: DomainLoader<T> | null,
     if (!load) return;
     let active = true;
     let reading = false;
-    // Only a visible result (including an error) or an accepted Save satisfies this refresh.
     const refreshGeneration = generation.current;
-    // The portal can move between documents even while a request is in flight.
     const visible = () => !poll || poll.current?.ownerDocument.hidden === false;
     const read = async () => {
       if (reading || !visible()) return;
       reading = true;
       const started = generation.current;
-      // A one-shot request belongs to its mounted scope even if it finishes while hidden.
       const isCurrent = () => active && started === generation.current && (!!deferred || visible());
       try {
         if (stamp && started !== refreshGeneration && (revision.current === await stamp() || !isCurrent())) return;
-        // The first read in each scope or explicit refresh needs a full result.
         const request = load(isCurrent, started === refreshGeneration ? null : revision.current);
-        if (!request) return; // Another reader is still busy; leave the current value and error alone.
+        if (!request) return;
         const next = await request;
         if (!isCurrent() || next === null) return;
         setValue(next);
       } catch (cause) {
         if (!isCurrent()) return;
         generation.current++;
-        // After a failed conditional read, require a full reply to clear the error.
         if (!stamp) revision.current = null;
         setState(current => ({load, value: current?.load === load ? current.value : undefined, error: String(cause)}));
       } finally { reading = false; }
@@ -77,8 +70,6 @@ export function useDomainResource<T>(load: DomainLoader<T> | null,
   };
 }
 
-// Only join demand queued before dispatch. A new folder or explicit Refresh
-// must never inherit an already running request, even if it hasn't settled.
 let queuedCatalog: Promise<ModelCatalog> | undefined;
 export function loadCatalog() {
   return queuedCatalog ??= Promise.resolve().then(() => {
@@ -136,7 +127,6 @@ export function ModelSelectors({value, placeholder, onChange}: {
   const id = useId();
   const [catalog, setCatalog] = useState<ModelCatalog>();
   const requested = useRef(false);
-  // Chromium updates a typed query when options arrive, but drops Down on an empty list.
   const openOnArrival = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const input = openOnArrival.current;
@@ -160,7 +150,6 @@ export function ModelSelectors({value, placeholder, onChange}: {
         });
       }}
       onKeyDown={event => {
-        // Enter belongs to the native picker, never to the enclosing form.
         if (event.key === 'Enter') {
           event.preventDefault();
           return;

@@ -50,8 +50,6 @@ async function gate(sample) {
   }
 }
 
-// Fake only the harness endpoint. Production OMP mapping, local journals,
-// session-change feed, native projection, IPC and renderer handle these frames.
 async function serve() {
   if (!process.argv.includes('rpc-ui')) { console.log('omp 19.0.0'); return; }
   assert.equal(process.cwd(), workspace());
@@ -97,7 +95,6 @@ async function serve() {
       emit({type: 'agent_start'});
       emit({type: 'message_start', message: {role: 'user', content: message}});
       if (message === title) {
-        // Stagger actual RPC events so the adapter records overlapping intervals.
         start('inventory', 'find', 'Locate the station files');
         await delay(150);
         start('manifest', 'read', 'Check the manifest');
@@ -129,8 +126,6 @@ async function serve() {
       } else if (message === scaleTitle || message.startsWith(`${scaleTitle}: `)) {
         const last = count === turnCount;
         assistant('Survey records checked.', 4, 2);
-        // Each finished turn has a turn, a model message (no recorded times),
-        // and 98 calls. The last replaces two calls with a task and linked job.
         for (let row = 0; row < (last ? 96 : 98); row++) {
           const call = `survey-${row}`;
           start(call, 'read', `Review plot ${row + 1}`);
@@ -140,8 +135,6 @@ async function serve() {
           start('scale-task', 'task', 'Survey the last station');
           lifecycle('scale-worker', 'scale-task', 'Monitor the last station', 'started');
           progress('scale-worker', 'scale-task', contextStart);
-          // Keep the same job running. Each release changes only recorded job
-          // metadata; the last two are probes while Activity is hidden/closed.
           for (let sample = 1; sample <= sampleCount + 2; sample++) {
             await gate(sample);
             const {used, window} = sampleContext(sample);
@@ -174,7 +167,6 @@ async function serve() {
   }
 }
 
-// Serialized by evaluate/expectPage, so this helper has no captured variables.
 function observe(page, action, id, value) {
   const panel = document.querySelector('[data-session-activity]');
   const viewport = panel?.querySelector('[data-activity-timeline]');
@@ -193,8 +185,6 @@ function observe(page, action, id, value) {
   return page.visible(row);
 }
 
-// Observe Chromium frames without changing renderer state. Require the row or
-// context reading to be on-screen, then allow a paint before returning.
 function paintedActivity(_page, id, used, window, title) {
   const start = performance.now();
   let peak = 0;
@@ -367,7 +357,6 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   });
   await expectPage(contents, 'live job context in the Activity tile', observe, 'context', 42, contextWindow);
   await snapshot('live');
-  // Below the workbench breakpoint the app switches to Chat-only mode.
   window.setContentSize(840, 900);
   await expectPage(contents, 'the Activity tile fits a narrow workspace pane', ({visible}) => {
     const panel = document.querySelector('[data-session-activity]');
@@ -472,8 +461,6 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   assert.equal(large.rows.find(row => row.id === last.parent)?.kind, 'call');
   assert.ok(large.rows.some(row => row.kind === 'model' && row.started === undefined && row.ended === undefined));
 
-  // Switch to a session which the Activity renderer has never read. Keep Chat
-  // hidden so this measures the full Activity IPC snapshot, not a transcript.
   const target = await sessionPoint(scaleTitle);
   const initial = evaluate(contents, paintedActivity, first.id, null, contextWindow, scaleTitle);
   const loadStart = performance.now();
@@ -487,7 +474,6 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
     return instructions?.innerText.includes(`${new Intl.NumberFormat().format(count)} records`);
   }, large.rows.length);
 
-  // Navigate across the virtualized history using real keyboard input.
   await focusTimeline();
   const keyboard = evaluate(contents, paintedActivity, last.id, null, contextWindow);
   const keyStart = performance.now();
@@ -504,8 +490,6 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   for (let sample = 1; sample <= sampleCount; sample++) {
     const {used, window} = sampleContext(sample);
     const painted = evaluate(contents, paintedActivity, last.id, used, window);
-    // Starts before the RPC frame is emitted. The control-file write, fixture
-    // polling and the Chromium paint round-trip are included conservatively.
     const from = performance.now();
     await releaseSample(sample);
     const result = await painted;
@@ -531,7 +515,6 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
     await releaseSample(sample);
     await waitFor(async () => (await timeline(id, changed.revision)).rows
       .some(row => row.id === last.id && row.context?.used === contextStart + sample), () => `OMP emitted no update after ${description}`);
-    // The renderer coalesces structural changes before requesting its cursor.
     await delay(350);
     assert.equal(count(), before, `Activity must stop requesting the journal after ${description}`);
   };

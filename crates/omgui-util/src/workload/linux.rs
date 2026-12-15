@@ -20,7 +20,6 @@ pub(super) use history::recent_memory;
 const CGROUP: &str = "/sys/fs/cgroup";
 const SCOPE_PREFIX: &str = "omgui-work-";
 const MAX_GROUPS: usize = 128;
-// Emergency backstops for process storms, not estimates of healthy parallelism.
 const INSTANCE_PIDS: u64 = 8192;
 const WORKLOAD_PIDS: u64 = 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(4);
@@ -54,7 +53,6 @@ pub(super) fn pressure_root() -> Option<&'static Path> {
 pub(super) fn init() -> Protection {
     match MANAGER.get_or_init(|| host_limits().and_then(Manager::start).map_err(|e| format!("Linux cgroup protection unavailable: {e}"))) {
         Ok(manager) => {
-            // Sampling and admission must be active even with Process Manager closed.
             super::pressure_status();
             Protection::Active(manager.live_limits())
         }
@@ -94,13 +92,10 @@ pub(super) fn enroll(owner: Owner) -> io::Result<Option<Enrollment>> {
     }
 }
 
-/// Pin the actual leaf while this child is still owned and unreaped. A PID is
-/// only a way to read membership at launch, never an exit-time lookup key.
 pub fn tracked_child(pid: u32) -> Option<Enrollment> {
     let manager = MANAGER.get()?.as_ref().ok()?;
     let membership = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
     let group = manager.groups.locked().member(&membership)?;
-    // Retaining the enrollment must not count an already running task as pending.
     group.entered();
     Some(group)
 }
@@ -140,7 +135,6 @@ impl Enrollment {
 
     pub fn entered(&self) { self.0.entered.store(true, Ordering::Relaxed); }
 
-    /// Exact cgroup v2 name, as reported by the kernel and systemd-oomd.
     pub fn cgroup_name(&self) -> Option<&str> {
         self.0.path.to_str()?.strip_prefix(CGROUP).filter(|path| path.starts_with('/'))
     }
@@ -190,7 +184,6 @@ impl Manager {
             keeper: Mutex::new(Some(stdin)), stopped: Arc::default(), groups: Mutex::default(),
         };
 
-        // The enrollment probe must work even when all ordinary launches are held.
         let group = manager.create(&mut manager.groups.locked(), Owner::Job("Process protection probe".into()), false)?;
         let mut probe = Command::new("/bin/true");
         group.attach(&mut probe)?;
@@ -274,8 +267,6 @@ impl Manager {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "This workload has already exited"))?;
         match action {
             Control::Kill => {
-                // Serialize exit attribution with the kernel write. A failed
-                // request must not mask a later unrelated kill.
                 let mut requested = leaf.kill_requested.locked();
                 fs::write(leaf.path.join("cgroup.kill"), "1")?;
                 *requested = true;

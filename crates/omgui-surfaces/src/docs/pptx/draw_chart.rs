@@ -1,7 +1,3 @@
-//! Charts drawn from their cached data: bar/column (clustered, stacked, percent), line with markers,
-//! area, pie/doughnut with data labels, scatter, radar; title, legend, axes with ticks, labels and
-//! gridlines.
-
 use super::model::*;
 use super::text_layout;
 use crate::docs::raster::Fonts;
@@ -9,7 +5,6 @@ use std::f32::consts::PI;
 use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Rect, Stroke, Transform};
 
 const FONT: &str = "Calibri";
-/// Nominal sizes for the default 10 pt chart text; scaled by the chart's `text_size`.
 const LABEL: f32 = 10.0;
 const TITLE: f32 = 12.0;
 const TEXT: Color = Color([0, 0, 0, 255]);
@@ -21,7 +16,6 @@ struct Pen<'a, 'p> {
     ts: Transform,
     alpha: f32,
     fonts: &'a Fonts,
-    /// Chart text size / 10 pt.
     text_scale: f32,
 }
 
@@ -75,7 +69,6 @@ impl Pen<'_, '_> {
         text_layout::measure(self.fonts, FONT, bold, size * self.text_scale, text)
     }
 
-    /// Text anchored at `(x, y)`: `ax`/`ay` 0 = left/top, 0.5 = centre, 1 = right/bottom.
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, text: &str, x: f32, y: f32, ax: f32, ay: f32, size: f32, bold: bool, c: Color) {
         let line = text_layout::label(self.fonts, FONT, bold, size * self.text_scale, c, text, 0.0, 0.0);
@@ -99,11 +92,8 @@ fn format_value(v: f64, percent: bool) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// Most value-axis ticks drawn; a scale needing more (a degenerate or extreme range) is thinned.
 const MAX_TICKS: usize = 100;
 
-/// Round axis bounds and step covering `min..max`, about five intervals. Non-finite input or a range
-/// too wide for `f64` falls back to `0..1`.
 fn nice_scale(min: f64, max: f64) -> (f64, f64, f64) {
     let (min, max) = if (max - min).abs() < 1e-12 { (min.min(0.0), max.max(min + 1.0)) } else { (min, max) };
     let raw = (max - min) / 8.0;
@@ -116,7 +106,6 @@ fn nice_scale(min: f64, max: f64) -> (f64, f64, f64) {
     if [scale.0, scale.1, scale.2].iter().all(|v| v.is_finite()) && scale.2 > 0.0 { scale } else { (0.0, 1.0, 0.2) }
 }
 
-/// Tick values from `min` to `max` every `step`, at most [`MAX_TICKS`]; none when the scale is not finite.
 fn ticks(min: f64, max: f64, step: f64) -> Vec<f64> {
     let count = (max - min) / step;
     if !count.is_finite() || count < 0.0 || step <= 0.0 {
@@ -145,7 +134,6 @@ pub(crate) fn draw(px: &mut PixmapMut, chart: &Chart, w: f32, h: f32, fonts: &Fo
     }
     let Some(first) = chart.plots.first() else { return };
     let pie = matches!(first.kind, ChartKind::Pie { .. });
-    // Legend entries.
     let entries: Vec<(String, Color)> = if pie || (first.vary_colors && first.series.len() == 1) {
         first.series.first().map_or(Vec::new(), |s| s.categories.iter().enumerate().map(|(i, c)| (c.clone(), point_color(s, i))).collect())
     } else {
@@ -247,7 +235,6 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
     }
     let horizontal = chart.plots.iter().any(|p| matches!(p.kind, ChartKind::Bar { horizontal: true }));
     let percent = chart.plots.iter().any(|p| p.grouping == "percentStacked");
-    // Value range: a percent axis covers only the percent plots' shares; otherwise every plot's values.
     let (mut lo, mut hi) = (0.0f64, 0.0f64);
     for p in chart.plots.iter().filter(|p| !percent || p.grouping == "percentStacked") {
         if is_stacked(p) {
@@ -275,7 +262,6 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
     let lh = pen.line_height(LABEL);
     let val_w = if show_val { ticks.iter().map(|v| pen.text_width(&format_value(*v, percent), LABEL, false)).fold(0.0, f32::max) + 6.0 } else { 0.0 };
     let cat_w = if show_cat { categories.iter().map(|c| pen.text_width(c, LABEL, false)).fold(0.0, f32::max) + 6.0 } else { 0.0 };
-    // Plot rectangle.
     let (pl, pt, pr, pb) = if horizontal {
         (l + cat_w, t, r - 4.0, b - if show_val { lh + 4.0 } else { 0.0 })
     } else {
@@ -286,15 +272,12 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
     }
     let (len, span) = if horizontal { (pb - pt, pr - pl) } else { (pr - pl, pb - pt) };
     let band = len / ncat as f32;
-    // Value → position along the value axis; category index → band start.
     let val = |v: f64| {
         let f = ((v - vmin) / (vmax - vmin)) as f32;
         if horizontal { pl + f * span } else { pb - f * span }
     };
-    // Bar charts list the first category at the bottom.
     let cat = |i: usize| if horizontal { pb - band * (i + 1) as f32 } else { pl + band * i as f32 };
     let edge = |i: usize| if horizontal { pb - band * i as f32 } else { pl + band * i as f32 };
-    // Gridlines and value labels.
     for v in &ticks {
         let p = val(*v);
         if horizontal {
@@ -309,7 +292,6 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
             }
         }
     }
-    // Category axis line, ticks and labels.
     let zero = val(0.0f64.clamp(vmin, vmax));
     if horizontal {
         pen.rect(zero - 0.375, pt, 0.75, pb - pt, GRID);
@@ -338,7 +320,6 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
             }
         }
     }
-    // Series.
     let point = |i: usize, v: f64| {
         let along = cat(i) + band / 2.0;
         if horizontal { (val(v), along) } else { (along, val(v)) }
@@ -389,7 +370,6 @@ fn draw_category(pen: &mut Pen, chart: &Chart, (l, t, r, b): (f32, f32, f32, f32
                 }
             }
             _ => {
-                // Lines (and any other category chart drawn as lines) with markers.
                 let mut base = vec![0.0f64; ncat];
                 for s in &p.series {
                     let mut run: Vec<(f32, f32)> = Vec::new();

@@ -1,4 +1,3 @@
-//! Windows enrollment must survive until CreateProcess returns a suspended child.
 use super::{Owner, io};
 use std::process;
 #[cfg(windows)]

@@ -20,8 +20,6 @@ func (s sftpFiles) local(name string) string {
 	return filepath.Join(s.root, filepath.FromSlash(strings.TrimPrefix(path.Clean("/"+name), "/")))
 }
 
-// Tests simulate symlink metadata with small companion files. This exercises
-// the same remote REALPATH behavior even on Windows without symlink privilege.
 func (s sftpFiles) resolve(name string, followLast bool) (string, error) {
 	name = path.Clean("/" + name)
 	for hops := 0; hops < 32; hops++ {

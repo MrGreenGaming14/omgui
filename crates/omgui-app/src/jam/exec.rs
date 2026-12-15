@@ -30,14 +30,12 @@ struct Running {
     status: Option<Status>,
 }
 
-/// The latest status line of a running program, if it printed one.
 pub fn status<'a>(app: &'a Runtime<'_>, root: &str, run: &str, path: &str) -> Option<&'a Status> {
     app.state.jam.exec.running.iter()
         .find(|(((r, id), p), _)| r == root && id == run && p == path)
         .and_then(|(_, running)| running.status.as_ref())
 }
 
-/// Only the current launch at this address may publish progress or settle the visit.
 #[derive(Clone)]
 struct Launch {
     address: (Key, String),
@@ -81,7 +79,6 @@ impl Launch {
     }
 }
 
-/// At most one status update per interval reaches the app; later lines replace earlier ones.
 const STATUS_INTERVAL: Duration = Duration::from_millis(250);
 
 fn status_updates(receiver: watch::Receiver<Option<Status>>) -> impl futures::Stream<Item = Status> {
@@ -126,7 +123,7 @@ pub fn approve(app: &mut Runtime, root: &str, id: &str, path: &str, yes: bool, r
     });
     let launch = match released {
         Some(Action::Exec(exec)) => admit(app, &key, exec, invocation, USER),
-        None => Effects::none(), // A paused run dispatches on resume.
+        None => Effects::none(),
         Some(_) => unreachable!("releasing a program only emits a program launch"),
     };
     Effects::batch([task, launch, runner::drive(app)])
@@ -166,7 +163,7 @@ fn authorized(app: &Runtime, key: &Key, exec: &Exec) -> Result<(ResolvedInvocati
 fn admit(app: &mut Runtime, key: &Key, exec: Exec, invocation: ResolvedInvocation, by: &str) -> Effects {
     if app.state.admission.should_defer() || !app.state.admission.has_task_room(PROGRAM_TASKS) {
         app.state.admission.push(Entry::Program { key: key.clone(), path: exec.path });
-        return Effects::none(); // The run driver wakes the shared queue after applying its actions.
+        return Effects::none();
     }
     app.state.admission.launched_direct();
     let program = Program { invocation, label: exec.label, env: exec.env, timeout_ms: exec.timeout_ms };
@@ -296,7 +293,6 @@ struct Job(Box<dyn process_wrap::tokio::ChildWrapper>);
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // On Unix, process-wrap's KillOnDrop only sets Tokio's single-child flag.
         #[cfg(unix)]
         let _ = self.0.start_kill();
     }
@@ -367,7 +363,6 @@ impl Tail {
             if n == 0 { return Ok(()); }
             let bytes = &buf[..n];
             if let Some(lines) = lines.as_deref_mut() { lines.feed(bytes); }
-            // Keep the last nonempty stdout line even when followed by arbitrary whitespace.
             if let Some(end) = bytes.iter().rposition(|b| !b.is_ascii_whitespace()) {
                 let (first, second) = self.blanks.as_slices();
                 append_tail(&mut self.bytes, first, &mut self.cropped);
@@ -384,7 +379,6 @@ impl Tail {
     fn into_text(mut self) -> String {
         let bytes = self.bytes.make_contiguous();
         if !self.cropped { return String::from_utf8_lossy(bytes).into_owned(); }
-        // A truncated first line must never masquerade as a complete JSON record.
         format!("…{}", String::from_utf8_lossy(bytes))
     }
 }
@@ -400,7 +394,6 @@ fn append_tail(tail: &mut VecDeque<u8>, bytes: &[u8], cropped: &mut bool) {
 
 const STATUS_LINE_MAX: usize = 4096;
 
-/// Splits stdout into lines and publishes each status line; longer lines are skipped.
 struct StatusLines<'a> {
     line: Vec<u8>,
     overflow: bool,

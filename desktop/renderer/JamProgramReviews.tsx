@@ -52,8 +52,6 @@ function ProgramCard({program, snapshot, feed, onReview, dismiss}: {
 }
 
 function RunReviews({feed, snapshot, empty}: {feed: Feed; snapshot: JamReviews; empty?: ReactNode}) {
-  // Only keep results for decisions made here. A past completion is never
-  // shown as a pending request when switching sessions or starting a new run.
   const [reviewed, setReviewed] = useState<ReadonlySet<string>>(() => new Set());
   const cards = snapshot.programs.flatMap(program => {
     const key = `${program.visit}:${program.path}`;

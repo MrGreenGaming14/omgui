@@ -9,8 +9,6 @@ export const ChatSurfaces = createContext<{
   reveal: (session: string, uri: string) => void;
 } | null>(null);
 
-/** The message a reference belongs to. A file rewritten in a later turn previews anew
- * there, while a remount of the same message reuses its picture. */
 export const PreviewScope = createContext('');
 
 const MAX_IN_FLIGHT = 2;
@@ -92,7 +90,6 @@ function cardKind({kind, value}: SurfacePreviewTarget) {
   return /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(value) ? 'image' : 'document';
 }
 
-/** Only the visible, session-scoped tile owns a live renderer. Cards hold a single PNG. */
 export function SurfaceReference({session, target, description, fallback, className}: {
   session: string; target: SurfacePreviewTarget; description: string; fallback?: ReactNode; className?: string;
 }) {
@@ -136,7 +133,6 @@ export function SurfaceReference({session, target, description, fallback, classN
 
   if (!enabled || !navigation) return fallback;
   if (preview === null && fallback !== undefined) return fallback;
-  // Unmatched web links remain text. Scrolling or clicking one must not start a browser.
   if (optional && !preview) return <Text as="span" type="inherit" ref={element}>{fallback}</Text>;
   const uri = opened ?? preview?.uri ?? (kind === 'surface' ? value : undefined);
   const name = kind === 'url' ? new URL(value).host : kind === 'surface' ? description || value : value.split(/[/\\]/).at(-1) || value;
@@ -145,8 +141,6 @@ export function SurfaceReference({session, target, description, fallback, classN
     setBusy(true);
     setError(undefined);
     try {
-      // Keep the gesture-gated call synchronous with the click. Native revalidates
-      // the file even when a prior click already opened a tab for these bytes.
       const selected = kind === 'file' && type !== 'browser'
         ? (await window.omgui.surfacesOpenSessionFile(session, value)).uri : uri;
       if (!selected) return;

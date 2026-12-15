@@ -23,7 +23,6 @@ export function plainRecord(value: unknown, label: string): Json {
 type ReplyFields<T> = {[K in keyof T]: (value: unknown, label: string) => T[K]};
 export type Decoded<F extends ReplyFields<Json>> = {[K in keyof F]: ReturnType<F[K]>};
 
-/** Only declared fields cross the native reply boundary. Request keys are checked separately. */
 export function project<T>(fields: ReplyFields<T>, value: unknown, label: string): T {
   const source = plainRecord(value, label);
   const result = {} as T;
@@ -42,7 +41,6 @@ export function oneOf<T extends string>(...choices: T[]) {
   };
 }
 
-/** Closed inputs also reject symbols and non-enumerable extras. */
 export function exactRecord(value: unknown, keys: readonly string[], message: string, optional?: string): Json {
   if (!isPlainRecord(value)) throw new TypeError(message);
   const own = Reflect.ownKeys(value);

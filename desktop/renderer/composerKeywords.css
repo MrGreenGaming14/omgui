@@ -14,7 +14,6 @@
   --composer-text-scale: var(--omgui-chat-text-scale, 1);
 }
 
-/* The mirror is the same text viewport with painted spans instead of a caret. */
 .composer-keyword-field :is(.composer-input, .composer-keyword-mirror) {
   box-sizing: border-box;
   margin: 0;
@@ -25,7 +24,6 @@
   font-size: calc(var(--text-body-size) * var(--composer-text-scale, 1));
   font-weight: var(--text-body-weight);
   line-height: var(--text-body-leading);
-  /* Letter-sized paint spans must not change shaping across highlight boundaries. */
   font-kerning: none;
   font-variant-ligatures: none;
   unicode-bidi: plaintext;
@@ -78,7 +76,6 @@
 }
 
 .composer-keyword-mirror .composer-image-token {
-  /* Keep textarea hit testing and wrapping aligned with the mirror. */
   -webkit-text-stroke: 0.015em currentColor;
 }
 
@@ -98,7 +95,6 @@
 [data-image-color='5'] { --prompt-image-color: var(--color-text-pink); }
 
 .composer-keyword > b {
-  /* Use 14 shimmer color stops without changing glyph advances. */
   --composer-ink-stop: calc(round(down, mod(var(--composer-ink-offset) + var(--composer-keyword-phase), 1) * 14, 1) / 14);
   --composer-ink: hsl(
     calc(var(--composer-ink-hue) + var(--composer-ink-stop) * var(--composer-ink-hue-range))

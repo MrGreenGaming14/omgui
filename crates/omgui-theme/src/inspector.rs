@@ -1,4 +1,3 @@
-//! Read-only inspection of one resolved style recipe. Layer replay is only used by the inspector.
 use super::{AlphaRole, ColorRole, Interaction, Paint, RadiusRole, StyleKey, StyleSpec, StyleState, ThemeCatalog, TokenSet, UserTheme, Variant, builtin_tokens, hex_string};
 use omgui_settings::app::Appearance;
 use std::fmt;
@@ -9,7 +8,6 @@ pub struct Field {
     pub source: String,
 }
 
-/// Inspect a recipe using the same catalog that resolved the appearance.
 pub fn inspect(catalog: &ThemeCatalog, set: &TokenSet, appearance: &Appearance, key: StyleKey, state: Interaction) -> Vec<Field> {
     inspect_layers(set, &catalog.theme_chain(appearance.theme.as_str()), &appearance.overrides, key, state)
 }
@@ -130,8 +128,6 @@ fn inspect_layers(set: &TokenSet, chain: &[&UserTheme], overrides: &toml::Table,
         spacing: None,
     };
     let mut scratch = None;
-    // These fields accept numbers rather than using Options. Pick a marker different from the
-    // final value: the last successful declaration is detectable even if it repeats a prior one.
     let marker = |n: f32| if n == 0.0 { 1.0 } else { 0.0 };
     let radii = set.radii.map(marker);
     let alphas = set.alphas.map(marker);
@@ -152,8 +148,6 @@ fn inspect_layers(set: &TokenSet, chain: &[&UserTheme], overrides: &toml::Table,
         scratch.radii = radii;
         scratch.alphas = alphas;
         scratch.space_scale = spacing;
-        // The real parser decides validity and ordering (aliases, shorthands, duplicate writes).
-        // Empty slots mark only successful declarations in this layer, including equal values.
         let _ = scratch.apply_table(&relevant);
         for slot in &mut slots {
             if let Some(raw) = slot.raw(scratch) {

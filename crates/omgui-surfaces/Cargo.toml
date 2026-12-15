@@ -50,6 +50,5 @@ x11rb = { version = "0.13", features = ["randr"] }
 image = { version = "0.25.10", default-features = false, features = ["ico"] }
 
 [dev-dependencies]
-omgui-harness = { workspace = true, features = ["omp", "testing"] }
 rust_xlsxwriter = "0.103"
 tokio = { workspace = true, features = ["full"] }

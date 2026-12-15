@@ -111,13 +111,11 @@ test('isMacPlatform and formatShortcut use platform-appropriate modifiers and la
 });
 
 test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platforms', () => {
-  // primary+N -> Ctrl+N on Win/Linux, Cmd+N on macOS
   assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true}), {platform: 'Win32'})?.id, 'session.new');
   assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', metaKey: true}), {platform: 'Win32'}), null);
   assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', metaKey: true}), {platform: 'MacIntel'})?.id, 'session.new');
   assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true}), {platform: 'MacIntel'}), null);
 
-  // Ctrl+Tab and Ctrl+Shift+Tab always use Ctrl even on macOS
   assert.equal(matchShortcut(keyEvent({key: 'Tab', code: 'Tab', ctrlKey: true}), {platform: 'MacIntel'})?.id, 'session.next');
   assert.equal(matchShortcut(keyEvent({key: 'Tab', code: 'Tab', metaKey: true}), {platform: 'MacIntel'}), null);
   assert.equal(
@@ -125,7 +123,6 @@ test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platfor
     'session.previous',
   );
 
-  // Ctrl+Alt+Arrow always uses Ctrl+Alt even on macOS
   assert.equal(
     matchShortcut(keyEvent({key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true}), {platform: 'MacIntel'})?.id,
     'tile.focus.right',
@@ -135,12 +132,9 @@ test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platfor
     null,
   );
 
-  // Non-Latin layout still matches via event.code
   assert.equal(matchShortcut(keyEvent({key: 'и', code: 'KeyB', ctrlKey: true}), {platform: 'Linux x86_64'})?.id, 'sidebar.toggle');
-  // A case-insensitive key match still works without a physical code.
   assert.equal(matchShortcut(keyEvent({key: 'B', ctrlKey: true}))?.id, 'sidebar.toggle');
 
-  // primary+PageDown / PageUp, primary+Shift+F, primary+/
   assert.equal(matchShortcut(keyEvent({key: 'PageDown', code: 'PageDown', ctrlKey: true}), {platform: 'Win32'})?.id, 'project.next');
   assert.equal(matchShortcut(keyEvent({key: 'PageUp', code: 'PageUp', metaKey: true}), {platform: 'MacIntel'})?.id, 'project.previous');
   assert.equal(
@@ -156,15 +150,12 @@ test('primary+1 selects the first session from the platform key, any layout, and
   assert.equal(matchShortcut(keyEvent(first), {platform: 'Linux x86_64'})?.id, 'session.first');
   assert.equal(matchShortcut(keyEvent({...first, ctrlKey: false, metaKey: true}), {platform: 'MacIntel'})?.id, 'session.first');
   assert.equal(matchShortcut(keyEvent(first), {platform: 'MacIntel'}), null);
-  // AZERTY types & on Digit1.
   assert.equal(matchShortcut(keyEvent({...first, key: '&'}), {platform: 'Linux x86_64'})?.id, 'session.first');
   assert.equal(matchShortcut(keyEvent({...first, key: '!', shiftKey: true}), {platform: 'Linux x86_64'}), null);
   assert.equal(matchShortcut(keyEvent({...first, key: '1', altKey: true}), {platform: 'Linux x86_64'}), null);
 });
 
 test('a shown popover that is not a modal or picker layer does not block shortcuts', () => {
-  // The document always has the toast viewport's manual popover shell open, and may have a tooltip;
-  // only a light-dismiss or semantic picker popover may block.
   const pickerTokens = ['[popover="auto"]', '[role="listbox"]', '[role="menu"]', '.astryx-popover', '.astryx-trigger-menu'];
   function documentWith(picker: string | null): ShortcutTarget {
     return {
@@ -204,7 +195,6 @@ test('only the first-session chord passes the exact compact Sessions picker', ()
 
   assert.equal(matchShortcut(keyEvent({...first, target: inPicker}), options)?.id, 'session.first');
   assert.equal(matchShortcut(keyEvent({...first, target: inPicker}), {...options, sessionsPicker: undefined}), null);
-  // Ordinary picker behavior: every other shortcut stays blocked.
   for (const chord of [
     {key: 'Tab', code: 'Tab', ctrlKey: true},
     {key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true},
@@ -215,13 +205,10 @@ test('only the first-session chord passes the exact compact Sessions picker', ()
   }
 
   for (const target of [
-    // A nested dialog or picker inside the Sessions picker.
     {...inPicker, closest: () => otherDialog},
     {...inPicker, closest: (selector: string) => selector.includes(':popover-open') ? {} : null},
-    // An unrelated dialog or picker elsewhere in the document.
     {...inPicker, ownerDocument: dialogs(sessionsPicker, otherDialog)},
     {...inPicker, ownerDocument: {...dialogs(sessionsPicker), querySelector: (selector: string) => selector.includes(':popover-open') ? {} : null}},
-    // A target outside the picker while it is open.
     {...inPicker, closest: () => null},
   ]) {
     assert.equal(matchShortcut(keyEvent({...first, target}), options), null);
@@ -311,7 +298,6 @@ test('composer focus still respects nested and unrelated dialogs and open popove
   const ownerDocument = {querySelectorAll: () => [workspacePage]};
   const focusComposer = {key: 'l', code: 'KeyL', ctrlKey: true};
   for (const target of [
-    // A nearer dialog at the target, even if the document list only contains the page.
     {ownerDocument, closest: (selector: string) => selector.includes('dialog') ? otherDialog : null},
     {ownerDocument: {querySelectorAll: () => [workspacePage, otherDialog]}},
     {ownerDocument, closest: (selector: string) => selector.includes('[popover]:popover-open') ? popover : null},
@@ -392,7 +378,6 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
   assert.equal(matchShortcut(keyEvent({...newSession, keyCode: 229}), {platform: 'Win32'}), null);
   assert.equal(matchShortcut(keyEvent({...newSession, repeat: true}), {platform: 'Win32'}), null);
 
-  // Open dialog/picker blocks even global shortcuts
   assert.equal(matchShortcut(keyEvent(newSession), {platform: 'Win32', dialogOpen: true}), null);
   assert.equal(
     matchShortcut(keyEvent({...newSession, target: mockTarget({closestMatches: ['[role="dialog"]']})}), {platform: 'Win32'}),
@@ -406,7 +391,6 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
     matchShortcut(keyEvent({...newSession, target: mockTarget({closestMatches: ['[popover]:popover-open']})}), {platform: 'Win32'}),
     null,
   );
-  // Astryx keeps closed pickers in the DOM; an unrendered one must not block shortcuts.
   assert.equal(
     matchShortcut(keyEvent({...newSession, target: mockTarget({docDialogMatches: ['.astryx-popover'], docRendered: false})}), {platform: 'Win32'})?.id,
     'session.new',
@@ -416,7 +400,6 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
     null,
   );
 
-  // Editable inputs and terminal block non-global shortcuts (primary+Arrow)
   const splitRight = {key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true};
   assert.equal(matchShortcut(keyEvent({...splitRight, target: mockTarget()}), {platform: 'Win32'})?.id, 'tile.split.right');
   for (const target of [
@@ -430,7 +413,6 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
     mockTarget({closestMatches: ['.xterm']}),
   ]) {
     assert.equal(matchShortcut(keyEvent({...splitRight, target}), {platform: 'Win32'}), null);
-    // Explicitly global shortcuts still fire in editable inputs / terminal
     assert.equal(matchShortcut(keyEvent({...newSession, target}), {platform: 'Win32'})?.id, 'session.new');
     assert.equal(
       matchShortcut(keyEvent({key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true, target}), {platform: 'Win32'})?.id,

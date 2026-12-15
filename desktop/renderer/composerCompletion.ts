@@ -66,8 +66,6 @@ export function commandSuggestions(commands: readonly ComposerCommand[], query: 
   const needle = query.toLowerCase();
   const seen = new Set<string>();
   const rows: ComposerSuggestion[] = [];
-  // `/resume` and `/branch` are omp session controls the desktop composer cannot
-  // dispatch; other harnesses treat them as ordinary prompt text.
   if (ompSession && unavailableOmpSessionCommand(`/${needle}`)) return rows;
   for (const {name, aliases, description} of commands) {
     if (name.startsWith('/') || !commandName.test(name) || seen.has(name)) continue;

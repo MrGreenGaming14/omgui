@@ -59,7 +59,6 @@ export function registerPreferences(handle: DesktopHandle, native: PreferencesNa
     nativeJson<PreferencesDocument>(await native.preferencesReadDocument(dataDir, projectPath(window, project), JSON.stringify(key))));
   handle(requests.preferencesEditRule, async (window, project, edit) => {
     if (edit.text === null) {
-      // Validate the grant before asking and resolve it again before mutating.
       projectPath(window, project);
       const name = edit.key.name.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
       const answer = await prompt(window, () => dialog.showMessageBox(window, {

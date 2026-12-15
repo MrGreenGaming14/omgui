@@ -1,5 +1,3 @@
-//! `c:chartSpace` → [`Chart`]: plot types, series with their cached categories and values, colours.
-
 use super::model::*;
 use super::theme::Colors;
 use super::xml::Node;
@@ -87,10 +85,8 @@ fn accent(colors: Colors<'_>, i: usize) -> Color {
     colors.scheme(&format!("accent{}", i % 6 + 1))
 }
 
-/// Most points kept per data reference; `ptCount`/`idx` beyond it are ignored rather than allocated.
 const MAX_POINTS: usize = 100_000;
 
-/// Cached points of a data reference (`strRef`/`numRef`/`multiLvlStrRef`/literals), by `idx`.
 fn cache(source: Option<&Node>) -> Vec<Option<String>> {
     let Some(source) = source else { return Vec::new() };
     let data = source.children.iter().find_map(|r| match r.name.as_str() {
@@ -119,7 +115,6 @@ fn cache(source: Option<&Node>) -> Vec<Option<String>> {
     out
 }
 
-/// Cached numbers; non-finite values (`NaN`, `inf`) are treated as missing points.
 fn numbers(source: Option<&Node>) -> Vec<Option<f64>> {
     cache(source).into_iter().map(|v| v.and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite())).collect()
 }

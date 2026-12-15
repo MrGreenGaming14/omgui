@@ -21,7 +21,6 @@ export async function seedChat(native, data, root, waitFor) {
     }, () => `Expected ${rows} journaled chat rows through ${JSON.stringify(reply)}; got ${transcript?.messages.length} through ${JSON.stringify(transcript?.messages.at(-1))}`);
   }
 
-  // Make the history chat most recent so a reload opens its unexpanded tail.
   const compact = await native.startSession(data, 'codex', join(root, 'station'));
   await turn(compact, compactChat.prompt, compactChat.reply, 2);
   const history = await native.startSession(data, 'codex', join(root, 'orchard'));
@@ -30,8 +29,6 @@ export async function seedChat(native, data, root, waitFor) {
   }
 }
 
-// Serialized by the dispatcher. Geometry is taken from the scrollport and
-// the dock, not from the overflowing ARIA log's full bounding box.
 function historyState({button, main, transcript}, {anchor, watchRows, stopWatching} = {}) {
   const scroller = transcript?.closest('.chat-layout');
   if (!scroller?.clientHeight) return null;
@@ -72,8 +69,6 @@ function historyState({button, main, transcript}, {anchor, watchRows, stopWatchi
       document.removeEventListener('wheel', onWheel, true);
       delete globalThis.chatSmokeScroll;
     }
-    // Capture the native scroll position at the edge, before the target's
-    // scroll handler prepends. Don't subtract the actual user motion as drift.
     document.addEventListener('scroll', onScroll, {capture: true, passive: true});
     document.addEventListener('wheel', onWheel, {capture: true, passive: true});
     globalThis.chatSmokeScroll = probe;
@@ -125,8 +120,6 @@ function holdRestoreObserver({main}) {
   const previous = main.querySelector('.chat-layout');
   const gate = {held: false, restore: null};
   globalThis.chatSmokeRestore = gate;
-  // Delay one delivery to the new scroller's one-target observer. Other
-  // observers (layout/paging/composer) and native input still run as usual.
   window.ResizeObserver = class extends Original {
     targets = new Set();
     observe(target, options) {
@@ -284,8 +277,6 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
       state.count === tail.count && Math.abs(state.top - target) <= 2);
     await sample({watchRows: edge.count});
     if (precision) {
-      // Pixel-mode fractional deltas with a little diagonal jitter, as from
-      // a trackpad; deliberately don't dispatch a synthetic DOM WheelEvent.
       for (let step = 0; step < 6; step++) {
         await wheel(edge.point, -3.25, 0.375);
         await frames();
@@ -351,8 +342,6 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
       await capture(`chat-${name}-${width}x${height}`);
     };
     await select(compactChat.prompt, compactChat.reply);
-    // An instant jump ahead of the follow animation can pass a one-frame
-    // visibility check and then scroll the reply back under the composer.
     const finishTrace = await traceScrollReversal(contents);
     for (const [name, draft] of [['empty', ''], ['short', shortDraft], ['long', longDraft]]) {
       await resize(480, 620);
@@ -369,7 +358,6 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
       await resize(360, 280);
       await verify(name, draft, 360, 280);
     }
-    // Resize again without waiting for the intervening follow to settle.
     await resize(480, 620);
     await resize(360, 280);
     await verify('long-rapid', longDraft, 360, 280);
@@ -454,8 +442,6 @@ export async function exerciseChat(window, {clickButton, evaluate, expectPage, m
     metrics.push({input: 'stream follow', scrollExtent: [beforeLive.max, firstLive.max, grownLive.max], bottomGap: grownLive.max - grownLive.top});
     await capture('chat-live');
 
-    // Chromium zoom gives the real scrollport enough CSS pixels for the
-    // first 32 rows to fit; observe that first commit before the automatic fill.
     await select(compactChat.prompt, compactChat.reply);
     try {
       contents.setZoomFactor(0.25);

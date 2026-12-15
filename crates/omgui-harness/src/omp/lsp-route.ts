@@ -1,6 +1,3 @@
-// OMP merges the CLI plugin below user and project LSP files. Validate the actual merged
-// configs, including YAML, profiles, nested projects and `lsp reload *`, not a guessed list
-// of paths. Never replace the tool or intercept its calls, approvals or workspace edits.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, settings } from "@oh-my-pi/pi-coding-agent";
@@ -26,8 +23,6 @@ function verify(config: LspConfig) {
 	}
 }
 
-// getConfig publishes each new policy map, then its configs, through this two-level cache.
-// Checking before insertion also covers automatic diagnostics and a reload racing a file change.
 function guard<K, V>(cache: Map<K, V>, check: (value: V) => void) {
 	for (const value of cache.values()) check(value);
 	const set = cache.set.bind(cache);
@@ -48,7 +43,5 @@ export default function route(pi: ExtensionAPI) {
 		getConfig(settings.getCwd(), cfgOperatorLspSources.get(settings));
 		installed = true;
 	}
-	// OMP normally tolerates extension load failures. The required CLI flag must be unknown
-	// (and hence fatal before RPC readiness) unless the routing guard loaded successfully.
 	pi.registerFlag("omgui-shared-lsp", { type: "boolean" });
 }

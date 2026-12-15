@@ -49,7 +49,6 @@ async fn read_full_output(data_dir: String, session: String, capability: String)
     validate_session_id(&session)?;
     let Some(result_id) = result_id(&session, &capability) else { return Ok(None) };
     let lease = Lease::acquire(data_dir).await?;
-    // Verify local ownership against the actual host identity. Loading does not start a harness.
     lease.load().await?;
     lease.history(move |app| {
         let Some(app) = app else { return Ok(None) };
@@ -64,9 +63,6 @@ async fn read_full_output(data_dir: String, session: String, capability: String)
     }).await
 }
 
-// A session id and numeric artifact id are not enough after a session transition or
-// when a fork failed to copy its artifacts. The owning journal must also contain
-// the original completed Bash result with exactly this structured spill reference.
 fn recorded(mut reader: impl BufRead, source: &Origin<'_>) -> Option<()> {
     const HEADER_BYTES: u64 = 64 * 1024;
     const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -117,8 +113,6 @@ fn read_spill(source: &Origin<'_>) -> Option<String> {
     let parent = source.native_file.parent()?;
     let session_file = open_regular(parent, Path::new(source.native_file.file_name()?))?;
     recorded(BufReader::new(session_file), source)?;
-    // OMP's persisted ArtifactManager scope: <session stem>/local/<id>.log.
-    // Never search sibling sessions or use an absolute path from a tool result.
     let relative = PathBuf::from(source.native_file.file_stem()?).join("local").join(format!("{id}.log"));
     let file = open_regular(parent, &relative)?;
     if file.metadata().ok()?.len() != bytes { return None }
@@ -201,7 +195,6 @@ mod tests {
         fs::write(scoped.join("9.log"), "not this result").unwrap();
         assert_eq!(read_spill(&source).as_deref(), Some(output));
 
-        // A same-named log in a sibling session must not stand in for the original.
         let sibling = base.join("other/local");
         fs::create_dir_all(&sibling).unwrap();
         fs::write(sibling.join("0.log"), output).unwrap();

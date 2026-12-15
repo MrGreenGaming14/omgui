@@ -1,17 +1,3 @@
-//! Antigravity token usage, read from agy's conversation database.
-//!
-//! agy writes one SQLite row per step to `<app data>/conversations/<session id>.db`. Verified against agy 1.5.25:
-//! a model call's `metadata` blob is a protobuf message whose field 9 is a usage message with varint fields
-//! 2 (input tokens that missed the cache), 3 (output tokens, thinking included), 5 (cache-read tokens, absent
-//! when zero) and 9 (thinking tokens, a subset of the output). Steps without field 9 are not model calls, and
-//! only steps in agy's terminal status count: an in-progress call's counters are picked up once it finishes.
-//! Any other version, or a row that doesn't look like that, is left alone: reporting a guessed number is worse
-//! than reporting nothing, so the reader is strict instead of lenient.
-//!
-//! Reading and writing happen on one blocking worker thread per recorder so a turn never waits on agy's
-//! database or TokenMunchers' file. The worker remembers the last reported step index per conversation in a
-//! small cursor file, so a resumed session doesn't report earlier calls again with a fresh timestamp.
-
 use crate::kit::usage::{self, Call};
 use omgui_contracts_harness::{SessionConfig, UsageParent};
 use std::collections::{HashMap, HashSet};
@@ -19,56 +5,39 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
-/// How long a read waits for agy's write lock before giving up; a turn must not stall on its own usage.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// The `steps.status` value agy writes once a step is finished. The fixture's model calls and tool steps
-/// all carry it; any other value means the step is still running and may still change.
 const TERMINAL_STATUS: i64 = 3;
 
-/// The per-call counters agy records. `output` already includes `thinking`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tokens {
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
-    /// Kept for the format fixture and audits; TokenMunchers ignores thinking because it is in `output`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub thinking: u64,
 }
 
 impl Tokens {
-    /// Whether TokenMunchers would drop this call; avoids summing, which could overflow an untrusted counter.
     fn empty(self) -> bool {
         self.input == 0 && self.output == 0 && self.cache_read == 0
     }
 }
 
-/// Reports the usage of one Antigravity session's conversation database as it grows.
 pub(crate) struct Recorder {
-    /// `<agy app data>/conversations`, where agy keeps one database per session id.
     conversations: PathBuf,
-    /// The app-owned file holding the last reported step index per conversation.
     cursor: PathBuf,
-    /// The OMP agent folder holding TokenMunchers' `tokenmunchers/` folder.
     agent_dir: Option<PathBuf>,
-    /// The OMP session that started this one, when it is a delegated child.
     parent: Option<UsageParent>,
-    /// The agy version this session runs, filled once `initialize` reports it.
     version: Option<String>,
-    /// The worker doing the blocking reads and writes; started with the first finished turn.
     worker: Option<Worker>,
-    /// Set when the worker couldn't start, so it isn't retried every turn.
     worker_failed: bool,
-    /// Conversations already warned about, so a broken database is reported once instead of every turn.
     warned: HashSet<String>,
 }
 
 impl Recorder {
-    /// A recorder for this session, or `None` when there is nowhere to read from.
     pub(crate) fn for_config(config: &SessionConfig) -> Option<Self> {
         let (app_data, cursor, parent) = match config.delegated_access {
-            // A delegated child's launch passes `--gemini-dir <private>/gemini --app-data-dir omgui-delegated`.
             Some(_) => {
                 let private = config.private_dir.as_ref()?;
                 (private.join("gemini").join(super::SETTINGS_FOLDER), private.join("usage-cursor.json"), config.usage_parent.clone())
@@ -82,18 +51,14 @@ impl Recorder {
         Some(Self::at(app_data.join("conversations"), cursor, usage::agent_dir(), parent))
     }
 
-    /// A recorder over explicit paths, for tests and future harnesses.
     pub(crate) fn at(conversations: PathBuf, cursor: PathBuf, agent_dir: Option<PathBuf>, parent: Option<UsageParent>) -> Self {
         Self { conversations, cursor, agent_dir, parent, version: None, worker: None, worker_failed: false, warned: HashSet::new() }
     }
 
-    /// Records the agy version the session reported during `initialize`.
     pub(crate) fn set_version(&mut self, version: Option<&str>) {
         self.version = version.map(str::to_owned);
     }
 
-    /// Whether this session's agy writes the database format the reader was verified against, using the usage
-    /// ceiling rather than the policy one.
     fn verified(&self) -> bool {
         self.version.as_deref().is_some_and(super::usage_verified)
     }
@@ -111,8 +76,6 @@ impl Recorder {
         self.worker.as_ref()
     }
 
-    /// Snapshots what the worker needs at the end of a turn, of any outcome: a cancelled turn's finished
-    /// model calls were still charged. A failure is logged once and never fails the turn.
     pub(crate) fn turn_end(&mut self, conversation: Option<&str>, model: Option<&str>) {
         let Some(conversation) = conversation.filter(|id| !id.is_empty()) else { return };
         if !self.verified() {
@@ -120,7 +83,6 @@ impl Recorder {
             return;
         }
         let Some(agent_dir) = self.agent_dir.clone() else { return };
-        // Nothing to report to: don't open the database at all.
         if !agent_dir.join("tokenmunchers").is_dir() {
             return;
         }
@@ -137,7 +99,6 @@ impl Recorder {
         }
     }
 
-    /// Waits until the worker has handled every turn queued so far. Tests only.
     #[cfg(test)]
     pub(crate) fn flush(&self) {
         let Some(worker) = self.worker.as_ref() else { return };
@@ -154,19 +115,16 @@ impl Recorder {
     }
 }
 
-/// The single worker a recorder sends finished turns to, so the mapper never blocks on disk.
 struct Worker {
     tx: Sender<Job>,
 }
 
 enum Job {
     Turn(Turn),
-    /// Lets tests wait until every queued turn has been handled.
     #[cfg_attr(not(test), allow(dead_code))]
     Flush(Sender<()>),
 }
 
-/// Everything the worker needs to report one turn without asking the mapper again.
 struct Turn {
     conversation: String,
     db: PathBuf,
@@ -194,7 +152,6 @@ impl Worker {
     }
 }
 
-/// The worker's own memory: the persisted cursor and the conversations already warned about.
 struct State {
     cursor_path: PathBuf,
     next: HashMap<String, i64>,
@@ -214,7 +171,6 @@ impl State {
         };
         let mut cursor = after;
         for step in steps {
-            // Steps are ordered; after an unfinished one the rest may still change, so stop and come back.
             if step.status != TERMINAL_STATUS {
                 break;
             }
@@ -236,7 +192,6 @@ impl State {
                     };
                     if usage::append(&turn.agent_dir, &call).is_err() {
                         self.warn(&turn.conversation, "its usage couldn't be written to TokenMunchers' external usage file");
-                        // Keep the cursor before this row so the next turn retries it.
                         self.persist(&turn.conversation, after, cursor);
                         return;
                     }
@@ -267,7 +222,6 @@ impl State {
         }
     }
 
-    /// Saves the cursor only past rows whose lines landed; a save failure only costs a duplicate later.
     fn persist(&mut self, conversation: &str, after: i64, cursor: i64) {
         if cursor <= after {
             return;
@@ -286,17 +240,14 @@ impl State {
     }
 }
 
-/// One step of a conversation.
 struct Step {
     idx: i64,
     status: i64,
     usage: Option<Result<Option<Tokens>, ()>>,
 }
 
-/// Reads the steps after `after`, oldest first.
 fn steps(path: &Path, after: i64) -> Result<Vec<Step>, ()> {
     let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| ())?;
-    // agy keeps the database open (often in WAL mode); a short wait reads a consistent snapshot while it writes.
     connection.busy_timeout(BUSY_TIMEOUT).map_err(|_| ())?;
     let mut statement = connection.prepare("SELECT idx, status, metadata FROM steps WHERE idx > ?1 ORDER BY idx").map_err(|_| ())?;
     let rows = statement
@@ -310,7 +261,6 @@ fn steps(path: &Path, after: i64) -> Result<Vec<Step>, ()> {
     Ok(found)
 }
 
-/// The usage of one step's `metadata` message, or `None` when the step is not a model call.
 fn parse_usage(metadata: &[u8]) -> Result<Option<Tokens>, ()> {
     let mut usage = None;
     let mut fields = Fields::new(metadata);
@@ -327,7 +277,6 @@ fn parse_usage(metadata: &[u8]) -> Result<Option<Tokens>, ()> {
     Ok(usage)
 }
 
-/// The counters inside a usage message; unknown fields are ignored, known ones must be varints.
 fn tokens(message: &[u8]) -> Result<Tokens, ()> {
     let mut tokens = Tokens::default();
     let mut fields = Fields::new(message);
@@ -353,14 +302,11 @@ fn tokens(message: &[u8]) -> Result<Tokens, ()> {
     Ok(tokens)
 }
 
-/// A protobuf value this reader understands.
 enum Value<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
 }
 
-/// Walks one protobuf message's fields. Only varint and length-delimited fields exist in the verified format;
-/// anything else, or a truncated field, marks the message unreadable instead of being skipped.
 struct Fields<'a> {
     rest: &'a [u8],
     bad: bool,
@@ -386,7 +332,6 @@ impl<'a> Fields<'a> {
     }
 }
 
-/// One field off the front of `bytes`.
 fn field<'a>(bytes: &mut &'a [u8]) -> Result<(u64, Value<'a>), ()> {
     let key = varint(bytes)?;
     let number = key >> 3;
@@ -413,7 +358,6 @@ fn varint(bytes: &mut &[u8]) -> Result<u64, ()> {
     for shift in (0..64).step_by(7) {
         let (&byte, rest) = bytes.split_first().ok_or(())?;
         *bytes = rest;
-        // The tenth byte carries the top bit only.
         if shift == 63 && byte > 1 {
             return Err(());
         }
@@ -427,7 +371,6 @@ fn varint(bytes: &mut &[u8]) -> Result<u64, ()> {
 
 const LIVE_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// One quota window bucket reported by `agy usage --json`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuotaLimit {
     pub label: String,
@@ -436,9 +379,6 @@ pub struct QuotaLimit {
     pub resets_at: Option<i64>,
 }
 
-/// Live quota usage parsed from `agy usage --json`.
-/// Strictly parses `command.data.groups[].buckets[]` (`window`, `remaining_fraction`, `reset_time`).
-/// An invalid response is distinct from a valid response with no supported limits.
 fn parse_live(json: &str) -> Option<Vec<QuotaLimit>> {
     let root = serde_json::from_str::<serde_json::Value>(json).ok()?;
     if root.get("status").is_some_and(|status| status.as_str() != Some("SUCCESS")) {
@@ -491,7 +431,6 @@ pub enum LiveUsageError {
     Read(String),
 }
 
-/// Reads live quota usage by invoking `agy usage --json` with a bounded timeout.
 pub async fn fetch_live(program: &Path) -> Result<Vec<QuotaLimit>, LiveUsageError> {
     fetch_live_with_timeout(program, LIVE_USAGE_TIMEOUT).await
 }
@@ -506,7 +445,6 @@ async fn fetch_live_with_timeout(program: &Path, timeout: Duration) -> Result<Ve
         .await
         .map_err(|_| LiveUsageError::Timeout)?
         .map_err(|err| LiveUsageError::Read(format!("command failed ({})", err.kind())))?;
-    // CLI output can contain account information. Only log the exit status or response error.
     if !output.status.success() {
         return Err(LiveUsageError::Read(output.status.to_string()));
     }

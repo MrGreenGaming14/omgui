@@ -9,8 +9,6 @@ import {setTimeout as delay} from 'node:timers/promises';
 const {shutdown, startSession, transcript, voiceAvailable, voiceStart, voiceStatus, voiceMute, voiceStop} =
   createRequire(import.meta.url)('./omgui_app.node');
 
-// Only the child executable is a fixture. Frames use the installed adapter's
-// OMP rpc-ui protocol; the real journal, capture coordinator and N-API run here.
 const omp = `#!/usr/bin/env node
 const {createInterface} = require('node:readline');
 const {basename} = require('node:path');
@@ -132,7 +130,7 @@ test('live voice uses the local OMP binding, fences overlapping captures and doe
       await delay(100);
       assert.deepEqual((await read(token(1))).turns, []);
       await assert.rejects(voiceStart(oldDir, old, token(2)), /microphone is in use/);
-      assert.equal(await voiceStop(dataDir, id, token(2)), null); // a stale cleanup must not stop the current capture
+      assert.equal(await voiceStop(dataDir, id, token(2)), null);
       await voiceMute(dataDir, id, token(1), true);
       await until(() => read(token(1)), status => status?.muted && !status.mutePending);
       const stopped = JSON.parse(await voiceStop(dataDir, id, token(1)));
@@ -164,8 +162,6 @@ test('live voice uses the local OMP binding, fences overlapping captures and doe
       assert.equal(failed.started, false);
       assert.match(failed.error, /does not support live voice/);
 
-      // Exercise the same native entrypoint a fresh Electron runtime uses for
-      // local history, where no binding exists yet.
       await shutdown(dataDir);
       history = join(root, 'saved');
       await mkdir(history);

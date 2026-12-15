@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// testPipe is a structurally valid full Windows endpoint path. readBootstrap
-// only decodes JSON; OS-specific path validation lives in ipc. The Go raw
-// string keeps single backslashes; json.Marshal escapes them correctly.
 const (
 	testPipe   = `\\.\pipe\omgui-netd-0123456789abcdef0123456789abcdef`
 	testSecret = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -62,8 +59,6 @@ func TestReadBootstrapErrors(t *testing.T) {
 	}
 }
 
-// readBootstrap consumes exactly one line; anything after it is left for
-// the EOF watchdog, so extra trailing input must not be an error.
 func TestReadBootstrapIgnoresTrailingInput(t *testing.T) {
 	line := bootstrapLine(t, bootstrap{Pipe: testPipe, Secret: testSecret}) + "extra\n"
 	r := bufio.NewReader(strings.NewReader(line))

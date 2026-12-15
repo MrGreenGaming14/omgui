@@ -47,12 +47,10 @@ export interface SurfacesNative {
 }
 
 export interface SurfacesHost {
-  /** The host's open dialog for a document or HTML file; null when cancelled. */
   chooseFile(window: BrowserWindow): Promise<string | null>;
   openExternal(url: string): Promise<void>;
 }
 
-/** Document links open in the user's browser only for web and mail addresses. */
 export function externalLink(url: string): string | null {
   try {
     const parsed = new URL(url);
@@ -80,7 +78,6 @@ export function registerSurfaces(handle: DesktopHandle, native: SurfacesNative, 
     }
   });
 
-  // A preview only reads: the native side decides which file or open surface the target may name.
   handle(surfacesRequests.surfacesPreview, async (_window, session, target) => {
     const preview = await native.surfacesPreview(dataDir, session, target.kind, target.value);
     if (!preview) return null;

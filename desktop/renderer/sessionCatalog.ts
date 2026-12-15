@@ -2,11 +2,7 @@ import type {SessionControlState} from '../shared/sessionControls';
 import {missingOmpDefault} from './draftModel';
 import {modelErrorText} from './modelError';
 
-// Chat tiles share a single cheap stamp read. A detached chat can be visible
-// even when the opener (which owns the renderer and the IPC bridge) is hidden.
 export interface SessionCatalogWatchOptions {
-  // Project-scoped watches track their own stamp and must ignore the global
-  // saved revision carried by omgui:modelsRefresh.
   projectScoped?: boolean;
 }
 
@@ -59,15 +55,11 @@ export function createSessionCatalogWatch(events: EventTarget, stamp: () => Prom
   }
   function refresh(event: Event) {
     if (projectScoped) {
-      // A global save detail is not this project's revision. Establish the
-      // project's new baseline before triggering the catalog read, so edits
-      // during that read are still observed by the next poll.
       pending = undefined;
       void refreshProject();
       return;
     }
     if ('detail' in event && typeof event.detail === 'string') {
-      // A save supersedes any stamp read that started before it completed.
       pending = undefined;
       revision = event.detail;
       error = '';
@@ -82,8 +74,6 @@ export function createSessionCatalogWatch(events: EventTarget, stamp: () => Prom
       }, 1_500);
     }
     listeners.set(listener, page);
-    // Establish a baseline *before* loading the first catalog, so edits during
-    // that load are observed on the following poll, not mistaken for baseline.
     if (revision === undefined && !error) void check();
     else listener(error);
     return () => {
@@ -97,8 +87,6 @@ export function createSessionCatalogWatch(events: EventTarget, stamp: () => Prom
   };
 }
 
-// Lightweight updates omit the catalog. Full reads can also succeed for the
-// live session but fail for one of the two independent configuration sources.
 export function mergeSessionCatalog(previous: SessionControlState | undefined, next: SessionControlState,
   catalog: boolean, draft: boolean): SessionControlState {
   if (!previous) return next;

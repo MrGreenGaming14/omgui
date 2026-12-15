@@ -192,7 +192,6 @@ export interface SessionActivityApi {
   sessionBtwCancel(sessionId: string, recordId: string | null): Promise<boolean>;
   harnessesOverview(): Promise<HarnessesOverview>;
   harnessesSetDefault(id: string): Promise<HarnessesOverview>;
-  /** The host asks for the program with a native file dialog; the renderer never supplies a path. */
   harnessesChooseExecutable(id: string): Promise<HarnessesOverview>;
   harnessesResetExecutable(id: string): Promise<HarnessesOverview>;
 }

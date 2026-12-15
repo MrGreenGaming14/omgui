@@ -26,9 +26,6 @@ pub const EXECUTABLE: &str = "agy";
 pub const APPROVAL_MODES: &[&str] = &["default", "accept-edits", "auto"];
 pub(crate) const AUTH_REQUIRED: &str = "-32000";
 
-/// A delegated child runs in agy's Ask mode: an isolated strict-permission settings folder makes agy ask
-/// through `session/request_permission` before every write, command and MCP call, and a private `TEMP`
-/// keeps its unasked temp writes out of the user's folders (#800). The app answers some requests itself.
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
     launch,
@@ -41,13 +38,11 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     ..acp::DIALECT
 };
 
-/// The agy settings folder (under a delegated child's `--gemini-dir`) that makes agy ask before acting.
 const SETTINGS_FOLDER: &str = "omgui-delegated";
 const SETTINGS: &str = r#"{"toolPermission":"strict"}"#;
 
 fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<()> {
     (acp::DIALECT.launch)(command, config, start)?;
-    // The app's Updates tab stages agy updates, so agy must not update itself under a running session.
     command.arg("acp").env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     if config.delegated_access.is_none() {
         return Ok(());
@@ -55,7 +50,6 @@ fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> R
     let Some(private) = &config.private_dir else {
         return fail(Errc::Unsupported, "target_access_unsupported: a delegated Antigravity session needs a private folder");
     };
-    // Startup files run before any permission requests. Read-only has no override.
     if config.delegated_access == Some(AccessLevel::ReadOnly) {
         check_read_only_startup(&config.cwd)?;
     } else if matches!(start, Start::Resume(_)) && !matches!(launch_review(&config.cwd), Ok(files) if files.is_empty()) {
@@ -67,7 +61,6 @@ fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> R
     remove_dir(&tmp)?;
     std::fs::create_dir_all(&tmp)?;
     command.arg("--gemini-dir").arg(&gemini).arg("--app-data-dir").arg(SETTINGS_FOLDER);
-    // The child's env is applied before `launch`, so these overrides and removals win over `config.env`.
     command.env("TEMP", &tmp).env("TMP", &tmp).env("TMPDIR", &tmp).env_remove("GEMINI_API_KEY").env_remove("GOOGLE_API_KEY");
     Ok(())
 }
@@ -85,7 +78,6 @@ pub fn launch_review(cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
     crate::launch_review::review(cwd, STARTUP_FILES)
 }
 
-/// Refuse any startup files without opening them: they don't go through the permission gate.
 pub fn check_read_only_startup(cwd: &Path) -> Result<()> {
     crate::launch_review::visit(cwd, STARTUP_FILES, |_, _, _|
         fail(Errc::Unsupported, "read_only_startup_files: Antigravity runs repository hooks and MCP servers without asking"))
@@ -107,43 +99,30 @@ pub(crate) fn check_version(version: Option<&str>, delegated: bool) -> Result<()
     Ok(())
 }
 
-/// The first agy release the delegation policy and the token-usage reader were each verified against.
 pub(crate) const VERIFIED_MIN: (u64, u64, u64) = (1, 5, 25);
-/// Exclusive policy bound: automatic approval and Read-only. Follow `scripts/agy-probe/README.md`; moves only
-/// after its own qualification.
 pub(crate) const POLICY_MAX: (u64, u64, u64) = (1, 6, 0);
-/// Exclusive usage bound: the conversation-database reader. Moves only after that format is qualified on its own.
 pub(crate) const USAGE_MAX: (u64, u64, u64) = (1, 6, 0);
 
-/// Whether a version lies in `[VERIFIED_MIN, ceiling)`; each ceiling is evaluated separately.
 fn within(version: &str, ceiling: (u64, u64, u64)) -> bool {
     parse_version(version).is_some_and(|found| (VERIFIED_MIN..ceiling).contains(&found))
 }
 
-/// Whether agy's version is inside the range the approval policy was verified against. Unverified releases ask
-/// for Edits/Full requests and can't run a Read-only delegation.
 pub(crate) fn policy_verified(version: &str) -> bool {
     within(version, POLICY_MAX)
 }
 
-/// Whether agy's version writes the conversation database this reader was verified against. Anything else
-/// reports no token usage.
 pub(crate) fn usage_verified(version: &str) -> bool {
     within(version, USAGE_MAX)
 }
 
-/// `major.minor.patch` for a bound, so the version-gated messages follow the constants.
 fn version_text((major, minor, patch): (u64, u64, u64)) -> String {
     format!("{major}.{minor}.{patch}")
 }
 
-/// The policy range as the refusal text names it: `1.5.25 to below 1.6.0`.
 pub(crate) fn verified_range() -> String {
     format!("{} to below {}", version_text(VERIFIED_MIN), version_text(POLICY_MAX))
 }
 
-/// Accept stable versions with a known CLI/ACP prefix and optional SemVer build metadata.
-/// A prerelease, arbitrary prefix or extra numeric component must not select a trusted decoder or policy.
 fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let text = version.trim();
     let start = text.find(|c: char| c.is_ascii_digit())?;
@@ -153,7 +132,6 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let (major, rest) = number(&text[start..])?;
     let (minor, rest) = number(rest.strip_prefix('.')?)?;
     let (patch, rest) = number(rest.strip_prefix('.')?)?;
-    // Only `+build` metadata may follow the release; `1.5.25-beta` and `1.5.25.1` promise something else.
     if let Some(build) = rest.strip_prefix('+') {
         if build.split('.').any(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
             return None;
@@ -164,7 +142,6 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// The leading run of ASCII digits in `text` and whatever follows it.
 fn number(text: &str) -> Option<(u64, &str)> {
     let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
     if end > 1 && text.starts_with('0') {
@@ -226,8 +203,6 @@ impl Antigravity {
         Self { program: program.into() }
     }
 
-    /// The sign-in probe sends no prompt, so it takes no run slot and attaches no guard: it never reads or
-    /// writes the shared STOP, cooldown or runs.log. `agy acp --login` is likewise ungated.
     async fn probe(&self) -> crate::kit::rpc::Result<SignInState> {
         let command = CommandSpec::new(&self.program, ["acp"]).command();
         let command = track_tokio(command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;

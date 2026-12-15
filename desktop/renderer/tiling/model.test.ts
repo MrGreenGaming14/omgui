@@ -597,7 +597,6 @@ test('adjacentPaneInDirection navigates split geometry without wrapping', () => 
   }
   assert.equal(adjacentPaneInDirection(defaultLayout().root, 'missing', 'right'), null);
 
-  // Default 2-pane horizontal split: sidebar | chat
   const twoPane = defaultLayout().root;
   assert.equal(adjacentPaneInDirection(twoPane, 'sidebar', 'right'), 'chat');
   assert.equal(adjacentPaneInDirection(twoPane, 'sidebar', 'left'), null);
@@ -606,9 +605,6 @@ test('adjacentPaneInDirection navigates split geometry without wrapping', () => 
   assert.equal(adjacentPaneInDirection(twoPane, 'chat', 'left'), 'sidebar');
   assert.equal(adjacentPaneInDirection(twoPane, 'chat', 'right'), null);
 
-  // Asymmetric 4-pane layout:
-  //   tl [0..0.5, 0..0.2] | tr [0.5..1, 0..0.6]
-  //   bl [0..0.5, 0.2..1] | br [0.5..1, 0.6..1]
   const asymmetric: Tree = {
     type: 'split',
     id: 'root',
@@ -631,18 +627,15 @@ test('adjacentPaneInDirection navigates split geometry without wrapping', () => 
       second: {type: 'pane', id: 'br', tabs: ['files'], active: 'files'},
     },
   };
-  // tl only overlaps tr vertically
   assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'right'), 'tr');
   assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'down'), 'bl');
   assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'up'), null);
   assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'left'), null);
 
-  // bl [0.2..1.0] overlaps tr [0..0.6] by 0.4 and br [0.6..1.0] by 0.4; br center (0.8) is closer to bl center (0.6) than tr (0.3)
   assert.equal(adjacentPaneInDirection(asymmetric, 'bl', 'right'), 'br');
   assert.equal(adjacentPaneInDirection(asymmetric, 'bl', 'up'), 'tl');
   assert.equal(adjacentPaneInDirection(asymmetric, 'bl', 'down'), null);
 
-  // tr [0..0.6] overlaps tl [0..0.2] by 0.2 and bl [0.2..1.0] by 0.4; bl wins by larger overlap
   assert.equal(adjacentPaneInDirection(asymmetric, 'tr', 'left'), 'bl');
   assert.equal(adjacentPaneInDirection(asymmetric, 'tr', 'down'), 'br');
   assert.equal(adjacentPaneInDirection(asymmetric, 'br', 'left'), 'bl');

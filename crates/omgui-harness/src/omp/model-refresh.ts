@@ -1,8 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-// OMP 19's get_model_picker, get_available_models and set_model (on a miss)
-// wait for startup discovery but never re-read models.yml. Use the same stale
-// check as OMP's interactive picker, on demand, without replacing the session.
 export default function modelRefresh(pi: ExtensionAPI) {
 	let restore: (() => void) | undefined;
 	pi.on("session_start", (_event, ctx) => {

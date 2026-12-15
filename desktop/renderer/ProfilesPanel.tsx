@@ -16,7 +16,6 @@ import type {Tile} from '../shared/layout';
 import './profiles.css';
 
 interface ProfilesPanelProps {
-  /** Makes `slug` active and applies its layout and appearance. */
   switchProfile: (slug: string) => Promise<void>;
   applyLayout: (layout: ProfileLayout) => void;
   currentLayout: () => ProfileLayout | undefined;
@@ -25,7 +24,6 @@ interface ProfilesPanelProps {
   toggleLayoutLock: () => void;
 }
 
-/** List, switch, copy, rename, delete, import and export profiles. */
 export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTile, openTemplates, toggleLayoutLock}: ProfilesPanelProps) {
   const {snapshot, error, loading, busy, notice, mutate} = useProfileEditor();
   const [newName, setNewName] = useState('');
@@ -41,7 +39,6 @@ export function ProfilesPanel({switchProfile, applyLayout, currentLayout, openTi
     return `Switched to profile ${nameOf(slug)}.`;
   });
 
-  // Copies of the active profile take the current layout.
   const create = (source: string, chatFirst: boolean, name?: string) => void mutate(async () => {
     const layout = !chatFirst && source === snapshot?.activeSlug ? currentLayout() : undefined;
     const result = await window.omgui.profilesCreate({
