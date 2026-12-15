@@ -189,8 +189,8 @@
   },
   {
     "id": "omgui-surfaces:hub",
-    "covers": "Document and VM surfaces, MCP endpoints, network viewers and session ownership.",
-    "requires": "Loopback networking; remote-video feature enables encoded video checks; virtual display rejection is non-Linux only."
+    "covers": "Document and VM surfaces, MCP endpoints and session ownership.",
+    "requires": "Loopback networking; virtual display rejection is non-Linux only."
   },
   {
     "id": "omgui-surfaces:pptx_reference",

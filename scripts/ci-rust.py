@@ -58,7 +58,7 @@ def artifact_key(metadata, package, profile, *extra_inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("backend", "doctests", "remote-video", "addon"))
+    parser.add_argument("suite", choices=("backend", "doctests", "addon"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="check dependencies without building")
     mode.add_argument("--cache-key", action="store_true", help="emit the native addon cache key for Actions")
@@ -66,7 +66,7 @@ def main():
     parser.add_argument("--skip-dependency-check", action="store_true",
                         help="the Linux workspace job checks all targets and features separately")
     args = parser.parse_args()
-    if args.compile_to and args.suite not in ("backend", "remote-video"):
+    if args.compile_to and args.suite != "backend":
         parser.error("--compile-to requires a nextest suite")
     if args.cache_key and args.suite != "addon":
         parser.error("--cache-key requires the addon suite")
@@ -80,8 +80,6 @@ def main():
                                         os.environ["ADDON_PROFILE"], "desktop/native/build.mjs"))
             return
         selection = ["-p", "omgui-app-node"]
-    elif args.suite == "remote-video":
-        selection = ["-p", "omgui-surfaces", "--features", "remote-video"]
     else:
         selection = ["--workspace"]
     if not args.skip_dependency_check:
@@ -93,9 +91,7 @@ def main():
     plan = os.getenv("CI_RUST_PLAN")
     metadata = integrations.workspace() if os.name == "nt" or plan and plan != "full" else None
     packages, targets = integrations.build_plan(tests, plan, metadata)
-    if args.suite == "remote-video":
-        targets = {key for key in targets if key.startswith("omgui-surfaces:")}
-    elif packages is not None:
+    if packages is not None:
         selection = [arg for package in sorted(packages) for arg in ("-p", package)]
         # Match the cached workspace's third-party features on broad builds.
         # Don't pull the whole feature graph into a cold leaf-crate build.

@@ -249,7 +249,7 @@ class IntegrationSelection(unittest.TestCase):
         self.assertEqual(needed('crates/omgui-app-node/src/lib.rs'), set())
         self.assertEqual(needed('docs/themes.md'), {'integrations'})
         self.assertEqual(needed('crates/omgui-sandbox/tests/sandbox.rs'), {'stub', 'integrations'})
-        self.assertEqual(needed('crates/omgui-surfaces/tests/hub.rs'), {'remote_video', 'integrations'})
+        self.assertEqual(needed('crates/omgui-surfaces/tests/hub.rs'), {'integrations'})
         self.assertEqual(needed('netd/go.mod'), {'netd', 'integrations'})
         self.assertTrue(ci.runtime_requirements(self.tests, {'omgui-p2p'}, set())['netd'])
         for path in ('crates/omgui-mcp/src/bridge/mod.rs', 'crates/omgui-harness/src/omp/rpc.rs',

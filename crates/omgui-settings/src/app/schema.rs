@@ -481,7 +481,6 @@ impl From<Appearance> for AppearanceRepr {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SurfaceSettings {
-    #[serde(default = "yes")] pub video: bool,
     #[serde(default)] pub browser_capture: BrowserCapture,
 }
 

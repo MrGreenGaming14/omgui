@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-pub const ALPN: &[u8] = b"omp/surface/1";
-
 pub const SCHEME: &str = "surface";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
