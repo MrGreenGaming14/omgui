@@ -55,6 +55,8 @@ import {turnSurfaceReferences, type SurfaceReferenceItem} from './surfaceReferen
 import {useToast} from '@astryxdesign/core/Toast';
 import {bindTileZoom} from './tiling/tileZoom';
 import {stepChatTextSize} from './PreferencesPanel';
+import {useThoughtStreamMode} from './liveTheme';
+import {visibleActivity, type ThoughtStreamMode} from './thoughtStream';
 
 const emptyGalleries: ReadonlyMap<string, readonly SurfaceReferenceItem[]> = new Map();
 
@@ -161,6 +163,7 @@ function PendingMessage({role, text, files, draft, onWithdraw, withdrawing}: Tra
 }
 
 type SourceMessageProps = Transcript['messages'][number] & {
+  thoughtStream: ThoughtStreamMode;
   sessionId: string; autoExpandPreview: boolean; working: boolean; streaming?: boolean; surfaces?: readonly SurfaceReferenceItem[];
 };
 
@@ -169,7 +172,7 @@ function ChatSource({anchor, children}: {anchor: string; children: ReactNode}) {
     data-activity-chat-anchor={anchor} className="transcript-activity-source">{children}</VStack>;
 }
 
-const Message = memo(function Message({id, sessionId, role, text, images, files, activity, autoExpandPreview, working, streaming, surfaces}: SourceMessageProps) {
+const Message = memo(function Message({id, sessionId, role, text, images, files, activity, thoughtStream, autoExpandPreview, working, streaming, surfaces}: SourceMessageProps) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -221,8 +224,12 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
       </PreviewScope.Provider>
     </ChatMessage>;
   }
-  return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
-    autoExpandPreview={autoExpandPreview} working={working} />;
+  const shown = visibleActivity(thoughtStream, role, activity);
+  if (shown === null) return null;
+  const full = thoughtStream === 'omp' && !!shown;
+  // Reset manual disclosure choices on a mode change, not on each stream update.
+  return <MessageContent key={shown && thoughtStream} sessionId={sessionId} role={role} text={text} activity={shown}
+    autoExpandPreview={shown && thoughtStream !== 'omgui' ? full : autoExpandPreview} fullActivity={full} working={working} />;
 });
 
 const VoiceMessage = memo(function VoiceMessage({turn}: {turn: VoiceTurn}) {
@@ -249,8 +256,9 @@ const VoiceHistoryBlock = memo(function VoiceHistoryBlock({block}: {block: Voice
   </>;
 });
 
-function ActivityHistory({messages, start, end, label, sessionId, working, target}: {
+function ActivityHistory({messages, start, end, label, sessionId, thoughtStream, working, target}: {
   messages: Transcript['messages']; start: number; end: number; label: string; sessionId: string; working: boolean;
+  thoughtStream: ThoughtStreamMode;
   target?: ActivityChatJump;
 }) {
   const [open, setOpen] = useState(false);
@@ -258,7 +266,7 @@ function ActivityHistory({messages, start, end, label, sessionId, working, targe
   const rows = [];
   if (open) for (let i = start; i < end; i++) {
     const message = messages[i];
-    const row = <Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
+    const row = <Message key={message.id} sessionId={sessionId} {...message} thoughtStream={thoughtStream} autoExpandPreview={false}
       working={working && message.role === 'tool'} />;
     rows.push(target?.anchor === message.id ? <ChatSource key={message.id} anchor={message.id}>{row}</ChatSource> : row);
   }
@@ -1305,7 +1313,8 @@ function isDelegatedChild(agent: AgentItem): agent is DelegatedChild {
   return Boolean(agent.childSessionId && agent.delegatedAccess);
 }
 
-function DelegatedTranscript({parentId, agent, positions, refresh, openChildSession}: {
+function DelegatedTranscript({parentId, agent, positions, refresh, openChildSession, thoughtStream}: {
+  thoughtStream: ThoughtStreamMode;
   parentId: string; agent: DelegatedChild; positions: Map<string, ReadingPosition>;
   refresh: () => void; openChildSession: (id: string) => void;
 }) {
@@ -1355,7 +1364,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
         {data && !messages?.length && <Text role="status" color="secondary">No transcript messages yet.</Text>}
         {first > 0 && <Button ref={earlier} label="Show earlier messages" variant="ghost" size="sm" onClick={showEarlier} />}
         {messages?.slice(first).map((message, index) =>
-          <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
+          <Message key={message.id} sessionId={id} {...message} thoughtStream={thoughtStream} autoExpandPreview={first + index === messages.length - 1}
             streaming={message.id === streamingId}
             working={data?.working === true && message.role === 'tool'} />)}
         {!!data?.decisions.length && <Text type="supporting" color="secondary">Open the child session to answer its pending input.</Text>}
@@ -1365,6 +1374,7 @@ function DelegatedTranscript({parentId, agent, positions, refresh, openChildSess
 }
 
 type ChatProps = {
+  thoughtStream: ThoughtStreamMode;
   options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'mobileActions' |
     'topbarControls' | 'openChildSession' | 'activityChatJump' | 'transcripts'> & QueuedControls;
   read: TranscriptRead;
@@ -1382,7 +1392,7 @@ type ChatProps = {
   retry: () => void;
 };
 
-function Conversation({options, read, messages: projected, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript}: ChatProps) {
+function Conversation({options, read, messages: projected, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry, voiceTranscript, thoughtStream}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued, openChildSession} = options;
   const {id, data, error: readFailed} = read;
   const current = useSyncExternalStore(options.transcripts.subscribe, options.transcripts.getSnapshot);
@@ -1445,7 +1455,8 @@ function Conversation({options, read, messages: projected, shown, detached, posi
   }, [id, messages, working, cwd]);
   const messageRows = useMemo(() => {
     if (!messages) return;
-    const latest = latestToolIndex(messages);
+    const latest = thoughtStream === 'omgui' ? latestToolIndex(messages) : -1;
+    const groupHistory = thoughtStream === 'omgui' || thoughtStream === 'codex';
     const anchors = transcriptReady && voiceHistory.length ? voiceAnchors(messages, voiceHistory) : undefined;
     const rows: ReactNode[] = [];
     const appendVoice = (start: number, end = start) => {
@@ -1465,9 +1476,9 @@ function Conversation({options, read, messages: projected, shown, detached, posi
         continue;
       }
       if (!id) continue;
-      const history = activityHistory(messages, index, latest);
+      const history = groupHistory && activityHistory(messages, index, latest);
       if (history) {
-        rows.push(<ActivityHistory key={`history:${message.id}`} messages={messages} sessionId={id}
+        rows.push(<ActivityHistory key={`history:${thoughtStream}:${message.id}`} messages={messages} sessionId={id} thoughtStream={thoughtStream}
           start={index} {...history} working={working} target={index <= jumpIndex && jumpIndex < history.end ? jump : undefined} />);
         appendVoice(index, history.end - 1);
         index = history.end - 1;
@@ -1475,6 +1486,7 @@ function Conversation({options, read, messages: projected, shown, detached, posi
       }
       const key = `${index === latest ? 'latest' : 'row'}:${message.id}`;
       const row = <Message key={key} sessionId={id} {...message}
+        thoughtStream={index === jumpIndex && thoughtStream === 'claude' ? 'codex' : thoughtStream}
         streaming={message.id === streamingId}
         surfaces={galleries.get(message.id)}
         autoExpandPreview={index === latest || isLatestNotice(messages, index)} working={working && message.role === 'tool'} />;
@@ -1482,7 +1494,7 @@ function Conversation({options, read, messages: projected, shown, detached, posi
       appendVoice(index);
     }
     return rows;
-  }, [id, first, messages, streamingId, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex, galleries]);
+  }, [id, first, messages, streamingId, working, queued, withdrawQueued, transcriptReady, voiceHistory, jump, jumpIndex, galleries, thoughtStream]);
 
   const toast = useToast();
   const bindChatZoom = useCallback((node: HTMLDivElement | null) => {
@@ -1534,7 +1546,7 @@ function Conversation({options, read, messages: projected, shown, detached, posi
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
         {id && shown && selectedChild ? <DelegatedTranscript key={selectedChild.childSessionId} parentId={id} agent={selectedChild}
-          positions={positions} refresh={refreshActivity} openChildSession={openChildSession} /> : (
+          positions={positions} refresh={refreshActivity} openChildSession={openChildSession} thoughtStream={thoughtStream} /> : (
         <ChatLayout
           ref={scroll}
           className="chat-layout"
@@ -1651,7 +1663,8 @@ export function ConversationTilesProvider({options, children}: {options: Convers
   const composer = usePaneSlot(requestEditorFocus);
   const voice = usePaneSlot();
   const voiceTrigger = usePaneSlot();
-  const simpleWorking = phase === 'working' && !data?.composerActivity && startedAt !== undefined;
+  const thoughtStream = useThoughtStreamMode();
+  const simpleWorking = thoughtStream !== 'claude' && phase === 'working' && !data?.composerActivity && startedAt !== undefined;
   const decision = usePaneSlot();
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
@@ -1671,7 +1684,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
               <VisuallyHidden role="status">Working…</VisuallyHidden>
               <Elapsed key={startedAt} startedAt={startedAt} />
             </HStack>
-          : <ComposerStatus phase={phase} canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
+          : <ComposerStatus phase={phase} rotateWords={thoughtStream === 'claude'} canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
         recovery={data?.disconnect && <HStack gap={2} vAlign="center">
             <Text role="alert" type="supporting" className="action-error">
               Session disconnected: {data.disconnect} Check the transcript before resending.
@@ -1696,7 +1709,7 @@ export function ConversationTilesProvider({options, children}: {options: Convers
     switch (tile) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
-          messages={projection?.messages}
+          messages={projection?.messages} thoughtStream={thoughtStream}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           voiceTranscript={voiceTranscript}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}

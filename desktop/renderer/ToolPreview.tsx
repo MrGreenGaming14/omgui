@@ -1,10 +1,11 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {tokenize} from '@astryxdesign/core/CodeBlock';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {TranscriptActivityPreview} from '../shared/api';
+import {useReducedMotion} from './motion';
 import {paintTerminalRange} from './terminalOutputText';
 import {parseTerminalOutput, type TerminalOutput} from './terminalPalette';
 import {type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
@@ -12,35 +13,6 @@ import {type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
 // One lexical unit per tick in an ordinary batch. Large batches catch up in
 // at most eight ticks, before the next normal transcript poll.
 const revealIntervalMs = 42;
-const systemMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const motionPreference = 'data-omgui-reduce-motion';
-const motionListeners = new Set<() => void>();
-const notifyMotion = () => { for (const change of motionListeners) change(); };
-let motionObserver: MutationObserver | undefined;
-
-function subscribeReducedMotion(change: () => void) {
-  motionListeners.add(change);
-  if (motionListeners.size === 1) {
-    motionObserver = new MutationObserver(notifyMotion);
-    motionObserver.observe(document.documentElement, {attributes: true, attributeFilter: [motionPreference]});
-    systemMotion.addEventListener('change', notifyMotion);
-  }
-  return () => {
-    motionListeners.delete(change);
-    if (!motionListeners.size) {
-      motionObserver?.disconnect();
-      motionObserver = undefined;
-      systemMotion.removeEventListener('change', notifyMotion);
-    }
-  };
-}
-
-function readReducedMotion() {
-  const preference = document.documentElement.getAttribute(motionPreference);
-  return preference === null ? systemMotion.matches : preference === 'true';
-}
-const ignoreMotionChanges = () => () => {};
-const motionNotUsed = () => false;
 
 function usePreviewText(text: string, animate: boolean, animateInitially: boolean) {
   const [reveal, setReveal] = useState<PreviewReveal>(() => animateInitially
@@ -250,8 +222,7 @@ const PreviewText = memo(function PreviewText({text, end, label, part, mode, lan
 function StructuredPreview({kind, input, output, path, live, animateInitially, label}: TranscriptActivityPreview & {
   live: boolean; animateInitially: boolean; label: string;
 }) {
-  const reduceMotion = useSyncExternalStore(live ? subscribeReducedMotion : ignoreMotionChanges,
-    live ? readReducedMotion : motionNotUsed);
+  const reduceMotion = useReducedMotion(live);
   const animate = live && !reduceMotion;
   const inputEnd = usePreviewText(input, animate, animateInitially);
   const terminal = useMemo(() => kind === 'command' ? parseTerminalOutput(output) : undefined, [kind, output]);

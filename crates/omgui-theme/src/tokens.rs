@@ -18,6 +18,7 @@ omgui_util::str_enum! { pub GroundAlign { Center => "center", Top => "top", Bott
 omgui_util::str_enum! { pub GroundAttach { Window => "window", Tile => "tile" } }
 omgui_util::str_enum! { pub PatternKind { Dots => "dots", Grid => "grid", Stars => "stars" } }
 omgui_util::str_enum! { pub Backdrop { None => "none", Mica => "mica", MicaAlt => "mica-alt", Acrylic => "acrylic", Blur => "blur" } }
+omgui_util::str_enum! { pub ThoughtStreamMode { Omgui => "omgui", Omp => "omp", Codex => "codex", Claude => "claude" } }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChromePaint { System, Paint(Paint) }
@@ -85,6 +86,14 @@ pub struct MotionSpec {
 }
 
 impl Default for MotionSpec { fn default() -> Self { Self { shimmer_cycle_ms: 1800, shimmer_band: 3.0, spinner_turns: 2.0, frame_ms: 16 } } }
+
+/// Chat-surface presentation preferences.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChatSpec {
+    pub thought_stream: ThoughtStreamMode,
+}
+
+impl Default for ChatSpec { fn default() -> Self { Self { thought_stream: ThoughtStreamMode::Omgui } } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StyleKey {
@@ -216,6 +225,7 @@ pub struct TokenSet {
     pub window: WindowSpec,
     pub icon: IconSpec,
     pub motion: MotionSpec,
+    pub chat: ChatSpec,
 }
 
 const LINE_RANGE: std::ops::RangeInclusive<f32> = 0.8..=3.0;
@@ -535,7 +545,7 @@ impl TokenSet {
                 // `[ground]` aliases `[window.ground]`; canonical wins per key below, keys combine.
                 let canonical = if k == "ground" { String::from("window.ground") } else { format!("window.ground{}", &k[6..]) };
                 alias.push((canonical, *v));
-            } else if k == "window.ground" || k.starts_with("window.ground.") || k == "window" || k.starts_with("window.") || k == "icon" || k.starts_with("icon.") || k == "motion" || k.starts_with("motion.") {
+            } else if k == "window.ground" || k.starts_with("window.ground.") || k == "window" || k.starts_with("window.") || k == "icon" || k.starts_with("icon.") || k == "motion" || k.starts_with("motion.") || k == "chat" || k.starts_with("chat.") {
                 canon.push((k.clone(), *v));
             } else {
                 rest.push((k.clone(), *v));
@@ -613,6 +623,8 @@ impl TokenSet {
             self.apply_icon_key(part, v, folder, errors);
         } else if let Some(part) = key.strip_prefix("motion.") {
             self.apply_motion_key(part, v, errors);
+        } else if let Some(part) = key.strip_prefix("chat.") {
+            self.apply_chat_key(part, v, errors);
         } else {
             errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`")));
         }
@@ -881,6 +893,21 @@ impl TokenSet {
         }
     }
 
+    fn apply_chat_key(&mut self, part: &str, v: &toml::Value, errors: &mut Vec<Error>) {
+        let key = format!("chat.{part}");
+        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        match part {
+            "thought_stream" => {
+                let Some(s) = v.as_str() else { errors.push(bad("expected \"omgui\", \"omp\", \"codex\" or \"claude\"")); return };
+                match ThoughtStreamMode::parse(s) {
+                    Some(mode) => self.chat.thought_stream = mode,
+                    None => errors.push(bad("expected \"omgui\", \"omp\", \"codex\" or \"claude\"")),
+                }
+            }
+            _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{key}`"))),
+        }
+    }
+
     /// Every token with its resolved value, as a theme table (`[color]`, `[text]`, …, `[style.<component>.<part>.<state>]`).
     pub fn export_table(&self) -> toml::Table {
         fn section<R: Copy>(all: &[R], name: impl Fn(R) -> &'static str, value: impl Fn(R) -> toml::Value) -> toml::Value {
@@ -958,6 +985,9 @@ impl TokenSet {
         motion.insert("spinner.turns".into(), number(self.motion.spinner_turns));
         motion.insert("frame".into(), toml::Value::Integer(self.motion.frame_ms as i64));
         out.insert("motion".into(), toml::Value::Table(motion));
+        let mut chat = toml::Table::new();
+        chat.insert("thought_stream".into(), toml::Value::String(self.chat.thought_stream.as_str().into()));
+        out.insert("chat".into(), toml::Value::Table(chat));
         out.insert("style".into(), toml::Value::Table(self.export_styles(None)));
         out
     }

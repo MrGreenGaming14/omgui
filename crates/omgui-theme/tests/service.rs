@@ -37,6 +37,28 @@ fn independent_hosts_can_render_and_edit_the_same_theme_id_without_node() {
 }
 
 #[test]
+fn chat_thought_stream_override_and_reset_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("themes")).unwrap();
+    fs::write(dir.path().join("themes/parent.toml"), "base = 'dark'\nchat.thought_stream = 'omp'\n").unwrap();
+    let service = ThemeService::new(dir.path());
+    service.edit(true, ThemeCommand::Select { id: "parent".into() }).unwrap();
+    let base = service.read(true, None).unwrap();
+    assert_eq!(base.values["chat.thought_stream"], "omp");
+    service.edit(true, ThemeCommand::Override { key: "chat.thought_stream".into(), value: Some("claude".into()) }).unwrap();
+    let changed = service.read(true, Some(&base.revision)).unwrap();
+    assert_eq!(changed.values["chat.thought_stream"], "claude");
+    assert_eq!(changed.overrides["chat.thought_stream"], "claude");
+    assert_eq!(changed.sources["chat.thought_stream"], "Profile override");
+    service.edit(true, ThemeCommand::Override { key: "chat.thought_stream".into(), value: None }).unwrap();
+    let reset = service.read(true, Some(&changed.revision)).unwrap();
+    assert_eq!(reset.values["chat.thought_stream"], "omp", "resetting the override falls back to the theme value");
+    assert!(!reset.overrides.contains_key("chat.thought_stream"));
+    let invalid = ThemeCommand::Override { key: "chat.thought_stream".into(), value: Some("unknown".into()) };
+    assert_eq!(service.edit(true, invalid).unwrap_err().code, omgui_util::error::Errc::InvalidArgument);
+}
+
+#[test]
 fn standalone_theme_edits_round_trip_without_replacing_the_source_profile() {
     let dir = tempfile::tempdir().unwrap();
     let service = ThemeService::new(dir.path());

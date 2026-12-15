@@ -146,6 +146,24 @@ The ground is what sits behind every tile. Keys go under `[window.ground]`; `[gr
 
 Custom icons must be single-colour: the theme's tint replaces their colours, and fill-based icons ignore `stroke`. Icons a theme bundles are the author's responsibility to licence, the same way as fonts.
 
+## Chat
+
+**Settings → Appearance → Thought stream** changes how Chat presents activity, not which harness or model runs. The choice applies to the current profile, including open chats. Select **Follow theme** to remove the override. To set a theme default:
+
+```toml
+[chat]
+thought_stream = "omp"
+```
+
+| Value | Mode | What appears in Chat |
+| --- | --- | --- |
+| `"omgui"` | Native omgui (default) | Groups past activity and opens the latest tool preview. |
+| `"omp"` | Show everything | Opens each tool call and shows the full reasoning text as it arrives. |
+| `"codex"` | Codex | Starts thoughts and tools collapsed, including the latest call. Select a summary to inspect it. |
+| `"claude"` | Claude | Hides routine thoughts and tools. A working word rotates during a turn, or stays still with reduced motion. Approvals, denials, failures and interruptions remain visible. |
+
+Chat can only display what the harness shares. If it supplies tools but no reasoning, **Show everything** shows the tools without adding thought rows. Switching modes doesn't change the saved transcript.
+
 ## Motion
 
 Spinners rotate continuously at the display's refresh rate. `spinner.turns` and `shimmer.cycle` control their speed. `frame` only affects the working text shimmer, not the spinner or composer glow. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
@@ -548,13 +566,14 @@ For buttons, `bg` is the fill, `fg` the label and icon, and padding the space ar
 The **Appearance** tile shows the active theme's values and lets you override them for the current profile.
 
 - **Theme** switches the active theme.
+- **[Thought stream](#chat)** sets the level of activity detail in Chat for this profile.
 - **Appearance gallery** previews controls with sample content, without editing sessions or changing the profile. Try a narrow pane or larger sample text before saving a theme.
 - **Theme inspector** shows the resolved fields of a component recipe and where they came from. Use it to distinguish a theme value from one overridden by the profile.
 - **UI font**, **Mono font**, **Text size**, **Spacing** and **Line height** show the value in effect. **From theme** identifies a value supplied by the active theme rather than a profile override.
 - In a font picker, **Default** selects the app's fallback font, and **Reset** removes the override. **Rescan** refreshes bundled fonts; restart the app to pick up new system-installed fonts.
 - **Advanced** edits text sizes and spacing one role at a time.
 - **Colors** has one row per colour role, labelled with the role name.
-- **Save as theme…** writes a new theme from the active theme plus your overrides, switches to it, and clears the overrides it copied. Colour, radius, alpha and style overrides are always included. **Include fonts and sizing** (on by default) also moves profile overrides for `font`, `text`, `space`, `scale`, `layout` and `line` into the theme. Turn it off to leave these overrides in the profile. Values and bundled fonts already in the active theme are copied either way. **Extend the current theme** writes `extends = "<active user theme id>"` plus only your moved overrides, and is available when the active theme is a user theme.
+- **Save as theme…** writes a new theme from the active theme plus your overrides, switches to it, and clears the overrides it copied. Colour, radius, alpha, style and thought stream overrides are always included. **Include fonts and sizing** (on by default) also moves profile overrides for `font`, `text`, `space`, `scale`, `layout` and `line` into the theme. Turn it off to leave these overrides in the profile. Values and bundled fonts already in the active theme are copied either way. **Extend the current theme** writes `extends = "<active user theme id>"` plus only your moved overrides, and is available when the active theme is a user theme.
 - **Export resolved theme** writes a new theme with the current values, including profile overrides and any bundled theme fonts. It leaves the active theme and profile unchanged. You can also run it from the command palette.
 - **Your themes** lists user themes, with **Delete**. Deleting a folder theme removes its folder and fonts. Children are listed as extending their parent, and the delete confirmation names a theme's children so you know what breaks.
 - **Plain background** turns off glass, the ground image, gradient, pattern, window opacity and backdrop for the current profile, without editing the theme.

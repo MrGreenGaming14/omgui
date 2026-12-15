@@ -5,6 +5,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {Transcript} from '../shared/api';
+import {useReducedMotion} from './motion';
 import type {TranscriptStore} from './transcriptModel';
 
 const labels = {
@@ -13,6 +14,19 @@ const labels = {
   waiting: 'Waiting for your decision…',
   interrupting: 'Interrupting…',
 };
+
+const workingWords = ['Working…', 'Thinking…', 'Considering…', 'Exploring…'] as const;
+const workingWordMs = 1600;
+
+function useRotatingWord(enabled: boolean) {
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setInterval(() => setIndex(i => (i + 1) % workingWords.length), workingWordMs);
+    return () => window.clearInterval(timer);
+  }, [enabled]);
+  return enabled ? workingWords[index] : labels.working;
+}
 
 function OutputRate({store}: {store: TranscriptStore}) {
   const [rate, setRate] = useState(store.getOutputRate);
@@ -54,19 +68,27 @@ export function Elapsed({startedAt}: {startedAt: number}) {
   return <Text type="supporting" color="secondary" className="composer-elapsed" hasTabularNumbers>{elapsed}</Text>;
 }
 
-export function ComposerStatus({phase, transcript, canInterrupt}: {
+export function ComposerStatus({phase, transcript, canInterrupt, rotateWords}: {
   phase?: keyof typeof labels;
   transcript?: Transcript;
   canInterrupt: boolean;
+  rotateWords?: boolean;
 }) {
   const activity = phase === 'working' ? transcript?.composerActivity : undefined;
-  const label = activity?.kind === 'thinking' ? 'Thinking…'
+  // Rotating words replace tool/think detail while working; explicit retries
+  // keep their label. The aria status stays a stable "Working…" so screen
+  // readers are not spammed by word changes.
+  const rotating = rotateWords === true && phase === 'working' && activity?.kind !== 'retry';
+  const reduceMotion = useReducedMotion(rotating);
+  const word = useRotatingWord(rotating && !reduceMotion);
+  const label = rotating ? word
+    : activity?.kind === 'thinking' ? 'Thinking…'
     : activity?.kind === 'tool' ? activity.detail ? `Running tool: ${activity.detail}` : 'Running a tool…'
     : activity?.kind === 'retry' ? activity.detail ? `Retrying… ${activity.detail}` : 'Retrying…'
     : phase && labels[phase];
   return (
     <>
-      <VisuallyHidden role="status">{label}</VisuallyHidden>
+      <VisuallyHidden role="status">{rotating ? labels.working : label}</VisuallyHidden>
       {phase && (
         <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="composer-status" data-phase={phase} data-activity={activity?.kind}>
           <HStack gap={2} vAlign="center" wrap="wrap" className="composer-status-primary">
