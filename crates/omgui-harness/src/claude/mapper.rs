@@ -21,6 +21,7 @@ pub enum Output {
     Write(Value),
     Apps(Vec<Candidate>),
     Mcp { request_id: String, server: String, message: Value },
+    Stop,
 }
 
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
@@ -240,6 +241,7 @@ pub struct Mapper {
     title_revision: u64,
     permission_revision: u64,
     pub(super) caller: permission::CallerPermission,
+    delegated_mode: Option<&'static str>,
     confirmed_init: bool,
     confirmed_permission: bool,
     launch_preference: Option<(String, String)>,
@@ -458,12 +460,17 @@ impl Mapper {
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_preference: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
-            caller: Default::default(),
+            caller: Default::default(), delegated_mode: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), app_capabilities: Default::default(), restore_plan: false, endpoint: None, version_warning: false, context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
         self.endpoint = super::version::custom_endpoint(config).await;
+        self
+    }
+
+    pub(super) fn lock_delegated_mode(mut self, mode: &'static str) -> Self {
+        self.delegated_mode = Some(mode);
         self
     }
 
@@ -1173,7 +1180,14 @@ impl Mapper {
         raw.sort_all_objects();
         let kind = raw["type"].as_str().unwrap_or_default();
         match kind {
-            "system" => self.on_system(&raw),
+            "system" => {
+                let result = self.on_system(&raw);
+                if self.delegated_mode.is_some() && self.state() == SessionState::Closed {
+                    if let Err(error) = result { tracing::warn!(%error, "recording the Claude policy stop failed"); }
+                    return Ok(Some(Output::Stop));
+                }
+                result
+            }
             "stream_event" if raw["parent_tool_use_id"].is_null() => self.on_stream(&raw["event"]),
             "assistant" => self.on_assistant(&raw),
             "user" => return self.on_user(&raw),
@@ -1222,6 +1236,9 @@ impl Mapper {
         if matches!(subtype, "init" | "status")
             && let Some(report) = raw.get("permissionMode").or_else(|| raw.get("current_permission_mode"))
         {
+            if self.delegated_mode.is_some_and(|mode| report != mode) {
+                return self.timeout("Claude no longer reports the delegated permission mode");
+            }
             self.caller.observe(report.as_str());
             if let Some(mode) = report.as_str().filter(|mode| super::PERMISSION_MODES.contains(mode)) {
                 self.record_permission_mode(mode)?;
@@ -2060,7 +2077,7 @@ impl Mapper {
             DecisionKind::Plan => vec![(base(Some("Plan".to_owned())), input["plan"].as_str().unwrap_or_default().to_owned())],
             _ => {
                 let mut attrs = base(Some(request["title"].as_str().map_or_else(|| format!("Allow {tool}?"), str::to_owned)));
-                attrs.push((attr::OPTIONS, V::List(vec![answer::ALLOW_ONCE.into(), answer::ALLOW_SESSION.into(), answer::DENY.into()])));
+                attrs.push((attr::OPTIONS, V::List(self.approval_options().iter().copied().map(V::from).collect())));
                 attrs.extend(request["decision_reason"].as_str().map(|r| ("x-claude-decision-reason", r.into())));
                 attrs.extend(request["blocked_path"].as_str().map(|p| ("x-claude-blocked-path", p.into())));
                 let text = match request["description"].as_str() {
@@ -2072,7 +2089,9 @@ impl Mapper {
                     }
                     None => pretty_json(input),
                 };
-                attrs.push(("x-claude-session-permissions", pretty_json(&session_permission_rules(tool, request.get("permission_suggestions"))).into()));
+                if self.delegated_mode.is_none() {
+                    attrs.push(("x-claude-session-permissions", pretty_json(&session_permission_rules(tool, request.get("permission_suggestions"))).into()));
+                }
                 vec![(attrs, text)]
             }
         };
@@ -2085,7 +2104,7 @@ impl Mapper {
             self.ledger.wait(decision);
             decisions.push((decision, None));
         }
-        let suggestions = request.get("permission_suggestions").filter(|s| !s.is_null()).cloned();
+        let suggestions = self.delegated_mode.is_none().then(|| request.get("permission_suggestions").filter(|s| !s.is_null()).cloned()).flatten();
         let pending = Pending { request_id: request_id.to_owned(), kind, tool: tool.to_owned(), input: input.clone(), suggestions, decisions };
         if pending.decisions.is_empty() {
             return Ok(Some(Output::Write(control_response(request_id, Ok(permission_response(&pending))))));
@@ -2111,11 +2130,16 @@ impl Mapper {
         }
     }
 
+    fn approval_options(&self) -> &'static [&'static str] {
+        if self.delegated_mode.is_some() { &[answer::ALLOW_ONCE, answer::DENY] }
+        else { &[answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY] }
+    }
+
     pub fn answer(&mut self, decision: NodeId, answer: Answer) -> Result<Option<Value>> {
         let slot = |(at, p): (usize, &Pending)| p.decisions.iter().position(|(d, a)| *d == decision && a.is_none()).map(|slot| (at, slot));
         let (at, slot) = self.pending.iter().enumerate().find_map(slot).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
         let allowed: &[&str] = match self.pending[at].kind {
-            DecisionKind::Approval => &[answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY],
+            DecisionKind::Approval => self.approval_options(),
             DecisionKind::Plan => &[answer::APPROVE, answer::EDIT, answer::REJECT],
             _ => &[],
         };

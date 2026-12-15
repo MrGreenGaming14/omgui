@@ -134,6 +134,7 @@ impl LaunchPermission {
 }
 
 pub(super) fn requested<'a>(config: &'a SessionConfig, saved: Option<&LaunchPermission>) -> Option<&'a str> {
+    if let Some(grant) = config.delegated_access { return Some(super::target::mode(grant)); }
     let configured = config.approval_mode.as_deref().filter(|mode| PERMISSION_MODES.contains(mode));
     let saved = saved.filter(|p| p.selection == config.approval_selection.as_deref().unwrap_or_default() && p.configured == configured.unwrap_or_default());
     match config.mode {

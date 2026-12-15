@@ -131,15 +131,29 @@ test('caller opt-ins persist independently without enabling injection or delegat
   assert.match(before, /future = "keep"/);
   assert.match(before, /caller_access = "mode"/);
   for (const harness of ['claude-code', 'codex']) {
-    assert.equal(rows.find(h => h.id === harness).interopTarget, null);
-    await assert.rejects(edit({kind: 'interopHarness', harness, injection: false, value: true}), /does not support delegated access/);
+    const target = value => edit({kind: 'interopHarness', harness, injection: false, value});
+    const row = rows.find(h => h.id === harness);
+    if (process.platform !== 'linux') {
+      assert.equal(row.interopTarget, null);
+      await assert.rejects(target(true), /does not support delegated access/);
+      continue;
+    }
+    assert.equal(row.interopTarget, false);
+    await target(true);
+    assert.deepEqual((await read()).find(h => h.id === harness), {...row, interopTarget: true});
+    await target(false);
+    assert.deepEqual((await read()).find(h => h.id === harness), row);
   }
+  const beforeInvalid = await readFile(file, 'utf8');
   for (const harness of ['omp', 'opencode', 'unknown']) {
     await assert.rejects(opt(harness, true));
   }
   await assert.rejects(opt('codex', 'mode'));
   await assert.rejects(edit({kind: 'interopCallerMode', harness: 'codex', value: false, target: true}));
-  assert.equal(await readFile(file, 'utf8'), before);
+  const after = await readFile(file, 'utf8');
+  assert.equal(after, beforeInvalid);
+  assert.match(after, /future = "keep"/);
+  assert.doesNotMatch(after, /target = true/);
   await opt('codex', false);
   assert.doesNotMatch(await readFile(file, 'utf8'), /caller_access/);
 });
