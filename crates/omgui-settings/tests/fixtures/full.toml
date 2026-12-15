@@ -32,7 +32,6 @@ timeout_secs = 30
 answer = '{"name": "x"}'
 
 [surfaces]
-video = false
 browser_capture = "virtual-display"
 
 [mcp_servers.files]

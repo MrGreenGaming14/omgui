@@ -26,11 +26,6 @@ impl FrameFeed {
         self.tx.receiver_count()
     }
 
-    #[cfg(feature = "remote-video")]
-    pub(crate) async fn no_viewers(&self) {
-        self.tx.closed().await;
-    }
-
     fn stamp(&self, frame: Frame) -> Arc<Frame> {
         Arc::new(Frame { seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1, ..frame })
     }
