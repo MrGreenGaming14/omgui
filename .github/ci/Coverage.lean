@@ -48,10 +48,31 @@ def schedule (d : Demand) : Checks :=
   let addon := native || smoke
   ⟨units, typecheck, bundle, smoke, native, addon, units || typecheck || bundle || addon⟩
 
+/--
+For every platform and combination of demand flags, the schedule satisfies
+`Covers`: it includes both requested checks and their prerequisites. For example,
+an Electron run needs the bundle and native addon, which in turn require a runner.
+`bv_decide` proves the Boolean implications for all inputs, not a sample of PRs.
+
+`Covers` is the policy, not a description of the current implementation. Change it
+only when the requirements change. For a new kind of check, model its demand,
+prerequisites and output here and extend `Included` as well as `schedule`.
+-/
 theorem coverage (d : Demand) : Covers d (schedule d) := by
   simp only [Covers, schedule]
   bv_decide
 
+/--
+Every valid plan for the same demand contains every flag enabled by `schedule`.
+Together with `coverage` this makes the schedule the least plan under flag
+inclusion. It says nothing about individual test duration, caching, sharding or
+whether the dependency graph requested unnecessary work.
+
+For a refactor, keep the policy fixed and compare `ci_electron.py` with the rows
+emitted below. The parity check enumerates eight binary choices (including the
+base) and three native selections per platform: 2^8 × 3^2 cases. Extend both
+the enumeration and the Python completeness check when adding a dimension.
+-/
 theorem minimal (d : Demand) (c : Checks) (h : Covers d c) : Included (schedule d) c := by
   simp only [Covers, Included, schedule] at *
   bv_decide

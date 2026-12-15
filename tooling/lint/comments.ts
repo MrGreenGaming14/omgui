@@ -85,8 +85,10 @@ function html(text: string, emit: Comment) {
 type Language = (typeof languages)[keyof typeof languages];
 
 export function comments(path: string, kind: Language, text: string, file: ts.SourceFile | undefined, problems: Problem[]) {
-  const emit: Comment = (line, raw) => {
+  const emit: Comment = (line, raw, end) => {
     const body = raw.trim();
+    if (kind === 'lean' && end !== undefined && /^\.github\/ci\/[^/]+\.lean$/.test(path) &&
+        body.startsWith('/--') && /^\s*theorem\s/.test(text.slice(end))) return;
     if (line === 1 && body.startsWith('#!')) return;
     if (kind === 'go' && (/^\/\/go:build \S/.test(body) || (path.endsWith('go.mod') && body === '// indirect'))) return;
     if (!notices.includes(body)) problems.push([path, line, `comment: ${body.split(/[\r\n]/, 1)[0].slice(0, 100)}`]);

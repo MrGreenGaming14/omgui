@@ -1,4 +1,4 @@
-export type Comment = (line: number, body: string) => void;
+export type Comment = (line: number, body: string, end?: number) => void;
 export class LexError extends Error {}
 
 export function lineOf(text: string, offset: number) {
@@ -46,7 +46,7 @@ export function tokens(text: string, kind: 'rust' | 'go' | 'css' | 'toml' | 'lea
       i = end;
     } else if (!toml && text.startsWith(open, i)) {
       const end = blockEnd(text, i, rust || lean, open, close);
-      emit(lineOf(text, i), text.slice(i, end));
+      emit(lineOf(text, i), text.slice(i, end), end);
       i = end;
     } else if (lean && c === '«') {
       const end = text.indexOf('»', i + 1);
