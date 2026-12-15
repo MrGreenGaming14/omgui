@@ -19,7 +19,7 @@ fn decks() -> Vec<PathBuf> {
         .filter(|p| p.extension().is_some_and(|e| e == "pptx"))
         .collect();
     decks.sort();
-    assert!(decks.len() >= 11, "corpus missing; run scripts/pptx-corpus.py: {decks:?}");
+    assert!(decks.len() >= 11, "corpus missing; run crates/omgui-surfaces/tools/pptx-corpus.py: {decks:?}");
     decks
 }
 
@@ -129,7 +129,7 @@ fn renders_match_libreoffice_within_tolerance() {
 #[test]
 fn large_deck_first_slide_is_fast() {
     let Ok(path) = std::env::var("PPTX_LARGE") else {
-        println!("SKIP large deck timing: set PPTX_LARGE=path (scripts/pptx-corpus.py --large writes /tmp/pptx-large.pptx)");
+        println!("SKIP large deck timing: set PPTX_LARGE=path (crates/omgui-surfaces/tools/pptx-corpus.py --large writes /tmp/pptx-large.pptx)");
         return;
     };
     let bytes = std::fs::read(&path).unwrap();

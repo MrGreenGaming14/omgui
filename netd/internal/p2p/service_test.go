@@ -260,19 +260,13 @@ func (n *svcTestNode) call(t *testing.T, method string, params, result any) erro
 	return n.client.Call(context.Background(), method, params, result)
 }
 
-type bindOptions struct {
-	datagramUDP string
-}
-
 type bindResp struct {
-	UDP           []string
-	TCP           string
-	MdnsStatus    mdnsStatus
-	DatagramUDP   string
-	DatagramToken string
+	UDP        []string
+	TCP        string
+	MdnsStatus mdnsStatus
 }
 
-func (n *svcTestNode) bind(t *testing.T, opts bindOptions) bindResp {
+func (n *svcTestNode) bind(t *testing.T) bindResp {
 	t.Helper()
 	req := map[string]any{
 		"bind_addr":    "127.0.0.1:0",
@@ -281,9 +275,6 @@ func (n *svcTestNode) bind(t *testing.T, opts bindOptions) bindResp {
 		"alpns":        []string{"app/v1"},
 		"mdns":         false,
 		"name":         "test-node",
-	}
-	if opts.datagramUDP != "" {
-		req["datagram_udp_addr"] = opts.datagramUDP
 	}
 	var wire bindResponse
 	if err := n.call(t, "p2p.bind", req, &wire); err != nil {
@@ -295,7 +286,7 @@ func (n *svcTestNode) bind(t *testing.T, opts bindOptions) bindResp {
 	if wire.MdnsStatus.State != "off" {
 		t.Fatalf("mdns_status.state = %q, want off", wire.MdnsStatus.State)
 	}
-	return bindResp{UDP: wire.UDP, TCP: wire.TCP, MdnsStatus: wire.MdnsStatus, DatagramUDP: wire.DatagramUDP, DatagramToken: wire.DatagramToken}
+	return bindResp{UDP: wire.UDP, TCP: wire.TCP, MdnsStatus: wire.MdnsStatus}
 }
 
 func (n *svcTestNode) dial(t *testing.T, peerHex string, hints []string) dialResponse {
@@ -375,8 +366,8 @@ func TestServiceBindAndDialErrors(t *testing.T) {
 		t.Fatalf("bind with bad cert err = %v, want InvalidArgument", err)
 	}
 
-	a.bind(t, bindOptions{})
-	bb := b.bind(t, bindOptions{})
+	a.bind(t)
+	bb := b.bind(t)
 
 	err = a.call(t, "p2p.bind", map[string]any{
 		"bind_addr":    "127.0.0.1:0",
@@ -413,8 +404,8 @@ func TestServiceBindAndDialErrors(t *testing.T) {
 func TestServiceStreamBridgeAndClose(t *testing.T) {
 	a := startNode(t)
 	b := startNode(t)
-	a.bind(t, bindOptions{})
-	bb := b.bind(t, bindOptions{})
+	a.bind(t)
+	bb := b.bind(t)
 
 	dr := a.dial(t, hex.EncodeToString(b.pub), []string{bb.UDP[0], bb.TCP})
 	if dr.TransportKind != "quic" {
@@ -497,8 +488,8 @@ func TestServiceStreamBridgeAndClose(t *testing.T) {
 func TestServiceStopRebind(t *testing.T) {
 	a := startNode(t)
 	b := startNode(t)
-	a.bind(t, bindOptions{})
-	bb := b.bind(t, bindOptions{})
+	a.bind(t)
+	bb := b.bind(t)
 
 	dr1 := a.dial(t, hex.EncodeToString(b.pub), []string{bb.UDP[0], bb.TCP})
 	bConn1 := eventConnID(t, waitEventWhere(t, b.fb, "p2p.inbound_conn", func(json.RawMessage) bool { return true }))
@@ -513,7 +504,7 @@ func TestServiceStopRebind(t *testing.T) {
 		return eventConnID(t, d) == bConn1
 	})
 
-	a.bind(t, bindOptions{})
+	a.bind(t)
 	dr2 := a.dial(t, hex.EncodeToString(b.pub), []string{bb.UDP[0], bb.TCP})
 	if dr2.ConnID == dr1.ConnID {
 		t.Fatalf("rebind reused conn id %d", dr2.ConnID)
@@ -528,115 +519,6 @@ func TestServiceStopRebind(t *testing.T) {
 	}
 	if err := a.call(t, "p2p.close_conn", map[string]any{"conn_id": dr1.ConnID, "code": 0, "reason": ""}, nil); err != nil {
 		t.Fatalf("close_conn on stale conn: %v", err)
-	}
-}
-
-func TestServiceDatagramBridge(t *testing.T) {
-	a := startNode(t)
-	b := startNode(t)
-	ar := a.bind(t, bindOptions{datagramUDP: "127.0.0.1:0"})
-	br := b.bind(t, bindOptions{datagramUDP: "127.0.0.1:0"})
-	if ar.DatagramUDP == "" || ar.DatagramToken == "" {
-		t.Fatalf("A datagram response missing: %+v", ar)
-	}
-	if br.DatagramUDP == "" || br.DatagramToken == "" {
-		t.Fatalf("B datagram response missing: %+v", br)
-	}
-
-	dr := a.dial(t, hex.EncodeToString(b.pub), []string{br.UDP[0], br.TCP})
-	bConnID := eventConnID(t, waitEventWhere(t, b.fb, "p2p.inbound_conn", func(json.RawMessage) bool { return true }))
-
-	aUDP := dialUDP(t, ar.DatagramUDP)
-	bUDP := dialUDP(t, br.DatagramUDP)
-	defer aUDP.Close()
-	defer bUDP.Close()
-
-	if _, err := aUDP.Write(packet(t, "00000000000000000000000000000000", dr.ConnID, "bad")); err != nil {
-		t.Fatal(err)
-	}
-	bUDP.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	if _, err := bUDP.Read(make([]byte, 2048)); err == nil {
-		t.Fatal("datagram with a bad token was forwarded")
-	}
-
-	if _, err := bUDP.Write(packet(t, br.DatagramToken, bConnID, "hello")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := aUDP.Write(packet(t, ar.DatagramToken, dr.ConnID, "hello")); err != nil {
-		t.Fatal(err)
-	}
-
-	got := readPacket(t, bUDP)
-	if got.connID != bConnID || got.payload != "hello" {
-		t.Fatalf("B got conn_id=%d payload=%q, want conn_id=%d payload=hello", got.connID, got.payload, bConnID)
-	}
-	if _, err := aUDP.Write(packet(t, ar.DatagramToken, dr.ConnID, "vid")); err != nil {
-		t.Fatal(err)
-	}
-	got = readExpectedPacket(t, bUDP, bConnID, "vid")
-
-	if _, err := bUDP.Write(packet(t, br.DatagramToken, bConnID, "reply")); err != nil {
-		t.Fatal(err)
-	}
-	got = readExpectedPacket(t, aUDP, dr.ConnID, "reply")
-}
-
-type udpPacket struct {
-	connID  uint64
-	payload string
-}
-
-func packet(t *testing.T, tokenHex string, connID uint64, payload string) []byte {
-	t.Helper()
-	tok, err := hex.DecodeString(tokenHex)
-	if err != nil || len(tok) != 16 {
-		t.Fatalf("bad datagram_token %q", tokenHex)
-	}
-	p := make([]byte, 0, 24+len(payload))
-	p = append(p, tok...)
-	p = binary.BigEndian.AppendUint64(p, connID)
-	p = append(p, payload...)
-	return p
-}
-
-func dialUDP(t *testing.T, addr string) *net.UDPConn {
-	t.Helper()
-	ua, err := net.ResolveUDPAddr("udp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := net.DialUDP("udp", nil, ua)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
-}
-
-func readPacket(t *testing.T, c *net.UDPConn) udpPacket {
-	t.Helper()
-	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	buf := make([]byte, 2048)
-	n, err := c.Read(buf)
-	if err != nil {
-		t.Fatalf("read datagram: %v", err)
-	}
-	if n < 9 {
-		t.Fatalf("short datagram: %d bytes", n)
-	}
-	return udpPacket{connID: binary.BigEndian.Uint64(buf[:8]), payload: string(buf[8:n])}
-}
-
-func readExpectedPacket(t *testing.T, c *net.UDPConn, connID uint64, want string) udpPacket {
-	t.Helper()
-	for {
-		got := readPacket(t, c)
-		if got.payload == "hello" && got.connID == connID {
-			continue
-		}
-		if got.connID != connID || got.payload != want {
-			t.Fatalf("got conn_id=%d payload=%q, want conn_id=%d payload=%s", got.connID, got.payload, connID, want)
-		}
-		return got
 	}
 }
 

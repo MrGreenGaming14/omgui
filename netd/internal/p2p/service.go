@@ -48,7 +48,6 @@ type epoch struct {
 	pub    ed25519.PublicKey
 	tr     *Transport
 	dead   bool
-	dgram  *datagramBridge
 	conns  map[uint64]*svcConn
 
 	listener           net.Listener
@@ -124,13 +123,12 @@ func (s *Service) Close() {
 }
 
 type bindRequest struct {
-	BindAddr        string   `json:"bind_addr"`
-	PubkeyHex       string   `json:"pubkey_hex"`
-	CertDerB64      string   `json:"cert_der_b64"`
-	Alpns           []string `json:"alpns"`
-	Mdns            bool     `json:"mdns"`
-	Name            string   `json:"name"`
-	DatagramUDPAddr string   `json:"datagram_udp_addr,omitempty"`
+	BindAddr   string   `json:"bind_addr"`
+	PubkeyHex  string   `json:"pubkey_hex"`
+	CertDerB64 string   `json:"cert_der_b64"`
+	Alpns      []string `json:"alpns"`
+	Mdns       bool     `json:"mdns"`
+	Name       string   `json:"name"`
 }
 
 type mdnsStatus struct {
@@ -139,11 +137,9 @@ type mdnsStatus struct {
 }
 
 type bindResponse struct {
-	UDP           []string   `json:"udp"`
-	TCP           string     `json:"tcp"`
-	MdnsStatus    mdnsStatus `json:"mdns_status"`
-	DatagramUDP   string     `json:"datagram_udp,omitempty"`
-	DatagramToken string     `json:"datagram_token,omitempty"`
+	UDP        []string   `json:"udp"`
+	TCP        string     `json:"tcp"`
+	MdnsStatus mdnsStatus `json:"mdns_status"`
 }
 
 func (s *Service) handleBind(_ context.Context, raw json.RawMessage) (any, error) {
@@ -192,19 +188,6 @@ func (s *Service) handleBind(_ context.Context, raw json.RawMessage) (any, error
 
 	udpAddr, tcpAddr := tr.Addresses()
 	resp := bindResponse{UDP: []string{udpAddr}, TCP: tcpAddr, MdnsStatus: mdnsStatus{State: "off"}}
-
-	if req.DatagramUDPAddr != "" {
-		db, err := newDatagramBridge(req.DatagramUDPAddr, s)
-		if err != nil {
-			tr.Close()
-			cancel()
-			s.epoch = nil
-			return nil, rpcErr(rpcInvalidArgument, err.Error())
-		}
-		ep.dgram = db
-		resp.DatagramUDP = db.addr()
-		resp.DatagramToken = hex.EncodeToString(db.token[:])
-	}
 
 	if req.Mdns {
 		status := mdnsStatus{State: "active"}
@@ -268,11 +251,6 @@ func (s *Service) teardownEpoch(ep *epoch) {
 		_ = ep.listener.Close()
 		ep.listener = nil
 	}
-	s.mu.Unlock()
-	if ep.dgram != nil {
-		ep.dgram.close()
-	}
-	s.mu.Lock()
 	conns := make([]*svcConn, 0, len(ep.conns))
 	for _, sc := range ep.conns {
 		conns = append(conns, sc)
@@ -468,10 +446,6 @@ func (s *Service) registerConnLocked(ep *epoch, c *Conn) *svcConn {
 	ep.conns[sc.id] = sc
 	ep.wg.Add(1)
 	go s.watchConn(ep, sc)
-	if ep.dgram != nil && c.Kind == KindQUIC {
-		ep.wg.Add(1)
-		go s.watchDatagrams(ep, sc)
-	}
 	return sc
 }
 
@@ -534,30 +508,6 @@ func waitForDataConn(st Stream, ch <-chan net.Conn) {
 		return
 	}
 	bridge(st, conn)
-}
-
-func (s *Service) watchDatagrams(ep *epoch, sc *svcConn) {
-	defer ep.wg.Done()
-	for {
-		dg, err := sc.conn.ReceiveDatagram(ep.ctx)
-		if err != nil {
-			return
-		}
-		ep.dgram.forward(sc, dg)
-	}
-}
-
-func (s *Service) forwardDatagram(connID uint64, payload []byte) {
-	s.mu.Lock()
-	ep := s.epoch
-	var sc *svcConn
-	if ep != nil {
-		sc = ep.conns[connID]
-	}
-	s.mu.Unlock()
-	if sc != nil {
-		_ = sc.conn.SendDatagram(payload)
-	}
 }
 
 func dialErr(err error) error {

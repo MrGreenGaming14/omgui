@@ -9,26 +9,14 @@ fn codec(format: &'static str) -> impl Fn(String) -> Error {
 pub const MAX_EDGE: u32 = 8192;
 
 #[derive(Default)]
-pub struct Decoder {
-    #[cfg(feature = "remote-video")]
-    h264: Option<Box<crate::proto::video::decode::VideoDecoder>>,
-}
+pub struct Decoder {}
 
 impl Decoder {
     pub fn apply(&mut self, frame: &Frame, dst: &mut [u8], width: u32, height: u32) -> Result<bool> {
-        #[cfg(feature = "remote-video")]
-        if frame.encoding == Encoding::H264 {
-            return self.h264.get_or_insert_with(Box::default).decode(frame, dst);
-        }
         apply_still(dst, width, height, frame).map(|()| true)
     }
 
-    pub fn reset(&mut self) {
-        #[cfg(feature = "remote-video")]
-        if let Some(decoder) = &mut self.h264 {
-            decoder.reset();
-        }
-    }
+    pub fn reset(&mut self) {}
 }
 
 pub fn rgba_len(width: u32, height: u32) -> Option<usize> {
