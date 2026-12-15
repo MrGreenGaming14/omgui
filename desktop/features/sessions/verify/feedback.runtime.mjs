@@ -26,7 +26,7 @@ async function exerciseFeedback(window) {
   await expectPage(contents, 'the running tool at the composer', statusIncludes, 'read');
   await typeMessage(contents, 'Skip this follow-up');
   pressKey(contents, 'Enter');
-  await clickButton(contents, 'Cancel queued message', 'transcript');
+  await chooseByKeyboard(contents, 'Cancel queued message', 'transcript');
   await expectPage(contents, 'cancel removes only the pending message', ({composer, transcript}) =>
     !transcript.querySelector('.queued-bubble') && !composer.value);
   mouseClick(contents, await expectPage(contents, 'composer ready for another follow-up', ({composer, point}) => point(composer)));
@@ -42,7 +42,7 @@ async function exerciseFeedback(window) {
     transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays') &&
     transcript.querySelector('.queued-bubble canvas')?.width === 1);
   await typeMessage(contents, 'Keep this note too');
-  await clickButton(contents, 'Edit queued message', 'transcript');
+  await chooseByKeyboard(contents, 'Edit queued message', 'transcript');
   await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>
     !transcript.querySelector('.queued-bubble') && composer.value.includes('Compare the weekdays') &&
     composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images') && composer.value.includes('Keep this note too'));
