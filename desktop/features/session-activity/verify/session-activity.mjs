@@ -226,7 +226,7 @@ export async function exerciseSessionActivity(window, native, data, ui, requests
   const sessionPoint = async name => {
     const expanded = await expectPage(contents, `the ${project} project`, ({button, nav}, name) =>
       button(name, nav)?.getAttribute('aria-expanded'), project);
-    if (expanded === 'false') await chooseByKeyboard(contents, project, 'nav');
+    if (!reopened && expanded === 'false') await chooseByKeyboard(contents, project, 'nav');
     await expectPage(contents, `the expanded ${project} project`, ({button, nav}, name) =>
       button(name, nav)?.getAttribute('aria-expanded') === 'true', project);
     return expectPage(contents, `a clickable ${name} session`, ({button, nav, point}, name) =>

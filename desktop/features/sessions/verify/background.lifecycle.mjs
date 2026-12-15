@@ -88,7 +88,9 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
     transcript.innerText.split(command).length === 2 && ready(button('Deny', transcript)), approval.command);
   await pending();
   await waitFor(() => notices[1], () => 'Hidden approval did not request a notification');
-  await childRun('Second launch', process.execPath, [script, '--second-launch'], process.env, 8000);
+  const switches = process.argv.filter(arg => arg === '--no-sandbox');
+  const reopen = name => childRun(name, process.execPath, [...switches, script, '--second-launch'], process.env, 8000);
+  await reopen('Second launch');
   await waitFor(() => window.isVisible(), () => 'Second launch did not restore the workspace');
   await pending();
   assert.equal(BrowserWindow.getAllWindows().length, 1);
@@ -121,7 +123,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
       hasMessage(progress) && transcript.innerText.split(text).length === 2 && ready(button('Skip question', transcript)),
     backgroundQuestion.text, backgroundQuestion.progress);
   await pendingQuestion();
-  await childRun('Reopen pending question', process.execPath, [script, '--second-launch'], process.env, 8000);
+  await reopen('Reopen pending question');
   await waitFor(() => window.isVisible(), () => 'Workspace with a pending question did not reopen');
   await pendingQuestion();
   assertNotices();
@@ -135,7 +137,7 @@ async function exerciseBackground(window, BrowserWindow, notices, complete) {
   const finished = () => expectPage(contents, 'one survey completion', ({transcript}, reply) =>
     transcript.innerText.split(reply).length === 2, backgroundTurn.finished);
   await finished();
-  await childRun('Reopen completed work', process.execPath, [script, '--second-launch'], process.env, 8000);
+  await reopen('Reopen completed work');
   await waitFor(() => window.isVisible(), () => 'Survey workspace did not reopen');
   await finished();
   assertNotices();

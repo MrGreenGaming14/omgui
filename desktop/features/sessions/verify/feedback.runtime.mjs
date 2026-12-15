@@ -54,7 +54,14 @@ async function exerciseFeedback(window) {
     !transcript.querySelector('.queued-bubble') && composer.value.includes('Keep this note too') &&
     !composer.value.includes('Sent') && document.body.innerText.includes('The queued message was withdrawn.'));
   await screenshot(contents, 'button-withdrawn');
+  await expectPage(contents, 'the withdrawal notice to finish entering', ({button, ready}) => {
+    const dismiss = button('Dismiss notification');
+    return ready(dismiss) && !document.getAnimations().some(animation =>
+      animation.effect?.target?.contains(dismiss) && animation.playState === 'running');
+  });
   await clickButton(contents, 'Dismiss notification');
+  await expectPage(contents, 'the withdrawal notice to clear the composer', () =>
+    !document.body.innerText.includes('The queued message was withdrawn.'));
   mouseClick(contents, await expectPage(contents, 'editable restored draft', ({composer, point}) => point(composer)));
   pressKey(contents, 'A', ['control']);
   await typeMessage(contents, orchard.prompt);
