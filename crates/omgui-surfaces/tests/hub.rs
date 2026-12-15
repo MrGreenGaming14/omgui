@@ -17,10 +17,6 @@ const PATIENCE: Duration = Duration::from_secs(20);
 fn new_hub(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 4]) -> (Arc<SurfaceHub>, PathBuf) {
     let mut config = HubConfig::discover(dir);
     (config.fonts, config.browser) = (Fonts::none(), None);
-    #[cfg(feature = "remote-video")]
-    {
-        config.video.encoders = Some(Arc::new(omgui_surfaces::proto::video::LiveVideo::probe(None)));
-    }
     let image = dir.join(name);
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(&image, RgbaImage::filled(width, height, color).to_png().unwrap()).unwrap();
@@ -185,56 +181,6 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     let shot = run(&other.tools(), "surface_screenshot", json!({ "uri": doc.info.uri.as_str() })).await.unwrap();
     assert!(png_of(&shot).is_some_and(|png| png.starts_with(b"\x89PNG")), "{shot:?}");
     manager.shutdown().await;
-}
-
-#[cfg(feature = "remote-video")]
-#[tokio::test(flavor = "multi_thread")]
-async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
-    use omgui_surfaces::proto::{Opened as Viewer, ViewerEvent, ViewerOptions, memory_pair, open, serve};
-    const ALL: [Encoding; 5] = [Encoding::Rgba, Encoding::Jpeg, Encoding::Png, Encoding::H264, Encoding::Hevc];
-    let dir = tempfile::tempdir().unwrap();
-    let (hub, image) = new_hub(dir.path(), "doc.png", 4, 2, [1, 2, 3, 255]);
-    let (address, received, update) = rfb_server(8, 4, [0, 200, 0]).await;
-    let vm = hub.open_vm(&address, None, None).await.unwrap();
-    update.send(()).unwrap();
-    for (accepted, datagrams, encoding) in [(&ALL[..], Some(1200), Encoding::H264), (&ALL[..3], None, Encoding::Rgba)] {
-        let (server_end, viewer_end) = memory_pair(datagrams);
-        let network = hub.network_surface(&vm.info.uri).await.unwrap();
-        tokio::spawn(serve(network.clone(), server_end));
-        let Ok(Viewer::Pixel(mut viewer)) = open(viewer_end, &vm.info.uri, ViewerOptions::new(accepted.to_vec())).await else {
-            panic!("expected a pixel surface");
-        };
-        let mut seen = Vec::new();
-        let wait = async {
-            loop {
-                vm.surface.request_keyframe().await.unwrap();
-                match tokio::time::timeout(Duration::from_millis(200), viewer.next_event()).await {
-                    Ok(Ok(ViewerEvent::Frame(f))) if f.encoding == encoding => break f,
-                    Ok(Ok(ViewerEvent::Frame(f))) => seen.push(f.encoding),
-                    Ok(Err(error)) => panic!("the viewer stream ended while waiting for {encoding:?}: {error}"),
-                    _ => {}
-                }
-            }
-        };
-        let Ok(shown) = tokio::time::timeout(PATIENCE, wait).await else {
-            panic!("no {encoding:?} frame within {PATIENCE:?}; other frames: {seen:?}; stream: {:?}", network.stream());
-        };
-        assert_eq!((shown.width, shown.height), (8, 4));
-        assert_eq!(viewer.input().send(Input::MouseMove { x: 3.0, y: 2.0 }).unwrap(), 1);
-    }
-    wait_until(|| received.lock().unwrap().windows(6).any(|w| w == [5, 0, 0, 3, 0, 2])).await;
-
-    let doc = hub.open_document(&image, None).await.unwrap();
-    let (server_end, viewer_end) = memory_pair(Some(1200));
-    tokio::spawn(serve(hub.network_surface(&doc.info.uri).await.unwrap(), server_end));
-    let Ok(Viewer::Document(viewer)) = open(viewer_end, &doc.info.uri, ViewerOptions::new(vec![])).await else {
-        panic!("expected a document surface");
-    };
-    assert_eq!(viewer.receive().await.unwrap().data, std::fs::read(&image).unwrap());
-    let (server_end, viewer_end) = memory_pair(None);
-    tokio::spawn(serve(doc.surface.clone(), server_end));
-    let rejected = open(viewer_end, &vm.info.uri, ViewerOptions::new(ALL.to_vec())).await;
-    assert_eq!(rejected.err().map(|e| e.code), Some(Errc::Rejected));
 }
 
 #[cfg(not(target_os = "linux"))]

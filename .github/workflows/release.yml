@@ -125,7 +125,7 @@ jobs:
         shell: bash
         env:
           OMGUI_RELEASE_PROFILE: release
-        run: bash scripts/stage-release.sh
+        run: bash .github/ci/stage-release.sh
       - name: Verify the updater accepts the staged archive
         shell: bash
         env:

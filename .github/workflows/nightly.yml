@@ -53,7 +53,7 @@ jobs:
           merge-multiple: false
       - name: Check the release attempt
         shell: bash
-        run: bash scripts/check-release-attempt.sh artifacts dist
+        run: bash .github/ci/check-release-attempt.sh artifacts dist
       - name: Checksums
         shell: bash
         working-directory: dist

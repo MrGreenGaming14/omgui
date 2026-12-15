@@ -7,12 +7,8 @@ mod mcp_surface;
 mod tools;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "remote-video")]
-mod video;
 
 pub use endpoint::{McpEndpoint, SERVER_PREFIX};
-#[cfg(feature = "remote-video")]
-pub use video::{RemoteVideo, VideoConfig};
 
 use browser_backend::BrowserBackend;
 use catalog::Catalog;
@@ -37,8 +33,6 @@ pub struct HubConfig {
     pub browser: Option<BrowserConfig>,
     pub fonts: Fonts,
     pub screenshot_dir: PathBuf,
-    #[cfg(feature = "remote-video")]
-    pub video: VideoConfig,
     pub capture: CaptureMode,
     pub virtual_display: Result<VirtualDisplaySetup, String>,
 }
@@ -80,8 +74,6 @@ impl HubConfig {
             browser,
             fonts: Fonts::system(),
             screenshot_dir: state_dir.join("screenshots"),
-            #[cfg(feature = "remote-video")]
-            video: VideoConfig::discover(),
             capture: CaptureMode::Screencast,
             virtual_display: VirtualDisplaySetup::find(path.as_deref(), omgui_util::fs::home().as_deref()),
         }
@@ -198,15 +190,11 @@ pub struct SurfaceHub {
     admission_changed: watch::Sender<u64>,
     vm_slots: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     events: broadcast::Sender<HubEvent>,
-    #[cfg(feature = "remote-video")]
-    video: RemoteVideo,
 }
 
 impl SurfaceHub {
     pub fn new(config: HubConfig) -> Arc<Self> {
         Arc::new(Self {
-            #[cfg(feature = "remote-video")]
-            video: RemoteVideo::new(&config.video),
             tool_input_seq: AtomicU64::new(0),
             browser: BrowserBackend::new(config.capture),
             docs: DocsServer::new(config.fonts.clone()),
@@ -355,17 +343,6 @@ impl SurfaceHub {
         Err(not_found(uri))
     }
 
-    #[cfg(feature = "remote-video")]
-    pub fn video(&self) -> &RemoteVideo {
-        &self.video
-    }
-
-    #[cfg(feature = "remote-video")]
-    pub async fn network_surface(&self, uri: &SurfaceUri) -> Result<Arc<dyn Surface>> {
-        let opened = self.opened(uri).ok_or_else(|| not_found(uri))?;
-        self.video.surface(opened).await
-    }
-
     pub fn capture(&self) -> CaptureMode {
         self.browser.capture()
     }
@@ -420,8 +397,6 @@ impl SurfaceHub {
             let index = open.iter().position(|o| &o.info.uri == uri).ok_or_else(|| not_found(uri))?;
             open.remove(index)
         };
-        #[cfg(feature = "remote-video")]
-        self.video.forget(uri);
         match opened.origin {
             Origin::Browser => self.browser.close(uri).await?,
             Origin::Document => self.docs.close(uri),

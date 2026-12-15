@@ -50,7 +50,7 @@ fn full_config_loads_typed_and_round_trips() {
     let (_dir, store) = store_with("version = 1\n[remote_hosts.box]\nhost = \"box\"\n");
     let c = store.load().unwrap();
     assert!((c.network.port, &c.network.relay, c.harness.default.as_str(), c.legacy_theme.as_ref().is_none()) == (31415, &Relay::Default, "omp", true));
-    assert!(c.surfaces.video && c.remote_hosts["box"].read_only);
+    assert!(c.remote_hosts["box"].read_only);
 }
 
 #[test]
