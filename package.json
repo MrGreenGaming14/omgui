@@ -3,7 +3,8 @@
   "private": true,
   "scripts": {
     "theme:generate": "node scripts/astryx-tokens.mjs",
-    "theme:check": "node scripts/astryx-tokens.mjs --check"
+    "theme:check": "node scripts/astryx-tokens.mjs --check",
+    "lint:comments": "python3 scripts/no_comments.py"
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.7.19",

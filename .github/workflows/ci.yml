@@ -67,6 +67,23 @@ jobs:
           fi
           python3 scripts/ci-scope.py "$base" "$HEAD" | tee -a "$GITHUB_OUTPUT"
 
+  no-comments:
+    needs: setup
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: desktop
+      - run: python3 -m unittest discover -s scripts -p test_no_comments.py
+      - run: python3 scripts/no_comments.py
+
   theme:
     needs: setup
     if: needs.setup.outputs.theme == 'true'
