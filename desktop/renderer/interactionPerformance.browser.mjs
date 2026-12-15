@@ -1,4 +1,4 @@
-// Run from desktop with: xvfb-run -a node renderer/interactionPerformance.browser.mjs
+// Run from desktop with: xvfb-run -a node renderer/interactionPerformance.browser.mjs [--session-controls]
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
@@ -12,11 +12,85 @@ if (process.versions.electron) {
   const file = process.argv.at(-1);
   app.setPath('userData', join(dirname(file), 'electron'));
   app.disableHardwareAcceleration();
+  // Keep animation-frame assertions running when another window covers the fixture.
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
   void app.whenReady().then(async () => {
     const window = new BrowserWindow({width: 1200, height: 850});
+    window.webContents.on('console-message', event => {
+      if (event.level === 'error' && !event.message.includes('Content Security Policy'))
+        console.error('Renderer error:', event.message);
+    });
+    window.webContents.on('render-process-gone', (_event, details) => console.error('Renderer gone:', details));
     await window.loadFile(file);
-    const run = source => window.webContents.executeJavaScript(source);
+    const run = async source => {
+      try {
+        return await window.webContents.executeJavaScript(source);
+      } catch (error) {
+        const detail = error?.stack || error?.message || String(error);
+        const snippet = source.length > 600 ? `${source.slice(0, 600)}…` : source;
+        throw new Error(`${detail}\nSource: ${snippet}`, {cause: error});
+      }
+    };
+    const checkSessionControls = async () => {
+      await run(`modelReads = {full:0, stamp:0}; modelStamp = 'session-controls';
+        sessionControlsFixture(); sessionControlsView('first');
+        until(() => sessionControlReads.length === 1)`);
+      assert.deepEqual(await run(`[sessionControlReads[0].session, sessionControlReads[0].harness,
+        sessionControlReads[0].catalog, sessionControlReads[0].project]`), [null, 'omp', true, 'first']);
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`),
+        'pending OMP draft controls never report ready');
+      await run(`sessionControlsView('second'); until(() => sessionControlReads.length === 2)`);
+      assert.equal(await run('sessionControlReads[1].project'), 'second');
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`));
+      await run(`sessionControlReads[0].deferred.resolve(sessionControlsState('first')); settle()`);
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`),
+        'a late result for the previous project cannot enable the current draft');
+      await run(`sessionControlReads[1].deferred.reject(Error('catalog unavailable'));
+        until(() => sessionControlButton('Retry session controls'))`);
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`),
+        'a rejected OMP catalog never reports ready');
+      await run(`sessionControlButton('Retry session controls').click(); until(() => sessionControlReads.length === 3)`);
+      assert.deepEqual(await run(`[sessionControlReads[2].catalog, sessionControlReads[2].project]`), [true, 'second']);
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`),
+        'a pending Retry session controls read stays unready');
+      await run(`sessionControlReads[2].deferred.resolve(sessionControlsState('second'));
+        until(() => sessionControlReady.at(-1) === true)`);
+      const afterSuccess = await run('sessionControlReady.length');
+      assert.ok(await run(`sessionControlReady.length > 1 && sessionControlReady.slice(0, -1).every(ready => ready === false)`),
+        'only the successful Retry enables the current project');
+      await run(`modelStamp = 'session-controls-refresh'; tickModels();
+        until(() => sessionControlReads.length === 4)`);
+      assert.deepEqual(await run(`[sessionControlReads[3].catalog, sessionControlReads[3].project]`), [true, 'second']);
+      await run('settle()');
+      assert.equal(await run('sessionControlReady.at(-1)'), false, 'refreshing after success revokes readiness');
+      await run(`sessionControlReads[3].deferred.reject(Error('catalog unavailable'));
+        until(() => sessionControlButton('Retry session controls'))`);
+      assert.ok(await run(`sessionControlReady.length > ${afterSuccess} &&
+        sessionControlReady.slice(${afterSuccess}).every(ready => ready === false)`),
+        'a failed refresh after success keeps the draft unready');
+      await run(`sessionControlReady.length = 0;
+        sessionControlsView('second', 1); until(() => sessionControlReads.length === 5)`);
+      assert.equal(await run('sessionControlReads[4].project'), 'second');
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`),
+        'a new workspace revision starts unready');
+      await run(`sessionControlsView('second', 2); until(() => sessionControlReads.length === 6)`);
+      assert.equal(await run('sessionControlReads[5].project'), 'second');
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`),
+        'a newer workspace revision starts unready');
+      await run(`sessionControlReads[4].deferred.resolve(sessionControlsState('second')); settle()`);
+      assert.ok(await run(`sessionControlReady.length > 0 && sessionControlReady.every(ready => ready === false)`),
+        'a late result for the same project at an older workspace revision cannot enable the current draft');
+      await run(`sessionControlReads[5].deferred.resolve(sessionControlsState('second'));
+        until(() => sessionControlReady.at(-1) === true)`);
+    };
     const mouse = (type, x, y) => window.webContents.sendInputEvent({type, x, y, button: 'left', clickCount: 1});
+    if (process.argv.includes('--session-controls')) {
+      await run(`until(() => window.sessionControlsFixture && window.sessionControlsView && window.modelClock)`);
+      await run('modelClock()');
+      await checkSessionControls();
+      app.quit();
+      return;
+    }
     const separator = '[role=separator]';
     await run(`until(() => $('${separator}') && $('[aria-label="Zoom level"]'))`);
 
@@ -755,6 +829,7 @@ if (process.versions.electron) {
         ? ['A', await run('revision'), 'unfinished', ['@fresh']]
         : ['stable', 'Route', 'unfinished', ['@fresh']]]);
     }
+    await checkSessionControls();
     app.quit();
   }).catch(error => {
     console.error(error);
@@ -781,6 +856,8 @@ if (process.versions.electron) {
         import {RemoteShellPanel} from './renderer/RemoteShellPanel';
         import {ModelRoles} from './renderer/PreferencesPanel';
         import {AgentDefinitionsScreen, ModelsScreen, WorkflowsScreen} from './renderer/DomainScreens';
+        import {SessionControls} from './renderer/SessionControls';
+        import {SessionFeed} from './renderer/sessionChanges';
         import {TileWorkbench} from './renderer/tiling/TileWorkbench';
         import {defaultLayout} from './shared/layout';
         import {JamGraph} from './renderer/JamGraph';
@@ -832,6 +909,7 @@ if (process.versions.electron) {
         const saved = window.saved = [];
         const actions = window.actions = [];
         window.omgui = {
+          ...window.omgui,
           async loadLayout() {
             const layout = defaultLayout();
             layout.root.ratio = .68;
@@ -860,6 +938,7 @@ if (process.versions.electron) {
           tiles={new Proxy({'jam.graph': () => <JamGraph run={graph} act={async action => { actions.push(action); }} />,
             notes: () => <NotesPanel project="project" />}, {get: (tiles, tile) => tiles[tile] ?? (() => null)})} />));
         const preview = createRoot($('#preview'));
+        const sessionFeed = {activity: async () => ({}), invalidateActivity() {}, subscribe: () => () => {}, subscribeTranscript: () => () => {}};
         window.agentReads = 0;
         window.agentName = 'after-rename';
         window.routingHits = 0;
@@ -971,6 +1050,36 @@ if (process.versions.electron) {
         </>));
         window.modelButton = label => [...child.document.querySelectorAll('button')].find(button =>
           button.textContent.trim() === label || button.getAttribute('aria-label') === label);
+        window.sessionControlsFixture = () => {
+          window.sessionControlReady = [];
+          window.sessionControlReads = [];
+          window.sessionControlsReady = ready => window.sessionControlReady.push(ready);
+          window.omgui.modelsSettingsStamp ??= async () => modelStamp;
+          window.omgui.sessionControlsSet ??= async () => {};
+          window.omgui.sessionControls = (session, harness, catalog, project) => {
+            const read = {session, harness, catalog, project, deferred:Promise.withResolvers()};
+            window.sessionControlReads.push(read);
+            return read.deferred.promise;
+          };
+        };
+        window.sessionControlsState = project => {
+          const model = project === 'first' ? 'anthropic/claude-sonnet-4' : 'openai/gpt-5.4';
+          return {
+            harness:'omp', model, role:null, effort:null, effortSupported:true, mode:'normal',
+            planRequiresAsk:false, planUnavailable:null, permission:null, delegatedAccess:null,
+            models:[
+              {id:'anthropic/claude-sonnet-4', name:'Claude Sonnet 4', efforts:[]},
+              {id:'openai/gpt-5.4', name:'GPT-5.4', efforts:[]},
+            ],
+            roles:['default'], roleModels:{default:{model, effort:null}}, permissions:[],
+            bound:false, modelPending:false, permissionOnResume:false, modelUnavailable:null, rolesUnavailable:null,
+          };
+        };
+        window.sessionControlsView = (project, workspaceRevision) => edit(() => preview.render(
+          <SessionFeed.Provider value={sessionFeed}>
+            <SessionControls session={null} harness="omp" project={project} workspaceRevision={workspaceRevision}
+              onModelReady={window.sessionControlsReady} resuming={false} sending={false} settingsHost={document.body} />
+          </SessionFeed.Provider>));
         window.modelInput = () => modelButton('Save Codex defaults')?.form.querySelector('input');
         window.roleReads = 0;
         window.roleHits = 0;
@@ -1076,6 +1185,8 @@ if (process.versions.electron) {
           </Activity>)));
         window.remoteButton = label => Array.from(document.querySelectorAll('#preview button'))
           .find(button => button.textContent.trim() === label && button.checkVisibility());
+        window.sessionControlButton = label => Array.from(document.querySelectorAll('button'))
+          .find(button => (button.textContent.trim() === label || button.getAttribute('aria-label') === label) && button.checkVisibility());
         document.documentElement.dataset.omguiReduceMotion = 'false';
         window.showPreview = output => edit(() => preview.render(<ToolPreview kind="command" input="command" output={output} live animateInitially />));
         window.showFile = (kind, input) => edit(() => preview.render(
@@ -1104,9 +1215,12 @@ if (process.versions.electron) {
       `},
     });
     await writeFile(file, `<!doctype html><html lang="en" data-astryx-theme="neutral"><head><meta charset="utf-8">
-      <link rel="stylesheet" href="fixture.css"><script defer src="fixture.js"></script></head><body>
+      <link rel="stylesheet" href="fixture.css">
+      <script>window.omgui = {webAccess: {}};</script><script defer src="fixture.js"></script></head><body>
       <section id="workbench" style="height: 460px"></section><section id="preview"></section><section id="composer"></section></body></html>`);
-    const result = spawnSync(electron, ['--disable-background-networking', fileURLToPath(import.meta.url), file], {stdio: 'inherit', timeout: 15000});
+    const result = spawnSync(electron, ['--disable-background-networking',
+      ...(process.argv.includes('--session-controls') ? ['--session-controls'] : []),
+      fileURLToPath(import.meta.url), file], {stdio: 'inherit', timeout: 15000});
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
   } finally {

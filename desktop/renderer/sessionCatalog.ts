@@ -4,7 +4,16 @@ import {modelErrorText} from './modelError';
 
 // Chat tiles share a single cheap stamp read. A detached chat can be visible
 // even when the opener (which owns the renderer and the IPC bridge) is hidden.
-export function createSessionCatalogWatch(events: EventTarget, stamp: () => Promise<string>) {
+export interface SessionCatalogWatchOptions {
+  // Project-scoped watches track their own stamp and must ignore the global
+  // saved revision carried by omgui:modelsRefresh.
+  projectScoped?: boolean;
+}
+
+export type SessionCatalogWatch = (page: Pick<Document, 'hidden'>, listener: (watchError: string) => void) => () => void;
+
+export function createSessionCatalogWatch(events: EventTarget, stamp: () => Promise<string>,
+  {projectScoped = false}: SessionCatalogWatchOptions = {}): SessionCatalogWatch {
   const listeners = new Map<(watchError: string) => void, Pick<Document, 'hidden'>>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let pending: Promise<string> | undefined;
@@ -31,7 +40,32 @@ export function createSessionCatalogWatch(events: EventTarget, stamp: () => Prom
       if (pending === request) pending = undefined;
     }
   }
+  async function refreshProject() {
+    let request: Promise<string> | undefined;
+    try {
+      request = pending = stamp();
+      const next = await request;
+      if (pending !== request) return;
+      pending = undefined;
+      revision = next;
+      error = '';
+      publish();
+    } catch (cause) {
+      if (request !== undefined && pending !== request) return;
+      pending = undefined;
+      error = `Cannot watch model settings. ${modelErrorText(cause)}`;
+      publish();
+    }
+  }
   function refresh(event: Event) {
+    if (projectScoped) {
+      // A global save detail is not this project's revision. Establish the
+      // project's new baseline before triggering the catalog read, so edits
+      // during that read are still observed by the next poll.
+      pending = undefined;
+      void refreshProject();
+      return;
+    }
     if ('detail' in event && typeof event.detail === 'string') {
       // A save supersedes any stamp read that started before it completed.
       pending = undefined;

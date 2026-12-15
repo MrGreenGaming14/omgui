@@ -11,7 +11,7 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useS
 import {createPortal} from 'react-dom';
 import type {SessionChatMode, SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
 import {ComposerIcon} from './ComposerIcons';
-import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
+import {isOmpModelId, ompDraftReadiness} from './draftModel';
 import {modelErrorText} from './modelError';
 import {buildModelControlPlan} from './modelIdentity';
 import {modelMark} from './ModelMarks';
@@ -183,7 +183,6 @@ interface ControlsProps {
   workspaceRevision?: number;
   onControlAccess?: (access: ComposerControlAccess | undefined) => void;
   onModelReady: (ready: boolean) => void;
-  chooseProjectModel?: () => void;
   resume?: () => Promise<boolean>;
   resuming: boolean;
   sending: boolean;
@@ -193,16 +192,17 @@ interface ControlsProps {
 export function SessionControls(props: ControlsProps) {
   const {session, harness, project} = props;
   if (session?.startsWith('peer:') || (!session && !harness)) return null;
-  return <Controls key={JSON.stringify([session, harness, session ? null : project])} {...props} />;
+  return <Controls key={JSON.stringify([session, harness, session ? null : project, props.workspaceRevision])} {...props} />;
 }
 
-function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady, chooseProjectModel,
+function Controls({session, harness, project = null, workspaceRevision, onControlAccess, onModelReady,
   resume, resuming, sending, settingsHost}: ControlsProps) {
   const feed = useSessionFeed();
   const mobile = useMobileWeb();
   const draft = useSyncExternalStore(subscribe, () => harness && !session ? sessionLaunchChoices(harness, project) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState<{text: string; needsResume?: boolean}>();
+  const catalogFailed = Boolean(readError);
   const [watchError, setWatchError] = useState('');
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
   const [changing, setChanging] = useState(false);
@@ -214,9 +214,10 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const lastRead = useRef<SessionControlState>(undefined);
   const isOmp = (harness ?? state?.harness) === 'omp';
   const waiting = loading && (!isOmp || !state);
-  const missingDefault = !session && missingOmpDefault(harness, state?.modelUnavailable);
-  const needsModel = missingDefault && !hasOmpModelChoice(draft);
-  const ready = !waiting && !needsModel;
+  const readiness = !session ? ompDraftReadiness(harness, state, draft, loading, catalogFailed)
+    : {ready: false, needsModel: false};
+  const needsModel = readiness.needsModel;
+  const ready = readiness.ready;
   useLayoutEffect(() => {
     if (session || harness !== 'omp') return;
     onModelReady(ready);
@@ -225,13 +226,14 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
 
   useEffect(() => {
     let disposed = false;
-    let activeRequest = false;
+    let active = false;
+    let settled = false;
     let catalogBound = lastRead.current?.bound;
     let pending: boolean | undefined;
 
     async function read(catalog: boolean) {
       if (disposed) return;
-      if (activeRequest || mutating.current) {
+      if (active || mutating.current) {
         pending ||= catalog;
         return;
       }
@@ -239,7 +241,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       // or mode) refresh when the mutation finishes.
       catalog ||= pending || !lastRead.current;
       pending = undefined;
-      activeRequest = true;
+      active = true;
       const started = epoch.current;
       if (catalog) setLoading(true);
       try {
@@ -275,15 +277,28 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
           setReadError({text: `Could not load session controls. ${isOmp ? modelErrorText(error) : errorText(error)}`});
         }
       } finally {
-        activeRequest = false;
-        if (!disposed && catalog) setLoading(false);
-        if (catalog && started !== epoch.current) pending = true;
-        if (pending !== undefined && !mutating.current) void read(pending);
+        if (!disposed) {
+          active = false;
+          if (catalog) settled = true;
+          if (catalog && pending !== true) setLoading(false);
+          if (pending !== undefined && !mutating.current) {
+            const next = pending;
+            pending = undefined;
+            void read(next);
+          }
+        }
       }
     }
     const refresh = () => void read(!session);
+    const focusRefresh = () => {
+      if (!settled || active || mutating.current) return;
+      void read(true);
+    };
     refreshControls.current = read;
-    const unwatchCatalog = isOmp ? watchCatalog(settingsHost.ownerDocument, error => {
+    const catalogWatch = isOmp && !session && project
+      ? createSessionCatalogWatch(window, async () => window.omgui.modelsSettingsStamp(project), {projectScoped: true})
+      : watchCatalog;
+    const unwatchCatalog = isOmp ? catalogWatch(settingsHost.ownerDocument, error => {
       setWatchError(error);
       void read(true);
     }) : undefined;
@@ -291,12 +306,12 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     const unwatch = session ? feed.subscribe(changes => {
       if (sessionStateChanged(changes, session)) refresh();
     }) : undefined;
-    if (!session) window.addEventListener('focus', refresh);
+    if (!session) window.addEventListener('focus', focusRefresh);
     return () => {
       disposed = true;
       unwatch?.();
       unwatchCatalog?.();
-      if (!session) window.removeEventListener('focus', refresh);
+      if (!session) window.removeEventListener('focus', focusRefresh);
       refreshControls.current = undefined;
     };
   }, [feed, session, harness, project, workspaceRevision, isOmp, settingsHost]);
@@ -315,7 +330,10 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const shownEffort = isDraft ? draft?.effort ?? (role ? roleModel?.effort : effectiveModel === state?.model ? state?.effort : undefined) : state?.effort;
   const effort = shownEffort && efforts.includes(shownEffort) ? shownEffort : null;
   const disabled = changing || waiting || resuming;
-  const controlsError = readError?.text || watchError;
+  const missingModelError = needsModel && !loading && !catalogFailed
+    ? 'Choose a listed model, or fix the default model in omp and retry.'
+    : undefined;
+  const controlsError = readError?.text || missingModelError || watchError;
 
   async function resumeControls() {
     if (await resume?.()) await refreshControls.current?.(true);
@@ -432,7 +450,8 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
     ) : showModel ? (
       <ControlPicker key="model" label="Model" icon={<ComposerIcon name="model" />} hasSearch={modelControls.plan.hasSearch}
         value={model ?? emptyChoice} options={modelControls.options}
-        inheritedLabel={isDraft && role ? modelControls.plan.manualLabel : modelControls.plan.inheritedModel}
+        inheritedLabel={isDraft && role ? modelControls.plan.manualLabel
+          : modelControls.plan.inheritedModel ?? (needsModel ? 'Choose model' : undefined)}
         isDisabled={disabled || (!modelControls.plan.hasModels && !resetModel)}
         renderOption={option => <SelectorOption icon={option.icon}
           label={modelControls.plan.displayLabels.get(option.value) ?? option.label ?? option.value}
@@ -469,7 +488,7 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
   const mobileModelSheet = mobile && state && modelControls && !modelControls.plan.manualModel && (showModel || effortOptions.length > 0) ? (() => {
     const {plan} = modelControls;
     const modelValue = model ?? emptyChoice;
-    const inheritedLabel = isDraft && role ? plan.manualLabel : plan.inheritedModel;
+    const inheritedLabel = isDraft && role ? plan.manualLabel : plan.inheritedModel ?? (needsModel ? 'Choose model' : undefined);
     const effortValue = savedEffort ?? effort ?? emptyChoice;
     return <MobileModelSheet key="model-sheet"
       modelLabel={showModel ? modelValue === emptyChoice && inheritedLabel ? inheritedLabel : plan.displayLabels.get(modelValue) ?? modelValue : null}
@@ -545,12 +564,6 @@ function Controls({session, harness, project = null, workspaceRevision, onContro
       <VStack key="message" role="status" gap={1} className="session-controls-message">
         {actionMessage && <Text type="supporting" data-error={actionMessage.error}>{actionMessage.text}</Text>}
       </VStack>
-      {state && modelControls && needsModel && (
-        <HStack key="needs-model" gap={1} wrap="wrap" className="session-controls-needs-model">
-          <Button label="Use a project’s model settings…" variant="ghost" size="sm"
-            isDisabled={!chooseProjectModel || loading} onClick={chooseProjectModel} />
-        </HStack>
-      )}
     </VStack>
   );
 }
