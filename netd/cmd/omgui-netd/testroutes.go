@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/signer"
@@ -74,6 +75,59 @@ func init() {
 				}
 			}()
 			return map[string]any{"stream_token": hex.EncodeToString(token[:])}, nil
+		})
+
+		var compatMu sync.Mutex
+		compatRevision, compatValue, compatNote := "rev2", "", ""
+		var compatSeq uint64
+		p.Handle("test.compat", func(_ context.Context, params json.RawMessage) (any, error) {
+			var req struct {
+				Op       string `json:"op"`
+				Revision string `json:"revision"`
+				Value    string `json:"value"`
+				Note     string `json:"note"`
+			}
+			if err := json.Unmarshal(params, &req); err != nil {
+				return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: err.Error()}
+			}
+			compatMu.Lock()
+			defer compatMu.Unlock()
+			switch req.Op {
+			case "set_revision":
+				if req.Revision != "rev1" && req.Revision != "rev2" {
+					return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "unknown revision"}
+				}
+				compatRevision = req.Revision
+			case "status":
+			case "record":
+				if req.Value == "" {
+					return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "value required"}
+				}
+				compatSeq++
+				compatValue = req.Value
+				if compatRevision == "rev2" {
+					compatNote = req.Note
+				}
+			case "v2_only":
+				if compatRevision != "rev2" {
+					return nil, &ipc.RPCError{Code: "Unsupported", Msg: "v2_only requires rev2"}
+				}
+				compatSeq++
+				compatValue = "v2:" + req.Value
+			case "unsupported":
+				return nil, &ipc.RPCError{Code: "Unsupported", Msg: "unsupported operation"}
+			default:
+				return nil, &ipc.RPCError{Code: "InvalidArgument", Msg: "unknown op"}
+			}
+			resp := map[string]any{
+				"revision": compatRevision,
+				"seq":      compatSeq,
+				"value":    compatValue,
+			}
+			if compatRevision == "rev2" {
+				resp["note"] = compatNote
+			}
+			return resp, nil
 		})
 	})
 }

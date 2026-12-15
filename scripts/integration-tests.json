@@ -141,7 +141,7 @@
   },
   {
     "id": "omgui-net:ipc",
-    "covers": "Daemon IPC authentication, protocol behavior and cleanup on disconnect or parent death.",
+    "covers": "Daemon IPC authentication, protocol behavior, cleanup on disconnect or parent death, and legacy and current wire-revision shapes for mixed client and daemon versions, including an unsupported operation that leaves state unchanged.",
     "inputs": ["netd/"],
     "requires": "OMGUI_NETD built with omgui_netd_test or Go to build it; Unix and Windows process checks."
   },

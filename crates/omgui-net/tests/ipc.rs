@@ -5,6 +5,7 @@ use data_encoding::{BASE64, HEXLOWER};
 use omgui_net::{NetdClient, TlsVerifySigner, pipe};
 use omgui_trust::NodeIdentity;
 use omgui_util::error::Errc;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -199,4 +200,144 @@ fn killing_parent_kills_daemon() {
     wait_gone(pid, Duration::from_secs(1));
     #[cfg(unix)]
     wait_dir_gone(Path::new(&endpoint).parent().expect("endpoint parent dir"), Duration::from_secs(1));
+}
+
+mod ipc_compat_fixture {
+    pub const REV1: &str = "rev1";
+    pub const REV2: &str = "rev2";
+    pub const REV1_RESPONSE_FIELDS: &[&str] = &["revision", "seq", "value"];
+    pub const REV2_RESPONSE_FIELDS: &[&str] = &["note", "revision", "seq", "value"];
+
+    #[derive(Debug, serde::Deserialize)]
+    pub struct Rev1Response {
+        pub revision: String,
+        pub seq: u64,
+        pub value: String,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    pub struct Rev2Response {
+        pub revision: String,
+        pub seq: u64,
+        pub value: String,
+        #[serde(default)]
+        pub note: String,
+    }
+
+    #[derive(Debug, serde::Serialize)]
+    pub struct Rev1Request<'a> {
+        pub op: &'a str,
+        pub value: &'a str,
+    }
+
+    #[derive(Debug, serde::Serialize)]
+    pub struct Rev2Request<'a> {
+        pub op: &'a str,
+        pub value: &'a str,
+        pub note: &'a str,
+    }
+}
+
+fn assert_wire_fields(value: &Value, expected: &[&str], what: &str) {
+    let obj = value.as_object().unwrap_or_else(|| panic!("{what}: expected JSON object, got {value}"));
+    let mut actual: Vec<&str> = obj.keys().map(String::as_str).collect();
+    actual.sort_unstable();
+    assert_eq!(actual.as_slice(), expected, "{what} fields changed");
+}
+
+async fn call_compat<Req: serde::Serialize + ?Sized>(client: &NetdClient, params: &Req) -> Value {
+    client.call::<_, Value>("test.compat", params).await.unwrap_or_else(|e| panic!("test.compat failed: {e:?}"))
+}
+
+async fn expect_unsupported_compat(client: &NetdClient, params: Value, expected_msg: &str) {
+    let err = client.call::<_, Value>("test.compat", &params).await.expect_err("unsupported operation must fail");
+    assert_eq!(err.code, Errc::Unsupported, "unsupported operation code: {err:?}");
+    assert!(err.msg.contains(expected_msg), "unsupported operation message {err:?} should contain {expected_msg:?}");
+}
+
+#[tokio::test]
+async fn ipc_compat_contract() {
+    use ipc_compat_fixture::*;
+
+    let client = NetdClient::spawn(build_daemon(), test_signer()).await.expect("spawn client");
+    let endpoint = client.endpoint().to_string();
+
+    expect_bad_auth(&endpoint, 1, &[7u8; 32]).await;
+    expect_bad_auth(&endpoint, 2, &[9u8; 16]).await;
+
+    let resp = call_compat(&client, &json!({"op": "status"})).await;
+    assert_wire_fields(&resp, REV2_RESPONSE_FIELDS, "rev2 initial status");
+    assert_eq!(resp["revision"], REV2);
+    assert_eq!(resp["seq"], 0);
+    assert_eq!(resp["value"], "");
+    assert_eq!(resp["note"], "");
+
+    let resp = call_compat(&client, &json!({
+        "op": "record",
+        "value": "alpha",
+        "note": "from-rev2-client",
+        "future_optional": {"ignored": true},
+    })).await;
+    assert_wire_fields(&resp, REV2_RESPONSE_FIELDS, "rev2 record response");
+    assert_eq!(resp["revision"], REV2);
+    assert_eq!(resp["seq"], 1);
+    assert_eq!(resp["value"], "alpha");
+    assert_eq!(resp["note"], "from-rev2-client");
+    let rev1_client_view: Rev1Response = serde_json::from_value(resp).expect("rev1 client must ignore rev2 response field");
+    assert_eq!(rev1_client_view.value, "alpha");
+    assert_eq!(rev1_client_view.seq, 1);
+
+    let switched = call_compat(&client, &json!({"op": "set_revision", "revision": REV1})).await;
+    assert_eq!(switched["revision"], REV1);
+    assert_wire_fields(&switched, REV1_RESPONSE_FIELDS, "rev1 revision response");
+
+    let resp = call_compat(&client, &Rev2Request { op: "record", value: "beta", note: "ignored-by-rev1" }).await;
+    assert_wire_fields(&resp, REV1_RESPONSE_FIELDS, "rev1 record response to rev2 client");
+    assert_eq!(resp["revision"], REV1);
+    assert_eq!(resp["seq"], 2);
+    assert_eq!(resp["value"], "beta");
+    let rev2_client_view: Rev2Response = serde_json::from_value(resp).expect("rev2 client must accept missing rev1 response field");
+    assert_eq!(rev2_client_view.value, "beta");
+    assert_eq!(rev2_client_view.note, "");
+
+    let switched = call_compat(&client, &json!({"op": "set_revision", "revision": REV2})).await;
+    assert_eq!(switched["revision"], REV2);
+
+    let resp = call_compat(&client, &Rev1Request { op: "record", value: "gamma" }).await;
+    assert_wire_fields(&resp, REV2_RESPONSE_FIELDS, "rev2 record response to rev1 client");
+    assert_eq!(resp["revision"], REV2);
+    assert_eq!(resp["seq"], 3);
+    assert_eq!(resp["value"], "gamma");
+    assert_eq!(resp["note"], "");
+    let rev1_client_view: Rev1Response = serde_json::from_value(resp).expect("rev1 client must ignore rev2 response field");
+    assert_eq!(rev1_client_view.value, "gamma");
+
+    let switched = call_compat(&client, &json!({"op": "set_revision", "revision": REV1})).await;
+    assert_eq!(switched["revision"], REV1);
+    let before = call_compat(&client, &json!({"op": "status"})).await;
+    assert_wire_fields(&before, REV1_RESPONSE_FIELDS, "rev1 status before unsupported");
+    expect_unsupported_compat(&client, json!({"op": "v2_only", "value": "must-not-apply"}), "rev2").await;
+    expect_unsupported_compat(&client, json!({"op": "unsupported"}), "unsupported").await;
+    let after = call_compat(&client, &json!({"op": "status"})).await;
+    assert_eq!(after, before, "unsupported operations must not change state");
+    let resp = call_compat(&client, &Rev1Request { op: "record", value: "after-unsupported" }).await;
+    assert_wire_fields(&resp, REV1_RESPONSE_FIELDS, "rev1 record after unsupported");
+    assert_eq!(resp["seq"], 4);
+    assert_eq!(resp["value"], "after-unsupported");
+
+    let switched = call_compat(&client, &json!({"op": "set_revision", "revision": REV2})).await;
+    assert_eq!(switched["revision"], REV2);
+    let before = call_compat(&client, &json!({"op": "status"})).await;
+    assert_wire_fields(&before, REV2_RESPONSE_FIELDS, "rev2 status before unsupported");
+    expect_unsupported_compat(&client, json!({"op": "unsupported"}), "unsupported").await;
+    let after = call_compat(&client, &json!({"op": "status"})).await;
+    assert_eq!(after, before, "unsupported operations must not change state");
+    let resp = call_compat(&client, &json!({"op": "v2_only", "value": "after"})).await;
+    assert_wire_fields(&resp, REV2_RESPONSE_FIELDS, "rev2 v2_only after unsupported");
+    assert_eq!(resp["seq"], 5);
+    assert_eq!(resp["value"], "v2:after");
+
+    expect_bad_auth(&endpoint, 1, &[0u8; 32]).await;
+    expect_bad_auth(&endpoint, 2, &[0u8; 16]).await;
+    client.shutdown().await;
 }
