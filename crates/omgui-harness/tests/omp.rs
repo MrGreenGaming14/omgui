@@ -2,7 +2,7 @@ use futures::FutureExt;
 use omgui_contracts_base::agent_run::{Activity, RunDetails};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, AvailabilityStatus, BtwRecord, DraftAttachments, Feature, HarnessSession, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
 use omgui_harness::kit::NativeCodec;
@@ -670,6 +670,26 @@ fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
     OmpAdapter::new(OmpAdapterConfig { executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state")) })
 }
 
+#[cfg(feature = "omp2")]
+fn version_counting_wrapper(dir: &Path, fake: &FakeProcess) -> std::path::PathBuf {
+    let count = dir.join("version-count");
+    let harness = fake.executable().display();
+    #[cfg(windows)]
+    let wrapper = dir.join("wrap.cmd");
+    #[cfg(not(windows))]
+    let wrapper = dir.join("wrap");
+    #[cfg(windows)]
+    std::fs::write(&wrapper, format!("@echo off\r\nif \"%~1\"==\"--version\" echo x>>\"{}\"\r\n\"{}\" %*\r\n", count.display(), harness)).unwrap();
+    #[cfg(not(windows))]
+    omgui_util::exec::write_executable(&wrapper, format!("#!/bin/sh\ncase \"$1\" in --version) printf x >> \"{}\" ;; esac\nexec \"{}\" \"$@\"\n", count.display(), harness)).unwrap();
+    wrapper
+}
+
+#[cfg(feature = "omp2")]
+fn version_probe_count(dir: &Path) -> usize {
+    std::fs::read(dir.join("version-count")).unwrap_or_default().iter().filter(|&&byte| byte == b'x').count()
+}
+
 fn native_policy(cwd: &Path, mode: &str, approvals: Value, bash: Value) {
     let policy = json!({
         "tools.approvalMode": {"value": mode},
@@ -969,6 +989,136 @@ async fn omp_mcp_plugin_dirs_follow_the_installed_help() {
         assert!(adapter.availability().await.is_ready());
         assert_eq!(adapter.capabilities().has(Feature::McpPluginDirs), expected);
     }
+}
+
+#[tokio::test]
+async fn omp_picker_availability_skips_help_and_leaves_capabilities_for_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    let plugin_help = format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n");
+    std::fs::write(dir.path().join("help"), plugin_help).unwrap();
+    let count = dir.path().join("help-count");
+    std::fs::write(&count, "").unwrap();
+    let probes = || std::fs::metadata(&count).unwrap().len();
+    let adapter = adapter(dir.path(), &fake);
+
+    let availability = adapter.picker_availability().await;
+    assert!(availability.is_ready(), "{availability:?}");
+    assert_eq!(probes(), 0, "the picker never reads help");
+    assert!(adapter.delegation_access().is_empty(), "picker grants no delegation");
+    assert!(!adapter.capabilities().has(Feature::McpPluginDirs), "picker grants no plugin dirs");
+
+    adapter.ensure_capabilities().await;
+    assert_eq!(probes(), 1, "launch preparation probes help");
+    assert_eq!(adapter.delegation_access(), &AccessLevel::ALL);
+    assert!(adapter.capabilities().has(Feature::McpPluginDirs));
+}
+
+#[tokio::test]
+async fn omp_concurrent_availability_shares_help_and_preserves_instance_capabilities() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    let help = dir.path().join("help");
+    let plugin_help = format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory\n");
+    std::fs::write(&help, &plugin_help).unwrap();
+    let count = dir.path().join("help-count");
+    std::fs::write(&count, "").unwrap();
+    let probes = || std::fs::metadata(&count).unwrap().len();
+    let first = adapter(dir.path(), &fake);
+    let second = adapter(dir.path(), &fake);
+
+    let (first_ready, second_ready) = futures::join!(first.availability(), second.availability());
+    assert!(first_ready.is_ready() && second_ready.is_ready(), "{first_ready:?} {second_ready:?}");
+    assert_eq!(probes(), 1, "independent adapters share one concurrent help probe");
+    for instance in [&first, &second] {
+        assert_eq!(instance.delegation_access(), &AccessLevel::ALL);
+        assert!(instance.capabilities().has(Feature::McpPluginDirs), "each instance records the shared help");
+    }
+
+    assert!(first.availability().await.is_ready());
+    assert_eq!(probes(), 2, "an explicit probe refreshes after completion");
+    assert!(first.availability().await.is_ready());
+    assert_eq!(probes(), 3, "completed probes are not cached");
+
+    std::fs::write(&help, DELEGATION_HELP).unwrap();
+    assert!(second.availability().await.is_ready());
+    assert_eq!(probes(), 4);
+    assert!(!second.capabilities().has(Feature::McpPluginDirs), "the second instance refreshes its own capabilities");
+    assert!(first.capabilities().has(Feature::McpPluginDirs), "another instance's refresh does not rewrite this one");
+}
+
+#[tokio::test]
+async fn omp_concurrent_help_failure_shares_and_failed_launches_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
+    let failure = dir.path().join("help-stderr");
+    std::fs::write(&failure, "probe failed\n").unwrap();
+    let count = dir.path().join("help-count");
+    std::fs::write(&count, "").unwrap();
+    let probes = || std::fs::metadata(&count).unwrap().len();
+    let first = adapter(dir.path(), &fake);
+    let second = adapter(dir.path(), &fake);
+
+    let (first_probe, second_probe) = futures::join!(first.availability(), second.availability());
+    for probe in [&first_probe, &second_probe] {
+        assert_eq!(probe.status, AvailabilityStatus::Unknown);
+        assert_eq!(probe.detail.as_deref(), Some("probe_failed: --help exit 1"));
+    }
+    assert_eq!(probes(), 1, "concurrent help failures share one process");
+    assert!(first.delegation_access().is_empty() && second.delegation_access().is_empty());
+
+    std::fs::remove_file(&failure).unwrap();
+    futures::join!(first.ensure_capabilities(), second.ensure_capabilities());
+    assert_eq!(probes(), 2, "failed detection is retried by the next launch");
+    assert_eq!(first.delegation_access(), &AccessLevel::ALL);
+    assert_eq!(second.delegation_access(), &AccessLevel::ALL);
+    futures::join!(first.ensure_capabilities(), second.ensure_capabilities());
+    assert_eq!(probes(), 2, "warm launches reuse the successful detection");
+}
+
+#[tokio::test]
+async fn omp_concurrent_availability_for_different_executables_does_not_share_help() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let mut adapters = Vec::new();
+    for dir in [&first_dir, &second_dir] {
+        let fake = FakeProcess::install(dir.path(), "exit 88\n").unwrap();
+        std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+        std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
+        std::fs::write(dir.path().join("help-count"), "").unwrap();
+        adapters.push(adapter(dir.path(), &fake));
+    }
+    let (first, second) = futures::join!(adapters[0].availability(), adapters[1].availability());
+    assert!(first.is_ready() && second.is_ready(), "{first:?} {second:?}");
+    for dir in [&first_dir, &second_dir] {
+        assert_eq!(std::fs::metadata(dir.path().join("help-count")).unwrap().len(), 1);
+    }
+}
+
+#[cfg(feature = "omp2")]
+#[tokio::test]
+async fn omp_and_omp2_share_concurrent_version_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"< set_dom_subscription sub
+> {"type":"response","id":{{sub}},"success":true}
+< get_state st
+> {"type":"response","id":{{st}},"success":true,"data":{"sessionId":"native-7"}}
+"#;
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    std::fs::write(dir.path().join("help"), DELEGATION_HELP).unwrap();
+    std::fs::write(dir.path().join("version"), "19.5.0\n").unwrap();
+    let wrapper = version_counting_wrapper(dir.path(), &fake);
+    std::fs::write(dir.path().join("version-count"), "").unwrap();
+    let omp = OmpAdapter::new(OmpAdapterConfig { executable: wrapper.clone(), ..OmpAdapterConfig::new("owner", dir.path().join("state")) });
+    let omp2 = omgui_harness::kit::EngineAdapter::new(&omgui_harness::omp2::DIALECT, wrapper);
+    let (omp_ready, omp2_ready) = futures::join!(omp.availability(), omp2.availability());
+    assert!(omp_ready.is_ready(), "{omp_ready:?}");
+    assert!(omp2_ready.is_ready(), "{omp2_ready:?}");
+    assert_eq!(version_probe_count(dir.path()), 1, "OMP and OMP² share one concurrent version probe");
 }
 
 #[tokio::test]
