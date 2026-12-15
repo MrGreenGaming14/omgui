@@ -167,7 +167,11 @@ async function exerciseComposerAttachments(contents, folder, {clickButton, expec
     ![...document.querySelectorAll('.composer-files canvas')].some(canvas =>
       references.some(file => canvas.getAttribute('aria-label') === `Preview of ${file}`) && visible(canvas)), references);
   await screenshot(contents, 'composer-attachment-previews');
-  for (const file of files) await clickButton(contents, file.endsWith('.png') ? 'Remove image 1' : `Remove ${file}`);
+  for (const file of files) {
+    const label = file.endsWith('.png') ? 'Remove image 1' : `Remove ${file}`;
+    await clickButton(contents, label);
+    await expectPage(contents, `${file} removed from the draft`, ({button}, label) => !button(label), label);
+  }
   await expectPage(contents, 'removing files also clears their previews', ({composer}) =>
     !composer?.closest('.conversation-composer')?.querySelector('.composer-image-preview, .composer-files'));
 }
