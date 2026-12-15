@@ -109,7 +109,8 @@ export async function exerciseProjectWorkspace(window, dialog, consent, ui, root
     await focusButtonByKeyboard(contents, 'Projects');
     pressKey(contents, 'Enter');
     const create = async (name, folder, entry) => {
-      await clickButton(contents, 'New project', 'projectDialog');
+      await focusButtonByKeyboard(contents, 'New project', 'projectDialog');
+      pressKey(contents, 'Enter');
       const nameField = await expectPage(contents, 'the project name field', ({point}) =>
         point(document.querySelector('[aria-label="New project"] input')));
       mouseClick(contents, nameField);
