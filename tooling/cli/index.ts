@@ -2,8 +2,8 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
-import {doctor} from '../doctor/index.ts';
 import {commands, control} from '../driver/control.mjs';
+import {doctor} from '../doctor/index.ts';
 import {task, taskHelp} from '../tasks/index.ts';
 import {discover, select} from '../verification/catalog.ts';
 import {certify} from '../verification/certificate.ts';
@@ -17,7 +17,6 @@ import {coverage, results, run} from '../verification/run.ts';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
-  task: taskHelp,
   audit: `audit [--base <ref>] — check registration, observed file reads and coverage drift from origin/main
     Missing observations are reported separately. To trace a check on Linux, run verify <id> --observe.
     For dynamic reads, export const verificationInputs = ['repo/path', 'fixtures/'] from the check.
@@ -48,6 +47,7 @@ const help = {
     --verbose                 stream diagnostics to stderr
     Runtime checks need the built app, addon and a display. Use doctor for prerequisites.`,
   ...commands,
+  task: taskHelp,
   inspect: `inspect <feature> — show checks and dependencies; ${commands.inspect} — live state`,
 };
 
@@ -71,10 +71,10 @@ async function main() {
     help: {type: 'boolean', short: 'h'}, json: {type: 'boolean'}, instance: {type: 'string'},
     'dry-run': {type: 'boolean'}, all: {type: 'boolean'}, failed: {type: 'boolean'}, affected: {type: 'boolean'},
     base: {type: 'string'}, tier: {type: 'string', multiple: true}, 'max-tier': {type: 'string'},
+    issue: {type: 'string'}, draft: {type: 'boolean'}, rebase: {type: 'boolean'},
     plan: {type: 'boolean'}, check: {type: 'boolean'}, files: {type: 'boolean'}, dark: {type: 'boolean'},
     verbose: {type: 'boolean'}, artifacts: {type: 'string'}, observe: {type: 'boolean'},
     diff: {type: 'string'}, ci: {type: 'boolean'},
-    issue: {type: 'string'}, draft: {type: 'boolean'}, rebase: {type: 'boolean'},
   }});
   const [cmd, target, ...extra] = positionals;
   if (cmd && !Object.hasOwn(help, cmd)) throw new Error(`Unknown command ${cmd}. Run ${launcher} --help.`);
@@ -89,7 +89,6 @@ async function main() {
   const live = !['features', 'dependencies', 'coverage', 'verify', 'audit', 'plan', 'certify', 'optimize'].includes(cmd) && !inspectFeature;
   for (const option of Object.keys(values)) {
     if (option === 'json') continue;
-    if (['issue', 'draft', 'rebase'].includes(option)) throw new Error(`--${option} is only valid for task.`);
     if (option === 'instance' && live) continue;
     if (option === 'dry-run' && cmd === 'cleanup') continue;
     if ((cmd === 'audit' || cmd === 'plan') && option === 'base') continue;
@@ -97,6 +96,7 @@ async function main() {
     if (cmd === 'coverage' && (option === 'check' || option === 'diff')) continue;
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
+    if (['issue', 'draft', 'rebase'].includes(option)) throw new Error(`--${option} is only valid for task.`);
     if (cmd === 'verify' && !['check', 'instance', 'diff'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run ${launcher} ${cmd} --help.`);
   }

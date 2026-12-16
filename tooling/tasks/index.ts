@@ -1,7 +1,7 @@
-import {spawnSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
 import {existsSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
-import {ensureReady, git, mergeBase} from './git.ts';
+import {checkMarkers, ensureReady, git, mergeBase} from './git.ts';
 import {gh, publish, pullRequest} from './pull-request.ts';
 
 export const taskHelp = `task start <name> [--issue N] [--base <ref>] — provision ../omgui-tasks/<name> from origin/main or the given branch
@@ -18,17 +18,17 @@ function metadata(path: string) {
   return join(git(path, 'rev-parse', '--absolute-git-dir'), 'omgui-task.json');
 }
 
-function provision(path: string, doctor: Doctor, fix: boolean) {
-  const report = doctor(path, {fix});
+function provision(path: string, doctor: Doctor) {
+  const report = doctor(path, {fix: true});
   if (!report.ok) {
     const problems = report.tools.filter(tool => !tool.ok).map(tool => `${tool.name}: ${tool.problem}`);
-    throw new Error(`Run omgui-dev doctor --fix in ${path}: ${problems.join('; ')}`);
+    throw new Error(`Run node tooling/omgui-dev.mjs doctor --fix in ${path}: ${problems.join('; ')}`);
   }
   return {...process.env, ...report.env};
 }
 
 function start(root: string, name: string, options: Options, doctor: Doctor) {
-  const base = options.base ?? 'origin/main';
+  const base = `origin/${(options.base ?? 'main').replace(/^(refs\/remotes\/origin\/|refs\/heads\/|origin\/)/, '')}`;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)) throw new Error('Use a single task name with letters, digits, dots, underscores or hyphens.');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(base)) throw new Error(`Invalid base branch: ${base}`);
   if (options.issue !== undefined && (!/^[1-9]\d*$/.test(options.issue) || !Number.isSafeInteger(Number(options.issue)))) {
@@ -38,9 +38,9 @@ function start(root: string, name: string, options: Options, doctor: Doctor) {
   const branch = `task/${name}`;
   const issue = options.issue ? Number(options.issue) : null;
   git(root, 'fetch', '--prune', 'origin');
-  git(root, 'worktree', 'add', '--no-track', '-b', branch, path, base);
+  git(root, 'worktree', 'add', '--no-track', '-b', branch, path, `refs/remotes/${base}`);
   writeFileSync(metadata(path), JSON.stringify({name, branch, base, issue}), {flag: 'wx'});
-  provision(path, doctor, true);
+  provision(path, doctor);
   return {ok: true, name, branch, path, base, issue};
 }
 
@@ -59,21 +59,19 @@ function tasks(root: string): Task[] {
   });
 }
 
-function checks(path: string, base: string, env: NodeJS.ProcessEnv) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(base)) throw new Error(`Invalid base branch: ${base}`);
-  const cwd = join(path, 'desktop');
-  for (const args of [['omgui-dev', '--', 'verify', '--affected', '--base', base], ['lint']]) {
-    const windows = process.platform === 'win32';
-    const result = spawnSync(windows ? 'cmd.exe' : 'npm', [...windows ? ['/d', '/c', 'npm'] : [], 'run', ...args], {
-      cwd, env, stdio: ['ignore', 2, 2],
-    });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`npm run ${args.join(' ')} failed.`);
-  }
+function checks(path: string, base: string, doctor: Doctor) {
+  const env = provision(path, doctor);
+  execFileSync('node', ['tooling/omgui-dev.mjs', 'verify', '--affected', '--base', base], {
+    cwd: path, env, stdio: ['ignore', 2, 2],
+  });
+  execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'lint'], {
+    cwd: join(path, 'desktop'), env, stdio: ['ignore', 2, 2], shell: process.platform === 'win32',
+  });
 }
 
 function ship(task: Task, options: Options, doctor: Doctor) {
   const {path, branch, name} = task;
+  if (branch === 'main') throw new Error('Refusing to push directly to main.');
   const run = (...args: string[]) => git(path, ...args);
   ensureReady(path);
   const existing = pullRequest(path, branch);
@@ -82,9 +80,9 @@ function ship(task: Task, options: Options, doctor: Doctor) {
     gh(path, 'edit', existing.url, '--remove-label', 'automerge');
   }
   run('fetch', '--prune', 'origin');
-  const baseCommit = run('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`);
+  const baseCommit = run('rev-parse', '--verify', '--end-of-options', `refs/remotes/${base}^{commit}`);
   const behind = run('merge-base', baseCommit, 'HEAD') !== baseCommit;
-  if (behind && !options.rebase) throw new Error(`Branch is behind ${base}. Run omgui-dev task ship --rebase.`);
+  if (behind && !options.rebase) throw new Error(`Branch is behind ${base}. Run node tooling/omgui-dev.mjs task ship --rebase.`);
   const upstream = run('for-each-ref', '--format=%(objectname)', `refs/remotes/origin/${branch}`);
   const file = metadata(path);
   const state = JSON.parse(readFileSync(file, 'utf8'));
@@ -100,8 +98,9 @@ function ship(task: Task, options: Options, doctor: Doctor) {
     run('rebase', '--autostash', baseCommit);
     ensureReady(path);
   }
-  checks(path, base, provision(path, doctor, false));
+  checks(path, base, doctor);
   run('add', '--all', '--', '.');
+  checkMarkers(path);
   if (run('diff', '--cached', '--name-only', '-z')) run('commit', '-m', name.replace(/[-_]+/g, ' '));
   const head = run('rev-parse', 'HEAD');
   if (head === baseCommit) throw new Error(`No changes to ship against ${base}.`);
@@ -118,6 +117,7 @@ function sync(root: string, target: string, local: Task[], doctor: Doctor) {
   const pr = JSON.parse(gh(root, 'view', selector, '--json', fields));
   if (pr.state !== 'OPEN' || pr.isCrossRepository) throw new Error('Sync requires an open PR from this repository.');
   const branch: string = pr.headRefName;
+  if (branch === 'main') throw new Error('Refusing to push directly to main.');
   const base = `origin/${pr.baseRefName}`;
   const labels = pr.labels.map((label: {name: string}) => label.name);
   if ((pr.baseRefName === 'main' || pr.isDraft) && labels.includes('automerge')) gh(root, 'edit', pr.url, '--remove-label', 'automerge');
@@ -143,8 +143,8 @@ function sync(root: string, target: string, local: Task[], doctor: Doctor) {
     process.exitCode = 2;
     return {ok: false, ...result};
   }
-  checks(path, base, provision(path, doctor, true));
-  if (git(path, 'status', '--porcelain', '-z')) throw new Error('Checks changed the worktree. Review the changes before pushing.');
+  checks(path, base, doctor);
+  if (git(path, 'status', '--porcelain', '--untracked-files=all', '-z')) throw new Error('Checks changed the worktree. Review the changes before pushing.');
   const head = git(path, 'rev-parse', 'HEAD');
   git(path, 'push', 'origin', `HEAD:refs/heads/${branch}`);
   if (labels.includes('conflict')) gh(path, 'edit', pr.url, '--remove-label', 'conflict');
@@ -157,8 +157,16 @@ function done(root: string, task: Task) {
   if (pr?.state !== 'MERGED' || pr.headRefOid !== git(path, 'rev-parse', 'HEAD')) {
     throw new Error(`Cannot remove ${branch}: the current commit has not been merged.`);
   }
+  if (git(path, 'status', '--porcelain', '--untracked-files=all', '-z')) {
+    throw new Error(`Cannot remove ${branch}: modified or untracked files remain.`);
+  }
+  const outputs = ['target', 'desktop/node_modules', 'desktop/dist', 'desktop/native/omgui_app.node',
+    'desktop/native/omgui-bridge', 'desktop/native/omgui-bridge.exe', 'desktop/native/omgui-files'];
+  const ignored = git(path, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '.',
+    ...outputs.map(file => `:(exclude,top,literal)${file}`));
+  if (ignored) throw new Error(`Cannot remove ${branch}: ignored files remain: ${ignored.split('\0').filter(Boolean).join(', ')}`);
   const primary = git(root, 'worktree', 'list', '--porcelain', '-z').split('\0', 1)[0].slice('worktree '.length);
-  git(primary, 'worktree', 'remove', path);
+  git(primary, '-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', path);
   git(primary, 'branch', '-D', '--', branch);
   return {ok: true, name, branch, path};
 }

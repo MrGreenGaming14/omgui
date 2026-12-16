@@ -58,22 +58,41 @@ function fixture(t: TestContext, base = 'origin/main') {
   git(root, 'config', 'user.name', 'Task test');
   git(root, 'remote', 'add', 'origin', remote);
   mkdirSync(join(root, 'desktop'));
-  writeFileSync(join(root, '.gitignore'), 'ignored\n');
+  mkdirSync(join(root, 'tooling'));
+  writeFileSync(join(root, '.gitignore'), 'ignored\ndesktop/dist/\ndesktop/native/*.node\n');
   writeFileSync(join(root, 'pr'), fakeGh);
   writeFileSync(join(root, 'tracked'), 'initial');
-  writeFileSync(join(root, 'desktop/package.json'), JSON.stringify({scripts: {'omgui-dev': 'node check.cjs', lint: 'node lint.cjs'}}));
-  writeFileSync(join(root, 'desktop/check.cjs'), `require('node:assert/strict').deepEqual(process.argv.slice(2), ['verify', '--affected', '--base', process.env.TASK_BASE]);
-    if (!process.env.PROVISIONED || require('node:fs').existsSync('../broken')) process.exit(1);`);
+  writeFileSync(join(root, 'desktop/package.json'), JSON.stringify({scripts: {lint: 'node lint.cjs'}}));
+  writeFileSync(join(root, 'tooling/omgui-dev.mjs'), `
+    import assert from 'node:assert/strict';
+    import {existsSync, readFileSync} from 'node:fs';
+    assert.deepEqual(process.argv.slice(2), ['verify', '--affected', '--base', process.env.TASK_BASE]);
+    if (!process.env.PROVISIONED || existsSync('broken')) process.exit(1);
+    if (existsSync('tracked')) {
+      const source = readFileSync('tracked', 'utf8');
+      assert.equal(readFileSync('desktop/native/omgui_app.node', 'utf8'), source);
+      assert.equal(readFileSync('desktop/dist/renderer', 'utf8'), source);
+    }`);
   writeFileSync(join(root, 'desktop/lint.cjs'), `if (require('node:fs').existsSync('../bad-lint')) process.exit(1);`);
   git(root, 'add', '.');
   git(root, 'commit', '-m', 'Initial');
   git(root, 'push', 'origin', 'main');
   const doctor = (cwd: string, {fix}: {fix: boolean}) => {
-    if (fix) writeFileSync(join(cwd, 'ignored'), 'provisioned');
-    return {ok: existsSync(join(cwd, 'ignored')), tools: [], env: {PROVISIONED: '1'}};
+    const renderer = join(cwd, 'desktop/dist/renderer');
+    if (fix && existsSync(join(cwd, 'tracked'))) {
+      mkdirSync(join(cwd, 'desktop/dist'), {recursive: true});
+      mkdirSync(join(cwd, 'desktop/native'), {recursive: true});
+      copyFileSync(join(cwd, 'tracked'), renderer);
+      copyFileSync(join(cwd, 'tracked'), join(cwd, 'desktop/native/omgui_app.node'));
+    }
+    return {ok: existsSync(renderer), tools: [], env: {PROVISIONED: '1'}};
   };
-  process.env.TASK_BASE = base;
-  if (base !== 'origin/main') git(root, 'push', 'origin', `main:refs/heads/${base.slice(7)}`);
+  process.env.TASK_BASE = base.startsWith('origin/') ? base : `origin/${base}`;
+  if (base !== 'origin/main') {
+    const parent = process.env.TASK_BASE.slice(7);
+    git(root, 'branch', parent);
+    git(root, 'push', 'origin', parent);
+  }
   task(root, ['start', 'add-file'], {issue: '234', base: base === 'origin/main' ? undefined : base}, doctor);
   const ship = (options = {}) => task(path, ['ship'], options, doctor);
   const done = () => task(path, ['done'], {}, doctor);
@@ -85,6 +104,7 @@ test('ship includes new and tracked files only from the task, updates its draft 
   const {root, path, remote, git, ship, done, pr, file, doctor} = fixture(t);
   writeFileSync(join(root, 'outside'), 'do not touch');
   writeFileSync(join(path, 'new file'), 'new');
+  writeFileSync(join(path, 'ignored'), 'private');
   writeFileSync(join(path, 'tracked'), 'updated');
   const draft = ship({draft: true});
   assert.equal('draft' in draft && draft.draft, true);
@@ -108,13 +128,48 @@ test('ship includes new and tracked files only from the task, updates its draft 
   writeFileSync(file, JSON.stringify({...merged, headRefOid: git(path, 'rev-parse', 'HEAD^')}));
   assert.throws(done, /not been merged/);
   writeFileSync(file, JSON.stringify(merged));
+  git(root, 'config', 'status.showUntrackedFiles', 'no');
   writeFileSync(join(path, 'unsaved'), 'keep');
   assert.throws(done, /modified|untracked/);
   assert.equal(readFileSync(join(path, 'unsaved'), 'utf8'), 'keep');
   rmSync(join(path, 'unsaved'));
+  assert.throws(done, /ignored files remain/);
+  assert.equal(readFileSync(join(path, 'ignored'), 'utf8'), 'private');
+  rmSync(join(path, 'ignored'));
   done();
   assert.equal(existsSync(path), false);
   assert.equal(git(root, 'branch', '--list', 'task/add-file'), '');
+});
+
+test('ship verifies newly built desktop and addon artifacts instead of the ones provisioned on start', t => {
+  const {path, ship} = fixture(t);
+  writeFileSync(join(path, 'tracked'), 'changed source');
+  ship();
+  assert.equal(readFileSync(join(path, 'desktop/dist/renderer'), 'utf8'), 'changed source');
+  assert.equal(readFileSync(join(path, 'desktop/native/omgui_app.node'), 'utf8'), 'changed source');
+});
+
+test('ship checks the remote PR base even when a bare local branch name was supplied', t => {
+  const {root, path, git, ship} = fixture(t, 'task/parent');
+  writeFileSync(join(root, 'tracked'), 'parent advanced');
+  git(root, 'commit', '-am', 'New parent commit');
+  git(root, 'push', 'origin', 'HEAD:refs/heads/task/parent');
+  writeFileSync(join(path, 'feature'), 'change');
+  assert.throws(() => ship(), /behind origin\/task\/parent/);
+});
+
+test('ship refuses staged squash-conflict markers even with no unmerged entries', t => {
+  const {root, path, remote, git, ship} = fixture(t);
+  writeFileSync(join(root, 'tracked'), 'other side');
+  git(root, 'commit', '-am', 'Other side');
+  writeFileSync(join(path, 'tracked'), 'ours');
+  git(path, 'commit', '-am', 'Local');
+  const original = git(path, 'rev-parse', 'HEAD');
+  assert.throws(() => git(path, 'merge', '--squash', 'main'));
+  git(path, 'add', 'tracked');
+  assert.throws(() => ship(), /Conflict markers remain in: tracked/);
+  assert.equal(git(path, 'rev-parse', 'HEAD'), original);
+  assert.equal(git(remote, 'branch', '--list', 'task/add-file'), '');
 });
 
 test('ready stacked PRs opt into automerge until retargeted to main', t => {
@@ -191,6 +246,18 @@ test('unmerged index entries are not resolved by automatic staging', t => {
   assert.match(git(path, 'status', '--porcelain'), /UU tracked/);
 });
 
+test('sync never writes to main when it is the PR head rather than its base', t => {
+  const {root, remote, file, git, doctor} = fixture(t);
+  const headRefOid = git(root, 'rev-parse', 'main');
+  git(root, 'checkout', '-b', 'maintenance');
+  writeFileSync(join(root, 'tracked'), 'maintenance');
+  git(root, 'commit', '-am', 'Maintenance change');
+  git(root, 'push', 'origin', 'maintenance');
+  writeFileSync(file, JSON.stringify({number: 17, headRefOid, branch: 'main', base: 'maintenance', state: 'OPEN', labels: []}));
+  assert.throws(() => task(root, ['sync', '17'], {}, doctor), /Refusing to push directly to main/);
+  assert.equal(git(remote, 'rev-parse', 'main'), headRefOid);
+});
+
 test('sync by PR recreates a missing worktree, merges the base and pushes before clearing the conflict label', t => {
   const {root, path, remote, git, ship, pr, doctor} = fixture(t);
   writeFileSync(join(path, 'feature'), 'local');
@@ -199,6 +266,8 @@ test('sync by PR recreates a missing worktree, merges the base and pushes before
   git(root, 'worktree', 'remove', path);
   git(root, 'branch', '-D', 'task/add-file');
   writeFileSync(join(root, 'tracked'), 'upstream');
+  writeFileSync(join(root, 'heading.md'), 'Heading\n=======\n');
+  git(root, 'add', 'heading.md');
   git(root, 'commit', '-am', 'Advance main');
   git(root, 'push', 'origin', 'main');
   task(root, ['sync', '17'], {}, doctor);
@@ -234,6 +303,7 @@ test('sync by name reports all three blob ids, rejects staged markers and publis
   writeFileSync(join(path, 'tracked'), 'resolved');
   git(path, 'add', 'tracked');
   sync();
+  assert.equal(readFileSync(join(path, 'desktop/dist/renderer'), 'utf8'), 'resolved');
   assert.equal(git(remote, 'show', 'task/add-file:tracked'), 'resolved');
   assert.deepEqual(pr().labels, []);
 });
@@ -245,7 +315,7 @@ test('verification and lint failures leave changes uncommitted and unpublished',
   assert.throws(() => ship(), /verify --affected/);
   rmSync(join(path, 'broken'));
   writeFileSync(join(path, 'bad-lint'), 'bad');
-  assert.throws(() => ship(), /lint failed/);
+  assert.throws(() => ship(), /npm(?:\.cmd)? run lint/);
   assert.equal(git(path, 'rev-parse', 'HEAD'), head);
   assert.equal(git(remote, 'branch', '--list', 'task/add-file'), '');
 });

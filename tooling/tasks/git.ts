@@ -31,8 +31,8 @@ function unmerged(path: string) {
   return [...conflicts.values()];
 }
 
-function checkMarkers(cwd: string) {
-  const markers = '^([<]{7,}|[|]{7,}|[>]{7,})([[:space:]]|$)|^[=]{7,}[[:space:]]*$';
+export function checkMarkers(cwd: string) {
+  const markers = '^([<]{7,}|[|]{7,}|[>]{7,})([[:space:]]|$)';
   const result = spawnSync('git', ['grep', '--cached', '-IlzE', markers, '--'], {cwd, encoding: 'utf8'});
   if (result.error) throw result.error;
   if (result.status === 0) throw new Error(`Conflict markers remain in: ${result.stdout.split('\0').filter(Boolean).join(', ')}`);
@@ -57,7 +57,7 @@ export function mergeBase(path: string, upstream: string, base: string) {
     if (pending === target) return [];
   }
   ensureReady(path);
-  if (run('status', '--porcelain', '-z')) throw new Error('Sync requires a clean worktree.');
+  if (run('status', '--porcelain', '--untracked-files=all', '-z')) throw new Error('Sync requires a clean worktree.');
   run('merge', '--ff-only', upstream);
   if (run('merge-base', target, 'HEAD') !== target) {
     try {
