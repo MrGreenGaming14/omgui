@@ -23,22 +23,18 @@ test('doctor diagnoses missing desktop dependencies from a fresh checkout withou
   for (const path of ['tooling/omgui-dev.mjs', 'tooling/doctor', 'tooling/toolchains.json', pins.goMod, 'desktop/package-lock.json']) {
     cpSync(new URL(`../../${path}`, import.meta.url), join(root, path), {recursive: true});
   }
-  if (process.platform !== 'win32') {
-    mkdirSync(join(root, 'desktop/app'));
-    mkdirSync(join(root, 'crates'));
-    symlinkSync('../app', join(root, 'desktop/app/directory'));
-    symlinkSync('missing', join(root, 'crates/dangling'));
-  }
+  mkdirSync(join(root, 'desktop/app'));
+  mkdirSync(join(root, 'crates'));
+  symlinkSync('../app', join(root, 'desktop/app/directory'));
+  symlinkSync('missing', join(root, 'crates/dangling'));
   const result = spawnSync(process.execPath, ['tooling/omgui-dev.mjs', 'doctor', '--json'], {
     cwd: root, encoding: 'utf8', env: {...process.env, XDG_CACHE_HOME: root, PATH: root},
   });
   assert.equal(result.status, 1, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.ok, false);
-  if (process.platform !== 'win32') {
-    for (const [name, message] of [['bundle', /desktop\/app\/directory/], ['addon', /crates\/dangling/]] as const) {
-      assert.match(report.tools.find((tool: {name: string}) => tool.name === name).problem, message);
-    }
+  for (const [name, message] of [['bundle', /desktop\/app\/directory/], ['addon', /crates\/dangling/]] as const) {
+    assert.match(report.tools.find((tool: {name: string}) => tool.name === name).problem, message);
   }
   assert.match(report.tools.find((tool: {name: string}) => tool.name === 'desktop').problem, /node tooling\/omgui-dev\.mjs doctor --fix/);
   assert.equal(existsSync(join(root, 'desktop/node_modules')), false);
@@ -64,7 +60,7 @@ test('pins follow the module toolchain and reject floating versions', t => {
   }
 });
 
-test('a corrupt download is rejected before extraction or publication', {skip: process.platform !== 'linux' || process.arch !== 'x64'}, t => {
+test('a corrupt download is rejected before extraction or publication', t => {
   const target = join(fixture(t), 'node');
   assert.throws(() => install('nodeCI', pins, target, () => false, (_, path) => writeFileSync(path, 'corrupt')), /SHA256 mismatch/);
   assert.equal(existsSync(target), false);
@@ -91,9 +87,7 @@ test('missing packages, changed integrity and stale versions invalidate the inst
   assert.equal(desktopReady(root, expected), false);
 });
 
-test('the desktop lock requires only the native bindings for the running Linux libc', {
-  skip: process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch),
-}, t => {
+test('the desktop lock requires only the native bindings for the running Linux libc', t => {
   const root = fixture(t);
   const modules = join(root, 'node_modules');
   const {packages} = JSON.parse(readFileSync(new URL('../../desktop/package-lock.json', import.meta.url), 'utf8'));
@@ -153,11 +147,11 @@ test('source edits, untracked files and incomplete builds invalidate desktop art
   assert.ok(buildOutputs(desktop, 'addon', 'darwin').includes('native/omgui-files'));
 });
 
-test('a broken X server is diagnosed even when the launcher is executable', {skip: process.platform !== 'linux'}, () => {
+test('a broken X server is diagnosed even when the launcher is executable', () => {
   assert.throws(() => probeLinux('xvfb', '/bin/false', process.env), /libxfont2.*x11-xkb-utils/);
 });
 
-test('empty APT indexes use a checksum-verified snapshot without the Debian epoch', {skip: process.platform !== 'linux' || process.arch !== 'x64'}, t => {
+test('empty APT indexes use a checksum-verified snapshot without the Debian epoch', t => {
   const root = fixture(t);
   const config = join(root, 'apt.conf');
   const previous = process.env.APT_CONFIG;
@@ -175,7 +169,7 @@ test('empty APT indexes use a checksum-verified snapshot without the Debian epoc
   }
 });
 
-test('a valid concurrent publication wins without replacement', {skip: process.platform !== 'linux' || process.arch !== 'x64'}, t => {
+test('a valid concurrent publication wins without replacement', t => {
   const root = fixture(t);
   const target = join(root, 'installed');
   const file = join(target, 'bin/actionlint');
@@ -205,18 +199,22 @@ test('a valid concurrent publication wins without replacement', {skip: process.p
   assert.equal(statSync(file).ino, winner);
 });
 
-test('merged /usr aliases satisfy Debian package checks', {
-  skip: process.platform !== 'linux' || !existsSync('/bin/xauth') || !existsSync('/usr/bin/dpkg-query'),
-}, t => {
-  const version = spawnSync('dpkg-query', ['-W', '-f=${Version}', 'xauth'], {encoding: 'utf8'});
-  if (version.status !== 0) return t.skip('xauth is not managed by dpkg');
+test('merged /usr aliases satisfy Debian package checks', t => {
+  const root = fixture(t);
+  const system = join(root, 'usr/bin');
+  const alias = join(root, 'bin');
+  mkdirSync(system, {recursive: true});
+  symlinkSync('usr/bin', alias);
+  writeFileSync(join(system, 'dpkg-query'), `#!/bin/sh\n[ "$3" = xauth ] && printf %s '${pins.xauth}'\n`, {mode: 0o755});
+  writeFileSync(join(system, 'xauth'), '#!/bin/sh\n[ "$1" = -V ]\n', {mode: 0o755});
   const {PATH, XDG_CACHE_HOME} = process.env;
   try {
-    process.env.PATH = '/bin:/usr/bin';
-    process.env.XDG_CACHE_HOME = fixture(t);
-    const [tool] = toolchains({...pins, xauth: version.stdout}, ['xauth'], false);
+    process.env.PATH = [alias, system].join(delimiter);
+    process.env.XDG_CACHE_HOME = root;
+    const [tool] = toolchains(pins, ['xauth'], false, system);
     assert.equal(tool.ok, true, tool.problem ?? '');
-    assert.equal(tool.path, '/bin/xauth');
+    assert.equal(tool.path, join(alias, 'xauth'));
+    assert.equal(toolchains({...pins, xauth: '1.0-1'}, ['xauth'], false, system)[0].ok, false);
   } finally {
     process.env.PATH = PATH;
     if (XDG_CACHE_HOME === undefined) delete process.env.XDG_CACHE_HOME;
@@ -236,7 +234,7 @@ test('Windows child processes get one search path and support both npm shims', t
   }
 });
 
-test('both Node roles search past a nonmatching binary', {skip: process.platform === 'win32'}, t => {
+test('both Node roles search past a nonmatching binary', t => {
   const root = fixture(t);
   const first = join(root, 'first');
   const second = join(root, 'second');

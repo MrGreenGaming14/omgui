@@ -59,7 +59,7 @@ function executable(path: string) {
   }
 }
 
-function matches(key: Key, versions: Versions, path: string, cached = false) {
+function matches(key: Key, versions: Versions, path: string, systemBin: string, cached = false) {
   const {deb, args} = archives[key];
   if (!executable(path)) return false;
   const suffix = process.platform === 'win32' ? '.exe' : '';
@@ -69,14 +69,14 @@ function matches(key: Key, versions: Versions, path: string, cached = false) {
   if (deb) {
     if (cached) return true;
     const result = spawnSync('dpkg-query', ['-W', '-f=${Version}', key], {encoding: 'utf8'});
-    const system = `/usr/bin/${archives[key].binary}`;
+    const system = join(systemBin, archives[key].binary);
     return result.status === 0 && result.stdout === versions[key] && existsSync(system) && realpathSync(path) === realpathSync(system);
   }
   const result = spawnSync(path, args ?? ['--version'], {encoding: 'utf8', env: {...process.env, GOTOOLCHAIN: 'local'}});
   return result.status === 0 && result.stdout.match(/\d+\.\d+\.\d+/)?.[0] === versions[key];
 }
 
-function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
+function provision(key: Key, versions: Versions, cache: string, fix: boolean, systemBin: string) {
   const {deb, binary} = archives[key];
   const version = versions[key];
   const target = join(cache, `${key}-${encodeURIComponent(version)}`);
@@ -85,7 +85,7 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
   const stamp = join(target, '.sha256');
   const ready = () => {
     try {
-      return readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] && matches(key, versions, path, true);
+      return readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] && matches(key, versions, path, systemBin, true);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
@@ -96,7 +96,7 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
       if (!dir) continue;
       const system = join(dir, file);
       if (!existsSync(system)) continue;
-      if (system !== path && matches(key, versions, system)) return {name: key, version, path: system, ok: true, problem: null};
+      if (system !== path && matches(key, versions, system, systemBin)) return {name: key, version, path: system, ok: true, problem: null};
       if (key !== 'nodeCI' && key !== 'nodeRelease') break;
     }
     return check(key, version, path, () => {
@@ -159,9 +159,9 @@ export function probeLinux(name: string, path: string, env: NodeJS.ProcessEnv) {
   }
 }
 
-export function toolchains(versions: Versions, keys: Key[], fix: boolean) {
+export function toolchains(versions: Versions, keys: Key[], fix: boolean, systemBin = '/usr/bin') {
   const cache = cacheRoot();
-  const tools = keys.map(key => provision(key, versions, cache, fix));
+  const tools = keys.map(key => provision(key, versions, cache, fix, systemBin));
   const env = childEnvironment(environment(tools, process.env.PATH ?? '', cache));
   return tools.map((tool, index) => tool.ok && archives[keys[index]].deb
     ? check(tool.name, tool.version, tool.path, () => probeLinux(tool.name, tool.path, env)) : tool);
