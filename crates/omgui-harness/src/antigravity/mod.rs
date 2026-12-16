@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 pub(crate) mod policy;
+pub use policy::append_delegated_tool_rules;
 mod rate;
 pub mod usage;
 
