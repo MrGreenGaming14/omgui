@@ -1,11 +1,22 @@
 set -eu
 repo=$(gh api 'repos/{owner}/{repo}' --jq .full_name)
+repo_secret=$(gh secret list --repo "$repo" --json name --jq '.[] | select(.name == "QUEUE_TOKEN") | .name')
+if [ -n "$repo_secret" ]; then
+  echo 'Remove the repository secret QUEUE_TOKEN. It must exist only in the queue environment.' >&2
+  exit 1
+fi
+gh api --method PUT "repos/$repo/environments/queue" --input - <<'JSON'
+{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+JSON
+gh api --method POST "repos/$repo/environments/queue/deployment-branch-policies" -f name=main -f type=branch
+test "$(gh api "repos/$repo/environments/queue/deployment-branch-policies" --jq '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "main"')" = true
 printf '%s\n' \
   'Open https://github.com/settings/personal-access-tokens/new and name the token QUEUE_TOKEN.' \
   "Select ${repo%/*} as resource owner. Under Only select repositories, select only $repo." \
   'Set an expiration and grant Contents and Pull requests: Read and write. Leave all other permissions at defaults.' \
-  'Generate the token and paste it at the prompt to save it as the QUEUE_TOKEN Actions secret.'
-gh secret set QUEUE_TOKEN --repo "$repo" </dev/tty
+  'Save QUEUE_TOKEN only in the queue environment, restricted to the main branch. Never use a repository or organization secret.' \
+  'Generate the token and paste it at the prompt.'
+gh secret set QUEUE_TOKEN --env queue --repo "$repo" </dev/tty
 gh api --method POST "repos/$repo/rulesets" --input - <<'JSON'
 {
   "name": "Main merge queue",

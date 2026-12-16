@@ -1,35 +1,33 @@
-name: Advance merge queue
+name: Reconcile merge queue
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-    types: [ready_for_review]
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, Queue wake]
     types: [completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
 permissions: {}
 
 jobs:
-  advance:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    environment: queue
     concurrency:
-      group: advance-main-queue
+      group: reconcile-queue
       cancel-in-progress: false
-    if: >-
-      github.event_name == 'push' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: refs/heads/main
           persist-credentials: false
           sparse-checkout: .github/ci/stacked.py
           sparse-checkout-cone-mode: false
-      - name: Update the oldest eligible branch
+      - name: Reconcile live branches and verified pull requests
         env:
           QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
-        run: python3 -I .github/ci/stacked.py advance
+          ACTIONS_TOKEN: ${{ github.token }}
+        run: python3 -I .github/ci/stacked.py

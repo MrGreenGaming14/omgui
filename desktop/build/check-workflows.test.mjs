@@ -16,15 +16,6 @@ const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';
 const stacked = '.github/workflows/stacked.yml';
 const queue = '.github/workflows/queue.yml';
-const stackGate = "(github.event_name == 'push' && !github.event.deleted) || " +
-  '(github.event.pull_request.head.repo.full_name == github.repository && ' +
-  "(github.event.pull_request.merged || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'conflict')))) || " +
-  "(github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && " +
-  'github.event.workflow_run.head_repository.full_name == github.repository)';
-const stackEvents = {
-  push: { 'branches-ignore': ['main'] }, pull_request: { types: ['closed', 'synchronize'] },
-  workflow_run: { workflows: ['ci'], types: ['completed'] },
-};
 const rust = '.github/actions/rust/action.yml';
 
 function checkUses(uses, documents, reusable = false) {
@@ -48,26 +39,26 @@ function checkWorkflow(path, workflow) {
   const events = typeof triggers === 'string' ? [triggers] : Array.isArray(triggers) ? triggers : Object.keys(triggers);
   assert.ok(!events.includes('pull_request_target'), `${path} must not use pull_request_target`);
   if (path === nightly) assert.deepEqual(events, ['workflow_call']);
-  if (path === stacked || path === queue) {
-    const job = path === stacked ? workflow.jobs.retarget : workflow.jobs.advance;
-    if (path === stacked) {
-      assert.deepEqual(triggers, stackEvents);
-      assert.equal(job.if, stackGate);
-      assert.match(job.concurrency.group, /github\.ref/);
-      assert.equal(job.concurrency['cancel-in-progress'], false);
-    } else {
-      assert.deepEqual(triggers, {
-        push: { branches: ['main'] },
-        pull_request: { branches: ['main'], types: ['ready_for_review'] },
-        workflow_run: { workflows: ['ci'], types: ['completed'] },
-      });
-      assert.equal(job.concurrency['cancel-in-progress'], false);
-      assert.doesNotMatch(job.concurrency.group, /\$\{\{/);
+  if (path !== queue) assert.doesNotMatch(JSON.stringify(workflow), /QUEUE_TOKEN/);
+  if (path === stacked) {
+    assert.deepEqual(workflow.permissions, {});
+    assert.deepEqual(triggers.push.branches, ['**']);
+    for (const event of ['ready_for_review', 'labeled', 'edited', 'closed', 'synchronize']) {
+      assert.ok(triggers.pull_request.types.includes(event));
     }
-    assert.deepEqual(job.permissions, { contents: 'read' });
+  }
+  if (path === queue) {
+    assert.deepEqual(events.sort(), ['schedule', 'workflow_dispatch', 'workflow_run']);
+    assert.deepEqual(triggers.workflow_run, { workflows: ['ci', 'Queue wake'], types: ['completed'] });
+    const job = workflow.jobs.reconcile;
+    assert.equal(job.if, "github.ref == 'refs/heads/main'");
+    assert.equal(job.environment, 'queue');
+    assert.equal(job.concurrency['cancel-in-progress'], false);
+    assert.doesNotMatch(job.concurrency.group, /\$\{\{/);
+    assert.deepEqual(job.permissions, { actions: 'read', contents: 'read' });
     assert.equal(job.steps[1].env.QUEUE_TOKEN, '${{ secrets.QUEUE_TOKEN }}');
     assert.equal(job.steps[0].uses.split('@')[0], 'actions/checkout');
-    assert.equal(job.steps[0].with.ref, '${{ github.event.repository.default_branch }}');
+    assert.equal(job.steps[0].with.ref, 'refs/heads/main');
   }
   if (path === release) {
     assert.deepEqual(events.sort(), ['push', 'workflow_dispatch']);
@@ -142,10 +133,12 @@ test('rejects floating and unrecognized local Actions', () => {
 });
 
 test('rejects write grants on PRs and changed publication gates', () => {
+  assert.throws(() => checkWorkflow(queue, {
+    on: { push: {} }, permissions: {}, jobs: {},
+  }), /deep-equal/);
   assert.throws(() => checkWorkflow(stacked, {
-    on: stackEvents,
-    permissions: {}, jobs: { retarget: { if: `${stackGate} || true` } },
-  }), /strictly equal/);
+    on: { push: {} }, permissions: {}, jobs: { wake: { env: { QUEUE_TOKEN: '${{ secrets.QUEUE_TOKEN }}' } } },
+  }), /not match/);
   assert.throws(() => checkWorkflow('.github/workflows/ci.yml', {
     on: 'pull_request', permissions: {}, jobs: { build: { permissions: { contents: 'write' } } },
   }), /Unexpected permission/);

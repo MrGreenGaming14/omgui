@@ -103,7 +103,7 @@ async function main() {
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
     if (cmd === 'verify' && !['check', 'instance', 'diff', 'print'].includes(option)) continue;
-    throw new Error(`--${option} is not valid for ${cmd}. Run omgui-dev ${cmd} --help.`);
+    throw new Error(`--${option} is not valid for ${cmd}. Run ${launcher} ${cmd} --help.`);
   }
   if (live) {
     const output = await control(root, positionals, {instance: values.instance, dryRun: values['dry-run']});
