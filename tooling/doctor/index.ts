@@ -1,6 +1,6 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter, dirname, join} from 'node:path';
 import {archives, install, readPins, type Key, type Versions} from './install.ts';
@@ -18,8 +18,9 @@ function check(name: string, version: string, path: string, run: () => void): To
 }
 
 export function environment(tools: Tool[], inherited: string) {
+  const dirs = inherited.split(delimiter);
   const bins = tools.filter(tool => tool.ok && tool.name !== 'nodeRelease').map(tool => dirname(tool.path));
-  return {PATH: [...new Set([...bins, ...inherited.split(delimiter)])].join(delimiter), GOTOOLCHAIN: 'local'};
+  return {PATH: [...new Set([...bins.filter(bin => !dirs.includes(bin)), ...dirs])].join(delimiter), GOTOOLCHAIN: 'local'};
 }
 
 function matches(key: Key, versions: Versions, path: string) {
@@ -36,7 +37,7 @@ function matches(key: Key, versions: Versions, path: string) {
 function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
   const {deb, binary} = archives[key];
   const version = versions[key];
-  const target = join(cache, `${key}-${version}`);
+  const target = join(cache, `${key}-${encodeURIComponent(version)}`);
   const file = process.platform === 'win32' ? `${binary}.exe` : binary;
   const path = join(target, deb ? 'usr/bin' : 'bin', file);
   const stamp = join(target, '.sha256');
@@ -47,7 +48,6 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
     if (system && matches(key, versions, system)) return {name: key, version, path: system, ok: true, problem: null};
     return check(key, version, path, () => {
       if (!fix) throw new Error(`Missing ${key} ${version}; run omgui-dev doctor --fix`);
-      if (existsSync(target)) rmSync(target, {recursive: true});
       install(key, versions, target);
       if (!ready()) throw new Error(`Expected ${binary} ${version} at ${path}`);
     });
@@ -55,35 +55,50 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
   return {name: key, version, path, ok: true, problem: null};
 }
 
-export function desktopReady(desktop: string, digest: string) {
+type Packages = Record<string, {version: string; integrity?: string; optional?: boolean}>;
+
+export function desktopReady(desktop: string, expected: Packages) {
   const modules = join(desktop, 'node_modules');
-  const stamp = join(modules, '.omgui-lock');
-  return existsSync(join(modules, '.bin/tsx')) && existsSync(stamp) && readFileSync(stamp, 'utf8') === digest;
+  const lock = join(modules, '.package-lock.json');
+  if (!existsSync(join(modules, '.bin/tsx')) || !existsSync(lock)) return false;
+  const installed: Packages = JSON.parse(readFileSync(lock, 'utf8')).packages;
+  for (const [path, pkg] of Object.entries(expected)) {
+    if (!path || (pkg.optional && !installed[path])) continue;
+    if (installed[path]?.version !== pkg.version || installed[path].integrity !== pkg.integrity ||
+        !existsSync(join(desktop, path, 'package.json'))) return false;
+  }
+  return Object.keys(installed).every(path => Object.hasOwn(expected, path));
+}
+
+export function toolchains(versions: Versions, keys: Key[], fix: boolean) {
+  const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'omgui-dev');
+  return keys.map(key => provision(key, versions, cache, fix));
 }
 
 export function doctor(root: string, {fix = false} = {}): Report {
   const versions = readPins(root);
-  const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'omgui-dev');
   const keys = (Object.keys(archives) as Key[]).filter(key => process.platform === 'linux' || !(archives[key].deb || key === 'lean'));
-  const tools = keys.map(key => provision(key, versions, cache, fix));
+  const tools = toolchains(versions, keys, fix);
   const env = environment(tools, process.env.PATH ?? '');
   const desktop = join(root, 'desktop');
   const npm = (...args: string[]) => execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args,
     {cwd: desktop, env: {...process.env, ...env}, stdio: ['ignore', 2, 2], shell: process.platform === 'win32'});
   const lock = readFileSync(join(desktop, 'package-lock.json'));
   const digest = createHash('sha256').update(lock).digest('hex');
+  const packages: Packages = JSON.parse(lock.toString()).packages;
   const modules = join(desktop, 'node_modules');
   const deps = check('desktop', digest, modules, () => {
-    if (desktopReady(desktop, digest)) return;
+    if (desktopReady(desktop, packages)) return;
     if (!fix) throw new Error('Missing or stale desktop dependencies; run omgui-dev doctor --fix');
     if (!tools.find(tool => tool.name === 'nodeCI')?.ok) throw new Error('Requires CI Node');
     npm('ci', '--ignore-scripts');
-    writeFileSync(join(modules, '.omgui-lock'), digest);
+    if (!desktopReady(desktop, packages)) throw new Error('Installed desktop dependencies do not match package-lock.json');
   });
   tools.push(deps);
-  const electron = JSON.parse(lock.toString()).packages['node_modules/electron'].version;
+  const electron = packages['node_modules/electron'].version;
+  const executable = process.platform === 'win32' ? 'electron.exe' : process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : 'electron';
   const outputs = [
-    {name: 'electron', version: electron, paths: ['node_modules/electron/path.txt'], args: ['run', 'postinstall']},
+    {name: 'electron', version: electron, paths: [`node_modules/electron/dist/${executable}`, 'node_modules/electron/path.txt'], args: ['run', 'postinstall']},
     {name: 'bundle', version: digest, paths: ['dist/main.cjs', 'dist/renderer/index.html'], args: ['run', 'build']},
     {name: 'addon', version: versions.rust, paths: ['native/omgui_app.node', process.platform === 'win32' ? 'native/omgui-bridge.exe' : 'native/omgui-bridge'],
       args: ['run', 'build:native', '--', '--profile', 'ci']},

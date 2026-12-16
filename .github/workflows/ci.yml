@@ -62,10 +62,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/ci/ci_reuse.py history >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -83,13 +85,13 @@ jobs:
       - uses: ./.github/actions/rust
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version-file: netd/go.mod
+          go-version-file: ${{ steps.pins.outputs.goMod }}
           cache-dependency-path: netd/go.sum
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: lean
         with:
           path: ${{ runner.temp }}/lean.tar.zst
-          key: lean-linux-4.21.0-455c6df09d5b
+          key: ${{ steps.pins.outputs.leanKey }}
       - name: Verify coverage of the scheduled jobs and reused receipts
         id: plan
         shell: bash
@@ -125,14 +127,18 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: desktop
+      - run: node --experimental-strip-types tooling/doctor/linux.ts actionlint
+      - run: actionlint
       - name: Check CI archive, evidence and reuse contracts
         run: python3 .github/ci/evidence.py unittest
       - name: Check release attempt isolation
@@ -140,7 +146,7 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/lean.tar.zst
-          key: lean-linux-4.21.0-455c6df09d5b
+          key: ${{ steps.pins.outputs.leanKey }}
       - name: Check tooling
         shell: bash
         working-directory: desktop
@@ -170,10 +176,12 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -235,11 +243,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
         if: matrix.addon
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Node (v4)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         id: node
         with:
-          node-version: '22.24.0'
+          node-version: ${{ steps.pins.outputs.nodeCI }}
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --ignore-scripts
@@ -249,10 +259,11 @@ jobs:
         run: |
           echo "OMGUI_TIMINGS=$RUNNER_TEMP/omgui-timings.json" >> "$GITHUB_ENV"
           echo "key=desktop-timings-v1-$RUNNER_OS-$(date -u +%F)" >> "$GITHUB_OUTPUT"
-          if [[ "$OMGUI_OBSERVE_FILES" != '[]' ]] && ! command -v strace >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y strace
-          fi
+      - name: Prepare Linux verification tools
+        if: runner.os == 'Linux' && (matrix.smoke || env.OMGUI_OBSERVE_FILES != '[]')
+        env:
+          SMOKE: ${{ matrix.smoke }}
+        run: node --experimental-strip-types ../tooling/doctor/linux.ts
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: timings
         if: matrix.units || matrix.smoke || matrix.native != 'none'
@@ -369,6 +380,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: coverage-*
@@ -376,7 +389,7 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/lean.tar.zst
-          key: lean-linux-4.21.0-455c6df09d5b
+          key: ${{ steps.pins.outputs.leanKey }}
       - name: Prove execution coverage and reject incomplete certificates
         shell: bash
         run: |

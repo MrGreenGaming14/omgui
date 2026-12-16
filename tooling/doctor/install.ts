@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import type pins from '../toolchains.json';
 
@@ -27,7 +27,7 @@ export const archives: Record<Key, Archive> = {
   nodeCI: node,
   nodeRelease: node,
   rust: {binary: 'rustc', url: 'https://static.rust-lang.org/dist/rust-{version}-x86_64-unknown-linux-gnu.tar.xz'},
-  go: {binary: 'go', url: 'https://go.dev/dl/go{version}.linux-amd64.tar.gz', args: ['version']},
+  go: {binary: 'go', url: 'https://dl.google.com/go/go{version}.linux-amd64.tar.gz', args: ['version']},
   lean: {binary: 'lean'},
   nextest: {binary: 'cargo-nextest', flat: true, args: ['nextest', '--version'],
     url: `${github}/nextest-rs/nextest/releases/download/cargo-nextest-{version}/cargo-nextest-{version}-x86_64-unknown-linux-gnu.tar.gz`},
@@ -86,6 +86,7 @@ export function install(key: Key, versions: Versions, target: string, fetcher = 
         '--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo,clippy-preview,rustfmt-preview']);
     }
     writeFileSync(join(prefix, '.sha256'), digest);
+    if (existsSync(target)) renameSync(target, join(stage, 'previous'));
     renameSync(prefix, target);
   } finally {
     rmSync(stage, {recursive: true, force: true});

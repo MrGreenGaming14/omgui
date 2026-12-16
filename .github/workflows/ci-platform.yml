@@ -49,10 +49,12 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
       - name: Set up Go (v5)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version-file: netd/go.mod
+          go-version-file: ${{ steps.pins.outputs.goMod }}
           cache-dependency-path: netd/go.sum
       - name: Test omgui-netd with the race detector
         env:
@@ -68,7 +70,7 @@ jobs:
       - name: Enforce SSH agent-only authentication (lint action v9)
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:
-          version: v2.16.0
+          version: v${{ steps.pins.outputs.golangciLint }}
           working-directory: netd
           args: --enable-only=forbidigo --build-tags=omgui_netd_test
 

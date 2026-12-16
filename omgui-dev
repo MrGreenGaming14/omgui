@@ -3,6 +3,30 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 if [ "${1:-}" = doctor ]; then
   shift
+  if ! node --experimental-strip-types --version >/dev/null 2>&1; then
+    pins="$root/tooling/toolchains.json"
+    version=$(jq -er .nodeCI "$pins")
+    target="${XDG_CACHE_HOME:-$HOME/.cache}/omgui-dev/nodeCI-$version"
+    if [ ! -x "$target/bin/node" ]; then
+      case " $* " in
+        *" --fix "*) ;;
+        *) printf '{"ok":false,"tools":[{"name":"nodeCI","version":"%s","path":"node","ok":false,"problem":"Run omgui-dev doctor --fix"}],"env":{"PATH":%s}}\n' "$version" "$(printf %s "$PATH" | jq -Rs .)"; exit 1 ;;
+      esac
+      [ "$(uname -sm)" = 'Linux x86_64' ] || { echo "Install Node $version to run doctor" >&2; exit 1; }
+      mkdir -p "$(dirname "$target")"
+      stage=$(mktemp -d "$target.XXXXXXXX")
+      trap 'rm -rf "$stage"' EXIT
+      sha=$(jq -er .linuxX64Sha256.nodeCI "$pins")
+      curl -fsSL "https://nodejs.org/dist/v$version/node-v$version-linux-x64.tar.xz" -o "$stage/node.tar.xz"
+      printf '%s  %s\n' "$sha" "$stage/node.tar.xz" | sha256sum -c - >&2
+      tar -xf "$stage/node.tar.xz" -C "$stage"
+      printf %s "$sha" > "$stage/node-v$version-linux-x64/.sha256"
+      mv "$stage/node-v$version-linux-x64" "$target"
+      rm -rf "$stage"
+      trap - EXIT
+    fi
+    export PATH="$target/bin:$PATH"
+  fi
   exec node --experimental-strip-types "$root/tooling/doctor/cli.ts" "$@"
 fi
 exec "$root/desktop/node_modules/.bin/tsx" --tsconfig "$root/tooling/tsconfig.json" "$root/tooling/cli/index.ts" "$@"

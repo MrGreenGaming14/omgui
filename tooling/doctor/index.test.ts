@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {delimiter, join} from 'node:path';
+import {test, type TestContext} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {desktopReady, environment} from './index.ts';
+import {install, readPins} from './install.ts';
+
+const pins = readPins(fileURLToPath(new URL('../../', import.meta.url)));
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'omgui-doctor-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  return root;
+}
+
+test('pins follow the module toolchain and reject floating versions', t => {
+  const root = fixture(t);
+  mkdirSync(join(root, 'tooling'));
+  const file = join(root, 'tooling/toolchains.json');
+  const data = {...pins, goMod: 'example.mod'};
+  writeFileSync(file, JSON.stringify(data));
+  writeFileSync(join(root, data.goMod), 'go 1.2.3\ntoolchain go1.2.4\n');
+  assert.equal(readPins(root).go, '1.2.4');
+  writeFileSync(join(root, data.goMod), 'go 1.2.5\n');
+  assert.equal(readPins(root).go, '1.2.5');
+  writeFileSync(file, JSON.stringify({...data, rust: 'stable'}));
+  assert.throws(() => readPins(root), /Invalid pin for rust/);
+});
+
+test('a corrupt download is rejected before extraction or publication', {skip: process.platform !== 'linux' || process.arch !== 'x64'}, t => {
+  const target = join(fixture(t), 'node');
+  assert.throws(() => install('nodeCI', pins, target, (_, path) => writeFileSync(path, 'corrupt')), /SHA256 mismatch/);
+  assert.equal(existsSync(target), false);
+});
+
+test('missing packages, changed integrity and stale versions invalidate the installed tree', t => {
+  const root = fixture(t);
+  const modules = join(root, 'node_modules');
+  const expected = {'node_modules/tsx': {version: '1.0.0', integrity: 'sha512-old'}};
+  assert.equal(desktopReady(root, expected), false);
+  mkdirSync(join(modules, '.bin'), {recursive: true});
+  mkdirSync(join(modules, 'tsx'));
+  writeFileSync(join(modules, '.bin/tsx'), '');
+  writeFileSync(join(modules, '.package-lock.json'), JSON.stringify({packages: expected}));
+  assert.equal(desktopReady(root, expected), false);
+  writeFileSync(join(modules, 'tsx/package.json'), '{}');
+  assert.equal(desktopReady(root, expected), true);
+  expected['node_modules/tsx'].integrity = 'sha512-new';
+  assert.equal(desktopReady(root, expected), false);
+  expected['node_modules/tsx'] = {version: '1.1.0', integrity: 'sha512-old'};
+  assert.equal(desktopReady(root, expected), false);
+});
+
+test('CI Node wins over release and host binaries without losing the inherited search path', () => {
+  const tool = (name: string, path: string) => ({name, path, version: '1.2.3', ok: true, problem: null});
+  const tools = [tool('nodeRelease', '/release/bin/node'), tool('nodeCI', '/ci/bin/node'), tool('rust', '/rust/bin/rustc'),
+    tool('xauth', '/usr/bin/xauth'), {...tool('lean', '/broken/bin/lean'), ok: false}];
+  const inherited = ['/local/bin', '/usr/bin'];
+  const env = environment(tools, inherited.join(delimiter));
+  assert.deepEqual(env.PATH.split(delimiter), ['/ci/bin', '/rust/bin', ...inherited]);
+});
