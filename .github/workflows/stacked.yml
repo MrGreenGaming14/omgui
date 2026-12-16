@@ -1,12 +1,19 @@
 name: Update stacked pull requests
 on:
+  push:
+    branches-ignore: [main]
   pull_request:
     types: [closed]
 permissions: {}
 
 jobs:
   retarget:
-    if: github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'push' && !github.event.deleted) ||
+      (github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository)
+    concurrency:
+      group: stacked-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -17,7 +24,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/ci/stacked.py
           sparse-checkout-cone-mode: false
-      - name: Retarget dependent pull requests and merge their new base
+      - name: Update dependent pull requests from their latest base
         env:
           QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
         run: python3 -I .github/ci/stacked.py

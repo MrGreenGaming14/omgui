@@ -36,9 +36,9 @@ def api(method, path, **data):
         return json.load(response)
 
 
-def open_pulls(repo, request, parent):
+def open_pulls(repo, request, *, base=None, parent=None):
     owner, name = repo.split('/')
-    variables = dict(owner=owner, name=name, stack=bool(parent), base=None if parent else 'main',
+    variables = dict(owner=owner, name=name, stack=bool(parent), base=base,
                      since=parent['merged_at'] if parent else None, after=None)
     while True:
         result = request('POST', 'graphql', query=OPEN_PULLS, variables=variables)
@@ -78,7 +78,7 @@ def update(pr, request):
 
 def retarget(parent, request=api):
     old, new = parent['head']['ref'], parent['base']['ref']
-    for pr in open_pulls(parent['base']['repo']['full_name'], request, parent):
+    for pr in open_pulls(parent['base']['repo']['full_name'], request, parent=parent):
         if pr['baseRefName'] == old:
             request('PATCH', f"pulls/{pr['number']}", base=new)
         elif pr['baseRefName'] != new or pr['timelineItems']['nodes'] != [dict(previousRefName=old, currentRefName=new)]:
@@ -86,14 +86,27 @@ def retarget(parent, request=api):
         update(pr, request)
 
 
+def behind(pr, base, request):
+    return request('GET', f"compare/{base}...{pr['headRefOid']}?per_page=1")['behind_by'] > 0
+
+
+def update_children(repo, event, request=api):
+    branch = event['ref'].removeprefix('refs/heads/')
+    if branch == 'main' or event['deleted']:
+        return
+    for pr in open_pulls(repo, request, base=branch):
+        if not pr['isDraft'] and behind(pr, event['after'], request):
+            update(pr, request)
+
+
 def advance(repo, request=api):
-    for pr in open_pulls(repo, request, None):
+    for pr in open_pulls(repo, request, base='main'):
         if pr['isDraft'] or pr['isCrossRepository'] or not pr['autoMergeRequest']:
             continue
         if pr['mergeable'] == 'CONFLICTING':
             notify(pr['number'], request)
             continue
-        if request('GET', f"compare/main...{pr['headRefOid']}?per_page=1")['behind_by'] and update(pr, request):
+        if behind(pr, 'main', request) and update(pr, request):
             return
 
 
@@ -102,7 +115,10 @@ if __name__ == '__main__':
         raise SystemExit('Set QUEUE_TOKEN to a fine-grained PAT for this repository only, '
                          'with Contents and Pull requests both set to Read and write.')
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+    repo = os.environ['GITHUB_REPOSITORY']
     if os.environ['GITHUB_EVENT_NAME'] == 'pull_request' and event['action'] == 'closed':
         retarget(event['pull_request'])
+    elif os.environ['GITHUB_EVENT_NAME'] == 'push' and event['ref'] != 'refs/heads/main':
+        update_children(repo, event)
     else:
-        advance(os.environ['GITHUB_REPOSITORY'])
+        advance(repo)

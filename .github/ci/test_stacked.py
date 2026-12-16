@@ -26,12 +26,15 @@ class GitHub:
         if path == 'graphql':
             index = int(data['variables']['after'] or 0)
             info = dict(hasNextPage=index + 1 < len(self.pages), endCursor=str(index + 1))
-            return dict(data=dict(repository=dict(pullRequests=dict(nodes=self.pages[index], pageInfo=info))))
+            base = data['variables']['base']
+            nodes = [pr for pr in self.pages[index] if base is None or pr['baseRefName'] == base]
+            return dict(data=dict(repository=dict(pullRequests=dict(nodes=nodes, pageInfo=info))))
         if method == 'GET' and path.startswith('issues/'):
             start = (int(path.split('&page=')[1]) - 1) * 100
             return self.comments.get(path.split('?')[0], [])[start:start + 100]
         if method == 'GET' and path.startswith('compare/'):
-            return dict(behind_by=0 if path.split('...')[1].split('?')[0] in self.current else 1)
+            comparison = path.removeprefix('compare/').split('?')[0]
+            return dict(behind_by=0 if comparison in self.current else 1)
         if method == 'POST' and path.startswith('issues/'):
             self.comments.setdefault(path, []).append(data)
         self.calls.append((method, path, data))
@@ -44,7 +47,7 @@ class SerialQueue(unittest.TestCase):
         github = GitHub([[pull(12, 'main') | dict(isDraft=True), pull(14, 'main') | dict(autoMergeRequest=None),
                           pull(15, 'main') | dict(isCrossRepository=True), pull(16, 'main')],
                          [pull(17, 'main') | dict(mergeable='UNKNOWN'), pull(18, 'main')]], {})
-        github.current.add('head-16')
+        github.current.add('main...head-16')
         stacked.advance('owner/project', github)
         self.assertEqual(github.calls, [('PUT', 'pulls/17/update-branch', {'expected_head_sha': 'head-17'})])
 
@@ -53,7 +56,7 @@ class SerialQueue(unittest.TestCase):
                         {'pulls/2/update-branch': 422})
         stacked.advance('owner/project', github)
         self.assertEqual(github.calls[-1], ('PUT', 'pulls/3/update-branch', {'expected_head_sha': 'head-3'}))
-        github.current.add('head-3')
+        github.current.add('main...head-3')
         github.comments['issues/1/comments'][:0] = [{'body': 'discussion'}] * 100
         stacked.advance('owner/project', github)
         self.assertEqual([path for method, path, _ in github.calls if method == 'POST'],
@@ -61,6 +64,38 @@ class SerialQueue(unittest.TestCase):
 
 
 class StackedPullRequests(unittest.TestCase):
+    def test_base_push_updates_only_non_draft_children_missing_that_commit(self):
+        github = GitHub([[pull(2, 'stack/one'), pull(3, 'stack/two'), pull(4, 'stack/one') | dict(isDraft=True),
+                          pull(5, 'stack/one'), pull(6, 'stack/one') | dict(autoMergeRequest=None)]], {})
+        github.current.add('new...head-5')
+        stacked.update_children('owner/project', dict(ref='refs/heads/stack/one', after='new', deleted=False), github)
+        self.assertEqual(github.calls, [
+            ('PUT', 'pulls/2/update-branch', {'expected_head_sha': 'head-2'}),
+            ('PUT', 'pulls/6/update-branch', {'expected_head_sha': 'head-6'}),
+        ])
+
+    def test_main_and_deleted_branch_pushes_never_update_children(self):
+        github = GitHub([[pull(1, 'main'), pull(2, 'stack/one')]], {})
+        for branch, deleted in [('main', False), ('stack/one', True)]:
+            stacked.update_children('owner/project', dict(ref=f'refs/heads/{branch}', after='new', deleted=deleted), github)
+        self.assertEqual(github.calls, [])
+
+    def test_three_deep_cascade_updates_once_per_pushed_commit_even_on_redelivery(self):
+        chain = [pull(1, 'main'), pull(2, 'stack/1'), pull(3, 'stack/2')]
+        github = GitHub([chain], {})
+        for parent in (1, 2, 3):
+            event = dict(ref=f'refs/heads/stack/{parent}', after=chain[parent - 1]['headRefOid'], deleted=False)
+            stacked.update_children('owner/project', event, github)
+            if parent < len(chain):
+                child = chain[parent]
+                child['headRefOid'] = f'merged-{parent + 1}'
+                github.current.add(f"{event['after']}...{child['headRefOid']}")
+            stacked.update_children('owner/project', event, github)
+        self.assertEqual(github.calls, [
+            ('PUT', 'pulls/2/update-branch', {'expected_head_sha': 'head-2'}),
+            ('PUT', 'pulls/3/update-branch', {'expected_head_sha': 'head-3'}),
+        ])
+
     def test_updates_direct_children_including_automatic_base_changes_after_branch_deletion(self):
         github = GitHub([[pull(2, 'stack/one'), pull(3, 'stack/two')],
                          [pull(4, 'trunk', 'stack/one'), pull(5, 'trunk', 'other'), pull(6, 'trunk')]], {})
