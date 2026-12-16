@@ -67,7 +67,9 @@ cargo metadata --locked --no-deps --format-version 1 | node -e '
   }, null, 2) + "\n");
 ' "$app/package.json"
 
-if [[ ! $suffix ]]; then
+if [[ $suffix ]]; then
+  node desktop/build/windows-version.mjs set "$(cygpath -w "$payload/omgui$suffix")" --manifest "$(cygpath -w "$app/package.json")"
+else
   chmod 755 "$payload"/{omgui,omgui-bridge,omgui-netd,omgui-sandbox-stub,chrome-sandbox,chrome_crashpad_handler}
 fi
 (cd "$payload" && tar -czf "$staging/$archive" -- *)
@@ -84,6 +86,9 @@ if [[ ! $suffix ]]; then
   done
 fi
 (cd "$verify" && ELECTRON_RUN_AS_NODE=1 "./omgui$suffix" -e 'require("./resources/app/native/omgui_app.node")')
+if [[ $suffix ]]; then
+  node desktop/build/windows-version.mjs verify "$(cygpath -w "$verify/omgui$suffix")" --manifest "$(cygpath -w "$verify/resources/app/package.json")"
+fi
 (cd "$staging" && sha256sum "$archive" > "$archive.sha256")
 mv "$staging/$archive" "$staging/$archive.sha256" "$out/"
 echo "Staged Electron ($profile): $out/$archive"
