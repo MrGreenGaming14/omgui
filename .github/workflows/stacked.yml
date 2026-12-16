@@ -3,16 +3,22 @@ on:
   push:
     branches-ignore: [main]
   pull_request:
-    types: [closed]
+    types: [closed, synchronize]
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
 permissions: {}
 
 jobs:
   retarget:
     if: >-
       (github.event_name == 'push' && !github.event.deleted) ||
-      (github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.merged || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'conflict')))) ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     concurrency:
-      group: stacked-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+      group: stacked-${{ github.event.action || 'push' }}-${{ github.event.workflow_run.id || github.event.pull_request.number || github.ref }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:

@@ -33,4 +33,5 @@ gh api --method POST "repos/$repo/rulesets" --input - <<'JSON'
   ]
 }
 JSON
-gh api --method PATCH "repos/$repo" -F allow_merge_commit=true -F allow_auto_merge=true -F delete_branch_on_merge=true
+gh api --method PATCH "repos/$repo" -F allow_merge_commit=true -F allow_auto_merge=false -F delete_branch_on_merge=true
+gh label create automerge --repo "$repo" --color 0e8a16 --description 'Merge into a non-main base after CI passes' --force

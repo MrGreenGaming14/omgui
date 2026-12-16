@@ -16,7 +16,15 @@ const release = '.github/workflows/release.yml';
 const nightly = '.github/workflows/nightly.yml';
 const stacked = '.github/workflows/stacked.yml';
 const queue = '.github/workflows/queue.yml';
-const merged = 'github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository';
+const stackGate = "(github.event_name == 'push' && !github.event.deleted) || " +
+  '(github.event.pull_request.head.repo.full_name == github.repository && ' +
+  "(github.event.pull_request.merged || (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'conflict')))) || " +
+  "(github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && " +
+  'github.event.workflow_run.head_repository.full_name == github.repository)';
+const stackEvents = {
+  push: { 'branches-ignore': ['main'] }, pull_request: { types: ['closed', 'synchronize'] },
+  workflow_run: { workflows: ['ci'], types: ['completed'] },
+};
 const rust = '.github/actions/rust/action.yml';
 
 function checkUses(uses, documents, reusable = false) {
@@ -43,14 +51,14 @@ function checkWorkflow(path, workflow) {
   if (path === stacked || path === queue) {
     const job = path === stacked ? workflow.jobs.retarget : workflow.jobs.advance;
     if (path === stacked) {
-      assert.deepEqual(triggers, { push: { 'branches-ignore': ['main'] }, pull_request: { types: ['closed'] } });
-      assert.equal(job.if, `(github.event_name == 'push' && !github.event.deleted) || (${merged})`);
+      assert.deepEqual(triggers, stackEvents);
+      assert.equal(job.if, stackGate);
       assert.match(job.concurrency.group, /github\.ref/);
       assert.equal(job.concurrency['cancel-in-progress'], false);
     } else {
       assert.deepEqual(triggers, {
         push: { branches: ['main'] },
-        pull_request: { branches: ['main'], types: ['auto_merge_enabled'] },
+        pull_request: { branches: ['main'], types: ['ready_for_review'] },
         workflow_run: { workflows: ['ci'], types: ['completed'] },
       });
       assert.equal(job.concurrency['cancel-in-progress'], false);
@@ -135,8 +143,8 @@ test('rejects floating and unrecognized local Actions', () => {
 
 test('rejects write grants on PRs and changed publication gates', () => {
   assert.throws(() => checkWorkflow(stacked, {
-    on: { push: { 'branches-ignore': ['main'] }, pull_request: { types: ['closed'] } },
-    permissions: {}, jobs: { retarget: { if: `${merged} || true` } },
+    on: stackEvents,
+    permissions: {}, jobs: { retarget: { if: `${stackGate} || true` } },
   }), /strictly equal/);
   assert.throws(() => checkWorkflow('.github/workflows/ci.yml', {
     on: 'pull_request', permissions: {}, jobs: { build: { permissions: { contents: 'write' } } },
