@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -17,9 +18,16 @@ NEXTEST_ZIP = 'backend-nextest.zip'
 NEXTEST_BIN = 'cargo-nextest.exe' if os.name == 'nt' else 'cargo-nextest'
 OMP_RELEASE = 'https://github.com/can1357/oh-my-pi/releases/download/v19.0.0'
 OMP_ASSETS = {
-    'nt': ('omp-windows-x64.exe', '36ac685c7b932f4bb81ccc5a7116abee90575d32110e74dd2a066e082690d941'),
-    'posix': ('omp-linux-x64', 'c7cc5c8d505053c8ffaf180417e5d5c781235b9d936f286810560151120109bf'),
+    ('Windows', 'AMD64'): ('omp-windows-x64.exe', '36ac685c7b932f4bb81ccc5a7116abee90575d32110e74dd2a066e082690d941'),
+    ('Linux', 'x86_64'): ('omp-linux-x64', 'c7cc5c8d505053c8ffaf180417e5d5c781235b9d936f286810560151120109bf'),
+    ('Darwin', 'arm64'): ('omp-darwin-arm64', 'a5ee90b2ffcc0c1f031dbd4bedd4ff8e0c884ec8e69b700f4c5d76a1eae89daf'),
 }
+
+
+def omp_asset(system, machine):
+    if asset := OMP_ASSETS.get((system, machine)):
+        return asset
+    raise ValueError(f'No pinned OMP binary for {system} {machine}')
 
 
 def runtime_paths(requirements):
@@ -121,7 +129,7 @@ def check_archive_metadata(root, cargo, binaries, targets):
 
 
 def run_omp_smoke(bundle, run, env):
-    asset, expected = OMP_ASSETS[os.name]
+    asset, expected = omp_asset(platform.system(), platform.machine())
     exe = bundle / ('omp.exe' if os.name == 'nt' else 'omp')
     subprocess.run(('curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
                     f'{OMP_RELEASE}/{asset}', '-o', exe), check=True)

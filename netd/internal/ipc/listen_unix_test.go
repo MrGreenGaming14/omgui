@@ -18,7 +18,12 @@ func randomEndpointPath(t *testing.T) string {
 	if _, err := rand.Read(b[:]); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(t.TempDir(), seedPrefix+hex.EncodeToString(b[:]), socketName)
+	root, err := os.MkdirTemp("/tmp", "ipc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	return filepath.Join(root, seedPrefix+hex.EncodeToString(b[:]), socketName)
 }
 
 func TestListenUnixPermissions(t *testing.T) {
