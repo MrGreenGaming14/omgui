@@ -500,15 +500,15 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
     assert.ok(result.painted, `Worker context sample ${sample} never painted`);
     peak = Math.max(peak, result.peak);
   }
+  samples.sort((a, b) => a - b);
+  const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
+  metric('liveP95', p95, {unit: 'ms', budget: {lt: {default: 200, win32: 350}}});
+  metric('peakRows', peak, {unit: 'rows', budget: {lte: 100}});
   assert.ok(requests.slice(firstRequest).some(read => read.id === id && read.revision !== null), 'The live update must use a timeline cursor');
   const changed = await timeline(id, large.revision);
   assert.equal(changed.reset, false);
   assert.ok(changed.rows.length < 10 && changed.rows.some(row => row.id === last.id && row.context?.used === contextStart + sampleCount),
     'The live metadata must patch the existing worker, not rescan the 10k projected rows');
-  samples.sort((a, b) => a - b);
-  const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
-  metric('liveP95', p95, {unit: 'ms', budget: {lt: {default: 200, win32: 350}}});
-  metric('peakRows', peak, {unit: 'rows', budget: {lte: 100}});
 
   const withoutReads = async (sample, description) => {
     const count = () => requests.filter(read => read.id === id).length;

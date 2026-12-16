@@ -11,7 +11,7 @@ import unittest
 
 def report(name, status, duration, metrics=()):
     data = dict(id=name, status=status, durationMs=duration, metrics=metrics, inputKey=os.environ['CI_INPUT_KEY'],
-                platform=sys.platform, sha=os.environ['GITHUB_SHA'])
+                platform=sys.platform, sha=os.environ['GITHUB_SHA'], attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
     with (Path(os.environ['RUNNER_TEMP']) / 'results.jsonl').open('a', encoding='utf8') as output:
         print(json.dumps(data, allow_nan=False), file=output)
 
@@ -26,10 +26,12 @@ class Results(unittest.TextTestResult):
     def startTest(self, test):
         super().startTest(test)
         self.start = monotonic()
+        self.failures_before = len(self.failures) + len(self.errors) + len(self.unexpectedSuccesses)
 
     def stopTest(self, test):
         super().stopTest(test)
-        status = 'failed' if any(t is test for t, _ in self.errors + self.failures) else 'passed'
+        failures = len(self.failures) + len(self.errors) + len(self.unexpectedSuccesses)
+        status = 'failed' if failures > self.failures_before else 'passed'
         if any(t is test for t, _ in self.skipped):
             status = 'skipped'
         report(test.id(), status, (monotonic() - self.start) * 1000)
@@ -47,8 +49,6 @@ def verify():
     text = sys.stdin.read()
     print(text, end='')
     results = json.loads(text)['results']
-    for result in results:
-        report(result['id'], result['status'], result['durationMs'], result['metrics'])
     record(r['file'] for r in results if r['status'] == 'passed' and r['executed']
            and r['platform'] == sys.platform and not r['stale'])
 
@@ -90,6 +90,15 @@ def mutants(cert):
     ids = {o['id'] for o in full}
     yield 'windows', cert | {'full': True, 'changed': [], 'marked': [], 'obligations': full,
                              'inventory': [i for i in items if not i['claim'] or i['claim'] in ids]}
+
+
+def history(root, attempt):
+    with (root / 'results.jsonl').open('wb') as output:
+        for path in root.glob('coverage-*/results*.jsonl'):
+            with path.open('rb') as source:
+                for line in source:
+                    if json.loads(line)['attempt'] == attempt:
+                        output.write(line)
 
 
 def finish(root):
@@ -136,6 +145,8 @@ if __name__ == '__main__':
                     passed.append(test['check'])
             report('repo.tooling', 'failed' if failed or not passed else 'passed', (monotonic() - start) * 1000)
             record(passed)
+        case ['history', directory]:
+            history(Path(directory), int(os.environ['GITHUB_RUN_ATTEMPT']))
         case ['finish', directory]:
             finish(Path(directory))
         case _:

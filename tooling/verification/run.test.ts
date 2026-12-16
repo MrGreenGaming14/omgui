@@ -5,6 +5,7 @@ import {dirname, isAbsolute, join} from 'node:path';
 import type {TestContext} from 'node:test';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {scenarioResults} from '../driver/scenario-results.mjs';
 import type {Check, Tier} from './catalog.ts';
 import {coverage, results, run} from './run.ts';
 
@@ -12,10 +13,10 @@ function fixture(t: TestContext) {
   const temporary = mkdtempSync(join(tmpdir(), 'omgui-runner-'));
   const root = join(temporary, 'repo with spaces');
   const state = join(temporary, 'state');
-  const keys = ['TMPDIR', 'TMP', 'TEMP'];
+  const keys = ['TMPDIR', 'TMP', 'TEMP', 'OMGUI_RESULT_DIR', 'CI_INPUT_KEY', 'GITHUB_SHA', 'GITHUB_RUN_ATTEMPT'];
   const original = keys.map(key => process.env[key]);
   mkdirSync(state);
-  for (const key of keys) process.env[key] = state;
+  for (const key of ['TMPDIR', 'TMP', 'TEMP']) process.env[key] = state;
   t.after(() => {
     keys.forEach((key, index) => {
       const value = original[index];
@@ -106,6 +107,67 @@ test('metrics survive quiet passes and failures, with strict and inclusive platf
   assert.match(history['example.fail'].message ?? '', /live: 211 ms; budget < 211 ms/);
   assert.equal(history['example.assert'].status, 'failed');
   assert.deepEqual(history['example.assert'].metrics, [{name: 'first', value: 17, unit: 'ms'}]);
+});
+
+test('completed metrics reach the CI artifact before the next file finishes', async t => {
+  const {root, check} = fixture(t);
+  Object.assign(process.env, {OMGUI_RESULT_DIR: root, CI_INPUT_KEY: 'key', GITHUB_SHA: 'sha', GITHUB_RUN_ATTEMPT: '2'});
+  const first = check('first', 'native', `${nodeTests}
+    import {metric} from '${new URL('../driver/metric.mjs', import.meta.url).href}';
+    test('first', () => metric('peak', 11, {unit: 'rows', budget: {lte: 10}}));`);
+  const second = check('second', 'native', `${nodeTests}
+    import {existsSync, readFileSync, watch} from 'node:fs';
+    import {once} from 'node:events';
+    test('read prior result while still running', async () => {
+      const path = '../results-example.first.jsonl';
+      const events = watch('..', (_, name) => { if (name === 'results-example.first.jsonl') events.emit('ready'); });
+      try {
+        if (!existsSync(path)) await once(events, 'ready', {signal: AbortSignal.timeout(5000)});
+        const result = JSON.parse(readFileSync(path));
+        assert.equal(result.status, 'failed');
+        assert.equal(result.metrics[0].value, 11);
+        assert.equal(result.attempt, 2);
+        assert.equal(result.inputKey, 'key');
+      } finally {
+        events.close();
+      }
+    });`);
+  const outcomes = await run(root, [first, second]);
+  assert.deepEqual(outcomes.map(row => row.status), ['failed', 'passed'], JSON.stringify(outcomes));
+  assert.equal(outcomes[0].batch?.size, 2);
+});
+
+test('local repo.tooling retains a failing budget from the tooling test runner', async t => {
+  const {root, write} = fixture(t);
+  const packageFile = 'desktop/package.json';
+  const {scripts} = JSON.parse(readFileSync(new URL('../../desktop/package.json', import.meta.url), 'utf8'));
+  write(packageFile, JSON.stringify({scripts: {'test:tooling': scripts['test:tooling']}}));
+  symlinkSync(fileURLToPath(new URL('../../desktop/node_modules', import.meta.url)), join(root, 'desktop/node_modules'), 'junction');
+  write('tooling/tsconfig.json', JSON.stringify({
+    compilerOptions: {noEmit: true, skipLibCheck: true, typeRoots: ['../desktop/node_modules/@types'], types: ['node']},
+    files: ['sample.test.ts'],
+  }));
+  for (const file of ['tooling/driver/metric.mjs', 'tooling/verification/result-tests.ts']) {
+    write(file, readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
+  }
+  write('tooling/sample.test.ts', `
+    import {metric} from './driver/metric.mjs';
+    metric('latency', 2, {unit: 'ms', budget: {lt: 1}});
+    import {test} from 'node:test';
+    test('passes', () => {});
+  `);
+  const [result] = await run(root, [{id: 'repo.tooling', tier: 'static', feature: 'repo', file: packageFile}]);
+  assert.equal(result.status, 'failed');
+  assert.match(result.message ?? '', /latency: 2 ms; budget < 1 ms/, JSON.stringify(result));
+  assert.equal(result.metrics[0].value, 2);
+});
+
+test('a group failure does not implicate previously completed scenarios', () => {
+  assert.deepEqual(scenarioResults(['a', 'b', 'c'], '1', 'assertion'), [
+    {check: 'a', status: 'passed'},
+    {check: 'b', status: 'failed', message: 'assertion'},
+    {check: 'c', status: 'skipped', message: 'Earlier check failed in this group'},
+  ]);
 });
 
 test('runtime isolation, nonzero exits and missing reports are reflected per check', async t => {

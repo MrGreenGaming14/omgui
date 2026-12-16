@@ -1,5 +1,5 @@
 import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -8,8 +8,8 @@ import type {Metric} from '../driver/metric.mjs';
 import type {Result} from './run.ts';
 
 type Sample = Pick<Result, 'id' | 'platform' | 'status' | 'durationMs' | 'metrics'> & {inputKey: string; sha: string};
-type Run = {id: number; main: boolean; results: Sample[]};
-type Evidence = {run: number; sha: string; inputKey: string};
+type Run = {id: number; attempt: number; main: boolean; results: Sample[]};
+type Evidence = {run: number; attempt: number; sha: string; inputKey: string};
 type Pair = {passed?: Evidence; failed?: Evidence};
 type Series = Pick<Metric, 'name' | 'unit' | 'budget'> & {values: number[]};
 
@@ -37,7 +37,9 @@ function groups(runs: Run[], check?: string) {
     group.durations.push(durationMs);
     if (inputKey) {
       const pair = group.outcomes.get(inputKey) ?? {};
-      pair[status] ??= {run: run.id, sha, inputKey};
+      if (!pair[status] || pair.passed?.run === pair.failed?.run) {
+        pair[status] = {run: run.id, attempt: run.attempt, sha, inputKey};
+      }
       group.outcomes.set(inputKey, pair);
     }
     for (const {name, value, unit, budget} of result.metrics) {
@@ -54,7 +56,8 @@ function groups(runs: Run[], check?: string) {
 }
 
 function flakes(outcomes: Map<string, Pair>) {
-  return [...outcomes.values()].filter((pair): pair is Required<Pair> => !!pair.passed && !!pair.failed);
+  return [...outcomes.values()].filter((pair): pair is Required<Pair> =>
+    !!pair.passed && !!pair.failed && pair.passed.run !== pair.failed.run);
 }
 
 export function summarize(runs: Run[], check?: string, suggest = false) {
@@ -73,7 +76,8 @@ export function summarize(runs: Run[], check?: string, suggest = false) {
 export function summary(runs: Run[], current: Sample[], repository: string) {
   const lines = ['### Verification history', ''];
   const safe = (s: string) => s.replace(/[^\w.\-/:]/g, '_');
-  const link = ({run, sha}: Evidence) => `[${safe(sha.slice(0, 10))} (#${run})](https://github.com/${repository}/actions/runs/${run})`;
+  const link = ({run, attempt, sha}: Evidence) =>
+    `[${safe(sha.slice(0, 10))} (#${run}.${attempt})](https://github.com/${repository}/actions/runs/${run}/attempts/${attempt})`;
   for (const {id, platform, outcomes} of groups(runs.filter(run => run.main)).values()) {
     for (const {passed, failed} of flakes(outcomes)) {
       lines.push(`- **Flaky on main**: \`${safe(id)}\` (${safe(platform)}), input \`${safe(passed.inputKey)}\`: passed ${link(passed)}, failed ${link(failed)}.`);
@@ -89,7 +93,7 @@ export function summary(runs: Run[], current: Sample[], repository: string) {
   return lines.join('\n');
 }
 
-function readSamples(path: string): Sample[] {
+function readSamples(path: string, attempt: number): Sample[] {
   const text = readFileSync(path, 'utf8').trim();
   if (!text) return [];
   return text.split('\n').map(line => {
@@ -100,12 +104,13 @@ function readSamples(path: string): Sample[] {
       throw new Error(`Invalid verification result in ${path}`);
     }
     return row;
-  });
+  }).filter(row => row.attempt === attempt);
 }
 
-function load(root: string, limit: number) {
+function load(root: string, limit: number, prune = false) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('--limit must be an integer from 1 to 100');
-  const api = (path: string) => JSON.parse(execFileSync('gh', ['api', path], {cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}));
+  const options = {cwd: root, encoding: 'utf8' as const, timeout: 15_000, maxBuffer: 16 * 1024 * 1024};
+  const api = (path: string) => JSON.parse(execFileSync('gh', ['api', path], options));
   const repository: string = process.env.GITHUB_REPOSITORY ?? api('repos/{owner}/{repo}').full_name;
   const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'omgui-dev', 'history', repository);
   mkdirSync(cache, {recursive: true});
@@ -119,8 +124,8 @@ function load(root: string, limit: number) {
       if (!existsSync(path)) {
         const dir = mkdtempSync(join(cache, '.download-'));
         try {
-          const result = spawnSync('gh', ['run', 'download', String(id), '-R', repository, '-n', 'verification-history', '-D', dir],
-            {cwd: root, encoding: 'utf8'});
+          const result = spawnSync('gh', ['run', 'download', String(id), '-R', repository,
+            '-n', `verification-history-${run_attempt}`, '-D', dir], options);
           if (result.error) throw result.error;
           const file = join(dir, 'results.jsonl');
           if (result.status !== 0) {
@@ -132,7 +137,13 @@ function load(root: string, limit: number) {
           rmSync(dir, {recursive: true, force: true});
         }
       }
-      runs.push({id, main, results: readSamples(path)});
+      runs.push({id, attempt: run_attempt, main, results: readSamples(path, run_attempt)});
+    }
+  }
+  if (prune) {
+    const keep = new Set(runs.map(({id, attempt}) => `${id}-${attempt}.jsonl`));
+    for (const name of readdirSync(cache)) {
+      if (/^\d+-\d+\.jsonl$/.test(name) && !keep.has(name)) rmSync(join(cache, name));
     }
   }
   return {repository, runs};
@@ -143,11 +154,11 @@ export function history(root: string, args: string[]) {
     check: {type: 'string'}, limit: {type: 'string', default: '10'}, 'suggest-budgets': {type: 'boolean'}, json: {type: 'boolean'},
   }});
   const {repository, runs} = load(root, Number(values.limit));
-  return {repository, runs: runs.map(({id, main, results}) => ({id, main, samples: results.length})),
+  return {repository, runs: runs.map(({id, attempt, main, results}) => ({id, attempt, main, samples: results.length})),
     checks: summarize(runs, values.check, values['suggest-budgets'])};
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const {repository, runs} = load(process.cwd(), 10);
-  console.log(summary(runs, readSamples(process.argv[2]), repository));
+  const {repository, runs} = load(process.cwd(), 10, true);
+  console.log(summary(runs, readSamples(process.argv[2], Number(process.env.GITHUB_RUN_ATTEMPT)), repository));
 }

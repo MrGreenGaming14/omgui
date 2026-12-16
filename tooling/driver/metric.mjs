@@ -1,5 +1,10 @@
-import {appendFileSync, readdirSync, readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {appendFileSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
+
+function metricPath(directory, file) {
+  return join(directory, `metrics-${createHash('sha256').update(file).digest('hex')}.jsonl`);
+}
 
 export function reporter(directory, file) {
   return function metric(name, value, {unit, budget}) {
@@ -15,24 +20,20 @@ export function reporter(directory, file) {
       budget = {[op]: limit};
     }
     const entry = {name, value, unit, budget};
-    if (directory) appendFileSync(join(directory, `metrics-${process.pid}.jsonl`), JSON.stringify({file, entry}) + '\n');
+    if (directory) appendFileSync(metricPath(directory, file), JSON.stringify(entry) + '\n');
     else console.log(JSON.stringify(entry));
   };
 }
 
 export const metric = reporter(process.env.OMGUI_METRIC_DIR, process.argv[1]);
 
-export function measurements(directory) {
-  const byFile = new Map();
-  for (const name of readdirSync(directory)) {
-    if (!/^metrics-\d+\.jsonl$/.test(name)) continue;
-    for (const line of readFileSync(join(directory, name), 'utf8').trimEnd().split('\n')) {
-      const {file, entry} = JSON.parse(line);
-      if (!byFile.has(file)) byFile.set(file, []);
-      byFile.get(file).push(entry);
-    }
+export function measurements(directory, file) {
+  try {
+    return readFileSync(metricPath(directory, file), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
   }
-  return byFile;
 }
 
 export function evaluateBudgets(result) {

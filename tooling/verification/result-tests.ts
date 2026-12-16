@@ -10,7 +10,6 @@ type Summary = Extract<TestEvent, {type: 'test:summary'}>['data'];
 
 interface FileResult {
   file: string;
-  summary?: Summary;
   skippedSuite: boolean;
   failure?: string;
   output: string;
@@ -43,7 +42,10 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   const file = files.get(event.data.file);
   switch (event.type) {
     case 'test:summary':
-      if (file) file.summary = event.data;
+      if (file) {
+        publish(event.data.file, file, event.data);
+        files.delete(event.data.file);
+      }
       break;
     case 'test:stdout':
     case 'test:stderr':
@@ -70,8 +72,9 @@ for await (const event of stream as AsyncIterable<TestEvent>) {
   }
 }
 
-const metrics = measurements(directory);
-for (const [path, {file, summary, skippedSuite, failure, output}] of files) {
+for (const [path, file] of files) publish(path, file);
+
+function publish(path: string, {file, skippedSuite, failure, output}: FileResult, summary?: Summary) {
   const counts = summary?.counts;
   let status: 'failed' | 'passed' | 'skipped';
   let message: string | undefined;
@@ -87,7 +90,7 @@ for (const [path, {file, summary, skippedSuite, failure, output}] of files) {
     status = 'failed';
     message = 'No test cases ran';
   }
-  const result = {status, message, metrics: metrics.get(path) ?? []};
+  const result = {status, message, metrics: measurements(directory, path)};
   if (tier === 'tooling') evaluateBudgets(result);
   if (result.status === 'failed') process.exitCode = 1;
   process.stdout.write(JSON.stringify({
@@ -102,6 +105,6 @@ for (const [path, {file, summary, skippedSuite, failure, output}] of files) {
       todo: counts.todo,
       cancelled: counts.cancelled,
     },
-    output: output && (status === 'failed' || verbosity === 'verbose') ? output.trimEnd() : undefined,
+    output: output && (result.status === 'failed' || verbosity === 'verbose') ? output.trimEnd() : undefined,
   }) + '\n');
 }

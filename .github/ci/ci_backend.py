@@ -146,12 +146,13 @@ def passed_binaries(events, stage, observe=None):
         info = event['nextest']
         if (info['kind'] == 'test') == (stage == 'integration'):
             name = f"cargo:{info['crate']}:{stage}s:{info['test_binary']}"
+            history_id = f"{name}:{info['kind']}"
             if event['event'] == 'failed':
                 if observe:
-                    observe(name, 'failed', event['exec_time'] * 1000)
+                    observe(history_id, 'failed', event['exec_time'] * 1000)
             elif event['passed'] and not event['filtered_out']:
                 if observe:
-                    observe(name, 'passed', event['exec_time'] * 1000)
+                    observe(history_id, 'passed', event['exec_time'] * 1000)
                 yield name
 
 

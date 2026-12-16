@@ -6,6 +6,7 @@ import {childRun, desktop, installFixture, isolate, script} from './isolation.mj
 import {protocolLog} from './fixtures/codex.mjs';
 import {protocolFrames} from './fixtures/journal.mjs';
 import {measurements} from './metric.mjs';
+import {scenarioResults} from './scenario-results.mjs';
 
 const paths = process.argv.slice(2);
 assert.ok(paths.length && paths.every(path => /^desktop\/features\/[\w-]+\/verify\/[\w-]+\.(runtime|lifecycle)\.mjs$/.test(path)),
@@ -55,20 +56,16 @@ async function verify({root, env, electron}) {
 const instance = await isolate();
 try {
   await verify(instance);
-  const metrics = measurements(instance.root);
   for (const [index, check] of paths.entries()) {
-    console.log(JSON.stringify({check, status: 'passed', metrics: metrics.get(files[index]) ?? []}));
+    console.log(JSON.stringify({check, status: 'passed', metrics: measurements(instance.root, files[index])}));
   }
 } catch (error) {
   console.error(error);
   const active = check.group && await readFile(join(instance.root, 'current-check'), 'utf8').catch(cause => {
     if (cause.code !== 'ENOENT') throw cause;
   });
-  const metrics = measurements(instance.root);
-  for (const [index, check] of paths.entries()) {
-    const skipped = active !== undefined && index > Number(active);
-    console.log(JSON.stringify({check, status: skipped ? 'skipped' : 'failed', metrics: metrics.get(files[index]) ?? [],
-      message: skipped ? 'Earlier check failed in this group' : error.message}));
+  for (const [index, result] of scenarioResults(paths, active, error.message).entries()) {
+    console.log(JSON.stringify({...result, metrics: measurements(instance.root, files[index])}));
   }
   process.exitCode = 1;
 } finally {
