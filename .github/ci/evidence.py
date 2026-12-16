@@ -48,12 +48,20 @@ class Results(unittest.TextTestResult):
         self.passed = set()
 
 
+def complete(result):
+    counts = result.get('tests')
+    return (result['status'] == 'passed' and counts is not None
+            and counts['total'] == counts['passed'] > 0
+            and all(counts[key] == 0 for key in ('failed', 'skipped', 'todo', 'cancelled')))
+
+
 def verify():
     text = sys.stdin.read()
     print(text, end='')
     results = json.loads(text)['results']
     record(r['file'] for r in results if r['status'] == 'passed' and r['executed']
-           and r['platform'] == sys.platform and not r['stale'])
+           and r['platform'] == sys.platform and not r['stale']
+           and (r['tier'] not in ('unit', 'native') or complete(r)))
 
 
 def merge(cert, reports):
@@ -146,10 +154,13 @@ def tooling(cmd):
             for line in proc.stdout:
                 print(line, end='')
                 test = json.loads(line)
-                report(test['check'], test['status'], test.get('durationMs', 0), test['metrics'])
-                failed |= test['status'] not in ('passed', 'skipped')
-                if test['status'] == 'passed' and test['tests']['passed']:
+                ok = complete(test)
+                report(test['check'], 'passed' if ok else 'failed', test.get('durationMs', 0), test['metrics'])
+                if ok:
                     passed.append(test['check'])
+                else:
+                    failed = True
+                    print(f"Incomplete tooling test: {test['check']}", file=sys.stderr)
         success = proc.returncode == 0 and not failed and bool(passed)
     finally:
         report('repo.tooling', 'passed' if success else 'failed', (monotonic() - start) * 1000)
@@ -184,7 +195,7 @@ if __name__ == '__main__':
         case ['unittest']:
             suite = unittest.defaultTestLoader.discover('.github/ci')
             result = unittest.TextTestRunner(resultclass=Results).run(suite)
-            if not result.wasSuccessful():
+            if not result.wasSuccessful() or result.skipped or result.expectedFailures:
                 raise SystemExit(1)
             record(result.passed)
         case ['verify']:

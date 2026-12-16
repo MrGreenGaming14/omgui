@@ -15,9 +15,7 @@ const addon = fileURLToPath(new URL('../../../native/omgui_app.node', import.met
 const fixture = fileURLToPath(new URL('../../../../tooling/driver/fixtures/codex.mjs', import.meta.url));
 const run = promisify(execFile);
 
-test('reopened local history only inspects verified rasters in its recorded workspace', {
-  skip: process.platform === 'win32' && 'the offline Codex executable is a POSIX shell shim',
-}, async t => {
+test('reopened local history only inspects verified rasters in its recorded workspace', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-local-image-')));
   t.after(() => rm(root, {recursive: true, force: true}));
   const bin = join(root, 'bin');

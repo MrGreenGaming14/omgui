@@ -44,7 +44,7 @@ function fixture(t: TestContext) {
 
 const nodeTests = "import assert from 'node:assert/strict'; import {test, describe} from 'node:test';";
 
-test('grouped files preserve pass, fail, explicit skip and zero-case outcomes', async t => {
+test('grouped files reject skipped and todo cases even alongside passing tests', async t => {
   const {root, check} = fixture(t);
   const unit = check('typescript', 'unit', `${nodeTests}
     enum Example { Answer = 42 }
@@ -59,30 +59,47 @@ test('grouped files preserve pass, fail, explicit skip and zero-case outcomes', 
       assert.equal(basename(process.cwd()), 'desktop');
       assert.ok(!process.execArgv.includes('tsx'));
     });
-    test.skip('optional fixture', () => assert.fail('skipped'));
+  `);
+  const partial = check('partial', 'native', `${nodeTests}
+    test('runs', () => {});
+    test('optional fixture', t => t.skip('missing dependency'));
+  `);
+  const todo = check('todo', 'native', `${nodeTests}
+    test('runs', () => {});
+    test('not ready', {todo: true}, () => assert.fail('not implemented'));
   `);
   const failed = check('failing', 'native', `${nodeTests}
     console.error('native diagnostic');
     test('asserts behavior', () => assert.equal('actual', 'expected'));
   `);
   const skip = check('skipping', 'native', `${nodeTests}
+    test('runs', () => {});
     describe.skip('requires an optional native feature', () => test('unused', () => assert.fail('skipped')));
   `);
+  const allSkipped = check('allSkipped', 'native', `${nodeTests} test.skip('optional', () => {});`);
   const empty = check('empty', 'native', `${nodeTests} describe('empty suite', () => {});`);
   const notATest = check('plainModule', 'native', 'export {};');
   const missing = check('missing', 'native');
-  const outcomes = await run(root, [pass, failed, skip, empty, notATest, unit, missing]);
+  const outcomes = await run(root, [pass, failed, partial, todo, skip, allSkipped, empty, notATest, unit, missing]);
   assert.equal(outcomes[0].id, unit.id);
   const history = results(root);
   assert.equal(history[unit.id].status, 'passed', JSON.stringify(history[unit.id]));
   assert.equal(history[pass.id].status, 'passed', JSON.stringify(history[pass.id]));
   assert.equal(history[pass.id].tests?.passed, 1);
-  assert.equal(history[pass.id].tests?.skipped, 1);
+  assert.equal(history[partial.id].tests?.skipped, 1);
+  assert.equal(history[todo.id].tests?.todo, 1);
+  for (const check of [partial, todo, skip]) {
+    assert.equal(history[check.id].tests?.passed, 1);
+    assert.equal(history[check.id].status, 'failed');
+    assert.match(history[check.id].message ?? '', /skipped or marked todo/);
+  }
   assert.equal(history[failed.id].status, 'failed');
   assert.equal(history[failed.id].executed, true);
   assert.match(history[failed.id].output ?? '', /native diagnostic/);
   assert.match(history[failed.id].output ?? '', /expected/);
-  assert.equal(history[skip.id].status, 'skipped');
+  assert.equal(history[allSkipped.id].status, 'failed');
+  assert.equal(history[allSkipped.id].executed, false);
+  assert.match(history[allSkipped.id].message ?? '', /skipped or marked todo/);
   for (const noCases of [empty, notATest]) {
     assert.equal(history[noCases.id].status, 'failed');
     assert.equal(history[noCases.id].executed, false);

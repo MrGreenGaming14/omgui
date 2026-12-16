@@ -148,7 +148,12 @@ jobs:
         shell: bash
         working-directory: desktop
         run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y strace
+          fi
           source ../.github/ci/lean.sh
+          lean --version
           npx --no-install tsc -p ../tooling
           python3 ../.github/ci/evidence.py tooling node --experimental-strip-types ../tooling/verification/result-tests.ts tooling quiet
       - run: node tooling/omgui-dev.mjs verify --all --plan

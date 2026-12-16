@@ -59,7 +59,7 @@ function changed(base: string) {
   const commit = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
   const ancestor = git('merge-base', commit, 'HEAD').trim();
   const tracked = git('diff', '--no-renames', '--name-only', '-z', ancestor, '--');
-  const added = git('ls-files', '--others', '--exclude-standard', '-z', '--', 'desktop', 'tooling', 'crates', '.github');
+  const added = git('ls-files', '--others', '--exclude-standard', '-z');
   return [...new Set((tracked + added).split('\0').filter(Boolean))];
 }
 
@@ -100,7 +100,7 @@ async function main() {
     if (cmd === 'coverage' && (option === 'check' || option === 'diff')) continue;
     if (cmd === 'coverage' && (option === 'tier' || option === 'max-tier')) continue;
     if (cmd === 'optimize' && ['base', 'affected', 'plan', 'tier', 'max-tier'].includes(option)) continue;
-    if (cmd === 'verify' && !['check', 'instance', 'diff'].includes(option)) continue;
+    if (cmd === 'verify' && !['check', 'instance', 'diff', 'ci'].includes(option)) continue;
     throw new Error(`--${option} is not valid for ${cmd}. Run ${launcher} ${cmd} --help.`);
   }
   if (live) {
@@ -158,7 +158,8 @@ async function main() {
   }
   const affected = values.affected ? changed(base) : undefined;
   const failed = values.failed ? Object.values(results(root)).filter(r => r.status === 'failed').map(r => r.id) : undefined;
-  const files = values.files ? new Set([target, ...extra].map(path => path.startsWith('desktop/') ? path : `desktop/${path}`)) : undefined;
+  const files = values.files ? new Set([target, ...extra].map(path => path.replaceAll('\\', '/'))
+    .map(path => path.startsWith('desktop/') ? path : `desktop/${path}`)) : undefined;
   const options = {target: files ? undefined : target, all: all || values.files, affected, failed,
     tiers: filter, platform: process.platform};
   const candidates = select(catalog, options);

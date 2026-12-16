@@ -9,13 +9,13 @@ import unittest
 from unittest.mock import patch
 
 from ci_backend import passed_binaries
-from evidence import Results, flake_keys, history, merge, tooling
+from evidence import Results, complete, flake_keys, history, merge, tooling
 
 
 class ExecutionEvidence(unittest.TestCase):
     def test_partial_measurements_never_grant_coverage_or_leak_into_reruns(self):
         metric = dict(name='liveP95', unit='ms', value=205, budget=dict(lt=200))
-        base = dict(platform=sys.platform, stale=False, executed=True, durationMs=321)
+        base = dict(platform=sys.platform, stale=False, executed=True, durationMs=321, tier='runtime')
         results = [base | dict(id='first', file='a', status='passed', metrics=[]),
                    base | dict(id='second', file='b', status='failed', metrics=[metric])]
         with TemporaryDirectory() as directory:
@@ -61,7 +61,8 @@ class ExecutionEvidence(unittest.TestCase):
             self.assertNotEqual(keys[scope], updated[scope])
 
     def test_tooling_crash_retains_completed_results_without_a_success_receipt(self):
-        row = dict(check='first', status='passed', tests=dict(passed=1), metrics=[])
+        counts = dict(total=1, passed=1, failed=0, skipped=0, todo=0, cancelled=0)
+        row = dict(check='first', status='passed', tests=counts, metrics=[])
         with TemporaryDirectory() as directory, patch.dict(os.environ, RUNNER_TEMP=directory, CI_INPUT_KEY='key',
                                                          GITHUB_SHA='sha', GITHUB_RUN_ATTEMPT='1'):
             with self.assertRaises(SystemExit):
@@ -90,6 +91,18 @@ class ExecutionEvidence(unittest.TestCase):
         observed = []
         list(passed_binaries(events, 'unit', lambda name, *_: observed.append(name)))
         self.assertEqual(len(set(observed)), 2)
+
+    def test_node_evidence_requires_every_case_to_pass(self):
+        counts = dict(total=1, passed=1, failed=0, skipped=0, todo=0, cancelled=0)
+        result = dict(status='passed', tests=counts)
+        self.assertTrue(complete(result))
+        for field in ('skipped', 'todo', 'failed', 'cancelled'):
+            with self.subTest(field=field):
+                self.assertFalse(complete(result | dict(tests=counts | {field: 99, 'total': 100})))
+                self.assertFalse(complete(result | dict(tests=counts | {field: 1})))
+        self.assertFalse(complete(result | dict(tests=counts | dict(total=2))))
+        self.assertFalse(complete(result | dict(tests=counts | dict(total=0, passed=0))))
+        self.assertFalse(complete(result | dict(status='failed')))
 
     def test_one_missing_file_prevents_reuse_of_whole_job(self):
         job = dict(id='unit', job='desktop:linux', selected=True, key='current', receipt='', matrix='current', platform='linux')

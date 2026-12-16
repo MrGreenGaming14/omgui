@@ -9,9 +9,7 @@ import {promisify} from 'node:util';
 
 export const platforms = ['linux', 'darwin'];
 
-test('project launches and tool roots stay tied to a canonical cwd across folder loss, restart and repair', {
-  skip: process.platform === 'win32' && 'the offline Codex executable is a POSIX shell shim',
-}, async t => {
+test('project launches and tool roots stay tied to a canonical cwd across folder loss, restart and repair', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-project-root-')));
   t.after(() => rm(root, {recursive: true, force: true}));
   const bin = join(root, 'bin');

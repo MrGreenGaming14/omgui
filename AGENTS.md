@@ -7,4 +7,4 @@ Run `node tooling/omgui-dev.mjs --help` from the repository root.
 - `node tooling/omgui-dev.mjs verify <feature.behavior>` runs a focused check.
 - `node tooling/omgui-dev.mjs verify --affected --plan` previews checks for the current changes. Omit `--plan` to run them.
 
-The desktop renderer uses Astryx. For UI work, follow the [Astryx skill](tooling/skills/astryx/SKILL.md). Run `npx astryx` from `desktop/` to use the pinned version.
+The desktop renderer uses Astryx. For UI work, follow the [Astryx skill](.agents/skills/astryx/SKILL.md). Run `npx astryx` from `desktop/` to use the pinned version.

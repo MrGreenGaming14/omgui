@@ -462,14 +462,19 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   assert.ok(large.rows.some(row => row.kind === 'model' && row.started === undefined && row.ended === undefined));
 
   await expandProject();
-  await expectPage(contents, `a clickable ${scaleTitle} session`, ({button, nav, point}, name) =>
-    point(button(name, nav)), scaleTitle);
-  const initial = evaluate(contents, paintedActivity, first.id, null, contextWindow, scaleTitle)
-    .then(result => ({...result, at: performance.now()}));
-  const loadStart = performance.now();
-  await clickButton(contents, scaleTitle, 'nav', {until: observe, untilArgs: ['row', first.id]});
-  const loaded = await initial;
-  metric('initialLoad', loaded.at - loadStart, {unit: 'ms'});
+  const measurePaint = async (id, dispatch, title) => {
+    const {promise, resolve} = Promise.withResolvers();
+    const [painted] = await Promise.all([promise, dispatch(() => {
+      const start = performance.now();
+      resolve(evaluate(contents, paintedActivity, id, null, contextWindow, title)
+        .then(result => ({...result, elapsed: performance.now() - start})));
+    })]);
+    return painted;
+  };
+  const loaded = await measurePaint(first.id, onDispatch => clickButton(contents, scaleTitle, 'nav', {
+    onDispatch, until: observe, untilArgs: ['row', first.id],
+  }), scaleTitle);
+  metric('initialLoad', loaded.elapsed, {unit: 'ms'});
   assert.ok(loaded.painted, 'The first row of the full 10k projection must paint');
   await expectPage(contents, 'the renderer reports the full 10,000 records', (_, count) => {
     const tree = document.querySelector('[data-activity-timeline]');
@@ -478,13 +483,11 @@ async function exerciseScale(contents, {clickButton, clickTab, evaluate, expectP
   }, large.rows.length);
 
   await focusTimeline();
-  const keyboard = evaluate(contents, paintedActivity, last.id, null, contextWindow)
-    .then(result => ({...result, at: performance.now()}));
-  const keyStart = performance.now();
-  await press(contents, 'End', {in: timelineTarget, until: observe, untilArgs: ['row', last.id]});
+  const navigated = await measurePaint(last.id, onDispatch => press(contents, 'End', {
+    onDispatch, in: timelineTarget, until: observe, untilArgs: ['row', last.id],
+  }));
+  metric('keyboardEnd', navigated.elapsed, {unit: 'ms'});
   await press(contents, 'Enter', {in: timelineTarget, until: observe, untilArgs: ['selected', last.id]});
-  const navigated = await keyboard;
-  metric('keyboardEnd', navigated.at - keyStart, {unit: 'ms'});
   assert.ok(navigated.painted, 'End must paint the last row of the 10k timeline');
   await expectPage(contents, 'the 10k view displays the worker’s initial context', observe, 'context', contextStart, contextWindow);
   let peak = Math.max(loaded.peak, navigated.peak);
