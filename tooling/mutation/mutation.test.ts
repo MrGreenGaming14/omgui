@@ -192,7 +192,7 @@ test('a stuck baseline is bounded', async t => {
   assert.ok(bounded.durationMs < 5000);
 });
 
-test('a hanging mutant counts as killed and the next sample reuses the clean sandbox and target', async t => {
+test('a hanging mutant counts as killed only at its own limit and the next sample reuses the clean sandbox and target', async t => {
   const {root, base, commit} = repository(t, {[policy]: '[]'});
   commit({'desktop/app/a.ts': 'export const flag = true;', 'desktop/app/b.ts': 'export const flag = true;'});
   const [first, second] = (await mutate(root, base)).results;
@@ -214,11 +214,15 @@ test('flags', () => {
   if (first && existsSync(marker)) assert.ok(second);
 });`);
   symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
-  const report = await mutate(root, base, {prCount: 2, fileCount: 1, prMs: 12000, fileMs: 2500});
+  const report = await mutate(root, base, {prCount: 2, fileCount: 1, prMs: 40000, fileMs: 15000});
   assert.equal(report.timeout, true);
   assert.deepEqual(report.results.map(row => row.status), ['killed', 'killed']);
   assert.equal(report.viable, 2);
   assert.ok(report.ok);
+  const cut = await mutate(root, base, {prCount: 2, fileCount: 1, prMs: 40000, fileMs: 2500});
+  assert.equal(cut.results[0].status, 'truncated');
+  assert.equal(cut.files.find(row => row.file === first.file)!.viable, 0);
+  assert.ok(!cut.violations.some(violation => violation.includes(first.file)), cut.violations.join('\n'));
 });
 
 test('an import-time throw kills a mutant even without registered tests', async t => {
@@ -252,7 +256,7 @@ test('flag', () => ${body});`);
 
 test('Go build failures and inapplicable sources are not survivors', async t => {
   const {root, base, commit} = repository(t, {
-    'netd/go.mod': 'module example.test/netd\n\ngo 1.23\n',
+    'netd/go.mod': 'module example.test/netd\n\ngo 1.23\n', [policy]: '[]',
     'netd/example_test.go': 'package example\nimport "testing"\nfunc TestText(t *testing.T) { if Text() != "ab" { t.Fatal() } }',
   });
   commit({'netd/example.go': 'package example\nfunc Text() string {return "a" + "b"}',
@@ -261,6 +265,10 @@ test('Go build failures and inapplicable sources are not survivors', async t => 
   assert.equal(report.evidence, 'none');
   assert.deepEqual(report.results.map(row => row.status).sort(), ['unexercised', 'unviable']);
   assert.equal(report.ok, false);
+  const {key} = report.results.find(row => row.status === 'unviable')!;
+  writeFileSync(join(root, policy), JSON.stringify([{key, reason: 'Cannot compile'}]));
+  const waived = await mutate(root, base);
+  assert.ok(waived.violations.includes(`${policy}: unused equivalent ${key}`), waived.violations.join('\n'));
 });
 
 test('a changed helper is rebuilt before the planned consumer runs', async t => {

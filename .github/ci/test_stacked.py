@@ -523,7 +523,8 @@ class RefSafety(unittest.TestCase):
                          'data/required.rules', 'other/local/action.js', 'other/eslint.config.js', 'nested/node_modules',
                          'dynamic/build.mjs', 'checks/suite/policy.test.tsx']:
                 self.assertTrue(protected(name), name)
-            self.assertFalse(protected('crates/ordinary/src/lib.rs'))
+            for name in ['crates/ordinary/src/lib.rs', 'desktop/features/tools/view.ts']:
+                self.assertFalse(protected(name), name)
 
     def test_unrelated_symlinks_require_manual_merge(self):
         with repository() as refs, TemporaryDirectory() as folder:

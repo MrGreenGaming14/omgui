@@ -138,7 +138,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     }
   }
   const reports = new Map(state.files.map(report => [report.file, report]));
-  const measured = new Map(state.baselines);
+  const measured = new Map(state.baselines.map(([id, status, ms]) => [id, [status, ms] as const]));
   const fresh = !reports.size;
   if (fresh) {
     for (const file of files.keys()) reports.set(file, {file, checks: [], total: 0, sampled: 0, viable: 0, costMs: 0, elapsedMs: 0});
@@ -149,7 +149,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
   if (!mutants.length) return;
   if (fresh) sandbox(root, work, paths);
   const completed = new Set(state.results.map(row => row.key));
-  const exhausted = new Set(state.results.filter(row => row.status === 'timeout').map(row => row.file));
+  const exhausted = new Set(state.results.filter(row => row.status === 'timeout' || row.status === 'truncated').map(row => row.file));
   const order = mutants.map(mutant => ({mutant, rank: hash(mutant.key)}))
     .filter(({mutant}) => !completed.has(mutant.key) && !exhausted.has(mutant.file))
     .sort((a, b) => a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0);
@@ -176,20 +176,25 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       report.checks = suite.checks;
     }
     const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
-    let status = measured.get(id);
-    if (!status) {
-      status = suite.checks.length ? suite.run(true) : 'unexercised';
-      if (status === 'killed' || status === 'unviable') throw new Error(`Unmodified tests failed for ${file}: ${status}`);
-      measured.set(id, status);
-      state.baselines.push([id, status]);
+    let baseline = measured.get(id);
+    if (!baseline) {
+      const begun = Date.now();
+      const outcome = suite.checks.length ? suite.run(true) : 'unexercised';
+      if (outcome === 'killed' || outcome === 'unviable') throw new Error(`Unmodified tests failed for ${file}: ${outcome}`);
+      baseline = [outcome, Date.now() - begun];
+      measured.set(id, baseline);
+      state.baselines.push([id, ...baseline]);
     }
+    let [status] = baseline;
     if (status === 'survived') {
       const path = join(work, file);
       const source = files.get(file) ?? readFileSync(path);
       files.set(file, source);
       const before = Date.now();
+      const limit = before + Math.max(3 * baseline[1], baseline[1] + 5_000);
       writeFileSync(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
-      state.active.phase = 'mutant';
+      state.active.phase = limit < until ? 'mutant' : 'tail';
+      state.active.deadline = Math.min(limit, until);
       process.send!(state);
       status = suite.run(false);
       writeFileSync(path, source);

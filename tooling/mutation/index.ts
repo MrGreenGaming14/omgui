@@ -8,7 +8,7 @@ import {policy} from './discover.ts';
 
 export interface Budget {prMs: number; fileMs: number; prCount: number; fileCount: number}
 export interface Attempt {key: string; file: string; line: number}
-export type Outcome = 'killed' | 'survived' | 'unviable' | 'unexercised' | 'skipped' | 'timeout';
+export type Outcome = 'killed' | 'survived' | 'unviable' | 'unexercised' | 'skipped' | 'timeout' | 'truncated';
 export interface Result extends Attempt {status: Outcome; durationMs: number}
 export interface FileReport {
   file: string; checks: string[]; total: number; sampled: number; viable: number; costMs: number; elapsedMs: number;
@@ -20,8 +20,8 @@ export interface Progress {
   violations: string[];
   results: Result[];
   files: FileReport[];
-  baselines: [string, Outcome][];
-  active?: {attempt: Attempt; since: number; deadline: number; phase: 'baseline' | 'mutant'};
+  baselines: [string, Outcome, number][];
+  active?: {attempt: Attempt; since: number; deadline: number; phase: 'baseline' | 'mutant' | 'tail'};
   done?: boolean;
   error?: string;
 }
@@ -95,11 +95,11 @@ export async function mutate(root: string, base: string, budget: Budget = limits
       const {attempt, since, phase} = active;
       const durationMs = Date.now() - since;
       const file = files.find(row => row.file === attempt.file)!;
-      const killed = phase === 'mutant';
-      results.push({...attempt, durationMs, status: killed ? 'killed' : 'timeout'});
+      const status = phase === 'mutant' ? 'killed' : phase === 'tail' ? 'truncated' : 'timeout';
+      results.push({...attempt, durationMs, status});
       file.elapsedMs += durationMs;
-      file.sampled++;
-      if (killed) file.viable++;
+      if (status !== 'truncated') file.sampled++;
+      if (status === 'killed') file.viable++;
       delete state.active;
       if (Date.now() >= deadline || files.reduce((sum, row) => sum + row.viable, 0) >= budget.prCount) break;
       if (!files.some(row => row !== file && row.sampled < row.total && row.viable < budget.fileCount && row.elapsedMs < budget.fileMs)) break;
@@ -117,11 +117,11 @@ export async function mutate(root: string, base: string, budget: Budget = limits
         if (reason) justified.push({key, reason});
         else violations.push(`Survived: ${key}`);
         reasons.delete(key);
-      } else if (status === 'killed') {
+      } else if (status === 'killed' || status === 'unviable') {
         if (reason) violations.push(`${policy}: unused equivalent ${key}`);
         reasons.delete(key);
       } else if (status === 'timeout') violations.push(`Baseline timed out (infrastructure failure): ${key}`);
-      else if (status !== 'unviable') violations.push(`${status}: ${key}`);
+      else if (status !== 'truncated') violations.push(`${status}: ${key}`);
     }
     for (const file of files) {
       if (file.sampled && !file.viable) violations.push(`No exercised mutations for ${file.file}`);

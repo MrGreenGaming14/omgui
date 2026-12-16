@@ -93,8 +93,9 @@ def controls(git):
     patterns = set(re.findall(r'[\w.+-]*[?*][\w.?*+-]*\.[\w.+-]+', paths))
     for stem, extensions in re.findall(r'([\w.*?-]+\.)\{([\w,]+)\}', paths):
         patterns.update(stem + extension for extension in extensions.split(','))
-    script_dirs = set(re.findall(r'([\w.+-]+)/[\w.*?+-]+\.(?:[cm]?[jt]s|py|sh|ps1)\b', paths))
-    script_dirs.update(re.findall(r'''uses:\s*['"]?\./(?:[\w.+-]+/)*([\w.+-]+)''', paths))
+    chains = re.findall(r'((?:[\w.+-]+/)*[\w.+-]+)/[\w.*?+-]+\.(?:[cm]?[jt]s|py|sh|ps1)\b', paths)
+    chains += re.findall(r'''uses:\s*['"]?\./((?:[\w.+-]+/)*[\w.+-]+)''', paths)
+    script_dirs = {tuple(part for part in chain.split('/') if part not in ('.', '..')) for chain in chains} - {()}
 
     def protected(path):
         parts = path.lower().split('/')
@@ -105,7 +106,7 @@ def controls(git):
                 or name.endswith(('.json', '.jsonc', '.toml', '.yaml', '.yml', '.ini', '.cfg', '.conf', '.lock'))
                 or re.search(r'(?:lint|config|golangci)(?:rc)?(?:\.|$)', name) is not None
                 or name in text or any(fnmatchcase(name, pattern) for pattern in patterns)
-                or not script_dirs.isdisjoint(parts[:-1]))
+                or any(len(chain) < len(parts) and tuple(parts[-1 - len(chain):-1]) == chain for chain in script_dirs))
 
     return protected
 
