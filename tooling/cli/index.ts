@@ -5,6 +5,7 @@ import {parseArgs} from 'node:util';
 import {diagnose, usage as doctorUsage} from '../doctor/cli.ts';
 import {commands, control} from '../driver/control.mjs';
 import {doctor} from '../doctor/index.ts';
+import {formal} from '../formal/index.ts';
 import {mutate} from '../mutation/index.ts';
 import {queueSettings} from '../queue/index.ts';
 import {task, taskHelp} from '../tasks/index.ts';
@@ -14,13 +15,14 @@ import {drift} from '../verification/drift.ts';
 import {history} from '../verification/history.ts';
 import {applyObservations, auditObservations, tracingAvailable} from '../verification/observe.ts';
 import {optimize, tiers} from '../verification/optimize.ts';
-import {plan} from '../verification/plan.ts';
+import {plan, staticJobs} from '../verification/plan.ts';
 import {timings} from '../verification/result-state.ts';
 import {coverage, results, run} from '../verification/run.ts';
 
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
   doctor: doctorUsage,
+  formal: 'formal — check TLA+ state machines and Lean proofs under formal/',
   mutate: `mutate [--base <ref>] [--json] — sample changed Rust, Go and desktop JS/TS lines against origin/main.
     Runs affected desktop units, planned Cargo packages and daemon suites. Viable survivors fail.
     For genuine equivalents, add {key, reason} to .github/ci/mutation-equivalents.json.`,
@@ -147,10 +149,15 @@ export async function main(root: string, args: string[]) {
     return diagnose(root, values.fix);
   }
   if (live) return control(root, positionals, {instance: values.instance, dryRun: values['dry-run']});
-  if ((extra.length && !values.files) || (['features', 'audit', 'plan', 'certify'].includes(cmd) && target)) {
+  if ((extra.length && !values.files) || (['features', 'audit', 'plan', 'certify', 'formal'].includes(cmd) && target)) {
     throw new Error(`Usage: ${help[cmd as keyof typeof help]}`);
   }
   const base = values.base ?? 'origin/main';
+  if (cmd === 'formal') {
+    const report = formal(root);
+    if (!report.ok) process.exitCode = 1;
+    return report;
+  }
   if (cmd === 'plan') return plan(root, base, 'HEAD', {name: 'pull_request', ref: ''});
   if (cmd === 'certify') {
     process.stdout.write(`${JSON.stringify(certify(root, base, values.ci))}\n`);
@@ -219,7 +226,8 @@ export async function main(root: string, args: string[]) {
   const observe = new Set(selected.filter(c => c.tier !== 'static' && (values.observe || changedChecks.has(c.file))).map(c => c.id));
   if (values.plan || values['dry-run']) {
     const {batches, ...plan} = optimize(selected, timings(root), observe);
-    return {affected, checks: selected, ...plan, batches: batches.map(batch => batch.map(check => check.id))};
+    const ciStaticJobs = affected && Object.entries(staticJobs(affected)).filter(([, selected]) => selected).map(([name]) => name);
+    return {affected, ciStaticJobs, checks: selected, ...plan, batches: batches.map(batch => batch.map(check => check.id))};
   }
   if (observe.size && !tracingAvailable()) throw new Error('File observation requires Linux and a working strace installation.');
   if (values.dark) process.env.OMGUI_DEV_DARK = '1';

@@ -18,6 +18,7 @@ interface Schedule {
   outputs: {
     lint: boolean; lint_key: string;
     theme: boolean; theme_key: string;
+    formal: boolean; formal_key: string;
     mutation_key: string;
     go_os: string[]; go_key: Record<string, string>;
     rust_os: string[]; rust_key: Record<string, string>; rust_plan: Plan['rust']; rust_done: string[];
@@ -78,6 +79,7 @@ export function certificate(raw: Inventory, {plan, paths, catalog, root, base, c
   const lint = [...raw.items].filter(path => /^tooling\/.+\.test\.ts$|^\.github\/ci\/test[_A-Za-z0-9]*\.py$/.test(path) || path === '.github/ci/test-release-attempt.sh');
   obligation('lint', 'job:lint', 'linux', 'lint', plan.lint, outputs.lint ? outputs.lint_key : '', ['lint', ...lint]);
   obligation('theme', 'job:theme', 'linux', 'theme', plan.theme, outputs.theme ? outputs.theme_key : '');
+  obligation('formal', 'job:formal', 'linux', 'formal', plan.formal, outputs.formal ? outputs.formal_key : '');
   for (const path of lint) claims.set(path, 'linux lint');
   for (const {platform, os, node: platformId, go} of platforms) {
     for (const {path, platform: target, suite} of raw.go) {

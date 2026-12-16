@@ -32,6 +32,7 @@ export interface Plan {
   reasons: string[];
   lint: boolean;
   theme: boolean;
+  formal: boolean;
   mutation: string[];
   go: string[];
   rust: Record<string, RustJob>;
@@ -59,10 +60,19 @@ const cargoManifest = /(?:^|\/)Cargo\.(?:toml|lock)$/;
 const rustBuildInput = /(?:^|\/)build\.rs$/;
 const goInput = /^(?:netd\/)|(?:\.go|(?:^|\/)go\.(?:mod|sum))$/;
 const themeInput = /^(?:crates\/omgui-theme\/|desktop\/package[^/]*\.json$)/;
+const formalInput = /^(?:formal\/|crates\/omgui-trust\/src\/|crates\/omgui-p2p\/src\/node\.rs$)/;
 const tsFile = /\.(?:[cm]?ts|tsx)$/;
 const desktopConfig = /^desktop\/tsconfig[^/]*\.json$/;
 const rustInput = (path: string) => path.endsWith('.rs') || path.startsWith('crates/');
 const bundleInput = (path: string) => product(path) || (/^desktop\/build\//.test(path) && !path.endsWith('.test.mjs')) || desktopConfig.test(path);
+
+export function staticJobs(paths: string[], full = paths.some(path => fullInput.test(path) || rootInput.test(path))) {
+  return {
+    lint: full || paths.length > 0,
+    theme: full || paths.some(path => themeInput.test(path)),
+    formal: full || paths.some(path => formalInput.test(path)),
+  };
+}
 
 function revision(root: string, ref: string) {
   return git(root, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim();
@@ -185,8 +195,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     const typecheck = paths.some(path => tsFile.test(path) || desktopConfig.test(path));
     const bundle = [...reached].some(bundleInput);
     const desktop: DesktopJob[] = [];
-    const lint = full || paths.length > 0;
-    const theme = full || paths.some(path => themeInput.test(path));
+    const {lint, theme, formal} = staticJobs(paths, full);
     const go = full || paths.some(path => goInput.test(path)) ? platforms.map(({os}) => os) : [];
     const jobs: Plan['jobs'] = {};
 
@@ -209,6 +218,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     }
     if (lint) key('lint', lint, () => true);
     if (theme) key('theme', theme, path => themeInput.test(path));
+    if (formal) key('formal', formal, path => formalInput.test(path));
     for (const os of go) key(`go:${os}`, os, path => goInput.test(path));
     if (rustJob) {
       const closure = cargo.closure(rustJob.packages === 'all' ? cargo.packages.keys() : rustJob.packages, true);
@@ -259,7 +269,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
         ((row.units || row.typecheck) && desktopConfig.test(path)));
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
-    const plan: Plan = {full, reasons, lint, theme, mutation, go, rust, desktop, jobs};
+    const plan: Plan = {full, reasons, lint, theme, formal, mutation, go, rust, desktop, jobs};
     return {plan, paths, catalog, root, base: resolvedBase, commit, event};
   } finally {
     rmSync(temp, {recursive: true, force: true});
@@ -272,6 +282,7 @@ export function summary(result: Plan) {
     '| Job | Checks |', '| --- | --- |',
     ...(result.lint ? ['| Lint | Repository |'] : []),
     ...(result.theme ? ['| Theme | Generated tokens |'] : []),
+    ...(result.formal ? ['| Formal | TLA+ and Lean models |'] : []),
     ...(result.mutation.length ? [`| Mutation | ${result.mutation.length} changed inputs |`] : []),
     ...result.go.map(os => `| Go (${os}) | Daemon |`),
     ...Object.entries(result.rust).map(([os, entry]) => `| Rust (${os}) | ${entry.packages === 'all' ? 'Workspace' : entry.packages.join(', ')} |`),

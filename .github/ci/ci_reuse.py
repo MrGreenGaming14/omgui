@@ -88,7 +88,7 @@ def schedule(plan, receipts):
         decisions.append((job, run, key + stage, receipt))
         return run is None
 
-    for name in ('lint', 'theme'):
+    for name in ('lint', 'theme', 'formal'):
         outputs[name + '_key'] = keys.get(name, '')
         outputs[name] = plan[name] and needed(name, name)
 

@@ -39,8 +39,10 @@ jobs:
       lint: ${{ steps.plan.outputs.lint }}
       lint_key: ${{ steps.plan.outputs.lint_key }}
       theme_key: ${{ steps.plan.outputs.theme_key }}
+      formal_key: ${{ steps.plan.outputs.formal_key }}
       desktop: ${{ steps.plan.outputs.desktop }}
       theme: ${{ steps.plan.outputs.theme }}
+      formal: ${{ steps.plan.outputs.formal }}
       rust_plan: ${{ steps.plan.outputs.rust_plan }}
       observe: ${{ steps.audit.outputs.observe }}
       node: ${{ steps.node.outputs.node-version }}
@@ -229,6 +231,41 @@ jobs:
         if: always()
         with:
           name: coverage-theme
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
+          if-no-files-found: error
+          overwrite: true
+
+  formal:
+    needs: setup
+    if: needs.setup.outputs.formal == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inputs ${{ needs.setup.outputs.formal_key }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchains
+        id: pins
+      - name: Set up Node (v4)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ steps.pins.outputs.nodeCI }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: desktop
+      - run: node --experimental-strip-types tooling/doctor/linux.ts formal
+      - run: python3 .github/ci/evidence.py command formal node tooling/omgui-dev.mjs formal
+        env:
+          CI_INPUT_KEY: ${{ needs.setup.outputs.formal_key }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: coverage-formal
           path: |
             ${{ runner.temp }}/results.jsonl
             ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
@@ -516,7 +553,7 @@ jobs:
           overwrite: true
 
   coverage:
-    needs: [setup, lint, theme, backend, desktop, mutation]
+    needs: [setup, lint, theme, formal, backend, desktop, mutation]
     if: always() && (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04
     steps:
@@ -555,7 +592,7 @@ jobs:
           jq -e 'all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS"
 
   history:
-    needs: [setup, lint, theme, backend, desktop, mutation]
+    needs: [setup, lint, theme, formal, backend, desktop, mutation]
     if: always() && !cancelled() && needs.setup.outputs.node != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
