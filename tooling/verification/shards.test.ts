@@ -46,7 +46,7 @@ test('measured LPT schedules each whole batch once and balances different-length
   const checks = [a, b, c, d, e, f, g];
   const history = {a: timing(a, 12_000, 'group', 2), b: timing(b, 12_000, 'group', 2), c: timing(c, 11_000),
     d: timing(d, 10_000), e: timing(e, 9_000), f: timing(f, 4_000), g: timing(g, 3_000)};
-  const plan = planShards(checks, history, new Set(), 'linux', 2);
+  const plan = planShards(checks, history, new Set(), 'linux', 4);
   assert.deepEqual(plan.shards.map(({checks}) => checks), [[a, b, e, f], [c, d, g]]);
   assert.deepEqual(plan.shards.map(({estimatedMs}) => estimatedMs), [25_000, 24_000]);
   assert.equal(plan.hits, 6);
@@ -65,11 +65,14 @@ test('cold estimates budget workers and keep observation isolated from its origi
   assert.ok(cold.estimatedWallMs > 0);
   assert.deepEqual(cold.shards.map(({checks}) => checks), [[a, standalone]]);
   const larger = Array.from({length: 16}, (_, index) => check(`cold-${index}`));
+  for (const [cpus, workers] of [[1, 1], [2, 1], [3, 1], [4, 2], [6, 3]]) {
+    assert.equal(planShards(larger, {}, new Set(), 'linux', cpus).shards.length, workers);
+  }
   const scaled = planShards(larger, {}, new Set(), 'linux', 16);
   assert.equal(scaled.shards.length, 4);
   assert.deepEqual(scaled.shards.flatMap(shard => shard.checks.map(check => check.id)).sort(), larger.map(check => check.id).sort());
   const staleGroup = {a: timing(a, 8_000, 'old', 2), b: timing(b, 8_000, 'old', 2)};
-  const traced = planShards([a, b], staleGroup, new Set([a.id]), 'linux', 2);
+  const traced = planShards([a, b], staleGroup, new Set([a.id]), 'linux', 4);
   assert.equal(traced.hits, 0);
   assert.deepEqual(traced.shards.map(({checks, batches}) => ({checks, batches})), [
     {checks: [a], batches: 1}, {checks: [b], batches: 1},

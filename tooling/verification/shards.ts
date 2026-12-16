@@ -21,6 +21,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const cli = fileURLToPath(new URL('../cli/index.ts', import.meta.url));
 const exec = promisify(execFile);
 const workerStartupMs = 2_500;
+const cpusPerElectron = 2;
 
 type Shard = {checks: Check[]; estimatedMs: number; batches: number};
 type Report = {results: Result[]; observations?: ObservationAudit};
@@ -47,7 +48,7 @@ export function planShards(checks: Check[], history: Record<string, Timing>, obs
   const {batchEstimates, batches, estimatedWorkMs, unknownChecks} = plan;
   const ranked = batchEstimates.map(({durationMs}, index) => ({index, durationMs}))
     .sort((a, b) => b.durationMs - a.durationMs || a.index - b.index);
-  const limit = Math.min(batches.length, platform === 'linux' ? Math.min(4, parallelism) : 1);
+  const limit = platform === 'linux' ? Math.min(batches.length, 4, Math.floor(parallelism / cpusPerElectron)) : 1;
   function assign(count: number) {
     const lanes = Array.from({length: count}, () => ({indices: [] as number[], totalMs: 0}));
     for (const {index, durationMs} of ranked) {
@@ -180,10 +181,11 @@ async function main() {
   const checks = selectRuntimeChecks(discover(root), process.env.RUNTIME_FILES, process.platform);
   const observe = observationIds(checks);
   const history = timings(root);
-  const plan = planShards(checks, history, observe, process.platform, availableParallelism());
+  const cpus = availableParallelism();
+  const plan = planShards(checks, history, observe, process.platform, cpus);
   const {shards, hits, misses, unknownChecks, estimatedWallMs, estimatedWorkMs} = plan;
   const balance = estimatedWallMs ? Math.round(estimatedWorkMs / estimatedWallMs / shards.length * 100) : 100;
-  console.error(`Electron shards: ${checks.length} checks, ${shards.length} workers, ${hits} timing hits, ${misses} timing misses ` +
+  console.error(`Electron shards: ${checks.length} checks, ${shards.length} workers on ${cpus} CPUs, ${hits} timing hits, ${misses} timing misses ` +
     `(${unknownChecks} unmeasured checks); estimated ${estimatedWorkMs} ms work / ${estimatedWallMs} ms wall, ${balance}% balance`);
   const reports = await Promise.all(shards.map(shard => runShard(shard, observe)));
   const shardErrors = reports.flatMap(({error}, index) => error ? [`Shard ${index + 1}: ${error}`] : []);
