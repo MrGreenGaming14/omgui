@@ -29,6 +29,7 @@ mod usage;
 mod updates;
 mod notes;
 mod project_files;
+#[cfg(any(not(test), target_os = "linux"))]
 mod project_diff;
 mod sidebar_sessions;
 mod sidebar_projects;
