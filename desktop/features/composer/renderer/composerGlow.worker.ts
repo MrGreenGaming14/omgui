@@ -19,4 +19,5 @@ self.onmessage = ({data}: MessageEvent<GlowUpdate | null>) => {
   }
   previous = data;
   paint.refresh(bounds, reduced);
+  if (data.canvas) self.postMessage('ready');
 };
