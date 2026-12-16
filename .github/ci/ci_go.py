@@ -73,10 +73,12 @@ def run(root, source=None):
                     continue
                 if source:
                     broken |= bool(event.get('FailedBuild'))
+                    failed |= event['Action'] == 'fail'
                     if 'Test' in event:
                         tested |= event['Action'] == 'pass'
                         skipped |= event['Action'] == 'skip'
-                        failed |= event['Action'] == 'fail'
+                    if re.match(r'^Benchmark\w+(?:/\S+)?(?:-\d+)?\s+\d+\s+', event.get('Output', '')):
+                        tested = True
                     continue
                 name = f"go:{tags}:{event['Package']}"
                 if event['Action'] in ('pass', 'fail', 'skip'):

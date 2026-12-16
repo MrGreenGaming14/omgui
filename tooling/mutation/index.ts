@@ -1,6 +1,6 @@
 import {fork, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -32,8 +32,7 @@ export async function mutate(root: string, base: string, budget: Budget = limits
   const deadline = started + budget.prMs;
   const scratch = mkdtempSync(join(tmpdir(), 'omgui-mutation-'));
   let state: Progress = {mergeBase: '', total: 0, reasons: [], violations: [], results: [], files: []};
-  let timeout = false;
-  try {
+  async function run() {
     const child = fork(new URL('./worker.ts', import.meta.url), [root, base, scratch, JSON.stringify(budget), String(deadline)], {
       cwd: fileURLToPath(new URL('../../desktop/', import.meta.url)), execArgv: ['--import', 'tsx'], detached: process.platform !== 'win32',
       env: {...process.env, NODE_TEST_CONTEXT: undefined, TSX_TSCONFIG_PATH: fileURLToPath(new URL('../tsconfig.json', import.meta.url))},
@@ -41,35 +40,69 @@ export async function mutate(root: string, base: string, budget: Budget = limits
     function stop() {
       if (!child.pid || child.exitCode !== null || child.signalCode) return;
       if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
-      else process.kill(-child.pid, 'SIGKILL');
+      else {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+      }
+    }
+    let expired = false;
+    let interrupted = false;
+    function interrupt() {
+      interrupted = true;
+      stop();
     }
     let timer: NodeJS.Timeout;
     function arm(at: number) {
       clearTimeout(timer);
-      timer = setTimeout(() => {timeout = true; stop();}, Math.max(0, at - Date.now()));
+      timer = setTimeout(() => {expired = true; stop();}, Math.max(0, at - Date.now()));
     }
     arm(deadline);
     process.once('exit', stop);
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
     try {
       child.on('message', (next: Progress) => {
+        if (expired) return;
         state = next;
         arm(Math.min(deadline, next.active?.deadline ?? deadline));
       });
-      const [code, signal] = await once(child, 'exit');
+      const [code, signal] = await once(child, 'close');
+      if (interrupted) throw new Error('Mutation run interrupted');
       if (state.error) throw new Error(state.error);
-      if (!timeout && (code !== 0 || !state.done)) throw new Error(`Mutation worker exited without a report: ${code ?? signal}`);
+      if (!expired && (code !== 0 || !state.done)) throw new Error(`Mutation worker exited without a report: ${code ?? signal}`);
+      return expired;
     } finally {
       clearTimeout(timer!);
       process.off('exit', stop);
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', interrupt);
     }
-    const {mergeBase, total, files, results, violations, active} = state;
-    if (timeout && active) {
-      const durationMs = Date.now() - active.since;
-      results.push({...active.attempt, durationMs, status: 'timeout'});
-      const file = files.find(row => row.file === active.attempt.file)!;
-      file.elapsedMs += durationMs;
-      file.sampled++;
+  }
+  try {
+    let timeout = false;
+    while (await run()) {
+      timeout = true;
+      const {active, results, files, violations} = state;
+      if (active) {
+        const durationMs = Date.now() - active.since;
+        results.push({...active.attempt, durationMs, status: 'timeout'});
+        const file = files.find(row => row.file === active.attempt.file)!;
+        file.elapsedMs += durationMs;
+        file.sampled++;
+        delete state.active;
+      }
+      if (!active || Date.now() >= deadline) {
+        violations.push('Mutation PR deadline exceeded');
+        break;
+      }
+      if (!files.some(file => file.sampled < file.total && file.viable < budget.fileCount && file.elapsedMs < budget.fileMs)) break;
+      rmSync(join(scratch, 'repo'), {recursive: true, force: true});
+      writeFileSync(join(scratch, 'resume.json'), JSON.stringify(state));
     }
+    const {mergeBase, total, files, results, violations} = state;
     const reasons = new Map(state.reasons);
     const justified = [];
     let survivors = 0;
@@ -79,11 +112,20 @@ export async function mutate(root: string, base: string, budget: Budget = limits
         survivors++;
         if (reason) justified.push({key, reason});
         else violations.push(`Survived: ${key}`);
-      } else if (reason && (status === 'killed' || status === 'unviable')) violations.push(`${policy}: unused equivalent ${key}`);
-      if (status === 'survived' || status === 'killed' || status === 'unviable') reasons.delete(key);
+        reasons.delete(key);
+      } else if (status === 'killed' || status === 'unviable') {
+        if (reason) violations.push(`${policy}: unused equivalent ${key}`);
+        reasons.delete(key);
+      } else violations.push(`${status}: ${key}`);
+    }
+    for (const key of reasons.keys()) violations.push(`${policy}: unverified equivalent ${key}`);
+    for (const file of files) {
+      if (file.sampled && !file.viable) violations.push(`No exercised mutations for ${file.file}`);
     }
     const viable = files.reduce((sum, file) => sum + file.viable, 0);
-    return {ok: !violations.length, base, mergeBase, total, sampled: results.length, viable, survivors, justified,
+    if (total && !viable) violations.push('No mutation evidence');
+    const status = violations.length ? 'failed' : total ? 'passed' : 'no mutable changed lines';
+    return {ok: !violations.length, status, base, mergeBase, total, sampled: results.length, viable, survivors, justified,
       evidence: viable ? 'exercised' : 'none', timeout, unsampled: total - results.length, pendingEquivalents: [...reasons.keys()],
       files, results, violations, budget, durationMs: Date.now() - started};
   } finally {

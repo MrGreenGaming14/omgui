@@ -1,5 +1,5 @@
 import {execFileSync, spawnSync} from 'node:child_process';
-import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {discover, select} from '../verification/catalog.ts';
@@ -40,14 +40,15 @@ function sandbox(root: string, work: string, paths: string[]) {
 }
 
 export function exercise(root: string, work: string, paths: string[], files: Map<string, Buffer>, mutants: Mutant[],
-    state: Progress, budget: Budget, deadline: number) {
+    state: Progress, budget: Budget, deadline: number, changedCount: number) {
   const suites = new Map<string, Suite>();
   const previous = timings(root);
-  const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target/mutation');
+  const target = join(work, 'target');
   const env: NodeJS.ProcessEnv = {...process.env, NODE_TEST_CONTEXT: undefined, CARGO_TARGET_DIR: target};
   const options = {cwd: work, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024} as const;
   let cargo: Workspace | undefined;
   let catalog: Catalog | undefined;
+  const cargoBuildError = /^error(?:\[E\d+\]|: (?:could not compile|linking with |failed to run custom build command))/m;
   function invoke(baseline: boolean, cmd: string, args: string[], cwd = work): Outcome {
     const {error, status, stdout, stderr} = spawnSync(cmd, args, {...options, cwd});
     if (error) throw error;
@@ -55,19 +56,23 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     if (cmd === process.execPath) {
       const rows = stdout.trim().split('\n').map(row => JSON.parse(row));
       if (rows.length !== args.length - 4) throw new Error('Incomplete desktop test results');
-      if (status === 1 && rows.some(row => row.tests?.failed > 0)) return 'killed';
+      if (status === 1 && rows.some(row => row.status === 'failed')) {
+        return rows.some(row => row.status === 'failed' && row.message !== 'No test cases ran' &&
+          !/\b(?:SyntaxError|TransformError)\b/.test(row.output)) ? 'killed' : 'unviable';
+      }
       if (status === 0) return rows.some(row => row.tests?.passed > 0) ? 'survived' : 'skipped';
     } else if (cmd === 'python3' && status === 0) {
       const result = stdout.trim();
       if (result === 'killed' || result === 'survived' || result === 'unviable' || result === 'unexercised' || result === 'skipped') return result;
     } else if (cmd === 'cargo') {
-      if (status && /^error\[E\d+\]/m.test(stderr)) return 'unviable';
+      if (status && cargoBuildError.test(stderr)) return 'unviable';
       if (args[0] === 'nextest') {
         const tests = stdout.split('\n').filter(row => row.startsWith('{')).map(row => JSON.parse(row)).filter(row => row.type === 'test');
         if (status && tests.some(row => row.event === 'failed')) return 'killed';
         if (status === 0) return tests.some(row => row.event === 'ok') ? 'survived' : 'unexercised';
       } else {
-        if (status && /^test result: FAILED\..* [1-9]\d* failed;/m.test(stdout)) return 'killed';
+        if (status && (/^test result: FAILED\..* [1-9]\d* failed;/m.test(stdout) ||
+            /^error: (?:test|doctest) failed\b/m.test(stderr))) return 'killed';
         if (status === 0) return /^test result: ok\. [1-9]\d* passed;/m.test(stdout) ? 'survived' : 'unexercised';
       }
     }
@@ -97,6 +102,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         const archived = archive && JSON.parse(readFileSync(join(archive, 'plan.json'), 'utf8'));
         const reuse = archived && JSON.stringify(archived.packages) === JSON.stringify(job.packages);
         const packages = checks.flatMap(name => ['-p', name]);
+        if (cargo.packages.has('omgui-ci-features') && !checks.includes('omgui-ci-features')) packages.push('-p', 'omgui-ci-features');
         return {checks, costMs: 0, run(baseline) {
           delete env.OMGUI_NETD;
           delete env.OMGUI_SANDBOX_STUB;
@@ -111,7 +117,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
               const build = spawnSync('cargo', ['build', '--locked', ...profile, '-p', stub], options);
               if (build.error) throw build.error;
               if (build.status !== 0) {
-                if (!baseline && /^error\[E\d+\]/m.test(build.stderr)) return 'unviable';
+                if (!baseline && cargoBuildError.test(build.stderr)) return 'unviable';
                 throw new Error(`Stub build failed: ${build.stderr.slice(-4000)}`);
               }
               copyFileSync(join(target, profile.length ? 'ci' : 'debug', stub + exe), env.OMGUI_SANDBOX_STUB);
@@ -121,7 +127,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
             if (baseline) return 'survived';
             env.NEXTEST_EXPERIMENTAL_LIBTEST_JSON = '1';
             return invoke(false, 'cargo', ['nextest', 'run', '--locked', '--cargo-profile', 'ci', '--no-tests', 'warn', '--message-format', 'libtest-json-plus',
-              ...packages, ...checks.includes('omgui-ci-features') ? [] : ['-p', 'omgui-ci-features']]);
+              ...packages]);
           }
           return invoke(baseline, 'cargo', ['test', '--locked', ...profile, ...packages]);
         }};
@@ -129,24 +135,34 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       default: throw new Error(`No mutation suite for ${file}`);
     }
   }
-  const reports = new Map<string, FileReport>();
-  const measured = new Map<string, {cost: number; outcome: Outcome}>();
-  for (const file of files.keys()) reports.set(file, {file, checks: [], total: 0, sampled: 0, viable: 0, costMs: 0, elapsedMs: 0});
-  for (const mutant of mutants) reports.get(mutant.file)!.total++;
-  state.files = [...reports.values()];
+  const reports = new Map(state.files.map(report => [report.file, report]));
+  const measured = new Map<string, Outcome>();
+  if (!reports.size) {
+    for (const file of files.keys()) reports.set(file, {file, checks: [], total: 0, sampled: 0, viable: 0, costMs: 0, elapsedMs: 0});
+    for (const mutant of mutants) reports.get(mutant.file)!.total++;
+    state.files = [...reports.values()];
+  }
   process.send!(state);
   if (!mutants.length) return;
   sandbox(root, work, paths);
-  const order = mutants.map(mutant => ({mutant, rank: hash(mutant.key)})).sort((a, b) => a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0);
-  let reserved = 0;
+  const completed = new Set(state.results.map(row => row.key));
+  const exhausted = new Set(state.results.filter(row => row.status === 'timeout').map(row => row.file));
+  const order = mutants.map((mutant, index) => ({mutant, rank: (index < changedCount ? '0' : '1') + hash(mutant.key)}))
+    .filter(({mutant}) => !completed.has(mutant.key) && !exhausted.has(mutant.file))
+    .sort((a, b) => a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0);
+  if (process.env.CARGO_TARGET_DIR && order.some(({mutant}) => language(mutant.file) === 'rust')) {
+    const cache = resolve(root, process.env.CARGO_TARGET_DIR, 'ci');
+    if (existsSync(cache)) cpSync(cache, join(target, 'ci'), {recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE});
+  }
+  let viable = state.files.reduce((sum, report) => sum + report.viable, 0);
   for (const {mutant} of order) {
-    if (state.results.length >= budget.prCount) break;
+    if (viable >= budget.prCount) break;
     const {file, start, end, replacement, key, line} = mutant;
     const report = reports.get(file)!;
     const since = Date.now();
     const until = Math.min(deadline, since + budget.fileMs - report.elapsedMs);
-    if (report.sampled >= budget.fileCount || reserved + report.costMs > budget.prMs || (report.sampled + 1) * report.costMs > budget.fileMs ||
-        since + Math.max(report.costMs, 1) >= until) continue;
+    if (report.viable >= budget.fileCount || (report.viable + 1) * report.costMs > budget.fileMs ||
+        since + report.costMs >= until) continue;
     const attempt = {file, key, line};
     state.active = {attempt, since, deadline: until};
     process.send!(state);
@@ -157,25 +173,20 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       report.checks = suite.checks;
     }
     const id = JSON.stringify([language(file), language(file) === 'go' ? file : '', ...suite.checks]);
-    let baseline = measured.get(id);
-    if (!baseline) {
-      const before = Date.now();
-      const outcome = suite.checks.length ? suite.run(true) : 'unexercised';
-      if (outcome === 'killed' || outcome === 'unviable') throw new Error(`Unmodified tests failed for ${file}: ${outcome}`);
-      baseline = {cost: Date.now() - before, outcome};
-      measured.set(id, baseline);
+    let status = measured.get(id);
+    if (!status) {
+      status = suite.checks.length ? suite.run(true) : 'unexercised';
+      if (status === 'killed' || status === 'unviable') throw new Error(`Unmodified tests failed for ${file}: ${status}`);
+      measured.set(id, status);
     }
-    report.costMs = Math.max(1, suite.costMs || baseline.cost);
-    let status: Outcome = baseline.outcome;
     if (status === 'survived') {
-      if (reserved + report.costMs > budget.prMs || Date.now() + report.costMs >= until) status = 'skipped';
-      else {
-        const source = files.get(file)!;
-        const path = join(work, file);
-        writeFileSync(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
-        status = suite.run(false);
-        writeFileSync(path, source);
-      }
+      const source = files.get(file)!;
+      const path = join(work, file);
+      const before = Date.now();
+      writeFileSync(path, Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]));
+      status = suite.run(false);
+      writeFileSync(path, source);
+      report.costMs = Math.max(report.costMs, suite.costMs, Date.now() - before);
     }
     const durationMs = Date.now() - since;
     state.results.push({...attempt, status, durationMs});
@@ -183,8 +194,8 @@ export function exercise(root: string, work: string, paths: string[], files: Map
     report.sampled++;
     if (status === 'survived' || status === 'killed') {
       report.viable++;
-      reserved += Math.max(durationMs, report.costMs);
-    } else reserved += durationMs;
+      viable++;
+    }
     state.active = undefined;
     process.send!(state);
   }
