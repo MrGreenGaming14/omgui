@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {certificate, certify, schedule} from '../verification/certificate.ts';
 import {inventory} from '../verification/inventory.ts';
 import {analyze} from '../verification/plan.ts';
-import {repository} from '../verification/repository.ts';
+import {check, repository} from '../verification/repository.ts';
 import {policy} from './discover.ts';
 import {mutate} from './index.ts';
 
@@ -97,7 +97,7 @@ test('expensive checks reduce the sample and unverified reasons fail', async t =
   const limited = await mutate(root, base, {...a.budget, fileCount: 1});
   assert.deepEqual(limited.pendingEquivalents, [late]);
   assert.ok(limited.violations.includes(`${policy}: unverified equivalent ${late}`));
-  writeFileSync(join(root, unit), weak.replace('test(', 'test.skip('));
+  rmSync(join(root, unit));
   const untested = await mutate(root, base);
   assert.equal(untested.ok, false);
   assert.ok(untested.pendingEquivalents.includes(late));
@@ -152,16 +152,24 @@ test('renames and generated inputs never mutate unchanged lines', async t => {
   assert.deepEqual(report.results.map(result => [result.file, result.line]), [[old, 2]]);
 });
 
-test('all skipped checks are not survivors and a stuck baseline is bounded', async t => {
-  const {root, base, commit} = repository(t, {[unit]: weak.replace('test(', 'test.skip(')});
+test('a skipped baseline fails and a mutant causing a skip is not a kill', async t => {
+  const {root, base, commit} = repository(t, {[unit]: weak.replace('test(', 'test.skip('), [input]: source.replace('a > b', 'a < b')});
   commit({[input]: source});
   symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
+  await assert.rejects(mutate(root, base), /Unmodified tests failed:.*\n.*skipped or marked todo/);
+  writeFileSync(join(root, unit), weak.replace('() => assert', '{skip: greater(2, 2)}, () => assert'));
   const skipped = await mutate(root, base);
-  assert.equal(skipped.evidence, 'none');
   assert.equal(skipped.ok, false);
+  assert.equal(skipped.viable, 0);
   assert.equal(skipped.results[0].status, 'skipped');
-  writeFileSync(join(root, unit), weak.replace('assert.equal(greater(3, 2), true)', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)'));
-  const bounded = await mutate(root, base, {...skipped.budget, prMs: 5000, fileMs: 900});
+});
+
+test('a stuck baseline is bounded', async t => {
+  const stuck = weak.replace('assert.equal(greater(3, 2), true)', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)');
+  const {root, base, commit} = repository(t, {[unit]: stuck});
+  commit({[input]: source});
+  symlinkSync(modules, join(root, 'desktop/node_modules'), 'junction');
+  const bounded = await mutate(root, base, {prCount: 1, fileCount: 1, prMs: 5000, fileMs: 900});
   assert.equal(bounded.timeout, true);
   assert.equal(bounded.ok, false);
   assert.equal(bounded.evidence, 'none');
@@ -198,7 +206,7 @@ test('flag', () => ${body});`);
   assert.equal(report.viable, 1);
 });
 
-test('Go build failures and inapplicable sources are not survivors', {skip: spawnSync('go', ['version']).error ? 'Go required' : false}, async t => {
+test('Go build failures and inapplicable sources are not survivors', async t => {
   const {root, base, commit} = repository(t, {
     'netd/go.mod': 'module example.test/netd\n\ngo 1.23\n',
     'netd/example_test.go': 'package example\nimport "testing"\nfunc TestText(t *testing.T) { if Text() != "ab" { t.Fatal() } }',
@@ -211,9 +219,7 @@ test('Go build failures and inapplicable sources are not survivors', {skip: spaw
   assert.equal(report.ok, false);
 });
 
-test('a changed helper is rebuilt before the planned consumer runs', {
-  skip: spawnSync('cargo', ['mutants', '--version']).status === 0 ? false : 'cargo-mutants required',
-}, async t => {
+test('a changed helper is rebuilt before the planned consumer runs', async t => {
   const file = 'crates/omgui-sandbox-stub/src/main.rs';
   const code = `fn main() {
     let n = 2;
@@ -241,9 +247,7 @@ test('a changed helper is rebuilt before the planned consumer runs', {
   assert.ok(report.results.every(row => row.status === 'killed'));
 });
 
-test('cargo test classifies a lint failure and an abort without touching the workspace target', {
-  skip: spawnSync('cargo', ['mutants', '--version']).status === 0 ? false : 'cargo-mutants required',
-}, async t => {
+test('cargo test classifies a lint failure and an abort without touching the workspace target', async t => {
   const file = 'crates/consumer/src/lib.rs';
   const {root, base, commit} = repository(t, {
     'Cargo.toml': '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n',
@@ -272,7 +276,9 @@ pub fn equal(n: u8) -> bool { n == 1 }
 test('only product and equivalent changes require independent execution evidence', t => {
   const {root, base, commit} = repository(t, {[input]: source, [policy]: '[]'});
   const tests = commit({[unit]: weak});
-  assert.equal(certify(root, base).obligations.some(o => o.job === 'mutation'), false);
+  const testsOnly = certify(root, base);
+  assert.ok(!testsOnly.obligations.some(o => o.job === 'mutation'));
+  assert.ok(!testsOnly.marked.includes('job:mutation'));
   const change = commit({[input]: source.replace('a > b', 'a < b')});
   const cert = certify(root, tests);
   const obligation = cert.obligations.find(o => o.job === 'mutation')!;
@@ -280,11 +286,63 @@ test('only product and equivalent changes require independent execution evidence
   assert.equal(obligation.ran, false);
   assert.ok(cert.marked.includes(obligation.node));
   assert.deepEqual(obligation.expected, ['mutation-report']);
+  const omitted = analyze(root, tests, 'HEAD', {name: 'pull_request', ref: ''});
+  omitted.plan.mutation = [];
+  const missing = certificate(inventory(root), omitted, schedule(omitted.plan));
+  assert.ok(missing.marked.includes('job:mutation'));
+  assert.equal(missing.obligations.find(o => o.job === 'mutation')?.selected, false);
   commit({[policy]: '[ ]'});
-  assert.ok(certify(root, change).obligations.some(o => o.job === 'mutation'));
+  const policyOnly = certify(root, change);
+  assert.ok(policyOnly.obligations.some(o => o.job === 'mutation' && o.selected));
+  assert.ok(policyOnly.marked.includes('job:mutation'));
   const analysis = analyze(root, change, 'HEAD', {name: 'merge_group', ref: '', mutationBase: tests});
   assert.ok(analysis.plan.mutation.includes(input));
   const scheduled = schedule(analysis.plan);
+  const reused = certificate(inventory(root), analysis, scheduled);
+  assert.ok(reused.edges.some(([from, to]) => from === `mutation-input:${input}` && to === 'job:mutation'));
+  assert.ok(reused.changed.includes(`mutation-input:${input}`));
   scheduled.outputs.mutation_key = '';
   assert.throws(() => certificate(inventory(root), analysis, scheduled), /Not wired: linux mutation/);
+});
+
+test('a reused ancestor still requires mutation even when the remaining diff is tests only', t => {
+  const {root, base, commit} = repository(t, {[input]: source, [unit]: weak});
+  const ancestor = commit({[input]: source.replace('a > b', 'a < b')});
+  commit({[unit]: strong});
+  const analysis = analyze(root, ancestor, 'HEAD', {name: 'pull_request', ref: '', mutationBase: base});
+  const raw = inventory(root);
+  const cert = certificate(raw, analysis, schedule(analysis.plan));
+  assert.ok(cert.marked.includes('job:mutation'));
+  assert.ok(!cert.marked.includes('job:bundle'));
+  check(root, cert);
+  analysis.plan.mutation = [];
+  check(root, certificate(raw, analysis, schedule(analysis.plan)), /Not selected: linux mutation/);
+});
+
+test('CI requires the original mutation base and provisions tools for changed waiver entries', t => {
+  const {root, base, commit} = repository(t, {[policy]: '[]'});
+  const entries = ['netd/example.go', 'crates/example/src/lib.rs'].map(path => ({
+    key: `${path}:${'b'.repeat(64)}:45:0:12:==→!=`, reason: 'Operands differ',
+  }));
+  commit({[policy]: JSON.stringify(entries)});
+  const output = join(root, 'outputs');
+  const env = {
+    GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge', MUTATION_BASE: '',
+    GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(root, 'summary'), RUNNER_TEMP: root,
+  };
+  const previous = new Map(Object.keys(env).map(name => [name, process.env[name]]));
+  t.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  Object.assign(process.env, env);
+  assert.throws(() => certify(root, base, true), /Missing MUTATION_BASE/);
+  process.env.MUTATION_BASE = base;
+  writeFileSync(join(root, 'ci-receipts.json'), '[]');
+  certify(root, base, true);
+  const outputs = readFileSync(output, 'utf8');
+  assert.match(outputs, /^mutation_go=true$/m);
+  assert.match(outputs, /^mutation_rust=true$/m);
 });

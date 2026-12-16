@@ -8,6 +8,7 @@ import {cargoWorkspace} from '../verification/discovery-cargo.ts';
 import type {Workspace} from '../verification/discovery-cargo.ts';
 import {optimize} from '../verification/optimize.ts';
 import {selectRust} from '../verification/plan.ts';
+import {python} from '../verification/platforms.ts';
 import {timings} from '../verification/result-state.ts';
 import {hash, language} from './discover.ts';
 import type {Mutant} from './discover.ts';
@@ -57,11 +58,12 @@ export function exercise(root: string, work: string, paths: string[], files: Map
       const rows = stdout.trim().split('\n').map(row => JSON.parse(row));
       if (rows.length !== args.length - 4) throw new Error('Incomplete desktop test results');
       if (status === 1 && rows.some(row => row.status === 'failed')) {
+        if (rows.some(row => row.message === 'Test cases or suites were skipped or marked todo')) return 'skipped';
         return rows.some(row => row.status === 'failed' && row.message !== 'No test cases ran' &&
           !/\b(?:SyntaxError|TransformError)\b/.test(row.output)) ? 'killed' : 'unviable';
       }
       if (status === 0) return rows.some(row => row.tests?.passed > 0) ? 'survived' : 'skipped';
-    } else if (cmd === 'python3' && status === 0) {
+    } else if (cmd === python && status === 0) {
       const result = stdout.trim();
       if (result === 'killed' || result === 'survived' || result === 'unviable' || result === 'unexercised' || result === 'skipped') return result;
     } else if (cmd === 'cargo') {
@@ -88,7 +90,7 @@ export function exercise(root: string, work: string, paths: string[], files: Map
         return {checks, costMs: cost.unknownChecks ? 0 : cost.estimatedWorkMs,
           run: baseline => invoke(baseline, process.execPath, ['--experimental-strip-types', runner, 'unit', 'quiet', ...checks], join(work, 'desktop'))};
       }
-      case 'go': return {checks: ['netd'], costMs: 0, run: baseline => invoke(baseline, 'python3', [daemon, 'mutation', file])};
+      case 'go': return {checks: ['netd'], costMs: 0, run: baseline => invoke(baseline, python, [daemon, 'mutation', file])};
       case 'rust': {
         cargo ??= cargoWorkspace(root, paths);
         const job = selectRust(cargo, [file], false, []);

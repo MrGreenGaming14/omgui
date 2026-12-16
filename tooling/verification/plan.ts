@@ -43,7 +43,10 @@ export interface Analysis {
   plan: Plan;
   paths: string[];
   catalog: Catalog;
-  mutable: boolean;
+  root: string;
+  base: string;
+  commit: string;
+  event: Event;
 }
 
 type Event = {name: string; ref: string; mutationBase?: string};
@@ -131,6 +134,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
   const files = tree(root, commit);
   const reasons: string[] = [];
   let paths: string[] = [];
+  let resolvedBase = '';
   if (!base || /^0+$/.test(base)) {
     reasons.push('No base revision');
   } else {
@@ -138,6 +142,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
       const from = revision(root, base);
       paths = git(root, 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', from, commit, '--')
         .split('\0').filter(Boolean);
+      resolvedBase = from;
     } catch {
       reasons.push('Diff unavailable');
     }
@@ -195,13 +200,12 @@ export function analyze(root: string, base: string, head: string, event: Event):
       jobs[job] = {key: hash.digest('hex')};
     }
 
-    const mutationBase = event.mutationBase || base;
     const mutation: string[] = [];
-    if (mutationBase && (event.name === 'pull_request' || event.name === 'merge_group')) {
-      const inputs = mutationBase === base ? paths : git(root, 'diff', '--name-only', '--no-renames', '-z',
-        `${revision(root, mutationBase)}...${commit}`, '--').split('\0');
+    if ((event.mutationBase ?? resolvedBase) && (event.name === 'pull_request' || event.name === 'merge_group')) {
+      const from = event.mutationBase ? revision(root, event.mutationBase) : resolvedBase;
+      const inputs = git(root, 'diff', '--name-only', '--no-renames', '-z', `${from}...${commit}`, '--').split('\0');
       for (const input of inputs) if (language(input) || input === policy) mutation.push(input);
-      if (mutation.length) key('mutation', revision(root, mutationBase), () => true);
+      if (mutation.length) key('mutation', from, () => true);
     }
     if (lint) key('lint', lint, () => true);
     if (theme) key('theme', theme, path => themeInput.test(path));
@@ -256,7 +260,7 @@ export function analyze(root: string, base: string, head: string, event: Event):
     }
     if (!reasons.length) reasons.push(paths.length ? `${paths.length} changed paths` : 'No changed paths');
     const plan: Plan = {full, reasons, lint, theme, mutation, go, rust, desktop, jobs};
-    return {plan, paths, catalog, mutable: event.name === 'pull_request' || event.name === 'merge_group'};
+    return {plan, paths, catalog, root, base: resolvedBase, commit, event};
   } finally {
     rmSync(temp, {recursive: true, force: true});
   }

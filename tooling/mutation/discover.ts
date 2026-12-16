@@ -151,8 +151,9 @@ export function candidates(root: string, base: string, paths: Map<string, string
     const offsets = new Map<string, number[]>();
     for (const edit of edits) {
       const {file, span, genre, replacement} = edit;
-      const source = files.get(file);
-      if (!source) continue;
+      const found = files.get(file);
+      if (!found) continue;
+      const source: Buffer = found;
       const changed = lines.get(file);
       let line = span.start.line;
       if (changed) {

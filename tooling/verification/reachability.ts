@@ -1,9 +1,8 @@
 import {posix} from 'node:path';
-import {language, policy} from '../mutation/discover.ts';
 import type {Catalog} from './catalog.ts';
 import type {Inventory} from './inventory.ts';
 
-export function reachability(raw: Inventory, paths: string[], catalog: Catalog, mutable = false) {
+export function reachability(raw: Inventory, paths: string[], catalog: Catalog, mutationInputs: string[]) {
   const graph = new Map<string, Set<string>>();
   function edge(input: string, node: string) {
     const next = graph.get(input);
@@ -12,6 +11,7 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog, 
   }
   const {rust} = raw;
   const changes = new Set(paths);
+  for (const input of mutationInputs) edge(input, 'job:mutation');
   const dirs = new Set<string>();
   for (const path of paths) {
     for (let dir = posix.dirname(path); dir !== '.' && !dirs.has(dir); dir = posix.dirname(dir)) dirs.add(dir);
@@ -47,7 +47,6 @@ export function reachability(raw: Inventory, paths: string[], catalog: Catalog, 
       edge(path, 'job:theme');
     }
     if (path.startsWith('crates/omgui-theme/')) edge(path, 'job:theme');
-    if (mutable && (language(path) || path === policy)) edge(path, 'job:mutation');
     if (/^netd\/|\.go$|(?:^|\/)go\.(mod|sum)$/.test(path)) edge(path, 'job:go');
     if (/\.(?:[cm]?ts|tsx)$/.test(path)) edge(path, 'job:typecheck');
     if (/^desktop\/tsconfig[^/]*\.json$/.test(path)) {

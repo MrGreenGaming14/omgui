@@ -1,8 +1,9 @@
 import {execFileSync} from 'node:child_process';
 import {appendFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {language} from '../mutation/discover.ts';
+import {language, policy} from '../mutation/discover.ts';
 import type {Check} from './catalog.ts';
+import {git} from './discovery-git.ts';
 import {inventory} from './inventory.ts';
 import type {Inventory} from './inventory.ts';
 import {analyze, summary} from './plan.ts';
@@ -42,8 +43,19 @@ export function schedule(plan: Plan, ci = false): Schedule {
   return JSON.parse(execFileSync(python, [script, ci ? 'schedule' : 'preview'], {input: JSON.stringify(plan), encoding: 'utf8'}));
 }
 
-export function certificate(raw: Inventory, {plan, paths, catalog, mutable}: Analysis, {outputs, reused}: Schedule) {
-  const graph = reachability(raw, paths, catalog, mutable);
+export function certificate(raw: Inventory, {plan, paths, catalog, root, base, commit, event}: Analysis, {outputs, reused}: Schedule) {
+  const mutationPaths: string[] = [];
+  const ref = event.mutationBase ?? base;
+  if (ref && (event.name === 'pull_request' || event.name === 'merge_group')) {
+    const from = git(root, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim();
+    const diff = git(root, 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', `${from}...${commit}`, '--');
+    for (const path of diff.split('\0')) if (language(path) || path === policy) mutationPaths.push(path);
+  }
+  const marked = new Set(paths);
+  const mutationInputs = mutationPaths.map(path => marked.has(path) ? path : `mutation-input:${path}`);
+  for (const input of mutationInputs) marked.add(input);
+  const changed = [...marked];
+  const graph = reachability(raw, paths, catalog, mutationInputs);
   const obligations: Obligation[] = [];
   const claims = new Map<string, string>();
   const jobs = new Map<string, string>();
@@ -56,8 +68,9 @@ export function certificate(raw: Inventory, {plan, paths, catalog, mutable}: Ana
     if (!jobs.has(id)) jobs.set(id, instance);
     return instance;
   }
-  if (mutable) {
-    const selected = plan.mutation.length > 0;
+  if (mutationPaths.length || plan.mutation.length) {
+    const planned = new Set(plan.mutation);
+    const selected = planned.size > 0 && mutationPaths.every(path => planned.has(path));
     obligation('mutation', 'job:mutation', 'linux', 'mutation', selected, selected ? outputs.mutation_key : '', ['mutation-report']);
   }
   const lint = [...raw.items].filter(path => /^tooling\/.+\.test\.ts$|^\.github\/ci\/test[_A-Za-z0-9]*\.py$/.test(path) || path === '.github/ci/test-release-attempt.sh');
@@ -127,26 +140,32 @@ export function certificate(raw: Inventory, {plan, paths, catalog, mutable}: Ana
   ];
   const items = [...raw.items].map(path => ({path, claim: raw.invalid.has(path) ? '' : claims.get(path) ?? ''}));
   for (const {path} of excuses) items.push({path, claim: ''});
-  graph.set('job:global', new Set(obligations.map(o => o.node)));
-  const marked = new Set(paths);
+  graph.set('job:global', new Set(obligations.filter(o => o.node !== 'job:mutation').map(o => o.node)));
   for (const input of marked) for (const node of graph.get(input) ?? []) marked.add(node);
   const edges: [string, string][] = [];
   for (const [input, consumers] of graph) for (const file of consumers) edges.push([input, file]);
-  return {full: plan.full, changed: paths, edges, marked: [...marked], inventory: items, excuses, obligations};
+  return {full: plan.full, changed, edges, marked: [...marked], inventory: items, excuses, obligations};
 }
 
 export function certify(root: string, base: string, ci = false) {
+  const event = ci ? {name: process.env.GITHUB_EVENT_NAME!, ref: process.env.GITHUB_REF!, mutationBase: process.env.MUTATION_BASE}
+    : {name: 'pull_request', ref: ''};
+  if (ci && (event.name === 'pull_request' || event.name === 'merge_group') && !event.mutationBase) throw new Error('Missing MUTATION_BASE');
   const raw = inventory(root);
-  const analysis = analyze(root, base, 'HEAD', ci
-    ? {name: process.env.GITHUB_EVENT_NAME!, ref: process.env.GITHUB_REF!, mutationBase: process.env.MUTATION_BASE}
-    : {name: 'pull_request', ref: ''});
+  const analysis = analyze(root, base, 'HEAD', event);
   const cert = certificate(raw, analysis, schedule(analysis.plan, ci));
   if (ci) {
     const helper = analysis.paths.some(path => path.startsWith('tooling/mutation/'));
     const backend = analysis.plan.mutation.some(path => language(path) === 'rust') ? analysis.plan.jobs[`rust:${runners.linux}`]?.key : '';
     appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_helper=${helper}\nmutation_backend=${backend ?? ''}\n`);
-    for (const kind of ['go', 'rust']) {
-      appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_${kind}=${analysis.plan.mutation.some(path => language(path) === kind)}\n`);
+    const languages = new Set(analysis.plan.mutation.map(language));
+    if (analysis.plan.mutation.includes(policy) && git(root, 'ls-tree', 'HEAD', '--', policy)) {
+      for (const {key} of JSON.parse(git(root, 'show', `HEAD:${policy}`))) {
+        languages.add(language(key.split(/:[0-9a-f]{64}:/, 1)[0]));
+      }
+    }
+    for (const kind of ['go', 'rust'] as const) {
+      appendFileSync(process.env.GITHUB_OUTPUT!, `mutation_${kind}=${languages.has(kind)}\n`);
     }
     const report = [summary(analysis.plan), `### Manual: ${raw.rust.manual.length + raw.manual.length}; unsupported: ${raw.rust.unsupported.length}`];
     for (const {path, reason} of cert.excuses) report.push(`- ${reason}: ${path}`.replace(/[\r\n]/g, ' '));
