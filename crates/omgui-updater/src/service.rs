@@ -49,6 +49,16 @@ impl UpdaterConfig {
     }
 }
 
+const LEGACY_APP_REPOSITORY: &str = "MrGreenGaming14/omp-gui";
+const CURRENT_APP_REPOSITORY: &str = "MrGreenGaming14/omgui";
+const LEGACY_APP_MAX_VERSION: &str = "0.1.1-nightly.778";
+
+pub(crate) fn attesters_for(p: &Product, version: &Version) -> Vec<Attester> {
+    let legacy = Attester::github_workflow(LEGACY_APP_REPOSITORY, "nightly.yml", "refs/heads/main");
+    let migration = Version::parse(LEGACY_APP_MAX_VERSION).ok().is_some_and(|cutoff| *version <= cutoff);
+    p.attesters.iter().filter(|a| **a != legacy || migration).cloned().collect()
+}
+
 pub fn default_products(app_version: Version) -> Vec<Product> {
     use ProductKind::{App, Harness, Omp};
     let catalog = [
@@ -86,8 +96,8 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         let platformed = |s: &str| s.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX);
         let attesters = match kind {
             App => vec![
-                Attester::github_workflow("MrGreenGaming14/omgui", "nightly.yml", "refs/heads/main"),
-                Attester::github_workflow("MrGreenGaming14/omp-gui", "nightly.yml", "refs/heads/main"),
+                Attester::github_workflow(CURRENT_APP_REPOSITORY, "nightly.yml", "refs/heads/main"),
+                Attester::github_workflow(LEGACY_APP_REPOSITORY, "nightly.yml", "refs/heads/main"),
             ],
             _ => Vec::new(),
         };
@@ -338,14 +348,15 @@ impl Updater {
         let result = async {
             let p = self.product(id)?;
             let release = self.offered(p).await?.ok_or_else(|| nothing_offered(id))?;
-            let trust = if let Some(expected) = electron {
+            let attesters = if let Some(expected) = electron {
                 if release.version != *expected {
                     return Err(nothing_offered(id));
                 }
-                Some((self.0.config.trusted_keys.as_slice(), p.attesters.as_slice()))
+                Some(attesters_for(p, &release.version))
             } else {
                 None
             };
+            let trust = attesters.as_ref().map(|attesters| (self.0.config.trusted_keys.as_slice(), attesters.as_slice()));
             let staged = stage::stage(&self.0.client, &self.0.config.root, &release, trust).await?;
             if p.kind == ProductKind::App && electron.is_none() {
                 self.verify_staged(id, staged).await;
@@ -364,8 +375,12 @@ impl Updater {
     async fn verify_staged(&self, id: &str, staged: Staged) -> SignatureStatus {
         let version = staged.manifest.version.clone();
         let keys = self.0.config.trusted_keys.clone();
-        let attesters = self.product(id).map(|p| p.attesters.clone()).unwrap_or_default();
-        let status = if keys.is_empty() && attesters.is_empty() {
+        let product = match self.product(id) {
+            Ok(product) => product,
+            Err(error) => return SignatureStatus::Rejected(error.to_string()),
+        };
+        let attesters = attesters_for(product, &version);
+        let status = if keys.is_empty() && product.attesters.is_empty() {
             SignatureStatus::NothingTrusted
         } else {
             match tokio::task::spawn_blocking(move || stage::verify_proof(&staged, &keys, &attesters)).await.unwrap_or_else(|e| Err(e.into())) {
@@ -538,7 +553,7 @@ impl Updater {
                 if target != expected {
                     return fail(Errc::Conflict, format!("{expected} is no longer the previous desktop build; {target} is"));
                 }
-                let exe = updater.verified_restored(&target)?;
+                let exe = updater.verified_electron(&target)?;
                 let restored = Active { current: target, previous: None, restored_from: Some(running) };
                 write_json_atomic(&updater.active_path(id), &restored)?;
                 updater.edit(|state| state.pending_swap.remove(id))?;
@@ -564,14 +579,6 @@ impl Updater {
         let product = self.product(crate::APP)?;
         self.verified(product, version)?;
         crate::electron::executable(&self.staged(crate::APP, version)?.payload(), version)
-    }
-
-    fn verified_restored(&self, version: &Version) -> Result<PathBuf> {
-        let product = self.product(crate::APP)?;
-        let staged = self.staged(crate::APP, version)?;
-        self.verified(product, version)?;
-        stage::verify_payload(&staged)?;
-        crate::electron::executable(&staged.payload(), version)
     }
 
     fn swap_locked(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
@@ -631,8 +638,10 @@ impl Updater {
         let staged = self.staged(&p.id, version)?;
         let keys = &self.0.config.trusted_keys;
         if !keys.is_empty() || !p.attesters.is_empty() || p.kind == ProductKind::App {
-            stage::verify_proof(&staged, keys, &p.attesters)?;
+            let attesters = attesters_for(p, &staged.manifest.version);
+            stage::verify_proof(&staged, keys, &attesters)?;
         }
+        stage::verify_payload(&staged)?;
         Ok(())
     }
 

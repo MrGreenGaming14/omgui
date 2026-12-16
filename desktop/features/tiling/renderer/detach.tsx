@@ -2,6 +2,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {attachTheme} from '../../theme/renderer/liveTheme';
+import {detachedDocumentCSP} from '../shared/detachedView';
 import type {Tile} from '../shared/layout';
 
 export interface DetachedWindow {
@@ -20,7 +21,7 @@ function prepareDocument(child: Document, title: string) {
   child.title = `${title} — Oh My GUI`;
   const policy = child.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
-  policy.content = "script-src 'none'";
+  policy.content = detachedDocumentCSP(document.location.href);
   child.head.append(policy);
   for (const source of document.head.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"][href]')) {
     const link = child.createElement('link');

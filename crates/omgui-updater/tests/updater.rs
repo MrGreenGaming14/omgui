@@ -327,6 +327,18 @@ async fn restore_rejects_a_modified_payload_proof_or_layout_without_switching() 
     restore_refused(updater, config, turns, "an extra payload file").await;
     std::fs::remove_file(&extra).unwrap();
 
+    let signature = staged.join("artifact").join("app-2.0.0.tar.gz.sig");
+    let saved_signature = std::fs::read(&signature).unwrap();
+    std::fs::remove_file(&signature).unwrap();
+    let error = updater.restore_electron_app(&v("2.0.0"), turns).await.unwrap_err();
+    assert_eq!(error.code, Errc::NotFound, "a missing proof: {error}");
+    assert_eq!(active_of(config).current, v("3.0.0"), "a missing proof keeps the active build");
+    std::fs::write(&signature, b"not a signature").unwrap();
+    let error = updater.restore_electron_app(&v("2.0.0"), turns).await.unwrap_err();
+    assert_eq!(error.code, Errc::PermissionDenied, "an altered proof: {error}");
+    assert_eq!(active_of(config).current, v("3.0.0"), "an altered proof keeps the active build");
+    std::fs::write(&signature, &saved_signature).unwrap();
+
     let archive = staged.join("artifact").join("app-2.0.0.tar.gz");
     let saved = std::fs::read(&archive).unwrap();
     let mut altered = saved.clone();
@@ -365,6 +377,116 @@ async fn an_interrupted_activation_keeps_the_last_usable_build() {
     assert_eq!(updater.rollback("app", &turns).await.unwrap(), SwapOutcome::Swapped { from: Some(v("3.0.0")), to: v("2.0.0") });
     let target = Updater::open(config.clone()).unwrap().electron_handoff().unwrap().expect("the recovered build launches");
     assert!(target.ends_with(Path::new(&format!("2.0.0/payload/omgui{}", std::env::consts::EXE_SUFFIX))));
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn activation_and_reuse_reject_a_modified_payload_or_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mut config = UpdaterConfig::new(dir.path().join("updates"), vec![electron_app(v("1.0.0"))]);
+    (config.github_api, config.trusted_keys) = (site.base.clone(), vec![key.verifying_key()]);
+    let updater = Updater::open(config.clone()).unwrap();
+    publish_electron(&site, &key, "2.0.0");
+    updater.check("app").await.unwrap();
+    updater.stage_electron_app(&v("2.0.0")).await.unwrap();
+    let staged = config.root.join("versions").join("app").join("2.0.0");
+    let payload = staged.join("payload");
+    let artifact = staged.join("artifact").join("app-2.0.0.tar.gz");
+    let signature = staged.join("artifact").join("app-2.0.0.tar.gz.sig");
+    let active = || omgui_util::fs::read_json::<omgui_updater::model::Active>(&config.root.join("versions/app/active.json")).unwrap();
+    let saved_artifact = std::fs::read(&artifact).unwrap();
+    let saved_signature = std::fs::read(&signature).unwrap();
+
+    let addon = payload.join("resources/app/native/omgui_app.node");
+    let saved_addon = std::fs::read(&addon).unwrap();
+    std::fs::write(&addon, b"tampered addon").unwrap();
+    assert_eq!(updater.stage_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "reuse rejects a rewritten addon");
+    assert_eq!(updater.install_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "activation rejects a rewritten addon");
+    assert!(active().is_none(), "a rejected activation does not switch");
+    std::fs::write(&addon, &saved_addon).unwrap();
+
+    let extra = payload.join("resources/app/dist/renderer/injected.js");
+    std::fs::write(&extra, b"void 0").unwrap();
+    assert_eq!(updater.stage_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "reuse rejects an extra payload file");
+    assert_eq!(updater.install_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "activation rejects an extra payload file");
+    std::fs::remove_file(&extra).unwrap();
+
+    let manifest = payload.join("resources/app/package.json");
+    let saved_manifest = std::fs::read(&manifest).unwrap();
+    std::fs::remove_file(&manifest).unwrap();
+    assert_eq!(updater.stage_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "reuse rejects a missing payload file");
+    assert_eq!(updater.install_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "activation rejects a missing payload file");
+    std::fs::write(&manifest, &saved_manifest).unwrap();
+
+    std::fs::remove_file(&signature).unwrap();
+    assert_eq!(updater.stage_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::NotFound, "reuse requires the proof");
+    assert_eq!(updater.install_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::NotFound, "activation requires the proof");
+    assert!(active().is_none());
+    std::fs::write(&signature, b"not a signature").unwrap();
+    assert_eq!(updater.stage_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::PermissionDenied, "reuse rejects an altered proof");
+    assert_eq!(updater.install_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::PermissionDenied, "activation rejects an altered proof");
+    std::fs::write(&signature, &saved_signature).unwrap();
+
+    let mut altered = saved_artifact.clone();
+    altered.push(0);
+    std::fs::write(&artifact, &altered).unwrap();
+    assert_eq!(updater.stage_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "reuse rejects an altered archive");
+    assert_eq!(updater.install_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::Corrupt, "activation rejects an altered archive");
+    assert!(active().is_none());
+    std::fs::write(&artifact, &saved_artifact).unwrap();
+
+    let exe = updater.install_electron_app(&v("2.0.0")).await.unwrap();
+    assert!(exe.is_file());
+    assert_eq!(active().unwrap().current, v("2.0.0"));
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn startup_handoff_rejects_a_modified_payload_or_proof_and_recovers_the_last_usable_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mut config = UpdaterConfig::new(dir.path().join("updates"), vec![electron_app(v("1.0.0"))]);
+    (config.github_api, config.trusted_keys) = (site.base.clone(), vec![key.verifying_key()]);
+    let updater = Updater::open(config.clone()).unwrap();
+    publish_electron(&site, &key, "2.0.0");
+    install_electron(&updater, "2.0.0").await;
+    config.products[0].installed = Installed::Running(v("2.0.0"));
+    let updater = Updater::open(config.clone()).unwrap();
+    publish_electron(&site, &key, "3.0.0");
+    install_electron(&updater, "3.0.0").await;
+    config.products[0].installed = Installed::Running(v("2.0.0"));
+    let updater = Updater::open(config.clone()).unwrap();
+    let exe = updater.electron_handoff().unwrap().expect("the newer build hands off");
+    assert!(exe.ends_with(Path::new(&format!("3.0.0/payload/omgui{}", std::env::consts::EXE_SUFFIX))));
+    let staged = config.root.join("versions").join("app").join("3.0.0");
+    let payload = staged.join("payload");
+    let signature = staged.join("artifact").join("app-3.0.0.tar.gz.sig");
+    let saved_signature = std::fs::read(&signature).unwrap();
+
+    std::fs::remove_file(&signature).unwrap();
+    assert_eq!(updater.electron_handoff().unwrap_err().code, Errc::NotFound, "handoff requires the proof");
+    std::fs::write(&signature, b"not a signature").unwrap();
+    assert_eq!(updater.electron_handoff().unwrap_err().code, Errc::PermissionDenied, "handoff rejects an altered proof");
+    std::fs::write(&signature, &saved_signature).unwrap();
+
+    let addon = payload.join("resources/app/native/omgui_app.node");
+    let saved_addon = std::fs::read(&addon).unwrap();
+    std::fs::write(&addon, b"tampered addon").unwrap();
+    assert_eq!(updater.electron_handoff().unwrap_err().code, Errc::Corrupt, "handoff rejects a rewritten payload");
+    assert_eq!(active_of(&config).current, v("3.0.0"), "a refused handoff leaves the pointer alone");
+    assert!(config.root.join("versions").join("app").join("2.0.0/payload/resources/app/package.json").is_file(), "the last usable build remains");
+
+    let turns = TurnGate::default();
+    assert_eq!(updater.rollback("app", &turns).await.unwrap(), SwapOutcome::Swapped { from: Some(v("3.0.0")), to: v("2.0.0") });
+    let mut recovered = config.clone();
+    recovered.products[0].installed = Installed::Running(v("1.0.0"));
+    let recovered = Updater::open(recovered).unwrap();
+    let target = recovered.electron_handoff().unwrap().expect("the recovered build launches");
+    assert!(target.ends_with(Path::new(&format!("2.0.0/payload/omgui{}", std::env::consts::EXE_SUFFIX))));
+    std::fs::write(&addon, &saved_addon).unwrap();
 }
 
 #[tokio::test]

@@ -1,5 +1,30 @@
 import {isAbsolute, relative, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {DETACHED_DOCUMENT_URL, isDetachedDocumentResourceType} from '../../features/tiling/shared/detachedView';
+
+export type RendererContentRole = 'main' | 'detached';
+
+export interface RendererContentRegistry {
+  classify(webContentsId: number, role: RendererContentRole): void;
+  release(webContentsId: number): void;
+  role(webContentsId: number | undefined): RendererContentRole | undefined;
+}
+
+export function createRendererContentRegistry(): RendererContentRegistry {
+  const roles = new Map<number, RendererContentRole>();
+  return {
+    classify(webContentsId, role) {
+      if (!Number.isSafeInteger(webContentsId) || webContentsId <= 0) throw new TypeError('Invalid web contents ID');
+      roles.set(webContentsId, role);
+    },
+    release(webContentsId) {
+      roles.delete(webContentsId);
+    },
+    role(webContentsId) {
+      return webContentsId === undefined ? undefined : roles.get(webContentsId);
+    },
+  };
+}
 
 function isRendererAsset(rawURL: string, rendererDir: string): boolean {
   try {
@@ -12,20 +37,53 @@ function isRendererAsset(rawURL: string, rendererDir: string): boolean {
   }
 }
 
+function isDevAsset(rawURL: string, devHost: string, protocol: 'http:' | 'ws:'): boolean {
+  try {
+    const url = new URL(rawURL);
+    return url.protocol === protocol && url.host === devHost && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function isOwnerlessWorker(rawURL: string, resourceType: string, expectedURL: string, devHost?: string): boolean {
+  if (resourceType !== 'script' && resourceType !== 'other') return false;
+  if (!devHost) return rawURL === new URL('composerGlow.worker.js', expectedURL).href;
+  const composer = `http://${devHost}/features/composer/renderer`;
+  return rawURL === `${composer}/composerGlow.worker.ts` || rawURL === `${composer}/glowPainter.ts`;
+}
+
+const MAIN_ASSET_TYPES: Readonly<Record<string, true>> = {
+  stylesheet: true, script: true, font: true, image: true, media: true, other: true,
+};
+const MAIN_DEV_TYPES: Readonly<Record<string, true>> = {...MAIN_ASSET_TYPES, xhr: true};
+
+function allowMainRequest(url: string, resourceType: string, expectedURL: string, rendererDir: string, devHost?: string): boolean {
+  if (resourceType === 'mainFrame') return url === expectedURL;
+  if (resourceType === 'subFrame') return false;
+  if (devHost) {
+    if (resourceType === 'webSocket') return isDevAsset(url, devHost, 'ws:');
+    if ((resourceType === 'image' || resourceType === 'font') && url.startsWith('data:')) return true;
+    return Object.hasOwn(MAIN_DEV_TYPES, resourceType) && isDevAsset(url, devHost, 'http:');
+  }
+  if ((resourceType === 'image' || resourceType === 'font') && url.startsWith('data:')) return true;
+  return Object.hasOwn(MAIN_ASSET_TYPES, resourceType) && isRendererAsset(url, rendererDir);
+}
+
+function allowDetachedRequest(url: string, resourceType: string, rendererDir: string, devHost?: string): boolean {
+  if (resourceType === 'mainFrame') return url === DETACHED_DOCUMENT_URL;
+  if (!isDetachedDocumentResourceType(resourceType)) return false;
+  if (url.startsWith('data:')) return resourceType === 'image' || resourceType === 'font';
+  return devHost ? isDevAsset(url, devHost, 'http:') : isRendererAsset(url, rendererDir);
+}
+
 type AssetRequest = Pick<Electron.OnBeforeRequestListenerDetails, 'url' | 'resourceType' | 'webContentsId'>;
 
 export function allowRendererRequest({url, resourceType, webContentsId}: AssetRequest,
-  mainId: number | undefined, expectedURL: string, rendererDir: string, devHost?: string) {
-  const main = webContentsId !== undefined && webContentsId === mainId;
-  if (resourceType === 'mainFrame') return url === expectedURL && (webContentsId === undefined || main);
-  if (resourceType === 'subFrame') return false;
-  if (!main && resourceType !== 'stylesheet' && resourceType !== 'font') {
-    if (webContentsId !== undefined || (resourceType !== 'script' && resourceType !== 'other')) return false;
-    if (!devHost) return url === new URL('composerGlow.worker.js', expectedURL).href;
-    const composer = `http://${devHost}/features/composer/renderer`;
-    return url === `${composer}/composerGlow.worker.ts` || url === `${composer}/glowPainter.ts`;
-  }
-  return devHost
-    ? url.startsWith(`http://${devHost}/`) || (resourceType === 'webSocket' && url.startsWith(`ws://${devHost}/`))
-    : isRendererAsset(url, rendererDir);
+  role: RendererContentRole | undefined, expectedURL: string, rendererDir: string, devHost?: string) {
+  if (role === 'main') return allowMainRequest(url, resourceType, expectedURL, rendererDir, devHost);
+  if (role === 'detached') return allowDetachedRequest(url, resourceType, rendererDir, devHost);
+  if (webContentsId !== undefined) return false;
+  if (resourceType === 'mainFrame') return url === expectedURL;
+  return isOwnerlessWorker(url, resourceType, expectedURL, devHost);
 }

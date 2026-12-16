@@ -36,3 +36,26 @@ fn a_newer_offer_replaces_a_hold_and_skipping_can_be_undone() {
     state.waits.remove("omp");
     assert!(state.offer_allowed("omp", &v("19.1.0")), "stop skipping offers it again");
 }
+
+#[test]
+fn historical_identity_is_pinned_to_the_migration_range() {
+    use crate::attest::Attester;
+    use crate::service::attesters_for;
+    let old = Attester::github_workflow("MrGreenGaming14/omp-gui", "nightly.yml", "refs/heads/main");
+    let new = Attester::github_workflow("MrGreenGaming14/omgui", "nightly.yml", "refs/heads/main");
+    let app = default_products(v("0.1.1-nightly.778")).into_iter().find(|p| p.id == crate::APP).unwrap();
+    for version in ["0.1.0", "0.1.1-nightly.15", "0.1.1-nightly.778"] {
+        let attesters = attesters_for(&app, &v(version));
+        assert!(attesters.contains(&old), "{version} keeps the historical identity");
+        assert!(attesters.contains(&new), "{version} accepts the current identity");
+    }
+    for version in ["0.1.1-nightly.779", "0.1.1-nightly.49020324943", "0.1.1", "2.0.0"] {
+        let attesters = attesters_for(&app, &v(version));
+        assert!(!attesters.contains(&old), "{version} retires the historical identity");
+        assert!(attesters.contains(&new), "{version} accepts the current identity");
+    }
+    let mut only_old = app;
+    only_old.attesters = vec![old.clone()];
+    assert_eq!(attesters_for(&only_old, &v("0.1.1-nightly.778")), vec![old]);
+    assert!(attesters_for(&only_old, &v("0.1.1-nightly.779")).is_empty());
+}

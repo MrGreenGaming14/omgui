@@ -64,10 +64,12 @@ impl Staged {
         let name = &self.manifest.artifact_name;
         if name.ends_with(".tar.gz") {
             Ok(ArchiveFormat::TarGz)
+        } else if name.ends_with(".tgz") {
+            Ok(ArchiveFormat::NpmTarball)
         } else if name.ends_with(".zip") {
             Ok(ArchiveFormat::Zip)
         } else {
-            fail(Errc::Corrupt, format!("{name} has no recorded archive format"))
+            Ok(ArchiveFormat::Raw)
         }
     }
 }
@@ -142,6 +144,9 @@ pub(crate) async fn stage(
         }
         let payload = staged.payload();
         unpack::unpack(format, &artifact_path, &payload)?;
+        if trust.is_some() || staged.manifest.product == crate::APP {
+            verify_payload(&staged)?;
+        }
         if trust.is_some() {
             crate::electron::executable(&payload, &staged.manifest.version)?;
         }
@@ -160,10 +165,16 @@ pub(crate) async fn stage(
 }
 
 async fn reuse(staged: Staged, electron_trust: Option<(&[VerifyingKey], &[Attester])>) -> Result<Staged> {
-    let Some((keys, attesters)) = electron_trust else { return Ok(staged) };
+    let Some((keys, attesters)) = electron_trust else {
+        return tokio::task::spawn_blocking(move || {
+            verify_payload(&staged)?;
+            Ok(staged)
+        }).await.context("verifying staged update")?;
+    };
     let (keys, attesters) = (keys.to_vec(), attesters.to_vec());
     tokio::task::spawn_blocking(move || {
         verify_proof(&staged, &keys, &attesters)?;
+        verify_payload(&staged)?;
         crate::electron::executable(&staged.payload(), &staged.manifest.version)?;
         Ok(staged)
     }).await.context("verifying staged update")?
@@ -232,6 +243,16 @@ fn single_name(name: &str) -> Result<()> {
 pub(crate) enum Proof {
     Attested,
     Signed,
+}
+
+pub(crate) fn verify_archive(staged: &Staged) -> Result<()> {
+    let artifact = staged.artifact();
+    let digest = digest_file(&artifact).map_err(|e| Error::new(Errc::Corrupt, format!("{}: {e}", artifact.display())))?;
+    let (actual, expected) = (hex::encode(digest), staged.manifest.sha256.to_ascii_lowercase());
+    if actual != expected {
+        return Err(mismatch("sha256", &expected, &actual));
+    }
+    Ok(())
 }
 
 pub(crate) fn verify_proof(staged: &Staged, trusted: &[VerifyingKey], attesters: &[Attester]) -> Result<Proof> {
