@@ -62,27 +62,45 @@ pub enum KeySource {
     Memory { reason: String },
 }
 
-pub fn load_app_identity(data_dir: &Path) -> Result<(NodeIdentity, KeySource)> { load_identity(&Slot::Keychain, &data_dir.join("node.key")) }
+const NODE_KEY_STORE_ENV: &str = "OMGUI_NODE_KEY_STORE";
+
+pub fn load_app_identity(data_dir: &Path) -> Result<(NodeIdentity, KeySource)> {
+    let file = data_dir.join("node.key");
+    match std::env::var_os(NODE_KEY_STORE_ENV) {
+        None => load_identity(&Slot::Keychain, &file),
+        Some(store) if store == "file" => load_file_identity(&file, format!("turned off by {NODE_KEY_STORE_ENV}=file")),
+        Some(store) => fail(Errc::InvalidArgument, format!("{NODE_KEY_STORE_ENV} must be \"file\", not {store:?}")),
+    }
+}
 
 pub(crate) fn load_identity(primary: &Slot, file: &Path) -> Result<(NodeIdentity, KeySource)> {
-    let fallback = Slot::File(file.to_owned());
-    let (active, source) = match primary.load() {
+    match primary.load() {
         Ok(Some(secret)) => return Ok((NodeIdentity::from_secret_bytes(&seed_of(&secret)?), KeySource::Keychain)),
-        Ok(None) => (primary, KeySource::Keychain),
-        Err(e) if e.code == Errc::Unsupported => (&fallback, KeySource::File { path: file.to_owned(), keychain_error: e.msg }),
+        Ok(None) => {}
+        Err(e) if e.code == Errc::Unsupported => return load_file_identity(file, e.msg),
         Err(e) => return Err(e),
-    };
-    let Some(secret) = fallback.load()? else {
-        let identity = NodeIdentity::generate()?;
-        active.store(identity.secret_bytes())?;
-        return Ok((identity, source));
-    };
-    let identity = NodeIdentity::from_secret_bytes(&seed_of(&secret)?);
-    if source == KeySource::Keychain {
-        primary.store(identity.secret_bytes())?;
-        fallback.delete()?;
     }
-    Ok((identity, source))
+    let fallback = Slot::File(file.to_owned());
+    let identity = match fallback.load()? {
+        Some(secret) => NodeIdentity::from_secret_bytes(&seed_of(&secret)?),
+        None => NodeIdentity::generate()?,
+    };
+    primary.store(identity.secret_bytes())?;
+    fallback.delete()?;
+    Ok((identity, KeySource::Keychain))
+}
+
+pub(crate) fn load_file_identity(file: &Path, keychain_error: String) -> Result<(NodeIdentity, KeySource)> {
+    let slot = Slot::File(file.to_owned());
+    let identity = match slot.load()? {
+        Some(secret) => NodeIdentity::from_secret_bytes(&seed_of(&secret)?),
+        None => {
+            let identity = NodeIdentity::generate()?;
+            slot.store(identity.secret_bytes())?;
+            identity
+        }
+    };
+    Ok((identity, KeySource::File { path: file.to_owned(), keychain_error }))
 }
 
 pub(crate) enum Slot {

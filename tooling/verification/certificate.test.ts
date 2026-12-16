@@ -99,6 +99,23 @@ test('a shared Rust change requires Windows on a PR', lean, t => {
   check(root, certificate(inventory(root), analysis, schedule(analysis.plan)), /Not selected: windows cargo:fresh:units/);
 });
 
+test('macOS requires Darwin Go and native tests, portable units and both Rust stages', lean, t => {
+  const native = 'desktop/features/demo/native/binding.test.mjs';
+  const {root} = repository(t, {
+    ...desktop, ...cargo,
+    [native]: "export const platforms = ['linux', 'darwin'];",
+    'netd/go.mod': 'module example.org/netd\ngo 1.22\n',
+    'netd/main.go': 'package netd',
+    'netd/platform_darwin_test.go': 'package netd\nimport "testing"\nfunc TestPlatform(t *testing.T) {}',
+  });
+  const analysis = analyze(root, '', 'HEAD', pr);
+  const cert = certificate(inventory(root), analysis, schedule(analysis.plan));
+  assert.match(cert.inventory.find(i => i.path.endsWith('platform_darwin_test.go'))!.claim, /^macos go:/);
+  const ids = cert.obligations.filter(o => o.platform === 'macos' && o.selected).map(o => o.id);
+  for (const check of [native, unit, 'cargo:fresh:units', 'cargo:fresh:integrations']) assert.ok(ids.includes(`macos ${check}`));
+  check(root, cert);
+});
+
 test('prefixes, unimported modules, build tags and tests without conventional names cannot disappear', lean, t => {
   const unclaimed = {
     'foo/test_bar.py': '', 'scripts/test-thing.sh': '', '.github/ci/test-foo.py': 'assert False',

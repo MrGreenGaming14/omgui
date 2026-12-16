@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 
-export const platforms = ['linux'];
+export const platforms = ['linux', 'darwin'];
 
 const {shutdown, startSession, transcript, voiceAvailable, voiceStart, voiceStatus, voiceMute, voiceStop} =
   createRequire(import.meta.url)('../../../native/omgui_app.node');

@@ -27,6 +27,7 @@ fn cdp(e: chromiumoxide::error::CdpError) -> Error {
     Error::new(Errc::Io, format!("chrome devtools protocol: {e}"))
 }
 
+#[cfg(target_os = "linux")]
 fn display_error(e: impl std::fmt::Display) -> Error {
     Error::new(Errc::Io, format!("virtual display: {e}"))
 }

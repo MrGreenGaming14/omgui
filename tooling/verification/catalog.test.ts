@@ -39,7 +39,7 @@ test('discovers desktop checks with stable IDs and filters exact targets and pla
     [`${alpha}/renderer/quota.test.ts`]: '',
     [`${alpha}/renderer/config.test.tsx`]: '',
     [`${alpha}/host/config.test.ts`]: '',
-    [native]: "export const platforms = ['linux'];",
+    [native]: "export const platforms = ['linux', 'darwin'];",
     'desktop/addon/test.mjs': '',
     'desktop/app/host/ipc.test.ts': '',
     'desktop/ui/panel.test.tsx': '',
@@ -56,6 +56,7 @@ test('discovers desktop checks with stable IDs and filters exact targets and pla
   assert.deepEqual(select(catalog, {target: 'alpha.quota'}), [
     {id: 'alpha.quota', feature: 'alpha', tier: 'runtime', file: quota, platforms: ['linux'], group: 'session'},
   ]);
+  assert.deepEqual(ids(catalog, {all: true, tiers: ['native'], platform: 'darwin'}), ['addon.test', 'alpha.binding']);
   assert.deepEqual(ids(catalog, {target: 'alpha', platform: 'win32'}), [
     'alpha.config.host', 'alpha.config.renderer', 'alpha.quota.renderer', 'alpha.restart',
   ]);

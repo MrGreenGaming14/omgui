@@ -49,7 +49,7 @@ type Event = {name: string; ref: string; mutationBase?: string};
 
 const addonDir = 'desktop/addon';
 const desktopManifest = /^desktop\/package[^/]*\.json$/;
-const rootInput = /^(?:Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|omgui-dev$|\.gitattributes$|\.(?:cargo|config)\/)/;
+const rootInput = /^(?:Cargo\.(?:toml|lock)$|rust-toolchain[^/]*$|go\.(?:work[^/]*|mod|sum)$|package[^/]*\.json$|\.gitattributes$|\.(?:cargo|config)\/)/;
 const fullInput = /^(?:\.github|tooling)\//;
 const cargoManifest = /(?:^|\/)Cargo\.(?:toml|lock)$/;
 const rustBuildInput = /(?:^|\/)build\.rs$/;

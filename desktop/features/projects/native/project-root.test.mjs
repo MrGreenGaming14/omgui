@@ -7,10 +7,10 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
-export const platforms = ['linux'];
+export const platforms = ['linux', 'darwin'];
 
 test('project launches and tool roots stay tied to a canonical cwd across folder loss, restart and repair', {
-  skip: process.platform !== 'linux',
+  skip: process.platform === 'win32' && 'the offline Codex executable is a POSIX shell shim',
 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-project-root-')));
   t.after(() => rm(root, {recursive: true, force: true}));
@@ -40,8 +40,7 @@ test('project launches and tool roots stay tied to a canonical cwd across folder
     }
     `, addon, root, profile, ...args], {env: {
       PATH: bin, HOME: join(root, 'home'), OMGUI_SMOKE_ROOT: root,
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
-      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+      OMGUI_NODE_KEY_STORE: 'file',
       TOKIO_WORKER_THREADS: '1', RAYON_NUM_THREADS: '1', UV_THREADPOOL_SIZE: '1',
     }, timeout: 12_000});
     return stdout.trim();

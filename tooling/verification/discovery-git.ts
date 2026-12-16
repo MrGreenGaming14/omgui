@@ -3,7 +3,7 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, join, sep} from 'node:path';
 
 const bufferLimit = 32 * 1024 * 1024;
-const source = /(?:\.(?:[cm]?[jt]s|[jt]sx|rs|toml)|(?:^|\/)(?:Cargo\.lock|rust-toolchain|\.cargo\/config|verification-removals\.json))$/;
+const source = /(?:\.(?:[cm]?[jt]s|[jt]sx|rs|toml)|(?:^|\/)(?:Cargo\.lock|rust-toolchain|\.cargo\/config)|^\.github\/ci\/[^/]+\.json)$/;
 
 export interface TreeEntry {mode: string; object: string; size: number}
 

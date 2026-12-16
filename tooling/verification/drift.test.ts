@@ -87,6 +87,19 @@ test('uses the merge base and gates only platform and still-relevant desktop cov
   assert.deepEqual(justified.justifiedRemovals, approvals);
 });
 
+test('does not flag unchanged CI removal reasons from the base snapshot as unused', t => {
+  const {root, write, commit} = repository(t);
+  write({
+    [scenario]: 'export async function run() {}',
+    [policy]: JSON.stringify([{
+      key: ['obligation', 'desktop', 'search.find', 'runtime', 'win32'], reason: 'Windows support was retired.',
+    }]),
+  });
+  commit();
+  const diff = drift(root, discover(root), 'HEAD');
+  assert.deepEqual(diff.violations, []);
+});
+
 test('reports lost coverage through a move and does not reuse historical justifications', t => {
   const {root, write, commit} = repository(t);
   write({
