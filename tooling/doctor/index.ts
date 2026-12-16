@@ -1,8 +1,8 @@
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
+import {accessSync, constants, existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {delimiter, dirname, join} from 'node:path';
+import {delimiter, dirname, join, sep} from 'node:path';
 import {archives, install, readPins, type Key, type Versions} from './install.ts';
 
 type Tool = {name: string; version: string; path: string; ok: boolean; problem: string | null};
@@ -17,16 +17,35 @@ function check(name: string, version: string, path: string, run: () => void): To
   }
 }
 
-export function environment(tools: Tool[], inherited: string) {
-  const dirs = inherited.split(delimiter);
-  const bins = tools.filter(tool => tool.ok && tool.name !== 'nodeRelease').map(tool => dirname(tool.path));
-  return {PATH: [...new Set([...bins.filter(bin => !dirs.includes(bin)), ...dirs])].join(delimiter), GOTOOLCHAIN: 'local'};
+function cacheRoot() {
+  return join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'omgui-dev');
 }
 
-function matches(key: Key, versions: Versions, path: string) {
+export function environment(tools: Tool[], inherited: string, cache = cacheRoot()) {
+  const bins = tools.filter(tool => tool.ok && tool.name !== 'nodeRelease' && tool.path.startsWith(cache + sep))
+    .map(tool => dirname(tool.path));
+  return {PATH: [...new Set([...bins, ...inherited.split(delimiter)])].join(delimiter), GOTOOLCHAIN: 'local'};
+}
+
+function executable(path: string) {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch (error) {
+    if (['ENOENT', 'EACCES'].includes((error as NodeJS.ErrnoException).code!)) return false;
+    throw error;
+  }
+}
+
+function matches(key: Key, versions: Versions, path: string, cached = false) {
   const {deb, args} = archives[key];
-  if (!existsSync(path)) return false;
+  if (!executable(path)) return false;
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  if (key === 'rust' && !executable(join(dirname(path), `cargo${suffix}`))) return false;
+  if ((key === 'nodeCI' || key === 'nodeRelease') && !executable(join(dirname(path), process.platform === 'win32' ? 'npm.cmd' : 'npm'))) return false;
+  if (key === 'xvfb' && !executable(join(dirname(path), 'Xvfb'))) return false;
   if (deb) {
+    if (cached) return true;
     const result = spawnSync('dpkg-query', ['-W', '-f=${Version}', key], {encoding: 'utf8'});
     return path === `/usr/bin/${archives[key].binary}` && result.stdout === versions[key];
   }
@@ -42,7 +61,7 @@ function provision(key: Key, versions: Versions, cache: string, fix: boolean) {
   const path = join(target, deb ? 'usr/bin' : 'bin', file);
   const stamp = join(target, '.sha256');
   const ready = () => existsSync(stamp) && readFileSync(stamp, 'utf8') === versions.linuxX64Sha256[key] &&
-    (deb ? existsSync(path) : matches(key, versions, path));
+    matches(key, versions, path, true);
   if (!ready()) {
     const system = (process.env.PATH ?? '').split(delimiter).map(dir => join(dir, file)).find(candidate => existsSync(candidate));
     if (system && matches(key, versions, system)) return {name: key, version, path: system, ok: true, problem: null};
@@ -61,7 +80,14 @@ export function desktopReady(desktop: string, expected: Packages) {
   const modules = join(desktop, 'node_modules');
   const lock = join(modules, '.package-lock.json');
   if (!existsSync(join(modules, '.bin/tsx')) || !existsSync(lock)) return false;
-  const installed: Packages = JSON.parse(readFileSync(lock, 'utf8')).packages;
+  let installed: Packages;
+  try {
+    installed = JSON.parse(readFileSync(lock, 'utf8')).packages;
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+  if (!installed) return false;
   for (const [path, pkg] of Object.entries(expected)) {
     if (!path || (pkg.optional && !installed[path])) continue;
     if (installed[path]?.version !== pkg.version || installed[path].integrity !== pkg.integrity ||
@@ -71,7 +97,7 @@ export function desktopReady(desktop: string, expected: Packages) {
 }
 
 export function toolchains(versions: Versions, keys: Key[], fix: boolean) {
-  const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'omgui-dev');
+  const cache = cacheRoot();
   return keys.map(key => provision(key, versions, cache, fix));
 }
 

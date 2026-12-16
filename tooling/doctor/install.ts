@@ -1,4 +1,4 @@
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
@@ -45,7 +45,14 @@ export const archives: Record<Key, Archive> = {
 };
 
 function download(url: string, file: string) {
-  execFileSync('curl', ['--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--output', file, url]);
+  const args = ['--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--output', file, url];
+  const result = spawnSync('curl', args, {encoding: 'utf8'});
+  if (result.error) throw result.error;
+  if (result.status === 18 || result.status === 56) {
+    execFileSync('curl', args);
+  } else if (result.status !== 0) {
+    throw new Error(`Download failed for ${url}: ${result.stderr.trim() || result.signal}`);
+  }
 }
 
 function verify(path: string, expected: string) {

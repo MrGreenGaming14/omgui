@@ -55,9 +55,12 @@ test('missing packages, changed integrity and stale versions invalidate the inst
 
 test('CI Node wins over release and host binaries without losing the inherited search path', () => {
   const tool = (name: string, path: string) => ({name, path, version: '1.2.3', ok: true, problem: null});
-  const tools = [tool('nodeRelease', '/release/bin/node'), tool('nodeCI', '/ci/bin/node'), tool('rust', '/rust/bin/rustc'),
-    tool('xauth', '/usr/bin/xauth'), {...tool('lean', '/broken/bin/lean'), ok: false}];
+  const cache = join('/cache', 'tools');
+  const ci = join(cache, 'ci/bin');
+  const rust = join(cache, 'rust/bin');
+  const tools = [tool('nodeRelease', join(cache, 'release/bin/node')), tool('nodeCI', join(ci, 'node')), tool('rust', join(rust, 'rustc')),
+    tool('xauth', '/usr/bin/xauth'), {...tool('lean', join(cache, 'broken/bin/lean')), ok: false}];
   const inherited = ['/local/bin', '/usr/bin'];
-  const env = environment(tools, inherited.join(delimiter));
-  assert.deepEqual(env.PATH.split(delimiter), ['/ci/bin', '/rust/bin', ...inherited]);
+  const env = environment(tools, [...inherited, ci].join(delimiter), cache);
+  assert.deepEqual(env.PATH.split(delimiter), [ci, rust, ...inherited]);
 });

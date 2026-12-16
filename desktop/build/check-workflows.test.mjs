@@ -60,7 +60,7 @@ function checkWorkflow(path, workflow) {
 }
 
 function checkPins(path, text) {
-  assert.doesNotMatch(text, /(?:^|[^\w.])v?\d+\.\d+\.\d+(?![\d.])/, `${path}: put tool versions in tooling/toolchains.json`);
+  assert.doesNotMatch(text, /(?<![\d.])\d+\.\d+\.\d+(?![\d.])|\b(?:strace|xauth|xvfb)=\d/, `${path}: put tool versions in tooling/toolchains.json`);
 }
 
 function checkDocuments(documents, goMod) {
@@ -108,7 +108,8 @@ test('repository workflows and composite actions enforce release security policy
 });
 
 test('rejects inline versions in action inputs, shell downloads and cache keys', () => {
-  for (const line of ['tool: cargo-nextest@1.2.3', 'curl https://example.org/v1.2.3/tool', 'key: lean-linux-1.2.3-abc']) {
+  for (const line of ['tool: cargo-nextest@1.2.3', 'curl https://example.org/v1.2.3/tool', 'key: lean-linux-1.2.3-abc',
+    'run: apt-get download strace=1.2-3', 'run: go install go1.2.3']) {
     assert.throws(() => checkPins('workflow', line), /toolchains.json/);
   }
 });
