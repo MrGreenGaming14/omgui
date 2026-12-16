@@ -32,8 +32,30 @@ def inventory(root, platforms):
                         yield dict(platform=platform, path=path, suite=f"go:{tags}:{pkg['ImportPath']}")
 
 
-def run(root):
+def applicable(root, tags, scope, source):
+    packages = subprocess.check_output([
+        'go', 'list', '-race', '-tags', tags, '-test',
+        '-json=Dir,ImportPath,GoFiles,CgoFiles,ForTest,Deps,TestGoFiles,XTestGoFiles', scope,
+    ], cwd=root, encoding='utf-8')
+    decoder = json.JSONDecoder()
+    offset = 0
+    target = None
+    tests = []
+    while offset < len(packages):
+        pkg, offset = decoder.raw_decode(packages, offset)
+        while offset < len(packages) and packages[offset].isspace():
+            offset += 1
+        name = pkg['ImportPath']
+        if not pkg.get('ForTest') and any(Path(pkg['Dir'], file) == source for field in ('GoFiles', 'CgoFiles') for file in pkg.get(field, ())):
+            target = name
+        if pkg.get('TestGoFiles') or pkg.get('XTestGoFiles') or pkg.get('ForTest'):
+            tests.append((pkg.get('ForTest', name), pkg.get('Deps', ())))
+    return sorted({name for name, deps in tests if target and (target == name or target in deps)})
+
+
+def run(root, source=None):
     from evidence import record, report
+    tested = skipped = False
     for tags, scope in suites(root):
         targets = applicable(root, tags, scope, source) if source else [scope]
         if not targets:
@@ -48,6 +70,13 @@ def run(root):
                     print(event['Output'], end='', file=sys.stderr if source else sys.stdout)
                 if event['Action'].startswith('build-'):
                     broken |= event['Action'] == 'build-fail'
+                    continue
+                if source:
+                    broken |= bool(event.get('FailedBuild'))
+                    if 'Test' in event:
+                        tested |= event['Action'] == 'pass'
+                        skipped |= event['Action'] == 'skip'
+                        failed |= event['Action'] == 'fail'
                     continue
                 name = f"go:{tags}:{event['Package']}"
                 if event['Action'] in ('pass', 'fail', 'skip'):

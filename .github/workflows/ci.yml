@@ -42,6 +42,10 @@ jobs:
       rust_plan: ${{ steps.plan.outputs.rust_plan }}
       observe: ${{ steps.audit.outputs.observe }}
       node: ${{ steps.node.outputs.node-version }}
+      mutation_key: ${{ steps.plan.outputs.mutation_key }}
+      mutation_rust: ${{ steps.plan.outputs.mutation_rust }}
+      mutation_go: ${{ steps.plan.outputs.mutation_go }}
+      mutation_backend: ${{ steps.plan.outputs.mutation_backend }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -486,9 +490,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: coverage-mutation
-          path: ${{ runner.temp }}/passed.jsonl
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ job.status == 'success' && format('{0}/passed.jsonl', runner.temp) || '' }}
           if-no-files-found: error
           overwrite: true
 
@@ -532,7 +539,7 @@ jobs:
           jq -e 'all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS"
 
   history:
-    needs: [setup, lint, theme, backend, desktop]
+    needs: [setup, lint, theme, backend, desktop, mutation]
     if: always() && !cancelled() && needs.setup.outputs.node != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -5,6 +5,7 @@ import {parseArgs} from 'node:util';
 import {diagnose, usage as doctorUsage} from '../doctor/cli.ts';
 import {commands, control} from '../driver/control.mjs';
 import {doctor} from '../doctor/index.ts';
+import {mutate} from '../mutation/index.ts';
 import {queueSettings} from '../queue/index.ts';
 import {task, taskHelp} from '../tasks/index.ts';
 import {discover, select} from '../verification/catalog.ts';
@@ -21,6 +22,9 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = 'node tooling/omgui-dev.mjs';
 const help = {
   doctor: doctorUsage,
+  mutate: `mutate [--base <ref>] [--json] — sample changed Rust, Go and desktop JS/TS lines against origin/main.
+    Runs affected desktop units, planned Cargo packages and daemon suites. Viable survivors fail.
+    For genuine equivalents, add {key, reason} to .github/ci/mutation-equivalents.json.`,
   queue: 'queue settings --print — print the stack queue setup commands without applying them',
   history: `history [--check <id>] [--limit <N>] [--suggest-budgets] [--json]
     Compare the last N completed main and PR runs each (default 10, max 100). Requires gh.
@@ -99,6 +103,18 @@ async function main() {
       'Use --instance <name> for a separate workspace. Commands return JSON.\n\n' + Object.values(help).join('\n'));
   }
   if (cmd === 'task') return task(root, positionals.slice(1), values, doctor);
+  if (cmd === 'mutate') {
+    if (target || Object.keys(values).some(option => option !== 'base' && option !== 'json')) throw new Error(`Usage: ${help.mutate}`);
+    try {
+      const report = await mutate(root, values.base ?? 'origin/main');
+      if (!report.ok) process.exitCode = 1;
+      return report;
+    } catch (error) {
+      if (!values.json || !(error instanceof Error)) throw error;
+      process.exitCode = 1;
+      return {ok: false, evidence: 'none', status: 'infrastructure-failure', error: error.message};
+    }
+  }
   if (cmd === 'queue') {
     if (target !== 'settings' || extra.length || !values.print || Object.keys(values).some(key => key !== 'print' && key !== 'json')) {
       throw new Error(`Usage: ${help.queue}`);
