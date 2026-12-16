@@ -80,6 +80,12 @@ test('prose documents are rejected outside fixtures', () => {
     assert.deepEqual(problems(path), [[path, 0, 'prose document; delete it']]);
   }
   assert.deepEqual(problems('crates/x/tests/fixtures/notes.md'), []);
+  for (const path of ['AGENTS.md', 'README.md', 'tooling/skills/verify.md', 'tooling/skills/ci/plan.md']) {
+    assert.deepEqual(problems(path), []);
+  }
+  for (const path of ['desktop/AGENTS.md', 'docs/README.md', 'tooling/skills.md', 'tooling/skills/notes.rst']) {
+    assert.notDeepEqual(problems(path), []);
+  }
 });
 
 test('unknown file types fail closed', () => {
