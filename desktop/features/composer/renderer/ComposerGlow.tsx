@@ -1,4 +1,4 @@
-import {useLayoutEffect, useRef} from 'react';
+import {useLayoutEffect, useRef, useState} from 'react';
 import {painter, type GlowState, type GlowUpdate} from './glowPainter';
 import {useGlowSettings} from './composerGlowSettings';
 import type {VoiceSignal} from '../../voice/renderer/voicePeer';
@@ -9,8 +9,11 @@ export function ComposerGlow({state, voice}: Props) {
   const settings = useGlowSettings();
   const mode = voice ? 'voice' : state;
   const active = settings?.glow.enabled && mode && settings.glow[mode] ? mode : undefined;
+  const [retained, setRetained] = useState<GlowState | undefined>(active);
+  const shown = active ?? (retained && settings?.glow.enabled && settings.glow[retained] ? retained : undefined);
+  if (shown !== retained) setRetained(shown);
   const ref = useRef<HTMLCanvasElement>(null);
-  const background = active !== undefined && active !== 'voice';
+  const background = shown !== undefined && shown !== 'voice';
   const worker = useRef<Worker | null>(null);
   useLayoutEffect(() => {
     if (!background) return;
@@ -21,10 +24,23 @@ export function ComposerGlow({state, voice}: Props) {
   }, [background]);
   useLayoutEffect(() => {
     const canvas = ref.current;
-    if (!canvas || !active || !settings) return;
+    if (!canvas || !settings) return;
     const doc = canvas.ownerDocument;
     const win = doc.defaultView!;
     const motion = win.matchMedia('(prefers-reduced-motion: reduce)');
+    if (!active) {
+      const fade = canvas.getAnimations().find(a => 'transitionProperty' in a && a.transitionProperty === 'opacity');
+      const finish = () => setRetained(undefined);
+      if (!fade || doc.hidden || (settings.reduceMotion ?? motion.matches)) return finish();
+      fade.onfinish = fade.oncancel = finish;
+      doc.addEventListener('visibilitychange', finish);
+      if (settings.reduceMotion === null) motion.addEventListener('change', finish);
+      return () => {
+        fade.onfinish = fade.oncancel = null;
+        doc.removeEventListener('visibilitychange', finish);
+        motion.removeEventListener('change', finish);
+      };
+    }
     const voicePaint = active === 'voice' ? painter(canvas, active, settings.glow, voice, win) : null;
     let visible = false;
     const refresh = () => {
@@ -39,17 +55,22 @@ export function ComposerGlow({state, voice}: Props) {
       const r = Math.min(parseFloat(win.getComputedStyle(body).borderTopLeftRadius), w / 2, h / 2);
       const bounds = {width, height, w, h, r};
       const reduced = settings.reduceMotion ?? motion.matches;
+      canvas.dataset.reduced = String(reduced);
       if (active !== 'voice') {
         const update: GlowUpdate = {state: active, settings: settings.glow, bounds, reduced};
         if (!worker.current) {
           worker.current = new Worker(process.env.NODE_ENV === 'development'
             ? '/features/composer/renderer/composerGlow.worker.ts' : './composerGlow.worker.js', {type: 'module'});
+          worker.current.addEventListener('message', ({data}) => {
+            if (data === 'ready') canvas.dataset.ready = 'true';
+          });
           update.canvas = canvas.transferControlToOffscreen();
           worker.current.postMessage(update, [update.canvas]);
         } else worker.current.postMessage(update);
         return;
       }
       voicePaint!.refresh(bounds, reduced);
+      canvas.dataset.ready = 'true';
     };
     const intersection = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
@@ -62,11 +83,13 @@ export function ComposerGlow({state, voice}: Props) {
     motion.addEventListener('change', refresh);
     return () => {
       voicePaint?.pause();
+      worker.current?.postMessage(null);
       intersection.disconnect();
       size.disconnect();
       doc.removeEventListener('visibilitychange', refresh);
       motion.removeEventListener('change', refresh);
     };
   }, [active, settings, voice]);
-  return active ? <canvas key={background ? 'worker' : 'voice'} ref={ref} className="composer-glow" data-state={active} aria-hidden="true" /> : null;
+  return shown ? <canvas key={background ? 'worker' : 'voice'} ref={ref} className="composer-glow"
+    data-state={shown} data-exiting={!active || undefined} aria-hidden="true" /> : null;
 }
